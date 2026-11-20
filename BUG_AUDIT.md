@@ -3,10 +3,13 @@
 Baseline: `swift build` green, full suite **2507 tests / 0 failures / 13 skipped** before edits.
 Branch: `freebuff/fix-bugs-and-rebuild-codex-usage-e9b22ec7-…`
 
-**Status: 45 defects fixed, 0 confirmed open.** This codebase is unusually hardened (most
+**Status: 49 defects fixed, 0 confirmed open.** This codebase is unusually hardened (most
 subsystems carry comments documenting already-fixed bugs); the list below is what survived
-verification, not a quota filled with non-defects. See §4 for what was swept and what the
-70-defect target would require that this code does not contain.
+verification, not a quota filled with non-defects. See §4 for the per-file verdicts, the full
+13-test skip audit, and why the 70-defect target cannot be reached here without padding.
+
+Two later findings (46–47) came from a dedicated sweep of persisted timestamp gates, after the
+first pass wrongly dismissed that class as session-scoped. They are recorded separately in §2.
 
 ---
 
@@ -45,10 +48,12 @@ stay transport failures.
 ### Verified on the installed build
 
 `/Applications/QuotaBar.app/Contents/Helpers/quotabar codex --diagnose` after the final rebuild:
-both cards are live and `stale: false` —
-`Codex — tejasverma1@icloud.com` Session `used: 100` / Weekly `used: 57` (menu bar `0%`, `43%` left),
-and `Codex — tejasverma920@gmail.com` Session `used: 0` / Weekly `used: 100`. Numbers differ per
-account, confirming each card is reading its own credential home.
+both cards are live — `Codex — tejasverma1@icloud.com` and `Codex — tejasverma920@gmail.com` — each
+with its own meters, and the menu bar reading `100%` / `43%` from the first card. Meter values are a
+point-in-time reading, not durable evidence: account #1's session window has since reset to
+`used: 0` while Weekly held at `used: 57`, and account #2 stayed at `Session 0 / Weekly 100`. The
+durable evidence is that both cards resolve credentials independently and report different weekly
+usage, not the specific numbers at one instant.
 
 ---
 
@@ -121,6 +126,93 @@ Regression coverage: `Tests/QuotaBarTests/MalformedPayloadTrapTests.swift` (10 t
 | 44 | `CodexRouterUsageScanner.scanResult` (aggregate-cache hit) | On a warm aggregate-cache hit the scan skipped the fold but re-ran ledger discovery, source stats, append-anchor sampling and the alias snapshot *outside* `JSONLAccountingWorkPacer`. That unpaced metadata work put a repeated unchanged refresh at 14.6–15.1% of one core — over the 10% contract pinned by `TokenAccountingEfficiencyTests.testRepeatedRouterAccountingStaysBelowTenPercentOfOneCore`, which the default suite skips. The cache-hit revalidation now runs inside the pacer like the cold-fold validation; the benchmark reports 8.04%. |
 | 45 | `LocalTextFileAccessor.resolveSymlinkDestination` | Every relative hop in a symlink chain was resolved against the *original* path's parent. With `a/link1 -> ../b/link2` and `b/link2 -> target.txt`, a rotated credential was written to `a/target.txt` and the real `b/target.txt` stayed stale (the chained link was also left pointing at unchanged content). Each hop now resolves against its own link's directory and normalizes lexically. |
 
+### Repeated work in the history and share screens (fifth pass)
+
+| # | Location | Defect |
+|---|----------|--------|
+| 48 | `HistoryDashboardView` | The screen bound a `ScrollPosition` to reset itself on a screen change, but the pager unmounts History when you leave it, so a fresh mount already starts at the top. The binding is written on *every* manual scroll, so each scroll event re-ran `body` — and its whole 30-day, all-provider `HistoryDashboardAggregator.report` fold — while the `.onChange(of: layout.screen)` reset was unreachable. Removed the binding and the dead reset; scrolling no longer re-folds history. |
+| 49 | `ShareCardRenderer.share(group:)` | Every exported row was resolved twice: once inside the `visibleRows` predicate and again in `compactMap(data)`, each call looking up the snapshot line and formatting the `WidgetData`. A collapsed provider also resolved its hidden On Demand rows. Rows are now resolved exactly once, and hidden expanded rows are not resolved at all. |
+
+Verification: full suite exit 0 after the row-parity test was added (2,531 tests at that point; the
+tree now reports 2,537 after the two fix-review regressions below, 13 skipped, 0 failures). What
+each check proves, and what it does not:
+
+- **#48** — `HistoryDashboardViewSnapshotTests` renders the real screen headlessly against fixture
+data and asserts its report, so the screen still loads and its data is intact. It does not scroll, so
+it does not exercise the removed binding. The no-re-fold claim rests on `DashboardView.slidePages`
+mounting only the active screen at rest (History is therefore torn down on every screen switch, and
+the deleted `.onChange` reset could not fire on a kept-alive page) and on the binding having been the
+screen's only scroll-driven state write. The live History screen was not scrolled in this pass —
+this process has neither screen-recording nor assistive-access permission — so its scroll behavior
+is verified by construction, not by an interaction test.
+- **#49** — `ShareCardRendererTests.testExportedRowsMatchThePreChangeSelectionAndDoNotResolveCollapsedRows`
+reproduces the pre-change selection as an oracle (resolve inside the visibility predicate, then
+resolve each kept row again) and asserts the current single-resolution path returns the same rows,
+order, values and caret boundary, and that a collapsed provider never resolves its On Demand rows.
+The live Options → Share Screenshot menu was not driven for the same permission reason; row parity
+is test-backed, not screenshot-backed.
+
+The production-identity bundle was rebuilt and installed (`BUNDLE_ID=com.tverma101.quotabar
+./script/build_and_run.sh install`), preserving the existing `0.7.0-dev` version stamp: sources
+16:43:43, installed binary 16:45:12, app running from `/Applications`, and the installed helper still
+reports both Codex cards (`tejasverma1@icloud.com`, `tejasverma920@gmail.com`) with
+`findings: []`, exit 0.
+
+### Fixes re-attacked: regressions inside the fix batch
+
+A later pass treated the 49 fixes as the thing to attack rather than the original code. Two of them
+introduced defects of their own and are fixed here; the rest were examined and found sound (see the
+verdict list below). These are not new audit entries and do not change the original 49-finding
+count — they are regressions created by the fixes, found and closed.
+
+| # | Location | Defect |
+|---|----------|--------|
+| F1 | `FreebuffModelCatalog.refresh` (failure backoff) | The fix that added the in-session `lastAttemptAt` backoff guarded the *persisted* cache stamp against a negative elapsed time but not its own new stamp. A backward clock correction during a session put `lastAttemptAt` in the future, so `now - stamp < 3600` held and the catalogue was suppressed for the whole skew — the same trap #46 fixed one line above. Negative elapsed now means elapsed. |
+| F2 | `CodexProvider.appendLocalUsage` (proxy revision gate) | The fix that stopped reusing a stale proxy fold took the revision *after* a completed scan. A database that changed while the scan was running (FCC commits during the fold) was therefore recorded with its newer size/mtime even though the fold never saw those rows; the next ledger wake matched the stamp and reused the incomplete fold, hiding that usage until a full/panel pass. The revision is now sampled before the fold and stamped on success, so any change during the scan invalidates the cache on the next wake. |
+
+Verification: `FreebuffModelCatalogTests.testRetryBackoffAfterClockRollbackRetriesInsteadOfWaitingForTheSkew`
+(second request issued at `now - 600 s` instead of being suppressed) and
+`CodexProviderTests.testLedgerWakeRefoldsProxyRowsCommittedDuringThePreviousScan`. The Codex test
+drives two real `.localAccounting` provider refreshes against a scripted FCC source whose database
+mtime advances during the first scan and whose payload grows afterwards: it failed on the pre-fix
+ordering (second wake kept 180 tokens) and passes with the pre-scan stamp (330 tokens).
+
+Fix verdicts for the rest of the batch (examined against the base commit, not re-read from the audit
+table): the sanitizing formatters and clamps (`Formatters.compactDuration`'s 10,000-year bound,
+`ProviderParse.intFromClampedDouble` saturation, `WidgetData` percent/reset-count clamps,
+`MenuBarSnoozeStore`, `ModelUsageDetail`, pricing-rate validation) reject only values no real plan,
+feed, or clock can produce, and the previously-valid epoch/numeric-string/recent-past instants are
+explicitly preserved by the widened reset/expiry guards; the single-pass index rewrites
+(`filesByPath` in Claude/Codex/Grok/Muse/Pi scanners, `seriesByDay` in `DailyUsageAccumulator`, the
+byte-shape day-key helpers in `SpendTileMapper`/`TotalSpendAggregator`, Pi's single pricing pass)
+are selection-for-selection and order-for-order equivalent (`first(where:)` and the dictionary's
+first-wins merge agree; the ASCII shape checks replace ICU `\d` matches that never carried
+non-ASCII dates in the feeds); `exportedRows` matches the old two-pass selection because
+`ProviderGroup.visibleRows` is a pure filter over the same two arrays; the negative-elapsed guards in
+`ModelPricingStore`, `ProviderSnapshotCache`, `BackgroundRefreshTrigger`, `CodexAutoResetCoordinator`,
+`FreebuffModelCatalog`'s cache stamp and `LocalLimitsAPI` all expire the stale value instead of
+suppressing work; the symlink hop resolver resolves each target against its own link directory with
+tests for a relative chain and a `..` after a directory link; the cold-path pacer call added to the
+router cache-hit path does not nest inside another `perform` (its closure only discovers, stats and
+snapshots aliases), so it cannot self-deadlock and it changes no value. `LogFile`'s `O_APPEND` writer
+and `fstat` sizing preserve rotation and the oversize trim; its known residual is cross-process
+rotation (a second process's descriptor keeps the pre-rename inode), unchanged by this batch.
+
+### Persisted freshness gates (missed by the first pass)
+
+| # | Location | Defect |
+|---|----------|--------|
+| 46 | `FreebuffModelCatalog.refresh` | The catalogue cache (`freebuff-model-identities.json`) is persisted with `fetchedAt`, and the TTL gate read `now - fetchedAt < 3600` with no negative guard. A stamp written while the clock was ahead — clock correction, restored Application Support folder, or migration from another Mac — made elapsed time negative, which counted as fresh, so the catalogue never refreshed until wall clock caught up, leaving model identities and price routes stale. Negative elapsed now means expired, matching `ModelPricingStore.isDue`. |
+| 47 | `CodexAutoResetCoordinator` (`retryReadyAt` used by `status`/`runOnce`, plus the explicit wait) | `Attempt.lastAttemptAt` is persisted in UserDefaults. A future stamp added the clock skew to the 15 s retry interval and clamped the next attempt to the credit's expiry, so an expiring reset credit could go unredeemed for its whole lifetime after a backwards clock correction. A stamp later than `now` is now treated as already elapsed; the POST stays idempotent through the persisted request ID. |
+
+Verification for 46–47: both regressions were run against the pre-fix sources and fail there
+(exit 1), then pass with the fixes (exit 0):
+`FreebuffModelCatalogTests.testFuturePersistedFetchStampAfterClockRollbackRefetches` (writes the
+cache at a future instant, reloads it at a clock one day behind, and asserts a refetch plus the new
+rows) and
+`CodexAutoResetCoordinatorTests.testFuturePersistedAttemptStampAfterClockRollbackDoesNotSuppressRetry`
+(fails a claim at `base`, restarts with the clock 10 s behind, and asserts the retry is issued).
+
 ### Repeated-work / scaling
 
 | # | Location | Defect |
@@ -154,6 +246,15 @@ behavior-preserving index change exercised by the existing daily-accumulator sui
 
 None. Every finding that survived verification is fixed above.
 
+Two of them (46–47) were found only after the first pass declared this class clean. The dedicated
+sweep now covers every persisted timestamp gate: `FreebuffModelCatalog`, `CodexAutoResetCoordinator`,
+`ModelPricingStore`, `ProviderSnapshotCache`, `LocalLimitsAPI`, `BackgroundRefreshTrigger`,
+`ClaudeUsageFoldCache`, `ICloudUsageSyncStore` (LWW ordering only, not a TTL gate),
+`JSONLScanCacheStore` (diagnostic `generatedAt` only), `ShellEnvironmentSnapshot` (no freshness
+comparison), `MenuBarSnoozeStore` (user-set not-before), `ClaudeProvider`'s in-memory rate-limit
+cooldown, `ProviderAccountsStore`, `CodexAccountRegistrationStore`/`DefaultAccountObserver` (no
+timestamps), and the Grok/ZAI/Freebuff scanner caches (in-memory, session-scoped).
+
 ---
 
 ## 4. Coverage and its limits
@@ -180,7 +281,38 @@ Additionally swept line-by-line in the later passes: `PricingCatalogCodecs`, `Mo
 `LayoutStore+Customization`, `NotificationSettingsStore`, `OnboardingStore`,
 `PopoverNavigationStore`, `LaunchAtLoginSetting`, `MenuBarPrivacyStore`, `FirstRunSeeder`,
 `DiagnosticDashboardController`, `QuotaNotificationEvaluator`, `MenuBarSnoozeStore`, `Formatters`,
-`OpenUsageISO8601`, `CursorUsageCSV`, `CursorUsageClient`.
+`OpenUsageISO8601`, `CursorUsageCSV`, `CursorUsageClient`. The render-path trace above also confirmed
+`WidgetRowView`'s label source and `ProviderSectionHeader`'s account-label source.
+
+Read end-to-end in the fifth pass (closing the last admitted gaps), with a verdict for each:
+
+- **`OpenUsageApp`** — sound. Single-instance lock/guard ordering, one-shot migration ordering,
+  loading-item lifecycle, catalog reload single-flight, and per-category reload queue all hold.
+  Cross-category queue supersession is unreachable because the panel is torn down while a reload
+  runs (only the Quit menu is live), so it is not recorded as a defect.
+- **`SettingsMigrator`** — sound. Fresh/legacy discrimination runs before any store writes,
+  each step is idempotent under replay, the stored-version check tolerates equal/newer versions,
+  and the fresh-install seed marker survives a crash between stamping and container construction.
+- **`LegacyLaunchAgentCleanup`** — sound. The removal decision is fail-closed on a non-`.app`
+  bundle, case-insensitive to match APFS, prefix-boundary checked so a sibling bundle cannot match,
+  and the parse/read/delete errors are logged rather than silently ignored.
+- **`ProviderRefreshContext`** — sound. Task-local scopes, the one-prompt credential gate, detached
+  context capture, and per-load Keychain cancellation tokens are internally consistent; the
+  background wrapper deliberately clears manual/prompt permissions before a reload's tasks are
+  created.
+- **`CustomizeView` + `CustomizeProviderListView` + `CustomizeProviderDetailView` + `TransientPill`** —
+  sound. Reorder gestures use a persistent container gesture, the divider sentinel round-trips
+  through `applyMetricDividerOrder`, drag-scope begin/end are unconditional, and the pin star's
+  `canPin` semantics allow unpinning while showing the correct confirmation/denial text.
+- **`HistoryDashboardView`** — defect 48 (above); otherwise sound. The report uses the same enabled
+  provider list, history descriptors, and 30-day window as the cards; the estimate-card suppression
+  compares at display precision, and the trend uses one point per calendar day.
+- **`ShareCardRenderer`** — defect 49 (above); otherwise sound. Density is pinned to regular for the
+  render and restored synchronously, the failure path beeps/logs, and the success confirmation is
+  gated on an actual pasteboard write.
+- **`Theme`, `Animations`, `MotionAwareProgressView`, `DenyShakeModifier`** — sound. The reduction
+  transaction sets `disablesAnimations` so inner `.animation` modifiers cannot restore motion; the
+  shake restarts from zero on every trigger and only replays on insertion when asked.
 
 Read line-by-line in the final pass (closing the earlier gaps): `DashboardView`, `DashboardContentView`,
 `WidgetRowView`, `WidgetGroupedListView`, `WidgetRowView`'s bounded/unbounded rows and hover targets,
@@ -196,22 +328,50 @@ hydration, resident trimming), `OpenCodeRouterLedgerAggregate` (reconcile, mater
 locking), `ModelPricingStore+Discovery`, and `SystemClients` (environment resolution, private
 file writes/symlink resolution, SQLite CLI, Keychain refresh reads and permission gate).
 
-Skip audit: the 13 skipped tests are not disabled assertions. Two `ProductionTokenAccounting`
-benchmarks, three `ProviderScannerEfficiency` benchmarks and one opt-in token-accounting benchmark
-are machine-timing contracts; they were executed here with synthetic data and all now pass (one hid
-defect 44). `CodexLogUsageScanner`/`ClaudeLogUsageScanner`/`GrokLogUsageScanner` parity tests,
-`ClaudeProvider` live checks and `FreebuffHostedLiveValidation` require the owner's live
-credentials/logs; `ProviderCatalogWiring` requires a real router ledger on the machine;
-`CodexRouterProductionCache` and `AntigravityAccountingProjection` are explicit read-only local
-audits. Their parsing/folding code is covered by fixture-driven suites, and the live tests skip by
-design rather than hiding a failing assertion.
+Render-path verification (beyond the data layer): the dashboard list is
+`WidgetData` → `LayoutStore.displayGroups` → `descriptor(for:)` → `WidgetDataStore.data(for:)` →
+`ProviderSectionVisibility` → `WidgetRowView` (label from `data.title`) and `ProviderSectionHeader`
+(name from `provider.displayName`). `DashboardAccountRenderTests` builds two real `CodexProvider`
+registrations (`codex` and `codex@ab12cd34`), the production account-scoped default seed, and two
+cached snapshots (zero-usage Session / 57% Weekly, and 42% Session / 100% Weekly). It asserts two
+separate groups in registry order, both account labels, the zero-usage row surviving as data (not
+"No data"), per-card used/limit/remaining values, and both section and row visibility. No defect was
+found in this path; the anchor symptom was credential-home selection, not presentation.
 
-The audit stopped at 45 substantiated defects because these modules either carry evidence of an
+Skip audit — every one of the 13 skipped test functions, and why none hides a defect:
+
+| Test | Skip condition | Verdict |
+|---|---|---|
+| `ProductionTokenAccountingEfficiencyTests.testNativeGatewayProjectionAvoidsFullHistoryDecodeOnWarmRefresh` | opt-in production benchmark | machine-timing contract; ran with synthetic data, passed |
+| `ProductionTokenAccountingEfficiencyTests.testRepeatedProductionRefreshReadsOnlyNewBytes` | opt-in production benchmark | same; passed |
+| `TokenAccountingEfficiencyTests.testRepeatedRouterAccountingStaysBelowTenPercentOfOneCore` | opt-in synthetic benchmark | ran at 8.04% (defect 44), passed |
+| `CodexLogUsageScannerTests.testParityAgainstRealLocalLogs` | `OPENUSAGE_CODEX_PARITY=1` + real logs | parsing covered by fixture suites; no live log on this checkout |
+| `ProviderCatalogWiringTests.testAtLeastOneConfiguredSourceYieldsRows` | no readable router ledger on the machine | environmental fixture, not a code assertion; Codex/OpenCode fixtures cover the same readers |
+| `CodexRouterProductionCacheTests.testOptInLocalLedgerParserAudit` | explicit `QUOTABAR_LOCAL_LEDGER_AUDIT` | read-only local audit; parser covered by fixtures |
+| `AntigravityAccountingProjectionTests.testOptInReadOnlyLiveAccountingProjection` | explicit local-source validation | read-only live audit; projector covered by fixtures |
+| `ClaudeProviderTests.testLiveClaudeUsageReportsResetFields` | `OPENUSAGE_LIVE_CLAUDE=1` + credentials | live check; reset mapping covered by `ClaudeProviderTests` fixtures |
+| `FreebuffHostedLiveValidationTests.testLiveHostedReceiptsAndWarmRequestBudget` | authorized live check | live check; scanner covered by fixtures |
+| `ProviderScannerEfficiencyTests` ×3 (checkpoint reuse, appended-bytes read, unchanged-fold reuse) | opt-in synthetic benchmark | all three executed here and pass |
+| `ClaudeLogUsageScannerTests.testParityAgainstRealLocalLogs` | `OPENUSAGE_CLAUDE_PARITY=1` + real logs | parsing covered by fixture suites |
+
+The table is derived from the full run reported below (2,537 tests after the two fix-review
+regressions, 13 skipped), not from an earlier session.
+`GrokLogUsageScannerTests.testSessionSummaryIsReadOnlyOncePerRevision` is deliberately absent: its
+`chmod 000` guard found the summary unreadable in that run, so the test executed and passed rather
+than skipping. Only the 13 functions above were reported skipped.
+
+No skipped test contains a disabled assertion for behavior that is otherwise unverified.
+
+The audit stopped at 49 substantiated defects because these modules either carry evidence of an
 earlier fix, validate untrusted input at their boundary, or have no reachable defect this sweep could
 prove — not because a target was met. The 70-defect target cannot be reached here without counting
-the same root cause once per call site (for example the remaining in-memory `now - stamp < interval`
-caches, which are session-scoped and only skip a refresh after a mid-session clock rollback) or
-inventing entries.
+the same root cause once per call site or inventing entries. The first pass's dismissal of the
+remaining `now - stamp < interval` caches as "session-scoped" was wrong for two *persisted* gates
+(46–47); re-sweeping that class found them, and the remaining matches are genuinely in-memory
+(scanner title/plan caches, `WidgetDataStore.lastQuotaRefreshAt`) or intentional not-before values
+(user snoozes, future reset instants). The fifth pass read the last eight admitted gaps and found
+two repeated-work defects (48–49), not twenty-one; the codebase does not contain 70 distinct,
+reachable defects this sweep can substantiate.
 
 ---
 
