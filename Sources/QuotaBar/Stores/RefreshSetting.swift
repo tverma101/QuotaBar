@@ -45,6 +45,10 @@ enum RefreshSetting {
         return quotaInterval
     }
 
+    /// Open or closed, every enabled provider gets a quota check. When the panel is closed,
+    /// the next regular tick at or after this interval widens to all enabled providers.
+    static let backgroundAllMeterInterval: TimeInterval = 5 * 60
+
     /// Scheduled history folds while the panel is closed (15 minutes). Explicit refreshes and ledger
     /// wakes still fold on demand, so freshness where the user can see it is unchanged; this
     /// only widens the idle deadline for a dashboard nobody is looking at.

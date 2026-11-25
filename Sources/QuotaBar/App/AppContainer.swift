@@ -548,6 +548,8 @@ final class AppContainer {
             /// can wake faster than its local folds finish; measuring the next wait from every fold
             /// let a buffered ledger wake keep postponing menu-bar quota refreshes indefinitely.
             var lastQuotaRefreshUptime: TimeInterval?
+            /// Pinned-only ticks must not postpone the next check of unpinned quota meters.
+            var lastAllMeterCheckUptime: TimeInterval?
             /// Detect manual/panel meter attempts made outside this loop so their already-fresh cache
             /// does not make the next due tick postpone the real fetch by another full interval.
             var lastObservedLiveQuotaRefreshUptime = dataStore.lastLiveQuotaRefreshUptime
@@ -681,14 +683,15 @@ final class AppContainer {
                     if panelOpen && !ProcessMemoryBudget.isOverSoftLimit {
                         await CodexRouterUsageScanner.resumeSharedParsedItems()
                     }
-                    // All-enabled meter work runs before history folds, whether caused by an external
-                    // refresh, daily rollover, or a quota/history deadline while the panel is open. Closed-panel
-                    // minute ticks stay pinned-only. Every fold then runs asynchronously so a slow local
-                    // corpus cannot hold later subscription meter deadlines.
+                    // All-enabled meter work runs on open-panel ticks and every few minutes while
+                    // closed. History folds run separately so a slow local corpus cannot hold the
+                    // next subscription meter deadline.
                     let runAllMeters = Self.runsAllMeterRefresh(
                         fullScopePassPending: pendingFullScopePass,
                         panelOpen: panelOpen,
-                        quotaRefreshDue: quotaRefreshDue
+                        quotaRefreshDue: quotaRefreshDue,
+                        lastAllMeterCheckUptime: lastAllMeterCheckUptime,
+                        nowUptime: nowUptime
                     )
                     let hasNarrowMeterResume = pendingNarrowResumes[.menuBar] != nil
                         || pendingNarrowResumes[.panelMeters] != nil
@@ -746,6 +749,7 @@ final class AppContainer {
                             dataStore.markQuotaRefreshCheckCompleted()
                         }
                         if runAllMeters {
+                            lastAllMeterCheckUptime = nowUptime
                             pendingFullScopePass = false
                             if requestsHistoryFold {
                                 pendingHistoryAccountingPass = true
@@ -1032,16 +1036,22 @@ final class AppContainer {
         }
     }
 
-    /// Panel visibility alone never widens a pass to every enabled provider. A panel-visible tick
-    /// does so only when the quota deadline is independently due; an explicit full-scope request can
-    /// always widen it. This keeps opening the panel snapshot-only while preserving the open-panel
-    /// one-minute meter cadence.
+    /// The first quota tick and subsequent background meter deadlines cover every enabled
+    /// provider. In between, closed-panel ticks cover the menu bar. Opening the panel stays
+    /// snapshot-only while the next due tick can pick up the faster visible cadence.
     nonisolated static func runsAllMeterRefresh(
         fullScopePassPending: Bool,
         panelOpen: Bool,
-        quotaRefreshDue: Bool
+        quotaRefreshDue: Bool,
+        lastAllMeterCheckUptime: TimeInterval?,
+        nowUptime: TimeInterval
     ) -> Bool {
-        fullScopePassPending || (panelOpen && quotaRefreshDue)
+        if fullScopePassPending { return true }
+        guard quotaRefreshDue else { return false }
+        let backgroundAllMetersDue = lastAllMeterCheckUptime.map {
+            nowUptime - $0 >= RefreshSetting.backgroundAllMeterInterval
+        } ?? true
+        return panelOpen || backgroundAllMetersDue
     }
 
     nonisolated static func hasPriorityRefreshPass(

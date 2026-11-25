@@ -2347,35 +2347,35 @@ final class WidgetDataStore {
         snapshots[providerID]?.plan
     }
 
-    /// How long a displayed snapshot may age before the header calls it out. A healthy provider's
-    /// snapshot resets to ~0 on every successful pass and only brushes one interval just before the next
-    /// one, so the threshold sits at two intervals: it fires only when a refresh has actually been missed
-    /// — a refresh loop that keeps failing, or a long-suspended background timer — never on the normal
-    /// per-cycle aging, which would flicker a hint on healthy providers.
-    /// Derived from the *slowest* cadence the refresh loop can legally sleep at, not the panel-open one.
-    ///
-    /// Live quota meters update every minute on AC and every two minutes on battery / Low Power Mode;
-    /// full-detail snapshots still use the five-minute cadence. The threshold follows the slower of
-    /// those schedules so a healthy provider does not show a false amber "Outdated" on panel open.
+    /// Quota and metadata checks follow the background meter cadence, with room for the next
+    /// regular tick and provider latency before the display calls out a missed refresh.
     static var stalenessThreshold: TimeInterval {
-        max(RefreshSetting.interval, RefreshSetting.backgroundInterval) * 2
+        RefreshSetting.backgroundAllMeterInterval * 2
     }
 
     /// A compact "Outdated" hint for the oldest visible data domain. Fresh quota responses must not hide
     /// carried history, and a fresh history fold must not make carried quota appear current.
     func stalenessHint(for providerID: String) -> StalenessHint? {
         guard let snapshot = snapshots[providerID] else { return nil }
-        var stamps = [snapshot.refreshedAt]
+        var domains: [(stamp: Date, threshold: TimeInterval)] = []
         if Self.hasQuotaProgress(snapshot.lines) {
-            stamps.append(snapshot.quotaRefreshedAt ?? snapshot.refreshedAt)
+            domains.append((snapshot.quotaRefreshedAt ?? snapshot.refreshedAt, Self.stalenessThreshold))
         }
         if snapshot.usageHistory != nil {
-            stamps.append(snapshot.historyRefreshedAt ?? snapshot.refreshedAt)
+            // A normal idle history fold runs every 15 minutes and may take time to complete.
+            let threshold = RefreshSetting.backgroundHistoryInterval + RefreshSetting.interval
+            domains.append((snapshot.historyRefreshedAt ?? snapshot.refreshedAt, threshold))
         }
-        let age = now().timeIntervalSince(stamps.min() ?? snapshot.refreshedAt)
-        guard age >= Self.stalenessThreshold, let duration = Formatters.compactDuration(age) else {
-            return nil
+        if domains.isEmpty {
+            domains.append((snapshot.refreshedAt, Self.stalenessThreshold))
         }
+        let currentTime = now()
+        let oldestOverdueAge = domains.lazy
+            .map { (age: currentTime.timeIntervalSince($0.stamp), threshold: $0.threshold) }
+            .filter { $0.age >= $0.threshold }
+            .map { $0.age }
+            .max()
+        guard let oldestOverdueAge, let duration = Formatters.compactDuration(oldestOverdueAge) else { return nil }
         return StalenessHint(label: "Outdated", tooltip: "Last updated \(duration) ago")
     }
 

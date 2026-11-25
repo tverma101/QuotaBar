@@ -75,6 +75,26 @@ final class StalenessLabelTests: XCTestCase {
         XCTAssertEqual(store.stalenessHint(for: "devin")?.tooltip, "Last updated 3h ago")
     }
 
+    func testHistoryWithinTheIdleRefreshIntervalDoesNotLookOutdated() {
+        let store = makeStore()
+        let historyStamp = now.addingTimeInterval(-RefreshSetting.backgroundHistoryInterval)
+        var value = ProviderSnapshot(
+            providerID: "devin",
+            displayName: "Devin",
+            lines: [.progress(label: "Weekly quota", used: 40, limit: 100, format: .percent)],
+            refreshedAt: historyStamp,
+            usageHistory: ProviderUsageHistory(series: DailyUsageSeries(daily: []))
+        )
+        value.historyRefreshedAt = historyStamp
+        value.quotaRefreshedAt = now
+        store.snapshots["devin"] = value
+        XCTAssertNil(store.stalenessHint(for: "devin"))
+
+        value.quotaRefreshedAt = now.addingTimeInterval(-WidgetDataStore.stalenessThreshold)
+        store.snapshots["devin"] = value
+        XCTAssertEqual(store.stalenessHint(for: "devin")?.tooltip, "Last updated 10m ago")
+    }
+
     /// The exact #582 scenario, end to end: a cached snapshot is on screen, the live refresh keeps
     /// failing, so the fossil persists — and is now labelled with its age instead of silently passing
     /// for current data.
@@ -149,19 +169,11 @@ final class StalenessLabelTests: XCTestCase {
 extension StalenessLabelTests {
     /// The staleness badge must never fire on a provider that is refreshing exactly as designed.
     ///
-    /// The periodic loop sleeps `backgroundInterval` with the popover closed — 15 minutes on battery or
-    /// in Low Power Mode. A threshold derived from the 5-minute panel-open interval therefore expired
-    /// mid-cycle and showed a false "Outdated" on healthy data.
-    func testStalenessThresholdCoversTheSlowestBackgroundCadence() {
+    /// A background all-provider check runs on the first regular tick after its deadline.
+    func testQuotaStalenessThresholdCoversTheSlowestBackgroundCadence() {
         XCTAssertGreaterThan(
             WidgetDataStore.stalenessThreshold,
-            RefreshSetting.backgroundInterval,
-            "a provider refreshed exactly `backgroundInterval` ago must not read as outdated"
-        )
-        XCTAssertGreaterThanOrEqual(
-            WidgetDataStore.stalenessThreshold,
-            RefreshSetting.interval * 2,
-            "the original panel-open guarantee must still hold"
+            RefreshSetting.backgroundAllMeterInterval + TimeInterval(RefreshSetting.onBatteryBackgroundMinutes * 60)
         )
     }
 }

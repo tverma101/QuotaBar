@@ -126,7 +126,9 @@ final class RefreshPacingRegressionTests: XCTestCase {
         XCTAssertFalse(AppContainer.runsAllMeterRefresh(
             fullScopePassPending: false,
             panelOpen: true,
-            quotaRefreshDue: false
+            quotaRefreshDue: false,
+            lastAllMeterCheckUptime: nil,
+            nowUptime: 100
         ))
     }
 
@@ -134,7 +136,36 @@ final class RefreshPacingRegressionTests: XCTestCase {
         XCTAssertTrue(AppContainer.runsAllMeterRefresh(
             fullScopePassPending: false,
             panelOpen: true,
-            quotaRefreshDue: true
+            quotaRefreshDue: true,
+            lastAllMeterCheckUptime: 40,
+            nowUptime: 100
+        ))
+    }
+
+    func testClosedPanelRefreshesUnpinnedMetersAtLaunchAndAtTheBackgroundDeadline() {
+        let lastAllMeterCheckUptime: TimeInterval = 100
+        let deadline = lastAllMeterCheckUptime + RefreshSetting.backgroundAllMeterInterval
+
+        XCTAssertTrue(AppContainer.runsAllMeterRefresh(
+            fullScopePassPending: false,
+            panelOpen: false,
+            quotaRefreshDue: true,
+            lastAllMeterCheckUptime: nil,
+            nowUptime: lastAllMeterCheckUptime
+        ))
+        XCTAssertFalse(AppContainer.runsAllMeterRefresh(
+            fullScopePassPending: false,
+            panelOpen: false,
+            quotaRefreshDue: true,
+            lastAllMeterCheckUptime: lastAllMeterCheckUptime,
+            nowUptime: deadline - 1
+        ))
+        XCTAssertTrue(AppContainer.runsAllMeterRefresh(
+            fullScopePassPending: false,
+            panelOpen: false,
+            quotaRefreshDue: true,
+            lastAllMeterCheckUptime: lastAllMeterCheckUptime,
+            nowUptime: deadline
         ))
     }
 
