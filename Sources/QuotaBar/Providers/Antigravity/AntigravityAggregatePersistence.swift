@@ -9,7 +9,10 @@ import Foundation
 /// like the in-memory cache path. The step timestamp index is the only excluded state; a scan
 /// rebuilds it from SQLite the first time it needs to resolve undated rows.
 enum AntigravityAggregatePersistence {
-    static let schema = 1
+    // v2: the oversized-row projection reads in 512-byte chunks, so records produced under the old
+    // 4 KiB chunk reader's read-budget refusals are suspect. Keep schema-1 records that never hit a
+    // refused oversized row; the rest rescan for real instead of replaying a truncated history.
+    static let schema = 2
     /// Refuse to cache pathological histories that would dominate the log-scan-cache directory.
     static let maximumRecordBytes = 64 * 1_024 * 1_024
     private static let mutationLock = NSLock()
@@ -37,6 +40,7 @@ enum AntigravityAggregatePersistence {
             guard let data = try? Data(contentsOf: fileURL(path: path)),
                   let record = try? decoder.decode(Record.self, from: data),
                   record.schema == schema
+                      || (record.schema == 1 && record.cache.oversizedTimestamps.isEmpty)
             else { return nil }
             return record
         }

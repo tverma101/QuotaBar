@@ -107,7 +107,13 @@ public enum ScanWorkerCommand {
                 // child was asked to fold so a narrow batch pays only its own credential reads.
                 var providerIdentityKeys = assembly.providerIdentityKeys
                 for providerID in options.providerIDs {
-                    providerIdentityKeys[providerID] = await assembly.providerIdentityKey(for: providerID)
+                    // Antigravity history is machine-local; a fold cannot resolve the quota
+                    // account. Stamp the unresolved sentinel rather than probing Keychain: the
+                    // store treats a missing key as "no fence", so nil would leave a stale stamped
+                    // entry unfenced while the sentinel keeps the read-side protection.
+                    providerIdentityKeys[providerID] = providerID == "antigravity"
+                        ? AntigravityAuthStore.unresolvedCacheIdentityKey
+                        : await assembly.providerIdentityKey(for: providerID)
                 }
                 let dataStore = WidgetDataStore(
                     registry: assembly.registry,
@@ -140,12 +146,21 @@ public enum ScanWorkerCommand {
                 response = Response(
                     schema: schemaName,
                     snapshots: options.providerIDs.reduce(into: [:]) { partial, id in
-                        if let snapshot = dataStore.snapshots[id] { partial[id] = snapshot }
+                        guard let snapshot = dataStore.snapshots[id] else { return }
+                        // The standalone fold is explicitly history-only: even a snapshot stamped
+                        // with the matching unresolved sentinel may carry quota a prior live
+                        // request measured, so the response redacts it without touching disk.
+                        partial[id] = id == "antigravity"
+                            ? WidgetDataStore.snapshotByClearingQuotaState(snapshot)
+                            : snapshot
                     },
                     errors: options.providerIDs.reduce(into: [:]) { partial, id in
                         if let error = dataStore.providerErrors[id] { partial[id] = error }
                     },
                     identityKeys: options.providerIDs.reduce(into: [:]) { partial, id in
+                        // Antigravity's fold can never prove which Google account owns the cached
+                        // quota, so the worker must not advertise one in either mode.
+                        guard id != "antigravity" else { return }
                         if let key = providerIdentityKeys[id] { partial[id] = key }
                     }
                 )
@@ -203,10 +218,13 @@ public enum ScanWorkerCommand {
             let (id, snapshot, identity) = result
             if let snapshot {
                 response.snapshots[id] = snapshot
-                if let identity {
-                    response.identityKeys[id] = identity
-                } else {
-                    response.identityKeys[id] = await defaultIdentityKey(id)
+                // Antigravity history is machine-local; a fold cannot resolve the quota account.
+                if id != "antigravity" {
+                    if let identity {
+                        response.identityKeys[id] = identity
+                    } else {
+                        response.identityKeys[id] = await defaultIdentityKey(id)
+                    }
                 }
             } else {
                 response.errors[id] = "Accounting refresh timed out"
