@@ -96,9 +96,9 @@ final class AntigravityT3CredentialTests: XCTestCase {
         XCTAssertEqual(AntigravityT3Support.credentialFiles(home: home), [])
     }
 
-    /// Production history is the native store only: config parity roots and T3 profiles are valid
-    /// fixtures for their own tests but are never discovered for this app's usage.
-    func testScannerDefaultDiscoveryIncludesOnlyTheNativeRoot() throws {
+    /// Production history follows every local Antigravity conversation store: the native app,
+    /// compatible client roots, config parity roots, and T3 Code's private instances.
+    func testScannerDefaultDiscoveryIncludesNativeConfigAndT3Roots() throws {
         let home = try makeHome()
         let geminiConversations = home
             .appendingPathComponent(".gemini/antigravity/conversations", isDirectory: true)
@@ -110,7 +110,14 @@ final class AntigravityT3CredentialTests: XCTestCase {
 
         let discovery = try AntigravityDbUsageScanner.discoverAllConversationDirectories(home: home)
         XCTAssertTrue(discovery.failures.isEmpty)
-        XCTAssertEqual(discovery.directories, [geminiConversations.resolvingSymlinksInPath().path])
+        let profileConversations = home
+            .appendingPathComponent(AntigravityT3Support.profilesRootSubpath, isDirectory: true)
+            .appendingPathComponent("aaa/antigravity-acp/conversations", isDirectory: true)
+        XCTAssertEqual(discovery.directories, [
+            geminiConversations.resolvingSymlinksInPath().path,
+            configConversations.resolvingSymlinksInPath().path,
+            profileConversations.resolvingSymlinksInPath().path
+        ].sorted())
     }
 
     func testCredentialFilesOrderMostRecentlyActiveFirst() throws {
@@ -134,6 +141,48 @@ final class AntigravityT3CredentialTests: XCTestCase {
         ])
         XCTAssertEqual(files.first?.deletingLastPathComponent().path, active.path)
         XCTAssertEqual(files.last?.deletingLastPathComponent().path, old.path)
+    }
+
+    func testDefaultCredentialPreferenceUsesNewerT3ConversationActivity() throws {
+        let home = try makeHome()
+        let nativeDirectory = home.appendingPathComponent(".gemini/antigravity/conversations", isDirectory: true)
+        try FileManager.default.createDirectory(at: nativeDirectory, withIntermediateDirectories: true)
+        let oldNative = nativeDirectory.appendingPathComponent("old.db")
+        try Data().write(to: oldNative)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSince1970: 1_000)],
+            ofItemAtPath: oldNative.path
+        )
+        let profile = try makeProfile(home: home, key: "aaa")
+        let activeT3 = profile.appendingPathComponent("conversations/active.db")
+        try Data().write(to: activeT3)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSince1970: 2_000)],
+            ofItemAtPath: activeT3.path
+        )
+
+        XCTAssertTrue(AntigravityProvider.defaultPrefersT3FileCredentials(home: home))
+    }
+
+    func testDefaultCredentialPreferenceKeepsNewerNativeActivityOnKeychain() throws {
+        let home = try makeHome()
+        let nativeDirectory = home.appendingPathComponent(".gemini/antigravity/conversations", isDirectory: true)
+        try FileManager.default.createDirectory(at: nativeDirectory, withIntermediateDirectories: true)
+        let activeNative = nativeDirectory.appendingPathComponent("active.db")
+        try Data().write(to: activeNative)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSince1970: 3_000)],
+            ofItemAtPath: activeNative.path
+        )
+        let profile = try makeProfile(home: home, key: "aaa")
+        let oldT3 = profile.appendingPathComponent("conversations/old.db")
+        try Data().write(to: oldT3)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSince1970: 2_000)],
+            ofItemAtPath: oldT3.path
+        )
+
+        XCTAssertFalse(AntigravityProvider.defaultPrefersT3FileCredentials(home: home))
     }
 
     // MARK: - Credential boundary
@@ -209,16 +258,19 @@ final class AntigravityT3CredentialTests: XCTestCase {
         keychain: KeychainAccessing,
         files: FakeFiles,
         credentialPaths: @escaping @Sendable () -> [URL],
-        http: RoutingHTTPClient
+        http: RoutingHTTPClient,
+        quotaSource: AntigravityProvider.QuotaSource = .legacyTestFixture,
+        preferT3Credentials: @escaping @Sendable () -> Bool = { false }
     ) -> AntigravityProvider {
         AntigravityProvider(
-            quotaSource: .legacyTestFixture,
+            quotaSource: quotaSource,
             authStore: AntigravityAuthStore(
                 keychain: keychain, files: files, fileCredentialPaths: credentialPaths
             ),
             usageClient: AntigravityUsageClient(lsHTTP: http, http: http),
             discovery: LanguageServerDiscovery(processRunner: EmptyProcessRunner()),
-            dbUsageScanner: AntigravityDbUsageScanner(conversationsDirectory: { "/nonexistent-antigravity-t3-test" })
+            dbUsageScanner: AntigravityDbUsageScanner(conversationsDirectory: { "/nonexistent-antigravity-t3-test" }),
+            preferT3Credentials: preferT3Credentials
         )
     }
 
@@ -243,7 +295,8 @@ final class AntigravityT3CredentialTests: XCTestCase {
         let files = FakeFiles([credentialPath: Self.credentialJSON()])
         let provider = makeProvider(
             keychain: T3BlockedKeychain(), files: files,
-            credentialPaths: { [URL(fileURLWithPath: credentialPath)] }, http: http
+            credentialPaths: { [URL(fileURLWithPath: credentialPath)] }, http: http,
+            quotaSource: .nativeApp
         )
 
         let snapshot = await ProviderRefreshContext.$scope.withValue(.menuBar) { await provider.refresh() }
@@ -262,6 +315,41 @@ final class AntigravityT3CredentialTests: XCTestCase {
         XCTAssertTrue(AntigravityUsageClient.clientUserAgent.hasPrefix("antigravity/hub/"))
         // The derived token is cached against the file credential for the next cycle.
         XCTAssertNotNil(files.files[AntigravityAuthStore.cachePath])
+    }
+
+    /// Regression for the live stale-meter failure: when T3's conversations are the active local
+    /// source, its file credential must win even though the older native Keychain sign-in still
+    /// successfully returns unused meters.
+    @MainActor
+    func testActiveT3CredentialIsPreferredOverReadableKeychain() async throws {
+        let http = RoutingHTTPClient { request in
+            if request.url.host == "oauth2.googleapis.com" {
+                return Self.ok(#"{"access_token":"file-access","expires_in":3599}"#)
+            }
+            if request.url.path == AntigravityUsageClient.quotaSummaryPath {
+                return Self.ok(Self.completeSummary)
+            }
+            if request.url.path == AntigravityUsageClient.loadCodeAssistPath {
+                return Self.ok(#"{"paidTier":{"id":"g1-ultra-lite-tier"}}"#)
+            }
+            return HTTPResponse(statusCode: 404, headers: [:], body: Data())
+        }
+        let token = #"{"token":{"access_token":"kc-access","expiry":"2099-01-01T00:00:00Z"}}"#
+        let credentialPath = "/fixture/profile/antigravity-acp/acp_token.json"
+        let files = FakeFiles([credentialPath: Self.credentialJSON()])
+        let provider = makeProvider(
+            keychain: FakeKeychain("go-keyring-base64:" + Data(token.utf8).base64EncodedString()),
+            files: files,
+            credentialPaths: { [URL(fileURLWithPath: credentialPath)] }, http: http,
+            quotaSource: .nativeApp,
+            preferT3Credentials: { true }
+        )
+
+        let snapshot = await ProviderRefreshContext.$scope.withValue(.menuBar) { await provider.refresh() }
+        XCTAssertEqual(snapshot.lines.map(\.label), ["Session", "Weekly", "Claude", "Claude Weekly"])
+        let summary = try XCTUnwrap(http.requests.first { $0.url.path == AntigravityUsageClient.quotaSummaryPath })
+        XCTAssertEqual(summary.headers["Authorization"], "Bearer file-access")
+        XCTAssertFalse(http.requests.contains { $0.headers["Authorization"] == "Bearer kc-access" })
     }
 
     @MainActor

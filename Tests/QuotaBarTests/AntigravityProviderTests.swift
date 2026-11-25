@@ -412,9 +412,9 @@ final class AntigravityProviderTests: XCTestCase {
         }
     }
 
-    /// Production quota comes only from the native app: a `language_server` binary outside the app
-    /// bundle (a T3/agy copy) is never the app, and a closed app with no saved sign-in yields no
-    /// quota, no endpoint calls, no credential-file lookup — only the sign-in message.
+    /// Production loopback quota still comes only from the native app: a `language_server` binary
+    /// outside the app bundle (a T3/agy copy) is never the app. With no saved or file-backed sign-in,
+    /// a closed app yields no endpoint calls — only the sign-in message.
     @MainActor
     func testNativeSourceIgnoresNonNativeProcessesAndAppClosed() async {
         for command in [
@@ -440,7 +440,7 @@ final class AntigravityProviderTests: XCTestCase {
             XCTAssertFalse(detected, "a non-native process is not the app: \(command)")
             let snapshot = await provider.refresh()
             XCTAssertTrue(http.requests.isEmpty, "native mode must not call loopback or Google endpoints")
-            XCTAssertEqual(fileLookups.withLock { $0 }, 0, "native mode never reads T3 credential files")
+            XCTAssertGreaterThan(fileLookups.withLock { $0 }, 0, "file-backed T3 sign-ins are part of the silent local probe")
             let text = snapshot.lines.compactMap { line -> String? in
                 guard case .badge(_, let text, _, _) = line else { return nil }
                 return text
@@ -496,7 +496,7 @@ final class AntigravityProviderTests: XCTestCase {
             routing.requests.allSatisfy { $0.url.host != "127.0.0.1" },
             "the saved-sign-in path never queries a loopback server"
         )
-        XCTAssertEqual(fileLookups.withLock { $0 }, 0, "native mode never reads T3 credential files")
+        XCTAssertGreaterThan(fileLookups.withLock { $0 }, 0, "the active-source probe considers file-backed T3 sign-ins")
         XCTAssertEqual(snapshot.plan, "Pro")
         let usedPercents = snapshot.lines.compactMap { line -> Double? in
             guard case .progress(_, let used, _, _, _, _, _, _) = line else { return nil }
@@ -507,8 +507,8 @@ final class AntigravityProviderTests: XCTestCase {
         XCTAssertEqual(usedPercents[1], 40, accuracy: 0.0001, "Weekly 40% used")
     }
 
-    /// macOS can refuse the saved-sign-in read without a grant: the card reports the actionable
-    /// permission error instead of silently trying credential files or endpoints.
+    /// macOS can refuse the saved-sign-in read without a grant. If no file-backed T3 sign-in can
+    /// serve quota instead, the card reports the actionable permission error.
     @MainActor
     func testNativeDeniedKeychainPermissionReportsActionableError() async {
         // The shared gate remembers the silent refusal; restore it so later fixtures read normally.
@@ -535,7 +535,7 @@ final class AntigravityProviderTests: XCTestCase {
         let snapshot = await provider.refresh()
         XCTAssertEqual(snapshot.errorCategory?.rawValue, "credential_access")
         XCTAssertTrue(http.requests.isEmpty, "a denied read must not fire endpoints")
-        XCTAssertEqual(fileLookups.withLock { $0 }, 0)
+        XCTAssertGreaterThan(fileLookups.withLock { $0 }, 0)
         let text = snapshot.lines.compactMap { line -> String? in
             guard case .badge(_, let text, _, _) = line else { return nil }
             return text

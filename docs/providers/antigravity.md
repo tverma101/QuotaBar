@@ -1,6 +1,6 @@
 # Antigravity
 
-Tracks pool quotas for Antigravity (Google's AI IDE) using the running Antigravity app's own sign-in.
+Tracks pool quotas for Antigravity (Google's AI IDE) using the Antigravity sign-in that is actively being used on this Mac.
 
 ## What it tracks
 
@@ -41,7 +41,8 @@ While a pool's rolling 5-hour window has no usage yet, that meter reads **Not st
 QuotaBar never asks for a token — it reads quota only from the running Antigravity app itself:
 
 - **Antigravity running and signed in** — QuotaBar talks to the app's own local language server (the `language_server` executable inside `/Applications/Antigravity.app`), the richest source and where the plan name comes from.
-- **App closed** — QuotaBar reads quota through the sign-in Antigravity already saved in your macOS Keychain (service `gemini`, account `antigravity`). If macOS asks permission, click **Refresh** on the card: **Allow** authorizes that one refresh, **Always Allow** also keeps background refreshes silent; the app can stay closed either way. QuotaBar never falls back to `agy` or another client's credentials. With no saved sign-in the card shows *Sign in to Antigravity once, then refresh QuotaBar.*
+- **T3 Code is the active Antigravity client** — QuotaBar reads the instance's existing `acp_token.json` read-only and refreshes it only through Google OAuth. T3 Code owns the file; QuotaBar never writes it. When both sources exist, QuotaBar prefers the credential whose local conversation store was active most recently, so an unused older sign-in cannot keep showing full meters.
+- **Otherwise, app closed** — QuotaBar reads quota through the sign-in Antigravity already saved in your macOS Keychain (service `gemini`, account `antigravity`). If macOS asks permission, click **Refresh** on the card: **Allow** authorizes that one refresh, **Always Allow** also keeps background refreshes silent; the app can stay closed either way. With no saved sign-in the card shows *Sign in to Antigravity once, then refresh QuotaBar.*
 
 Cached
 meters whose reported reset passed more than five minutes ago say **Awaiting Refresh** until current
@@ -57,9 +58,10 @@ distinguish an agent turn from one you typed, and it will not silently drop eith
 is simply what Antigravity's stores hold. If you don't want these rows counted, disable the provider;
 the meters keep their last-good values while it is off.
 
-QuotaBar reads generation token counts, including the fixed system prompt, only from the native
-app's `~/.gemini/antigravity/conversations/*.db` store — no other client's store counts as this
-app's usage. The spend scan does not read credentials from that store. QuotaBar estimates API-equivalent cost
+QuotaBar reads generation token counts, including the fixed system prompt, from local Antigravity
+conversation stores: the native app's `~/.gemini/antigravity*` stores, compatible local client roots,
+and T3 Code's private `~/.t3/userdata/providers/antigravity/*/antigravity-acp/conversations` stores.
+The spend scan does not read credentials from those stores. QuotaBar estimates API-equivalent cost
 using the shared [model pricing](../pricing.md). These are estimates, not subscription charges, and
 conversation content never leaves your Mac.
 
@@ -90,6 +92,10 @@ its whole database cache, and macOS memory pressure clears those database caches
 rows and their dates are rebuilt as one unit. QuotaBar also keeps private, per-database accounting
 checkpoints on this Mac so a missing source's last measured tokens survive memory pressure and restarts.
 The checkpoints contain model names, token counts, and timestamps, not conversation content.
+A first scan on a machine with many conversations is progressive: QuotaBar reads the most recently
+active databases first and keeps each finished database in its durable cache instead of holding the
+whole refresh hostage. Until the tail catches up, affected totals are explicitly shown as lower
+bounds rather than timing out the refresh.
 
 The transcript logs don't include token accounting, so they aren't used. QuotaBar opens Antigravity
 databases in SQLite read-only mode and never retries with read-write access; SQLite may still use WAL
@@ -133,7 +139,7 @@ Malformed or oversized records remain partial until corrected or until they age 
 
 ## Under the hood
 
-QuotaBar discovers only the `language_server` process inside the installed `/Applications/Antigravity.app` bundle and reads its CSRF token and listening ports — a same-named binary anywhere else is not the app. It asks the quota-summary endpoint first (`RetrieveUserQuotaSummary`) — the only endpoint that reports the merged pools and the weekly windows. Builds without it fall back to the legacy per-model endpoints (`GetUserStatus` / `GetCommandModelConfigs`), whose per-model quotas are merged into the two pools by keeping each pool's worst remaining fraction; those endpoints only know the 5-hour windows. The plan name prefers Antigravity's own `userTier` over the inherited Windsurf plan field. Spend history comes from the generation-accounting protobuf records in the native conversation database.
+QuotaBar discovers only the `language_server` process inside the installed `/Applications/Antigravity.app` bundle and reads its CSRF token and listening ports — a same-named binary anywhere else is not the app. It asks the quota-summary endpoint first (`RetrieveUserQuotaSummary`) — the only endpoint that reports the merged pools and the weekly windows. Builds without it fall back to the legacy per-model endpoints (`GetUserStatus` / `GetCommandModelConfigs`), whose per-model quotas are merged into the two pools by keeping each pool's worst remaining fraction; those endpoints only know the 5-hour windows. The plan name prefers Antigravity's own `userTier` over the inherited Windsurf plan field. Spend history comes from the generation-accounting protobuf records in the discovered local conversation databases, including T3 Code private instances.
 
 Thanks to [FelixIsaac](https://github.com/FelixIsaac) for identifying the conversation-database source and contributing the original SQLite/protobuf implementation in [issue #1120](https://github.com/robinebers/openusage/issues/1120) and [pull request #1058](https://github.com/robinebers/openusage/pull/1058).
 

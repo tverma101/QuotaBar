@@ -25,6 +25,12 @@ actor AntigravityDbUsageScanner {
     private let oversizedBlobReporter: UsageLogReadFailureReporter
     private let projectOversized: @Sendable (String, Int, Int) throws -> [UInt8]?
     private let checkpointURL: URL?
+    /// Wall-clock budget for the synchronous per-database part of one scan. Cold machines can have
+    /// hundreds of Antigravity conversation databases; unread databases are deferred to later passes
+    /// rather than holding the whole provider refresh until the hard deadline. Per-database cache
+    /// writes are durable, so every pass makes progress and warm scans normally finish far inside
+    /// this budget.
+    private let scanTimeBudget: TimeInterval
     private var scanCache: [String: CachedDatabase] = [:]
     private var checkpointFolds: [String: CachedCheckpointFold] = [:]
     private var sqliteSupportsSHA3Aggregate: Bool?
@@ -46,12 +52,14 @@ actor AntigravityDbUsageScanner {
         checkpointURL: URL? = nil,
         readFailureWarning: UsageLogReadFailureReporter.Warning? = nil,
         oversizedBlobWarning: UsageLogReadFailureReporter.Warning? = nil,
+        scanTimeBudget: TimeInterval = 20,
         projectOversized: @escaping @Sendable (String, Int, Int) throws -> [UInt8]? = {
             try AntigravityAccountingProjection.read(path: $0, index: $1, expectedBytes: $2)
         }
     ) {
         self.sqlite = sqlite
         self.projectOversized = projectOversized
+        self.scanTimeBudget = scanTimeBudget
         self.checkpointURL = checkpointURL ?? (conversationDiscovery == nil && conversationsDirectory == nil
             && conversationsDirectories == nil ? AntigravityHistoryCheckpoint.defaultURL : nil)
         if let conversationDiscovery {
@@ -87,33 +95,31 @@ actor AntigravityDbUsageScanner {
         try discoverAllConversationDirectories(home: FileManager.default.homeDirectoryForCurrentUser)
     }
 
-    /// Strict native scope: only the Antigravity app's own conversation store. A root that
-    /// resolves outside its native location (a planted symlink, for example) is reported as a
-    /// failure rather than followed — T3/agy/IDE stores are never production history.
     static func discoverAllConversationDirectories(home: URL) throws -> ConversationDirectoryDiscovery {
-        let path = home.appendingPathComponent(".gemini/antigravity/conversations", isDirectory: true)
-        let relative = URL(fileURLWithPath: home.resolvingSymlinksInPath().path)
-            .appendingPathComponent(".gemini/antigravity/conversations", isDirectory: true)
-        guard path.resolvingSymlinksInPath().path == relative.path else {
-            return ConversationDirectoryDiscovery(
-                directories: [],
-                failures: [path.path: "Antigravity conversation directory points outside its native location"]
-            )
+        let geminiRoot = home.appendingPathComponent(".gemini", isDirectory: true)
+        let base: ConversationDirectoryDiscovery
+        do {
+            base = try discoverConversationDirectories(in: geminiRoot)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            base = ConversationDirectoryDiscovery(directories: [], failures: [:])
+        }
+        var directories = Set(base.directories)
+        var failures = base.failures
+        let config = home.appendingPathComponent(".config/antigravity/conversations", isDirectory: true)
+        do {
+            let attributes = try FileManager.default.attributesOfItem(atPath: config.path)
+            if attributes[.type] as? FileAttributeType == .typeDirectory { directories.insert(config.path) }
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+        } catch {
+            failures[config.path] = error.localizedDescription
         }
         do {
-            let attributes = try FileManager.default.attributesOfItem(atPath: path.path)
-            guard attributes[.type] as? FileAttributeType == .typeDirectory else {
-                return ConversationDirectoryDiscovery(directories: [], failures: [:])
-            }
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            return ConversationDirectoryDiscovery(directories: [], failures: [:])
+            directories.formUnion(try AntigravityT3Support.conversationDirectories(home: home))
         } catch {
-            return ConversationDirectoryDiscovery(
-                directories: [],
-                failures: [path.path: error.localizedDescription]
-            )
+            failures[home.appendingPathComponent(AntigravityT3Support.profilesRootSubpath).path] = error.localizedDescription
         }
-        return ConversationDirectoryDiscovery(directories: [relative.path], failures: [:])
+        let canonical = Set(directories.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path })
+        return ConversationDirectoryDiscovery(directories: canonical.sorted(), failures: failures)
     }
 
     static func conversationDirectories(in geminiRoot: URL) throws -> [String] {
@@ -270,7 +276,28 @@ actor AntigravityDbUsageScanner {
         var oversizedPaths: Set<String> = []
         var hasUnknownIncompleteSource = !discoveryFailures.isEmpty
 
-        for path in paths {
+        // Scan the sources most likely to contain current usage first. The original lexical order
+        // could spend the whole refresh deadline in old conversations while the actively written
+        // database never got a first fold. Each finished database persists independently, so a
+        // budgeted pass is not lost work: later refreshes resume the remaining tail from disk.
+        let modificationDates = Dictionary(uniqueKeysWithValues: paths.map { path in
+            (path, ((try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date) ?? .distantPast)
+        })
+        let prioritizedPaths = paths.sorted { lhs, rhs in
+            let lhsDate = modificationDates[lhs] ?? .distantPast
+            let rhsDate = modificationDates[rhs] ?? .distantPast
+            return lhsDate == rhsDate ? lhs < rhs : lhsDate > rhsDate
+        }
+        var attemptedDatabaseScan = false
+        var deferredDatabaseScans = false
+        for path in prioritizedPaths {
+            if attemptedDatabaseScan,
+               Date().timeIntervalSince(scanStartedAt) >= scanTimeBudget {
+                deferredDatabaseScans = true
+                hasUnknownIncompleteSource = true
+                break
+            }
+            attemptedDatabaseScan = true
             guard !Task.isCancelled else {
                 return AntigravityDbUsageScanResult(scan: nil, hasReadFailures: false)
             }
@@ -457,6 +484,13 @@ actor AntigravityDbUsageScanner {
             representedPaths.insert(record.path)
             representedIdentities.insert(identity)
             hasUnknownIncompleteSource = true
+        }
+
+        if deferredDatabaseScans {
+            AppLog.debug(
+                LogTag.plugin("antigravity"),
+                "history scan deferred remaining conversation databases after \(Int(scanTimeBudget))s; durable per-database caches resume them on later passes"
+            )
         }
 
         if paths.isEmpty && databaseScans.isEmpty && failingPaths.isEmpty {

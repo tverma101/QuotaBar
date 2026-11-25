@@ -551,6 +551,33 @@ final class AntigravityDbUsageScannerTests: XCTestCase {
         XCTAssertEqual(result.series.daily.first?.totalTokens, supportedRoots.count * 15)
     }
 
+    func testBudgetedColdScanReadsNewestDatabaseFirstAndDefersTheTail() async throws {
+        let fixture = try makeDatabaseDirectory(fileNames: ["older.db", "newer.db"])
+        let older = fixture.url.appendingPathComponent("older.db").path
+        let newer = fixture.url.appendingPathComponent("newer.db").path
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-3_600)], ofItemAtPath: older)
+        try FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: newer)
+        let timestamp = UInt64(now.timeIntervalSince1970) - 3_600
+        let row = AntigravityFixtureRow(
+            index: 0,
+            blob: antigravityGenerationBlob(model: "gemini-3.6-flash", input: 10, output: 5, timestamp: timestamp)
+        )
+        let sqlite = AntigravityFakeSQLite(rowsByPath: [older: [row], newer: [row]])
+        let scanner = AntigravityDbUsageScanner(
+            sqlite: sqlite,
+            conversationsDirectory: { fixture.url.path },
+            scanTimeBudget: 0
+        )
+
+        let result = await scanner.scan(now: now, pricing: pricing)
+        let scan = try XCTUnwrap(result)
+
+        XCTAssertEqual(scan.series.daily.first?.totalTokens, 15,
+                       "a zero-length test budget scans only the first, most recently modified database")
+        XCTAssertEqual(scan.unmeasuredUsageDays, [DailyUsageAccumulator.dayKey(from: now)],
+                       "deferred databases must mark the result incomplete instead of looking fully scanned")
+    }
+
     func testScannerReadsModernGenerationTimestampsFromStepMetadata() async throws {
         let fixture = try makeDatabaseDirectory()
         let timestamp = UInt64(now.timeIntervalSince1970) - 3_600

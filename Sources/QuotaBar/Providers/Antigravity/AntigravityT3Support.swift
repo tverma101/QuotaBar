@@ -52,7 +52,19 @@ enum AntigravityT3Support {
             let credential = profile.appendingPathComponent(credentialFileName, isDirectory: false)
             guard fileManager.fileExists(atPath: credential.path) else { continue }
             let conversations = profile.appendingPathComponent("conversations", isDirectory: true)
-            let activity = (try? fileManager.attributesOfItem(atPath: conversations.path))?[.modificationDate] as? Date
+            var activity = (try? fileManager.attributesOfItem(atPath: conversations.path))?[.modificationDate] as? Date
+            if let names = try? fileManager.contentsOfDirectory(atPath: conversations.path) {
+                for name in names where name.hasSuffix(".db") {
+                    let path = conversations.appendingPathComponent(name).path
+                    guard let modified = (try? fileManager.attributesOfItem(atPath: path))?[.modificationDate] as? Date else { continue }
+                    if activity == nil || modified > activity! { activity = modified }
+                }
+            }
+            let summary = profile.appendingPathComponent("conversation_summaries.db").path
+            if let modified = (try? fileManager.attributesOfItem(atPath: summary))?[.modificationDate] as? Date,
+               activity == nil || modified > activity! {
+                activity = modified
+            }
             candidates.append((credential, activity ?? .distantPast))
         }
         return candidates.sorted { lhs, rhs in

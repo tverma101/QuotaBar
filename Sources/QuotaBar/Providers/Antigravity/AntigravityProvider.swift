@@ -7,8 +7,9 @@ import Foundation
 ///
 /// Probe order, best source first:
 /// 1. Antigravity language server (running app) — richest, gives the authoritative plan.
-/// 2. `agy` language server (running CLI).
-/// 3. Keychain token → Google Cloud Code (works with the app closed); refreshes via Google OAuth.
+/// 2. Cloud Code using the credential for the most recently active local Antigravity source:
+///    T3 Code's file credential when its private conversations are newer, otherwise the saved
+///    Keychain sign-in. Each credential refreshes only through Google OAuth.
 ///
 /// On each source, `RetrieveUserQuotaSummary` is tried first (the only endpoint reporting the merged
 /// pools and the weekly windows); builds without it fall back to the legacy per-model endpoints,
@@ -17,10 +18,10 @@ import Foundation
 final class AntigravityProvider: ProviderRuntime {
     let provider = Provider(id: "antigravity", displayName: "Antigravity", icon: .providerMark("antigravity"))
 
-    /// Which quota transport this provider may use. Production is `nativeApp` — quota comes only
-    /// from the running Antigravity app's own `language_server` process. `legacyTestFixture`
-    /// exists so the retained transport tests can still exercise the Cloud Code/T3 paths; no
-    /// production caller selects it.
+    /// Which quota transport this provider may use. Production is `nativeApp`: the running app's
+    /// exact `language_server` is authoritative when present, then Cloud Code uses the credential
+    /// belonging to the most recently active local Antigravity source. `legacyTestFixture` keeps
+    /// the older loopback transport exercisable in retained tests; no production caller selects it.
     enum QuotaSource {
         case nativeApp
         case legacyTestFixture
@@ -33,6 +34,7 @@ final class AntigravityProvider: ProviderRuntime {
     let dbUsageScanner: AntigravityDbUsageScanner
     let now: @Sendable () -> Date
     let pricing: @Sendable () async -> ModelPricing
+    let preferT3Credentials: @Sendable () -> Bool
 
     func unloadLocalAccountingCachesForMemoryPressure() async {
         await dbUsageScanner.unloadCachesForMemoryPressure()
@@ -69,6 +71,75 @@ final class AntigravityProvider: ProviderRuntime {
 
     private static let usageSourceNote = "From your Antigravity conversations"
 
+    /// Choose the credential that belongs to the Antigravity source actually writing usage on this
+    /// Mac. The native Keychain sign-in can otherwise keep "winning" while every recent conversation
+    /// is being written by T3 Code's private Antigravity instances, which makes refreshed quota look
+    /// stuck at the wrong account's unused meters.
+    nonisolated static func defaultPrefersT3FileCredentials(
+        home: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> Bool {
+        let t3Directories = (try? AntigravityT3Support.conversationDirectories(home: home)) ?? []
+        guard let t3Activity = latestConversationActivity(in: t3Directories, includeProfileSummary: true) else {
+            return false
+        }
+        let nativeActivity = latestConversationActivity(
+            in: nonT3ConversationDirectories(home: home),
+            includeProfileSummary: false
+        )
+        guard let nativeActivity else { return true }
+        return t3Activity > nativeActivity
+    }
+
+    nonisolated private static func nonT3ConversationDirectories(home: URL) -> [String] {
+        let fileManager = FileManager.default
+        var directories: [String] = []
+        let geminiRoot = home.appendingPathComponent(".gemini", isDirectory: true)
+        if let names = try? fileManager.contentsOfDirectory(atPath: geminiRoot.path) {
+            for name in names where name.hasPrefix("antigravity") {
+                let conversations = geminiRoot
+                    .appendingPathComponent(name, isDirectory: true)
+                    .appendingPathComponent("conversations", isDirectory: true)
+                var isDirectory: ObjCBool = false
+                if fileManager.fileExists(atPath: conversations.path, isDirectory: &isDirectory), isDirectory.boolValue {
+                    directories.append(conversations.path)
+                }
+            }
+        }
+        let config = home.appendingPathComponent(".config/antigravity/conversations", isDirectory: true)
+        var isDirectory: ObjCBool = false
+        if fileManager.fileExists(atPath: config.path, isDirectory: &isDirectory), isDirectory.boolValue {
+            directories.append(config.path)
+        }
+        return directories
+    }
+
+    nonisolated private static func latestConversationActivity(
+        in directories: [String],
+        includeProfileSummary: Bool
+    ) -> Date? {
+        let fileManager = FileManager.default
+        var latest: Date?
+        for path in directories {
+            let directory = URL(fileURLWithPath: path, isDirectory: true)
+            var candidates: [URL] = []
+            if let children = try? fileManager.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey]
+            ) {
+                candidates.append(contentsOf: children.filter { $0.pathExtension == "db" })
+            }
+            if includeProfileSummary {
+                candidates.append(directory.deletingLastPathComponent().appendingPathComponent("conversation_summaries.db"))
+            }
+            for candidate in candidates {
+                let values = try? candidate.resourceValues(forKeys: [.contentModificationDateKey])
+                guard let modified = values?.contentModificationDate else { continue }
+                if latest == nil || modified > latest! { latest = modified }
+            }
+        }
+        return latest
+    }
+
     init(
         quotaSource: QuotaSource = .nativeApp,
         authStore: AntigravityAuthStore = AntigravityAuthStore(),
@@ -76,7 +147,8 @@ final class AntigravityProvider: ProviderRuntime {
         discovery: LanguageServerDiscovery = LanguageServerDiscovery(),
         dbUsageScanner: AntigravityDbUsageScanner = AntigravityDbUsageScanner(),
         now: @escaping @Sendable () -> Date = Date.init,
-        pricing: @escaping @Sendable () async -> ModelPricing = { ModelPricingStore.shared.current() }
+        pricing: @escaping @Sendable () async -> ModelPricing = { ModelPricingStore.shared.current() },
+        preferT3Credentials: @escaping @Sendable () -> Bool = { AntigravityProvider.defaultPrefersT3FileCredentials() }
     ) {
         self.quotaSource = quotaSource
         self.authStore = authStore
@@ -85,6 +157,7 @@ final class AntigravityProvider: ProviderRuntime {
         self.dbUsageScanner = dbUsageScanner
         self.now = now
         self.pricing = pricing
+        self.preferT3Credentials = preferT3Credentials
     }
 
     var widgetDescriptors: [WidgetDescriptor] {
@@ -117,16 +190,19 @@ final class AntigravityProvider: ProviderRuntime {
     }
 
     func hasLocalCredentials() async -> Bool {
-        // Native quota comes from the running app's own language server, or from the app's saved
-        // macOS sign-in while it stays closed — never from T3, agy, or another client's credentials.
-        // Both checks are silent: process table + non-interactive Keychain read only.
+        // Production quota comes from the running app's own language server, the app's saved
+        // macOS sign-in, or T3 Code's file-backed Antigravity sign-in. All checks are silent:
+        // process table, non-interactive Keychain read, and local file metadata only.
         if quotaSource == .nativeApp {
             let discovery = self.discovery
             let options = nativeServerOptions
             if await loadOffMainActor({ discovery.discover(options) != nil }) { return true }
             let authStore = self.authStore
             return await loadOffMainActor {
-                authStore.cacheIdentityKeyForLaunch() != AntigravityAuthStore.unresolvedCacheIdentityKey
+                if authStore.cacheIdentityKeyForLaunch() != AntigravityAuthStore.unresolvedCacheIdentityKey {
+                    return true
+                }
+                return !authStore.loadFileCredentials().isEmpty
             }
         }
         // A running local server is an independent quota source. Discovery only inspects the local
@@ -351,8 +427,8 @@ final class AntigravityProvider: ProviderRuntime {
                 return result
             }
             try Task.checkCancellation()
-            let result = try await probeCloudCode(allowFileCredentials: false)
-            AppLog.debug(LogTag.plugin("antigravity"), "quota source: Antigravity saved sign-in")
+            let result = try await probeCloudCode(allowFileCredentials: true)
+            AppLog.debug(LogTag.plugin("antigravity"), "quota source: Antigravity Cloud Code credential")
             return result
         }
         let discovery = self.discovery

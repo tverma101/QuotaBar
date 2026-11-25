@@ -13,8 +13,10 @@ extension AntigravityProvider {
     }
 
     /// Called from `probe()` in AntigravityProvider.swift.
-    /// `allowFileCredentials` gates the T3 file-credential branch: the native source reads only the
-    /// app's own saved sign-in, so production never looks at another client's credential files.
+    /// `allowFileCredentials` gates the T3 file-credential branch. When both credential families are
+    /// present, the provider prefers the one whose local conversation stores are actively changing;
+    /// otherwise a stale native sign-in can keep returning unused quota while T3 Code writes all of
+    /// the user's actual Antigravity work.
     func probeCloudCode(allowFileCredentials: Bool) async throws -> StrategyResult {
         let authStore = self.authStore
         let keychainToken: AntigravityKeychainToken?
@@ -29,19 +31,42 @@ extension AntigravityProvider {
         }
         try Task.checkCancellation()
 
-        if let keychainToken {
-            return try await probeCloudCode(keychainToken: keychainToken)
+        var fileCredentials: [AntigravityFileCredential] = []
+        if allowFileCredentials {
+            fileCredentials = await loadOffMainActor { authStore.loadFileCredentials() }
+            try Task.checkCancellation()
+        }
+        var prefersT3 = false
+        if !fileCredentials.isEmpty {
+            let preferT3Credentials = self.preferT3Credentials
+            prefersT3 = await loadOffMainActor { preferT3Credentials() }
+        }
+        let preferFiles = !fileCredentials.isEmpty && prefersT3
+
+        if preferFiles {
+            do {
+                return try await probeCloudCode(fileCredentials: fileCredentials)
+            } catch let error as AntigravityError where error.allowsCredentialSourceFallback {
+                if let keychainToken {
+                    return try await probeCloudCode(keychainToken: keychainToken)
+                }
+                throw error
+            }
         }
 
-        // Keychain absent or blocked: T3 Code's private Antigravity instances keep file-based OAuth
-        // credentials that refresh without a Keychain grant, so a per-build cdhash change cannot
-        // strand quota while T3 Code is signed in. Only the legacy fixture path may consult them.
-        if allowFileCredentials {
-            let fileCredentials = await loadOffMainActor { authStore.loadFileCredentials() }
-            try Task.checkCancellation()
-            if !fileCredentials.isEmpty {
+        if let keychainToken {
+            guard !fileCredentials.isEmpty else {
+                return try await probeCloudCode(keychainToken: keychainToken)
+            }
+            do {
+                return try await probeCloudCode(keychainToken: keychainToken)
+            } catch let error as AntigravityError where error.allowsCredentialSourceFallback {
                 return try await probeCloudCode(fileCredentials: fileCredentials)
             }
+        }
+
+        if !fileCredentials.isEmpty {
+            return try await probeCloudCode(fileCredentials: fileCredentials)
         }
 
         // Proven logout invalidates the derived cache. A Keychain read failure deliberately leaves
@@ -449,6 +474,23 @@ extension AntigravityProvider {
             )
         case .unavailable:
             return .unavailable
+        }
+    }
+}
+
+private extension AntigravityError {
+    /// Failures that describe this credential/account rather than the network. Another local
+    /// Antigravity sign-in may still be the live account, so these may fall through to it. A
+    /// transient `.unavailable` does not fall through: substituting a different account's healthy
+    /// meter would make refreshed quota look fresh while belonging to the wrong source.
+    var allowsCredentialSourceFallback: Bool {
+        switch self {
+        case .unavailable:
+            return false
+        case .notSignedIn, .credentialStoreUnreadable, .credentialPermissionRequired,
+             .invalidCredentialData, .oauthClientConfigurationInvalid, .authExpired,
+             .accessDenied, .quotaEndpointUnavailable:
+            return true
         }
     }
 }
