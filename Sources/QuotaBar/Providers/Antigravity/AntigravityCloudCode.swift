@@ -43,6 +43,21 @@ extension AntigravityProvider {
         }
         let preferFiles = !fileCredentials.isEmpty && prefersT3
 
+        // T3 can hold several distinct Google sign-ins at once. Their conversations are already
+        // combined in local history, so probing only the newest profile can pair heavy combined
+        // usage with an untouched account's 100% meters. Probe every file sign-in and expose the
+        // most constrained value for each quota meter instead.
+        if fileCredentials.count > 1 && preferFiles {
+            do {
+                return try await probeCloudCode(fileCredentials: fileCredentials)
+            } catch let error as AntigravityError where error.allowsCredentialSourceFallback {
+                if let keychainToken {
+                    return try await probeCloudCode(keychainToken: keychainToken)
+                }
+                throw error
+            }
+        }
+
         if preferFiles {
             do {
                 return try await probeCloudCode(fileCredentials: fileCredentials)
@@ -183,42 +198,85 @@ extension AntigravityProvider {
 
     // MARK: T3 Code file credentials
 
-    /// Try each instance's credential, most recently active first. One instance's dead grant does not
-    /// prove the others are dead; a transient outage or a missing endpoint reads the same on every
-    /// instance, so those stop the loop and surface immediately.
+    /// Probe every file-backed sign-in and merge their quota meters. Distinct T3 instances are
+    /// distinct Google accounts, so the first successful account is not necessarily the account
+    /// whose usage dominates the combined local history. A dead grant does not hide healthy
+    /// accounts; a transient failure is returned only when no account can be read at all.
     private func probeCloudCode(fileCredentials: [AntigravityFileCredential]) async throws -> StrategyResult {
+        guard fileCredentials.count > 1 else {
+            if let credential = fileCredentials.first {
+                return try await probeCloudCode(fileCredential: credential, usePersistentTokenCache: true)
+            }
+            throw AntigravityError.notSignedIn
+        }
+
+        var results: [StrategyResult] = []
+        var successfulIdentityKeys: [String] = []
         var lastCredentialError: Error?
+        var lastTransientError: Error?
         for credential in fileCredentials {
             try Task.checkCancellation()
             do {
-                return try await probeCloudCode(fileCredential: credential)
+                results.append(try await probeCloudCode(fileCredential: credential, usePersistentTokenCache: false))
+                if let key = AntigravityAuthStore.cacheIdentityKey(forRefreshToken: credential.refreshToken) {
+                    successfulIdentityKeys.append(key)
+                }
             } catch is CancellationError {
                 throw CancellationError()
             } catch let error as AntigravityError {
                 switch error {
                 case .authExpired, .accessDenied, .oauthClientConfigurationInvalid, .notSignedIn:
                     lastCredentialError = error
+                case .unavailable, .quotaEndpointUnavailable:
+                    lastTransientError = error
                 default:
-                    throw error
+                    lastCredentialError = error
                 }
             }
         }
-        throw lastCredentialError ?? AntigravityError.notSignedIn
+        guard !results.isEmpty else {
+            throw lastTransientError ?? lastCredentialError ?? AntigravityError.notSignedIn
+        }
+        var merged = Self.mergeMostConstrainedQuota(results)
+        // The merged snapshot is not owned by whichever credential was probed last. Fence it with
+        // the stable set of contributing accounts so adding, removing, or rotating any sign-in
+        // invalidates old quota instead of silently reattributing it.
+        if !successfulIdentityKeys.isEmpty {
+            ProviderRefreshContext.cacheIdentityResult?.set(
+                "antigravity-multi-\(successfulIdentityKeys.sorted().joined(separator: "|"))"
+            )
+        }
+        if results.count < fileCredentials.count {
+            let partial = "Some local Antigravity sign-ins could not be read; quota may omit them."
+            merged.warning = [merged.warning, partial].compactMap { $0 }.joined(separator: " ")
+            merged.replacesPriorQuotaProgress = false
+        }
+        return merged
     }
 
     /// Same probe shape as the Keychain path, with two differences: the file holds only a refresh
     /// token (the derived cache is the sole access token to try first), and the refresh uses the
     /// instance's own OAuth client pair — a refresh token only refreshes with its issuing client.
-    private func probeCloudCode(fileCredential: AntigravityFileCredential) async throws -> StrategyResult {
+    private func probeCloudCode(
+        fileCredential: AntigravityFileCredential,
+        usePersistentTokenCache: Bool
+    ) async throws -> StrategyResult {
         let authStore = self.authStore
-        if let identityKey = AntigravityAuthStore.cacheIdentityKey(forRefreshToken: fileCredential.refreshToken) {
-            ProviderRefreshContext.cacheIdentityResult?.set(identityKey)
+        let memoryKey = AntigravityAuthStore.cacheIdentityKey(forRefreshToken: fileCredential.refreshToken)
+        if let memoryKey {
+            ProviderRefreshContext.cacheIdentityResult?.set(memoryKey)
         }
 
         var tokens: [AccessTokenAttempt] = []
-        if let cached = await loadOffMainActor({ authStore.loadCachedToken(matchingRefreshToken: fileCredential.refreshToken) }) {
-            try Task.checkCancellation()
-            tokens.append(AccessTokenAttempt(value: cached, isDerivedCache: true))
+        if usePersistentTokenCache {
+            if let cached = await loadOffMainActor({ authStore.loadCachedToken(matchingRefreshToken: fileCredential.refreshToken) }) {
+                try Task.checkCancellation()
+                tokens.append(AccessTokenAttempt(value: cached, isDerivedCache: true))
+            }
+        } else if let memoryKey,
+                  let cached = fileAccessTokenCache[memoryKey],
+                  cached.expiresAt.timeIntervalSince(now()) > AntigravityAuthStore.refreshBuffer {
+            tokens.append(AccessTokenAttempt(value: cached.token, isDerivedCache: true))
         }
         try Task.checkCancellation()
 
@@ -232,7 +290,11 @@ extension AntigravityProvider {
             case .authFailed:
                 sawAuthFailure = true
                 if attempt.isDerivedCache {
-                    await loadOffMainActor { authStore.discardCachedToken() }
+                    if usePersistentTokenCache {
+                        await loadOffMainActor { authStore.discardCachedToken() }
+                    } else if let memoryKey {
+                        fileAccessTokenCache.removeValue(forKey: memoryKey)
+                    }
                 }
             case .forbidden: sawForbidden = true
             case .notFound: sawNoQuotaEndpoint = true
@@ -250,15 +312,25 @@ extension AntigravityProvider {
             ) {
             case .refreshed(let accessToken, let expiresIn):
                 try Task.checkCancellation()
-                let cached = try await loadOffMainActor {
-                    try authStore.cacheToken(
-                        accessToken,
-                        expiresIn: expiresIn,
-                        matchingRefreshToken: fileCredential.refreshToken,
-                        revalidate: { authStore.loadFileCredential(atPath: fileCredential.sourcePath)?.refreshToken }
-                    )
+                if usePersistentTokenCache {
+                    let cached = try await loadOffMainActor {
+                        try authStore.cacheToken(
+                            accessToken,
+                            expiresIn: expiresIn,
+                            matchingRefreshToken: fileCredential.refreshToken,
+                            revalidate: { authStore.loadFileCredential(atPath: fileCredential.sourcePath)?.refreshToken }
+                        )
+                    }
+                    guard cached else { throw AntigravityError.authExpired }
+                } else {
+                    let sourceStillMatches = await loadOffMainActor {
+                        authStore.loadFileCredential(atPath: fileCredential.sourcePath)?.refreshToken == fileCredential.refreshToken
+                    }
+                    guard sourceStillMatches else { throw AntigravityError.authExpired }
+                    if let memoryKey {
+                        fileAccessTokenCache[memoryKey] = (accessToken, now().addingTimeInterval(expiresIn))
+                    }
                 }
-                guard cached else { throw AntigravityError.authExpired }
                 try Task.checkCancellation()
                 switch try await fetchCloudCode(token: accessToken) {
                 case .success(let result): return result

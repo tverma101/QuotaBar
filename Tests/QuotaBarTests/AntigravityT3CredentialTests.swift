@@ -249,6 +249,27 @@ final class AntigravityT3CredentialTests: XCTestCase {
     {"bucketId":"3p-weekly","remainingFraction":0.5}]}]}
     """
 
+    private static func summary(
+        session: Double,
+        weekly: Double,
+        claude: Double,
+        claudeWeekly: Double
+    ) -> String {
+        """
+        {"groups":[{"buckets":[
+            {"bucketId":"gemini-5h","remainingFraction":\(session)},
+            {"bucketId":"gemini-weekly","remainingFraction":\(weekly)},
+            {"bucketId":"3p-5h","remainingFraction":\(claude)},
+            {"bucketId":"3p-weekly","remainingFraction":\(claudeWeekly)}
+        ]}]}
+        """
+    }
+
+    private static func used(_ line: MetricLine?) -> Double? {
+        guard case .progress(_, let used, _, _, _, _, _, _)? = line else { return nil }
+        return used
+    }
+
     private static func ok(_ json: String) -> HTTPResponse {
         HTTPResponse(statusCode: 200, headers: [:], body: Data(json.utf8))
     }
@@ -365,16 +386,24 @@ final class AntigravityT3CredentialTests: XCTestCase {
         }
         let token = #"{"token":{"access_token":"kc-access","expiry":"2099-01-01T00:00:00Z"}}"#
         let credentialPath = "/fixture/profile/antigravity-acp/acp_token.json"
-        let files = FakeFiles([credentialPath: Self.credentialJSON()])
+        let secondCredentialPath = "/fixture/second/antigravity-acp/acp_token.json"
+        let files = FakeFiles([
+            credentialPath: Self.credentialJSON(),
+            secondCredentialPath: Self.credentialJSON(refresh: "second-refresh")
+        ])
         let provider = makeProvider(
             keychain: FakeKeychain("go-keyring-base64:" + Data(token.utf8).base64EncodedString()),
             files: files,
-            credentialPaths: { [URL(fileURLWithPath: credentialPath)] }, http: http
+            credentialPaths: {
+                [URL(fileURLWithPath: credentialPath), URL(fileURLWithPath: secondCredentialPath)]
+            },
+            http: http
         )
 
         let snapshot = await ProviderRefreshContext.$scope.withValue(.menuBar) { await provider.refresh() }
         XCTAssertEqual(snapshot.lines.map(\.label), ["Session", "Weekly", "Claude", "Claude Weekly"])
         XCTAssertFalse(http.requests.contains { $0.url.host == "oauth2.googleapis.com" })
+        XCTAssertFalse(http.requests.contains { $0.headers["Authorization"] == "Bearer file-access" })
         let summary = try XCTUnwrap(http.requests.first { $0.url.path == AntigravityUsageClient.quotaSummaryPath })
         XCTAssertEqual(summary.headers["Authorization"], "Bearer kc-access")
     }
@@ -390,6 +419,65 @@ final class AntigravityT3CredentialTests: XCTestCase {
         let snapshot = await ProviderRefreshContext.$scope.withValue(.menuBar) { await provider.refresh() }
         XCTAssertEqual(snapshot.errorCategory, .notLoggedIn)
         XCTAssertTrue(http.requests.isEmpty, "no credential means no network probe")
+    }
+
+    /// Regression for the live multi-account failure: T3 had several distinct Google sign-ins.
+    /// The newest/free account answered 100% remaining while the account that carried most local
+    /// history was materially depleted. Querying only the first active instance therefore paired
+    /// combined history with the wrong quota. Every file sign-in must be probed and the nearest
+    /// limit per meter must win.
+    @MainActor
+    func testMultipleFileSignInsUseTheMostConstrainedQuotaPerMeter() async throws {
+        let http = RoutingHTTPClient { request in
+            if request.url.host == "oauth2.googleapis.com" {
+                let form = String(decoding: request.body ?? Data(), as: UTF8.self)
+                if form.contains("refresh_token=free-refresh") {
+                    return Self.ok(#"{"access_token":"free-access","expires_in":3599}"#)
+                }
+                return Self.ok(#"{"access_token":"pro-access","expires_in":3599}"#)
+            }
+            if request.url.path == AntigravityUsageClient.loadCodeAssistPath {
+                if request.headers["Authorization"] == "Bearer pro-access" {
+                    return Self.ok(#"{"paidTier":{"id":"g1-pro-tier"}}"#)
+                }
+                return Self.ok(#"{"paidTier":{"id":"free-tier"}}"#)
+            }
+            if request.url.path == AntigravityUsageClient.quotaSummaryPath {
+                if request.headers["Authorization"] == "Bearer pro-access" {
+                    return Self.ok(Self.summary(session: 0.875, weekly: 0.75, claude: 1, claudeWeekly: 1))
+                }
+                return Self.ok(Self.summary(session: 1, weekly: 1, claude: 1, claudeWeekly: 1))
+            }
+            return HTTPResponse(statusCode: 404, headers: [:], body: Data())
+        }
+        let freePath = "/fixture/free/antigravity-acp/acp_token.json"
+        let proPath = "/fixture/pro/antigravity-acp/acp_token.json"
+        let files = FakeFiles([
+            freePath: Self.credentialJSON(refresh: "free-refresh"),
+            proPath: Self.credentialJSON(refresh: "pro-refresh")
+        ])
+        let provider = makeProvider(
+            keychain: T3BlockedKeychain(), files: files,
+            credentialPaths: { [URL(fileURLWithPath: freePath), URL(fileURLWithPath: proPath)] },
+            http: http,
+            quotaSource: .nativeApp,
+            preferT3Credentials: { true }
+        )
+
+        let snapshot = await ProviderRefreshContext.$scope.withValue(.menuBar) { await provider.refresh() }
+        XCTAssertEqual(Self.used(snapshot.line(label: "Session")) ?? -1, 12.5, accuracy: 0.001)
+        XCTAssertEqual(Self.used(snapshot.line(label: "Weekly")) ?? -1, 25, accuracy: 0.001)
+        XCTAssertEqual(Self.used(snapshot.line(label: "Claude")) ?? -1, 0, accuracy: 0.001)
+        XCTAssertEqual(Self.used(snapshot.line(label: "Claude Weekly")) ?? -1, 0, accuracy: 0.001)
+        XCTAssertEqual(snapshot.plan, "Pro")
+        XCTAssertEqual(http.requests.filter { $0.url.host == "oauth2.googleapis.com" }.count, 2)
+        XCTAssertNotNil(http.requests.first { $0.headers["Authorization"] == "Bearer free-access" })
+        XCTAssertNotNil(http.requests.first { $0.headers["Authorization"] == "Bearer pro-access" })
+        // Multi-sign-in probes must not fight over the single persistent derived-token slot. Their
+        // process-local access tokens are reused instead of refreshing every account every minute.
+        XCTAssertNil(files.files[AntigravityAuthStore.cachePath])
+        _ = await ProviderRefreshContext.$scope.withValue(.menuBar) { await provider.refresh() }
+        XCTAssertEqual(http.requests.filter { $0.url.host == "oauth2.googleapis.com" }.count, 2)
     }
 
     @MainActor
@@ -423,7 +511,7 @@ final class AntigravityT3CredentialTests: XCTestCase {
 
         let snapshot = await ProviderRefreshContext.$scope.withValue(.menuBar) { await provider.refresh() }
         XCTAssertEqual(snapshot.lines.map(\.label), ["Session", "Weekly", "Claude", "Claude Weekly"])
-        XCTAssertNil(snapshot.warning)
+        XCTAssertEqual(snapshot.warning, "Some local Antigravity sign-ins could not be read; quota may omit them.")
     }
 
     /// Ported from upstream openusage#1676: the hub identity is what makes Google report Argon and

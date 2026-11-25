@@ -35,6 +35,10 @@ final class AntigravityProvider: ProviderRuntime {
     let now: @Sendable () -> Date
     let pricing: @Sendable () async -> ModelPricing
     let preferT3Credentials: @Sendable () -> Bool
+    /// Process-local access tokens for additional T3 sign-ins. The persistent derived-token cache is
+    /// single-slot; using it for every account in a multi-sign-in probe would make the accounts evict
+    /// one another and trigger an OAuth refresh on every meter tick.
+    var fileAccessTokenCache: [String: (token: String, expiresAt: Date)] = [:]
 
     func unloadLocalAccountingCachesForMemoryPressure() async {
         await dbUsageScanner.unloadCachesForMemoryPressure()
@@ -410,6 +414,67 @@ final class AntigravityProvider: ProviderRuntime {
         var lines: [MetricLine]
         var replacesPriorQuotaProgress = true
         var warning: String?
+    }
+
+    /// Merge quota meters from distinct local Antigravity sign-ins. Their local history is already
+    /// combined on one card, so choosing only the newest instance can show a fresh account's 100%
+    /// meters beside another account's heavy usage. The most constrained value for each meter is the
+    /// nearest limit the user can actually hit; the plan comes from the result containing that meter.
+    nonisolated static func mergeMostConstrainedQuota(_ results: [StrategyResult]) -> StrategyResult {
+        guard results.count > 1 else { return results.first ?? StrategyResult(plan: nil, lines: []) }
+        var best: [String: (line: MetricLine, resultIndex: Int)] = [:]
+        var order: [String] = []
+        for (resultIndex, result) in results.enumerated() {
+            for line in result.lines where !line.isError {
+                if !order.contains(line.label) { order.append(line.label) }
+                guard case .progress(_, let used, let limit, _, _, _, _, _) = line else { continue }
+                if let existing = best[line.label],
+                   case .progress(_, let existingUsed, let existingLimit, _, _, _, _, _) = existing.line {
+                    let ratio = limit == 0 ? 0 : used / limit
+                    let existingRatio = existingLimit == 0 ? 0 : existingUsed / existingLimit
+                    if ratio <= existingRatio { continue }
+                }
+                best[line.label] = (line, resultIndex)
+            }
+        }
+        let canonical = [
+            AntigravityMetric.sessionLabel,
+            AntigravityMetric.weeklyLabel,
+            AntigravityMetric.argonWeeklyLabel,
+            AntigravityMetric.claudeLabel,
+            AntigravityMetric.claudeWeeklyLabel
+        ]
+        let labels = canonical.filter { best[$0] != nil } + order.filter {
+            best[$0] != nil && !canonical.contains($0)
+        }
+        let lines = labels.compactMap { best[$0]?.line }
+        // Prefer the plan attached to the Weekly row (the broadest window), then the most constrained
+        // row available. Distinct accounts can otherwise inherit the newest/free account's plan while
+        // displaying another account's depleted quota.
+        let planSource = best[AntigravityMetric.weeklyLabel]
+            ?? best.values.max { lhs, rhs in
+                func ratio(_ line: MetricLine) -> Double {
+                    guard case .progress(_, let used, let limit, _, _, _, _, _) = line, limit != 0 else { return 0 }
+                    return used / limit
+                }
+                return ratio(lhs.line) < ratio(rhs.line)
+            }
+        let coreLabels = [
+            AntigravityMetric.sessionLabel,
+            AntigravityMetric.weeklyLabel,
+            AntigravityMetric.claudeLabel,
+            AntigravityMetric.claudeWeeklyLabel
+        ]
+        // One sign-in can legitimately omit a pool another sign-in reports. Completeness is judged
+        // after the union, not per account, so a complete merged answer does not retain stale rows.
+        let mergedCoreIsComplete = coreLabels.allSatisfy { best[$0] != nil }
+        let warnings = results.compactMap(\.warning)
+        return StrategyResult(
+            plan: planSource.flatMap { results[$0.resultIndex].plan } ?? results.compactMap(\.plan).first,
+            lines: lines,
+            replacesPriorQuotaProgress: mergedCoreIsComplete && warnings.isEmpty,
+            warning: warnings.isEmpty ? nil : warnings.joined(separator: " ")
+        )
     }
 
     private func probe() async throws -> StrategyResult {

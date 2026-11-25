@@ -1,6 +1,6 @@
 # Antigravity
 
-Tracks pool quotas for Antigravity (Google's AI IDE) using the Antigravity sign-in that is actively being used on this Mac.
+Tracks pool quotas for Antigravity (Google's AI IDE) using the local Antigravity sign-ins on this Mac. When several T3 Code sign-ins exist, their local history is combined and each quota meter shows the most constrained account — the nearest limit you can actually hit.
 
 ## What it tracks
 
@@ -41,7 +41,7 @@ While a pool's rolling 5-hour window has no usage yet, that meter reads **Not st
 QuotaBar never asks for a token — it reads quota only from the running Antigravity app itself:
 
 - **Antigravity running and signed in** — QuotaBar talks to the app's own local language server (the `language_server` executable inside `/Applications/Antigravity.app`), the richest source and where the plan name comes from.
-- **T3 Code is the active Antigravity client** — QuotaBar reads the instance's existing `acp_token.json` read-only and refreshes it only through Google OAuth. T3 Code owns the file; QuotaBar never writes it. When both sources exist, QuotaBar prefers the credential whose local conversation store was active most recently, so an unused older sign-in cannot keep showing full meters.
+- **T3 Code is the active Antigravity client** — QuotaBar reads each instance's existing `acp_token.json` read-only and refreshes it only through Google OAuth. T3 Code owns the files; QuotaBar never writes them. When several T3 sign-ins exist, QuotaBar probes them all and keeps the most constrained value for each quota meter, so an unused newer sign-in cannot hide another account's depleted quota.
 - **Otherwise, app closed** — QuotaBar reads quota through the sign-in Antigravity already saved in your macOS Keychain (service `gemini`, account `antigravity`). If macOS asks permission, click **Refresh** on the card: **Allow** authorizes that one refresh, **Always Allow** also keeps background refreshes silent; the app can stay closed either way. With no saved sign-in the card shows *Sign in to Antigravity once, then refresh QuotaBar.*
 
 Cached
