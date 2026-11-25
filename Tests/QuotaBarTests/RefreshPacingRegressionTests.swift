@@ -9,7 +9,7 @@ import XCTest
 /// ceiling, the refresh loop's unpaced-full-pass wiring, and the pacer's disabled fast path.
 final class RefreshPacingRegressionTests: XCTestCase {
     /// The pacer's ceiling must follow the scope: 25% when the user is actively waiting (full scope —
-    /// panel open, manual refresh, CLI), 7.5% only for background menu-bar ticks. The regression was a
+    /// manual refresh, CLI), 7.5% only for background menu-bar ticks. The regression was a
     /// single hard-coded 0.075, which paced a ~40-100s cold fold into a >120s wall and tripped the
     /// provider deadline on every pass.
     func testTargetCPUFractionFollowsScope() {
@@ -114,7 +114,7 @@ final class RefreshPacingRegressionTests: XCTestCase {
         }
         XCTAssertFalse(
             loopWiredThrottle(scope: .full),
-            "full passes (panel open, manual refresh, external trigger) must run unpaced so cold folds finish inside the 120s deadline"
+            "full passes (manual refresh or external trigger) must run unpaced so cold folds finish inside the 120s deadline"
         )
         XCTAssertTrue(
             loopWiredThrottle(scope: .menuBar),
@@ -122,17 +122,31 @@ final class RefreshPacingRegressionTests: XCTestCase {
         )
     }
 
+    func testPanelOpenAloneDoesNotStartAnAllProviderMeterPass() {
+        XCTAssertFalse(AppContainer.runsAllMeterRefresh(
+            fullScopePassPending: false,
+            panelOpen: true,
+            quotaRefreshDue: false
+        ))
+    }
+
+    func testOpenPanelMeterDeadlineStillRefreshesAllVisibleCards() {
+        XCTAssertTrue(AppContainer.runsAllMeterRefresh(
+            fullScopePassPending: false,
+            panelOpen: true,
+            quotaRefreshDue: true
+        ))
+    }
+
     func testLedgerAccountingWorkIsPriorityDuringTriggerCooldown() {
         XCTAssertTrue(AppContainer.hasPriorityRefreshPass(
             quotaRefreshDue: false,
-            panelPassPending: false,
             fullScopePassPending: false,
             historyAccountingPassPending: false,
             localAccountingPassPending: true
         ))
         XCTAssertFalse(AppContainer.hasPriorityRefreshPass(
             quotaRefreshDue: false,
-            panelPassPending: false,
             fullScopePassPending: false,
             historyAccountingPassPending: false,
             localAccountingPassPending: false

@@ -124,7 +124,7 @@ final class WidgetDataStore {
     /// part of the key: a new Refresh Now must not join work whose Keychain prompt budget it superseded.
     ///
     /// Keyed rather than a single slot: a non-forced batch (the periodic tick, a CodexRouter ledger wake)
-    /// routinely overlaps a forced one (panel open), and it finishes first because it is nearly all cache
+    /// routinely overlaps a forced one (manual or panel-visible), and it finishes first because it is nearly all cache
     /// hits. With one slot the fast batch's completion cleared the *forced* batch's registration while that
     /// batch was still running, so the next popover open saw an empty slot and re-fetched every provider
     /// — double API calls, double subprocesses, a second full parse of the JSONL corpus, and a spinner for

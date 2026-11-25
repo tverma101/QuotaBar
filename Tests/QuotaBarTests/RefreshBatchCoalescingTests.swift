@@ -378,7 +378,7 @@ final class RefreshBatchCoalescingTests: XCTestCase {
     /// A different-signature batch must not un-register one that is still running.
     ///
     /// The registration was a single slot. The periodic tick (non-forced) routinely overlaps a forced
-    /// panel-open batch and finishes first, because a non-forced caller *skips* providers already in
+    /// panel-sized batch and finishes first, because a non-forced caller *skips* providers already in
     /// flight — its completion then cleared the forced batch's registration while that batch was still
     /// fetching. The next popover open saw an empty slot, started a second batch, and re-fetched every
     /// provider: double API calls, a second full parse of the JSONL corpus, and a spinner for the sum of

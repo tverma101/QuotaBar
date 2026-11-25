@@ -44,7 +44,7 @@ struct ProviderSnapshot: Hashable, Sendable, Codable {
     /// `.panelAccounting`) produces a snapshot whose *history* is fresh but whose meters were
     /// recovered from the previous snapshot by the store's merge; stamping that merge with a fresh
     /// `refreshedAt` alone let closed-panel ledger wakes (one per routed turn) keep re-vouching for
-    /// meters the live API had not answered in hours, so panel-open full passes cache-hit forever
+    /// meters the live API had not answered in hours, so panel-visible full passes cache-hit forever
     /// and the subscription usage meters never updated. The cache's freshness gate reads the OLDER
     /// of this stamp and `refreshedAt`, so a recovered-meter snapshot goes stale for every scope the
     /// moment its meter stamp ages out, while genuinely fresh work in the same snapshot still

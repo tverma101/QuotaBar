@@ -2,7 +2,7 @@ import Foundation
 import os
 
 /// The refresh loop's between-passes wait: waits for the remaining time to its quota deadline, but
-/// wakes early when a relevant provider, panel, ledger, or external-trigger change lands — including
+/// wakes early when a relevant provider, ledger, or external-trigger change lands — including
 /// changes posted *during* a pass.
 ///
 /// The bug this replaces: the loop used to subscribe to
@@ -14,7 +14,7 @@ import os
 /// Here the subscription is installed once, synchronously, in `init` — before the loop's first pass.
 /// The stream uses `.bufferingNewest(1)` only as a wake token; a locked set separately retains every
 /// distinct notification kind while the loop is busy. Repeats coalesce, but a provider toggle cannot
-/// overwrite a ledger append or panel transition.
+/// overwrite a ledger append.
 ///
 /// Additional names (e.g. CodexRouter ledger appends while the panel is open) share the same signal so
 /// spend tiles refresh within about a second of a routed turn without shortening the idle cadence.
@@ -32,7 +32,7 @@ final class RefreshWakeSignal {
     private let center: NotificationCenter
     /// Keep one pending copy of each cause while the refresh loop is busy. The stream is only a wake
     /// token; buffering every ledger event would queue redundant scans, while buffering only the newest
-    /// event could erase a distinct provider toggle or panel transition.
+    /// event could erase a distinct provider toggle.
     private let pendingNotificationNames = OSAllocatedUnfairLock(initialState: Set<String>())
     /// A skipped refresh carries work that must be re-queued after its conflicting provider task ends.
     /// Like notification causes, these requests survive while the scheduler is busy and coalesce by

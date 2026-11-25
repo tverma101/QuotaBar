@@ -8,7 +8,7 @@ enum ProviderRefreshContext {
     ///   Antigravity, Grok). `WidgetDataStore.refreshAll` also limits the pass to pinned
     ///   providers (plus notification-relevant ones when quota alerts are on). Default for
     ///   background ticks while the popover is closed.
-    /// - `panelMeters`: the panel-open pass's fast first phase — the same meters-only work as
+    /// - `panelMeters`: the dashboard-wide meter phase — the same meters-only work as
     ///   `menuBar`, but for every enabled provider so the whole dashboard's meters land in
     ///   seconds instead of trailing the slowest local fold. `WidgetDataStore.refreshAll` does
     ///   not narrow the provider set.
@@ -19,10 +19,10 @@ enum ProviderRefreshContext {
     ///   Codex source is enabled, folding them WITHOUT re-reading live quota APIs — re-reading those
     ///   on every routed turn is the burn the old panel-open-only watcher suppression existed to prevent.
     ///   Paced like `menuBar` and skips catalogue discovery. Remote-only providers never run.
-    /// - `panelAccounting`: the panel-open full-history phase — local folds every enabled
-    ///   history-exporting provider needs, without re-reading live quota APIs. Runs on panel open,
+    /// - `panelAccounting`: the dashboard full-history phase — local folds every enabled
+    ///   history-exporting provider needs, without re-reading live quota APIs. Runs for
     ///   full refresh requests, visible retry follow-up, and the separate five-minute history deadline,
-    ///   not on every meter tick.
+    ///   not on every meter tick or panel open.
     ///   The store's merge recovers the meters onto the fresh history. Scheduler-owned panel accounting
     ///   runs unpaced; a visible manual retry opts into the interactive CPU pacer.
     enum Scope: Sendable, Equatable, Hashable {
@@ -96,7 +96,7 @@ enum ProviderRefreshContext {
     @TaskLocal static var scope: Scope = .full
     /// Refresh entry points opt into the process-wide CPU allowance when appropriate: background
     /// menu-bar ticks use the 7.5% budget, while explicit full-history reads and visible-retry recovery
-    /// use the 25% interactive budget. The panel-open periodic loop can opt out to meet provider deadlines.
+    /// use the 25% interactive budget. The periodic loop can opt out to meet provider deadlines.
     /// Focused unit tests stay unthrottled unless they explicitly measure the budget.
     @TaskLocal static var accountingCPUThrottleEnabled = false
     /// Silent recovery for an interrupted user retry has no Keychain permission, but its local work
@@ -255,7 +255,7 @@ final class KeychainReadCancellationToken: @unchecked Sendable {
 }
 
 /// Run an explicit full-history refresh under the interactive CPU allowance. Keep forced refresh
-/// entry points in views/settings on the same path as manual-refresh reads; the panel-open periodic
+/// entry points in views/settings on the same path as manual-refresh reads; the periodic
 /// loop chooses its own pacing based on the provider deadline.
 func withThrottledFullAccounting<T: Sendable>(
     _ operation: @Sendable () async throws -> T

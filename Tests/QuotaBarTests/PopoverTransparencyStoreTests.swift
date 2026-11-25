@@ -210,6 +210,23 @@ final class PopoverTransparencyStoreTests: XCTestCase {
         }
     }
 
+    func testPanelPresentationDoesNotPostARefreshWake() {
+        // The historical wake name is observed literally so this test still fails if the open edge
+        // regains a hidden refresh trigger. Presentation must remain snapshot-only; only the periodic
+        // loop's own deadlines may start provider work.
+        var posted = false
+        let observer = NotificationCenter.default.addObserver(
+            forName: Notification.Name("QuotaBar.PanelVisibilityDidChange"),
+            object: nil,
+            queue: nil
+        ) { _ in posted = true }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        makeStore("noRefreshWake").setPopoverShown(true)
+
+        XCTAssertFalse(posted, "opening the panel must not wake or schedule provider refreshes")
+    }
+
     func testPopoverShownIsNeverPersisted() {
         // popoverShown is runtime-transient like the egg: a fresh store (a relaunch) starts hidden.
         let defaults = makeDefaults("shownEphemeral")
