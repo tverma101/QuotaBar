@@ -4,6 +4,8 @@ import Foundation
 /// The existing peer-history merger combines each VM once, without replacing local quota state.
 @MainActor
 final class VMBoxUsageHistory {
+    private static let supportedProviders: Set<String> = ["zai", "antigravity", "claude", "codex"]
+
     static var defaultDirectory: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".local/share/vmbox/usage", isDirectory: true)
@@ -71,11 +73,12 @@ final class VMBoxUsageHistory {
                         }
                         return date
                     }
-                    let document = try decoder.decode(UsageHistoryDocument.self, from: data)
+                    var document = try decoder.decode(UsageHistoryDocument.self, from: data)
                     try document.validate()
                     guard document.deviceID.hasPrefix("vmbox-"), document.updatedAt <= now.addingTimeInterval(300) else {
                         throw CocoaError(.fileReadCorruptFile)
                     }
+                    document.providers = document.providers.filter { Self.supportedProviders.contains($0.key) }
                     cache[file] = Cached(stamp: stamp, document: document,
                                          metadata: try decoder.decode(Metadata.self, from: data))
                 }
@@ -103,7 +106,6 @@ final class VMBoxUsageHistory {
             document.providers = [:]
             document.identities = nil
             for (family, history) in cached.document.providers {
-                guard ["zai", "opencode", "antigravity", "claude", "codex"].contains(family) else { continue }
                 let targetIDs: [String]
                 if family == "claude" || family == "codex" {
                     guard let account = cached.metadata.vmboxAccounts?[family], !account.isEmpty else {

@@ -39,13 +39,28 @@ final class VMBoxUsageHistoryTests: XCTestCase {
     }
 
     func testDailyImportContainsNoInventedDollars() throws {
-        try write(providers: ["zai", "opencode", "antigravity"])
+        try write(providers: ["zai", "antigravity"])
         let result = VMBoxUsageHistory(directory: directory).load(identityKeys: [:],
-            providerIDs: ["zai", "opencode", "antigravity"], now: now)
+            providerIDs: ["zai", "antigravity"], now: now)
         XCTAssertEqual(result.documents.count, 1)
-        XCTAssertEqual(result.documents[0].providers.count, 3)
+        XCTAssertEqual(result.documents[0].providers.count, 2)
         XCTAssertEqual(result.documents[0].providers["zai"]?.series.daily.first?.totalTokens, 30)
         XCTAssertNil(result.documents[0].providers["zai"]?.series.daily.first?.costUSD)
+    }
+
+    func testOpenCodeHistoryAndWarningsAreExcludedFromVMUsage() throws {
+        let providerIDs: Set<String> = ["zai", "opencode", "opencode-go"]
+        try write(providers: providerIDs.sorted(), age: 600)
+        let reader = VMBoxUsageHistory(directory: directory)
+
+        let first = reader.load(identityKeys: [:], providerIDs: providerIDs, now: now)
+        XCTAssertEqual(first.documents.first?.providers.keys.sorted(), ["zai"])
+        XCTAssertEqual(first.warnings.keys.sorted(), ["zai"])
+
+        try Data("{invalid".utf8).write(to: directory.appendingPathComponent("vmbox-fixture.json"), options: .atomic)
+        let retained = reader.load(identityKeys: [:], providerIDs: providerIDs, now: now)
+        XCTAssertEqual(retained.documents, first.documents)
+        XCTAssertEqual(retained.warnings.keys.sorted(), ["zai"])
     }
 
     func testAccountScopedUsageOnlyGoesToMatchingCard() throws {

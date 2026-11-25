@@ -2,6 +2,7 @@
 
 Tracks your OpenCode-hosted usage — the **Go** subscription and the **Zen** pay-as-you-go gateway —
 from your OpenCode account plus OpenCode's own logs already on your Mac.
+VM Box receipts are excluded from OpenCode's usage history.
 
 ## What it tracks
 
