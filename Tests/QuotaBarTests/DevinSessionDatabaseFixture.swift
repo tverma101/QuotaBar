@@ -44,15 +44,29 @@ enum DevinSessionDatabaseFixture {
         )
     }
 
-    static func create(at url: URL, rows: [Row]) throws {
-        try insert(at: url, rows: rows, createTable: true)
+    /// `autoincrement` mirrors the real CLI table (`row_id INTEGER PRIMARY KEY AUTOINCREMENT`), the
+    /// guarantee the reader's incremental path depends on.
+    static func create(at url: URL, rows: [Row], autoincrement: Bool = false) throws {
+        try insert(at: url, rows: rows, createTable: true, autoincrement: autoincrement)
     }
 
     static func append(at url: URL, rows: [Row]) throws {
-        try insert(at: url, rows: rows, createTable: false)
+        try insert(at: url, rows: rows, createTable: false, autoincrement: false)
     }
 
-    private static func insert(at url: URL, rows: [Row], createTable: Bool) throws {
+    /// Runs raw SQL against the fixture, e.g. to delete a session's rows.
+    static func execute(at url: URL, _ sql: String) throws {
+        var db: OpaquePointer?
+        guard sqlite3_open(url.path, &db) == SQLITE_OK, let db else {
+            throw SQLiteError.queryFailed("Could not open Devin session fixture")
+        }
+        defer { sqlite3_close(db) }
+        guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else {
+            throw SQLiteError.queryFailed("Could not update Devin session fixture")
+        }
+    }
+
+    private static func insert(at url: URL, rows: [Row], createTable: Bool, autoincrement: Bool) throws {
         var db: OpaquePointer?
         guard sqlite3_open(url.path, &db) == SQLITE_OK, let db else {
             throw SQLiteError.queryFailed("Could not open Devin session fixture")
@@ -61,7 +75,7 @@ enum DevinSessionDatabaseFixture {
         if createTable {
             let schema = """
             CREATE TABLE message_nodes(
-                row_id INTEGER PRIMARY KEY,
+                row_id INTEGER PRIMARY KEY\(autoincrement ? " AUTOINCREMENT" : ""),
                 created_at INTEGER NOT NULL,
                 chat_message TEXT NOT NULL
             )

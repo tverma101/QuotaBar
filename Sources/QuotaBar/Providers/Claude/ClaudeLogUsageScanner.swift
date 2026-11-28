@@ -16,24 +16,26 @@ enum ClaudeLogUsageScanResult: Sendable {
 
 /// Account-scoped Claude cards share physical logs. Cache ownership metadata across those cards so
 /// each candidate session is classified once; nonmatching usage rows never enter the parse/fold cache.
-private actor ClaudeSessionOwnershipIndex {
-    static let shared = ClaudeSessionOwnershipIndex()
+actor ClaudeSessionOwnershipIndex {
+    static let shared = ClaudeSessionOwnershipIndex(store: .standard)
     private static let ownershipReadDiagnosticBase = "claude.session.ownership-read."
 
-    private struct CachedIdentity {
-        var size: Int
-        var mtime: Date
-        var attributeMtime: Date?
-        var organizationID: String?
-        var accountID: String?
-        var isAmbiguous: Bool
+    private let store: ClaudeSessionOwnershipStore?
+    private var entries: [String: ClaudeSessionOwnershipRecord] = [:]
+    private var hasLoaded = false
+    private var hasUnsavedEntries = false
+
+    /// `store` keeps answers across processes; nil keeps them in memory only.
+    init(store: ClaudeSessionOwnershipStore?) {
+        self.store = store
     }
 
-    private var entries: [String: CachedIdentity] = [:]
-
     func identity(for file: JSONLScanning.DiscoveredFile) -> ClaudeSessionOwnershipLookupResult {
-        if let cached = entries[file.path], cached.size == file.size,
-           cached.mtime == file.mtime, cached.attributeMtime == file.attributeMtime {
+        if !hasLoaded {
+            hasLoaded = true
+            entries = store?.load() ?? [:]
+        }
+        if let cached = entries[file.path], cached.matches(file) {
             DiagnosticGate.clearFailures(prefix: Self.failureDiagnosticPrefix(for: file.path))
             return .readable(
                 organizationID: cached.organizationID,
@@ -49,16 +51,24 @@ private actor ClaudeSessionOwnershipIndex {
             return .unreadable
         }
         DiagnosticGate.clearFailures(prefix: Self.failureDiagnosticPrefix(for: file.path))
-        entries[file.path] = CachedIdentity(
+        entries[file.path] = ClaudeSessionOwnershipRecord(
             size: file.size, mtime: file.mtime, attributeMtime: file.attributeMtime,
             organizationID: identity.organizationID, accountID: identity.accountID,
             isAmbiguous: identity.isAmbiguous
         )
+        hasUnsavedEntries = true
         return .readable(
             organizationID: identity.organizationID,
             accountID: identity.accountID,
             isAmbiguous: identity.isAmbiguous
         )
+    }
+
+    /// Persists answers learned since the last save, so the next worker process reuses them.
+    func saveIfNeeded() {
+        guard hasUnsavedEntries, let store else { return }
+        hasUnsavedEntries = false
+        store.save(entries)
     }
 
     private static func failureDiagnosticPrefix(for path: String) -> String {
@@ -670,6 +680,16 @@ actor ClaudeLogUsageScanner {
     /// in a bridge event or Desktop's account-and-organization-scoped session index; subagent files
     /// inherit their parent session's ownership. Keep this outside the shared parsed-entry cache.
     private func ownedUsageFiles(
+        _ files: [JSONLScanning.DiscoveredFile],
+        organizationID: String
+    ) async -> [JSONLScanning.DiscoveredFile]? {
+        let owned = await classifyOwnedUsageFiles(files, organizationID: organizationID)
+        // Keep what this pass learned for the next worker process, including after a partial pass.
+        await ClaudeSessionOwnershipIndex.shared.saveIfNeeded()
+        return owned
+    }
+
+    private func classifyOwnedUsageFiles(
         _ files: [JSONLScanning.DiscoveredFile],
         organizationID: String
     ) async -> [JSONLScanning.DiscoveredFile]? {

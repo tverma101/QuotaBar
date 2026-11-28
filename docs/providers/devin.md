@@ -21,6 +21,13 @@ session database (`~/.local/share/devin/cli/sessions.db`), which records every m
 ordinary `devin` sessions count without any export flag. The CLI writes a fresh row as a response
 streams; QuotaBar counts each call once.
 
+The database also holds every prompt and tool output, so it grows large. QuotaBar keeps a small private
+checkpoint of the metered calls it has already read and reads only newer rows on the next refresh.
+An unchanged database is not opened at all. If an older row disappeared, the schema changed, the file
+was replaced, or the checkpoint is more than a day old, QuotaBar reads the whole database again.
+The database is read the same way whether or not the Devin CLI is running, and QuotaBar never
+creates files beside it.
+
 When the database is missing or holds no metered calls, QuotaBar falls back to the ATIF transcript
 exports in `~/.local/share/devin/cli/transcripts` — only sessions launched with `devin --export`
 (or run through Devin Desktop) leave one there. The two sources are never added together. When

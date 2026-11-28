@@ -211,6 +211,19 @@ migration it combines them by message ID, preferring the newer copy so a turn co
 usage probe and Go cycle anchor use the same schema detection. Provider-reported zero cost stays
 zero, including free models; missing costs keep measured tokens with incomplete cost.
 
+An active OpenCode 2 database holds hundreds of megabytes of messages, so QuotaBar does not re-read
+the whole `session_message` table on every refresh. It keeps a small private checkpoint of every
+assistant turn in `~/Library/Application Support/QuotaBar/log-scan-cache/`. Each refresh then asks
+for only the turns OpenCode wrote since the last read. OpenCode stamps every write with an update
+time, and QuotaBar re-reads a 15-minute margin before that point. The same read also supplies the Go
+cycle anchor, so there is no separate anchor query. Before trusting the checkpoint, QuotaBar checks
+the table's row count and two sums against its own copy. A deleted turn (a revert or a deleted
+session), an imported or migrated turn with an older stamp, or a re-inserted turn changes those
+numbers, and the read starts over from the whole table. So does any schema change, a checkpoint
+older than a day, or a clock that moved backwards. A database still mid-migration re-reads its
+remaining legacy `message` rows on every refresh, as before. If the checkpointed read fails, QuotaBar
+logs it once and reads the whole table.
+
 QuotaBar reads the assistant-message `cost` and token fields from every `opencode*.db` in the data
 directory (stable is `opencode.db`, the preview line is `opencode-next.db` — all channels are unioned).
 The Go caps sum the `opencode-go` messages; the spend tiles and trend sum both `opencode-go` (Go) and

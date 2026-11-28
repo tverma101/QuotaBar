@@ -107,6 +107,21 @@ daily aggregate are mirrored to disk and validated against the database's file s
 process skips the SQLite read and protobuf decode entirely, and an appended database verifies its
 cached prefix and folds only the new rows.
 
+Each background pass starts a fresh scan worker, so anything not kept on disk is redone every pass.
+A few more small private files in the same directory keep that work from repeating:
+
+- Claude and Codex parse-cache records use a compact binary format that loads much faster than the
+  older property-list records. An older record is upgraded the next time it is read.
+- Claude remembers which account each session file belongs to, so a pass does not re-read the start
+  of every session file to decide which card it counts toward.
+- Codex remembers which account created each compressed `.jsonl.zst` archive, so a pass does not
+  run `zstd` on every archive in every Codex home.
+- Devin and OpenCode 2 keep a checkpoint of their usage database and read only the rows added or
+  changed since the last read.
+
+Each entry is tied to the exact file it came from. A changed file, a failed read, or a damaged cache
+file is read again from the source, and the database checkpoints also start over at least once a day.
+
 QuotaBar keeps the capped native Codex session tail and Claude append cache warm between scans so
 appends do not reparse unchanged history. The larger CodexRouter index stays warm while the panel is
 open. When the process crosses its memory budget or macOS reports memory pressure, QuotaBar saves

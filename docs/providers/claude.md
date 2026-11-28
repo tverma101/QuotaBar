@@ -103,6 +103,10 @@ Growing session files keep a small, bounded append cache so the next refresh rea
 Detected replacements, truncations, and rewrites are parsed again. Incomplete final lines are retried
 on the next append. Memory pressure releases the cached rows.
 
+Which account each session file belongs to is remembered on disk for that exact file revision, so a
+background pass does not re-read the start of every session file to decide which card it counts
+toward. A changed file is checked again.
+
 `GET https://api.anthropic.com/api/oauth/usage` with the selected OAuth token. Claude Code tokens refresh via `platform.claude.com/v1/oauth/token`; Claude Desktop tokens are read-only and must be renewed by Desktop itself. If a token is expired or revoked, QuotaBar retries with the next credential source before reporting an error.
 
 When the five-hour session window hasn't begun (the usage API reports no reset time), the Session row shows **Not started** on the trailing label; hover explains that the session begins after your first message. A reported reset time means the window is running, so the row always shows the countdown then — even when Anthropic's whole-percent numbers still read 0% because less than 1% has been used, which matches what Claude Code itself shows.

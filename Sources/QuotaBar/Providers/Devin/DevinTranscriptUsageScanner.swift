@@ -17,7 +17,7 @@ actor DevinTranscriptUsageScanner {
     private let transcriptsDirectory: URL
     private let sessionDatabase: URL
     private let scanner: IncrementalJSONLScanner<Entry>
-    private var sessionUsageReader = DevinSessionUsageReader()
+    private var sessionUsageReader: DevinSessionUsageReader
 
     private static let sharedScanner = IncrementalJSONLScanner<Entry>(
         retainResidentItems: false,
@@ -29,15 +29,24 @@ actor DevinTranscriptUsageScanner {
         await sharedScanner.flushPendingWrites()
     }
 
+    /// `sessionCheckpointDirectory` overrides where the session database checkpoint persists; by
+    /// default it lives beside the other scan caches (and is in-memory only under tests).
     init(
         transcriptsDirectory: URL = DevinTranscriptUsageScanner.defaultTranscriptsDirectory(),
-        incrementalScanner: IncrementalJSONLScanner<Entry>? = nil
+        incrementalScanner: IncrementalJSONLScanner<Entry>? = nil,
+        sessionCheckpointDirectory: URL? = nil,
+        now: @escaping @Sendable () -> Date = Date.init
     ) {
         self.transcriptsDirectory = transcriptsDirectory
-        self.sessionDatabase = transcriptsDirectory
+        let sessionDatabase = transcriptsDirectory
             .deletingLastPathComponent()
             .appendingPathComponent("sessions.db")
+        self.sessionDatabase = sessionDatabase
         self.scanner = incrementalScanner ?? Self.sharedScanner
+        let store = sessionCheckpointDirectory.map {
+            DevinSessionUsageCheckpointStore.located(in: $0, for: sessionDatabase)
+        } ?? DevinSessionUsageCheckpointStore.standard(for: sessionDatabase)
+        self.sessionUsageReader = DevinSessionUsageReader(store: store, now: now)
     }
 
     static func defaultTranscriptsDirectory(

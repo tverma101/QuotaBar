@@ -1358,10 +1358,13 @@ actor CodexLogUsageScanner {
     /// archives are read through the decompressor's prefix path, so the peek stays cheap.
     static func peekCreatorAccountID(path: String) -> String? {
         if path.hasSuffix(".zst") {
-            guard let prefix = ZstdDecompressor.shared.decompressPrefix(path: path, maxBytes: 16 * 1024) else {
-                return nil
+            // Each read of an archive spawns `zstd`; the creator of an unchanged archive is remembered.
+            return CodexArchiveCreatorCache.shared.creator(path: path) {
+                guard let prefix = ZstdDecompressor.shared.decompressPrefix(path: path, maxBytes: 16 * 1024) else {
+                    return nil
+                }
+                return peekCreatorAccountID(in: prefix).map(CodexArchiveCreatorCache.Peek.creator) ?? .noCreator
             }
-            return peekCreatorAccountID(in: prefix)
         }
         guard let handle = FileHandle(forReadingAtPath: path) else { return nil }
         defer { try? handle.close() }
@@ -1386,6 +1389,7 @@ actor CodexLogUsageScanner {
         to attribution: SharedAttribution
     ) -> [JSONLScanning.DiscoveredFile] {
         let prefix = attribution.home.trimmingTrailingSlashes + "/"
+        defer { CodexArchiveCreatorCache.shared.saveIfNeeded() }
         return files.filter { file in
             // Compare realpaths, not Foundation-resolved URLs: on this volume /var keeps its
             // spelling under `resolvingSymlinksInPath` while the enumerator's URLs come out as

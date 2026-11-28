@@ -476,7 +476,7 @@ actor JSONLScanCacheWriter {
         }
         guard let data,
               let record = JSONLAccountingWorkPacer.shared.perform({
-                  try? PropertyListDecoder().decode(JSONLScanCacheRecord<Item>.self, from: data)
+                  JSONLScanCacheRecordCodec.decode(data, as: Item.self, plistDecoder: PropertyListDecoder())?.record
               }),
               record.path == path,
               record.size == metadata.size,
@@ -511,6 +511,8 @@ actor JSONLScanCacheWriter {
         let recordDecoder = PropertyListDecoder()
         var files: [String: JSONLScanCachedFile<Item>] = [:]
         var invalid: [String: JSONLScanCacheFileMetadata] = [:]
+        var propertyListRecords: [String: JSONLScanCacheRecord<Item>] = [:]
+        let upgradesPropertyLists = JSONLScanCacheRecordCodec.usesBinaryLayout(Item.self)
         files.reserveCapacity(requested.count)
 
         try Self.withSharedLock(
@@ -526,9 +528,10 @@ actor JSONLScanCacheWriter {
                     invalid[path] = metadata
                     continue
                 }
-                guard let record = JSONLAccountingWorkPacer.shared.perform({
-                    try? recordDecoder.decode(JSONLScanCacheRecord<Item>.self, from: data)
+                guard let decoded = JSONLAccountingWorkPacer.shared.perform({
+                    JSONLScanCacheRecordCodec.decode(data, as: Item.self, plistDecoder: recordDecoder)
                 }),
+                case let record = decoded.record,
                 record.path == path,
                 record.size == metadata.size,
                 record.mtime == metadata.mtime,
@@ -536,6 +539,9 @@ actor JSONLScanCacheWriter {
                 else {
                     invalid[path] = metadata
                     continue
+                }
+                if decoded.isPropertyList, upgradesPropertyLists {
+                    propertyListRecords[metadata.recordFileName] = record
                 }
                 files[path] = JSONLScanCachedFile(
                     size: record.size,
@@ -545,7 +551,60 @@ actor JSONLScanCacheWriter {
                 )
             }
         }
+        if !propertyListRecords.isEmpty {
+            Self.upgradePropertyListRecords(propertyListRecords, persistence: persistence, identity: identity)
+        }
         return (files, invalid)
+    }
+
+    /// Rewrites property-list records of a binary-layout item type in that layout, so the next pass
+    /// decodes them quickly. Records are rewritten only when the source file is unchanged, and
+    /// untouched cache files would otherwise stay property lists forever. Each rewrite replaces an
+    /// immutable revision file with the same items in the new encoding, under the exclusive lock,
+    /// and only while the manifest still references that revision. A busy lock skips the upgrade
+    /// until a later pass; the property list stays readable meanwhile.
+    private nonisolated static func upgradePropertyListRecords<Item: Codable & Sendable>(
+        _ records: [String: JSONLScanCacheRecord<Item>],
+        persistence: JSONLScanCachePersistence,
+        identity: String
+    ) {
+        let diagnosticKey = "jsonl.cache.upgrade.\(persistence.namespace)"
+        let plistEncoder = PropertyListEncoder()
+        plistEncoder.outputFormat = .binary
+        do {
+            try withExclusiveLock(
+                at: JSONLScanCachePaths.lockURL(persistence: persistence, identity: identity),
+                nonblocking: true
+            ) {
+                let manifestURL = JSONLScanCachePaths.manifestURL(persistence: persistence, identity: identity)
+                guard let manifest = readManifest(at: manifestURL),
+                      manifest.formatVersion == JSONLScanCachePaths.formatVersion,
+                      manifest.schemaVersion == persistence.schemaVersion,
+                      manifest.identity == identity
+                else { return }
+                let recordsDirectory = JSONLScanCachePaths.recordsDirectory(persistence: persistence, identity: identity)
+                for (fileName, record) in records
+                    where manifest.files[record.path]?.recordFileName == fileName
+                {
+                    let data = try JSONLAccountingWorkPacer.shared.perform {
+                        try JSONLScanCacheRecordCodec.encode(record, plistEncoder: plistEncoder)
+                    }
+                    let url = recordsDirectory.appendingPathComponent(fileName)
+                    try writePrivate(data, to: url)
+                    try replaceHardLink(
+                        to: url,
+                        at: recordsDirectory.appendingPathComponent(JSONLScanCachePaths.recordFileName(path: record.path))
+                    )
+                }
+            }
+            DiagnosticGate.clearFailure(diagnosticKey)
+        } catch let error as POSIXError where error.code == .EWOULDBLOCK {
+            return
+        } catch {
+            DiagnosticGate.logOnce(for: diagnosticKey) {
+                AppLog.warn(.cache, "could not upgrade \(persistence.namespace) log parse cache records: \(error.localizedDescription)")
+            }
+        }
     }
 
     /// Removes identity directories that have not been read or written for longer than the retained scan

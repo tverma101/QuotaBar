@@ -129,19 +129,102 @@ enum OpenCodeDatabaseSQL {
         )
         SELECT json_group_array(json_array(
                  time_created,
-                 CASE
-                     WHEN tokens_absent_is_zero = 1 AND (tokens_type IS NULL OR tokens_type = 'null')
-                         AND (cost_type IS NULL OR cost_type = 'null') THEN 0
-                     WHEN cost_type IS NULL OR cost_type = 'null' THEN NULL
-                     WHEN cost_type IN ('integer','real') AND cost >= 0 THEN cost
-                     ELSE -1
-                 END,
+                 \(costSQL),
                  \(tokenTotalSQL),
                  model_id,
                  provider_id))
         FROM source;
         """
     }
+
+    /// One read of `OpenCodeSQLiteIncrementalRead`: four newline-separated values from a single
+    /// statement, so every part comes from the same database snapshot.
+    ///
+    /// 1. `PRAGMA schema_version`, which moves with any table or index change.
+    /// 2. `[count, sum(rowid), sum(time_updated % stampModulus), max(time_updated), changed]` over
+    ///    every v2 assistant row, where `changed` lists `[rowid, time_updated]` for the rows updated
+    ///    at or after `changedSinceMs` (all rows when it is nil).
+    /// 3. The hosted rows among `changed`, as `[time_created, cost, tokens, model, provider, rowid,
+    ///    anchorsGo]` — the data query's first five fields, with no window cutoff, so one stored copy
+    ///    serves every window.
+    /// 4. Mixed layouts only: the not-yet-migrated v1 rows inside the window (the data query's
+    ///    payload), then the v1 part of the Go anchor. These are re-read on every pass; the v1 table
+    ///    stops growing once OpenCode 2 runs.
+    ///
+    /// Newlines separate the parts because JSON text never holds a raw newline.
+    static func incrementalSQL(schema: OpenCodeDatabaseSchema, changedSinceMs: Int64?, cutoffMs: Int) -> String {
+        let changed = changedSinceMs.map { "time_updated >= \($0)" } ?? "1"
+        let hosted = v2Branch(
+            cutoffMs: nil,
+            providers: OpenCodeUsageScanner.hostedProviderIDs,
+            extraColumns: "rowid AS rid,",
+            extraCondition: changedSinceMs.map { "AND time_updated >= \($0)" } ?? ""
+        )
+        var ctes = ["hosted AS (\n\(hosted)\n)"]
+        var parts = [
+            "coalesce((SELECT schema_version FROM pragma_schema_version), '')",
+            """
+            (SELECT json_array(
+                        count(*),
+                        coalesce(sum(rowid), 0),
+                        coalesce(sum(time_updated % \(stampModulus)), 0),
+                        max(time_updated),
+                        json_group_array(json_array(rowid, time_updated)) FILTER (WHERE \(changed)))
+                 FROM session_message WHERE type = 'assistant')
+            """,
+            """
+            (SELECT json_group_array(json_array(
+                        time_created,
+                        \(costSQL),
+                        \(tokenTotalSQL),
+                        model_id,
+                        provider_id,
+                        rid,
+                        -- CASE, not a bare AND: a missing cost makes the AND NULL, not 0.
+                        CASE WHEN provider_id = '\(OpenCodeUsageScanner.goProviderID)'
+                                  AND cost_type IN ('integer','real') THEN 1 ELSE 0 END))
+                 FROM hosted)
+            """,
+        ]
+        if schema == .mixed {
+            let legacy = legacyBranch(
+                cutoffMs: cutoffMs,
+                providers: OpenCodeUsageScanner.hostedProviderIDs,
+                dedupe: true
+            )
+            ctes.append("legacy AS (\n\(legacy)\n)")
+            parts.append("""
+                (SELECT json_group_array(json_array(
+                            time_created, \(costSQL), \(tokenTotalSQL), model_id, provider_id))
+                     FROM legacy)
+                """)
+            // 'null', not '': the output's last line must not be empty, or trimming drops it.
+            parts.append("""
+                coalesce((SELECT MIN(time_created) FROM (\n\(legacyAnchorBranch)\n)), 'null')
+                """)
+        }
+        return """
+        WITH \(ctes.joined(separator: ",\n"))
+        SELECT \(parts.joined(separator: "\n    || char(10) || "));
+        """
+    }
+
+    /// `sum(time_updated)` could overflow SQLite's 64-bit sum on a very large table; summing each
+    /// value modulo this prime cannot (it would take billions of rows), and still moves when any
+    /// stamp moves.
+    static let stampModulus: Int64 = 1_000_000_007
+
+    /// The row's recorded cost: NULL when none was recorded, `-1` when the value is not a usable
+    /// cost (the parser drops it and marks dollar coverage incomplete).
+    private static let costSQL = """
+        CASE
+            WHEN tokens_absent_is_zero = 1 AND (tokens_type IS NULL OR tokens_type = 'null')
+                AND (cost_type IS NULL OR cost_type = 'null') THEN 0
+            WHEN cost_type IS NULL OR cost_type = 'null' THEN NULL
+            WHEN cost_type IN ('integer','real') AND cost >= 0 THEN cost
+            ELSE -1
+        END
+        """
 
     /// The earliest Go usage in the whole history — the monthly cycle anchor.
     ///
@@ -222,9 +305,15 @@ enum OpenCodeDatabaseSQL {
         return branches.joined(separator: "\n    UNION ALL\n")
     }
 
-    private static func v2Branch(cutoffMs: Int?, providers: [String]) -> String {
+    private static func v2Branch(
+        cutoffMs: Int?,
+        providers: [String],
+        extraColumns: String = "",
+        extraCondition: String = ""
+    ) -> String {
         """
         SELECT
+                   \(extraColumns)
                    time_created,
                    json_type(data,'$.cost') AS cost_type,
                    json_extract(data,'$.cost') AS cost,
@@ -248,6 +337,7 @@ enum OpenCodeDatabaseSQL {
         FROM session_message
         WHERE type = 'assistant'
           \(cutoffClause(cutoffMs))
+          \(extraCondition)
           AND json_valid(data)
           AND \(providerExpression(v2: true)) IN \(providerList(providers))
         """
@@ -329,17 +419,19 @@ enum OpenCodeDatabaseSQL {
             )
         }
         if schema.readsLegacy {
-            branches.append(
-                """
-                SELECT time_created FROM message
-                WHERE json_extract(data,'$.role') = 'assistant'
-                  AND json_valid(data)
-                  AND \(providerExpression(v2: false)) = '\(OpenCodeUsageScanner.goProviderID)'
-                  AND json_type(data,'$.cost') IN ('integer','real')
-                """
-            )
+            branches.append(legacyAnchorBranch)
         }
         return branches.joined(separator: "\n    UNION ALL\n")
+    }
+
+    private static var legacyAnchorBranch: String {
+        """
+        SELECT time_created FROM message
+        WHERE json_extract(data,'$.role') = 'assistant'
+          AND json_valid(data)
+          AND \(providerExpression(v2: false)) = '\(OpenCodeUsageScanner.goProviderID)'
+          AND json_type(data,'$.cost') IN ('integer','real')
+        """
     }
 
     /// The hosted provider id list, as a SQL literal list.

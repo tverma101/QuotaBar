@@ -935,7 +935,7 @@ actor IncrementalJSONLScanner<Item: Codable & Sendable> {
                         items: input.cached.items
                     )
                     let recordData = try JSONLAccountingWorkPacer.shared.perform(enabled: paceAccountingWork) {
-                        try encoder.encode(record)
+                        try JSONLScanCacheRecordCodec.encode(record, plistEncoder: encoder)
                     }
                     return (
                         input.path,

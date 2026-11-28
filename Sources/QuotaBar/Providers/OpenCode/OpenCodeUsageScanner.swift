@@ -102,10 +102,16 @@ struct OpenCodeUsageScanner: Sendable {
     /// (see `~/.hermes/tools/muse-opencode-go-bridge/`), so its `goal_usage_attribution`
     /// with `reported:true` is Go-billed. Empty by default; production wires real discovery.
     var museRoots: @Sendable () -> [URL]
+    /// Where OpenCode 2 databases keep their incremental-read checkpoints. Nil reads the whole
+    /// message table on every scan (tests); production passes `.standard`.
+    var sqliteCheckpoints: OpenCodeSQLiteCheckpointStore?
     private let readFailureReporter: UsageLogReadFailureReporter
 
     init(
-        sqlite: SQLiteAccessing = SQLiteCLIAccessor(),
+        // A whole-table read of an active OpenCode 2 database takes seconds; on a busy Mac with a
+        // cold page cache it outran the default deadline, so the checkpoint was never built. The
+        // provider refresh still bounds the scan.
+        sqlite: SQLiteAccessing = SQLiteCLIAccessor(queryTimeout: 15),
         databasePaths: @escaping @Sendable () throws -> [String] = OpenCodeUsageScanner.defaultDatabasePaths,
         claudeRoots: @escaping @Sendable () -> [URL] = { [] },
         claudeCacheIdentity: @escaping @Sendable () -> String = { ClaudeLogUsageScanner.parseSourceIdentity() },
@@ -113,6 +119,7 @@ struct OpenCodeUsageScanner: Sendable {
         hermesStateDBPath: @escaping @Sendable () throws -> String? = { nil },
         routerLedgerPaths: @escaping @Sendable () throws -> [String] = { [] },
         museRoots: @escaping @Sendable () -> [URL] = { [] },
+        sqliteCheckpoints: OpenCodeSQLiteCheckpointStore? = nil,
         readFailureWarning: UsageLogReadFailureReporter.Warning? = nil
     ) {
         self.sqlite = sqlite
@@ -123,6 +130,7 @@ struct OpenCodeUsageScanner: Sendable {
         self.hermesStateDBPath = hermesStateDBPath
         self.routerLedgerPaths = routerLedgerPaths
         self.museRoots = museRoots
+        self.sqliteCheckpoints = sqliteCheckpoints
         self.readFailureReporter = UsageLogReadFailureReporter(
             logTag: LogTag.plugin("opencode"),
             warning: readFailureWarning
@@ -523,6 +531,8 @@ struct OpenCodeUsageScanner: Sendable {
         var anchorMs: Double?
         var checked: Set<String> = []
         var failures: [String: String] = [:]
+        // Go anchors computed by an incremental read, per path (an inner nil: no Go usage).
+        var incrementalAnchors: [String: Double?] = [:]
 
         for path in paths {
             // sqlite3 is a synchronous subprocess (bounded to five seconds). A disable cannot stop the
@@ -530,6 +540,7 @@ struct OpenCodeUsageScanner: Sendable {
             guard !Task.isCancelled else { return nil }
             checked.insert(path)
             let schema: OpenCodeDatabaseSchema
+            var anchorMemoKey: String?
             do {
                 // Which message tables this database holds (OpenCode 1's `message`, OpenCode 2's
                 // `session_message`, or both while the v1→v2 migration runs). The probe is one
@@ -543,33 +554,68 @@ struct OpenCodeUsageScanner: Sendable {
                         AppLog.info(.refresh, "opencode database \(path) uses the \(layout) layout")
                     }
                 }
+                // Both keys are taken before any read, so a write during the read files its
+                // results under the older revision and the next pass reads again.
                 let memoKey = Self.sqliteRowsMemoKey(path: path, schema: schema, cutoffMs: cutoffMs)
+                anchorMemoKey = Self.goAnchorMemoKey(path: path, schema: schema)
                 if let memoKey, let memoRows = Self.cachedSqliteRows(key: memoKey) {
                     // The database did not change since the last pass: reuse the parsed rows
                     // (the query and the giant json_group_array payload dominate this stage).
+                    // The anchor stage below still runs; it has its own revision memo.
                     rows.append(contentsOf: memoRows)
-                    continue
+                } else {
+                    var parsedRows: [Row]?
+                    var readIncrementally = false
+                    if schema.readsV2, let checkpoints = sqliteCheckpoints {
+                        do {
+                            let result = try JSONLAccountingWorkPacer.shared.perform({
+                                try OpenCodeSQLiteIncrementalRead.read(
+                                    sqlite: sqlite,
+                                    path: path,
+                                    schema: schema,
+                                    cutoffMs: cutoffMs,
+                                    maximumTimestampMs: maximumTimestampMs,
+                                    now: now,
+                                    store: checkpoints
+                                )
+                            })
+                            readIncrementally = true
+                            parsedRows = result.rows
+                            incrementalAnchors[path] = .some(result.anchorMs)
+                            DiagnosticGate.clearFailure("opencode.sqlite.incremental.\(JSONLScanCachePaths.stableFingerprint(path))")
+                        } catch {
+                            guard !Task.isCancelled else { return nil }
+                            // The whole-table query below is the reference read; it reports its
+                            // own failure if the database itself is unreadable.
+                            DiagnosticGate.logOnce(for: "opencode.sqlite.incremental.\(JSONLScanCachePaths.stableFingerprint(path))") {
+                                AppLog.warn(LogTag.plugin("opencode"), "incremental usage read failed for \(path): \(error.localizedDescription) — reading the whole table")
+                            }
+                        }
+                    }
+                    if !readIncrementally {
+                        guard let json = try JSONLAccountingWorkPacer.shared.perform({
+                            try sqlite.queryValue(
+                                path: path,
+                                sql: OpenCodeDatabaseSQL.dataSQL(cutoffMs: cutoffMs, schema: schema)
+                            )
+                        }) else {
+                            failures[path] = "usage query returned no result"
+                            continue
+                        }
+                        guard !Task.isCancelled else { return nil }
+                        parsedRows = JSONLAccountingWorkPacer.shared.perform({
+                            Self.parseRows(json, maximumTimestampMs: maximumTimestampMs)
+                        })
+                    }
+                    guard let parsedRows else {
+                        failures[path] = "usage rows contain malformed accounting values"
+                        continue
+                    }
+                    if let memoKey {
+                        Self.storeSqliteRows(key: memoKey, rows: parsedRows)
+                    }
+                    rows.append(contentsOf: parsedRows)
                 }
-                guard let json = try JSONLAccountingWorkPacer.shared.perform({
-                    try sqlite.queryValue(
-                        path: path,
-                        sql: OpenCodeDatabaseSQL.dataSQL(cutoffMs: cutoffMs, schema: schema)
-                    )
-                }) else {
-                    failures[path] = "usage query returned no result"
-                    continue
-                }
-                guard !Task.isCancelled else { return nil }
-                guard let parsedRows = JSONLAccountingWorkPacer.shared.perform({
-                    Self.parseRows(json, maximumTimestampMs: maximumTimestampMs)
-                }) else {
-                    failures[path] = "usage rows contain malformed accounting values"
-                    continue
-                }
-                if let memoKey {
-                    Self.storeSqliteRows(key: memoKey, rows: parsedRows)
-                }
-                rows.append(contentsOf: parsedRows)
             } catch {
                 guard !Task.isCancelled else { return nil }
                 failures[path] = error.localizedDescription
@@ -583,9 +629,19 @@ struct OpenCodeUsageScanner: Sendable {
             // The anchor is memoized per database revision: it is a full-history MIN() scan that
             // cannot change unless the database file changes (any write moves size/mtime, which the
             // memo key catches, including a deleted oldest session), yet it re-ran on every refresh.
-            let memoKey = Self.goAnchorMemoKey(path: path, schema: schema)
-            if let memoKey, let anchor = Self.cachedGoAnchor(key: memoKey) {
-                anchorMs = Swift.min(anchorMs ?? anchor, anchor)
+            let memoKey = anchorMemoKey
+            if let incremental = incrementalAnchors[path] {
+                // The incremental read computed the anchor from its checkpoint (nil: no Go usage).
+                if let anchor = incremental {
+                    anchorMs = Swift.min(anchorMs ?? anchor, anchor)
+                }
+                if let memoKey {
+                    Self.storeGoAnchor(key: memoKey, anchorMs: incremental)
+                }
+            } else if let memoKey, let cached = Self.cachedGoAnchor(key: memoKey) {
+                if let anchor = cached {
+                    anchorMs = Swift.min(anchorMs ?? anchor, anchor)
+                }
             } else {
                 let anchorDiagnosticKey = "opencode.sqlite.anchor.\(JSONLScanCachePaths.stableFingerprint(path))"
                 do {
@@ -594,13 +650,15 @@ struct OpenCodeUsageScanner: Sendable {
                         try sqlite.queryValue(path: path, sql: OpenCodeDatabaseSQL.anchorSQL(schema: schema))
                     })
                     DiagnosticGate.clearFailure(anchorDiagnosticKey)
-                    if let text,
-                       let value = Double(text.trimmingCharacters(in: .whitespacesAndNewlines)) {
-                        guard !Task.isCancelled else { return nil }
+                    guard !Task.isCancelled else { return nil }
+                    let value = text.flatMap { Double($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+                    if let value {
                         anchorMs = Swift.min(anchorMs ?? value, value)
-                        if let memoKey {
-                            Self.storeGoAnchor(key: memoKey, anchorMs: value)
-                        }
+                    }
+                    if let memoKey, text == nil || value != nil {
+                        // An empty answer (no Go usage yet) is remembered too, so an idle
+                        // database does not repeat the full-history scan on every refresh.
+                        Self.storeGoAnchor(key: memoKey, anchorMs: value)
                     }
                 } catch {
                     guard !Task.isCancelled else { return nil }
@@ -1558,7 +1616,7 @@ struct OpenCodeUsageScanner: Sendable {
 
     // MARK: - Parsing
 
-    private struct Row {
+    struct Row: Equatable, Sendable {
         var ms: Double
         var cost: Double?
         var tokens: Int
@@ -1599,7 +1657,7 @@ struct OpenCodeUsageScanner: Sendable {
     /// `[time_created, cost, tokensTotal, modelID, providerID]`. Invalid token/time/identity fields
     /// invalidate the query so last-good history stays intact; a missing source cost keeps measured
     /// tokens while marking dollar coverage incomplete.
-    private static func parseRows(_ json: String, maximumTimestampMs: Double) -> [Row]? {
+    static func parseRows(_ json: String, maximumTimestampMs: Double) -> [Row]? {
         guard let data = json.data(using: .utf8),
               let parsed = (try? JSONSerialization.jsonObject(with: data)) as? [Any]
         else { return nil }
@@ -1607,39 +1665,61 @@ struct OpenCodeUsageScanner: Sendable {
         var rows: [Row] = []
         rows.reserveCapacity(parsed.count)
         for element in parsed {
-            guard let entry = element as? [Any], entry.count >= 5,
-                  let ms = ProviderParse.number(entry[0]), ms >= 0,
-                  let rawTokens = ProviderParse.number(entry[2]),
-                  rawTokens >= 0,
-                  rawTokens.rounded(.towardZero) == rawTokens,
-                  let providerID = entry[4] as? String
-            else { return nil }
-            let tokenCountSaturated = rawTokens > 1e15
-            let tokens = Int(min(rawTokens, 1e15))
-            let cost = ProviderParse.number(entry[1]).flatMap { $0 >= 0 ? $0 : nil }
-            // Completed zero-token, zero-cost bookkeeping rows carry no usage and must not let a
-            // skewed timestamp discard otherwise complete history. Keep cost-only rows meaningful.
-            if tokens == 0, (cost ?? 0) == 0 { continue }
-            guard ms <= maximumTimestampMs else { return nil }
-            let model: String
-            if entry[3] is NSNull {
-                model = ModelUsageEntry.unattributedModelName
-            } else if let rawModel = entry[3] as? String {
-                model = rawModel.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-                    ?? ModelUsageEntry.unattributedModelName
-            } else {
+            switch parseRow(element) {
+            case .malformed:
                 return nil
+            case .noUsage:
+                continue
+            case .usage(let row):
+                guard row.ms <= maximumTimestampMs else { return nil }
+                rows.append(row)
             }
-            rows.append(Row(
-                ms: ms,
-                cost: cost,
-                tokens: tokens,
-                tokenCountSaturated: tokenCountSaturated,
-                model: model,
-                providerID: providerID
-            ))
         }
         return rows
+    }
+
+    /// One parsed payload entry.
+    enum ParsedRow: Equatable, Sendable {
+        case usage(Row)
+        /// A completed zero-token, zero-cost bookkeeping row.
+        case noUsage
+        /// Invalid accounting values: the whole read is rejected.
+        case malformed
+    }
+
+    /// Parse one `[time_created, cost, tokensTotal, modelID, providerID, ...]` entry. Fields past
+    /// the fifth are ignored. The caller rejects a usage row stamped in the future.
+    static func parseRow(_ element: Any) -> ParsedRow {
+        guard let entry = element as? [Any], entry.count >= 5,
+              let ms = ProviderParse.number(entry[0]), ms >= 0,
+              let rawTokens = ProviderParse.number(entry[2]),
+              rawTokens >= 0,
+              rawTokens.rounded(.towardZero) == rawTokens,
+              let providerID = entry[4] as? String
+        else { return .malformed }
+        let tokenCountSaturated = rawTokens > 1e15
+        let tokens = Int(min(rawTokens, 1e15))
+        let cost = ProviderParse.number(entry[1]).flatMap { $0 >= 0 ? $0 : nil }
+        // Completed zero-token, zero-cost bookkeeping rows carry no usage and must not let a
+        // skewed timestamp discard otherwise complete history. Keep cost-only rows meaningful.
+        if tokens == 0, (cost ?? 0) == 0 { return .noUsage }
+        let model: String
+        if entry[3] is NSNull {
+            model = ModelUsageEntry.unattributedModelName
+        } else if let rawModel = entry[3] as? String {
+            model = rawModel.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+                ?? ModelUsageEntry.unattributedModelName
+        } else {
+            return .malformed
+        }
+        return .usage(Row(
+            ms: ms,
+            cost: cost,
+            tokens: tokens,
+            tokenCountSaturated: tokenCountSaturated,
+            model: model,
+            providerID: providerID
+        ))
     }
 
     private static func incompleteSource(_ source: String) -> OpenCodeUsageError {
@@ -1659,7 +1739,7 @@ struct OpenCodeUsageScanner: Sendable {
     /// companion: in WAL mode a commit touches the companion without moving the main db, so any
     /// write — including a deleted oldest session — re-queries. Idle databases (the common
     /// panel-open case) then skip the scan entirely.
-    private static let goAnchorMemo = OSAllocatedUnfairLock<[String: Double]>(initialState: [:])
+    private static let goAnchorMemo = OSAllocatedUnfairLock<[String: Double?]>(initialState: [:])
 
     private static func goAnchorMemoKey(path: String, schema: OpenCodeDatabaseSchema) -> String? {
         guard let revision = OpenCodeDatabaseSchemaProbe.revisionStamp(path: path) else { return nil }
@@ -1668,11 +1748,19 @@ struct OpenCodeUsageScanner: Sendable {
         return "\(path)|\(schema)|\(revision)"
     }
 
-    private static func cachedGoAnchor(key: String) -> Double? {
+    /// The memoized anchor: `.some(nil)` when the database held no Go usage at that revision.
+    private static func cachedGoAnchor(key: String) -> Double?? {
         goAnchorMemo.withLock { $0[key] }
     }
 
-    private static func storeGoAnchor(key: String, anchorMs: Double) {
-        goAnchorMemo.withLock { $0[key] = anchorMs }
+    private static func storeGoAnchor(key: String, anchorMs: Double?) {
+        // Keep at most one revision per path, like the rows memo.
+        let prefix = key.split(separator: "|").first.map { "\($0)|" } ?? key
+        goAnchorMemo.withLock { cache in
+            for cacheKey in cache.keys where cacheKey.hasPrefix(prefix) {
+                cache.removeValue(forKey: cacheKey)
+            }
+            cache[key] = .some(anchorMs)
+        }
     }
 }

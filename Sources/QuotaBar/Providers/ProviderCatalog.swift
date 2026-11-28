@@ -268,7 +268,8 @@ enum ProviderCatalog {
                         homeDirectory: FileManager.default.homeDirectoryForCurrentUser
                     )
                 },
-                museRoots: { [OpenCodeUsageScanner.museSessionsRoot()] }
+                museRoots: { [OpenCodeUsageScanner.museSessionsRoot()] },
+                sqliteCheckpoints: .standard
             ),
             enabledGatewaySources: {
                 Self.enabledGatewaySources(

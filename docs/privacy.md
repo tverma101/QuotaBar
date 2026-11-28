@@ -95,7 +95,12 @@ the usage metadata needed for local totals, including any per-event cost already
 but not raw JSONL lines or conversation text. They are private to your macOS account and are never sent
 to PostHog, a provider, or iCloud. Old source-file records are dropped as the scan window advances, and
 identity caches that have not been used for 35 days are removed. QuotaBar's pricing engine runs after
-the cache is read, so its computed aggregates and totals are not persisted in this cache. Separately,
+the cache is read, so its computed aggregates and totals are not persisted in this cache. The same
+directory holds a few more private files used only to skip repeated reads: which Claude account and
+organization ID each session file declared, which Codex account created each compressed archive, and
+per-call usage checkpoints for Devin's and OpenCode's local databases (time, model, provider, tokens,
+and any recorded cost). None of them hold conversation text, and they follow the same privacy rules
+as the parse cache. Separately,
 finished per-day usage totals (tokens, costs, and per-model sums — no event rows) are kept in
 `~/Library/Application Support/QuotaBar/log-usage-aggregates/` so a refresh over unchanged sources can
 skip re-folding entirely; the same account privacy applies.
