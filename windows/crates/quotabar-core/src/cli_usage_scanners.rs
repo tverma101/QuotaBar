@@ -31,6 +31,13 @@ static KIMI_WIRE_CACHE: Mutex<Option<UsageFileCache<UsageEntry>>> = Mutex::new(N
 static COPILOT_SESSION_CACHE: Mutex<Option<UsageFileCache<CopilotSessionParsed>>> = Mutex::new(None);
 static COPILOT_OTEL_CACHE: Mutex<Option<UsageFileCache<CopilotOtelCandidate>>> = Mutex::new(None);
 
+struct CachedScanResult {
+    key: String,
+    rows: Vec<DailyUsageRow>,
+}
+
+static AMP_SCAN_RESULT_CACHE: Mutex<Option<CachedScanResult>> = Mutex::new(None);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LocalCliProvider {
     OpenCode,
@@ -166,6 +173,7 @@ struct UsageEntry {
     model: String,
     tokens: TokenBreakdown,
     carried_cost: Option<f64>,
+    source_id: Option<std::sync::Arc<str>>,
 }
 
 #[derive(Debug, Clone)]
@@ -173,6 +181,13 @@ pub(crate) struct DiscoveredFile {
     path: PathBuf,
     size: u64,
     mtime: SystemTime,
+}
+
+fn assign_entry_source(entries: &mut [UsageEntry], path: &Path) {
+    let source: std::sync::Arc<str> = path.to_string_lossy().into();
+    for entry in entries {
+        entry.source_id = Some(source.clone());
+    }
 }
 
 fn file_mtime_before(mtime: &SystemTime, since: DateTime<Utc>) -> bool {
@@ -393,6 +408,11 @@ fn aggregate_entries<'a>(
     // regex rules and price resolution locks the shared catalog cache; memoize both per scan.
     let mut canonical_by_model: HashMap<&str, Option<String>> = HashMap::new();
     let mut rates_by_model: HashMap<&str, Option<crate::model_pricing::ModelRates>> = HashMap::new();
+    // Entries without a provider ID still get a content fingerprint. Identical rows are
+    // deduplicated only across different source files, so repeated legitimate events inside
+    // one log continue to count while copied/overlapping exports do not double-count.
+    let mut auto_fingerprint_sources = HashMap::new();
+    let mut cost_by_request_shape = HashMap::new();
 
     for entry in entries {
         if entry.timestamp < since {
@@ -402,19 +422,56 @@ fn aggregate_entries<'a>(
             if !seen_ids.insert(id.as_str()) {
                 continue;
             }
+        } else if let Some(source) = &entry.source_id {
+            let fingerprint = (
+                entry.timestamp.timestamp_nanos_opt().unwrap_or(i64::MAX),
+                entry.model.as_str(),
+                entry.tokens.input,
+                entry.tokens.cache_write5m,
+                entry.tokens.cache_write1h,
+                entry.tokens.cache_read,
+                entry.tokens.output,
+                entry.tokens.is_fast,
+                entry.carried_cost.map_or(u64::MAX, f64::to_bits),
+            );
+            match auto_fingerprint_sources.get(&fingerprint) {
+                Some(existing) if *existing != source.as_ref() => continue,
+                Some(_) => {}
+                None => {
+                    auto_fingerprint_sources.insert(fingerprint, source.as_ref());
+                }
+            }
         }
         let day_key = entry.timestamp.with_timezone(&chrono::Local).date_naive();
         let canonical = canonical_by_model
             .entry(entry.model.as_str())
             .or_insert_with(|| pricing.canonical_name(&entry.model));
         let model_name = canonical.as_deref().unwrap_or(entry.model.as_str());
-        let entry_cost = entry.carried_cost.or_else(|| {
-            rates_by_model
-                .entry(entry.model.as_str())
-                .or_insert_with(|| pricing.resolve(&entry.model))
-                .as_ref()
-                .map(|rate| rate.cost_dollars_at(&entry.tokens, Some(entry.timestamp), true))
-        });
+        let entry_cost = if let Some(cost) = entry.carried_cost {
+            Some(cost)
+        } else {
+            let cost_key = (
+                entry.timestamp.timestamp_nanos_opt().unwrap_or(i64::MAX),
+                entry.model.as_str(),
+                entry.tokens.input,
+                entry.tokens.cache_write5m,
+                entry.tokens.cache_write1h,
+                entry.tokens.cache_read,
+                entry.tokens.output,
+                entry.tokens.is_fast,
+            );
+            if let Some(cost) = cost_by_request_shape.get(&cost_key) {
+                *cost
+            } else {
+                let cost = rates_by_model
+                    .entry(entry.model.as_str())
+                    .or_insert_with(|| pricing.resolve(&entry.model))
+                    .as_ref()
+                    .map(|rate| rate.cost_dollars_at(&entry.tokens, Some(entry.timestamp), true));
+                cost_by_request_shape.insert(cost_key, cost);
+                cost
+            }
+        };
 
         let day = by_day.entry(day_key).or_default();
         let cache_w = i64::from(entry.tokens.cache_write5m) + i64::from(entry.tokens.cache_write1h);
@@ -585,6 +642,7 @@ fn parse_opencode_message_json(
         model,
         tokens,
         carried_cost,
+        source_id: None,
     })
 }
 
@@ -611,6 +669,7 @@ fn read_opencode_db(db_path: &Path, since: DateTime<Utc>, seen_ids: &mut HashSet
 
     // Push down `time_created >= ?1` when `time_created` looks millisecond-scaled.
     let since_ms = since.timestamp_millis().saturating_sub(86_400_000);
+    let since_seconds = since.timestamp().saturating_sub(86_400);
     // Sampling the first row is brittle: old databases can begin with legacy low-resolution
     // rows and then append millisecond rows for years, which disables the date predicate and
     // re-reads/parses the whole table on every refresh. `MAX` reflects current append-only data.
@@ -624,7 +683,7 @@ fn read_opencode_db(db_path: &Path, since: DateTime<Utc>, seen_ids: &mut HashSet
     let use_pushdown = sample_ms.is_some_and(|v| v >= 100_000_000_000);
 
     let sql = if use_pushdown {
-        "SELECT id, data FROM message WHERE time_created >= ?1"
+        "SELECT id, data FROM message WHERE time_created >= ?1 OR (time_created >= ?2 AND time_created < 100000000000)"
     } else {
         "SELECT id, data FROM message"
     };
@@ -636,7 +695,8 @@ fn read_opencode_db(db_path: &Path, since: DateTime<Utc>, seen_ids: &mut HashSet
     let mut entries = Vec::new();
     let mut handle_row = |id: String, raw_data: String| {
         if let Ok(val) = serde_json::from_str::<Value>(&raw_data) {
-            if let Some(entry) = parse_opencode_message_json(&val, Some(&id), None) {
+            if let Some(mut entry) = parse_opencode_message_json(&val, Some(&id), None) {
+                entry.source_id = Some(db_path.to_string_lossy().into());
                 if let Some(ref eid) = entry.dedup_id {
                     seen_ids.insert(eid.clone());
                 }
@@ -646,7 +706,7 @@ fn read_opencode_db(db_path: &Path, since: DateTime<Utc>, seen_ids: &mut HashSet
     };
 
     if use_pushdown {
-        if let Ok(rows) = stmt.query_map([since_ms], |row| {
+        if let Ok(rows) = stmt.query_map([since_ms, since_seconds], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         }) {
             for r in rows.flatten() {
@@ -673,9 +733,11 @@ fn parse_opencode_json_file(path: &Path) -> Vec<UsageEntry> {
         return Vec::new();
     };
     let stem = path.file_stem().and_then(|s| s.to_str());
-    parse_opencode_message_json(&val, stem, Some(file_modified_utc(path)))
+    let mut out: Vec<_> = parse_opencode_message_json(&val, stem, Some(file_modified_utc(path)))
         .into_iter()
-        .collect()
+        .collect();
+    assign_entry_source(&mut out, path);
+    out
 }
 
 pub(crate) fn scan_opencode(
@@ -826,8 +888,10 @@ fn parse_amp_thread_file(path: &Path) -> Vec<UsageEntry> {
                 model,
                 tokens,
                 carried_cost: None,
+                source_id: None,
             });
         }
+        assign_entry_source(&mut out, path);
         return out;
     }
 
@@ -866,8 +930,10 @@ fn parse_amp_thread_file(path: &Path) -> Vec<UsageEntry> {
             model,
             tokens,
             carried_cost: None,
+            source_id: None,
         });
     }
+    assign_entry_source(&mut out, path);
     out
 }
 
@@ -881,6 +947,34 @@ pub(crate) fn scan_amp(
         collect_files_with_extension(&dir.join("threads"), "json", &mut files);
     }
     cap_log_files_by_mtime(&mut files, |f| f.mtime, |f| f.size);
+
+    let result_key = format!(
+        "{}:{}:{}",
+        since.timestamp_micros(),
+        pricing.revision(),
+        files
+            .iter()
+            .filter(|file| !file_mtime_before(&file.mtime, since))
+            .map(|file| format!(
+                "{}:{}:{:?}:{:x}",
+                file.path.to_string_lossy(),
+                file.size,
+                file.mtime,
+                crate::log_usage_types::usage_file_fingerprint(&file.path, file.size)
+            ))
+            .collect::<Vec<_>>()
+            .join("|")
+    );
+    {
+        let guard = AMP_SCAN_RESULT_CACHE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(cached) = guard.as_ref() {
+            if cached.key == result_key {
+                return cached.rows.clone();
+            }
+        }
+    }
 
     let mut cached_entry_files = Vec::new();
     let mut guard = AMP_THREAD_CACHE
@@ -904,11 +998,18 @@ pub(crate) fn scan_amp(
         USAGE_FILE_CACHE_MAX_FILES,
     );
     drop(guard);
-    aggregate_entries(
+    let rows = aggregate_entries(
         cached_entry_files.iter().flat_map(|entries| entries.iter()),
         since,
         pricing,
-    )
+    );
+    *AMP_SCAN_RESULT_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(CachedScanResult {
+        key: result_key,
+        rows: rows.clone(),
+    });
+    rows
 }
 
 // ---------------------------------------------------------------------------
@@ -1004,6 +1105,7 @@ fn parse_kimi_wire_file(path: &Path, default_model: &str) -> Vec<UsageEntry> {
                 model,
                 tokens,
                 carried_cost: None,
+                source_id: None,
             });
             return;
         }
@@ -1035,8 +1137,10 @@ fn parse_kimi_wire_file(path: &Path, default_model: &str) -> Vec<UsageEntry> {
             model: default_model.to_string(),
             tokens,
             carried_cost: None,
+            source_id: None,
         });
     });
+    assign_entry_source(&mut out, path);
     out
 }
 
@@ -1071,7 +1175,7 @@ pub(crate) fn scan_kimi(
         }
         let key = format!("{}\u{1f}{}", file.path.to_string_lossy(), default_model);
         scanned_keys.insert(key.clone());
-        let cached = cache.get_or_parse_with_key(key, file.size, file.mtime, || {
+        let cached = cache.get_or_parse_with_key(key, &file.path, file.size, file.mtime, || {
             parse_kimi_wire_file(&file.path, default_model)
         });
         cached_entry_files.push(cached);
@@ -1254,6 +1358,7 @@ fn parse_copilot_session_file(path: &Path) -> CopilotSessionParsed {
                     model,
                     tokens,
                     carried_cost: None,
+                    source_id: None,
                 });
             }
             "session.shutdown" => {
@@ -1285,6 +1390,7 @@ fn parse_copilot_session_file(path: &Path) -> CopilotSessionParsed {
                         model: model_name.clone(),
                         tokens,
                         carried_cost: None,
+                        source_id: None,
                     });
                 }
                 if !shutdown_entries.is_empty() {
@@ -1301,6 +1407,15 @@ fn parse_copilot_session_file(path: &Path) -> CopilotSessionParsed {
         }
     });
 
+    let source: std::sync::Arc<str> = path.to_string_lossy().into();
+    for entry in &mut parsed.usage_records {
+        entry.source_id = Some(source.clone());
+    }
+    if let Some((_, entries)) = &mut parsed.latest_shutdown {
+        for entry in entries {
+            entry.source_id = Some(source.clone());
+        }
+    }
     parsed
 }
 
@@ -1380,12 +1495,16 @@ fn parse_copilot_otel_file(path: &Path) -> Vec<CopilotOtelCandidate> {
                 model,
                 tokens,
                 carried_cost: None,
+                source_id: None,
             },
             response_id,
             service_request_id,
             conversation_id,
         });
     });
+    for candidate in &mut out {
+        candidate.entry.source_id = Some(path.to_string_lossy().into());
+    }
     out
 }
 
@@ -1788,6 +1907,85 @@ mod tests {
         assert_eq!(rows[0].cache_read_tokens, 35);
         assert_eq!(rows[0].total_tokens, 470);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn kimi_auto_fingerprint_dedups_identical_rows_across_overlapping_files() {
+        let dir = temp_dir("kimi-overlap");
+        fs::write(dir.join("config.json"), r#"{"model":"kimi-k2-0905-preview"}"#).unwrap();
+        let now_ms = Utc::now().timestamp_millis();
+        let line = serde_json::json!({
+            "type": "usage.record",
+            "usageScope": "turn",
+            "model": "kimi-k2-0905-preview",
+            "time": now_ms,
+            "usage": { "inputOther": 200, "output": 80 }
+        }).to_string();
+        for name in ["one", "two"] {
+            let session = dir.join("sessions").join("group").join(name);
+            fs::create_dir_all(&session).unwrap();
+            fs::write(session.join("wire.jsonl"), format!("{line}
+")).unwrap();
+        }
+        let rows = scan_kimi(&[dir.clone()], since_local_midnight(7), default_pricing());
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].input_tokens, 200);
+        assert_eq!(rows[0].output_tokens, 80);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn opencode_simulated_mixed_scale_db_scans_recent_rows_once() {
+        let dir = temp_dir("opencode-mixed-scale");
+        let db_path = dir.join("opencode.db");
+        let conn = Connection::open(&db_path).expect("open sqlite");
+        conn.execute(
+            "CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT)",
+            [],
+        )
+        .expect("create table");
+        let now_ms = Utc::now().timestamp_millis();
+        for index in 0..250 {
+            let legacy_seconds = 1_600_000_000 + index;
+            conn.execute(
+                "INSERT INTO message (id, session_id, time_created, data) VALUES (?1, 's', ?2, '{}')",
+                rusqlite::params![format!("old-{index}"), legacy_seconds],
+            )
+            .unwrap();
+        }
+        for index in 0..100 {
+            let msg = serde_json::json!({
+                "id": format!("new-{index}"),
+                "modelID": "gpt-5",
+                "time": { "created": now_ms },
+                "tokens": { "input": 10, "output": 2 }
+            });
+            conn.execute(
+                "INSERT INTO message (id, session_id, time_created, data) VALUES (?1, 's', ?2, ?3)",
+                rusqlite::params![format!("new-{index}"), now_ms, msg.to_string()],
+            )
+            .unwrap();
+        }
+        let now_seconds = Utc::now().timestamp();
+        let seconds_msg = serde_json::json!({
+            "id": "current-seconds",
+            "modelID": "gpt-5",
+            "time": { "created": now_seconds },
+            "tokens": { "input": 10, "output": 2 }
+        });
+        conn.execute(
+            "INSERT INTO message (id, session_id, time_created, data) VALUES ('current-seconds', 's', ?1, ?2)",
+            rusqlite::params![now_seconds, seconds_msg.to_string()],
+        )
+        .unwrap();
+        drop(conn);
+
+        let rows = scan_opencode(&[dir.clone()], since_local_midnight(1), default_pricing());
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].input_tokens, 1010);
+        assert_eq!(rows[0].output_tokens, 202);
+        assert_eq!(rows[0].total_tokens, 1212);
         let _ = fs::remove_dir_all(&dir);
     }
 

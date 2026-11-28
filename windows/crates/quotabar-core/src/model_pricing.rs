@@ -161,6 +161,10 @@ impl ModelPricing {
     }
 
     /// Supplement alias canonical name when a rule matches; otherwise `None`.
+    pub fn revision(&self) -> u64 {
+        self.generation.load(Ordering::Relaxed)
+    }
+
     pub fn canonical_name(&self, model: &str) -> Option<String> {
         self.fallback.read().unwrap().supplement(&self.supplement).canonical_name(model)
     }

@@ -2,7 +2,8 @@
 
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::BufRead;
+use std::hash::{Hash, Hasher};
+use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
@@ -96,6 +97,36 @@ pub fn warn_unreadable_usage_file(path: &Path) {
     }
 }
 
+/// Cheap content fingerprint for cache validation: size plus up to five 4 KiB samples
+/// spread across the file. JSONL appends change the tail sample, while same-size rewrites
+/// are caught without paying the cost of hashing every byte on each refresh.
+pub fn usage_file_fingerprint(path: &Path, size: u64) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    size.hash(&mut hasher);
+    let Ok(mut file) = std::fs::File::open(path) else {
+        // Force a fresh parse attempt for unreadable files rather than reusing stale data.
+        SystemTime::now().hash(&mut hasher);
+        return hasher.finish();
+    };
+    const SAMPLE: u64 = 4096;
+    let offsets: &[u64] = if size <= SAMPLE {
+        &[0]
+    } else {
+        &[0, size / 4, size / 2, (size * 3) / 4, size - SAMPLE]
+    };
+    let mut buf = [0u8; SAMPLE as usize];
+    for &offset in offsets {
+        let len = SAMPLE.min(size.saturating_sub(offset)) as usize;
+        if len == 0 || file.seek(SeekFrom::Start(offset)).is_err() {
+            continue;
+        }
+        if file.read_exact(&mut buf[..len]).is_ok() {
+            hasher.write(&buf[..len]);
+        }
+    }
+    hasher.finish()
+}
+
 pub struct UsageFileCache<T> {
     files: HashMap<String, CachedUsageFile<T>>,
 }
@@ -103,6 +134,7 @@ pub struct UsageFileCache<T> {
 struct CachedUsageFile<T> {
     size: u64,
     mtime: SystemTime,
+    fingerprint: u64,
     entries: Arc<Vec<T>>,
 }
 
@@ -121,7 +153,7 @@ impl<T> UsageFileCache<T> {
         parse: impl FnOnce() -> Vec<T>,
     ) -> Arc<Vec<T>> {
         let key = path.to_string_lossy().to_string();
-        self.get_or_parse_with_key(key, size, mtime, parse)
+        self.get_or_parse_with_key(key, path, size, mtime, parse)
     }
 
     /// Variant for parsers whose output depends on inputs beyond the file bytes
@@ -129,12 +161,14 @@ impl<T> UsageFileCache<T> {
     pub fn get_or_parse_with_key(
         &mut self,
         key: String,
+        path: &Path,
         size: u64,
         mtime: SystemTime,
         parse: impl FnOnce() -> Vec<T>,
     ) -> Arc<Vec<T>> {
+        let fingerprint = usage_file_fingerprint(path, size);
         if let Some(cached) = self.files.get(&key) {
-            if cached.size == size && cached.mtime == mtime {
+            if cached.size == size && cached.mtime == mtime && cached.fingerprint == fingerprint {
                 return cached.entries.clone();
             }
         }
@@ -144,6 +178,7 @@ impl<T> UsageFileCache<T> {
             CachedUsageFile {
                 size,
                 mtime,
+                fingerprint,
                 entries: entries.clone(),
             },
         );
@@ -185,23 +220,26 @@ mod tests {
 
     #[test]
     fn usage_file_cache_reuses_unchanged_parse_and_reparses_changed_files() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("usage.jsonl");
+        std::fs::write(&path, b"0123456789").unwrap();
         let mut cache = UsageFileCache::default();
-        let path = Path::new("usage.jsonl");
         let mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(10);
         let parses = std::cell::Cell::new(0);
 
-        let first = cache.get_or_parse(path, 10, mtime, || {
+        let first = cache.get_or_parse(&path, 10, mtime, || {
             parses.set(parses.get() + 1);
             vec![1u8]
         });
-        let second = cache.get_or_parse(path, 10, mtime, || {
+        let second = cache.get_or_parse(&path, 10, mtime, || {
             parses.set(parses.get() + 1);
             vec![2u8]
         });
         assert!(Arc::ptr_eq(&first, &second));
         assert_eq!(parses.get(), 1);
 
-        let changed = cache.get_or_parse(path, 11, mtime, || {
+        std::fs::write(&path, b"01234567890").unwrap();
+        let changed = cache.get_or_parse(&path, 11, mtime, || {
             parses.set(parses.get() + 1);
             vec![3u8]
         });
@@ -210,12 +248,29 @@ mod tests {
     }
 
     #[test]
-    fn usage_file_cache_key_variant_separates_external_parser_inputs() {
+    fn usage_file_cache_fingerprint_catches_same_size_rewrite() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("usage.jsonl");
+        std::fs::write(&path, b"abcdefghij").unwrap();
         let mut cache = UsageFileCache::default();
         let mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(10);
-        let first = cache.get_or_parse_with_key("log\u{1f}model-a".into(), 10, mtime, || vec![1u8]);
-        let second = cache.get_or_parse_with_key("log\u{1f}model-b".into(), 10, mtime, || vec![2u8]);
-        let first_again = cache.get_or_parse_with_key("log\u{1f}model-a".into(), 10, mtime, || vec![3u8]);
+        let first = cache.get_or_parse(&path, 10, mtime, || vec![1u8]);
+        std::fs::write(&path, b"bbcdefghij").unwrap();
+        let second = cache.get_or_parse(&path, 10, mtime, || vec![2u8]);
+        assert_eq!(first.as_slice(), &[1]);
+        assert_eq!(second.as_slice(), &[2]);
+    }
+
+    #[test]
+    fn usage_file_cache_key_variant_separates_external_parser_inputs() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("usage.jsonl");
+        std::fs::write(&path, b"0123456789").unwrap();
+        let mut cache = UsageFileCache::default();
+        let mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(10);
+        let first = cache.get_or_parse_with_key("log\u{1f}model-a".into(), &path, 10, mtime, || vec![1u8]);
+        let second = cache.get_or_parse_with_key("log\u{1f}model-b".into(), &path, 10, mtime, || vec![2u8]);
+        let first_again = cache.get_or_parse_with_key("log\u{1f}model-a".into(), &path, 10, mtime, || vec![3u8]);
         assert_eq!(first.as_slice(), &[1]);
         assert_eq!(second.as_slice(), &[2]);
         assert!(Arc::ptr_eq(&first, &first_again));

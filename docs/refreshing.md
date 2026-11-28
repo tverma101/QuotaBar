@@ -109,9 +109,12 @@ cached prefix and folds only the new rows.
 
 On Windows, OpenCode legacy JSON files, Amp threads, Kimi wire logs, and Copilot session/telemetry
 logs keep an in-process parsed-file cache as well. An unchanged file only needs a metadata check on
-the next scan; a changed file is reparsed. Kimi's cache key includes the configured default model,
-and Copilot applies cross-session deduplication after reading cached raw events so replacing cached
-entries cannot count one response twice.
+the next scan; a changed file is reparsed. Entries are validated by file metadata plus a sampled
+content fingerprint, catching same-size rewrites without hashing every log byte on each refresh.
+Rows without provider IDs are fingerprinted by timestamp, model, tokens, and cost so identical rows
+from overlapping files are not double-counted. Kimi's cache key includes the configured default
+model, and Copilot applies cross-session deduplication after reading cached raw events so replacing
+cached entries cannot count one response twice.
 
 QuotaBar keeps the capped native Codex session tail and Claude append cache warm between scans so
 appends do not reparse unchanged history. The larger CodexRouter index stays warm while the panel is
