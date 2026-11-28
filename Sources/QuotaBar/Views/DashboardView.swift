@@ -42,8 +42,6 @@ struct DashboardView: View {
     /// id, a freshly-started transition pins to the outgoing screen so the first frame never flashes
     /// the destination.
     @State private var animatedSlideID = 0
-    /// Reset to the top whenever the popover closes, so it never reopens mid-scroll.
-    @State private var dashboardScrollPosition = ScrollPosition(edge: .top)
     /// Settings is expensive to mount because each menu picker creates an `NSPopUpButton`. Keep its
     /// view tree alive after the first visit so later screen switches don't rebuild those controls.
     @State private var hasVisitedSettings = false
@@ -303,7 +301,6 @@ struct DashboardView: View {
         // 0 sentinel keeps `PanelHeightModifier` from pushing, so the controller's opening guess stands.
         animatedHeight = 0
         didEstablishHeight = false
-        dashboardScrollPosition.scrollTo(edge: .top)
     }
 
     /// The popover's screens as a horizontal pager. At rest only the current screen is mounted (one
@@ -506,8 +503,7 @@ struct DashboardView: View {
                 reorderSpaceName: Self.reorderSpace,
                 horizontalPadding: Self.outerPadding,
                 bottomGap: Self.contentBottomGap,
-                reorderLift: $reorderLift,
-                scrollPosition: $dashboardScrollPosition
+                reorderLift: $reorderLift
             )
         case .customize:
             CustomizeView(

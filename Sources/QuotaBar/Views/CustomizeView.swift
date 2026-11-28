@@ -23,8 +23,8 @@ struct CustomizeView: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)
                 .frame(maxWidth: .infinity)
+                .reorderContent(in: reorderSpaceName, frameStore: frameStore)
         }
-        .onPreferenceChange(ReorderFramePreferenceKey.self) { frameStore.frames = $0 }
         // The transient star/denial pill floats above the Customize content — the same capsule style
         // as the dashboard's "Copied to clipboard" share pill. Green for a successful star/unstar,
         // orange for the per-provider cap denial.

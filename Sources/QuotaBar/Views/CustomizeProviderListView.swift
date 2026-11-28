@@ -95,7 +95,7 @@ struct CustomizeProviderListView: View {
             onOpen: { withAnimation(Motion.spring) { layout.customizeProviderID = row.id } }
         )
         .opacity(activeProviderID == row.id ? 0 : 1)
-        .reorderFrame(id: row.id, in: .named(reorderSpaceName))
+        .reorderFrame(id: row.id, in: frameStore)
     }
 
     private func providerDragGesture(for row: ProviderRow) -> some Gesture {
@@ -125,7 +125,7 @@ struct CustomizeProviderListView: View {
                 hasLocalSetup: container.providerSetupDiscovery.hasLocalSetup(for: row.id)
             ),
             value: value,
-            frames: frameStore.frames
+            frameStore: frameStore
         )
     }
 }

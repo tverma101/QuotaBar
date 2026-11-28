@@ -6,11 +6,9 @@ import SwiftUI
 /// uses.
 ///
 /// Reordering works here directly (no Customize needed): drag any metric row to reorder it within its
-/// provider, or drag a provider's header line to reorder whole providers. Customize stays the discoverable,
-/// obvious place to do the same plus toggle metrics on/off. Both surfaces use the same local gesture/geometry
-/// helper so they work inside the menu-bar popover without a system drag/drop session.
+/// provider, or drag a provider's header to open the provider reorder screen. Customize uses the
+/// same gesture and geometry helpers to reorder without a system drag/drop session.
 struct WidgetGroupedListView: View {
-    @Environment(LayoutStore.self) private var layout
     let groups: [ProviderGroup]
     let reorderSpaceName: String
     @Binding var reorderLift: ReorderLift?
@@ -30,7 +28,7 @@ struct WidgetGroupedListView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .onPreferenceChange(ReorderFramePreferenceKey.self) { frameStore.frames = $0 }
+        .reorderContent(in: reorderSpaceName, frameStore: frameStore)
         .animation(Motion.spring, value: groups.map(\.provider.id))
     }
 }
@@ -95,7 +93,6 @@ private struct ProviderSectionView: View {
         .contentShape(Rectangle())
         .onHover { isCardHovered = $0 }
         .background(DiagnosticProviderAnchor(providerID: group.provider.id))
-        .reorderFrame(id: group.provider.id, in: .named(reorderSpaceName))
     }
 
     private var header: some View {
@@ -316,7 +313,7 @@ private struct ProviderSectionView: View {
         .buttonStyle(.plain)
         .reorderFrame(
             id: expandedDividerID(for: providerID),
-            in: .named(reorderSpaceName)
+            in: frameStore
         )
         .accessibilityLabel(isExpanded ? "Show less" : "Show more")
     }
@@ -352,7 +349,7 @@ private struct ProviderSectionView: View {
             .opacity(activeMetricID == descriptor.id ? 0 : 1)
             .highPriorityGesture(metricDragGesture(for: descriptor, providerID: providerID))
             .contextMenu { rowMenu(descriptor, providerID: providerID) }
-            .reorderFrame(id: descriptor.id, in: .named(reorderSpaceName))
+            .reorderFrame(id: descriptor.id, in: frameStore)
     }
 
     /// Desktop-native management for a single metric: hide it, pin/unpin it, refresh its provider, or jump
@@ -482,7 +479,7 @@ private struct ProviderSectionView: View {
             id: descriptor.id,
             payload: .dashboardMetric(data: dataStore.data(for: descriptor)),
             value: value,
-            frames: frameStore.frames
+            frameStore: frameStore
         )
     }
 }

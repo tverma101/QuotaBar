@@ -21,9 +21,9 @@ struct ReorderLift {
         id: String,
         payload: Payload,
         value: DragGesture.Value,
-        frames: [String: CGRect]
+        frameStore: ReorderFrameStore
     ) -> ReorderLift? {
-        guard let sourceFrame = frames[id] else { return nil }
+        guard let sourceFrame = frameStore.panelFrame(for: id) else { return nil }
         return ReorderLift(
             id: id,
             payload: payload,
@@ -124,24 +124,44 @@ struct ReorderFramePreferenceKey: PreferenceKey {
     }
 }
 
-/// Keeps continuously changing scroll geometry out of SwiftUI state. The preference updates on every
-/// scroll frame; storing it in `@State` invalidates the whole widget list even though only drag gestures
-/// need the latest values.
+/// Rows publish frames in scroll-content coordinates. Scrolling or sliding the whole screen only
+/// moves its origin in the panel. The store is intentionally unobserved: only gestures read it.
 final class ReorderFrameStore {
+    var coordinateSpaceName: ObjectIdentifier { ObjectIdentifier(self) }
     var frames: [String: CGRect] = [:]
+    var contentOriginInPanel: CGPoint = .zero
+
+    func contentPoint(for panelPoint: CGPoint) -> CGPoint {
+        CGPoint(x: panelPoint.x - contentOriginInPanel.x, y: panelPoint.y - contentOriginInPanel.y)
+    }
+
+    func panelFrame(for id: String) -> CGRect? {
+        frames[id]?.offsetBy(dx: contentOriginInPanel.x, dy: contentOriginInPanel.y)
+    }
 }
 
 extension View {
+    func reorderContent(in panelSpaceName: String, frameStore: ReorderFrameStore) -> some View {
+        coordinateSpace(name: frameStore.coordinateSpaceName)
+            .onPreferenceChange(ReorderFramePreferenceKey.self) { frameStore.frames = $0 }
+            .onGeometryChange(for: CGPoint.self) { proxy in
+                proxy.frame(in: .named(panelSpaceName)).origin
+            } action: { origin in
+                frameStore.contentOriginInPanel = origin
+            }
+    }
+
     func reorderFrame(
         id: String,
-        in coordinateSpace: CoordinateSpace,
+        in frameStore: ReorderFrameStore,
         yOutset: CGFloat = 0
     ) -> some View {
         background(
             GeometryReader { proxy in
                 Color.clear.preference(
                     key: ReorderFramePreferenceKey.self,
-                    value: [id: proxy.frame(in: coordinateSpace).insetBy(dx: 0, dy: -yOutset)]
+                    value: [id: proxy.frame(in: .named(frameStore.coordinateSpaceName))
+                        .insetBy(dx: 0, dy: -yOutset)]
                 )
             }
         )
@@ -184,7 +204,7 @@ func reorderDragGesture(
             }
             lift.wrappedValue?.location = value.location
             guard let target = reorderTarget(
-                at: value.location,
+                at: frameStore.contentPoint(for: value.location),
                 in: frameStore.frames,
                 excluding: id,
                 orderedIDs: orderedIDs()

@@ -122,7 +122,7 @@ struct CustomizeProviderDetailView: View {
                     .font(.caption)
                     .foregroundStyle(.tertiary)
             )
-            .reorderFrame(id: expandedDividerID(for: providerID), in: .named(reorderSpaceName), yOutset: yOutset)
+            .reorderFrame(id: expandedDividerID(for: providerID), in: frameStore, yOutset: yOutset)
             .accessibilityLabel("Drag metrics here")
     }
 
@@ -134,7 +134,7 @@ struct CustomizeProviderDetailView: View {
             // gesture can tell which row a drag started on. The drag gesture itself is on the section
             // stack, not the grip — see `metricDragGesture`.
             handle: { grip in
-                AnyView(grip.reorderFrame(id: "grip:\(metric.id)", in: .named(reorderSpaceName)))
+                AnyView(grip.reorderFrame(id: "grip:\(metric.id)", in: frameStore))
             },
             trailing: {
                 StarButton(metric: metric)
@@ -147,7 +147,7 @@ struct CustomizeProviderDetailView: View {
         )
         .contentShape(Rectangle())
         .opacity(isActive ? 0 : 1)
-        .reorderFrame(id: metric.id, in: .named(reorderSpaceName))
+        .reorderFrame(id: metric.id, in: frameStore)
     }
 
     // MARK: - Container drag-reorder
@@ -160,7 +160,7 @@ struct CustomizeProviderDetailView: View {
         DragGesture(minimumDistance: 4, coordinateSpace: .named(reorderSpaceName))
             .onChanged { value in
                 if activeMetricID == nil {
-                    if let id = metricID(at: value.startLocation) {
+                    if let id = metricID(at: frameStore.contentPoint(for: value.startLocation)) {
                         activeMetricID = id
                         if let lift = makeLift(metricID: id, value: value) {
                             reorderLift = lift
@@ -175,7 +175,7 @@ struct CustomizeProviderDetailView: View {
                 let divider = expandedDividerID(for: providerID)
                 let ordered = reorderTargetIDs(for: providerID)
                 guard let target = reorderTarget(
-                    at: value.location,
+                    at: frameStore.contentPoint(for: value.location),
                     in: frameStore.frames,
                     excluding: id,
                     orderedIDs: ordered
@@ -218,7 +218,7 @@ struct CustomizeProviderDetailView: View {
             id: metricID,
             payload: .customizeMetric(title: title),
             value: value,
-            frames: frameStore.frames
+            frameStore: frameStore
         )
     }
 }
