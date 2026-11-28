@@ -7,7 +7,7 @@ enum JSONLScanning {
     /// A discovered log file plus the stat fields the parse cache is keyed on. Attribute modification
     /// time is the metadata-change timestamp (ctime-like on Darwin): it changes on an in-place rewrite
     /// even when a writer restores the old content mtime and byte length.
-    struct DiscoveredFile: Sendable, Equatable {
+    struct DiscoveredFile: Codable, Sendable, Equatable {
         var path: String
         var size: Int
         var mtime: Date

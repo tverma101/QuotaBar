@@ -179,10 +179,7 @@ actor ClaudeLogUsageScanner {
     private let allowsUnattributedSessions: Bool
     private let ownershipLookup: @Sendable (JSONLScanning.DiscoveredFile) async -> ClaudeSessionOwnershipLookupResult
     private var aggregateCache: ClaudeUsageFoldCache<LogUsageScan>?
-    /// OpenCode needs only hosted gateway entries. Bound that projection independently of the much
-    /// larger native history; oversized projections keep using the streaming fold.
-    private var gatewayCache: ClaudeUsageFoldCache<[Entry]>?
-    private static let maximumCachedGatewayEntries = 4_096
+    private let gatewayCacheDirectory: URL?
 
     /// One parsed usage line. Token buckets are pre-normalized into `TokenBreakdown`; dedup fields
     /// ride along so the global dedup pass can run over cached entries.
@@ -222,12 +219,15 @@ actor ClaudeLogUsageScanner {
         accountUUID: String? = nil,
         organizationUUID: String? = nil,
         allowsUnattributedSessions: Bool = false,
-        ownershipLookup: (@Sendable (JSONLScanning.DiscoveredFile) async -> ClaudeSessionOwnershipLookupResult)? = nil
+        ownershipLookup: (@Sendable (JSONLScanning.DiscoveredFile) async -> ClaudeSessionOwnershipLookupResult)? = nil,
+        gatewayCacheDirectory: URL? = nil
     ) {
         precondition(cacheIdentityOverride?.isEmpty != true)
         self.environment = environment
         self.homeDirectory = homeDirectory
         self.scanner = incrementalScanner ?? Self.sharedScanner
+        self.gatewayCacheDirectory = gatewayCacheDirectory
+            ?? (incrementalScanner == nil ? JSONLScanCachePaths.defaultDirectory : nil)
         self.cacheIdentityOverride = cacheIdentityOverride
         self.organizationID = organizationUUID?.lowercased()
         self.accountID = accountUUID?.lowercased()
@@ -337,6 +337,17 @@ actor ClaudeLogUsageScanner {
         let result = Self.aggregate(entries: deduped, since: since, pricing: pricing)
         guard !Task.isCancelled else { return .incomplete }
         aggregateCache = ClaudeUsageFoldCache(key: aggregateKey, observedAt: now, value: result)
+        // The native card has already done the cross-file deduplication that OpenCode needs.
+        // In a history batch, hand the gateway subset to the later OpenCode fold using the
+        // same inventory, account and window checks as a standalone gateway scan.
+        if ProviderRefreshContext.scope.suppressesLiveQuota,
+           let gatewayCache = makeGatewayCache(identity: cacheIdentity, files: files, since: since, now: now) {
+            let capture = GatewayUsageCache<Entry>.Capture()
+            for entry in deduped where Self.isHostedGatewayEntry(entry) {
+                capture.append(entry)
+            }
+            capture.write(to: gatewayCache)
+        }
         return .complete(result)
     }
 
@@ -419,7 +430,6 @@ actor ClaudeLogUsageScanner {
         guard !Task.isCancelled else { return false }
         let futureIdentity = futureGateIdentity(kind: "gateway", cacheIdentity: cacheIdentity)
         guard !files.isEmpty else {
-            gatewayCache = nil
             FutureTimestampRevisionGate.retain(identity: futureIdentity, paths: [])
             DiagnosticGate.clearFailure(Self.futureTimestampDiagnosticGateKey(for: futureIdentity))
             return true
@@ -432,10 +442,10 @@ actor ClaudeLogUsageScanner {
             Self.logFutureTimestamp(identity: futureIdentity)
             return false
         }
-        let gatewayKey = ClaudeUsageFoldCache<[Entry]>.Key(
-            files: files, identity: cacheIdentity, since: since
-        )
-        if hostedGatewayOnly, let cached = gatewayCache?.lookup(gatewayKey, now: now) {
+        let gatewayCache = hostedGatewayOnly
+            ? makeGatewayCache(identity: cacheIdentity, files: files, since: since, now: now)
+            : nil
+        if let cached = gatewayCache?.read() {
             DiagnosticGate.clearFailure(Self.futureTimestampDiagnosticGateKey(for: futureIdentity))
             for entry in cached {
                 guard !Task.isCancelled else { return false }
@@ -443,7 +453,6 @@ actor ClaudeLogUsageScanner {
             }
             return !Task.isCancelled
         }
-        if hostedGatewayOnly { gatewayCache = nil }
         let deduplication = ClaudeEntryDeduplication()
         let bucket = FutureTimestampFoldBucket<Entry>()
         let complete = await scanner.foldItems(
@@ -471,17 +480,29 @@ actor ClaudeLogUsageScanner {
         DiagnosticGate.clearFailure(Self.futureTimestampDiagnosticGateKey(for: futureIdentity))
         // Deduplicate the complete source before selecting gateway entries: a native replay may win
         // a cross-file collision, so filtering first could count a turn owned by the Claude card.
-        let entries = hostedGatewayOnly ? deduplication.entries.filter {
-            $0.model.map { OpenCodeUsageScanner.isHostedGatewayModel($0.trimmingCharacters(in: .whitespacesAndNewlines)) } == true
-        } : deduplication.entries
+        let entries = hostedGatewayOnly
+            ? deduplication.entries.filter(Self.isHostedGatewayEntry)
+            : deduplication.entries
         for entry in entries {
             guard !Task.isCancelled else { return false }
             visit(entry)
         }
-        if hostedGatewayOnly, !Task.isCancelled, entries.count <= Self.maximumCachedGatewayEntries {
-            gatewayCache = ClaudeUsageFoldCache(key: gatewayKey, observedAt: now, value: entries)
-        }
+        gatewayCache?.write(entries)
         return !Task.isCancelled
+    }
+
+    private func makeGatewayCache(identity: String, files: [JSONLScanning.DiscoveredFile],
+                                  since: Date, now: Date) -> GatewayUsageCache<Entry>? {
+        gatewayCacheDirectory.map {
+            GatewayUsageCache(directory: $0, namespace: "claude-opencode-v1",
+                              identity: futureGateIdentity(kind: "gateway", cacheIdentity: identity),
+                              files: files, since: since, now: now)
+        }
+    }
+
+    private static func isHostedGatewayEntry(_ entry: Entry) -> Bool {
+        guard let model = entry.model else { return false }
+        return OpenCodeUsageScanner.isHostedGatewayModel(model.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     private static func futureTimestampDiagnosticGateKey(for identity: String) -> String {

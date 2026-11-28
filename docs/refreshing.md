@@ -81,6 +81,10 @@ metric resolution is skipped entirely, with just the deduplication state pruned.
 
 Snapshots are cached on disk and load instantly at launch, so you see your last-known values immediately instead of placeholders — even before the first fetch finishes.
 
+Scheduled OpenCode history refreshes reuse completed database reads and compact Claude and Codex
+gateway results across scan-worker restarts. The worker checks source revisions and recomputes
+changed inputs while keeping the normal meter and history refresh schedules.
+
 Claude and Codex cache entries also remember which account produced them. If you swap the account
 signed in at the provider's default home between launches, the previous account's cached values are
 discarded at the next launch (the card starts empty and fills on its first fetch) instead of briefly

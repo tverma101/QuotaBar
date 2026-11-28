@@ -121,10 +121,16 @@ is repaired or removed. Failed requests with a valid non-success status are igno
 fields are malformed. Unknown, conflicting, or malformed account stamps still fail closed. Timezone changes
 rebuild local-day Router buckets from the source ledger.
 
+QuotaBar saves completed OpenCode database reads across refresh workers. It reuses the parsed usage
+and monthly cycle anchor while the database and its write-ahead log are unchanged. A write, deletion,
+or database replacement makes QuotaBar read the source again. Rolling Go windows are calculated
+against the current time on every refresh.
+
 The Claude gateway fold shares the native Claude card's incremental parse cache and deduplicates
-overlapping Claude roots. Unchanged sources reuse a bounded gateway-only projection after checking
-ownership and timestamps, avoiding another fold through unrelated Claude history. The Codex gateway
-fold includes app-registered Codex homes and visits each
+overlapping Claude roots. A native Claude history refresh can hand its deduplicated gateway entries
+to OpenCode. Claude and Codex also save a bounded gateway-only result across worker restarts. Reuse
+requires the same files, account scope, and history window. OpenCode prices those entries at refresh
+time. The Codex gateway fold includes app-registered Codex homes and visits each
 canonical home separately, sharing the per-home cache with its account card. This keeps multi-session
 and multi-config setups from omitting or re-reading the same terminal session during a cold refresh
 without changing the usage sources or ownership filtering.

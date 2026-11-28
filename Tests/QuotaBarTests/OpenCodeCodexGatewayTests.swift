@@ -112,12 +112,26 @@ final class OpenCodeCodexGatewayTests: XCTestCase {
             databasePaths: { ["/oc/opencode.db"] },
             codexHomes: { [codexHome] }
         )
-        let scan = try await scanner.scan(now: now, pricing: TestPricing.bundled)
-        XCTAssertNotNil(scan)
-        XCTAssertTrue(scan!.includesEstimatedCost)
+        defer { try? FileManager.default.trashItem(at: codexHome, resultingItemURL: nil) }
+        let scanNow = now
+        let refresh = Task {
+            try await ProviderRefreshContext.$scope.withValue(.panelAccounting) {
+                try await ProviderRefreshContext.$accountingCPUThrottleEnabled.withValue(true) {
+                    try await scanner.scan(now: scanNow, pricing: TestPricing.bundled)
+                }
+            }
+        }
+        let watchdog = Task {
+            try await Task.sleep(for: .seconds(5))
+            refresh.cancel()
+        }
+        defer { watchdog.cancel() }
+        let result = try await refresh.value
+        let scan = try XCTUnwrap(result, "paced Codex gateway visitor must finish without reentering the pacing lock")
+        XCTAssertTrue(scan.includesEstimatedCost)
 
         var lines: [MetricLine] = []
-        SpendTileMapper.appendTokenUsage(scan!.logScan.series, to: &lines, now: now, estimated: scan!.includesEstimatedCost)
+        SpendTileMapper.appendTokenUsage(scan.logScan.series, to: &lines, now: now, estimated: scan.includesEstimatedCost)
         guard case let .values(_, values, _, _, _, _)? = lines.first(where: { $0.label == "Today" }) else {
             return XCTFail("expected a Today tile")
         }

@@ -99,9 +99,12 @@ enum OpenCodeDatabaseSchemaProbe {
                 + "\(value.st_mtimespec.tv_sec):\(value.st_mtimespec.tv_nsec):"
                 + "\(value.st_ctimespec.tv_sec):\(value.st_ctimespec.tv_nsec)"
         }
-        guard let main = stamp(path, missingAllowed: false), let wal = stamp(path + "-wal", missingAllowed: true)
+        // SQLite resolves a symlinked database before locating its WAL. Stamp both files at the
+        // same resolved location so a write through either pathname invalidates the saved result.
+        let source = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        guard let main = stamp(source, missingAllowed: false), let wal = stamp(source + "-wal", missingAllowed: true)
         else { return nil }
-        return "\(main)|\(wal)"
+        return "\(source)|\(main)|\(wal)"
     }
 
     /// One entry per database path: the revision it was probed at and the layout it reported.

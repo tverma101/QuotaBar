@@ -128,6 +128,54 @@ final class ClaudeFoldCacheRegressionTests: XCTestCase {
         XCTAssertEqual(extended.entries.map(\.tokens.totalTokens).sorted(), [20, 30])
     }
 
+    func testNewScannerReusesPersistedGatewayProjectionAndSeesAnAppend() async throws {
+        let model = "anthropic/opencode_go/model"
+        let home = try ClaudeLogFixture.makeHome(files: ["project/a.jsonl": line("first", model: model) + "\n"])
+        defer { try? FileManager.default.trashItem(at: home, resultingItemURL: nil) }
+        let native = ClaudeLogUsageScanner(
+            environment: FakeEnvironment(["CLAUDE_CONFIG_DIR": home.path]),
+            homeDirectory: { home },
+            incrementalScanner: IncrementalJSONLScanner<ClaudeLogUsageScanner.Entry>(),
+            cacheIdentityOverride: "fixture",
+            gatewayCacheDirectory: home
+        )
+        let nativeResult = await ProviderRefreshContext.$scope.withValue(.panelAccounting) {
+            await native.scanResult(daysBack: 33, now: now, pricing: .empty)
+        }
+        guard case .complete = nativeResult else { return XCTFail("native history did not complete") }
+        func collect(now: Date) async -> [Int] {
+            let scanner = ClaudeLogUsageScanner(
+                incrementalScanner: IncrementalJSONLScanner<ClaudeLogUsageScanner.Entry>(),
+                gatewayCacheDirectory: home
+            )
+            let values = CollectedEntries()
+            let complete = await scanner.foldParsedEntries(
+                now: now, roots: [home], cacheIdentityOverride: "fixture", hostedGatewayOnly: true
+            ) {
+                values.append($0)
+            }
+            XCTAssertTrue(complete)
+            return values.entries.map(\.tokens.totalTokens)
+        }
+        let contents = try FileManager.default.contentsOfDirectory(
+            at: home.appendingPathComponent("completed-usage"), includingPropertiesForKeys: nil
+        )
+        let checkpoint = try XCTUnwrap(contents.first)
+        let saved = try Data(contentsOf: checkpoint)
+        let warm = await collect(now: now.addingTimeInterval(1))
+        XCTAssertEqual(warm, [100])
+        XCTAssertEqual(try Data(contentsOf: checkpoint), saved, "a hit must reuse the prior observation")
+
+        let source = home.appendingPathComponent("projects/project/a.jsonl")
+        let handle = try FileHandle(forWritingTo: source)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data((line("next", input: 20, model: model) + "\n").utf8))
+        try handle.close()
+        let changed = await collect(now: now.addingTimeInterval(2))
+        XCTAssertEqual(changed, [100, 20])
+        XCTAssertNotEqual(try Data(contentsOf: checkpoint), saved)
+    }
+
     func testWarmResultRevalidatesSourceAfterOwnershipLookupSuspends() async throws {
         let home = try ClaudeLogFixture.makeHome(files: ["project/a.jsonl": line("a")])
         defer { try? FileManager.default.trashItem(at: home, resultingItemURL: nil) }

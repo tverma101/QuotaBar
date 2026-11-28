@@ -1042,15 +1042,29 @@ actor CodexLogUsageScanner {
             Self.logHostedGatewayFutureTimestamp(identity: futureIdentity)
             return false
         }
-        let projection = CodexGatewayCacheProjection.load(
+        let cacheDirectory = nativeCachePersistence?.directory
+            ?? (gatewayScanner == nil ? JSONLScanCachePaths.defaultDirectory : nil)
+        let completed = cacheDirectory.map {
+            GatewayUsageCache<Event>(directory: $0, namespace: "codex-opencode-v1",
+                                     identity: context.identity, files: files,
+                                     since: context.requestedSince, now: now)
+        }
+        if let cached = completed?.read() {
+            DiagnosticGate.clearFailure(Self.futureTimestampDiagnosticKey(for: futureIdentity))
+            return JSONLAccountingWorkPacer.shared.forEach(cached, visit)
+        }
+        // A warm gateway manifest needs no native records. Defer loading the native manifest
+        // until the streaming scanner actually has a missing or changed file to resolve.
+        let nativeProjection = DeferredCodexGatewayProjection(
             persistence: nativeCachePersistence ?? Self.parsedEventCachePersistence,
             identity: context.identity, files: files
         )
+        let capture = completed.map { _ in GatewayUsageCache<Event>.Capture() }
         let bucket = FutureTimestampFoldBucket<Event>()
         let complete = await (gatewayScanner ?? Self.hostedGatewayScanner).foldItems(
             from: files, since: context.cacheSince, cacheIdentity: context.identity,
             parseFile: { url in
-                if let projected = projection.read(at: url) { return projected }
+                if let projected = nativeProjection.read(at: url) { return projected }
                 return Self.parseFileIncrementally(at: url, emitSince: context.cacheSince,
                     retentionDays: context.retentionDays).events?.filter {
                     OpenCodeUsageScanner.isHostedGatewayModel($0.model)
@@ -1061,12 +1075,13 @@ actor CodexLogUsageScanner {
                 guard Self.hasTokenUsage(event) else { return }
                 bucket.observe(timestamp: event.timestamp, maximumTimestamp: maximumTimestamp)
                 guard event.timestamp <= maximumTimestamp else { return }
+                capture?.append(event)
                 visit(event)
             },
             fileStarted: { bucket.begin($0) },
             fileCompleted: { path, _ in bucket.finish(path) }
         )
-        guard complete else { return false }
+        guard complete, !Task.isCancelled else { return false }
         // Index once instead of scanning the whole file list per future-timestamp entry.
         let filesByPath = Dictionary(files.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
         for (path, timestamp) in bucket.futureTimestamps {
@@ -1079,7 +1094,8 @@ actor CodexLogUsageScanner {
             return false
         }
         DiagnosticGate.clearFailure(Self.futureTimestampDiagnosticKey(for: futureIdentity))
-        return true
+        if let completed { capture?.write(to: completed) }
+        return !Task.isCancelled
     }
 
     private static func logHostedGatewayFutureTimestamp(identity: String) {

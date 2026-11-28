@@ -1,7 +1,6 @@
 import Darwin
 import CoreFoundation
 import Foundation
-import os
 
 /// The result of a local OpenCode scan: the combined-hosted daily series (for the spend tiles + trend,
 /// via `SpendTileMapper`) and the Go-only plan windows (for the meters). `goWindows` is `nil` when the
@@ -103,6 +102,7 @@ struct OpenCodeUsageScanner: Sendable {
     /// with `reported:true` is Go-billed. Empty by default; production wires real discovery.
     var museRoots: @Sendable () -> [URL]
     private let readFailureReporter: UsageLogReadFailureReporter
+    private let databaseCacheDirectory: URL
 
     init(
         sqlite: SQLiteAccessing = SQLiteCLIAccessor(),
@@ -113,7 +113,8 @@ struct OpenCodeUsageScanner: Sendable {
         hermesStateDBPath: @escaping @Sendable () throws -> String? = { nil },
         routerLedgerPaths: @escaping @Sendable () throws -> [String] = { [] },
         museRoots: @escaping @Sendable () -> [URL] = { [] },
-        readFailureWarning: UsageLogReadFailureReporter.Warning? = nil
+        readFailureWarning: UsageLogReadFailureReporter.Warning? = nil,
+        databaseCacheDirectory: URL = JSONLScanCachePaths.defaultDirectory
     ) {
         self.sqlite = sqlite
         self.databasePaths = databasePaths
@@ -123,6 +124,7 @@ struct OpenCodeUsageScanner: Sendable {
         self.hermesStateDBPath = hermesStateDBPath
         self.routerLedgerPaths = routerLedgerPaths
         self.museRoots = museRoots
+        self.databaseCacheDirectory = databaseCacheDirectory
         self.readFailureReporter = UsageLogReadFailureReporter(
             logTag: LogTag.plugin("opencode"),
             warning: readFailureWarning
@@ -336,7 +338,10 @@ struct OpenCodeUsageScanner: Sendable {
                 rowsToFold,
                 since: scanSince, pricing: pricing, effectiveRates: rates,
                 accumulator: &accumulator, goWindowCosts: &goWindowCosts,
-                includesEstimatedCost: &includesEstimatedCost, partialDays: &partialDays
+                includesEstimatedCost: &includesEstimatedCost, partialDays: &partialDays,
+                // The Codex scanner already paces its visitor. Taking the pacer's lock here
+                // would deadlock a background fold at its first routed event.
+                paceAccountingWork: false
             )
         }
     }
@@ -529,7 +534,20 @@ struct OpenCodeUsageScanner: Sendable {
             // query already running, but this prevents later database/anchor queries from starting.
             guard !Task.isCancelled else { return nil }
             checked.insert(path)
+            let revision = OpenCodeDatabaseSchemaProbe.revisionStamp(path: path)
+            let cache = CompletedUsageCache<OpenCodeDatabaseUsageCache>(
+                directory: databaseCacheDirectory, namespace: "opencode-sqlite-v1", identity: path
+            )
+            if let revision, let record = cache.read(),
+               record.path == path, record.revision == revision, record.cutoffMs == cutoffMs,
+               now >= record.observedAt,
+               revision == OpenCodeDatabaseSchemaProbe.revisionStamp(path: path) {
+                rows.append(contentsOf: record.rows)
+                if let anchor = record.anchorMs { anchorMs = Swift.min(anchorMs ?? anchor, anchor) }
+                continue
+            }
             let schema: OpenCodeDatabaseSchema
+            let parsedRows: [Row]
             do {
                 // Which message tables this database holds (OpenCode 1's `message`, OpenCode 2's
                 // `session_message`, or both while the v1→v2 migration runs). The probe is one
@@ -543,13 +561,6 @@ struct OpenCodeUsageScanner: Sendable {
                         AppLog.info(.refresh, "opencode database \(path) uses the \(layout) layout")
                     }
                 }
-                let memoKey = Self.sqliteRowsMemoKey(path: path, schema: schema, cutoffMs: cutoffMs)
-                if let memoKey, let memoRows = Self.cachedSqliteRows(key: memoKey) {
-                    // The database did not change since the last pass: reuse the parsed rows
-                    // (the query and the giant json_group_array payload dominate this stage).
-                    rows.append(contentsOf: memoRows)
-                    continue
-                }
                 guard let json = try JSONLAccountingWorkPacer.shared.perform({
                     try sqlite.queryValue(
                         path: path,
@@ -560,15 +571,13 @@ struct OpenCodeUsageScanner: Sendable {
                     continue
                 }
                 guard !Task.isCancelled else { return nil }
-                guard let parsedRows = JSONLAccountingWorkPacer.shared.perform({
+                guard let parsed = JSONLAccountingWorkPacer.shared.perform({
                     Self.parseRows(json, maximumTimestampMs: maximumTimestampMs)
                 }) else {
                     failures[path] = "usage rows contain malformed accounting values"
                     continue
                 }
-                if let memoKey {
-                    Self.storeSqliteRows(key: memoKey, rows: parsedRows)
-                }
+                parsedRows = parsed
                 rows.append(contentsOf: parsedRows)
             } catch {
                 guard !Task.isCancelled else { return nil }
@@ -580,33 +589,28 @@ struct OpenCodeUsageScanner: Sendable {
             // day-window cutoff). Best-effort per path — anchor failures are edge-warned (not silent)
             // so a persistently broken anchor query surfaces once, then falls back to calendar month.
             //
-            // The anchor is memoized per database revision: it is a full-history MIN() scan that
-            // cannot change unless the database file changes (any write moves size/mtime, which the
-            // memo key catches, including a deleted oldest session), yet it re-ran on every refresh.
-            let memoKey = Self.goAnchorMemoKey(path: path, schema: schema)
-            if let memoKey, let anchor = Self.cachedGoAnchor(key: memoKey) {
-                anchorMs = Swift.min(anchorMs ?? anchor, anchor)
-            } else {
-                let anchorDiagnosticKey = "opencode.sqlite.anchor.\(JSONLScanCachePaths.stableFingerprint(path))"
-                do {
-                    guard !Task.isCancelled else { return nil }
-                    let text = try JSONLAccountingWorkPacer.shared.perform({
-                        try sqlite.queryValue(path: path, sql: OpenCodeDatabaseSQL.anchorSQL(schema: schema))
-                    })
-                    DiagnosticGate.clearFailure(anchorDiagnosticKey)
-                    if let text,
-                       let value = Double(text.trimmingCharacters(in: .whitespacesAndNewlines)) {
-                        guard !Task.isCancelled else { return nil }
-                        anchorMs = Swift.min(anchorMs ?? value, value)
-                        if let memoKey {
-                            Self.storeGoAnchor(key: memoKey, anchorMs: value)
-                        }
-                    }
-                } catch {
-                    guard !Task.isCancelled else { return nil }
-                    DiagnosticGate.logOnce(for: anchorDiagnosticKey) {
-                        AppLog.warn(LogTag.plugin("opencode"), "anchor query failed for \(path): \(error.localizedDescription) — monthly window falls back to calendar month")
-                    }
+            let anchorDiagnosticKey = "opencode.sqlite.anchor.\(JSONLScanCachePaths.stableFingerprint(path))"
+            do {
+                let text = try JSONLAccountingWorkPacer.shared.perform {
+                    try sqlite.queryValue(path: path, sql: OpenCodeDatabaseSQL.anchorSQL(schema: schema))
+                }
+                guard !Task.isCancelled else { return nil }
+                DiagnosticGate.clearFailure(anchorDiagnosticKey)
+                let anchor = text.flatMap { Double($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+                if let anchor { anchorMs = Swift.min(anchorMs ?? anchor, anchor) }
+                // An anchor error must retry. Never persist a fallback or stamp data read across
+                // a database change, even if the individual queries returned successfully.
+                if (text == nil || anchor != nil), let revision,
+                   revision == OpenCodeDatabaseSchemaProbe.revisionStamp(path: path) {
+                    cache.write(OpenCodeDatabaseUsageCache(
+                        path: path, revision: revision, cutoffMs: cutoffMs, observedAt: now,
+                        rows: parsedRows, anchorMs: anchor
+                    ))
+                }
+            } catch {
+                guard !Task.isCancelled else { return nil }
+                DiagnosticGate.logOnce(for: anchorDiagnosticKey) {
+                    AppLog.warn(LogTag.plugin("opencode"), "anchor query failed for \(path): \(error.localizedDescription) — monthly window falls back to calendar month")
                 }
             }
         }
@@ -1419,9 +1423,10 @@ struct OpenCodeUsageScanner: Sendable {
         goWindowCosts: inout [(ms: Double, cost: Double)],
         includesEstimatedCost: inout Bool,
         partialDays: inout Set<String>,
-        skippingDayModels: Set<String> = []
+        skippingDayModels: Set<String> = [],
+        paceAccountingWork: Bool? = nil
     ) {
-        JSONLAccountingWorkPacer.shared.forEach(rows) { row in
+        JSONLAccountingWorkPacer.shared.forEach(rows, enabled: paceAccountingWork) { row in
             guard row.date >= since, row.tokens > 0 else { return }
             let day = DailyUsageAccumulator.dayKey(from: row.date)
             guard !skippingDayModels.contains(Self.dayModelKey(day: day, model: row.model)) else { return }
@@ -1558,42 +1563,7 @@ struct OpenCodeUsageScanner: Sendable {
 
     // MARK: - Parsing
 
-    private struct Row {
-        var ms: Double
-        var cost: Double?
-        var tokens: Int
-        var tokenCountSaturated: Bool
-        var model: String
-        var providerID: String
-    }
-
-    /// One entry per database path: the rows last parsed for a (path, schema, cutoff, revision)
-    /// stamp. Idle databases (the common panel-open case) then skip the query and the JSON parse
-    /// entirely; a new revision replaces the prior entry for that path. Process-lifetime memo,
-    /// like the monthly-cycle anchor memo below.
-    private static let sqliteRowsMemo = OSAllocatedUnfairLock<[String: [Row]]>(initialState: [:])
-
-    private static func sqliteRowsMemoKey(path: String, schema: OpenCodeDatabaseSchema, cutoffMs: Int) -> String? {
-        guard let revision = OpenCodeDatabaseSchemaProbe.revisionStamp(path: path) else { return nil }
-        // The layout is part of the key: the row source differs per layout, so a store that
-        // migrates under the same file stamp cannot reuse the other layout's rows.
-        return "\(path)|\(schema)|\(cutoffMs)|\(revision)"
-    }
-
-    private static func cachedSqliteRows(key: String) -> [Row]? {
-        sqliteRowsMemo.withLock { $0[key] }
-    }
-
-    private static func storeSqliteRows(key: String, rows: [Row]) {
-        // Keep at most one revision per path: the key starts with the path, so drop stale ones.
-        let prefix = key.split(separator: "|").first.map { "\($0)|" } ?? key
-        sqliteRowsMemo.withLock { cache in
-            for cacheKey in cache.keys where cacheKey.hasPrefix(prefix) {
-                cache.removeValue(forKey: cacheKey)
-            }
-            cache[key] = rows
-        }
-    }
+    private typealias Row = OpenCodeDatabaseUsageRow
 
     /// Parse the `json_group_array(json_array(...))` payload: an array of
     /// `[time_created, cost, tokensTotal, modelID, providerID]`. Invalid token/time/identity fields
@@ -1649,30 +1619,4 @@ struct OpenCodeUsageScanner: Sendable {
         return .usageSourcesIncomplete
     }
 
-    // MARK: - SQL
-
-    // MARK: Go anchor memo
-
-    /// Process-wide memo of the monthly-cycle anchor per database revision (path + main-db stat +
-    /// WAL stat). The anchor is a full-history `MIN()` scan that ran on every refresh, but it can
-    /// only change when the database changes. The key stats both the main file and its `-wal`
-    /// companion: in WAL mode a commit touches the companion without moving the main db, so any
-    /// write — including a deleted oldest session — re-queries. Idle databases (the common
-    /// panel-open case) then skip the scan entirely.
-    private static let goAnchorMemo = OSAllocatedUnfairLock<[String: Double]>(initialState: [:])
-
-    private static func goAnchorMemoKey(path: String, schema: OpenCodeDatabaseSchema) -> String? {
-        guard let revision = OpenCodeDatabaseSchemaProbe.revisionStamp(path: path) else { return nil }
-        // The layout is part of the key: the anchor query differs per layout, so a store that
-        // migrates under the same file stamp cannot reuse the other layout's answer.
-        return "\(path)|\(schema)|\(revision)"
-    }
-
-    private static func cachedGoAnchor(key: String) -> Double? {
-        goAnchorMemo.withLock { $0[key] }
-    }
-
-    private static func storeGoAnchor(key: String, anchorMs: Double) {
-        goAnchorMemo.withLock { $0[key] = anchorMs }
-    }
 }

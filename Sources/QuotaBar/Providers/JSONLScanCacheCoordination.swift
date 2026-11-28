@@ -112,10 +112,11 @@ final class JSONLAccountingWorkPacer: @unchecked Sendable {
     func forEach<Element>(
         _ elements: [Element],
         batchSize: Int = 512,
+        enabled: Bool? = nil,
         _ body: (Element) -> Void
     ) -> Bool {
         precondition(batchSize > 0)
-        let enabled = ProviderRefreshContext.accountingCPUThrottleEnabled
+        let enabled = enabled ?? ProviderRefreshContext.accountingCPUThrottleEnabled
         var start = 0
         while start < elements.count {
             guard !Task.isCancelled else { return false }

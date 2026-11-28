@@ -32,6 +32,11 @@ final class CodexGatewayProjectionTests: XCTestCase {
         let nativeMetadata = try XCTUnwrap(projection.metadata[file.path])
         try FileManager.default.removeItem(at: JSONLScanCachePaths.recordURL(
             persistence: fixture.native, identity: fixture.identity, fileName: nativeMetadata.recordFileName))
+        // A completed projection should also skip loading the per-file gateway records.
+        let gatewayDirectory = JSONLScanCachePaths.identityDirectory(
+            persistence: fixture.gateway, identity: fixture.identity
+        )
+        try FileManager.default.trashItem(at: gatewayDirectory, resultingItemURL: nil)
         let relaunched = fixture.gatewayScanner()
         for _ in 0..<20 {
             let warm = await fixture.fold(using: relaunched)

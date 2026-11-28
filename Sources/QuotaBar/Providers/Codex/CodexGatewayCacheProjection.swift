@@ -117,3 +117,28 @@ struct CodexGatewayCacheProjection: Sendable {
             + "record.\(JSONLScanCachePaths.stableFingerprint(path))."
     }
 }
+
+/// Loads the native manifest only if the gateway scanner has to resolve a file.
+final class DeferredCodexGatewayProjection: @unchecked Sendable {
+    private let lock = NSLock()
+    private let persistence: JSONLScanCachePersistence
+    private let identity: String
+    private let files: [JSONLScanning.DiscoveredFile]
+    private var projection: CodexGatewayCacheProjection?
+
+    init(persistence: JSONLScanCachePersistence, identity: String, files: [JSONLScanning.DiscoveredFile]) {
+        self.persistence = persistence
+        self.identity = identity
+        self.files = files
+    }
+
+    func read(at url: URL) -> [CodexLogUsageScanner.Event]? {
+        let current = lock.withLock {
+            if let projection { return projection }
+            let loaded = CodexGatewayCacheProjection.load(persistence: persistence, identity: identity, files: files)
+            projection = loaded
+            return loaded
+        }
+        return current.read(at: url)
+    }
+}
