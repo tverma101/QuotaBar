@@ -21,8 +21,11 @@ import { useModernLayoutStore } from "@/stores/modern-layout-store"
  * Everything the Modern dashboard and Customize derive from plugin settings,
  * probe results and the Modern layout store: metric descriptors, placement,
  * provider order and the grouped provider sections.
+ * A null clock leaves descriptors and placement available to Customize while
+ * the dashboard's display values wait until its screen is active.
  */
-export function useModernDashboard(displayPlugins: DisplayPluginState[], nowMs: number) {
+export function useModernDashboard(displayPlugins: DisplayPluginState[], nowMs: number | null) {
+  const dashboardActive = nowMs !== null
   const { displayMode, resetTimerDisplayMode, displayCurrency, exchangeRatesRevision } = useAppPreferencesStore(
     useShallow((s) => ({
       displayMode: s.displayMode,
@@ -81,7 +84,7 @@ export function useModernDashboard(displayPlugins: DisplayPluginState[], nowMs: 
 
   const widgetDataById = useMemo(() => {
     const map = new Map<string, WidgetData>()
-    if (!pluginSettings) return map
+    if (!pluginSettings || nowMs === null) return map
     for (const d of descriptors) {
       const state = displayPlugins.find((p) => p.meta.id === d.pluginId)
       const line = findMetricLine(state?.data?.lines, d.lineLabel)
@@ -103,6 +106,7 @@ export function useModernDashboard(displayPlugins: DisplayPluginState[], nowMs: 
   }, [descriptors, displayPlugins, displayMode, resetTimerDisplayMode, nowMs, pluginSettings, displayCurrency, exchangeRatesRevision])
 
   const groups = useMemo(() => {
+    if (!dashboardActive) return []
     const bounded = new Map(descriptors.map((d) => [d.id, d.bounded]))
     const lineLabel = new Map(descriptors.map((d) => [d.id, d.lineLabel]))
     return buildProviderWidgetGroups({
@@ -117,6 +121,7 @@ export function useModernDashboard(displayPlugins: DisplayPluginState[], nowMs: 
         isMetricOnDemand(id, baseProviderId, lineLabel.get(id) ?? label, layout.onDemandOverrides),
     })
   }, [
+    dashboardActive,
     descriptors,
     placedMetricIds,
     providerOrder,
@@ -129,15 +134,19 @@ export function useModernDashboard(displayPlugins: DisplayPluginState[], nowMs: 
   ])
 
   const spendProviders = useMemo(
-    () => displayPlugins.map((p) => ({ id: p.meta.id, displayName: p.meta.name, brandColor: p.meta.brandColor })),
-    [displayPlugins],
+    () => dashboardActive
+      ? displayPlugins.map((p) => ({ id: p.meta.id, displayName: p.meta.name, brandColor: p.meta.brandColor }))
+      : [],
+    [dashboardActive, displayPlugins],
   )
 
   const spendOutputs = useMemo(() => {
     const map = new Map<string, PluginOutput | null>()
-    for (const p of displayPlugins) map.set(p.meta.id, p.data)
+    if (dashboardActive) {
+      for (const p of displayPlugins) map.set(p.meta.id, p.data)
+    }
     return map
-  }, [displayPlugins])
+  }, [dashboardActive, displayPlugins])
 
   return {
     descriptors,

@@ -105,6 +105,13 @@ for the floating preview. These measurements stay outside observable view state.
 owns its scroll position locally, so scrolling doesn't update the panel's navigation state.
 Settings stays mounted after its first visit so returning to it reuses its native controls.
 
+## Windows panel rendering
+
+The Classic panel observes when the end of the scroll content becomes visible to update its fade.
+The browser handles scrolling without measuring the panel on each scroll event.
+Modern keeps metric placement available in Customize. It formats dashboard rows only on the
+dashboard, and its display clock runs on the dashboard and History.
+
 ## Platform support
 
 QuotaBar runs on macOS 15 (Sequoia) and later. It is built against the latest SDK and back-deploys:

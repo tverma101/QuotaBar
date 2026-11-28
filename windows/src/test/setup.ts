@@ -17,6 +17,15 @@ if (!globalThis.ResizeObserver) {
   globalThis.ResizeObserver = ResizeObserverMock as typeof ResizeObserver
 }
 
+class IntersectionObserverMock {
+  observe() {}
+  disconnect() {}
+}
+
+if (!globalThis.IntersectionObserver) {
+  globalThis.IntersectionObserver = IntersectionObserverMock as unknown as typeof IntersectionObserver
+}
+
 vi.mock("@tauri-apps/plugin-notification", () => ({
   sendNotification: vi.fn(() => Promise.resolve()),
   isPermissionGranted: vi.fn(() => Promise.resolve(true)),
