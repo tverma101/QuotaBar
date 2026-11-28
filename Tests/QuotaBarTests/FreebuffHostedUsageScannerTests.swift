@@ -325,7 +325,7 @@ final class FreebuffHostedUsageScannerTests: XCTestCase {
         let meterRequests = await http.requests
         XCTAssertEqual(meterRequests.map(\.url.path), ["/api/v1/freebuff/session"])
         let snapshot = await provider.refresh()
-        guard case .values(_, let values, _, _, _, _) = snapshot.line(label: "Today") else {
+        guard case .values(_, let values, _, _, _, let breakdown) = snapshot.line(label: "Today") else {
             return XCTFail("hosted-only usage must publish Today without a legacy SQLite database")
         }
         XCTAssertEqual(values.first { $0.kind == .count }?.number, 150)
@@ -334,7 +334,8 @@ final class FreebuffHostedUsageScannerTests: XCTestCase {
         }
         XCTAssertEqual(label, "Usage Trend")
         XCTAssertFalse(points.isEmpty)
-        XCTAssertTrue(try XCTUnwrap(note).contains("Freebuff"))
+        XCTAssertNil(note)
+        XCTAssertNil(breakdown?.sourceNote)
         XCTAssertNil(snapshot.warning)
         XCTAssertNil(snapshot.historyWarning)
         XCTAssertEqual(provider.widgetDescriptors.first { $0.historyResource != nil }?.historyResource?.scope, .accountWide)

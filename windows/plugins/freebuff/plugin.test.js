@@ -116,6 +116,57 @@ describe("freebuff plugin", () => {
     expect(totals(plugin.probe(ctx))).toBeUndefined()
   })
 
+  it("skips unchanged Desktop projects and rechecks a database that changed during projection", async () => {
+    const ctx = makeCtx()
+    setEnv(ctx, { HOME: "/home/user", CODEBUFF_API_KEY: "synthetic-login" })
+    ctx.app.refreshHistory = true
+    const root = "/home/user/.config/freebuff-desktop/projects"
+    const first = root + "/first/desktop-v2.db"
+    const second = root + "/second/desktop-v2.db"
+    ctx.host.fs.writeText(first, "")
+    ctx.host.fs.writeText(second, "")
+    const versions = new Map([[first, "first-1"], [second, "second-1"]])
+    ctx.host.sqlite.desktopRevision = vi.fn((db) => versions.get(db))
+    let firstTokens = 10
+    let changeDuringRead = false
+    ctx.host.sqlite.query.mockImplementation((db, sql) => {
+      if (sql.includes("sqlite_schema")) return "[]"
+      if (db === first && changeDuringRead) versions.set(first, "first-3")
+      return JSON.stringify([{
+        id: db === first ? "turn:1" : "turn:2",
+        stamp: Date.parse("2026-02-02T10:00:00.000Z"),
+        inputTokens: db === first ? firstTokens : 20,
+        outputTokens: 0,
+      }])
+    })
+    mockRequest(ctx, ({ url }) => url === SESSION_URL ? okJson(sessionPayload()) :
+      okJson({ items: [], nextCursor: null }))
+    const plugin = await loadPlugin()
+    const refresh = (at) => {
+      ctx.nowIso = at
+      return plugin.probe(ctx).lines.find((line) => line.label === "Last 30 Days")?.value
+    }
+    expect(refresh("2026-02-02T12:00:00.000Z")).toBe("30 tokens")
+    expect(ctx.host.sqlite.query).toHaveBeenCalledTimes(4)
+    ctx.host.sqlite.query.mockClear()
+    expect(refresh("2026-02-02T12:05:00.000Z")).toBe("30 tokens")
+    expect(ctx.host.sqlite.query).not.toHaveBeenCalled()
+
+    versions.set(first, "first-2")
+    firstTokens = 15
+    changeDuringRead = true
+    expect(refresh("2026-02-02T12:10:00.000Z")).toBe("35 tokens")
+    expect(ctx.host.sqlite.query.mock.calls.map(([db]) => db)).toEqual([first, first])
+    ctx.host.sqlite.query.mockClear()
+    changeDuringRead = false
+    firstTokens = 18
+    expect(refresh("2026-02-02T12:15:00.000Z")).toBe("38 tokens")
+    expect(ctx.host.sqlite.query.mock.calls.map(([db]) => db)).toEqual([first, first])
+    ctx.host.sqlite.query.mockClear()
+    expect(refresh("2026-02-02T12:20:00.000Z")).toBe("38 tokens")
+    expect(ctx.host.sqlite.query).not.toHaveBeenCalled()
+  })
+
   it("throws when no credentials exist", async () => {
     const ctx = makeCtx()
     setEnv(ctx, { HOME: "/home/user" })

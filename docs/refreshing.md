@@ -99,9 +99,23 @@ relaunch, an entry is reused only when its path, size, modification time, and pa
 Same-home cards share parsed data, and changing one source file rewrites only that file's record. Old files
 leave the cache as the history window advances, and identities unused for 35 days are removed. App writes
 are debounced until after refresh; the one-shot CLI drains pending writes before it exits. Freebuff
-Desktop's per-database derived turn cache keeps a disk mirror in the same directory, validated against
-each database's revision before use, so a fresh process — the scan worker, or this app after a
-memory-pressure unload — reloads derived turns instead of re-reading sqlite and re-parsing receipts.
+Desktop uses three checks so a refresh can reuse work across app and worker restarts:
+
+- File identity, size, and write and change times cover each project database and its WAL. A match
+  can reuse the saved daily totals without opening SQLite.
+- For a changed project, SQLite reads only the accounting fields. The fingerprint of that
+  projection can match even after an unrelated title edit or WAL checkpoint.
+- If accounting fields changed, each receipt's fingerprint includes its ID, timestamp, measurements
+  and model selection. Existing receipts keep their parsed values, in-place edits replace them,
+  and deleted receipts leave the totals. The saved result also checks pricing, model names, calendar,
+  and hosted receipts, and expires when a future-dated receipt becomes eligible.
+
+Checks before and after reading keep a concurrent database change from being cached under the
+earlier revision. Cache writes are bounded and atomic. The Windows Freebuff plugin applies the
+same database and projection checks to its rolling Desktop token history. Windows file times can
+lag an open writer, so that build also checks the SQLite header and fingerprints WAL files up to
+8 MiB. A larger WAL goes through SQLite's normal receipt query.
+[Windows file times](https://learn.microsoft.com/en-us/windows/win32/sysinfo/file-times) · [SQLite database format](https://www.sqlite.org/fileformat.html)
 Antigravity does the same for each conversation database: parsed generation events plus the priced
 daily aggregate are mirrored to disk and validated against the database's file stamps, so a fresh
 process skips the SQLite read and protobuf decode entirely, and an appended database verifies its
@@ -118,8 +132,8 @@ churn parked in the heap as fragmentation.
 Antigravity's in-memory database rows and step-date index are evicted together under memory pressure;
 a later scan reloads rows and the priced aggregate from the disk mirror instead of rebuilding them
 from SQLite, re-deriving the step-date index only when a scan needs to resolve undated rows.
-Freebuff's cached receipts and completed accounting fold are also released; the next history scan
-re-reads its local databases. After each cleanup (and at the end of every refresh cycle) the app also
+Freebuff also releases its in-memory receipts and daily totals. The next scan checks the saved totals
+against the current database and WAL revisions. After each cleanup (and at the end of every refresh cycle) the app also
 asks the allocator to hand its free pages back to the system, so the settled footprint tracks the
 live caches instead of the scan's transient peak. Long log scans check in as they go: once the
 footprint has grown a threshold past the last hand-back, the allocator's freed pages are returned

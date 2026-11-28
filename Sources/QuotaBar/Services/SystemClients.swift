@@ -219,15 +219,18 @@ struct SQLiteCLIAccessor: SQLiteAccessing {
     var processRunner: ProcessRunning
     var allowsReadWriteFallback: Bool
     var queryTimeout: TimeInterval
+    var queryMemoryMapBytes: Int?
 
     init(
         processRunner: ProcessRunning = SystemProcessRunner(),
         allowsReadWriteFallback: Bool = true,
-        queryTimeout: TimeInterval = 5
+        queryTimeout: TimeInterval = 5,
+        queryMemoryMapBytes: Int? = nil
     ) {
         self.processRunner = processRunner
         self.allowsReadWriteFallback = allowsReadWriteFallback
         self.queryTimeout = queryTimeout
+        self.queryMemoryMapBytes = queryMemoryMapBytes
     }
 
     func queryValue(path: String, sql: String) throws -> String? {
@@ -267,10 +270,13 @@ struct SQLiteCLIAccessor: SQLiteAccessing {
     ) throws -> ProcessResult {
         var arguments = ["-batch", "-noheader"]
         if readOnly { arguments.append("-readonly") }
-        arguments += [
-            "-cmd", ".timeout 1000",
-            expandHome(path)
-        ]
+        arguments += ["-cmd", ".timeout 1000"]
+        if readOnly, let queryMemoryMapBytes {
+            // The pragma returns the applied size. Keep it out of the scalar query result.
+            arguments += ["-cmd", ".output /dev/null", "-cmd", "PRAGMA mmap_size=\(queryMemoryMapBytes)",
+                          "-cmd", ".output stdout"]
+        }
+        arguments.append(expandHome(path))
         if !sendSQLOnStandardInput { arguments.append(sql) }
         return try processRunner.run(
             executable: "/usr/bin/sqlite3",

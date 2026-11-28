@@ -231,7 +231,7 @@ enum SpendTileMapper {
         _ usage: DailyUsageSeries,
         to lines: inout [MetricLine],
         now: Date = Date(),
-        note: String,
+        note: String? = nil,
         partialDays: Set<String> = [],
         partialNote: String? = nil
     ) {
@@ -241,7 +241,8 @@ enum SpendTileMapper {
         if !partialDays.isEmpty {
             // Some providers have an explicit partial-day cause such as an active session or a
             // skipped oversized source record; retain the established Hermes copy by default.
-            trendNote += " · " + (partialNote ?? "days with an active Hermes session are partial until it ends")
+            let detail = partialNote ?? "days with an active Hermes session are partial until it ends"
+            trendNote = note.map { "\($0) · \(detail)" } ?? detail
         }
         lines.append(.chart(label: "Usage Trend", points: points, note: trendNote))
     }

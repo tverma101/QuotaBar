@@ -15,6 +15,7 @@
   var HISTORY_COOLDOWN = 5 * 60 * 1000
   var MAX_HISTORY_RECEIPTS = 10000
   var MAX_HISTORY_BYTES = 2 * 1024 * 1024
+  var DESKTOP_CACHE_VERSION = 1
 
   function isAbsolutePath(p) {
     return /^([a-zA-Z]:[\\/]|\\\\|\/)/.test(p)
@@ -472,54 +473,84 @@
     for (var id of Object.keys(state.chats)) if (!observed.has(id)) delete state.chats[id]
   }
 
-  function readDesktopHistory(ctx, cutoff) {
+  function readDesktopProject(ctx, db, cutoff, previous) {
+    var sqlite = ctx.host.sqlite
+    var revision = function () {
+      return typeof sqlite.desktopRevision === "function" ? sqlite.desktopRevision(db) : null
+    }
+    var before = revision()
+    if (previous && before && previous.revision === before && previous.cutoff <= cutoff) return previous
+
+    var managers = JSON.parse(sqlite.query(db, "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'auto_run_decision_receipts'"))
+    var sql = "WITH receipts AS (" +
+      "SELECT CASE WHEN substr(m.request_id, 1, 6) = 'cloud:' THEN m.request_id ELSE m.thread_id || ':' || m.seq END AS id," +
+      "m.ts AS stamp, m.metrics_json AS metrics FROM messages m JOIN threads t ON t.id = m.thread_id" +
+      " WHERE t.harness_id = 'codebuff' AND m.role = 'assistant'"
+    if (managers.length) {
+      sql += " UNION ALL SELECT 'mission-manager:' || r.thread_id || ':' || r.id," +
+        "COALESCE(json_extract(r.manager_json, '$.startedAt'), r.created_at)," +
+        "json_object('usage', json_extract(r.manager_json, '$.usage')," +
+        "'usageIncomplete', json_extract(r.manager_json, '$.usageIncomplete'))" +
+        " FROM auto_run_decision_receipts r JOIN threads t ON t.id = r.thread_id" +
+        " WHERE t.harness_id = 'codebuff'" +
+        " AND json_extract(r.manager_json, '$.harnessId') = 'codebuff'" +
+        " AND json_type(r.manager_json, '$.usage') = 'object'"
+    }
+    var projection = sqlite.query(db, sql + "), bounded AS (" +
+      "SELECT id, stamp, CASE WHEN length(metrics) <= 65536 AND json_valid(metrics) THEN metrics END AS usage" +
+      " FROM receipts WHERE length(id) BETWEEN 1 AND 256 AND CAST(stamp AS REAL) >= " + cutoff +
+      " ORDER BY CAST(stamp AS REAL) DESC LIMIT " + (MAX_HISTORY_RECEIPTS + 1) + ")" +
+      " SELECT id, stamp, json_extract(usage, '$.usage.inputTokens') AS inputTokens," +
+      " json_extract(usage, '$.usage.outputTokens') AS outputTokens," +
+      " json_extract(usage, '$.usage.totalTokens') AS totalTokens," +
+      " json_extract(usage, '$.usage.cachedInputTokens') AS cachedInputTokens," +
+      " json_extract(usage, '$.usage.reasoningOutputTokens') AS reasoningOutputTokens," +
+      " json_extract(usage, '$.usageIncomplete') AS usageIncomplete FROM bounded")
+    var fingerprint = ctx.host.crypto.sha256Hex(projection)
+    var rows
+    if (previous && previous.projection === fingerprint) {
+      rows = previous.rows
+    } else {
+      var selected = JSON.parse(projection)
+      if (selected.length > MAX_HISTORY_RECEIPTS) throw "Freebuff Desktop history exceeded its receipt budget."
+      rows = selected.flatMap(function (row) {
+        var stamp = Number(row.stamp)
+        if (!nonempty(row.id) || !Number.isFinite(stamp)) return []
+        var tokens = historyTokenCount(row)
+        return [{ id: row.id, stamp: stamp, tokens: tokens, partial: tokens === null || row.usageIncomplete === 1 }]
+      })
+    }
+    // Only a stable snapshot can be reused by a later refresh.
+    return { revision: before && before === revision() ? before : null, projection: fingerprint, cutoff: cutoff, rows: rows }
+  }
+
+  function readDesktopHistory(ctx, cutoff, previousProjects) {
     var home = homeDir(ctx)
     var appData = ctx.host.env.get("APPDATA")
     var roots = [home && home + "/.config/freebuff-desktop/projects"]
     if (isAbsolutePath(appData || "")) roots.push(appData.replace(/[\\/]+$/, "") + "/freebuff-desktop/projects")
-    var receipts = []
-    var query = function (db, sql) { return JSON.parse(ctx.host.sqlite.query(db, sql)) }
+    var projects = Object.create(null)
+    var count = 0
     for (var root of roots) {
       if (!root || !ctx.host.fs.exists(root)) continue
       for (var project of ctx.host.fs.listDir(root)) {
         if (!project || /[\\/]/.test(project) || project === ".." || project === ".") continue
         var db = root + "/" + project + "/desktop-v2.db"
-        if (!ctx.host.fs.exists(db)) continue
-        var managers = query(db, "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'auto_run_decision_receipts'")
-        var sql = "WITH receipts AS (" +
-          "SELECT CASE WHEN substr(m.request_id, 1, 6) = 'cloud:' THEN m.request_id ELSE m.thread_id || ':' || m.seq END AS id," +
-          "m.ts AS stamp, m.metrics_json AS metrics FROM messages m JOIN threads t ON t.id = m.thread_id" +
-          " WHERE t.harness_id = 'codebuff' AND m.role = 'assistant'"
-        if (managers.length) {
-          sql += " UNION ALL SELECT 'mission-manager:' || r.thread_id || ':' || r.id," +
-            "COALESCE(json_extract(r.manager_json, '$.startedAt'), r.created_at)," +
-            "json_object('usage', json_extract(r.manager_json, '$.usage')," +
-            "'usageIncomplete', json_extract(r.manager_json, '$.usageIncomplete'))" +
-            " FROM auto_run_decision_receipts r JOIN threads t ON t.id = r.thread_id" +
-            " WHERE t.harness_id = 'codebuff'" +
-            " AND json_extract(r.manager_json, '$.harnessId') = 'codebuff'" +
-            " AND json_type(r.manager_json, '$.usage') = 'object'"
+        if (projects[db] || !ctx.host.fs.exists(db)) continue
+        var previous = previousProjects && previousProjects[db]
+        if (previous && !Array.isArray(previous.rows)) previous = null
+        var record = readDesktopProject(ctx, db, cutoff, previous)
+        // A forward-moving window can reuse the source at a wider saved cutoff. Drop old rows
+        // without revisiting SQLite, and record the new lower bound so a clock rollback forces a fresh read.
+        if (record.cutoff < cutoff) {
+          record = { ...record, cutoff: cutoff, projection: null, rows: record.rows.filter((row) => row.stamp >= cutoff) }
         }
-        var rows = query(db, sql + "), bounded AS (" +
-          "SELECT id, stamp, CASE WHEN length(metrics) <= 65536 AND json_valid(metrics) THEN metrics END AS usage" +
-          " FROM receipts WHERE length(id) BETWEEN 1 AND 256 AND CAST(stamp AS REAL) >= " + cutoff +
-          " ORDER BY CAST(stamp AS REAL) DESC LIMIT " + (MAX_HISTORY_RECEIPTS + 1) + ")" +
-          " SELECT id, stamp, json_extract(usage, '$.usage.inputTokens') AS inputTokens," +
-          " json_extract(usage, '$.usage.outputTokens') AS outputTokens," +
-          " json_extract(usage, '$.usage.totalTokens') AS totalTokens," +
-          " json_extract(usage, '$.usage.cachedInputTokens') AS cachedInputTokens," +
-          " json_extract(usage, '$.usage.reasoningOutputTokens') AS reasoningOutputTokens," +
-          " json_extract(usage, '$.usageIncomplete') AS usageIncomplete FROM bounded")
-        if (receipts.length + rows.length > MAX_HISTORY_RECEIPTS) throw "Freebuff Desktop history exceeded its receipt budget."
-        for (var row of rows) {
-          var stamp = Number(row.stamp)
-          if (!nonempty(row.id) || !Number.isFinite(stamp)) continue
-          var tokens = historyTokenCount(row)
-          receipts.push({ id: row.id, stamp: stamp, tokens: tokens, partial: tokens === null || row.usageIncomplete === 1 })
-        }
+        count += record.rows.length
+        if (count > MAX_HISTORY_RECEIPTS) throw "Freebuff Desktop history exceeded its receipt budget."
+        projects[db] = record
       }
     }
-    return receipts
+    return projects
   }
 
   function appendHistory(ctx, result, token) {
@@ -533,12 +564,13 @@
     yesterday.setDate(today.getDate() - 1)
     var window = new Date(today)
     window.setDate(today.getDate() - 29)
-    var state = { account: account, runs: {}, chats: {}, desktop: [] }
+    var state = { account: account, runs: {}, chats: {}, desktopProjects: {} }
     if (fs.exists(path)) {
       try {
         var raw = fs.readText(path)
         var cached = raw && raw.length <= MAX_HISTORY_BYTES && ctx.util.tryParseJson(raw)
-        if (cached && cached.account === account && cached.runs && cached.chats && Array.isArray(cached.desktop)) state = cached
+        if (cached && cached.account === account && cached.runs && cached.chats &&
+            (cached.desktopProjects || Array.isArray(cached.desktop))) state = cached
       } catch (e) { ctx.host.log.warn("Freebuff history cache could not be loaded.") }
     }
     if (ctx.app.refreshHistory && (!state.attempt || now < state.attempt || now - state.attempt >= HISTORY_COOLDOWN)) {
@@ -551,7 +583,10 @@
         state.hostedError = true
       }
       try {
-        state.desktop = readDesktopHistory(ctx, Number(window) - DAY_MS)
+        var priorProjects = state.desktopVersion === DESKTOP_CACHE_VERSION ? state.desktopProjects : null
+        state.desktopProjects = readDesktopHistory(ctx, Number(window) - DAY_MS, priorProjects)
+        state.desktopVersion = DESKTOP_CACHE_VERSION
+        delete state.desktop
         state.desktopError = false
       } catch (e) {
         ctx.host.log.warn("Freebuff Desktop history refresh did not complete.")
@@ -560,7 +595,8 @@
       try {
         var encoded = JSON.stringify(state)
         if (encoded.length > MAX_HISTORY_BYTES) throw "Freebuff history cache exceeded its budget."
-        fs.writeText(path, encoded)
+        if (typeof fs.writeFreebuffHistory === "function") fs.writeFreebuffHistory(encoded)
+        else fs.writeText(path, encoded)
       } catch (e) { ctx.host.log.warn("Freebuff history cache could not be saved.") }
     }
     var totals = [null, null, null]
@@ -576,7 +612,10 @@
       else if (receipt.stamp >= Number(yesterday)) totals[1] = (totals[1] || 0) + receipt.tokens
     }
     for (var id of Object.keys(state.runs)) count(id, state.runs[id])
-    for (var row of state.desktop) count(row.id, row)
+    for (var project of Object.values(state.desktopProjects || {})) {
+      if (Array.isArray(project.rows)) for (var row of project.rows) count(row.id, row)
+    }
+    for (var row of state.desktop || []) count(row.id, row)
     var labels = ["Today", "Yesterday", "Last 30 Days"]
     for (var i = 0; i < labels.length; i++) {
       if (totals[i] !== null) result.lines.push(ctx.line.text({ label: labels[i], value: totals[i] + " tokens" }))

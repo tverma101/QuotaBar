@@ -85,7 +85,7 @@ final class FreebuffProvider: ProviderRuntime {
                     metricLabel: "Hours Balance", selection: .kind(.count))
                 .hidingWhenEmpty()
                 .exportingHistory(scope: .accountWide, estimatedCost: true,
-                                  sourceNote: Self.historySourceNote),
+                                  sourceNote: "Freebuff Desktop and saved hosted receipts"),
             .values(id: "freebuff.monthlySpend", provider: provider, title: "Monthly Spend",
                     metricLabel: "Monthly Spend", selection: .kind(.dollars), valueWord: "spent")
                 .hidingWhenEmpty(),
@@ -205,13 +205,11 @@ final class FreebuffProvider: ProviderRuntime {
                     usage.series, to: &result.lines, now: scanNow, estimated: true,
                     unknownModelsByDay: usage.unknownModelsByDay,
                     modelUsage: usage.modelUsage,
-                    modelSourceNote: Self.historySourceNote,
                     partialDays: scan.partialDays,
                     apiEstimateByDay: usage.apiEstimateByDay, estimatedCostDays: usage.estimatedCostDays
                 )
                 SpendTileMapper.appendUsageTrend(
                     usage.series, to: &result.lines, now: scanNow,
-                    note: Self.historySourceNote,
                     partialDays: scan.partialDays,
                     partialNote: "incomplete Freebuff history is shown as a lower bound"
                 )
@@ -259,8 +257,6 @@ final class FreebuffProvider: ProviderRuntime {
             return ProviderSnapshot.error(provider: provider, error: error)
         }
     }
-
-    private static let historySourceNote = "Measured Freebuff hosted runs and legacy Desktop tokens on this Mac."
 
     /// Opt-in gate for Freebuff's hosted history/catalogue endpoints. The session quota
     /// call reads the signed-in account's own quota like every provider here; the hosted

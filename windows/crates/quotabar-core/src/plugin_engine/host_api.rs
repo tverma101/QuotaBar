@@ -771,13 +771,24 @@ pub(crate) fn inject_host_api_with_deadline<'js>(
     host.set("account", host_account_obj)?;
     inject_log(ctx, &host, instance_id)?;
     inject_fs(ctx, &host)?;
+    if base_plugin_id == "freebuff" {
+        let fs: Object<'_> = host.get("fs")?;
+        let cache = plugin_data_dir.join("history-v1.json");
+        fs.set(
+            "writeFreebuffHistory",
+            Function::new(ctx.clone(), move |ctx: Ctx<'_>, content: String| -> rquickjs::Result<()> {
+                super::sqlite_source_revision::write_history(&cache, content.as_bytes())
+                    .map_err(|e| Exception::throw_message(&ctx, &e.to_string()))
+            })?,
+        )?;
+    }
     inject_cursor_paths(ctx, &host, base_plugin_id)?;
     inject_crypto(ctx, &host)?;
     inject_env(ctx, &host, base_plugin_id)?;
     inject_http(ctx, &host, instance_id, deadline, opencode_go_batch)?;
     inject_credentials(ctx, &host, account)?;
     inject_keychain(ctx, &host, instance_id)?;
-    inject_sqlite(ctx, &host)?;
+    inject_sqlite(ctx, &host, base_plugin_id == "freebuff")?;
     inject_chromium_cookies(ctx, &host, instance_id)?;
     inject_ls(ctx, &host, base_plugin_id)?;
     inject_usage_daily(ctx, &host, instance_id, app_data_dir, deferred_usage)?;
@@ -3466,10 +3477,11 @@ fn rusqlite_value_to_json(v: rusqlite::types::Value) -> JsonValue {
     }
 }
 
-fn sqlite_query_impl(expanded: &str, sql: &str) -> Result<String, String> {
+fn sqlite_query_impl(expanded: &str, sql: &str, desktop_accounting: bool) -> Result<String, String> {
     // Prefer normal read-only open so WAL contents are visible (common for app state DBs).
     let conn = match Connection::open_with_flags(expanded, OpenFlags::SQLITE_OPEN_READ_ONLY) {
         Ok(c) => c,
+        Err(e) if desktop_accounting => return Err(e.to_string()),
         Err(e) => {
             // Fall back to immutable=1 to bypass WAL/SHM lock issues after macOS sleep.
             let encoded = expanded
@@ -3482,6 +3494,10 @@ fn sqlite_query_impl(expanded: &str, sql: &str) -> Result<String, String> {
                 .map_err(|e2| format!("sqlite open failed: {} (fallback: {})", e, e2))?
         }
     };
+    if desktop_accounting {
+        conn.pragma_update(None, "mmap_size", 2_i64 * 1024 * 1024 * 1024)
+            .map_err(|e| e.to_string())?;
+    }
     let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
     let col_names: Vec<String> = stmt.column_names().into_iter().map(String::from).collect();
     let rows = stmt
@@ -3505,7 +3521,7 @@ fn sqlite_exec_impl(expanded: &str, sql: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn inject_sqlite<'js>(ctx: &Ctx<'js>, host: &Object<'js>) -> rquickjs::Result<()> {
+fn inject_sqlite<'js>(ctx: &Ctx<'js>, host: &Object<'js>, desktop_accounting: bool) -> rquickjs::Result<()> {
     let sqlite_obj = Object::new(ctx.clone())?;
 
     sqlite_obj.set(
@@ -3521,10 +3537,22 @@ fn inject_sqlite<'js>(ctx: &Ctx<'js>, host: &Object<'js>) -> rquickjs::Result<()
                     ));
                 }
                 let expanded = expand_path(&db_path);
-                sqlite_query_impl(&expanded, &sql).map_err(|e| Exception::throw_message(&ctx_inner, &e))
+                sqlite_query_impl(&expanded, &sql, desktop_accounting)
+                    .map_err(|e| Exception::throw_message(&ctx_inner, &e))
             },
         )?,
     )?;
+
+    if desktop_accounting {
+        sqlite_obj.set(
+            "desktopRevision",
+            Function::new(ctx.clone(), |ctx: Ctx<'_>, path: String| -> rquickjs::Result<Option<String>> {
+                reject_path_traversal(&ctx, &path)?;
+                let expanded = expand_path(&path);
+                Ok(super::sqlite_source_revision::revision(Path::new(&expanded)).ok())
+            })?,
+        )?;
+    }
 
     sqlite_obj.set(
         "exec",
@@ -3999,6 +4027,34 @@ abc
                     .expect("resolveStateDb must accept a zero-argument call");
                 assert_eq!(result, expected, "{plugin_id}");
             }
+        });
+    }
+
+    #[test]
+    fn freebuff_desktop_accounting_host_reads_wal_and_writes_only_its_cache() {
+        let rt = Runtime::new().expect("runtime");
+        let ctx = Context::full(&rt).expect("context");
+        let dir = tempfile::tempdir().expect("fixture");
+        let root = dir.path().to_path_buf();
+        let path = root.join("desktop-v2.db");
+        let writer = Connection::open(&path).expect("writer");
+        writer.execute_batch(
+            "PRAGMA journal_mode=WAL; CREATE TABLE receipt (tokens INTEGER); INSERT INTO receipt VALUES (7);"
+        ).expect("fixture rows");
+        ctx.with(|ctx| {
+            inject_host_api(&ctx, "freebuff", "freebuff", None, &root, "0.0.0").unwrap();
+            ctx.globals().set("fixtureDb", path.to_string_lossy().into_owned()).unwrap();
+            let first: String = ctx.eval("__openusage_ctx.host.sqlite.desktopRevision(fixtureDb)").unwrap();
+            assert_eq!(first.len(), 64);
+            writer.execute_batch("UPDATE receipt SET tokens = 11").unwrap();
+            let next: String = ctx.eval("__openusage_ctx.host.sqlite.desktopRevision(fixtureDb)").unwrap();
+            assert_ne!(first, next);
+            let rows: String = ctx.eval("__openusage_ctx.host.sqlite.query(fixtureDb, 'SELECT tokens FROM receipt')").unwrap();
+            assert_eq!(rows, r#"[{"tokens":11}]"#);
+            ctx.eval::<(), _>(r#"__openusage_ctx.host.fs.writeFreebuffHistory("{}")"#).unwrap();
+            assert_eq!(std::fs::read(root.join("plugins_data/freebuff/history-v1.json")).unwrap(), b"{}");
+            inject_host_api(&ctx, "cursor", "cursor", None, &root, "0.0.0").unwrap();
+            assert!(ctx.eval::<bool, _>("__openusage_ctx.host.sqlite.desktopRevision === undefined").unwrap());
         });
     }
 

@@ -118,10 +118,10 @@ metrics and the separate `auto_run_decision_receipts.manager_json.usage` records
 `~/.config/freebuff-desktop/projects/*/desktop-v2.db`, never conversation text. The mission manager's
 recorded model and start time are used for its estimate. `outcome_json.usage` is excluded because it
 repeats the completed assistant response; older databases without the manager-receipt table still
-provide assistant-message history. Unchanged database and WAL files reuse the previous read and
-complete daily fold, so an unchanged history is not decoded or re-aggregated on every refresh. If
-pricing changes, cached measured rows are repriced without another SQLite read while their per-turn
-entries remain cached. Changed turns replace their latest measurement. A row that carries no
+provide assistant-message history. Unchanged databases and WAL files reuse saved totals across refreshes and app restarts.
+When a project changes, QuotaBar reads that project's accounting fields and compares them to the
+last scan. Only new or edited receipts need to be decoded on macOS. Deleted receipts leave the
+totals, and a price change can reuse measured counts without another SQLite read. A row that carries no
 identifier or timestamp is skipped — and logged — instead of making the whole history unreadable. The
 per-turn cache is capped; an evicted project is read again only when a source or pricing change
 requires a new fold. Cached input tokens are already in input, and reasoning tokens are already in
