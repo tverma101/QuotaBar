@@ -2,9 +2,31 @@
 
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::BufRead;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
+
+/// SIMD-accelerated byte substring search used to cheaply reject irrelevant log lines.
+pub fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    memchr::memmem::find(haystack, needle).is_some()
+}
+
+/// Invoke `line` for every complete or final unterminated line without allocating a
+/// fresh String/Vec for each line. JSON parsers accept the retained trailing newline.
+pub fn for_each_line(
+    mut reader: impl BufRead,
+    mut line: impl FnMut(&[u8]),
+) -> std::io::Result<()> {
+    let mut bytes = Vec::new();
+    loop {
+        bytes.clear();
+        if reader.read_until(b'\n', &mut bytes)? == 0 {
+            return Ok(());
+        }
+        line(&bytes);
+    }
+}
 
 /// Newest-N file cap per scan pass (upstream #888 bound for large log trees).
 pub const LOG_SCAN_MAX_FILES: usize = 500;
@@ -99,6 +121,18 @@ impl<T> UsageFileCache<T> {
         parse: impl FnOnce() -> Vec<T>,
     ) -> Arc<Vec<T>> {
         let key = path.to_string_lossy().to_string();
+        self.get_or_parse_with_key(key, size, mtime, parse)
+    }
+
+    /// Variant for parsers whose output depends on inputs beyond the file bytes
+    /// (for example a provider-level default model). Include those inputs in `key`.
+    pub fn get_or_parse_with_key(
+        &mut self,
+        key: String,
+        size: u64,
+        mtime: SystemTime,
+        parse: impl FnOnce() -> Vec<T>,
+    ) -> Arc<Vec<T>> {
         if let Some(cached) = self.files.get(&key) {
             if cached.size == size && cached.mtime == mtime {
                 return cached.entries.clone();
@@ -173,6 +207,18 @@ mod tests {
         });
         assert_eq!(changed.as_slice(), &[3]);
         assert_eq!(parses.get(), 2);
+    }
+
+    #[test]
+    fn usage_file_cache_key_variant_separates_external_parser_inputs() {
+        let mut cache = UsageFileCache::default();
+        let mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(10);
+        let first = cache.get_or_parse_with_key("log\u{1f}model-a".into(), 10, mtime, || vec![1u8]);
+        let second = cache.get_or_parse_with_key("log\u{1f}model-b".into(), 10, mtime, || vec![2u8]);
+        let first_again = cache.get_or_parse_with_key("log\u{1f}model-a".into(), 10, mtime, || vec![3u8]);
+        assert_eq!(first.as_slice(), &[1]);
+        assert_eq!(second.as_slice(), &[2]);
+        assert!(Arc::ptr_eq(&first, &first_again));
     }
 
     #[test]

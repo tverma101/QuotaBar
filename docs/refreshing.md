@@ -107,6 +107,12 @@ daily aggregate are mirrored to disk and validated against the database's file s
 process skips the SQLite read and protobuf decode entirely, and an appended database verifies its
 cached prefix and folds only the new rows.
 
+On Windows, OpenCode legacy JSON files, Amp threads, Kimi wire logs, and Copilot session/telemetry
+logs keep an in-process parsed-file cache as well. An unchanged file only needs a metadata check on
+the next scan; a changed file is reparsed. Kimi's cache key includes the configured default model,
+and Copilot applies cross-session deduplication after reading cached raw events so replacing cached
+entries cannot count one response twice.
+
 QuotaBar keeps the capped native Codex session tail and Claude append cache warm between scans so
 appends do not reparse unchanged history. The larger CodexRouter index stays warm while the panel is
 open. When the process crosses its memory budget or macOS reports memory pressure, QuotaBar saves

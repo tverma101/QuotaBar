@@ -331,7 +331,10 @@ export function useTrayIcon({
       })
       if (trayProviderId) lastTrayProviderIdRef.current = trayProviderId
 
-      const barsForPreview = resolveTrayBarsForLayout({
+      // Resolve the tray model once per update. The preview, focused-provider icon,
+      // and tooltip previously re-walked every provider three times; slicing this
+      // single result preserves the same ordering and fallback semantics.
+      const allTrayBars = resolveTrayBarsForLayout({
         uiLayout: uiLayoutRef.current,
         pinnedMetricIds: pinnedMetricIdsRef.current,
         pluginsMeta: pluginsMetaRef.current,
@@ -339,21 +342,11 @@ export function useTrayIcon({
         pluginStates: pluginStatesRef.current,
         displayMode: displayModeRef.current,
         preferWeeklyLimit: preferMenubarWeeklyLimitRef.current,
-        maxBars: 4,
+        maxBars: Number.MAX_SAFE_INTEGER,
       })
-
+      const barsForPreview = allTrayBars.slice(0, 4)
       const providerBars = trayProviderId
-        ? resolveTrayBarsForLayout({
-            uiLayout: uiLayoutRef.current,
-            pinnedMetricIds: pinnedMetricIdsRef.current,
-            pluginsMeta: pluginsMetaRef.current,
-            pluginSettings: currentSettings,
-            pluginStates: pluginStatesRef.current,
-            displayMode: displayModeRef.current,
-            preferWeeklyLimit: preferMenubarWeeklyLimitRef.current,
-            maxBars: 1,
-            pluginId: trayProviderId,
-          })
+        ? allTrayBars.filter((bar) => bar.id === trayProviderId).slice(0, 1)
         : []
 
       const providerMeta = trayProviderId
@@ -388,16 +381,7 @@ export function useTrayIcon({
         isSameTraySettingsPreview(prev, nextPreview) ? prev : nextPreview
       )
 
-      const tooltipBars = resolveTrayBarsForLayout({
-        uiLayout: uiLayoutRef.current,
-        pinnedMetricIds: pinnedMetricIdsRef.current,
-        pluginsMeta: pluginsMetaRef.current,
-        pluginSettings: currentSettings,
-        pluginStates: pluginStatesRef.current,
-        displayMode: displayModeRef.current,
-        preferWeeklyLimit: preferMenubarWeeklyLimitRef.current,
-        maxBars: 20,
-      })
+      const tooltipBars = allTrayBars.slice(0, 20)
       const baseTooltip = formatTrayTooltip(
         tooltipBars,
         pluginsMetaRef.current,

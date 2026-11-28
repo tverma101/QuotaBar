@@ -6,6 +6,7 @@ use crate::log_usage_types::{
     DailyUsageRow, LogScanStatus, ModelDayUsage, cap_log_files_by_mtime,
     expand_tilde, host_query_response, local_day_key_from_offset, merge_daily_rows,
     since_local_midnight, warn_unreadable_usage_file, UsageFileCache, USAGE_FILE_CACHE_MAX_FILES,
+    contains_bytes,
 };
 use crate::model_pricing::{ModelPricing, default_pricing};
 use chrono::{DateTime, NaiveDate, Utc};
@@ -389,11 +390,13 @@ fn parse_file(path: &Path) -> Vec<CodexEvent> {
             return vec![];
         }
     };
-    let turn_marker = br#""type":"turn_context""#;
-    let token_marker = br#""type":"token_count""#;
-    let session_meta_marker = br#""type":"session_meta""#;
-    let task_started_marker = br#""type":"task_started""#;
-    let thread_settings_marker = br#""type":"thread_settings_applied""#;
+    // Match event names rather than exact compact JSON so whitespace changes in the
+    // producer cannot make every line invisible to the scanner.
+    let turn_marker = br#""turn_context""#;
+    let token_marker = br#""token_count""#;
+    let session_meta_marker = br#""session_meta""#;
+    let task_started_marker = br#""task_started""#;
+    let thread_settings_marker = br#""thread_settings_applied""#;
 
     let mut events = Vec::new();
     let mut previous_totals: Option<RawUsage> = None;
@@ -404,19 +407,15 @@ fn parse_file(path: &Path) -> Vec<CodexEvent> {
     let mut replay_gate: Option<ChildReplayGate> = None;
 
     for line in data.split(|&b| b == b'\n') {
-        let is_turn = line.windows(turn_marker.len()).any(|w| w == turn_marker);
-        let is_session_meta =
-            !saw_session_meta && line.windows(session_meta_marker.len()).any(|w| w == session_meta_marker);
-        let is_task_started =
-            replay_gate.is_some() && line.windows(task_started_marker.len()).any(|w| w == task_started_marker);
-        let is_thread_settings = line
-            .windows(thread_settings_marker.len())
-            .any(|w| w == thread_settings_marker);
+        let is_turn = contains_bytes(line, turn_marker);
+        let is_session_meta = !saw_session_meta && contains_bytes(line, session_meta_marker);
+        let is_task_started = replay_gate.is_some() && contains_bytes(line, task_started_marker);
+        let is_thread_settings = contains_bytes(line, thread_settings_marker);
         if !is_turn
             && !is_session_meta
             && !is_task_started
             && !is_thread_settings
-            && !line.windows(token_marker.len()).any(|w| w == token_marker)
+            && !contains_bytes(line, token_marker)
         {
             continue;
         }
@@ -757,6 +756,25 @@ fn aggregate(events: &[CodexEvent], since: DateTime<Utc>, pricing: &ModelPricing
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn whitespace_formatted_event_lines_are_scanned() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("whitespace.jsonl");
+        let timestamp = Utc::now().to_rfc3339();
+        fs::write(
+            &path,
+            format!(
+                "{{ \"type\" : \"turn_context\", \"payload\" : {{ \"model\" : \"gpt-5\" }} }}\n\
+                 {{ \"timestamp\" : \"{timestamp}\", \"type\" : \"event_msg\", \"payload\" : {{ \"type\" : \"token_count\", \"info\" : {{ \"last_token_usage\" : {{ \"input_tokens\" : 10, \"output_tokens\" : 4 }} }} }} }}\n"
+            ),
+        )
+        .unwrap();
+        let events = parse_file(&path);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].input, 10);
+        assert_eq!(events[0].output, 4);
+    }
 
     #[test]
     fn child_session_meta_null_parents_are_root() {

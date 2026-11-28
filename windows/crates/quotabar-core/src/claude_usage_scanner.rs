@@ -4,6 +4,7 @@ use crate::log_usage_types::{
     DailyUsageRow, LogScanStatus, ModelDayUsage, TokenBreakdown, cap_log_files_by_mtime,
     expand_tilde, host_query_response, local_day_key_from_offset, merge_daily_rows,
     since_local_midnight, warn_unreadable_usage_file, UsageFileCache, USAGE_FILE_CACHE_MAX_FILES,
+    contains_bytes,
 };
 use crate::model_pricing::{ModelPricing, default_pricing};
 use chrono::{DateTime, NaiveDate, Utc};
@@ -277,7 +278,7 @@ fn parse_file(path: &Path) -> Vec<ClaudeEntry> {
                 return vec![];
             }
         }
-        if line.windows(marker.len()).any(|w| w == marker) {
+        if contains_bytes(&line, marker) {
             entries.extend(parse_entries(&line));
         }
         line.clear();
