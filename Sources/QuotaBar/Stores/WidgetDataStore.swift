@@ -2237,6 +2237,18 @@ final class WidgetDataStore {
     ) -> Bool {
         guard providerIdentityKeys[providerID] != currentIdentityKey else { return true }
 
+        if providerID == "cursor",
+           providerIdentityKeys[providerID]?.hasPrefix(CursorAuthStore.unresolvedCacheIdentityPrefix) == true,
+           !currentIdentityKey.hasPrefix(CursorAuthStore.unresolvedCacheIdentityPrefix),
+           cache.producedByIdentityKey(providerID: providerID) == currentIdentityKey
+        {
+            // Launch withheld the cache while the account was unknown. The refresh now verified
+            // the same account. Keep its disk snapshot so the scoped write can merge the history.
+            // The cache repeats the identity check atomically when it merges.
+            providerIdentityKeys[providerID] = currentIdentityKey
+            return true
+        }
+
         if providerID == "antigravity" {
             guard clearPriorQuotaState(for: providerID, refreshOrder: refreshOrder) else { return false }
             providerIdentityKeys[providerID] = currentIdentityKey

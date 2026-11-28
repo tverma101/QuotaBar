@@ -63,6 +63,41 @@ final class WidgetDataStoreAccountCacheTests: XCTestCase {
         XCTAssertNotNil(store.snapshots["codex"], "unswapped card must keep its cache")
     }
 
+    func testCursorMeterRefreshRecoversHistoryOnlyForVerifiedMatchingAccount() async {
+        let day = TestLocalInstant.date(2026, 11, 28, 12)
+        for verifiedAccount in ["cursor-account-A", "cursor-account-B"] {
+            let defaults = makeUserDefaults(verifiedAccount)
+            let cache = ProviderSnapshotCache(userDefaults: defaults, storageKey: "snapshots", now: { day })
+            let history = ProviderUsageHistory(series: DailyUsageSeries(daily: [
+                DailyUsageEntry(date: "2026-11-28", totalTokens: 500, costUSD: 1)
+            ]))
+            var previous = snapshot("cursor", used: 40)
+            previous.refreshedAt = day
+            previous.usageHistory = history
+            cache.store(previous, producedByIdentityKey: "cursor-account-A")
+            var meters = snapshot("cursor", used: 60)
+            meters.refreshedAt = day
+            let provider = VerifiedCursorProvider(snapshot: meters, identity: verifiedAccount)
+            let store = WidgetDataStore(
+                registry: WidgetRegistry(providers: [provider.provider], descriptors: []),
+                providers: [provider],
+                cache: cache,
+                defaults: defaults,
+                now: { day },
+                providerIdentityKeys: ["cursor": CursorAuthStore.unresolvedCacheIdentityPrefix + "launch"]
+            )
+
+            XCTAssertNil(store.snapshots["cursor"])
+            let outcome = await ProviderRefreshContext.$scope.withValue(.panelMeters) {
+                await store.refresh(providerID: "cursor")
+            }
+            XCTAssertEqual(outcome, .refreshed)
+            XCTAssertEqual(store.snapshots["cursor"]?.line(label: "Session"), meters.line(label: "Session"))
+            XCTAssertEqual(store.snapshots["cursor"]?.usageHistory, verifiedAccount == "cursor-account-A" ? history : nil)
+            XCTAssertEqual(cache.producedByIdentityKey(providerID: "cursor"), verifiedAccount)
+        }
+    }
+
     /// OpenCode's Go caps belong to its credential inventory, while its local spend history belongs
     /// to this machine. Rotating the only Go key must clear the account quota but keep local history.
     func testOpenCodeCredentialMismatchClearsQuotaAndRetainsHistory() {
@@ -322,5 +357,25 @@ final class WidgetDataStoreAccountCacheTests: XCTestCase {
 
         cache.store(snapshot("claude", used: 41))
         XCTAssertNil(cache.producedByIdentityKey(providerID: "claude"))
+    }
+}
+
+@MainActor
+private final class VerifiedCursorProvider: ProviderRuntime {
+    let provider = Provider(id: "cursor", displayName: "Cursor", icon: .providerMark("cursor"))
+    let widgetDescriptors: [WidgetDescriptor] = []
+    let snapshot: ProviderSnapshot
+    let identity: String
+
+    init(snapshot: ProviderSnapshot, identity: String) {
+        self.snapshot = snapshot
+        self.identity = identity
+    }
+
+    func hasLocalCredentials() async -> Bool { false }
+
+    func refresh() async -> ProviderSnapshot {
+        ProviderRefreshContext.cacheIdentityResult?.set(identity)
+        return snapshot
     }
 }

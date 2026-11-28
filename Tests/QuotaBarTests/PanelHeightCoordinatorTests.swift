@@ -4,7 +4,7 @@ import XCTest
 @testable import QuotaBar
 
 /// The popover auto-fit height computation, now unit-testable after being split out of DashboardView:
-/// each screen's ideal = (top bar unless dashboard) + footer + scroll content, and `target` clamps it.
+/// Each screen's target is its content plus chrome, clamped to the available panel height.
 @MainActor
 final class PanelHeightCoordinatorTests: XCTestCase {
     private let topBar: CGFloat = 44
@@ -14,7 +14,7 @@ final class PanelHeightCoordinatorTests: XCTestCase {
         c.setScrollContent(300, for: .dashboard)
         c.setFooter(40, for: .dashboard)
         // Dashboard has no top bar: ideal = content + footer.
-        XCTAssertEqual(c.measuredIdeal[.dashboard], 340)
+        XCTAssertEqual(c.target(for: .dashboard), 340)
     }
 
     func testOtherScreensIncludeTopBar() {
@@ -22,13 +22,13 @@ final class PanelHeightCoordinatorTests: XCTestCase {
         c.setScrollContent(300, for: .customize)
         c.setFooter(40, for: .customize)
         // Customize/Settings pin the fixed top bar: ideal = topBar + footer + content.
-        XCTAssertEqual(c.measuredIdeal[.customize], 44 + 40 + 300)
+        XCTAssertEqual(c.target(for: .customize), 44 + 40 + 300)
     }
 
     func testFooterDefaultsToZeroUntilMeasured() {
         let c = PanelHeightCoordinator(topBarHeight: topBar)
         c.setScrollContent(300, for: .settings)
-        XCTAssertEqual(c.measuredIdeal[.settings], 44 + 300)
+        XCTAssertEqual(c.target(for: .settings), 44 + 300)
     }
 
     func testIdealUnsetUntilScrollContentMeasured() {
@@ -36,10 +36,10 @@ final class PanelHeightCoordinatorTests: XCTestCase {
         // A footer measurement alone (no scroll content yet) leaves the ideal unset — the view keeps the
         // controller's opening size until real content lands.
         c.setFooter(40, for: .dashboard)
-        XCTAssertNil(c.measuredIdeal[.dashboard])
+        XCTAssertNil(c.target(for: .dashboard))
         // A zero-height content measurement is also ignored.
         c.setScrollContent(0, for: .dashboard)
-        XCTAssertNil(c.measuredIdeal[.dashboard])
+        XCTAssertNil(c.target(for: .dashboard))
     }
 
     func testTargetIsNilUntilMeasuredThenClamps() {
@@ -58,7 +58,8 @@ final class PanelHeightCoordinatorTests: XCTestCase {
 
         // With the panel's hook installed, the target is floored and capped at both edges.
         MenuBarPopover.clampHeight = { min(max($0, 400), 600) }
-        XCTAssertEqual(c.target(for: .dashboard), 400)  // 300 floored to the panel minimum
+        c.refreshTarget(for: .dashboard)
+        XCTAssertEqual(c.target(for: .dashboard), 400)
         c.setScrollContent(900, for: .dashboard)
         XCTAssertEqual(c.target(for: .dashboard), 600)  // 900 capped at the screen max
         c.setScrollContent(500, for: .dashboard)
@@ -72,7 +73,7 @@ final class PanelHeightCoordinatorTests: XCTestCase {
 
         let invalidated = OSAllocatedUnfairLock(initialState: false)
         withObservationTracking {
-            _ = coordinator.measuredIdeal
+            _ = coordinator.target(for: .dashboard)
         } onChange: {
             invalidated.withLock { $0 = true }
         }
@@ -81,7 +82,7 @@ final class PanelHeightCoordinatorTests: XCTestCase {
         coordinator.setFooter(40, for: .dashboard)
 
         XCTAssertFalse(invalidated.withLock { $0 })
-        XCTAssertEqual(coordinator.measuredIdeal[.dashboard], 340)
+        XCTAssertEqual(coordinator.target(for: .dashboard), 340)
     }
 
     func testChangedMeasurementStillInvalidatesHeightObservers() {
@@ -90,7 +91,7 @@ final class PanelHeightCoordinatorTests: XCTestCase {
 
         let invalidated = OSAllocatedUnfairLock(initialState: false)
         withObservationTracking {
-            _ = coordinator.measuredIdeal
+            _ = coordinator.target(for: .dashboard)
         } onChange: {
             invalidated.withLock { $0 = true }
         }
@@ -98,6 +99,43 @@ final class PanelHeightCoordinatorTests: XCTestCase {
         coordinator.setScrollContent(420, for: .dashboard)
 
         XCTAssertTrue(invalidated.withLock { $0 })
-        XCTAssertEqual(coordinator.measuredIdeal[.dashboard], 420)
+        XCTAssertEqual(coordinator.target(for: .dashboard), 420)
+    }
+
+    func testAboveCapEstimatesDoNotInvalidateHeightObservers() {
+        let previousClamp = MenuBarPopover.clampHeight
+        defer { MenuBarPopover.clampHeight = previousClamp }
+        MenuBarPopover.clampHeight = { min($0, 600) }
+
+        let coordinator = PanelHeightCoordinator(topBarHeight: topBar)
+        coordinator.setScrollContent(900, for: .dashboard)
+        let invalidated = OSAllocatedUnfairLock(initialState: false)
+        withObservationTracking {
+            _ = coordinator.target(for: .dashboard)
+        } onChange: {
+            invalidated.withLock { $0 = true }
+        }
+        coordinator.setScrollContent(820, for: .dashboard)
+        coordinator.setScrollContent(700, for: .dashboard)
+
+        XCTAssertFalse(invalidated.withLock { $0 })
+        XCTAssertEqual(coordinator.target(for: .dashboard), 600)
+        coordinator.setScrollContent(500, for: .dashboard)
+        XCTAssertTrue(invalidated.withLock { $0 })
+        XCTAssertEqual(coordinator.target(for: .dashboard), 500)
+    }
+
+    func testDashboardHoldsHeightDuringScrollAndAppliesLatestMeasurementAfterward() {
+        let coordinator = PanelHeightCoordinator(topBarHeight: topBar)
+        coordinator.setScrollContent(500, for: .dashboard)
+        coordinator.setDashboardScrolling(true)
+        coordinator.setScrollContent(460, for: .dashboard)
+        coordinator.setScrollContent(470, for: .dashboard)
+        coordinator.setFooter(30, for: .dashboard)
+        XCTAssertEqual(coordinator.target(for: .dashboard), 500)
+
+        coordinator.setScrollContent(480, for: .dashboard)
+        coordinator.setDashboardScrolling(false)
+        XCTAssertEqual(coordinator.target(for: .dashboard), 510)
     }
 }

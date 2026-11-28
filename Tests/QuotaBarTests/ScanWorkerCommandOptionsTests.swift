@@ -52,6 +52,28 @@ final class ScanWorkerCommandOptionsTests: XCTestCase {
         ))
     }
 
+    @MainActor
+    func testBatchDeadlineReturnsCompletedFoldsAndSkipsRemainingWork() async throws {
+        let cursor = UnpublishedWorkerTestProvider(id: "cursor")
+        let slowProvider = UnpublishedWorkerTestProvider(id: "claude", delay: .seconds(10))
+        let deferredProvider = UnpublishedWorkerTestProvider(id: "codex")
+        let options = try ScanWorkerCommand.Options.parse(
+            ["--providers", "cursor,claude,codex", "--return-only"]
+        )
+        let response = await ScanWorkerCommand.collectUnpublishedSnapshots(
+            options: options,
+            providers: [cursor, slowProvider, deferredProvider],
+            batchDeadline: .now + .seconds(2),
+            defaultIdentityKey: { _ in nil }
+        )
+
+        XCTAssertNotNil(response.snapshots["cursor"]?.usageHistory)
+        XCTAssertEqual(response.identityKeys["cursor"], "actual")
+        XCTAssertEqual(response.errors["claude"], "Accounting refresh timed out")
+        XCTAssertEqual(response.errors["codex"], "Accounting refresh timed out")
+        XCTAssertEqual(deferredProvider.refreshCount, 0)
+    }
+
     func testRejectsMissingProviders() {
         XCTAssertThrowsError(try ScanWorkerCommand.Options.parse(["--scan-worker"]))
         XCTAssertThrowsError(try ScanWorkerCommand.Options.parse(["--scan-worker", "--providers", ""]))
@@ -69,12 +91,21 @@ final class ScanWorkerCommandOptionsTests: XCTestCase {
 
 @MainActor
 private final class UnpublishedWorkerTestProvider: ProviderRuntime {
-    let provider = Provider(id: "opencode", displayName: "OpenCode", icon: .providerMark("opencode"))
+    let provider: Provider
     let widgetDescriptors: [WidgetDescriptor] = []
+    let delay: Duration
+    private(set) var refreshCount = 0
+
+    init(id: String = "opencode", delay: Duration = .zero) {
+        provider = Provider(id: id, displayName: id, icon: .providerMark(id))
+        self.delay = delay
+    }
 
     func hasLocalCredentials() async -> Bool { false }
 
     func refresh() async -> ProviderSnapshot {
+        refreshCount += 1
+        if delay > .zero { try? await Task.sleep(for: delay) }
         ProviderRefreshContext.cacheIdentityResult?.set("actual")
         return .make(
             provider: provider,

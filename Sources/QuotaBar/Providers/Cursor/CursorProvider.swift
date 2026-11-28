@@ -41,7 +41,7 @@ final class CursorProvider: ProviderRuntime {
     let usageClient: CursorUsageClient
     let now: @Sendable () -> Date
     let pricing: @Sendable () async -> ModelPricing
-    private let unresolvedCacheIdentityKey = "cursor-unresolved-\(UUID().uuidString)"
+    private let unresolvedCacheIdentityKey = CursorAuthStore.unresolvedCacheIdentityPrefix + UUID().uuidString
 
     init(
         authStore: CursorAuthStore = CursorAuthStore(),

@@ -111,25 +111,24 @@ struct ReorderLiftPreview: View {
 
 }
 
-/// Lightweight in-view geometry used for reordering inside the menu-bar popover.
-///
-/// This deliberately avoids SwiftUI's pasteboard-backed `.draggable` / `.dropDestination` APIs, which are
-/// unreliable in this popover. A plain `DragGesture` stays inside the SwiftUI view tree: we record row frames,
-/// compare the pointer location to those frames, and then mutate `LayoutStore` directly.
-struct ReorderFramePreferenceKey: PreferenceKey {
-    static let defaultValue: [String: CGRect] = [:]
-
-    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
-        value.merge(nextValue(), uniquingKeysWith: { _, next in next })
-    }
-}
-
 /// Rows publish frames in scroll-content coordinates. Scrolling or sliding the whole screen only
 /// moves its origin in the panel. The store is intentionally unobserved: only gestures read it.
 final class ReorderFrameStore {
     var coordinateSpaceName: ObjectIdentifier { ObjectIdentifier(self) }
-    var frames: [String: CGRect] = [:]
+    private(set) var frames: [String: CGRect] = [:]
+    private var owners: [String: UUID] = [:]
     var contentOriginInPanel: CGPoint = .zero
+
+    func update(_ frame: CGRect, for id: String, owner: UUID) {
+        owners[id] = owner
+        frames[id] = frame
+    }
+
+    func removeFrame(for id: String, owner: UUID) {
+        guard owners[id] == owner else { return }
+        owners[id] = nil
+        frames[id] = nil
+    }
 
     func contentPoint(for panelPoint: CGPoint) -> CGPoint {
         CGPoint(x: panelPoint.x - contentOriginInPanel.x, y: panelPoint.y - contentOriginInPanel.y)
@@ -143,7 +142,6 @@ final class ReorderFrameStore {
 extension View {
     func reorderContent(in panelSpaceName: String, frameStore: ReorderFrameStore) -> some View {
         coordinateSpace(name: frameStore.coordinateSpaceName)
-            .onPreferenceChange(ReorderFramePreferenceKey.self) { frameStore.frames = $0 }
             .onGeometryChange(for: CGPoint.self) { proxy in
                 proxy.frame(in: .named(panelSpaceName)).origin
             } action: { origin in
@@ -156,15 +154,45 @@ extension View {
         in frameStore: ReorderFrameStore,
         yOutset: CGFloat = 0
     ) -> some View {
-        background(
-            GeometryReader { proxy in
-                Color.clear.preference(
-                    key: ReorderFramePreferenceKey.self,
-                    value: [id: proxy.frame(in: .named(frameStore.coordinateSpaceName))
-                        .insetBy(dx: 0, dy: -yOutset)]
-                )
+        modifier(ReorderFrameModifier(id: id, frameStore: frameStore, yOutset: yOutset))
+    }
+}
+
+private struct ReorderFrameModifier: ViewModifier {
+    private final class Registration {
+        let owner = UUID()
+        var frame: CGRect?
+        var isVisible = false
+    }
+
+    let id: String
+    let frameStore: ReorderFrameStore
+    let yOutset: CGFloat
+    @State private var registration = Registration()
+
+    func body(content: Content) -> some View {
+        let spaceName = frameStore.coordinateSpaceName
+        let verticalInset = -yOutset
+        return content.onGeometryChange(for: CGRect.self) { proxy in
+            proxy.frame(in: .named(spaceName)).insetBy(dx: 0, dy: verticalInset)
+        } action: { frame in
+            registration.frame = frame
+            if registration.isVisible {
+                frameStore.update(frame, for: id, owner: registration.owner)
             }
-        )
+        }
+        .onAppear {
+            registration.isVisible = true
+            // A lazy row can reappear with the same content-relative frame.
+            if let frame = registration.frame {
+                frameStore.update(frame, for: id, owner: registration.owner)
+            }
+        }
+        .onDisappear {
+            // An outgoing row can disappear after its replacement has measured the same ID.
+            registration.isVisible = false
+            frameStore.removeFrame(for: id, owner: registration.owner)
+        }
     }
 }
 

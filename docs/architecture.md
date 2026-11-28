@@ -99,10 +99,11 @@ the bulk of the UI can stay plain SwiftUI.
 
 SwiftUI measures each screen's content and drives panel resizing on the same animation clock as screen
 navigation. The panel's shadow updates once its size settles. The dashboard and Customize keep reorder
-frames relative to the scrolling content. Scrolling or sliding a screen moves a single shared origin.
-Drag handlers convert points to content coordinates for hit testing and back to panel coordinates
+frames relative to the scrolling content. Each row reports changes directly and scrolling moves a
+single shared origin. Drag handlers use content coordinates for hit testing and panel coordinates
 for the floating preview. These measurements stay outside observable view state. The dashboard
-owns its scroll position locally, so scrolling doesn't update the panel's navigation state.
+owns its scroll position locally. While it scrolls, the panel holds its height and applies the
+latest measured target when scrolling ends.
 Settings stays mounted after its first visit so returning to it reuses its native controls.
 
 ## Windows panel rendering

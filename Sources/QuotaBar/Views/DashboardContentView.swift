@@ -8,6 +8,7 @@ struct DashboardContentView: View {
     let reorderSpaceName: String
     let horizontalPadding: CGFloat
     let bottomGap: CGFloat
+    let onScrollingChanged: (Bool) -> Void
 
     @Binding var reorderLift: ReorderLift?
 
@@ -36,6 +37,8 @@ struct DashboardContentView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .scrollPosition($scrollPosition)
+        .onScrollPhaseChange { _, phase in onScrollingChanged(phase.isScrolling) }
+        .onDisappear { onScrollingChanged(false) }
         .onChange(of: transparency.popoverShown) { _, shown in
             if !shown { scrollPosition.scrollTo(edge: .top) }
         }

@@ -13,28 +13,16 @@ private struct ScanWorkerSchemaError: LocalizedError {
 /// for a provider's fold-only refresh, so the JSONL parse churn settles into the child's heap —
 /// which dies with the process — instead of the menu-bar app's.
 ///
-/// Every failure mode is benign and falls back to the caller's in-process scan: missing
-/// executable (tests, `swift run` without an app bundle), spawn errors, and undecodable payloads
-/// all return `nil` from `foldOnlySnapshot`, and the child's own per-provider error responses come
-/// back as error snapshots the store already knows how to surface. `QUOTABAR_DISABLE_SCAN_WORKER=1`
-/// turns the worker off entirely.
+/// An unavailable worker, spawn error, or invalid payload falls back to the caller's fold. The
+/// child's own provider errors and process deadlines produce error snapshots for the store.
+/// `QUOTABAR_DISABLE_SCAN_WORKER=1` turns the worker off entirely.
 ///
 /// The accounting pass folds several providers through `runBatch`: `fetchFoldSnapshots` delegates
-/// the whole set to ONE child instead of one child per provider. Account discovery, the login
-/// shell, Keychain metadata queries, and Swift-runtime startup are per-process fixed costs — one
-/// child pays them once instead of N times. Any anomaly (spawn failure, timeout, missing or
-/// undecodable member, or a member the child skipped) falls that member back to the in-process
-/// fold, so batching can only add speed, never change results.
+/// the whole set to one child, sharing discovery and startup costs. The child stops collecting
+/// before the process deadline so completed providers can still publish.
 @MainActor
 final class ScanWorkerClient {
     static let shared = ScanWorkerClient()
-
-    /// Wall-clock cap for a batched fold. A single provider keeps the original 110s; a batch pays
-    /// one assembly and then the same per-provider work the separate children would do, so it gets
-    /// generous headroom rather than N independent timeouts. A batch that still cannot finish in
-    /// the cap surfaces per-member timeout errors (matching the single-provider timeout contract)
-    /// instead of re-folding everything in-process on the app's heap.
-    nonisolated private static let batchFoldTimeout: TimeInterval = 300
 
     private let runner: any ProcessRunning
     /// Slightly below the provider refresh deadline so the client can still report a timeout
@@ -119,12 +107,8 @@ final class ScanWorkerClient {
                     clearsPriorMenuBarQuotaState: false
                 )
             }
-            let decoder = JSONDecoder()
-            decoder.dateDecodingStrategy = .iso8601
-            let response = try decoder.decode(ScanWorkerCommand.Response.self, from: Data(result.stdout.utf8))
-            guard response.schema == ScanWorkerCommand.schemaName else {
-                throw ScanWorkerSchemaError()
-            }
+            let response = try await loadOffMainActor { try Self.decodeResponse(result.stdout) }
+            try Task.checkCancellation()
             if let identityKey = response.identityKeys[provider.id] {
                 ProviderRefreshContext.cacheIdentityResult?.set(identityKey)
             }
@@ -208,7 +192,7 @@ final class ScanWorkerClient {
                     // Merged over the inherited environment by the runner; the flag makes the
                     // child's own fold paths run their scanners in-process.
                     environment: ["QUOTABAR_IN_SCAN_WORKER": "1"],
-                    timeout: Self.batchFoldTimeout
+                    timeout: ScanWorkerCommand.batchProcessTimeout
                 )
             }
             guard runResult.succeeded, !runResult.stdout.isEmpty else {
@@ -217,12 +201,8 @@ final class ScanWorkerClient {
                 AppLog.warn(.refresh, "batched scan worker failed for \(providerIDs.joined(separator: ",")): \(message) — folding in-process")
                 return FoldBatchResult()
             }
-            let decoder = JSONDecoder()
-            decoder.dateDecodingStrategy = .iso8601
-            let response = try decoder.decode(ScanWorkerCommand.Response.self, from: Data(runResult.stdout.utf8))
-            guard response.schema == ScanWorkerCommand.schemaName else {
-                throw ScanWorkerSchemaError()
-            }
+            let response = try await loadOffMainActor { try Self.decodeResponse(runResult.stdout) }
+            try Task.checkCancellation()
             for (providerID, identityKey) in response.identityKeys {
                 if providers[providerID] != nil {
                     result.identityKeys[providerID] = identityKey
@@ -250,10 +230,10 @@ final class ScanWorkerClient {
             }
             return result
         } catch ProcessRunnerError.timedOut {
-            let message = "Refresh timed out after \(Int(Self.batchFoldTimeout))s"
+            let message = "Refresh timed out after \(Int(ScanWorkerCommand.batchProcessTimeout))s"
             AppLog.warn(
                 .refresh,
-                "batched scan worker timed out after \(Int(Self.batchFoldTimeout))s for \(providerIDs.joined(separator: ","))"
+                "batched scan worker timed out after \(Int(ScanWorkerCommand.batchProcessTimeout))s for \(providerIDs.joined(separator: ","))"
             )
             // Match the single-provider timeout contract: an error snapshot per member, never an
             // in-process rescan — the batch exists to keep the parse churn out of the app.
@@ -270,6 +250,16 @@ final class ScanWorkerClient {
             logSpawnFailureOnce(providerID: providerIDs.first ?? "?", message: error.localizedDescription)
             return FoldBatchResult()
         }
+    }
+
+    private nonisolated static func decodeResponse(_ stdout: String) throws -> ScanWorkerCommand.Response {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let response = try decoder.decode(ScanWorkerCommand.Response.self, from: Data(stdout.utf8))
+        guard response.schema == ScanWorkerCommand.schemaName else {
+            throw ScanWorkerSchemaError()
+        }
+        return response
     }
 
     /// Spawn failures are environmental (missing binary, exec failure); log them once per session

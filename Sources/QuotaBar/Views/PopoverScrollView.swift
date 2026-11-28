@@ -15,8 +15,9 @@ import SwiftUI
 /// It also publishes its inner content's ideal height as a `ScrollContentHeightKey` preference so the
 /// popover can auto-fit the window to its content (see `DashboardView`'s coordinated-morph resize). A
 /// vertical `ScrollView` proposes `nil` height to its children, so the measured value is the content's
-/// intrinsic height — invariant to the window/viewport height, which is what keeps the auto-fit from
-/// feeding back on itself. The preference bubbles up past the `ScrollView` to the per-screen wrapper.
+/// intrinsic height for eager content. The lazy dashboard may refine its estimate as new cards
+/// enter view. The height coordinator holds the dashboard target during scroll and publishes only
+/// changed clamped heights. The preference bubbles up to the per-screen wrapper.
 struct PopoverScrollView<Content: View>: View {
     @ViewBuilder let content: Content
 
