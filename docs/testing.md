@@ -14,6 +14,18 @@ bash script/test_suites.sh --build
 
 The default is two Swift build/test jobs, with indexing disabled to lower peak memory use on smaller Macs. Override concurrency with `QUOTABAR_TEST_JOBS=1 bash script/test_suites.sh` if needed. Lower concurrency reduces memory pressure; it does not fix a real compiler or assertion failure.
 
+## Headless panel tests
+
+The panel tests do not launch QuotaBar or open its menu-bar panel. They host
+SwiftUI views offscreen and simulate AppKit presentation where a test needs it.
+Run the focused regressions on macOS with:
+
+```sh
+swift test -j 2 --disable-index-store --filter 'PanelHeightPersistenceTests|ReorderGeometryTests|UsageTrendPopoverTests'
+```
+
+This covers layout and presentation logic, not on-screen animation timing.
+
 ## Focused efficiency tests
 
 ```sh

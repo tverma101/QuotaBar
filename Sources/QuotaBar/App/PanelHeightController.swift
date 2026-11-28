@@ -11,6 +11,7 @@ final class PanelHeightController {
     private let panel: MenuBarPanel
     private let currentScreen: () -> PopoverScreen
     private let defaults: UserDefaults
+    private let isPanelVisible: (MenuBarPanel) -> Bool
 
     /// Test seam: resolves the visible frame the panel may occupy for a given anchor rect.
     ///
@@ -31,11 +32,13 @@ final class PanelHeightController {
     init(
         panel: MenuBarPanel,
         defaults: UserDefaults = .standard,
+        isPanelVisible: @escaping (MenuBarPanel) -> Bool = { $0.isVisible },
         currentScreen: @escaping () -> PopoverScreen,
         visibleFrameProvider: ((NSRect) -> NSRect?)? = nil
     ) {
         self.panel = panel
         self.defaults = defaults
+        self.isPanelVisible = isPanelVisible
         self.currentScreen = currentScreen
         self.visibleFrameProvider = visibleFrameProvider
     }
@@ -81,7 +84,7 @@ final class PanelHeightController {
 
     /// Saves before the caller changes screens or orders the panel out.
     func saveBeforeClosing() {
-        guard panel.isVisible else { return }
+        guard isPanelVisible(panel) else { return }
         saveHeight(panel.frame.height, for: currentScreen())
     }
 
@@ -96,7 +99,7 @@ final class PanelHeightController {
     }
 
     private func applyMorphHeight(_ rawHeight: CGFloat) {
-        guard rawHeight > 1, panel.isVisible else { return }
+        guard rawHeight > 1, isPanelVisible(panel) else { return }
         guard let anchorTopLeft else {
             AppLog.error(.statusItem, "Morph height while visible but no anchor; frame not applied")
             return
@@ -115,7 +118,7 @@ final class PanelHeightController {
         morphSettleTask?.cancel()
         morphSettleTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(120))
-            guard !Task.isCancelled, let self, self.panel.isVisible else { return }
+            guard !Task.isCancelled, let self, self.isPanelVisible(self.panel) else { return }
             self.isMorphing = false
             // Rebuilding the shadow for every interpolated frame competes with the page animation.
             // Refresh it once after the window reaches its final shape instead.

@@ -29,7 +29,7 @@ final class PanelHeightPersistenceTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         defaults.set(520.0, forKey: PanelHeightController.heightDefaultsKey(for: .dashboard))
-        defaults.set(780.0, forKey: PanelHeightController.heightDefaultsKey(for: .customize))
+        defaults.set(740.0, forKey: PanelHeightController.heightDefaultsKey(for: .customize))
 
         let layoutDefaultsSuite = "OpenUsageTests.PanelHeightPersistence.Layout.\(UUID().uuidString)"
         let layoutDefaults = UserDefaults(suiteName: layoutDefaultsSuite)!
@@ -41,20 +41,35 @@ final class PanelHeightPersistenceTests: XCTestCase {
             contentRect: NSRect(x: 0, y: 0, width: PanelHeightController.panelWidth, height: 780),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
-            defer: false
+            defer: true
         )
         panel.isReleasedWhenClosed = false
-        let controller = PanelHeightController(panel: panel, defaults: defaults) { layout.screen }
+        var isVisible = false
+        let controller = PanelHeightController(
+            panel: panel,
+            defaults: defaults,
+            isPanelVisible: { _ in isVisible },
+            currentScreen: { layout.screen },
+            visibleFrameProvider: { _ in NSRect(x: 0, y: 0, width: 1920, height: 1200) }
+        )
+        defer { controller.finishClosing() }
 
         layout.screen = .customize
-        // saveBeforeClosing only records while visible — mirror a live Customize panel.
+        // Exercise the visible-state branch without showing an AppKit window.
         panel.setFrame(
             NSRect(x: 80, y: 200, width: PanelHeightController.panelWidth, height: 780),
             display: false
         )
-        panel.orderFront(nil)
-        XCTAssertTrue(panel.isVisible)
+        XCTAssertFalse(panel.isVisible)
 
+        controller.saveBeforeClosing()
+        XCTAssertEqual(
+            defaults.double(forKey: PanelHeightController.heightDefaultsKey(for: .customize)),
+            740,
+            accuracy: 0.5
+        )
+
+        isVisible = true
         controller.saveBeforeClosing()
         XCTAssertEqual(
             defaults.double(forKey: PanelHeightController.heightDefaultsKey(for: .customize)),
@@ -75,8 +90,7 @@ final class PanelHeightPersistenceTests: XCTestCase {
             "reopen after Customize close must use dashboard remembered height, not Customize's 780"
         )
         XCTAssertFalse(controller.isMorphing, "prepareForOpening must clear any prior morph flag")
-        panel.orderOut(nil)
-        controller.finishClosing()
+        XCTAssertFalse(panel.isVisible)
     }
 
     func testReopenAfterSettingsUsesDashboardRememberedHeightNotSettings() {
@@ -86,7 +100,7 @@ final class PanelHeightPersistenceTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         defaults.set(480.0, forKey: PanelHeightController.heightDefaultsKey(for: .dashboard))
-        defaults.set(640.0, forKey: PanelHeightController.heightDefaultsKey(for: .settings))
+        defaults.set(600.0, forKey: PanelHeightController.heightDefaultsKey(for: .settings))
 
         let layoutDefaultsSuite = "OpenUsageTests.PanelHeightPersistence.SettingsLayout.\(UUID().uuidString)"
         let layoutDefaults = UserDefaults(suiteName: layoutDefaultsSuite)!
@@ -98,25 +112,37 @@ final class PanelHeightPersistenceTests: XCTestCase {
             contentRect: NSRect(x: 0, y: 0, width: PanelHeightController.panelWidth, height: 640),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
-            defer: false
+            defer: true
         )
         panel.isReleasedWhenClosed = false
-        let controller = PanelHeightController(panel: panel, defaults: defaults) { layout.screen }
+        let controller = PanelHeightController(
+            panel: panel,
+            defaults: defaults,
+            isPanelVisible: { _ in true },
+            currentScreen: { layout.screen },
+            visibleFrameProvider: { _ in NSRect(x: 0, y: 0, width: 1920, height: 1200) }
+        )
+        defer { controller.finishClosing() }
 
         layout.presentWithoutSlide(.settings)
         panel.setFrame(
             NSRect(x: 80, y: 200, width: PanelHeightController.panelWidth, height: 640),
             display: false
         )
-        panel.orderFront(nil)
+        XCTAssertFalse(panel.isVisible)
 
         controller.saveBeforeClosing()
+        XCTAssertEqual(
+            defaults.double(forKey: PanelHeightController.heightDefaultsKey(for: .settings)),
+            640,
+            accuracy: 0.5
+        )
         layout.resetForPopoverClose()
+        XCTAssertEqual(layout.screen, .dashboard)
 
         controller.prepareForOpening(below: NSRect(x: 120, y: 880, width: 36, height: 22))
         XCTAssertEqual(panel.frame.height, 480, accuracy: 1)
-        panel.orderOut(nil)
-        controller.finishClosing()
+        XCTAssertFalse(panel.isVisible)
     }
 
     /// Cold-open Settings (status-item menu) should open at the Settings remembered height after a
@@ -140,7 +166,7 @@ final class PanelHeightPersistenceTests: XCTestCase {
             contentRect: NSRect(x: 0, y: 0, width: PanelHeightController.panelWidth, height: 500),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
-            defer: false
+            defer: true
         )
         panel.isReleasedWhenClosed = false
         // A tall, fixed display so the assertion is about the remembered height, not about whatever
@@ -154,6 +180,7 @@ final class PanelHeightPersistenceTests: XCTestCase {
             currentScreen: { layout.screen },
             visibleFrameProvider: { _ in display }
         )
+        defer { controller.finishClosing() }
 
         let slideID = layout.screenSlideID
         layout.presentWithoutSlide(.settings)
@@ -161,7 +188,7 @@ final class PanelHeightPersistenceTests: XCTestCase {
 
         controller.prepareForOpening(below: NSRect(x: 100, y: 900, width: 40, height: 22))
         XCTAssertEqual(panel.frame.height, 700, accuracy: 1)
-        controller.finishClosing()
+        XCTAssertFalse(panel.isVisible)
     }
 
     /// Guards the guard: if the injected display were ignored in favour of the real `NSScreen`, the test
@@ -183,7 +210,7 @@ final class PanelHeightPersistenceTests: XCTestCase {
             contentRect: NSRect(x: 0, y: 0, width: PanelHeightController.panelWidth, height: 500),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
-            defer: false
+            defer: true
         )
         panel.isReleasedWhenClosed = false
 
@@ -195,6 +222,7 @@ final class PanelHeightPersistenceTests: XCTestCase {
             currentScreen: { layout.screen },
             visibleFrameProvider: { _ in short }
         )
+        defer { controller.finishClosing() }
         layout.presentWithoutSlide(.settings)
         defaults.set(700, forKey: PanelHeightController.heightDefaultsKey(for: layout.screen))
 
@@ -203,6 +231,6 @@ final class PanelHeightPersistenceTests: XCTestCase {
             panel.frame.height, 700,
             "a short injected display must clamp the remembered height, proving the seam is consulted"
         )
-        controller.finishClosing()
+        XCTAssertFalse(panel.isVisible)
     }
 }
