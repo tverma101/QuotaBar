@@ -6,10 +6,14 @@ struct FreebuffUsageReceipt: Codable, Equatable, Sendable {
     var timestampMs: Double
     var metricsJSON: String
     var model: String?
+<<<<<<< HEAD
     /// The hosted run's terminal status (`completed` / `failed` / `cancelled`), when known. A run that
     /// failed or was cancelled never produced a complete usage receipt by design — that is an explained
     /// gap, not an actionable pricing failure. Optional so older cached receipts decode as `nil`.
     var runStatus: String?
+=======
+    var runStatus: String? = nil
+>>>>>>> t3/complete-rust-port
 
     var scannerRow: [String: Any] {
         ["id": id, "timestamp": String(timestampMs), "metrics": metricsJSON,
@@ -51,6 +55,9 @@ extension FreebuffDesktopUsageScanner {
             guard account(96 + day.utf8.count) else { return false }
         }
         for day in scan.partialDays {
+            guard account(64 + day.utf8.count) else { return false }
+        }
+        for day in scan.unexplainedPartialDays {
             guard account(64 + day.utf8.count) else { return false }
         }
         for day in scan.usage.apiEstimateIncompleteDays ?? [] {

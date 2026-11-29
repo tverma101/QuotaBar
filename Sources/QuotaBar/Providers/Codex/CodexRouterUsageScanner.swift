@@ -192,6 +192,13 @@ actor CodexRouterUsageScanner {
         sharedTailCache.unloadRetainedItems()
     }
 
+    /// Memory-pressure hook: the retained fold result is a priced `LogUsageScan` covering the full
+    /// retention window. It is recomputable from the durable aggregate index, so drop it and let the
+    /// next scan rebuild — matching the shared tail/parsed-item unloads above.
+    func unloadLocalAccountingCachesForMemoryPressure() {
+        aggregateCache = nil
+    }
+
     static func clearSharedTailCacheForTesting(path: String, retentionDays: Int = 35) {
         let url = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
         sharedTailCache.remove(sharedTailCacheKey(for: url, retentionDays: retentionDays))

@@ -467,7 +467,11 @@ struct SettingsScreen: View {
         }
     }
 
+<<<<<<< HEAD
     /// A full-width glass button row.
+=======
+    /// A full-width glass button row, matching the wide settings-action idiom.
+>>>>>>> t3/complete-rust-port
     /// Glass on macOS 26+, bordered fallback on macOS 15.
     private func logButton(_ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {

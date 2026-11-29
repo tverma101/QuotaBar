@@ -1,11 +1,19 @@
 import XCTest
 @testable import QuotaBar
 
+<<<<<<< HEAD
 /// Regression: the batched fold child pre-marks providers in `refreshingProviderIDs` while
 /// `runningProviderRefreshScopes` stays empty for the whole child lifetime. The deferred-refresh
 /// emitter used to treat "no running scopes" as ready, so every meter pass that deferred behind the
 /// window was re-emitted by its own batch's unregisters, re-latched, and re-deferred — a millisecond
 /// spin of all-deferred batches that lasted as long as the fold (minutes on a deep corpus). Emission
+=======
+/// Regression: the engine batch pre-marks providers in `refreshingProviderIDs` while
+/// `runningProviderRefreshScopes` stays empty for the whole batch lifetime. The deferred-refresh
+/// emitter used to treat "no running scopes" as ready, so every meter pass that deferred behind the
+/// window was re-emitted by its own batch's unregisters, re-latched, and re-deferred — a millisecond
+/// spin of all-deferred batches that lasted as long as the fold. Emission
+>>>>>>> t3/complete-rust-port
 /// must mirror the admission gate: only emit a request a resumed pass would actually run.
 @MainActor
 final class DeferredRefreshFoldWindowTests: XCTestCase {
@@ -27,6 +35,7 @@ final class DeferredRefreshFoldWindowTests: XCTestCase {
         }
     }
 
+<<<<<<< HEAD
     /// Blocks inside `run` (which executes off the main actor) until the test opens the gate, so the
     /// pre-mark window can be held open deterministically.
     private final class BlockingBatchRunner: ProcessRunning, @unchecked Sendable {
@@ -63,6 +72,38 @@ final class DeferredRefreshFoldWindowTests: XCTestCase {
     }
 
     func testDeferredMetersDoNotReEmitWhileTheFoldChildPreMarksProviders() async throws {
+=======
+    /// Suspends the engine batch until the test opens the gate, so the pre-mark window can be
+    /// held open deterministically.
+    private final class BlockingEngineBatch: @unchecked Sendable {
+        private var continuation: CheckedContinuation<Void, Never>?
+        private let response: RustEngine.BatchResponse
+        private(set) var entered = false
+
+        init(response: RustEngine.BatchResponse) {
+            self.response = response
+        }
+
+        func execute(
+            items _: [RustEngine.BatchItem],
+            scope _: ProviderRefreshContext.Scope,
+            paced _: Bool
+        ) async throws -> RustEngine.BatchResponse {
+            await withCheckedContinuation { continuation in
+                self.continuation = continuation
+                self.entered = true
+            }
+            return response
+        }
+
+        func open() {
+            continuation?.resume()
+            continuation = nil
+        }
+    }
+
+    func testDeferredMetersDoNotReEmitWhileTheEngineBatchPreMarksProviders() async throws {
+>>>>>>> t3/complete-rust-port
         let suiteName = "OpenUsageTests.FoldWindow.\(UUID().uuidString)"
         let suite = UserDefaults(suiteName: suiteName)!
         suite.removePersistentDomain(forName: suiteName)
@@ -79,6 +120,7 @@ final class DeferredRefreshFoldWindowTests: XCTestCase {
             isProviderEnabled: { _ in true }
         )
 
+<<<<<<< HEAD
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         let response = ScanWorkerCommand.Response(
@@ -86,17 +128,28 @@ final class DeferredRefreshFoldWindowTests: XCTestCase {
             snapshots: Dictionary(uniqueKeysWithValues: runtimes.map { runtime in
                 (runtime.provider.id, ProviderSnapshot.make(
                     provider: runtime.provider, plan: "child-\(runtime.provider.id)", lines: [], refreshedAt: Date()
+=======
+        let response = RustEngine.BatchResponse(
+            snapshots: Dictionary(uniqueKeysWithValues: runtimes.map { runtime in
+                (runtime.provider.id, ProviderSnapshot.make(
+                    provider: runtime.provider, plan: "batch-\(runtime.provider.id)", lines: [], refreshedAt: Date()
+>>>>>>> t3/complete-rust-port
                 ))
             }),
             errors: [:],
             identityKeys: ["a": "identity-a", "b": "identity-b"]
         )
+<<<<<<< HEAD
         let runner = BlockingBatchRunner(stdout: String(data: try encoder.encode(response), encoding: .utf8)!)
         store.scanWorker = ScanWorkerClient(
             runner: runner,
             timeout: 110,
             executableURLOverride: URL(fileURLWithPath: "/tmp/fake.app/Contents/MacOS/QuotaBar")
         )
+=======
+        let batch = BlockingEngineBatch(response: response)
+        store.foldBatch = EngineFoldBatchClient(batchExecutor: batch.execute)
+>>>>>>> t3/complete-rust-port
 
         var ready: [WidgetDataStore.DeferredRefreshRequest] = []
         store.onDeferredRefreshReady = { ready.append($0) }
@@ -107,8 +160,13 @@ final class DeferredRefreshFoldWindowTests: XCTestCase {
             }
         }
         await waitUntil(
+<<<<<<< HEAD
             { runner.entered && store.refreshingProviderIDs.contains("a") && store.refreshingProviderIDs.contains("b") },
             "the fold child holds the pre-mark window open"
+=======
+            { batch.entered && store.refreshingProviderIDs.contains("a") && store.refreshingProviderIDs.contains("b") },
+            "the engine batch holds the pre-mark window open"
+>>>>>>> t3/complete-rust-port
         )
 
         // Non-forced meter passes during the window defer — and must NOT be re-emitted: the gate
@@ -123,7 +181,11 @@ final class DeferredRefreshFoldWindowTests: XCTestCase {
         XCTAssertEqual(outcomeB, .inFlight)
         XCTAssertTrue(ready.isEmpty, "a request the gate would re-defer must stay queued, not spin the scheduler")
 
+<<<<<<< HEAD
         runner.open()
+=======
+        batch.open()
+>>>>>>> t3/complete-rust-port
         await fold.value
 
         // The window closed: each queued request resumes exactly once, with its scope intact.

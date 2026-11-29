@@ -1,9 +1,8 @@
 import Foundation
 
 /// Tracks Hermes Agent usage from Hermes' own local session database (`~/.hermes/state.db`, or
-/// `$HERMES_HOME/state.db`): the token buckets Hermes records per session (input, output, cache reads,
-/// cache writes, reasoning), its per-session estimated cost, and its per-model attribution rows.
-/// Read-only, cookie-free, and network-free — see `HermesUsageScanner`.
+/// `$HERMES_HOME/state.db`). All database scanning and metric mapping live in the Rust engine
+/// (`Rust/quotabar-engine/src/providers/hermes`).
 @MainActor
 final class HermesProvider: ProviderRuntime {
     let provider = Provider(
@@ -15,21 +14,7 @@ final class HermesProvider: ProviderRuntime {
         ]
     )
 
-    let authStore: HermesAuthStore
-    let usageScanner: HermesUsageScanner
-    let now: @Sendable () -> Date
-
     var panelMetersRefreshIncludesHistory: Bool { true }
-
-    init(
-        authStore: HermesAuthStore = HermesAuthStore(),
-        usageScanner: HermesUsageScanner = HermesUsageScanner(),
-        now: @escaping @Sendable () -> Date = Date.init
-    ) {
-        self.authStore = authStore
-        self.usageScanner = usageScanner
-        self.now = now
-    }
 
     var widgetDescriptors: [WidgetDescriptor] {
         // Today / This Week / This Month above the fold — the period token rows are the card's core —
@@ -42,17 +27,17 @@ final class HermesProvider: ProviderRuntime {
                 .exportingHistory(
                     scope: .machineLocal,
                     estimatedCost: true,
-                    sourceNote: HermesUsageMapper.sourceNote
+                    sourceNote: "From your Hermes state database"
                 )
         ]
     }
 
     func hasLocalCredentials() async -> Bool {
-        // Same source as `refresh()`: the Hermes state database on disk. Local-only, off the main actor.
-        await loadOffMainActor { [authStore] in authStore.hasDatabase() }
+        await RustEngine.hasLocalCredentials(providerID: provider.id)
     }
 
     func refresh() async -> ProviderSnapshot {
+<<<<<<< HEAD
         // History-skip note: Hermes has no remote quota API — Today/Week/Month tiles ARE the local
         // DB scan. Leave always-full; unpinned Hermes is omitted from `.menuBar` passes by the filter.
         let refreshedAt = now()
@@ -97,5 +82,8 @@ final class HermesProvider: ProviderRuntime {
             apiEstimateIncompleteDays: incompleteEstimateDays,
             partialDays: scan.partialDays
         )
+=======
+        await RustEngine.refresh(provider: provider)
+>>>>>>> t3/complete-rust-port
     }
 }

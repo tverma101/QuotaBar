@@ -6,7 +6,7 @@ Tracks your Devin quota using the login from the Devin CLI or the Devin app, plu
 
 | Metric | Meaning |
 |---|---|
-| Weekly | Weekly quota used (falls back to the daily figure when Devin reports no weekly quota) |
+| Weekly | Weekly quota used (falls back to the daily figure only when Devin reports neither a weekly percentage nor a usable weekly reset; a valid reset with no percentage means the window is exhausted) |
 | Daily | Daily quota used (hidden by default when Devin does not return a daily quota; an explicit Customize opt-in keeps the empty state visible) |
 | Extra Balance | Overage/extra-usage balance in dollars |
 | Usage Trend | Token usage per day for the last 30 days, from local CLI sessions |
@@ -27,6 +27,7 @@ exports in `~/.local/share/devin/cli/transcripts` — only sessions launched wit
 neither source has usage, the tiles honestly read "No data" rather than inventing totals, and the
 numbers are not a billing statement.
 
+<<<<<<< HEAD
 Tokens are counted per model call. Reasoning levels for SWE-2, SWE-2 Flash, and SWE-2.1 appear under
 one row per model. SWE-2.1 Ultrafast has its own row and rates. These totals sit under the Devin caret.
 
@@ -37,6 +38,17 @@ and balances. It does not provide a per-call bill. [Devin model pricing](https:/
 
 The Gemini 4 Neon estimate uses the exact public route `google/gemini-4-neon` for both local
 reasoning variants.
+=======
+Tokens are counted per model call (`input_tokens`, `output_tokens`, `cache_read_tokens`,
+`cache_creation_tokens`) and priced at public API rates when the model's name resolves — the
+dollar figures are estimates. Devin-native `swe-*` models have no public rate, so their rows show
+real token counts without a dollar figure. These totals sit under the Devin caret and are not
+pinned by default.
+
+Devin's quota API returns meters and balances, not per-call dollar amounts, so Devin costs appear
+only in **API Estimates**. The local log slug `gemini-4-neon-xhigh` maps to the exact public route
+`google/gemini-4-neon` for that estimate; this is not a Devin-reported charge.
+>>>>>>> t3/complete-rust-port
 
 ## Where credentials come from
 
@@ -54,7 +66,7 @@ If the CLI credentials fail but the app is signed in with a different account, t
 - **"Devin's service returned an error (HTTP …)"** — Devin's API answered with an error status. QuotaBar logs the status; try again in a moment.
 - **"Devin returned quota data QuotaBar couldn't read"** — the response no longer matches the expected shape. QuotaBar logs this so the change can be diagnosed.
 - **"Couldn't reach Devin"** — the request never completed. Check the connection and try again.
-- **Weekly shows the daily figure** — when Devin reports no separate weekly quota, the daily quota is shown in the Weekly row so it stays meaningful.
+- **Weekly shows the daily figure** — only when Devin reports neither a weekly percentage nor a usable weekly reset does the daily quota fill the Weekly row (with no reset time of its own). A valid weekly reset with an absent percentage instead means the weekly window is exhausted, so the row reads 100% used.
 
 ## Under the hood
 

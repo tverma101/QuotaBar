@@ -99,32 +99,37 @@ final class FreebuffProvider: ProviderRuntime {
 
     func refresh() async -> ProviderSnapshot {
         guard !Task.isCancelled else { return cancelledRefreshSnapshot(provider: provider) }
-        // Fold-only passes run the hosted-receipt fetch and Desktop-database history fold in the
-        // scan-worker child when available; the body below stays the in-process path for the
-        // fallback and for meter/full scopes.
-        if ProviderRefreshContext.scope.suppressesLiveQuota {
-            return await ScanWorkerClient.shared.foldOnlySnapshot(
-                provider: provider,
-                inProcessFallback: { await self.refreshInProcess() }
-            )
-        }
+        // Fold-only passes run the hosted-receipt fetch and Desktop-database history fold in-process
+        // in this reference implementation. Production uses the Rust engine.
         return await refreshInProcess()
     }
 
     private func refreshInProcess() async -> ProviderSnapshot {
         guard !Task.isCancelled else { return cancelledRefreshSnapshot(provider: provider) }
         let scope = ProviderRefreshContext.scope
+        let canFetch = usageClient.hasTransport
         var auth: FreebuffAuth?
         var authError: (any Error)?
-        do {
-            auth = try await loadOffMainActor { [authStore] in try authStore.loadAuth() }
-            if auth == nil { authError = FreebuffAuthError.notLoggedIn }
-        } catch {
-            if ProviderCancellation.isCancellation(error) { return cancelledRefreshSnapshot(provider: provider) }
-            authError = error
+        if canFetch || !scope.skipsLocalAccounting {
+            do {
+                auth = try await loadOffMainActor { [authStore] in try authStore.loadAuth() }
+                if auth == nil { authError = FreebuffAuthError.notLoggedIn }
+            } catch {
+                if ProviderCancellation.isCancellation(error) { return cancelledRefreshSnapshot(provider: provider) }
+                authError = error
+            }
         }
         let snapshot: ProviderSnapshot
-        if scope.suppressesLiveQuota {
+        if !canFetch {
+            quotaObservation = nil
+            // Empty live value rows replace cached wallet and session values during partial snapshot merges.
+            snapshot = .make(provider: provider, plan: nil, lines: [
+                .values(label: "Hours Balance", values: []),
+                .values(label: "Monthly Spend", values: []),
+                .values(label: "Active Sessions", values: [], expiriesAt: [])
+            ], refreshedAt: now(), warning: FreebuffUsageError.liveAccessUnavailable.localizedDescription,
+                             clearsPriorMenuBarQuotaState: true, activeSessions: [])
+        } else if scope.suppressesLiveQuota {
             snapshot = .make(provider: provider, plan: nil, lines: [], refreshedAt: now())
         } else if let auth {
             snapshot = await refreshQuota(auth: auth)
@@ -136,13 +141,18 @@ final class FreebuffProvider: ProviderRuntime {
         do {
             let scanNow = now()
             var hostedReceipts: [FreebuffUsageReceipt] = []
-            var incompleteHistory = auth == nil
-            if auth == nil { result.historyWarning = authError?.localizedDescription }
+            var incompleteHistory = !canFetch || auth == nil
+            if auth == nil, canFetch { result.historyWarning = authError?.localizedDescription }
             if let auth {
+<<<<<<< HEAD
                 // The hosted history and catalogue endpoints enumerate receipts and model
                 // data in bulk. They stay opt-in (`quotabar.freebuffHostedDetail` default)
                 // so public builds read only the session quota call plus local data.
                 if scope == .localAccounting || !hostedDetailEnabled {
+=======
+                // The application can restore saved receipts, but never requests new ones without a transport.
+                if !canFetch || scope == .localAccounting || !hostedDetailEnabled {
+>>>>>>> t3/complete-rust-port
                     hostedReceipts = try await hostedScanner.cachedReceipts(auth: auth)
                 } else {
                     do {
@@ -158,12 +168,17 @@ final class FreebuffProvider: ProviderRuntime {
                         result.historyWarning = "Freebuff's hosted token history couldn't be refreshed. Totals may be incomplete."
                     }
                 }
-                var hasHistory = !hostedReceipts.isEmpty
-                if scope != .localAccounting, !hasHistory {
-                    hasHistory = try await historyScanner.hasHistory(now: scanNow)
+                var shouldRefreshCatalog = canFetch && scope != .localAccounting && hostedDetailEnabled
+                    && !ProviderRefreshContext.skipModelCatalogRefresh
+                if shouldRefreshCatalog, hostedReceipts.isEmpty {
+                    shouldRefreshCatalog = try await historyScanner.hasHistory(now: scanNow)
                 }
+<<<<<<< HEAD
                 if scope != .localAccounting, hasHistory, hostedDetailEnabled,
                    !ProviderRefreshContext.skipModelCatalogRefresh {
+=======
+                if shouldRefreshCatalog {
+>>>>>>> t3/complete-rust-port
                     do {
                         try await modelCatalog.refresh(auth: auth, client: usageClient, now: scanNow)
                         DiagnosticGate.clearFailure("auth.freebuff.catalog.failure")
@@ -199,6 +214,7 @@ final class FreebuffProvider: ProviderRuntime {
                 result.usageHistory = ProviderUsageHistory(
                     series: usage.series, modelUsage: usage.modelUsage,
                     unknownModelsByDay: usage.unknownModelsByDay, apiEstimateByDay: usage.apiEstimateByDay,
+                    apiEstimateIncompleteDays: usage.apiEstimateIncompleteDays,
                     partialDays: scan.partialDays, estimatedCostDays: usage.estimatedCostDays
                 )
                 SpendTileMapper.appendTokenUsage(
@@ -260,7 +276,13 @@ final class FreebuffProvider: ProviderRuntime {
         }
     }
 
-    private static let historySourceNote = "Measured Freebuff hosted runs and legacy Desktop tokens on this Mac."
+    private static let historySourceNote = "Measured Desktop tokens and any previously saved receipts. Flash estimates use DeepSeek's standard API rates, not Freebuff charges."
+
+    /// Enables hosted detail only when the caller also supplies an authorized service transport.
+    static let hostedDetailDefaultsKey = "quotabar.freebuffHostedDetail"
+    var hostedDetailEnabled: Bool {
+        usageClient.supportsHostedDetail && defaults.bool(forKey: Self.hostedDetailDefaultsKey)
+    }
 
     /// Opt-in gate for Freebuff's hosted history/catalogue endpoints. The session quota
     /// call reads the signed-in account's own quota like every provider here; the hosted

@@ -226,9 +226,9 @@ final class AppContainer {
         })
         let codexClaimServices = Dictionary(uniqueKeysWithValues: codexProviders.map { codex in
             (codex.provider.id, CodexResetClaimService(
-                authStore: codex.authStore.scoped(to: codexIdentityByProviderID[codex.provider.id]),
-                usageClient: codex.usageClient,
-                allowsKeychainFallback: codex.allowsKeychainFallback,
+                providerID: codex.provider.id,
+                engineConfig: codex.rawConfig,
+                verifiedAccountIdentity: codexIdentityByProviderID[codex.provider.id],
                 refreshAfterClaim: { [weak dataStore] in
                     // The bound must outlast the provider's slowest refresh: usage fetch (10s timeout)
                     // + token refresh (15s) + usage retry (10s) + reset-credit fetch (10s) ≈ 45s. The
@@ -241,7 +241,9 @@ final class AppContainer {
                     var failures = 0
                     for attempt in 0..<45 {
                         guard let dataStore else { return }
-                        let outcome = await withThrottledFullAccounting {
+                        // The claim only changes meters: probe the live quota APIs but do not pay
+                        // a full history fold on each of the up-to-45 post-claim refreshes.
+                        let outcome = await withThrottledPanelMeters {
                             await dataStore.refresh(providerID: codex.provider.id, force: true)
                         }
                         switch outcome {
@@ -575,6 +577,11 @@ final class AppContainer {
             /// A scheduled history deadline must perform a new fold even when its cached snapshot has
             /// no carry marker. This is separate from `force`, which changes merge and backoff rules.
             var pendingForcedHistoryAccountingPass = false
+<<<<<<< HEAD
+=======
+            /// A visible retry can queue its history fold behind a meters pass; retain the retry's
+            /// explicit backoff bypass when that deferred request is routed through this loop.
+>>>>>>> t3/complete-rust-port
 
             var accountingTask: Task<Void, Never>?
             /// Rate limit for trigger-caused passes, and whether a pass must be dropped because the
@@ -685,6 +692,7 @@ final class AppContainer {
                         await CodexRouterUsageScanner.resumeSharedParsedItems()
                     }
                     // All-enabled meter work runs before history folds, whether caused by a panel open,
+<<<<<<< HEAD
                     // external refresh, daily rollover, or the background all-meter cadence. Other
                     // closed-panel minute ticks stay pinned-only. Every fold then runs asynchronously so a
                     // slow local corpus cannot hold later subscription meter deadlines.
@@ -695,6 +703,13 @@ final class AppContainer {
                         lastAllMeterCheckUptime: lastAllMeterCheckUptime,
                         nowUptime: nowUptime
                     )
+=======
+                    // external refresh, daily rollover, or the five-minute history cadence. Closed-panel
+                    // minute ticks stay pinned-only. Every fold then runs asynchronously so a slow local
+                    // corpus cannot hold later subscription meter deadlines.
+                    let runAllMeters = pendingFullScopePass || pendingPanelPass
+                        || (panelOpen && quotaRefreshDue)
+>>>>>>> t3/complete-rust-port
                     let hasNarrowMeterResume = pendingNarrowResumes[.menuBar] != nil
                         || pendingNarrowResumes[.panelMeters] != nil
                     if runAllMeters || quotaRefreshDue || hasNarrowMeterResume {
@@ -796,13 +811,24 @@ final class AppContainer {
                                     (scope, $0.providerIDs, $0.bypassSnapshotCache, $0.bypassFailureBackoff)
                                 }
                             }
+<<<<<<< HEAD
                         // Closed-panel accounting is background bookkeeping: pace the scan-worker
+=======
+                        // Closed-panel accounting is background bookkeeping: pace the engine batch
+>>>>>>> t3/complete-rust-port
                         // children (--paced caps each at a fraction of a core) and cap concurrency so
                         // the periodic history sweep cannot stack one 100%-core child per provider.
                         // Panel-open passes stay unpaced for responsiveness.
                         let panelClosed = !panelOpen
                         passRan = true
                         accountingTask = Task { @MainActor in
+<<<<<<< HEAD
+=======
+                            // Rust provider runtimes own pricing in-process, including due catalog
+                            // revalidation. Warming the legacy Swift oracle store here would decode a
+                            // second copy of every catalog and keep it resident without serving a
+                            // production provider.
+>>>>>>> t3/complete-rust-port
                             if let scheduledScope {
                                 await ProviderRefreshContext.$scope.withValue(scheduledScope) {
                                     await ProviderRefreshContext.$skipModelCatalogRefresh.withValue(
@@ -876,7 +902,14 @@ final class AppContainer {
                 // Codex session tail remains warm between cycles under its own row cap; memory pressure
                 // releases both, while the durable indexes remain available for the next scan.
                 let keepRouterIndexWarm = transparency.popoverShown
+<<<<<<< HEAD
                 if accountingTask == nil {
+=======
+                if Self.shouldRunRefreshCycleMaintenance(
+                    passRan: passRan,
+                    accountingTaskInFlight: accountingTask != nil
+                ) {
+>>>>>>> t3/complete-rust-port
                     await PersistentJSONLScanCaches.unloadAfterRefreshCycle(
                         keepRouterItemsResident: keepRouterIndexWarm
                     )
@@ -1034,6 +1067,7 @@ final class AppContainer {
         }
     }
 
+<<<<<<< HEAD
     nonisolated static func runsAllMeterRefresh(
         meterPassPending: Bool,
         panelOpen: Bool,
@@ -1047,6 +1081,16 @@ final class AppContainer {
             nowUptime - $0 >= RefreshSetting.backgroundAllMeterInterval
         } ?? true
         return panelOpen || backgroundAllMetersDue
+=======
+    /// Post-pass cache maintenance is worthwhile only after a pass allocated or fetched something.
+    /// Running it on a no-work wake repeatedly evicts Freebuff's derived cache, clears URLCache, and
+    /// walks the allocator free list without any new memory to reclaim.
+    nonisolated static func shouldRunRefreshCycleMaintenance(
+        passRan: Bool,
+        accountingTaskInFlight: Bool
+    ) -> Bool {
+        passRan && !accountingTaskInFlight
+>>>>>>> t3/complete-rust-port
     }
 
     nonisolated static func hasPriorityRefreshPass(

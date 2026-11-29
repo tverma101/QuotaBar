@@ -286,8 +286,11 @@ enum PersistentJSONLScanCaches {
         await ClaudeLogUsageScanner.flushPersistentCacheWrites()
         await CodexLogUsageScanner.flushPersistentCacheWrites()
         await CodexRouterUsageScanner.flushPersistentCacheWrites()
+<<<<<<< HEAD
         await DevinTranscriptUsageScanner.flushPersistentCacheWrites()
         await GrokLogUsageScanner.flushPersistentCacheWrites()
+=======
+>>>>>>> t3/complete-rust-port
         await MuseUsageScanner.flushPersistentCacheWrites()
         await PiUsageScanner.flushPersistentCacheWrites()
     }

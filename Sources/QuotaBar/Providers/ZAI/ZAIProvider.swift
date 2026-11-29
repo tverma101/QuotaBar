@@ -1,5 +1,8 @@
 import Foundation
 
+/// Z.ai GLM Coding Plan quota and ZCode's local token history. Credential loading, the quota and
+/// subscription APIs, the ZCode SQLite/leveldb scans, and mapping all live in the Rust engine
+/// (`Rust/quotabar-engine/src/providers/zai`).
 @MainActor
 final class ZAIProvider: ProviderRuntime {
     let provider = Provider(
@@ -12,32 +15,8 @@ final class ZAIProvider: ProviderRuntime {
         ]
     )
 
-    let authStore: ZAIAuthStore
-    let usageClient: ZAIUsageClient
-    let zcodeScanner: ZCodeUsageScanner
-    let pricing: @Sendable () async -> ModelPricing
-    let now: @Sendable () -> Date
-
-    /// The plan name changes about once a month, so re-reading it on every refresh doubled the
-    /// provider's request count for a near-constant value.
-    static let planCacheInterval: TimeInterval = 3600
-    private var cachedSubscription: Data?
-    private var cachedSubscriptionApiKey: String?
-    private var cachedSubscriptionAt: Date?
-
-    init(
-        zcodeScanner: ZCodeUsageScanner = ZCodeUsageScanner(),
-        authStore: ZAIAuthStore = ZAIAuthStore(),
-        usageClient: ZAIUsageClient = ZAIUsageClient(),
-        pricing: @escaping @Sendable () async -> ModelPricing = { ModelPricingStore.shared.current() },
-        now: @escaping @Sendable () -> Date = Date.init
-    ) {
-        self.authStore = authStore
-        self.usageClient = usageClient
-        self.zcodeScanner = zcodeScanner
-        self.pricing = pricing
-        self.now = now
-    }
+    /// ZCode's local database, also read by the Generation Speed dashboard.
+    nonisolated static let zcodeSqlitePath = "~/.zcode/cli/db/db.sqlite"
 
     var widgetDescriptors: [WidgetDescriptor] {
         [
@@ -52,7 +31,7 @@ final class ZAIProvider: ProviderRuntime {
                 .hidingWhenEmpty(),
             .boundedCount(id: "zai.webSearches", provider: provider, title: "Web Searches",
                           metricLabel: "Web Searches", limit: 1000, suffix: "searches",
-                          periodDurationMs: ZAIUsageMapper.monthlyPeriodMs)
+                          periodDurationMs: MetricPeriod.monthMs)
                 .exportingLimit("webSearches", unit: "searches")
                 .hidingWhenEmpty()
         ] + WidgetDescriptor.spendTiles(provider: provider).map { descriptor in
@@ -69,14 +48,11 @@ final class ZAIProvider: ProviderRuntime {
     }
 
     func hasLocalCredentials() async -> Bool {
-        // Same source as `refresh()`: a stored or environment-exported API key. A present but
-        // unreadable config still counts so refresh can surface its repair message.
-        await loadOffMainActor { [authStore, zcodeScanner] in
-            authStore.hasKeyOrUnreadableConfig() || zcodeScanner.hasHistory()
-        }
+        await RustEngine.hasLocalCredentials(providerID: provider.id)
     }
 
     func refresh() async -> ProviderSnapshot {
+<<<<<<< HEAD
         // Fold-only scopes (.localAccounting / .panelAccounting) recompute local ZCode history but
         // must not touch the live Coding Plan quota API — the Keychain-gated meter path stays a
         // menu-bar/panel concern, and the store merge carries the last quota snapshot forward.
@@ -306,18 +282,15 @@ final class ZAIProvider: ProviderRuntime {
             try ProviderCancellation.rethrowIfCancellation(error)
             return nil
         }
+=======
+        await RustEngine.refresh(provider: provider)
+>>>>>>> t3/complete-rust-port
     }
 }
 
 extension ZAIProvider: APIKeyManaging {
-    var apiKeyStatus: APIKeyStatus { authStore.keyStatus() }
-    func currentAPIKey() -> String? { authStore.currentAPIKey() }
-    func saveAPIKey(_ key: String) throws { try authStore.saveAPIKey(key) }
-    func deleteAPIKey() throws { try authStore.deleteAPIKey() }
-}
-
-private enum QuotaResult {
-    case success(Data)
-    case authFailure
-    case failed(ZAIUsageError)
+    var apiKeyStatus: APIKeyStatus { RustEngine.apiKeyStatus(providerID: provider.id) }
+    func currentAPIKey() -> String? { RustEngine.currentAPIKey(providerID: provider.id) }
+    func saveAPIKey(_ key: String) throws { try RustEngine.saveAPIKey(key, providerID: provider.id) }
+    func deleteAPIKey() throws { try RustEngine.deleteAPIKey(providerID: provider.id) }
 }

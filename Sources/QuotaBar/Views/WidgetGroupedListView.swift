@@ -11,7 +11,10 @@ import SwiftUI
 /// helper so they work inside the menu-bar popover without a system drag/drop session.
 struct WidgetGroupedListView: View {
     @Environment(LayoutStore.self) private var layout
+<<<<<<< HEAD
     let groups: [ProviderGroup]
+=======
+>>>>>>> t3/complete-rust-port
     let reorderSpaceName: String
     @Binding var reorderLift: ReorderLift?
 
@@ -19,7 +22,18 @@ struct WidgetGroupedListView: View {
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
 
     var body: some View {
+<<<<<<< HEAD
         LazyVStack(alignment: .leading, spacing: density.sectionSpacing) {
+=======
+        // Provider-section spacing is noticeably wider than the in-card row rhythm (so groups
+        // still read as groups); the exact step comes from the density setting.
+        //
+        // `displayGroups` is memoized on the store (it used to rebuild dictionaries + filters
+        // per access); capture it once per body evaluation so the `.animation` identity reads the
+        // same array the ForEach does.
+        let groups = layout.displayGroups
+        return VStack(alignment: .leading, spacing: density.sectionSpacing) {
+>>>>>>> t3/complete-rust-port
             ForEach(groups) { group in
                 ProviderSectionView(
                     group: group,
@@ -41,7 +55,11 @@ struct WidgetGroupedListView: View {
 /// lived on the whole list, every hover crossing re-evaluated every provider's rows; scoped here it
 /// invalidates only this one section.
 private struct ProviderSectionView: View {
+<<<<<<< HEAD
     @Environment(ProviderEnablementStore.self) private var enablement
+=======
+    @Environment(AppContainer.self) private var container
+>>>>>>> t3/complete-rust-port
     @Environment(LayoutStore.self) private var layout
     @Environment(WidgetDataStore.self) private var dataStore
     @Environment(PopoverTransparencyStore.self) private var transparency: PopoverTransparencyStore?
@@ -61,12 +79,17 @@ private struct ProviderSectionView: View {
         // the panel's initial mount. One resolution now drives both the visibility decision and the
         // rendered card.
         let resolved = resolveRows()
+<<<<<<< HEAD
+=======
+        let headerInfo = dataStore.providerHeaderInfo[group.provider.id]
+            ?? dataStore.headerInfo(for: group.provider.id)
+>>>>>>> t3/complete-rust-port
         let showSection = ProviderSectionVisibility.shouldRender(
             hasVisibleMetric: resolved.hasVisibleRow,
-            hasPlan: dataStore.plan(for: group.provider.id) != nil,
-            hasNotice: dataStore.headerNotice(for: group.provider.id) != nil,
+            hasPlan: headerInfo.plan != nil,
+            hasNotice: headerInfo.warningMessage != nil,
             isRefreshing: dataStore.refreshingProviderIDs.contains(group.provider.id),
-            hasStaleness: dataStore.stalenessHint(for: group.provider.id) != nil
+            hasStaleness: headerInfo.stalenessHint != nil
         )
         Group {
             if showSection {
@@ -99,15 +122,28 @@ private struct ProviderSectionView: View {
     }
 
     private var header: some View {
+<<<<<<< HEAD
         ProviderSectionHeader(
+=======
+        let headerInfo = dataStore.providerHeaderInfo[group.provider.id]
+            ?? dataStore.headerInfo(for: group.provider.id)
+        return ProviderSectionHeader(
+>>>>>>> t3/complete-rust-port
             provider: group.provider,
-            plan: dataStore.plan(for: group.provider.id),
-            warning: dataStore.headerNotice(for: group.provider.id),
+            plan: headerInfo.plan,
+            warning: headerInfo.warningMessage,
             refreshing: dataStore.refreshingProviderIDs.contains(group.provider.id),
+<<<<<<< HEAD
             staleness: dataStore.stalenessHint(for: group.provider.id),
             cardIsHovered: isCardHovered,
             onCopyScreenshot: { shareCard() },
             onRefresh: dataStore.errorMessage(for: group.provider.id) == nil
+=======
+            staleness: headerInfo.stalenessHint,
+            cardIsHovered: isCardHovered,
+            onCopyScreenshot: { shareCard() },
+            onRefresh: headerInfo.errorMessage == nil
+>>>>>>> t3/complete-rust-port
                 ? nil
                 : { retryProvider(group.provider.id) }
         )
@@ -178,7 +214,10 @@ private struct ProviderSectionView: View {
         var id: String {
             switch self {
             case .metric(let row):
-                "metric:\(row.descriptor.id)"
+                // The raw descriptor id is unique here — the sentinel ids below can't collide with
+                // real "provider.metric" ids — so no "metric:" prefix (or its per-render
+                // interpolation) is needed.
+                row.descriptor.id
             case .divider:
                 "expanded-divider"
             case .links:
@@ -264,6 +303,7 @@ private struct ProviderSectionView: View {
     /// Deliberately a presentation filter rather than a layout change: Customize still lists the row,
     /// menu-bar pins still render it, and quota alerts still fire off the underlying data. Removing it
     /// from `placed` instead would quietly switch all three off.
+<<<<<<< HEAD
     private func resolvedRow(_ widget: PlacedWidget) -> ResolvedRow? {
         guard let descriptor = layout.descriptor(for: widget) else { return nil }
         let data = dataStore.data(for: descriptor)
@@ -275,6 +315,28 @@ private struct ProviderSectionView: View {
             explicitlyEnabled: layout.explicitlyEnabledMetricIDs.contains(descriptor.id)
         ), layout.showsRow(descriptor, hasData: data.hasData) else { return nil }
         return ResolvedRow(widget: widget, descriptor: descriptor, data: data)
+=======
+    private func resolvedRows(_ widgets: [PlacedWidget]) -> [ResolvedRow] {
+        widgets.compactMap { widget -> ResolvedRow? in
+            guard let descriptor = layout.descriptor(for: widget) else { return nil }
+            let data = dataStore.widgetDataByDescriptorID[descriptor.id] ?? dataStore.data(for: descriptor)
+            if !ProviderSectionVisibility.shouldRenderMetricRow(
+                providerID: descriptor.providerID,
+                descriptorID: descriptor.id,
+                hasData: data.hasData,
+                errorCategory: dataStore.errorCategory(for: descriptor.providerID),
+                explicitlyEnabled: layout.explicitlyEnabledMetricIDs.contains(descriptor.id)
+            ) {
+                return nil
+            }
+            guard layout.showsRow(descriptor, hasData: data.hasData) else { return nil }
+            return ResolvedRow(
+                widget: widget,
+                descriptor: descriptor,
+                data: data
+            )
+        }
+>>>>>>> t3/complete-rust-port
     }
 
     private func metricCardRows(
@@ -480,7 +542,8 @@ private struct ProviderSectionView: View {
     private func makeMetricLift(for descriptor: WidgetDescriptor, value: DragGesture.Value) -> ReorderLift? {
         ReorderLift.make(
             id: descriptor.id,
-            payload: .dashboardMetric(data: dataStore.data(for: descriptor)),
+            payload: .dashboardMetric(data: dataStore.widgetDataByDescriptorID[descriptor.id]
+                ?? dataStore.data(for: descriptor)),
             value: value,
             frames: frameStore.frames
         )

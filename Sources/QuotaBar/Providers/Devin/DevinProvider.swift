@@ -1,13 +1,9 @@
 import Foundation
 
+/// Devin quota tiles and local CLI session/transcript spend. All credential loading, API calls,
+/// SQLite/transcript scans, and metric mapping live in the Rust engine (`Rust/quotabar-engine/src/providers/devin`).
 @MainActor
 final class DevinProvider: ProviderRuntime {
-    /// Diagnostic keys for the three ways a quota request can fail. Each kind is logged on its own
-    /// line so a server outage, a schema change, and a broken network stay distinguishable in the log.
-    static let httpFailureDiagnosticKeyPrefix = "devin.usage.http."
-    static let invalidResponseDiagnosticKey = "devin.usage.invalid-response"
-    static let transportFailureDiagnosticKey = "devin.usage.transport"
-
     let provider = Provider(
         id: "devin",
         displayName: "Devin",
@@ -17,6 +13,7 @@ final class DevinProvider: ProviderRuntime {
         ]
     )
 
+<<<<<<< HEAD
     let authStore: DevinAuthStore
     let usageClient: DevinUsageClient
     let transcriptUsageScanner: DevinTranscriptUsageScanner
@@ -37,6 +34,8 @@ final class DevinProvider: ProviderRuntime {
         self.pricing = pricing
     }
 
+=======
+>>>>>>> t3/complete-rust-port
     var widgetDescriptors: [WidgetDescriptor] {
         [
             .percent(id: "devin.daily", provider: provider, title: "Daily", metricLabel: "Daily quota")
@@ -57,22 +56,11 @@ final class DevinProvider: ProviderRuntime {
     }
 
     func hasLocalCredentials() async -> Bool {
-        // Same sources as `refresh()`: the credentials file, then the Devin app's stored auth. Both are
-        // blocking disk/SQLite reads, so both run off the main actor (see `loadOffMainActor`).
-        do {
-            if try await loadOffMainActor({ [authStore] in try authStore.loadCredentialsFile() }) != nil {
-                return true
-            }
-            return try await loadOffMainActor { [authStore] in try authStore.loadAppAuth() } != nil
-        } catch DevinAuthError.credentialsUnreadable {
-            // Keep an indeterminate but present local source enabled so refresh can show its repair path.
-            return true
-        } catch {
-            return false
-        }
+        await RustEngine.hasLocalCredentials(providerID: provider.id)
     }
 
     func refresh() async -> ProviderSnapshot {
+<<<<<<< HEAD
         // Fold-only passes (panel phase 2, local-accounting wakes) recompute the local usage
         // history without re-reading the live quota API — the store's merge recovers the meters
         // and plan from the prior snapshot.
@@ -315,5 +303,8 @@ private enum DevinAttemptFailure {
         case .connectionFailed: .network
         case .quotaUnavailable: .notAvailable
         }
+=======
+        await RustEngine.refresh(provider: provider)
+>>>>>>> t3/complete-rust-port
     }
 }

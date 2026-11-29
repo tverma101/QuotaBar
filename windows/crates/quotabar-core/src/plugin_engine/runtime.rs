@@ -9,6 +9,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod native_devin;
+
 const PROBE_TIMEOUT_SECS: u64 = 30;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -202,6 +204,9 @@ fn run_probe_with_account_timeout(
     deferred_usage: Option<host_api::DeferredUsage>,
     opencode_go_batch: Option<Arc<host_api::OpenCodeGoProbeBatch>>,
 ) -> PluginOutput {
+    if plugin.manifest.uses_native_devin() {
+        return native_devin::run(plugin, account.as_ref(), timeout);
+    }
     let plugin_id = account
         .as_ref()
         .map(|account| account.instance_id.clone())
