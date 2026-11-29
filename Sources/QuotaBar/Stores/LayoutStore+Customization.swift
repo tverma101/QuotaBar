@@ -73,28 +73,13 @@ extension LayoutStore {
     /// provider's metrics kept in the provider's custom metric order. Drives the grouped dashboard list; providers with
     /// no visible metric are dropped so the dashboard only shows groups that have something to show.
     var displayGroups: [ProviderGroup] {
-<<<<<<< HEAD
-        let placedByProvider = Dictionary(grouping: visiblePlaced, by: providerID(of:))
-        return orderedProviders().compactMap { provider in
-            let widgetsByDescriptor = Dictionary(
-                (placedByProvider[provider.id] ?? []).map { ($0.descriptorID, $0) },
-                uniquingKeysWith: { first, _ in first }
-            )
-            let widgets = metricOrder(for: provider.id).compactMap { widgetsByDescriptor[$0] }
-            guard !widgets.isEmpty else { return nil }
-            let alwaysShown = widgets.filter { !expandedMetricIDs.contains($0.descriptorID) }
-            let expanded = widgets.filter { expandedMetricIDs.contains($0.descriptorID) }
-            // A provider whose only enabled metrics are all marked expanded would otherwise render an
-            // empty card with a caret — promote them to always-shown so the card always has rows.
-            if alwaysShown.isEmpty {
-                return ProviderGroup(provider: provider, alwaysShownWidgets: expanded, expandedWidgets: [])
-=======
         derived(\.displayGroups) {
-            orderedProviders().compactMap { provider in
+            // Group once up front instead of filtering `visiblePlaced` per provider — one pass over
+            // the placed widgets rather than one scan per provider in the ordered set.
+            let placedByProvider = Dictionary(grouping: visiblePlaced, by: providerID(of:))
+            return orderedProviders().compactMap { provider in
                 let widgetsByDescriptor = Dictionary(
-                    visiblePlaced
-                        .filter { providerID(of: $0) == provider.id }
-                        .map { ($0.descriptorID, $0) },
+                    (placedByProvider[provider.id] ?? []).map { ($0.descriptorID, $0) },
                     uniquingKeysWith: { first, _ in first }
                 )
                 let widgets = metricOrder(for: provider.id).compactMap { widgetsByDescriptor[$0] }
@@ -107,7 +92,6 @@ extension LayoutStore {
                     return ProviderGroup(provider: provider, alwaysShownWidgets: expanded, expandedWidgets: [])
                 }
                 return ProviderGroup(provider: provider, alwaysShownWidgets: alwaysShown, expandedWidgets: expanded)
->>>>>>> t3/complete-rust-port
             }
         }
     }

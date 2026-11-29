@@ -337,22 +337,10 @@ final class WidgetDataStore {
     }
 
     func unloadProviderCachesForMemoryPressure() async {
-<<<<<<< HEAD
-        if let antigravity = providersByID["antigravity"] as? AntigravityProvider {
-            await antigravity.unloadLocalAccountingCachesForMemoryPressure()
-        }
-        if let freebuff = providersByID["freebuff"] as? FreebuffProvider {
-            await freebuff.unloadLocalAccountingCachesForMemoryPressure()
-        }
-        if let zai = providersByID["zai"] as? ZAIProvider {
-            await zai.unloadLocalAccountingCachesForMemoryPressure()
-        }
-=======
         // Providers served by the Rust engine keep their recomputable local-accounting caches there.
         // Unload them as one engine pass so account-scoped Claude/Codex cards share the same pressure
         // response without depending on which Swift wrapper the catalog constructed.
         await RustEngine.unloadCaches()
->>>>>>> t3/complete-rust-port
         // Callers relieve the malloc zone at the end of the chain so one free-list walk covers
         // every unload in the cycle.
     }
@@ -366,13 +354,7 @@ final class WidgetDataStore {
     /// pages while the cheap-to-rebuild provider caches (Antigravity's ~8 MB index and friends) stay
     /// warm under the soft budget.
     func unloadFreebuffAccountingCacheForMemoryPressure() async {
-<<<<<<< HEAD
-        if let freebuff = providersByID["freebuff"] as? FreebuffProvider {
-            await freebuff.unloadLocalAccountingCachesForMemoryPressure()
-        }
-=======
         await RustEngine.unloadCaches(providerID: "freebuff")
->>>>>>> t3/complete-rust-port
     }
 
     init(

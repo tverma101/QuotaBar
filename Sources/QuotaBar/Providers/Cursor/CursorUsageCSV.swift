@@ -2,13 +2,9 @@ import Foundation
 
 /// One parsed row from Cursor's CSV usage export. `imputedCostDollars` is the locally priced dollar
 /// amount (server CSV tokens × the shared model pricing); `nil` when no pricing source knows the
-<<<<<<< HEAD
-/// model — those rows contribute tokens but flag the day's cost as incomplete. Ported from
-/// the companion CursorCat parser, dropping the actual-cost / CostMode path for v1.
-=======
 /// model — those rows contribute tokens but flag the day's cost as incomplete. Numeric provider
-/// amounts from the optional Cost column stay separate from local estimates.
->>>>>>> t3/complete-rust-port
+/// amounts from the optional Cost column stay separate from local estimates. Adapted from the
+/// companion CursorCat parser; its actual-cost / CostMode path is intentionally not modeled.
 struct CursorUsageCSVRow: Sendable, Equatable {
     var date: Date
     var model: String

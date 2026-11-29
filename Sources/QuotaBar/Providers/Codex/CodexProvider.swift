@@ -430,13 +430,7 @@ final class CodexSwiftReferenceProvider: ProviderRuntime {
 
         let nativeScan: LogUsageScan?
         var nativeDamagedLines = 0
-<<<<<<< HEAD
         do {
-=======
-        if isLocalAccountingWake, let cached = lastNativeScan {
-            nativeScan = cached
-        } else {
->>>>>>> t3/complete-rust-port
             let nativeResult = await logUsageScanner.scanResult(
                 daysBack: UsageHistoryWindow.lifetimeDays(through: now),
                 now: now,
@@ -447,10 +441,6 @@ final class CodexSwiftReferenceProvider: ProviderRuntime {
             switch nativeResult {
             case .complete(let scan, let damagedLines):
                 nativeScan = scan
-<<<<<<< HEAD
-=======
-                lastNativeScan = scan
->>>>>>> t3/complete-rust-port
                 nativeDamagedLines = damagedLines
                 DiagnosticGate.clearFailure(nativeIncompleteDiagnosticKey)
             case .deferredByFutureTimestamp:

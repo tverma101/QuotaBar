@@ -552,23 +552,6 @@ struct OpenCodeUsageScanner: Sendable {
                         AppLog.info(.refresh, "opencode database \(path) uses the \(layout) layout")
                     }
                 }
-<<<<<<< HEAD
-                let memoKey = Self.sqliteRowsMemoKey(path: path, schema: schema, cutoffMs: cutoffMs)
-                if let memoKey, let memoRows = Self.cachedSqliteRows(key: memoKey) {
-                    // The database did not change since the last pass: reuse the parsed rows
-                    // (the query and the giant json_group_array payload dominate this stage).
-                    rows.append(contentsOf: memoRows)
-                    continue
-                }
-                guard let json = try JSONLAccountingWorkPacer.shared.perform({
-                    try sqlite.queryValue(
-                        path: path,
-                        sql: OpenCodeDatabaseSQL.dataSQL(cutoffMs: cutoffMs, schema: schema)
-                    )
-                }) else {
-                    failures[path] = "usage query returned no result"
-                    continue
-=======
                 // The whole-history read is chunked into bounded time ranges: one marshaled
                 // `json_group_array` for ~10 years of rows outruns the sqlite3 subprocess's
                 // per-statement cap on a large store and fails closed on every fold.
@@ -609,19 +592,11 @@ struct OpenCodeUsageScanner: Sendable {
                             persistChunks(chunks, path: path, stamp: stamp, schema: schema)
                         }
                     }
->>>>>>> t3/complete-rust-port
                 }
                 if let queryFailure {
                     failures[path] = queryFailure
                     continue
                 }
-<<<<<<< HEAD
-                if let memoKey {
-                    Self.storeSqliteRows(key: memoKey, rows: parsedRows)
-                }
-                rows.append(contentsOf: parsedRows)
-=======
->>>>>>> t3/complete-rust-port
             } catch {
                 guard !Task.isCancelled else { return nil }
                 failures[path] = error.localizedDescription

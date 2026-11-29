@@ -88,11 +88,8 @@ final class AntigravityProvider: ProviderRuntime {
         pricing: @escaping @Sendable () async -> ModelPricing = { ModelPricingStore.shared.current() },
         quotaAccess: AntigravityQuotaAccess = .current
     ) {
-<<<<<<< HEAD
-        self.quotaAccess = quotaAccess
-=======
         self.quotaSource = quotaSource
->>>>>>> t3/complete-rust-port
+        self.quotaAccess = quotaAccess
         self.authStore = authStore
         self.usageClient = usageClient
         self.discovery = discovery
@@ -129,24 +126,13 @@ final class AntigravityProvider: ProviderRuntime {
                 .showingFractionalPercentAtEdges(),
             .percent(id: AntigravityMetric.claudeWeeklyID, provider: provider, title: AntigravityMetric.claudeWeeklyLabel)
                 .exportingLimit("nonGeminiWeekly", unit: "percent")
-<<<<<<< HEAD
-                .hidingWhenEmpty(),
-            history
-=======
                 .hidingWhenEmpty()
                 .showingFractionalPercentAtEdges(),
-            .usageTrend(provider: provider)
-                .exportingHistory(
-                    scope: .machineLocal,
-                    estimatedCost: true,
-                    sourceNote: Self.usageSourceNote
-                )
->>>>>>> t3/complete-rust-port
+            history
         ] + WidgetDescriptor.spendTiles(provider: provider)
     }
 
     func hasLocalCredentials() async -> Bool {
-<<<<<<< HEAD
         // Local conversation history is a source in every build, and the only one in public builds.
         // Listing its directories reads no credentials and contacts nobody.
         let dbUsageScanner = self.dbUsageScanner
@@ -155,7 +141,6 @@ final class AntigravityProvider: ProviderRuntime {
         let access = quotaAccess
         guard access.readsLiveQuota else { return false }
 
-=======
         // Native quota comes from the running app's own language server, or from the app's saved
         // macOS sign-in while it stays closed — never from T3, agy, or another client's credentials.
         // Both checks are silent: process table + non-interactive Keychain read only.
@@ -168,7 +153,7 @@ final class AntigravityProvider: ProviderRuntime {
                 authStore.cacheIdentityKeyForLaunch() != AntigravityAuthStore.unresolvedCacheIdentityKey
             }
         }
->>>>>>> t3/complete-rust-port
+
         // A running local server is an independent quota source. Discovery only inspects the local
         // process table and its listening sockets; it never calls Google during first-run seeding.
         let discovery = self.discovery
@@ -184,15 +169,10 @@ final class AntigravityProvider: ProviderRuntime {
             }
         }
 
-<<<<<<< HEAD
-        // The Keychain login remains the source of truth for Cloud Code. The app-owned access-token
-        // cache is derivative and must never independently enable the provider after logout.
-        guard access.usesGoogleCloudCode else { return hasLocalServer }
-=======
         // The Keychain login remains the source of truth for Cloud Code when readable. The app-owned
         // access-token cache is derivative and must never independently enable the provider after
         // logout. T3 Code's file credentials are an independent login that needs no Keychain grant.
->>>>>>> t3/complete-rust-port
+        guard access.usesGoogleCloudCode else { return hasLocalServer }
         do {
             let keychainToken = try await loadOffMainActor { [authStore] in
                 try authStore.loadKeychainToken()

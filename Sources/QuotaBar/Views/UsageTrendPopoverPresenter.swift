@@ -106,13 +106,6 @@ final class HoverPopoverController: NSObject, NSPopoverDelegate {
     /// and its hosting controller stay unallocated until a popover actually opens.
     private var createdPopover: NSPopover?
     private var host: NSHostingController<AnyView>?
-<<<<<<< HEAD
-=======
-    /// Bumped on each fresh presentation and applied as `.id` to the hosted view. The hosting
-    /// controller survives `performClose`, so without a new identity the popover's @State —
-    /// expanded rows, claim banners, pending request IDs — would reopen with its previous values.
-    private var presentationGeneration = 0
->>>>>>> t3/complete-rust-port
 
     /// The popover, materialized on first access. Internal (not private) so tests can reach the
     /// AppKit object; production paths must use `createdPopover`/`ensurePopover()` instead, so a
@@ -153,11 +146,7 @@ final class HoverPopoverController: NSObject, NSPopoverDelegate {
     func update(content: AnyView, reduceAnimations: Bool, anchor: NSView) {
         // `updateNSView` only reaches this while presented; bail before `ensurePopover` so a
         // close-path call can never allocate the popover just to tear it down.
-<<<<<<< HEAD
         guard isPresented.wrappedValue, anchor.window != nil else {
-=======
-        guard isPresented.wrappedValue else {
->>>>>>> t3/complete-rust-port
             synchronize(with: anchor)
             return
         }

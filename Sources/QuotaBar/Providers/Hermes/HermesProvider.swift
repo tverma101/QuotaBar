@@ -37,53 +37,6 @@ final class HermesProvider: ProviderRuntime {
     }
 
     func refresh() async -> ProviderSnapshot {
-<<<<<<< HEAD
-        // History-skip note: Hermes has no remote quota API — Today/Week/Month tiles ARE the local
-        // DB scan. Leave always-full; unpinned Hermes is omitted from `.menuBar` passes by the filter.
-        let refreshedAt = now()
-
-        let scan: HermesUsageScan?
-        do {
-            // The scanner is a Sendable struct whose async scan hops off the main actor itself.
-            scan = try await usageScanner.scan(now: refreshedAt)
-        } catch {
-            return ProviderSnapshot.error(provider: provider, error: error)
-        }
-
-        guard let scan else {
-            return ProviderSnapshot.error(provider: provider, error: HermesUsageError.notDetected)
-        }
-
-        let lines = HermesUsageMapper.lines(scan: scan, now: refreshedAt)
-        return ProviderSnapshot.make(
-            provider: provider,
-            plan: nil,
-            lines: lines,
-            refreshedAt: refreshedAt,
-            usageHistory: Self.usageHistory(from: scan)
-        )
-    }
-
-    func unloadLocalAccountingCachesForMemoryPressure() async {
-        usageScanner.unloadCachesForMemoryPressure()
-    }
-
-    /// Hermes' daily rows have no serving-model detail to price at public API rates. Mark every
-    /// token-bearing day incomplete so Usage History does not present other providers' estimates as
-    /// a complete cross-provider total.
-    nonisolated static func usageHistory(from scan: HermesUsageScan) -> ProviderUsageHistory {
-        let incompleteEstimateDays = Set(
-            scan.daily.daily.lazy.filter { $0.totalTokens > 0 }.map(\.date)
-        )
-        return ProviderUsageHistory(
-            series: scan.daily,
-            modelUsage: nil,
-            unknownModelsByDay: [:],
-            apiEstimateIncompleteDays: incompleteEstimateDays,
-            partialDays: scan.partialDays
-        )
-=======
         await RustEngine.refresh(provider: provider)
->>>>>>> t3/complete-rust-port
     }
 }

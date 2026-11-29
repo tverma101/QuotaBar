@@ -4,6 +4,7 @@
 //! from its CSV export. The data shape ([`DailyUsageSeries`]) is a provider-neutral per-day carrier.
 
 use super::day::{day_key_from_usage_date, format_day, DayZone, UsageHistoryWindow};
+use super::spend_periods::{SpendPeriod, SpendPeriodSettings};
 use super::spend_model::{model_breakdown, BreakdownRequest};
 use super::{adding_saturating, format_count_row};
 use crate::model::{
@@ -56,11 +57,8 @@ pub fn append_token_usage(
     append_token_usage_in(usage, lines, now, options, DayZone::Local);
 }
 
-/// Append the three spend tiles (Today / Yesterday / Last 30 Days). A period with no usage is left
-/// unbacked so the tile reads "No data" — a zero here is indistinguishable from "the source hasn't
-/// accounted for this day yet," and a confident `$0.00 · 0 tokens` contradicts a live session meter
-/// that proves otherwise. "No data" is also what a tile shows when the source couldn't be read at all,
-/// where the caller appends nothing.
+/// Append the legacy spend tiles (Today / Yesterday / Last 30 Days). Kept for hosts that do not send
+/// a `spendPeriods` config entry; use [`append_token_usage_with_periods`] to honour the setting.
 pub fn append_token_usage_in(
     usage: &DailyUsageSeries,
     lines: &mut Vec<MetricLine>,
@@ -68,15 +66,39 @@ pub fn append_token_usage_in(
     options: &TokenUsageOptions,
     zone: DayZone,
 ) {
+    append_token_usage_in_with_periods(usage, lines, now, options, zone, None);
+}
+
+/// [`append_token_usage_with_periods`] in the user's local time zone.
+pub fn append_token_usage_with_periods(
+    usage: &DailyUsageSeries,
+    lines: &mut Vec<MetricLine>,
+    now: Timestamp,
+    options: &TokenUsageOptions,
+    periods: Option<&SpendPeriodSettings>,
+) {
+    append_token_usage_in_with_periods(usage, lines, now, options, DayZone::Local, periods);
+}
+
+/// Append the configured spend tiles. With `periods == None` this is exactly the legacy
+/// Today / Yesterday / Last 30 Days output. Otherwise only the requested distinct labels are emitted,
+/// in `first`, `middle`, `last` order, each summed over its own inclusive day window. A period with no
+/// usage is left unbacked so the tile reads "No data" — a zero is indistinguishable from "the source
+/// hasn't accounted for this day yet," and a confident `$0.00 · 0 tokens` contradicts a live session
+/// meter that proves otherwise. "No data" is also what a tile shows when the source could not be read
+/// at all, where the caller appends nothing.
+pub fn append_token_usage_in_with_periods(
+    usage: &DailyUsageSeries,
+    lines: &mut Vec<MetricLine>,
+    now: Timestamp,
+    options: &TokenUsageOptions,
+    zone: DayZone,
+    periods: Option<&SpendPeriodSettings>,
+) {
     let unknown = &options.unknown_models_by_day;
     let partial_days = &options.partial_days;
     let has_unknown = |day: &str| unknown.get(day).is_some_and(|set| !set.is_empty());
 
-    let today = zone.day_key(now);
-    let yesterday = zone
-        .local_date(now)
-        .and_then(|d| d.checked_sub_days(Days::new(1)))
-        .map(format_day);
     let estimated_cost = |day: Option<&str>| match &options.estimated_cost_days {
         None => options.estimated,
         Some(days) => day.is_some_and(|d| days.contains(d)),
@@ -136,81 +158,64 @@ pub fn append_token_usage_in(
         }
     };
 
-    if let Some((_, entry)) = keyed
-        .iter()
-        .find(|(key, _)| key.as_deref() == Some(today.as_str()))
-    {
-        if has_usage(entry) {
-            lines.push(day_line("Today", entry, &today));
-        }
-    }
-    if let Some(yesterday) = &yesterday {
-        if let Some((_, entry)) = keyed
+    // A multi-day row is labelled by the host's choice, not hardcoded "Last 30 Days". Filter by the
+    // requested window instead of trusting the input: a source that sweeps one day extra (or a
+    // persisted series that outlived a window change) would otherwise be summed under the wrong label.
+    let window_line = |label: &str, window_keys: &BTreeSet<String>| -> Option<MetricLine> {
+        let windowed: Vec<(&str, &DailyUsageEntry)> = keyed
             .iter()
-            .find(|(key, _)| key.as_deref() == Some(yesterday.as_str()))
-        {
-            if has_usage(entry) {
-                lines.push(day_line("Yesterday", entry, yesterday));
+            .filter_map(|(key, entry)| {
+                key.as_deref()
+                    .filter(|k| window_keys.contains(*k))
+                    .map(|k| (k, *entry))
+            })
+            .collect();
+
+        let mut total_tokens = 0i64;
+        let mut total_tokens_saturated = false;
+        for (_, entry) in &windowed {
+            total_tokens_saturated = total_tokens_saturated || entry.token_count_saturated;
+            if entry.total_tokens > 0 && total_tokens > i64::MAX - entry.total_tokens {
+                total_tokens_saturated = true;
             }
+            total_tokens = adding_saturating(total_tokens, entry.total_tokens);
         }
-    }
-
-    // The tile is labelled "Last 30 Days" and summed cross-provider, so the sum must cover exactly the
-    // labeled window. Filter instead of trusting the input: a source that sweeps one day extra (or a
-    // persisted series that outlived a window change) would otherwise be summed under the 30-day label.
-    let window_keys = UsageHistoryWindow::day_keys(now, zone);
-    let windowed: Vec<(&str, &DailyUsageEntry)> = keyed
-        .iter()
-        .filter_map(|(key, entry)| {
-            key.as_deref()
-                .filter(|k| window_keys.contains(*k))
-                .map(|k| (k, *entry))
-        })
-        .collect();
-
-    let mut total_tokens = 0i64;
-    let mut total_tokens_saturated = false;
-    for (_, entry) in &windowed {
-        total_tokens_saturated = total_tokens_saturated || entry.token_count_saturated;
-        if entry.total_tokens > 0 && total_tokens > i64::MAX - entry.total_tokens {
-            total_tokens_saturated = true;
+        let all_unknown: BTreeSet<&String> = unknown
+            .iter()
+            .filter(|(day, _)| window_keys.contains(*day))
+            .flat_map(|(_, models)| models.iter())
+            .collect();
+        // Keep the priced subtotal when incompleteness is explained by named unknown models. Other
+        // incomplete accounting (for example, a provider-reported token mismatch) remains hidden
+        // until its source can produce a trustworthy subtotal and a matching warning.
+        let has_unexplained_incomplete_cost = windowed.iter().any(|(day, entry)| {
+            !entry.cost_is_complete
+                && (entry.has_unexplained_incomplete_cost == Some(true)
+                    || (entry.has_unexplained_incomplete_cost.is_none()
+                        && !has_unknown(day)
+                        && !partial_days.contains(*day)))
+        });
+        let cost_samples: Vec<f64> = windowed
+            .iter()
+            .filter_map(|(day, entry)| displayable_cost(entry, day, unknown, partial_days))
+            .collect();
+        let mut finite_cost_total = 0.0f64;
+        let mut finite_cost_total_overflowed = false;
+        for sample in &cost_samples {
+            let next = finite_cost_total + sample;
+            if !next.is_finite() {
+                finite_cost_total_overflowed = true;
+                break;
+            }
+            finite_cost_total = next;
         }
-        total_tokens = adding_saturating(total_tokens, entry.total_tokens);
-    }
-    let all_unknown: BTreeSet<&String> = unknown
-        .iter()
-        .filter(|(day, _)| window_keys.contains(*day))
-        .flat_map(|(_, models)| models.iter())
-        .collect();
-    // Keep the priced subtotal when incompleteness is explained by named unknown models. Other
-    // incomplete accounting (for example, a provider-reported token mismatch) remains hidden until its
-    // source can produce a trustworthy subtotal and a matching warning.
-    let has_unexplained_incomplete_cost = windowed.iter().any(|(day, entry)| {
-        !entry.cost_is_complete
-            && (entry.has_unexplained_incomplete_cost == Some(true)
-                || (entry.has_unexplained_incomplete_cost.is_none()
-                    && !has_unknown(day)
-                    && !partial_days.contains(*day)))
-    });
-    let cost_samples: Vec<f64> = windowed
-        .iter()
-        .filter_map(|(day, entry)| displayable_cost(entry, day, unknown, partial_days))
-        .collect();
-    let mut finite_cost_total = 0.0f64;
-    let mut finite_cost_total_overflowed = false;
-    for sample in &cost_samples {
-        let next = finite_cost_total + sample;
-        if !next.is_finite() {
-            finite_cost_total_overflowed = true;
-            break;
+        let total_cost = (!has_unexplained_incomplete_cost && !cost_samples.is_empty())
+            .then_some(finite_cost_total);
+        if total_tokens <= 0 && total_cost.unwrap_or(0.0) <= 0.0 {
+            return None;
         }
-        finite_cost_total = next;
-    }
-    let total_cost =
-        (!has_unexplained_incomplete_cost && !cost_samples.is_empty()).then_some(finite_cost_total);
-    if total_tokens > 0 || total_cost.unwrap_or(0.0) > 0.0 {
-        // The 30-day total is incomplete whenever ANY day in the window is partial — a running session
-        // keeps growing, so the sum is real but not final.
+        // A window total is incomplete whenever ANY day in the window is partial — a running
+        // session keeps growing, so the sum is real but not final.
         let window_partial = windowed.iter().any(|(day, _)| partial_days.contains(*day));
         let cost_is_lower_bound = finite_cost_total_overflowed
             || window_partial
@@ -222,10 +227,9 @@ pub fn append_token_usage_in(
             Some(days) => windowed.iter().any(|(day, _)| days.contains(*day)),
             None => options.estimated,
         };
-        let window_days: BTreeSet<String> =
-            windowed.iter().map(|(day, _)| day.to_string()).collect();
-        lines.push(MetricLine::Values {
-            label: "Last 30 Days".to_string(),
+        let window_days: BTreeSet<String> = windowed.iter().map(|(day, _)| day.to_string()).collect();
+        Some(MetricLine::Values {
+            label: label.to_string(),
             values: spend_values(
                 total_tokens,
                 total_cost,
@@ -248,10 +252,53 @@ pub fn append_token_usage_in(
                     unexplained: &unexplained_incomplete_days,
                 },
             ),
-        });
+        })
+    };
+
+    let requested = match periods {
+        Some(settings) => settings.periods(now, zone),
+        None => legacy_periods(now, zone),
+    };
+    for period in &requested {
+        if period.day_keys.len() == 1 {
+            let day = period.day_keys.iter().next().expect("single day key");
+            if let Some((_, entry)) = keyed
+                .iter()
+                .find(|(key, _)| key.as_deref() == Some(day.as_str()))
+            {
+                if has_usage(entry) {
+                    lines.push(day_line(&period.label, entry, day));
+                }
+            }
+        } else if let Some(line) = window_line(&period.label, &period.day_keys) {
+            lines.push(line);
+        }
     }
     // The All-At-API-Rates figure is intentionally NOT a dashboard row; the plan-versus-API comparison
     // lives only on the Usage History screen's total line, computed from the same `api_estimate_by_day`.
+}
+
+/// The pre-settings rows: one day for Today and Yesterday, the 30-day history window for the last row.
+fn legacy_periods(now: Timestamp, zone: DayZone) -> Vec<SpendPeriod> {
+    let mut periods = vec![SpendPeriod {
+        label: "Today".to_string(),
+        day_keys: BTreeSet::from([zone.day_key(now)]),
+    }];
+    if let Some(yesterday) = zone
+        .local_date(now)
+        .and_then(|date| date.checked_sub_days(Days::new(1)))
+        .map(format_day)
+    {
+        periods.push(SpendPeriod {
+            label: "Yesterday".to_string(),
+            day_keys: BTreeSet::from([yesterday]),
+        });
+    }
+    periods.push(SpendPeriod {
+        label: "Last 30 Days".to_string(),
+        day_keys: UsageHistoryWindow::day_keys(now, zone),
+    });
+    periods
 }
 
 struct BreakdownInput<'a> {

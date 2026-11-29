@@ -80,7 +80,6 @@ actor AntigravityDbUsageScanner {
         )
     }
 
-<<<<<<< HEAD
     /// Antigravity keeps separate local conversation stores for the app, IDE, CLI, compatible
     /// clients, and T3 Code's private ACP instances. Discover every root so a different Antigravity
     /// client does not leave its local spend and trend rows empty (see `AntigravityConversationRoots`).
@@ -94,13 +93,7 @@ actor AntigravityDbUsageScanner {
         guard let discovery = try? discoverConversationDirectories() else { return false }
         return discovery.directories.contains { directory in
             (try? Self.databaseFiles(in: directory).isEmpty == false) ?? false
-=======
-    /// Antigravity keeps separate local conversation stores for the app, IDE, CLI, and compatible
-    /// clients. Discover every sibling root so installing a different Antigravity client does not
-    /// leave its local spend and trend rows empty. T3 Code's private ACP instances keep their stores
-    /// outside `~/.gemini` entirely; those roots are discovered too, the way T3's own reader does.
-    static let defaultConversationDiscovery: @Sendable () throws -> ConversationDirectoryDiscovery = {
-        try discoverAllConversationDirectories(home: FileManager.default.homeDirectoryForCurrentUser)
+        }
     }
 
     /// Strict native scope: only the Antigravity app's own conversation store. A root that
@@ -128,7 +121,6 @@ actor AntigravityDbUsageScanner {
                 directories: [],
                 failures: [path.path: error.localizedDescription]
             )
->>>>>>> t3/complete-rust-port
         }
         return ConversationDirectoryDiscovery(directories: [relative.path], failures: [:])
     }

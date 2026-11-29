@@ -27,7 +27,6 @@ exports in `~/.local/share/devin/cli/transcripts` — only sessions launched wit
 neither source has usage, the tiles honestly read "No data" rather than inventing totals, and the
 numbers are not a billing statement.
 
-<<<<<<< HEAD
 Tokens are counted per model call. Reasoning levels for SWE-2, SWE-2 Flash, and SWE-2.1 appear under
 one row per model. SWE-2.1 Ultrafast has its own row and rates. These totals sit under the Devin caret.
 
@@ -38,17 +37,6 @@ and balances. It does not provide a per-call bill. [Devin model pricing](https:/
 
 The Gemini 4 Neon estimate uses the exact public route `google/gemini-4-neon` for both local
 reasoning variants.
-=======
-Tokens are counted per model call (`input_tokens`, `output_tokens`, `cache_read_tokens`,
-`cache_creation_tokens`) and priced at public API rates when the model's name resolves — the
-dollar figures are estimates. Devin-native `swe-*` models have no public rate, so their rows show
-real token counts without a dollar figure. These totals sit under the Devin caret and are not
-pinned by default.
-
-Devin's quota API returns meters and balances, not per-call dollar amounts, so Devin costs appear
-only in **API Estimates**. The local log slug `gemini-4-neon-xhigh` maps to the exact public route
-`google/gemini-4-neon` for that estimate; this is not a Devin-reported charge.
->>>>>>> t3/complete-rust-port
 
 ## Where credentials come from
 

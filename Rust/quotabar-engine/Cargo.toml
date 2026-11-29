@@ -51,3 +51,10 @@ reqwest = { version = "0.13", default-features = false, features = ["blocking", 
 [features]
 # Exposes `http::mock` to downstream crates' tests (the Windows app, the C ABI).
 test-support = []
+# Google-backed Antigravity live-quota sources: the language-server probe, the Keychain login,
+# Google OAuth refresh, and Cloud Code. OFF by default — public builds must follow Google's
+# Antigravity terms and read only local conversation history. Only the owner's private build
+# enables this (`QUOTABAR_GOOGLE_PRIVATE_ACCESS=1 ./script/build_and_run.sh`); release builds refuse
+# it. The gate is at the call sites in `providers/antigravity/`, not a runtime setting, so a build
+# without this feature has no code path that can reach those sources.
+google-private-access = []

@@ -23,6 +23,24 @@ use std::sync::{Arc, Mutex, OnceLock};
 const FUTURE_TIMESTAMP_KEY: &str = "grok.sessions.future-timestamp";
 const SUMMARY_CACHE_CAP: usize = 4096;
 
+/// Test-only probe for the "one price resolution per entry" contract. It lives here, next to the
+/// fold it instruments, so a regression to pricing an entry twice is observable without changing
+/// the shared pricing engine or its public API.
+#[cfg(test)]
+thread_local! {
+    static ESTIMATE_CALLS: std::cell::Cell<usize> = std::cell::Cell::new(0);
+}
+
+#[cfg(test)]
+pub(crate) fn reset_estimate_calls() {
+    ESTIMATE_CALLS.with(|calls| calls.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn estimate_calls() -> usize {
+    ESTIMATE_CALLS.with(|calls| calls.get())
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct GrokEntry {
     pub event_id: Option<Arc<str>>,
@@ -246,6 +264,8 @@ pub fn aggregate(entries: &[GrokEntry], since: f64, pricing: &ModelPricing) -> L
         }
         let day = day_key(entry.timestamp);
         let tokens = entry.tokens.total_tokens();
+        #[cfg(test)]
+        ESTIMATE_CALLS.with(|calls| calls.set(calls.get() + 1));
         let estimate = pricing.estimated_cost_dollars(
             &entry.model,
             &entry.tokens,

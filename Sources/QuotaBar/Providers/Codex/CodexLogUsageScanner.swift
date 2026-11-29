@@ -507,10 +507,7 @@ actor CodexLogUsageScanner {
                 case .complete(let scan, let damagedLines):
                     return .complete(scan, validUntil: nil, damagedLines: damagedLines)
                 case .deferredByFutureTimestamp:
-<<<<<<< HEAD
-=======
                     deferred.withLock { $0 = true }
->>>>>>> t3/complete-rust-port
                     return .deferredByFutureTimestamp
                 case .incomplete:
                     return .incomplete
@@ -687,11 +684,7 @@ actor CodexLogUsageScanner {
                     emitSince: context.cacheSince,
                     retentionDays: context.retentionDays
                 )
-<<<<<<< HEAD
-                if let events = outcome.events {
-=======
                 if outcome.events != nil {
->>>>>>> t3/complete-rust-port
                     damage.note(url.path, outcome.damagedLines)
                 }
                 return outcome.events
@@ -1608,30 +1601,20 @@ actor CodexLogUsageScanner {
             "\(revision.device)-\(revision.inode)-\(revision.size)-\(times.mtimeSeconds)-\(times.mtimeNanoseconds)-\(times.ctimeSeconds)-\(times.ctimeNanoseconds)"
         }
 
-<<<<<<< HEAD
-        func load(path: String, revision: AppendOnlyFileRevision, times: AppendOnlyFileModificationTimes) -> (events: [Event], damagedLines: Int)? {
-            let keyValue = Self.key(revision: revision, times: times)
-            return lock.withLock {
-=======
         func load(
             path: String, revision: AppendOnlyFileRevision, times: AppendOnlyFileModificationTimes
         ) -> (items: [Event], damagedLines: Int)? {
             let keyValue = Self.key(revision: revision, times: times)
             return lock.withLock { () -> (items: [Event], damagedLines: Int)? in
->>>>>>> t3/complete-rust-port
                 guard let entry = entries[path], entry.mtimeKey == keyValue else { return nil }
                 return (entry.items, entry.damagedLines)
             }
         }
 
-<<<<<<< HEAD
-        func store(path: String, revision: AppendOnlyFileRevision, times: AppendOnlyFileModificationTimes, items: [Event], damagedLines: Int) {
-=======
         func store(
             path: String, revision: AppendOnlyFileRevision, times: AppendOnlyFileModificationTimes,
             items: [Event], damagedLines: Int
         ) {
->>>>>>> t3/complete-rust-port
             let keyValue = Self.key(revision: revision, times: times)
             lock.withLock {
                 if entries.count >= 512 {
@@ -1644,16 +1627,6 @@ actor CodexLogUsageScanner {
         }
     }
 
-<<<<<<< HEAD
-    nonisolated private static func parseCompressedRollout(at url: URL, emitSince: Date) -> (events: [Event]?, damagedLines: Int) {
-        let key = url.standardizedFileURL.path
-        guard let stamp = AppendOnlyFileProbe.stamp(at: url) else { return (nil, 0) }
-        if let cached = CompressedRolloutCache.shared.load(path: key, revision: stamp.revision, times: stamp.modificationTimes) {
-            return (cached.events.filter { $0.timestamp >= emitSince }, cached.damagedLines)
-        }
-        do {
-            guard let data = try ZstdDecompressor.shared.decompress(path: url.path) else { return (nil, 0) }
-=======
     nonisolated private static func parseCompressedRollout(
         at url: URL,
         emitSince: Date
@@ -1665,24 +1638,18 @@ actor CodexLogUsageScanner {
         }
         do {
             let data = try ZstdDecompressor.shared.decompress(path: url.path)
->>>>>>> t3/complete-rust-port
             var parser = FileParser(emitSince: nil)
             for line in data.split(separator: UInt8(ascii: "\n")) {
                 autoreleasepool {
                     parser.consume(line)
                 }
             }
-<<<<<<< HEAD
-            let items = parser.finish()
-            CompressedRolloutCache.shared.store(path: key, revision: stamp.revision, times: stamp.modificationTimes, items: items, damagedLines: parser.damagedLineCount)
-=======
             // Damaged records are skipped and counted, exactly like plain rollouts.
             let items = parser.finish()
             CompressedRolloutCache.shared.store(
                 path: key, revision: stamp.revision, times: stamp.modificationTimes,
                 items: items, damagedLines: parser.damagedLineCount
             )
->>>>>>> t3/complete-rust-port
             return (items.filter { $0.timestamp >= emitSince }, parser.damagedLineCount)
         } catch is CancellationError {
             return (nil, 0)
@@ -1820,11 +1787,8 @@ actor CodexLogUsageScanner {
             case .incomplete:
                 sharedTailCache.remove(key)
                 return (nil, 0)
-<<<<<<< HEAD
             case .malformed:
                 break
-=======
->>>>>>> t3/complete-rust-port
             case .parsed(let events, let checkpoint, let read):
                 let finished = finishFullParse(
                     at: url, before: before, read: read, key: key,
@@ -1840,6 +1804,7 @@ actor CodexLogUsageScanner {
 
     private enum RustFullParseOutcome {
         case parsed(events: [Event], checkpoint: ParserCheckpoint, read: JSONLFileReader.ReadResult)
+        case malformed
         case incomplete
     }
 
@@ -1868,6 +1833,10 @@ actor CodexLogUsageScanner {
             }
         }
         guard !declined else { return nil }
+        // The Rust parser flags Swift's `malformedTokenCounts` semantics through the FFI side
+        // channel; let the Swift reference parser handle the file in that case so the two engines
+        // never disagree about a damaged usage object.
+        guard !parser.hasMalformedUsage else { return .malformed }
         guard let events = parser.finish() else { return nil }
         guard var checkpoint = rustCheckpoint(from: parser.checkpoint()) else { return nil }
         checkpoint.damagedLines = parser.damagedLineCount
@@ -2008,11 +1977,7 @@ actor CodexLogUsageScanner {
         for line in data.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: true) {
             parser.consume(line)
         }
-<<<<<<< HEAD
-        return (parser.finish(), parser.damagedLineCount > 0)
-=======
         return (parser.finish(), parser.damagedLineCount)
->>>>>>> t3/complete-rust-port
     }
 
     private struct FileParser {

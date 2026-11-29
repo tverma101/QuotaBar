@@ -144,15 +144,11 @@ final class FreebuffProvider: ProviderRuntime {
             var incompleteHistory = !canFetch || auth == nil
             if auth == nil, canFetch { result.historyWarning = authError?.localizedDescription }
             if let auth {
-<<<<<<< HEAD
                 // The hosted history and catalogue endpoints enumerate receipts and model
                 // data in bulk. They stay opt-in (`quotabar.freebuffHostedDetail` default)
-                // so public builds read only the session quota call plus local data.
-                if scope == .localAccounting || !hostedDetailEnabled {
-=======
-                // The application can restore saved receipts, but never requests new ones without a transport.
+                // so public builds read only the session quota call plus local data. Saved
+                // receipts can be restored, but new ones are never requested without a transport.
                 if !canFetch || scope == .localAccounting || !hostedDetailEnabled {
->>>>>>> t3/complete-rust-port
                     hostedReceipts = try await hostedScanner.cachedReceipts(auth: auth)
                 } else {
                     do {
@@ -173,12 +169,7 @@ final class FreebuffProvider: ProviderRuntime {
                 if shouldRefreshCatalog, hostedReceipts.isEmpty {
                     shouldRefreshCatalog = try await historyScanner.hasHistory(now: scanNow)
                 }
-<<<<<<< HEAD
-                if scope != .localAccounting, hasHistory, hostedDetailEnabled,
-                   !ProviderRefreshContext.skipModelCatalogRefresh {
-=======
                 if shouldRefreshCatalog {
->>>>>>> t3/complete-rust-port
                     do {
                         try await modelCatalog.refresh(auth: auth, client: usageClient, now: scanNow)
                         DiagnosticGate.clearFailure("auth.freebuff.catalog.failure")
@@ -278,21 +269,19 @@ final class FreebuffProvider: ProviderRuntime {
 
     private static let historySourceNote = "Measured Desktop tokens and any previously saved receipts. Flash estimates use DeepSeek's standard API rates, not Freebuff charges."
 
-    /// Enables hosted detail only when the caller also supplies an authorized service transport.
-    static let hostedDetailDefaultsKey = "quotabar.freebuffHostedDetail"
-    var hostedDetailEnabled: Bool {
-        usageClient.supportsHostedDetail && defaults.bool(forKey: Self.hostedDetailDefaultsKey)
-    }
-
     /// Opt-in gate for Freebuff's hosted history/catalogue endpoints. The session quota
     /// call reads the signed-in account's own quota like every provider here; the hosted
     /// history and model-catalogue endpoints enumerate receipts and catalogue data in
     /// bulk, so they stay off unless the owner enables them locally:
     /// `defaults write com.tverma101.quotabar quotabar.freebuffHostedDetail -bool true`
     /// (use `com.tverma101.quotabar.dev` while testing a dev build).
+    ///
+    /// The local opt-in is necessary but not sufficient: hosted detail is enabled only when
+    /// the caller also supplies an authorized service transport. Public builds therefore
+    /// still read only the session quota call plus local data.
     static let hostedDetailDefaultsKey = "quotabar.freebuffHostedDetail"
     var hostedDetailEnabled: Bool {
-        defaults.bool(forKey: Self.hostedDetailDefaultsKey)
+        usageClient.supportsHostedDetail && defaults.bool(forKey: Self.hostedDetailDefaultsKey)
     }
 
     private static func usageFailureDiagnosticKey(_ error: Error) -> String {

@@ -31,13 +31,9 @@ enum AntigravityError: Error, LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .notSignedIn:
-<<<<<<< HEAD
-            return "Start Antigravity or run `agy` and try again."
+            return "Sign in to Antigravity once, then refresh QuotaBar. The app can stay closed after sign-in."
         case .noLocalHistory:
             return "No Antigravity usage found yet. QuotaBar counts tokens from Antigravity’s local conversation history."
-=======
-            return "Sign in to Antigravity once, then refresh QuotaBar. The app can stay closed after sign-in."
->>>>>>> t3/complete-rust-port
         case .credentialStoreUnreadable:
             return "Couldn't read Antigravity credentials from Keychain. Unlock Keychain or sign in to Antigravity again."
         case .credentialPermissionRequired:

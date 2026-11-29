@@ -56,11 +56,31 @@ pub(super) struct BatchResponse {
     pub identity_keys: BTreeMap<String, String>,
 }
 
+/// Why a member produced no snapshot. Cancelled and unresolvable members return no `Outcome` at
+/// all, so the store omits them from both maps and falls back to their ordinary runtime refresh.
+#[derive(Clone, Copy, Debug)]
+enum MemberFailure {
+    TimedOut,
+    SpawnFailed,
+    ProviderFailed,
+}
+
+impl MemberFailure {
+    fn message(self) -> &'static str {
+        match self {
+            MemberFailure::TimedOut => "Accounting refresh timed out",
+            MemberFailure::SpawnFailed => "Accounting refresh could not start",
+            MemberFailure::ProviderFailed => "Accounting refresh failed",
+        }
+    }
+}
+
 struct Outcome {
     provider_id: String,
     default_identity_key: Option<String>,
     snapshot: Option<ProviderSnapshot>,
     observed_identity_key: Option<String>,
+    failure: Option<MemberFailure>,
 }
 
 pub(super) fn run(engine: &Engine, params: BatchParams) -> BatchResponse {
@@ -196,6 +216,7 @@ fn run_item(
             default_identity_key: item.default_identity_key.clone(),
             snapshot: None,
             observed_identity_key: None,
+            failure: Some(MemberFailure::SpawnFailed),
         });
     }
 
@@ -213,6 +234,7 @@ fn run_item(
                 default_identity_key: item.default_identity_key.clone(),
                 snapshot: None,
                 observed_identity_key: None,
+                failure: Some(MemberFailure::TimedOut),
             });
         }
         let step = Duration::from_millis(50).min(deadline - now_inst);
@@ -226,15 +248,25 @@ fn run_item(
                     default_identity_key: item.default_identity_key.clone(),
                     snapshot: Some(snapshot),
                     observed_identity_key: observed,
+                    failure: None,
                 });
             }
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
             Err(mpsc::RecvTimeoutError::Disconnected) => {
+                // The provider thread panicked (or exited without sending). Isolate it to this
+                // member so siblings still finish; the panic itself is printed by the panic hook.
+                crate::qlog!(
+                    Error,
+                    "engine",
+                    "batch member {} failed before producing a snapshot",
+                    item.provider_id
+                );
                 return Some(Outcome {
                     provider_id: item.provider_id.clone(),
                     default_identity_key: item.default_identity_key.clone(),
                     snapshot: None,
                     observed_identity_key: None,
+                    failure: Some(MemberFailure::ProviderFailed),
                 });
             }
         }
@@ -256,12 +288,13 @@ fn record(response: &mut BatchResponse, outcome: Outcome, scope: Scope) {
                 response.identity_keys.insert(outcome.provider_id, key);
             }
         }
-    } else {
-        response.errors.insert(
-            outcome.provider_id,
-            "Accounting refresh timed out".to_string(),
-        );
+    } else if let Some(failure) = outcome.failure {
+        response
+            .errors
+            .insert(outcome.provider_id, failure.message().to_string());
     }
+    // A member with neither a snapshot nor a failure was cancelled or could not be resolved.
+    // Leave it out of both maps so the store folds that provider through its own runtime.
 }
 
 fn provider_family(provider_id: &str) -> &str {
@@ -285,8 +318,8 @@ fn is_heavy_provider(provider_id: &str, scope: Scope) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::ProviderInfo;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use crate::model::{ErrorCategory, ProviderInfo};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     struct TestProvider {
         info: ProviderInfo,
@@ -483,5 +516,185 @@ mod tests {
         .unwrap();
         assert!(omitted["ok"]["snapshots"].as_object().unwrap().is_empty());
         assert!(omitted["ok"]["errors"].as_object().unwrap().is_empty());
+    }
+
+    #[test]
+    fn batch_isolates_a_member_error_snapshot_from_its_siblings() {
+        struct FailingProvider {
+            info: ProviderInfo,
+        }
+        impl ProviderRuntime for FailingProvider {
+            fn info(&self) -> &ProviderInfo {
+                &self.info
+            }
+            fn has_local_credentials(&self) -> bool {
+                true
+            }
+            fn refresh(&self, ctx: &RefreshContext) -> ProviderSnapshot {
+                ProviderSnapshot::error(
+                    &self.info,
+                    "not logged in",
+                    ErrorCategory::NotLoggedIn,
+                    ctx.now,
+                )
+            }
+        }
+        let engine = Engine::new(vec![
+            Arc::new(TestProvider::simple("devin", 5, Some("devin-id"))),
+            Arc::new(FailingProvider {
+                info: ProviderInfo {
+                    id: "claude".into(),
+                    display_name: "Claude".into(),
+                },
+            }),
+            Arc::new(TestProvider::simple("hermes", 5, None)),
+        ]);
+        let reply: Value = serde_json::from_str(
+            &engine.call(
+                &serde_json::json!({
+                    "method": "refreshBatch",
+                    "params": {
+                        "scope": "panelAccounting",
+                        "items": [
+                            { "providerId": "devin" },
+                            { "providerId": "claude" },
+                            { "providerId": "hermes" }
+                        ]
+                    }
+                })
+                .to_string(),
+            ),
+        )
+        .unwrap();
+        let ok = &reply["ok"];
+        assert!(ok["snapshots"]["devin"].is_object());
+        assert!(ok["snapshots"]["hermes"].is_object());
+        assert_eq!(ok["snapshots"]["claude"]["errorCategory"], "not_logged_in");
+        assert!(ok["errors"].as_object().unwrap().is_empty());
+        assert_eq!(ok["identityKeys"]["devin"], "devin-id");
+    }
+
+    #[test]
+    fn batch_isolates_a_panicking_member_from_its_siblings() {
+        struct PanickingProvider {
+            info: ProviderInfo,
+        }
+        impl ProviderRuntime for PanickingProvider {
+            fn info(&self) -> &ProviderInfo {
+                &self.info
+            }
+            fn has_local_credentials(&self) -> bool {
+                true
+            }
+            fn refresh(&self, _ctx: &RefreshContext) -> ProviderSnapshot {
+                panic!("fold exploded");
+            }
+        }
+        let engine = Engine::new(vec![
+            Arc::new(PanickingProvider {
+                info: ProviderInfo {
+                    id: "devin".into(),
+                    display_name: "Devin".into(),
+                },
+            }),
+            Arc::new(TestProvider::simple("claude", 5, None)),
+        ]);
+        let reply: Value = serde_json::from_str(
+            &engine.call(
+                &serde_json::json!({
+                    "method": "refreshBatch",
+                    "params": {
+                        "scope": "panelAccounting",
+                        "items": [{ "providerId": "devin" }, { "providerId": "claude" }]
+                    }
+                })
+                .to_string(),
+            ),
+        )
+        .unwrap();
+        let ok = &reply["ok"];
+        assert!(ok["snapshots"]["claude"].is_object(), "sibling still folds");
+        assert!(ok["snapshots"].get("devin").is_none());
+        assert_eq!(ok["errors"]["devin"], "Accounting refresh failed");
+    }
+
+    #[test]
+    fn cancel_stops_an_in_flight_batch_and_omits_cancelled_members() {
+        struct SlowProvider {
+            info: ProviderInfo,
+            saw_cancel: Arc<AtomicBool>,
+        }
+        impl ProviderRuntime for SlowProvider {
+            fn info(&self) -> &ProviderInfo {
+                &self.info
+            }
+            fn has_local_credentials(&self) -> bool {
+                true
+            }
+            fn refresh(&self, ctx: &RefreshContext) -> ProviderSnapshot {
+                let started = Instant::now();
+                while started.elapsed() < Duration::from_secs(2) {
+                    if ctx.is_cancelled() {
+                        self.saw_cancel.store(true, Ordering::SeqCst);
+                        return crate::providers::cancelled_snapshot(&self.info, ctx);
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                ProviderSnapshot::new(&self.info, None, vec![], ctx.now)
+            }
+        }
+        let saw_cancel = Arc::new(AtomicBool::new(false));
+        let engine = Arc::new(Engine::new(vec![Arc::new(SlowProvider {
+            info: ProviderInfo {
+                id: "claude".into(),
+                display_name: "Claude".into(),
+            },
+            saw_cancel: saw_cancel.clone(),
+        })]));
+        let worker_engine = engine.clone();
+        let worker = std::thread::spawn(move || {
+            worker_engine.call(
+                &serde_json::json!({
+                    "method": "refreshBatch",
+                    "params": {
+                        "requestId": 99,
+                        "scope": "panelAccounting",
+                        "items": [{ "providerId": "claude" }]
+                    }
+                })
+                .to_string(),
+            )
+        });
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(engine.cancel(99));
+        let reply: Value = serde_json::from_str(&worker.join().unwrap()).unwrap();
+        assert!(reply["ok"]["snapshots"].as_object().unwrap().is_empty());
+        assert!(reply["ok"]["errors"].as_object().unwrap().is_empty());
+        assert!(
+            saw_cancel.load(Ordering::SeqCst),
+            "the batch child must observe the registered request's cancel"
+        );
+    }
+
+    #[test]
+    fn unresolvable_member_is_omitted_without_failing_siblings() {
+        let engine = Engine::new(vec![Arc::new(TestProvider::simple("devin", 5, None))]);
+        let reply: Value = serde_json::from_str(
+            &engine.call(
+                &serde_json::json!({
+                    "method": "refreshBatch",
+                    "params": {
+                        "scope": "panelAccounting",
+                        "items": [{ "providerId": "ghost" }, { "providerId": "devin" }]
+                    }
+                })
+                .to_string(),
+            ),
+        )
+        .unwrap();
+        let ok = &reply["ok"];
+        assert!(ok["snapshots"]["devin"].is_object());
+        assert!(ok["snapshots"].get("ghost").is_none());
+        assert!(ok["errors"].get("ghost").is_none());
     }
 }

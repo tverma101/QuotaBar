@@ -5,6 +5,8 @@
 //! shared engine, and keep a small revision-keyed fold cache so an unchanged database is not
 //! decoded again on every panel-open pass.
 
+mod roots;
+
 use super::proto::{self, GenerationEvent, StepIdentity};
 use crate::accounting::{DailyUsageAccumulator, LogUsageScan};
 use crate::context::CancelToken;
@@ -150,40 +152,28 @@ impl AntigravityScanner {
         }
         let since = now - (days_back as f64 * 86_400.0);
         let mut read_failures = false;
-        let gemini = self.home.join(".gemini");
-        let mut dirs = match fs::read_dir(&gemini) {
-            Ok(entries) => entries
-                .flatten()
-                .filter(|entry| {
-                    entry
-                        .file_name()
-                        .to_string_lossy()
-                        .starts_with("antigravity")
-                })
-                .map(|entry| entry.path().join("conversations"))
-                .filter(|path| path.is_dir())
-                .collect::<Vec<_>>(),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(error) => {
-                qlog!(
-                    Warn,
-                    host::plugin_tag("antigravity"),
-                    "conversation roots could not be listed: {error}"
-                );
-                read_failures = true;
-                Vec::new()
-            }
-        };
-        dirs.sort();
+        // Swift `AntigravityConversationRoots.discover`: every local client store, not just the
+        // native app's. The roots module only lists directories; no credential or network access.
+        let discovered = roots::ConversationRoots::discover(&self.home);
+        for (root, error) in &discovered.failures {
+            qlog!(
+                Warn,
+                host::plugin_tag("antigravity"),
+                "conversation root {} could not be listed: {error}",
+                root.display()
+            );
+            read_failures = true;
+        }
         let mut paths = Vec::new();
-        for dir in &dirs {
+        for dir in &discovered.directories {
             match database_files(dir) {
                 Ok(files) => paths.extend(files),
                 Err(error) => {
                     qlog!(
                         Warn,
                         host::plugin_tag("antigravity"),
-                        "conversation directory could not be read: {error}"
+                        "conversation directory {} could not be read: {error}",
+                        dir.display()
                     );
                     read_failures = true;
                 }
@@ -595,5 +585,102 @@ mod tests {
         );
         assert!(broken.scan.is_none());
         assert!(broken.has_read_failures);
+    }
+
+    #[test]
+    fn scans_every_local_conversation_root() {
+        AntigravityScanner::unload_caches();
+        let dir = TempDir::new().unwrap();
+        let timestamp = 1_800_000_000u64;
+        let native = dir.path().join(".gemini/antigravity/conversations");
+        let xdg = dir.path().join(roots::XDG_CONVERSATIONS_SUBPATH);
+        let t3 = dir
+            .path()
+            .join(roots::T3_PROFILES_ROOT_SUBPATH)
+            .join("instance-a/antigravity-acp/conversations");
+        // Distinct blob sizes keep the revision-keyed fold cache from colliding between fixtures.
+        for (root, tokens) in [(&native, 11u64), (&xdg, 300), (&t3, 50_000)] {
+            fs::create_dir_all(root).unwrap();
+            seed(
+                &root.join("session.db"),
+                &[(
+                    1,
+                    Some(proto::encode_generation_blob(
+                        "gemini-2.5-flash",
+                        tokens,
+                        0,
+                        0,
+                        0,
+                        timestamp,
+                    )),
+                )],
+            );
+        }
+        let result = AntigravityScanner::with_home(dir.path().to_path_buf()).scan(
+            30,
+            timestamp as f64 + 60.0,
+            &pricing(),
+            &CancelToken::new(),
+        );
+        assert!(!result.has_read_failures);
+        let scan = result.scan.expect("scan");
+        assert_eq!(scan.series.daily.len(), 1);
+        assert_eq!(scan.series.daily[0].total_tokens, 11 + 300 + 50_000);
+        AntigravityScanner::unload_caches();
+    }
+
+    #[test]
+    fn deduplicates_a_store_reached_by_multiple_roots() {
+        AntigravityScanner::unload_caches();
+        let dir = TempDir::new().unwrap();
+        let timestamp = 1_800_000_000u64;
+        let native = dir.path().join(".gemini/antigravity/conversations");
+        fs::create_dir_all(&native).unwrap();
+        seed(
+            &native.join("session.db"),
+            &[(
+                1,
+                Some(proto::encode_generation_blob(
+                    "gemini-2.5-flash",
+                    9_000_000,
+                    0,
+                    0,
+                    0,
+                    timestamp,
+                )),
+            )],
+        );
+        let t3_parent = dir
+            .path()
+            .join(roots::T3_PROFILES_ROOT_SUBPATH)
+            .join("alias/antigravity-acp");
+        fs::create_dir_all(&t3_parent).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&native, t3_parent.join("conversations")).unwrap();
+
+        let result = AntigravityScanner::with_home(dir.path().to_path_buf()).scan(
+            30,
+            timestamp as f64 + 60.0,
+            &pricing(),
+            &CancelToken::new(),
+        );
+        assert!(!result.has_read_failures);
+        let scan = result.scan.expect("scan");
+        assert_eq!(scan.series.daily.len(), 1);
+        assert_eq!(scan.series.daily[0].total_tokens, 9_000_000);
+        AntigravityScanner::unload_caches();
+    }
+
+    #[test]
+    fn no_conversation_roots_yields_no_scan_without_failure() {
+        let dir = TempDir::new().unwrap();
+        let result = AntigravityScanner::with_home(dir.path().to_path_buf()).scan(
+            30,
+            1_800_000_000.0,
+            &pricing(),
+            &CancelToken::new(),
+        );
+        assert!(result.scan.is_none());
+        assert!(!result.has_read_failures);
     }
 }

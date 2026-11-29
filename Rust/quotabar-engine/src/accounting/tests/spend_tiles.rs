@@ -1,7 +1,9 @@
 //! SpendTileMapperTests: tile presence, estimate markers, subtotals beside unknown-model warnings.
 
 use super::*;
-use crate::accounting::spend_tiles::append_token_usage_in;
+use crate::accounting::spend_periods::SpendPeriodSettings;
+use crate::accounting::spend_tiles::{append_token_usage_in, append_token_usage_in_with_periods};
+use serde_json::json;
 
 fn series_of(days: &[(&str, i64)]) -> Vec<DailyUsageEntry> {
     days.iter().map(|(d, t)| entry(d, *t, None)).collect()
@@ -286,4 +288,133 @@ fn partial_days_mark_values_and_keep_cost_as_lower_bound() {
     );
     assert_eq!(today[1].is_partial, Some(true));
     assert!(today[1].estimated);
+}
+
+fn configured(value: serde_json::Value) -> SpendPeriodSettings {
+    SpendPeriodSettings::from_config(Some(&value)).expect("spend periods")
+}
+
+fn configured_lines(
+    settings: &SpendPeriodSettings,
+    usage: Vec<DailyUsageEntry>,
+) -> Vec<MetricLine> {
+    let mut lines = Vec::new();
+    append_token_usage_in_with_periods(
+        &series(usage),
+        &mut lines,
+        day(2026, 6, 26),
+        &TokenUsageOptions::default(),
+        utc(),
+        Some(settings),
+    );
+    lines
+}
+
+#[test]
+fn configured_periods_replace_legacy_rows_in_requested_order() {
+    let settings = configured(json!({
+        "spendPeriods": {
+            "first": { "preset": "Today" },
+            "middle": { "preset": "Custom", "customDays": 2 },
+            "last": { "preset": "Yesterday" }
+        }
+    }));
+    let lines = configured_lines(
+        &settings,
+        vec![
+            entry("2026-06-26", 100, None),
+            entry("2026-06-25", 200, None),
+            entry("2026-06-24", 400, None),
+        ],
+    );
+    assert_eq!(
+        lines.iter().map(|line| line.label()).collect::<Vec<_>>(),
+        vec!["Today", "Last 2 Days", "Yesterday"]
+    );
+    assert_eq!(values(&lines, "Today"), Some(vec![tokens(100.0)]));
+    assert_eq!(values(&lines, "Last 2 Days"), Some(vec![tokens(300.0)]));
+    assert_eq!(values(&lines, "Yesterday"), Some(vec![tokens(200.0)]));
+    assert!(line(&lines, "Last 30 Days").is_none());
+}
+
+#[test]
+fn absent_periods_are_byte_for_byte_legacy_rows() {
+    let usage = series(vec![
+        entry("2026-06-26", 100, None),
+        entry("2026-06-25", 200, None),
+    ]);
+    let mut legacy = Vec::new();
+    append_token_usage_in(
+        &usage,
+        &mut legacy,
+        day(2026, 6, 26),
+        &TokenUsageOptions::default(),
+        utc(),
+    );
+    let mut explicit_none = Vec::new();
+    append_token_usage_in_with_periods(
+        &usage,
+        &mut explicit_none,
+        day(2026, 6, 26),
+        &TokenUsageOptions::default(),
+        utc(),
+        None,
+    );
+    assert_eq!(legacy, explicit_none);
+    assert_eq!(
+        legacy.iter().map(|line| line.label()).collect::<Vec<_>>(),
+        vec!["Today", "Yesterday", "Last 30 Days"]
+    );
+}
+
+#[test]
+fn duplicate_requested_labels_collapse_to_one_row() {
+    let settings = configured(json!({
+        "spendPeriods": {
+            "first": { "preset": "Custom", "customDays": 2 },
+            "middle": { "preset": "Custom", "customDays": 2 },
+            "last": { "preset": "Custom", "customDays": 1 }
+        }
+    }));
+    let lines = configured_lines(
+        &settings,
+        vec![
+            entry("2026-06-26", 100, None),
+            entry("2026-06-25", 200, None),
+        ],
+    );
+    assert_eq!(
+        lines.iter().map(|line| line.label()).collect::<Vec<_>>(),
+        vec!["Last 2 Days", "Today"]
+    );
+    assert_eq!(values(&lines, "Last 2 Days"), Some(vec![tokens(300.0)]));
+}
+
+#[test]
+fn overlapping_and_reversed_custom_windows_are_deterministic() {
+    let settings = configured(json!({
+        "spendPeriods": {
+            "first": { "preset": "Custom", "customDays": 3 },
+            "middle": { "preset": "Custom", "customDays": 2 },
+            "last": { "preset": "Custom", "customDays": -3 }
+        }
+    }));
+    let lines = configured_lines(
+        &settings,
+        vec![
+            entry("2026-06-26", 100, None),
+            entry("2026-06-25", 200, None),
+            entry("2026-06-24", 400, None),
+            entry("2026-06-23", 800, None),
+        ],
+    );
+    // A negative custom length clamps to one day (Today) instead of reversing the window; overlapping
+    // multi-day windows stay separate, in requested order, each summed over exactly its own keys.
+    assert_eq!(
+        lines.iter().map(|line| line.label()).collect::<Vec<_>>(),
+        vec!["Last 3 Days", "Last 2 Days", "Today"]
+    );
+    assert_eq!(values(&lines, "Last 3 Days"), Some(vec![tokens(700.0)]));
+    assert_eq!(values(&lines, "Last 2 Days"), Some(vec![tokens(300.0)]));
+    assert_eq!(values(&lines, "Today"), Some(vec![tokens(100.0)]));
 }

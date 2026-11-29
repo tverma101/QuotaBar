@@ -1,58 +1,5 @@
 # Rust core
 
-<<<<<<< HEAD
-QuotaBar is a Swift app; the UI and the provider logic stay in Swift. A small set of
-CPU-heavy primitives are implemented in Rust as a static library (`quotabar-core`) and called
-from Swift over a C ABI. This document describes the split, the fallback contract, and how to
-build and extend it.
-
-## Why a Rust core
-
-The menu-bar app is already native code, so this is not about a slow interpreter. The goal is to
-do the hot accounting work — today, the per-line parsers behind the Claude and Codex local-history
-folds — without Foundation's overhead per line: JSONSerialization dictionary materialization,
-`Data` copies, and per-call formatting. Measured on a 20,000-line synthetic corpus: the Rust path
-uses roughly **10x less CPU** for the Claude parse (**~4.6x** for the Codex rollout parser) — run
-it yourself with the benchmarks below. The Claude line parser deserializes only the fields it
-reads into borrowed, zero-copy values (the rest of the line — file contents, tool output — is
-skipped at scan speed), and benches ~1.75x faster than the whole-line `serde_json::Value` port it
-replaced on a real 30 MB corpus of recent usage lines (8,000 lines), with byte-identical entries.
-
-QuotaBar shares none of this behavior change: the Rust parser is a line-for-line port of the
-Swift reference implementation, and the two are tested against each other.
-
-## Layout
-
-- `Rust/quotabar-core/` — the crate (edition 2021, `staticlib` + `rlib`). Dependencies:
-  `serde_json` (with `raw_value`), `serde` derive, and `memchr` — all already in the lock graph,
-  all there to keep the line scan zero-copy; no other new dependencies without the usual
-  justification from AGENTS.md.
-- `Sources/CQuotabarCore/` — a clang target whose header (`include/quotabar_core.h`) declares the
-  C/Rust ABI the Swift code imports: the parser entry points, the compact pricing-catalog codec,
-  and `qb_find_byte`, a memchr-backed byte search the JSONL reader uses for newline scanning.
-- `Sources/QuotaBar/Support/ClaudeUsageLineRustParser.swift` — the Claude bridge. Maps the FFI
-  result onto `ClaudeLogUsageScanner.Entry`, or returns nil.
-- `Sources/QuotaBar/Support/CodexRolloutRustParser.swift` — the Codex bridge. Stateful across one
-  file's lines; `consume(_:)` returns false when the file must be re-parsed with Swift.
-- `Sources/QuotaBar/Providers/Claude/ClaudeLogUsageScanner.swift` — `parseEntries` tries the Rust
-  bridge first and falls back to the untouched Swift reference (`parseEntriesSwift`) when the
-  bridge declines.
-- `Sources/QuotaBar/Providers/Codex/CodexLogUsageScanner.swift` — `fullParseAndCheckpoint` tries
-  the Rust engine (`attemptRustFullParse`) and falls back to `fullParseAndCheckpointSwift` when
-  any line declines. Incremental (tail) parsing stays in Swift; the checkpoint crosses the FFI
-  one-way so the in-memory append cache can round-trip through either engine.
-- `Rust/quotabar-core/src/pricing.rs` — the compact pricing-catalog codec (`catalogFromCompact`),
-  **Swift-primary**: Swift's Foundation decoder runs first (byte-exact with the snapshots it
-  wrote); the Rust parser (`Sources/QuotaBar/Support/CompactCatalogRustParser.swift`) is called
-  only when Foundation cannot handle an input at all. `catalogFromCompact` throws if both fail.
-
-## The fallback contract
-
-The bridge can return nil, and production then runs the Swift path, **never a different answer**:
-
-- a timestamp that is a string but is not one of the canonical UTC shapes this module accepts
-  (the Foundation-backed normalization path in `OpenUsageISO8601` handles those),
-=======
 QuotaBar is a SwiftUI menu-bar app with a Rust backend. The Swift layer owns the AppKit bridge,
 SwiftUI views, and the observable stores that drive them. Every provider refresh — authentication,
 HTTP clients, local scanners, accounting, pricing, and mapping — runs in Rust and reaches the app
@@ -138,7 +85,6 @@ reference scanners. Their bridge may return nil, and the oracle then runs its Sw
 **never a different answer**:
 
 - a timestamp that is a string but is not one of the canonical UTC shapes this module accepts,
->>>>>>> t3/complete-rust-port
 - a line with more than 64 entries (parent + advisor iterations, Claude only),
 - any internal failure (a panic is caught at the FFI boundary and reported as "fall back").
 

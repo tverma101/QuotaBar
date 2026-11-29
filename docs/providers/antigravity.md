@@ -1,11 +1,6 @@
 # Antigravity
 
-<<<<<<< HEAD
-Shows your Antigravity (Google's AI IDE) token usage and estimated spend from the conversation history
-Antigravity already keeps on your Mac.
-=======
-Tracks pool quotas for Antigravity (Google's AI IDE) using the running Antigravity app's own sign-in.
->>>>>>> t3/complete-rust-port
+Shows your Antigravity (Google's AI IDE) token usage and estimated spend from the conversation history Antigravity already keeps on your Mac. Private builds can also show live pool quotas from the running Antigravity app's own sign-in; see [Public builds and Google's terms](#public-builds-and-googles-terms).
 
 ## Public builds and Google's terms
 
@@ -84,7 +79,6 @@ distinguish an agent turn from one you typed, and it will not silently drop eith
 is simply what Antigravity's stores hold. If you don't want these rows counted, disable the provider;
 the meters keep their last-good values while it is off.
 
-<<<<<<< HEAD
 QuotaBar reads generation token counts, including the fixed system prompt, from every local
 conversation store:
 
@@ -96,13 +90,6 @@ conversation store:
 Discovery only lists these folders; it never reads credentials from them. It estimates API-equivalent cost using the shared
 [model pricing](../pricing.md). These are estimates, not subscription charges, and conversation
 content never leaves your Mac.
-=======
-QuotaBar reads generation token counts, including the fixed system prompt, only from the native
-app's `~/.gemini/antigravity/conversations/*.db` store — no other client's store counts as this
-app's usage. The spend scan does not read credentials from that store. QuotaBar estimates API-equivalent cost
-using the shared [model pricing](../pricing.md). These are estimates, not subscription charges, and
-conversation content never leaves your Mac.
->>>>>>> t3/complete-rust-port
 
 Older stores include generation dates directly. Newer stores keep dates in conversation steps.
 QuotaBar matches their UUIDs and bot IDs even when row numbers differ. Repeated matches are usable
@@ -162,20 +149,14 @@ Malformed or oversized records remain partial until corrected or until they age 
 
 ## Troubleshooting
 
-<<<<<<< HEAD
-- **"No Antigravity usage found yet"** — public builds count tokens only from local conversation
-  history, and none was found. Use Antigravity (the app, IDE, `agy`, or T3 Code) on this Mac, then
-  refresh.
-- **Where are the Session and Weekly meters?** — public builds don't show them, because reading them
-  needs Antigravity's Google sign-in, which Google's terms don't allow third-party apps to use.
+- **"No Antigravity usage found yet"** — public builds count tokens only from local conversation history, and none was found. Use Antigravity (the app, IDE, `agy`, or T3 Code) on this Mac, then refresh.
+- **Where are the Session and Weekly meters?** — public builds don't show them, because reading them needs Antigravity's Google sign-in, which Google's terms don't allow third-party apps to use.
 - **"Start Antigravity or run `agy`…"** — sign in to the Antigravity app (or run `agy`) so a usable token exists, then refresh.
 - **"Couldn't read Antigravity credentials…"** — unlock Keychain or sign in to Antigravity again. QuotaBar will not use its cached access token until the current login can be verified.
 - **"Antigravity needs permission to read its Keychain item"** — use the Antigravity card's **Refresh** action and approve the macOS Keychain prompt. Local history can still refresh without this permission.
 - **"Google denied access to Antigravity usage"** — Cloud Code returned 403. Check that the signed-in account and project have access; QuotaBar does not treat this as an expired token.
-=======
-- **"Sign in to Antigravity once…"** — open the Antigravity app and sign in, then refresh. After that the app can stay closed; QuotaBar reads quota from the saved sign-in.
-- **"Allow QuotaBar to read Antigravity's saved sign-in…"** — click **Refresh** on the Antigravity card and approve the macOS Keychain prompt. **Allow** grants this refresh only; **Always Allow** grants background refreshes too. Local history still updates without this permission.
->>>>>>> t3/complete-rust-port
+- **"Sign in to Antigravity once…"** — open the Antigravity app and sign in, then refresh. After that the app can stay closed; QuotaBar reads quota from the saved sign-in (private builds only).
+- **"Allow QuotaBar to read Antigravity's saved sign-in…"** — click **Refresh** on the Antigravity card and approve the macOS Keychain prompt. **Allow** grants this refresh only; **Always Allow** grants background refreshes too. Local history still updates without this permission (private builds only).
 - **"Antigravity did not provide a supported usage endpoint"** — the current account or Antigravity build does not expose a quota endpoint QuotaBar recognizes. Update Antigravity and refresh; if the message remains, that account may not expose usage through these endpoints.
 - **The weekly meters show "No data"** — your Antigravity build doesn't expose the quota-summary endpoint yet (only newer builds do). The 5-hour meters still work from the older endpoints; updating Antigravity brings the weekly meters back.
 - **A meter shows "No data"** — that pool/window wasn't in the latest complete response (some tiers only report certain windows). Incomplete responses keep the prior value and mark it stale until a complete response arrives.
@@ -186,11 +167,7 @@ Malformed or oversized records remain partial until corrected or until they age 
 
 ## Under the hood
 
-<<<<<<< HEAD
-Private builds only, best source first: the local language server discovered by scanning for the `language_server` / `agy` process and reading its CSRF token and listening ports; then Google Cloud Code using the Keychain token, refreshed via Google OAuth when needed. QuotaBar binds its short-lived refreshed-token cache to a one-way fingerprint of the current Keychain refresh credential. Logout, account changes, legacy caches, and expired or malformed entries cannot reuse a previous account's access token. On each source QuotaBar asks the quota-summary endpoint first (`RetrieveUserQuotaSummary` on the language server, `v1internal:retrieveUserQuotaSummary` on Cloud Code) — the only endpoint that reports the merged pools and the weekly windows. Builds without it fall back to the legacy per-model endpoints (`GetUserStatus` / `GetCommandModelConfigs` locally, `fetchAvailableModels` / `retrieveUserQuota` remotely), whose per-model quotas are merged into the two pools by keeping each pool's worst remaining fraction; those endpoints only know the 5-hour windows. The plan name prefers Antigravity's own `userTier` over the inherited Windsurf plan field. Spend history comes from the generation-accounting protobuf records in each local conversation database.
-=======
-QuotaBar discovers only the `language_server` process inside the installed `/Applications/Antigravity.app` bundle and reads its CSRF token and listening ports — a same-named binary anywhere else is not the app. It asks the quota-summary endpoint first (`RetrieveUserQuotaSummary`) — the only endpoint that reports the merged pools and the weekly windows. Builds without it fall back to the legacy per-model endpoints (`GetUserStatus` / `GetCommandModelConfigs`), whose per-model quotas are merged into the two pools by keeping each pool's worst remaining fraction; those endpoints only know the 5-hour windows. The plan name prefers Antigravity's own `userTier` over the inherited Windsurf plan field. Spend history comes from the generation-accounting protobuf records in the native conversation database.
->>>>>>> t3/complete-rust-port
+Private builds only, best source first: the local language server discovered only inside the installed `/Applications/Antigravity.app` bundle (a same-named binary anywhere else is not the app) and read for its CSRF token and listening ports; then Google Cloud Code using the Keychain token, refreshed via Google OAuth when needed. QuotaBar binds its short-lived refreshed-token cache to a one-way fingerprint of the current Keychain refresh credential. Logout, account changes, legacy caches, and expired or malformed entries cannot reuse a previous account's access token. On each source QuotaBar asks the quota-summary endpoint first (`RetrieveUserQuotaSummary` on the language server, `v1internal:retrieveUserQuotaSummary` on Cloud Code) — the only endpoint that reports the merged pools and the weekly windows. Builds without it fall back to the legacy per-model endpoints (`GetUserStatus` / `GetCommandModelConfigs` locally, `fetchAvailableModels` / `retrieveUserQuota` remotely), whose per-model quotas are merged into the two pools by keeping each pool's worst remaining fraction; those endpoints only know the 5-hour windows. The plan name prefers Antigravity's own `userTier` over the inherited Windsurf plan field. Spend history comes from the generation-accounting protobuf records in each local conversation database.
 
 Thanks to [FelixIsaac](https://github.com/FelixIsaac) for identifying the conversation-database source and contributing the original SQLite/protobuf implementation in [issue #1120](https://github.com/robinebers/openusage/issues/1120) and [pull request #1058](https://github.com/robinebers/openusage/pull/1058).
 

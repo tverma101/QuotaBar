@@ -122,7 +122,6 @@ final class RefreshPacingRegressionTests: XCTestCase {
         )
     }
 
-<<<<<<< HEAD
     func testPanelOpenAloneDoesNotStartAnAllProviderMeterPass() {
         XCTAssertFalse(AppContainer.runsAllMeterRefresh(
             meterPassPending: false,
@@ -167,7 +166,9 @@ final class RefreshPacingRegressionTests: XCTestCase {
             quotaRefreshDue: true,
             lastAllMeterCheckUptime: lastAllMeterCheckUptime,
             nowUptime: deadline
-=======
+        ))
+    }
+
     func testIdleWakeDoesNotRunRefreshCycleMaintenance() {
         XCTAssertFalse(AppContainer.shouldRunRefreshCycleMaintenance(
             passRan: false,
@@ -180,7 +181,6 @@ final class RefreshPacingRegressionTests: XCTestCase {
         XCTAssertFalse(AppContainer.shouldRunRefreshCycleMaintenance(
             passRan: true,
             accountingTaskInFlight: true
->>>>>>> t3/complete-rust-port
         ))
     }
 

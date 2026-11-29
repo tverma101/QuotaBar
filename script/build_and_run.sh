@@ -246,13 +246,8 @@ if [ "$RELEASE" = "1" ]; then
   RESOURCE_BUILD_DIR="$ARM64_BUILD_DIR"
 else
   echo "==> swift build ($CONFIG, $BUILD_JOBS jobs, index store disabled)"
-<<<<<<< HEAD
-  swift build -c "$CONFIG" -j "$BUILD_JOBS" --disable-index-store ${SWIFT_BUILD_FLAGS[@]+"${SWIFT_BUILD_FLAGS[@]}"}
-  BUILD_DIR="$(swift build -c "$CONFIG" -j "$BUILD_JOBS" --disable-index-store ${SWIFT_BUILD_FLAGS[@]+"${SWIFT_BUILD_FLAGS[@]}"} --show-bin-path)"
-=======
-  swift_build -c "$CONFIG" -j "$BUILD_JOBS" --disable-index-store
-  BUILD_DIR="$(swift_build -c "$CONFIG" -j "$BUILD_JOBS" --disable-index-store --show-bin-path)"
->>>>>>> t3/complete-rust-port
+  swift_build -c "$CONFIG" -j "$BUILD_JOBS" --disable-index-store ${SWIFT_BUILD_FLAGS[@]+"${SWIFT_BUILD_FLAGS[@]}"}
+  BUILD_DIR="$(swift_build -c "$CONFIG" -j "$BUILD_JOBS" --disable-index-store ${SWIFT_BUILD_FLAGS[@]+"${SWIFT_BUILD_FLAGS[@]}"} --show-bin-path)"
   BUILD_BINARY="$BUILD_DIR/$TARGET_NAME"
   BUILD_CLI_BINARY="$BUILD_DIR/quotabar-cli"
   RESOURCE_BUILD_DIR="$BUILD_DIR"

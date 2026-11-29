@@ -1,6 +1,8 @@
 use super::auth::{token_expires_at, GrokAuthError, GrokAuthStore};
 use super::client::{CREDITS_CONFIG_URL, REFRESH_URL, SETTINGS_URL, TOKEN_AUTH_HEADER};
-use super::logs::{aggregate, dedup, parse_line, GrokLogUsageScanner};
+use super::logs::{
+    aggregate, dedup, estimate_calls, parse_line, reset_estimate_calls, GrokLogUsageScanner,
+};
 use super::mapper::{
     decode_credits_config, map_credits_config, GrokUsageError, WEEKLY_PERIOD_TYPE,
 };
@@ -417,4 +419,106 @@ fn provider_refreshes_tokens_caches_plan_and_retries_401() {
         );
         std::fs::set_permissions(&auth_path, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
+}
+
+/// The plan label changes about once a month: one read per hour, never blanked by a failed request.
+#[test]
+fn plan_label_is_read_at_most_hourly_and_survives_a_failed_refresh() {
+    let dir = tempfile::tempdir().unwrap();
+    let auth_path = dir.path().join("auth.json");
+    std::fs::write(
+        &auth_path,
+        serde_json::to_vec(&json!({
+            "https://auth.x.ai::client": {
+                "key": "valid-token",
+                "expires_at": "2030-01-01T00:00:00.000Z"
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    // (number of settings requests, whether the next settings request fails)
+    let settings = Arc::new(Mutex::new((0usize, false)));
+    let counter = settings.clone();
+    let client = Arc::new(MockClient::new(move |req: &Request| {
+        if req.url == CREDITS_CONFIG_URL {
+            Ok(Response {
+                status: 200,
+                headers: Vec::new(),
+                body: credits_body(
+                    Some(12.0),
+                    None,
+                    "2026-02-01T00:00:00Z",
+                    "2026-02-08T00:00:00Z",
+                ),
+            })
+        } else if req.url == SETTINGS_URL {
+            let mut state = counter.lock().unwrap();
+            state.0 += 1;
+            if state.1 {
+                Ok(Response {
+                    status: 500,
+                    headers: Vec::new(),
+                    body: Vec::new(),
+                })
+            } else {
+                Ok(Response {
+                    status: 200,
+                    headers: Vec::new(),
+                    body: br#"{"subscription_tier_display":"SuperGrok Heavy"}"#.to_vec(),
+                })
+            }
+        } else {
+            Err(HttpError::Transport("unexpected".into()))
+        }
+    }));
+    let scanner = GrokLogUsageScanner::new(dir.path().to_path_buf(), Arc::new(|_| None), None);
+    let provider = GrokProvider::new(GrokAuthStore::at(auth_path), client, scanner);
+    let base = time::parse_iso8601("2026-02-02T01:00:00Z").unwrap();
+    let mut ctx = RefreshContext::new(Scope::PanelMeters);
+    ctx.now = base;
+
+    // First read fetches the label.
+    assert_eq!(
+        provider.refresh(&ctx).plan.as_deref(),
+        Some("SuperGrok Heavy")
+    );
+    assert_eq!(settings.lock().unwrap().0, 1);
+
+    // A second read inside the hour reuses the cached label.
+    ctx.now = base + 30.0 * 60.0;
+    assert_eq!(
+        provider.refresh(&ctx).plan.as_deref(),
+        Some("SuperGrok Heavy")
+    );
+    assert_eq!(settings.lock().unwrap().0, 1, "the label must not be re-read hourly");
+
+    // Once the hour is up a normal refresh re-reads it.
+    ctx.now = base + PLAN_CACHE_INTERVAL_SECS + 1.0;
+    assert_eq!(
+        provider.refresh(&ctx).plan.as_deref(),
+        Some("SuperGrok Heavy")
+    );
+    assert_eq!(settings.lock().unwrap().0, 2);
+
+    // A failed read after the next interval keeps the last good label instead of clearing it.
+    settings.lock().unwrap().1 = true;
+    ctx.now = base + 2.0 * PLAN_CACHE_INTERVAL_SECS + 1.0;
+    assert_eq!(
+        provider.refresh(&ctx).plan.as_deref(),
+        Some("SuperGrok Heavy"),
+        "a failed plan request must not drop the label"
+    );
+    assert_eq!(settings.lock().unwrap().0, 3);
+
+    // A manual refresh re-reads immediately, even inside the hour.
+    settings.lock().unwrap().1 = false;
+    ctx.is_manual = true;
+    ctx.now = base + 2.0 * PLAN_CACHE_INTERVAL_SECS + 61.0;
+    assert_eq!(
+        provider.refresh(&ctx).plan.as_deref(),
+        Some("SuperGrok Heavy")
+    );
+    assert_eq!(settings.lock().unwrap().0, 4, "manual refresh bypasses the cache");
 }

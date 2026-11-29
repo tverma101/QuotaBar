@@ -32,7 +32,6 @@ enum JSONLScanning {
         now.addingTimeInterval(5 * 60)
     }
 
-<<<<<<< HEAD
     /// Consistency check for append-only corpora, replacing the strict `filesStillMatch` on fold
     /// paths. On a live machine agents append to their session logs constantly, so a discovered
     /// tree *grown since discovery* is the normal case, not a torn fold — `foldItems` would void
@@ -44,7 +43,32 @@ enum JSONLScanning {
     /// earlier by the append checkpoints (anchor sampling and fragment carry) and self-correct
     /// on the next scan.
     static func filesStillConsistent(_ files: [DiscoveredFile]) -> Bool {
-=======
+        files.allSatisfy { file in
+            autoreleasepool { fileStillConsistent(file) }
+        }
+    }
+
+    private static func fileStillConsistent(_ file: DiscoveredFile) -> Bool {
+        let keys: Set<URLResourceKey> = [.fileSizeKey, .contentModificationDateKey, .attributeModificationDateKey]
+        guard !Task.isCancelled else { return false }
+        let url = URL(fileURLWithPath: file.path)
+        guard let revision = AppendOnlyFileProbe.revision(at: url),
+              file.size >= 0,
+              let values = try? url.resourceValues(forKeys: keys)
+        else { return false }
+        if revision.size > UInt64(file.size) {
+            // Appended since discovery — the normal case while an agent is running.
+            return true
+        }
+        guard values.fileSize == file.size,
+              values.contentModificationDate == file.mtime else { return false }
+        if let attributeMtime = values.attributeModificationDate,
+           let observedAttribute = file.attributeMtime {
+            guard attributeMtime == observedAttribute else { return false }
+        }
+        return true
+    }
+
     /// Recheck after asynchronous ownership/cache work; a discovered revision can change while its
     /// caller is suspended. Keep this identical for full folds and compact-result cache hits.
     static func filesStillMatch(_ files: [DiscoveredFile]) -> Bool {
@@ -54,7 +78,6 @@ enum JSONLScanning {
     }
 
     static func fileStillMatches(_ file: DiscoveredFile) -> Bool {
->>>>>>> t3/complete-rust-port
         let keys: Set<URLResourceKey> = [.fileSizeKey, .contentModificationDateKey, .attributeModificationDateKey]
         guard !Task.isCancelled else { return false }
         let url = URL(fileURLWithPath: file.path)
@@ -103,23 +126,6 @@ enum JSONLScanning {
             guard !Task.isCancelled else { return nil }
             if fileStillMatches(file) { continue }
             let url = URL(fileURLWithPath: file.path)
-<<<<<<< HEAD
-            guard let revision = AppendOnlyFileProbe.revision(at: url),
-                  file.size >= 0,
-                  let values = try? url.resourceValues(forKeys: keys)
-            else { return false }
-            if revision.size > UInt64(file.size) {
-                // Appended since discovery — the normal case while an agent is running.
-                return true
-            }
-            guard values.fileSize == file.size,
-                  values.contentModificationDate == file.mtime else { return false }
-            if let attributeMtime = values.attributeModificationDate,
-               let observedAttribute = file.attributeMtime {
-                guard attributeMtime == observedAttribute else { return false }
-            }
-            return true
-=======
             guard let witness = witnesses[file.path],
                   let before = AppendOnlyFileProbe.stamp(at: url),
                   before.revision.device == witness.revision.device,
@@ -133,7 +139,6 @@ enum JSONLScanning {
                   after.revision.size > before.revision.size
                     || after.modificationTimes == before.modificationTimes else { return nil }
             appended.insert(file.path)
->>>>>>> t3/complete-rust-port
         }
         return appended
     }
@@ -727,10 +732,11 @@ actor IncrementalJSONLScanner<Item: Codable & Sendable> {
         _ files: [JSONLScanning.DiscoveredFile],
         cacheIdentity: String
     ) -> Bool {
-<<<<<<< HEAD
-        let changed = !JSONLScanning.filesStillConsistent(files)
-=======
-        validatedAppendedPaths(files, witnesses: [:], cacheIdentity: cacheIdentity) != nil
+        // Keep the fold-path tolerance for live appends: a file that only grew since discovery is
+        // normal while an agent is writing, not a torn source. The witness path below is the
+        // stricter recheck used after asynchronous cache work and by full folds.
+        if JSONLScanning.filesStillConsistent(files) { return true }
+        return validatedAppendedPaths(files, witnesses: [:], cacheIdentity: cacheIdentity) != nil
     }
 
     private func validatedAppendedPaths(
@@ -738,7 +744,6 @@ actor IncrementalJSONLScanner<Item: Codable & Sendable> {
         witnesses: [String: JSONLScanning.GatewayAppendWitness],
         cacheIdentity: String
     ) -> Set<String>? {
->>>>>>> t3/complete-rust-port
         let diagnosticKey = "jsonl.scan.source-changed.\(JSONLScanCachePaths.stableFingerprint(logTag + "|" + cacheIdentity))"
         if let appended = JSONLScanning.gatewayAppendedPaths(in: files, witnesses: witnesses) {
             DiagnosticGate.clearFailure(diagnosticKey)

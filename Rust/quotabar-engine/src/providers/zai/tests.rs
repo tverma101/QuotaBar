@@ -1,6 +1,6 @@
 //! Tests for Z.ai auth, mapper, provider, and ZCode local scanner.
 
-use super::auth::spec_with_paths;
+use super::auth::{self, spec_with_paths};
 use super::mapper::{is_no_coding_plan, map, map_quota, plan_name, MapperError};
 use super::zcode::ZCodeUsageScanner;
 use super::{ZAIProvider, QUOTA_URL, SUBSCRIPTION_URL};
@@ -13,7 +13,7 @@ use crate::model::{
 };
 use crate::providers::api_key::{ApiKeyStatus, ReadKeyError};
 use crate::providers::ProviderRuntime;
-use crate::sqlite::execute as sqlite_execute;
+use crate::sqlite::{execute as sqlite_execute, SqliteError};
 use crate::time::DISTANT_PAST;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -578,4 +578,254 @@ fn zcode_promo_lifecycle_freshest_scheduled_and_pricing() {
             _ => panic!("expected Today line"),
         }
     });
+}
+
+// ---- Restored from main's deleted Swift tests ----
+
+#[test]
+fn zai_live_spec_lists_the_swift_config_paths_and_environment_names() {
+    assert_eq!(
+        auth::CONFIG_PATHS,
+        [
+            "~/.config/quotabar/zai.json",
+            "~/.config/openusage/zai.json",
+            "~/.config/zai/key.json"
+        ]
+    );
+    assert_eq!(auth::ENV_NAMES, ["ZAI_API_KEY", "GLM_API_KEY"]);
+}
+
+/// The two captured live payloads in `ZAILiveResponseMappingTests`: the original
+/// `TOKENS_LIMIT` / `TIME_LIMIT` shape (including `usageDetails`) and the renamed
+/// `CREDIT_LIMIT` shape. Both must map to Session / Weekly / Web Searches.
+#[test]
+fn zai_maps_captured_live_responses() {
+    let live_quota = r#"{"code":200,"msg":"Operation successful","data":{"limits":[
+      {"type":"TOKENS_LIMIT","unit":3,"number":5,"percentage":17,"nextResetTime":1782724971179},
+      {"type":"TOKENS_LIMIT","unit":6,"number":1,"percentage":3,"nextResetTime":1783305486997},
+      {"type":"TIME_LIMIT","unit":5,"number":1,"usage":1000,"currentValue":0,"remaining":1000,"percentage":0,"nextResetTime":1785292686976,"usageDetails":[{"modelCode":"search-prime","usage":0},{"modelCode":"web-reader","usage":0},{"modelCode":"zread","usage":0}]}
+    ],"level":"pro"},"success":true}"#;
+    let live_subscription = r#"{"code":200,"msg":"Operation successful","data":[{"productName":"GLM Coding Pro","status":"VALID","nextRenewTime":"2026-07-29","billingCycle":"monthly","inCurrentPeriod":true}],"success":true}"#;
+    let live_credit = r#"{"code":200,"msg":"Operation successful","data":{"limits":[
+      {"type":"CREDIT_LIMIT","unit":3,"number":5,"usage":2000,"currentValue":0,"remaining":2000,"percentage":0},
+      {"type":"CREDIT_LIMIT","unit":6,"number":1,"usage":10000,"currentValue":9855,"remaining":145,"percentage":98,"nextResetTime":1786685679998}
+    ],"level":"lite"},"success":true}"#;
+
+    let mapped = map(live_quota.as_bytes(), Some(live_subscription.as_bytes()), 1_782_000_000.0).unwrap();
+    assert_eq!(mapped.plan.as_deref(), Some("GLM Coding Pro"));
+    let find = |label: &str| mapped.lines.iter().find(|l| l.label() == label).unwrap();
+    assert!(
+        matches!(find("Session"), MetricLine::Progress { used, period_duration_ms: Some(18_000_000), .. } if (*used - 17.0).abs() < 1e-3)
+    );
+    assert!(
+        matches!(find("Weekly"), MetricLine::Progress { used, period_duration_ms: Some(604_800_000), .. } if (*used - 3.0).abs() < 1e-3)
+    );
+    assert!(
+        matches!(find("Web Searches"), MetricLine::Progress { used, limit, .. } if *used == 0.0 && *limit == 1000.0)
+    );
+
+    let credit = map(live_credit.as_bytes(), None, 1_790_000_000.0).unwrap();
+    assert!(
+        matches!(&credit.lines[0], MetricLine::Progress { label, used, period_duration_ms: Some(18_000_000), .. } if label == "Session" && *used == 0.0)
+    );
+    assert!(
+        matches!(&credit.lines[1], MetricLine::Progress { label, used, period_duration_ms: Some(604_800_000), .. } if label == "Weekly" && *used == 98.0)
+    );
+}
+
+/// `ZAIProviderTests`: no key never hits the network, an unreadable config surfaces
+/// `CredentialAccess`, and a present env key is still used for refresh.
+#[test]
+fn zai_missing_unreadable_and_effective_keys_report_the_right_categories() {
+    with_env(&[], || {
+        let dir = TempDir::new().unwrap();
+        let spec = spec_with_paths(temp_config_paths(&dir));
+        let untouched = MockClient::new(vec![]);
+        let provider = ZAIProvider::new(spec, untouched.clone(), empty_scanner(&dir));
+        assert!(!provider.has_local_credentials());
+        let snap = provider.refresh(&ctx(NOW));
+        assert_eq!(snap.error_category, Some(ErrorCategory::NotLoggedIn));
+        assert_eq!(error_badge(&snap).as_deref(), Some(auth::MISSING_KEY_ERROR));
+        assert!(untouched.requests.lock().unwrap().is_empty());
+    });
+
+    let dir = TempDir::new().unwrap();
+    let paths = temp_config_paths(&dir);
+    std::fs::create_dir_all(paths[0].parent().unwrap()).unwrap();
+    std::fs::create_dir(&paths[0]).unwrap();
+    let spec = spec_with_paths(paths);
+    with_env(&[], || {
+        assert_eq!(spec.key_status(), ApiKeyStatus::SavedUnreadable);
+        let provider = ZAIProvider::new(
+            spec.clone(),
+            MockClient::new(vec![]),
+            empty_scanner(&dir),
+        );
+        assert!(provider.has_local_credentials());
+        assert_eq!(
+            provider.refresh(&ctx(NOW)).error_category,
+            Some(ErrorCategory::CredentialAccess)
+        );
+    });
+    with_env(&[("ZAI_API_KEY", "zai-env")], || {
+        assert_eq!(spec.key_status(), ApiKeyStatus::EnvironmentFallback);
+        assert_eq!(spec.load_key_for_refresh().unwrap().as_deref(), Some("zai-env"));
+    });
+}
+
+/// `ZAIProviderTests.testPureLocalZCodeUserSuppressesMissingKeyWarningAndDetectsPlan` and
+/// `ZCodeProviderIntegrationTests.testLocalUsageRemainsAvailableWithoutCodingPlanKey`.
+#[test]
+fn zai_pure_local_history_suppresses_missing_key_warning() {
+    with_env(&[], || {
+        let dir = TempDir::new().unwrap();
+        let scanner = make_zcode_fixture(
+            &dir,
+            "CREATE TABLE model_usage (input_tokens INTEGER, output_tokens INTEGER, provider_id TEXT, started_at INTEGER);
+             INSERT INTO model_usage VALUES (1000, 200, 'account:zai-start-plan', 1794160000000);",
+            None,
+        );
+        let provider = ZAIProvider::new(
+            spec_with_paths(temp_config_paths(&dir)),
+            MockClient::new(vec![]),
+            scanner,
+        );
+        assert!(provider.has_local_credentials());
+        let snap = provider.refresh(&ctx(1_794_160_000.0));
+        assert!(snap.warning.is_none(), "a pure-local user has no missing-key warning to show");
+        assert_eq!(snap.plan.as_deref(), Some("Start Plan"));
+        assert!(snap.lines.iter().any(|l| l.label() == "Today"));
+    });
+}
+
+/// `ZCodeUsageScannerTests`: only `input + output` count (cached tokens are not added again),
+/// the plan comes from the provider id, and memory-pressure unload keeps working.
+#[test]
+fn zcode_counts_input_and_output_only_and_detects_plan_from_provider_id() {
+    let dir = TempDir::new().unwrap();
+    let scanner = make_zcode_fixture(
+        &dir,
+        "CREATE TABLE model_usage (input_tokens INTEGER, output_tokens INTEGER, cache_read_input_tokens INTEGER, cache_creation_input_tokens INTEGER, provider_id TEXT, started_at INTEGER);
+         INSERT INTO model_usage VALUES (100, 20, 70, 10, 'account:zai-start-plan', 1794160000000),
+                                        (40, 5, 20, 0, 'account:zai-start-plan', 1794160000001),
+                                        (0, 0, 0, 0, 'account:zai-start-plan', 1794160000002);",
+        None,
+    );
+    let usage = scanner.usage(Some(1_794_160_000.0), None).unwrap().unwrap();
+    assert_eq!(usage.total_tokens, Some(165.0));
+    assert_eq!(usage.plan_name.as_deref(), Some("Start Plan"));
+    assert_eq!(usage.log_scan.unwrap().series.daily[0].total_tokens, 165);
+
+    scanner.unload_caches();
+    let again = scanner.usage(Some(1_794_160_000.0), None).unwrap().unwrap();
+    assert_eq!(again.total_tokens, Some(165.0));
+
+    let dir2 = TempDir::new().unwrap();
+    let coding = make_zcode_fixture(
+        &dir2,
+        "CREATE TABLE model_usage (input_tokens INTEGER, output_tokens INTEGER, provider_id TEXT, started_at INTEGER);
+         INSERT INTO model_usage VALUES (500, 100, 'account:zai-coding-plan', 1794160000000);",
+        None,
+    );
+    let usage = coding.usage(Some(1_794_160_000.0), None).unwrap().unwrap();
+    assert_eq!(usage.total_tokens, Some(600.0));
+    assert_eq!(usage.plan_name.as_deref(), Some("Coding Plan"));
+}
+
+/// `ZCodeUsageScannerTests.testMissingDatabaseIsNotCreated` and `testIncompatibleDatabaseThrows`.
+#[test]
+fn zcode_missing_database_is_not_created_and_incompatible_database_errors() {
+    let dir = TempDir::new().unwrap();
+    let scanner = empty_scanner(&dir);
+    assert!(!scanner.has_history());
+    assert!(scanner.usage(Some(NOW), None).unwrap().is_none());
+    assert!(!scanner.sqlite_path.exists());
+
+    let dir2 = TempDir::new().unwrap();
+    let broken = make_zcode_fixture(&dir2, "CREATE TABLE other (id INTEGER);", None);
+    assert!(matches!(
+        broken.usage(Some(NOW), None),
+        Err(SqliteError::Unreadable(_))
+    ));
+}
+
+/// `ZCodeUsageScannerTests.testEntitlementSurvivesMissingSqliteDatabase` and
+/// `testBogusPromoResetInstantsAreDropped`.
+#[test]
+fn zcode_entitlement_survives_missing_sqlite_and_bogus_reset_instants() {
+    let dir = TempDir::new().unwrap();
+    let leveldb = dir.path().join("leveldb");
+    std::fs::create_dir_all(&leveldb).unwrap();
+    let payload = "zcode:usage-entitlement:subscription-v2:account:zai-start-plan:[\"hash\",{}]:auth:1\u{0001}{\"cachedAt\":1794163892440,\"snapshot\":{\"quota\":{\"level\":\"Start\",\"limits\":[{\"planId\":\"zcode-v3-start-plan-1106-wk\",\"period\":\"one_time\",\"unit\":500000000,\"usage\":100000000,\"remaining\":400000000,\"nextResetTime\":1794186000000}]}}}";
+    std::fs::write(leveldb.join("000001.log"), payload.as_bytes()).unwrap();
+    let scanner = ZCodeUsageScanner::new(dir.path().join("missing/db.sqlite"), leveldb)
+        .with_cache_dir(dir.path().join("cache"));
+    assert!(scanner.has_history());
+    let usage = scanner.usage(Some(1_794_160_000.0), None).unwrap().unwrap();
+    assert_eq!(usage.total_tokens, None);
+    assert!(usage.log_scan.is_none());
+    assert_eq!(usage.plan_name.as_deref(), Some("Start Plan"));
+    let promo = usage.weekend_build.unwrap();
+    assert_eq!(promo.label, "Weekend Build");
+    assert_eq!(promo.remaining, 400_000_000.0);
+    assert_eq!(usage.damaged_rows, 0);
+
+    let dir2 = TempDir::new().unwrap();
+    let bogus = make_zcode_fixture(
+        &dir2,
+        "CREATE TABLE model_usage (input_tokens INTEGER, output_tokens INTEGER, provider_id TEXT, started_at INTEGER);",
+        Some("{\"cachedAt\":1794163892440,\"snapshot\":{\"quota\":{\"level\":\"Start\",\"limits\":[{\"planId\":\"zcode-v3-start-plan-zero\",\"period\":\"one_time\",\"unit\":100000000,\"usage\":0,\"remaining\":100000000,\"nextResetTime\":0},{\"planId\":\"zcode-v3-start-plan-secs\",\"period\":\"one_time\",\"unit\":100000000,\"usage\":0,\"remaining\":100000000,\"nextResetTime\":1794186000}]}}}"),
+    );
+    let usage = bogus.usage(Some(1_794_166_000.0), None).unwrap().unwrap();
+    let promo = usage.weekend_build.expect("an implausible reset must not hide the allowance");
+    assert_eq!(promo.resets_at, None);
+    assert_eq!(promo.expires_at, None);
+}
+
+/// `ZCodeUsageScannerTests` / `ZCodeLayoutTests` promo lifecycle: an expired grant is
+/// retired, a drained-but-live grant still surfaces, and a live Weekend Build is a token
+/// count (never a percentage) carrying its expiry.
+#[test]
+fn zcode_expired_and_drained_promotions_and_weekend_build_format() {
+    let expired_dir = TempDir::new().unwrap();
+    let expired = make_zcode_fixture(
+        &expired_dir,
+        "CREATE TABLE model_usage (input_tokens INTEGER, output_tokens INTEGER, provider_id TEXT, started_at INTEGER);
+         INSERT INTO model_usage VALUES (1000, 500, 'account:zai-start-plan', 1794160000000);",
+        Some("{\"cachedAt\":1794254217417,\"snapshot\":{\"quota\":{\"level\":\"Start\",\"limits\":[{\"planId\":\"zcode-v3-start-plan-1109\",\"period\":\"one_time\",\"unit\":300000000,\"usage\":30023335,\"remaining\":269976665,\"nextResetTime\":1794272400000}]},\"subscription\":{\"details\":[{\"productId\":\"zcode-v3-start-plan-1109\",\"expireTime\":\"2026-11-10T01:00:00.000Z\"}]}}}"),
+    );
+    let usage = expired.usage(Some(1_800_000_000.0), None).unwrap().unwrap();
+    assert!(usage.weekend_build.is_none(), "an expired allowance must auto-remove");
+    let provider = ZAIProvider::new(
+        spec_with_paths(temp_config_paths(&expired_dir)),
+        MockClient::new(vec![]),
+        expired,
+    );
+    let snap = provider.refresh(&ctx(1_800_000_000.0));
+    assert!(!snap.lines.iter().any(|l| l.label() == "Weekend Build"));
+
+    let drained_dir = TempDir::new().unwrap();
+    let drained = make_zcode_fixture(
+        &drained_dir,
+        "CREATE TABLE model_usage (input_tokens INTEGER, output_tokens INTEGER, provider_id TEXT, started_at INTEGER);
+         INSERT INTO model_usage VALUES (1000, 500, 'account:zai-start-plan', 1794160000000);",
+        Some("{\"cachedAt\":1794254217417,\"snapshot\":{\"quota\":{\"level\":\"Start\",\"limits\":[{\"planId\":\"zcode-v3-start-plan-1109\",\"period\":\"one_time\",\"unit\":300000000,\"usage\":300000000,\"remaining\":0,\"nextResetTime\":1794272400000}]}}}"),
+    );
+    let usage = drained.usage(Some(1_794_160_000.0), None).unwrap().unwrap();
+    let promo = usage.weekend_build.expect("a drained bucket still surfaces");
+    assert_eq!(promo.used, 300_000_000.0);
+    assert_eq!(promo.remaining, 0.0);
+    assert_eq!(promo.expires_at, Some(1_794_272_400.0));
+
+    let provider = ZAIProvider::new(
+        spec_with_paths(temp_config_paths(&drained_dir)),
+        MockClient::new(vec![]),
+        drained,
+    );
+    let snap = provider.refresh(&ctx(1_794_160_000.0));
+    let line = snap.lines.iter().find(|l| l.label() == "Weekend Build").unwrap();
+    assert!(
+        matches!(line, MetricLine::Progress { used, limit, format: ProgressFormat::Count(suffix), detail: Some(detail), .. }
+            if *used == 300_000_000.0 && *limit == 300_000_000.0 && suffix == "tokens" && detail.starts_with("Expires"))
+    );
 }

@@ -9,14 +9,10 @@ actor FreebuffDesktopUsageScanner {
     struct Scan: Sendable {
         var usage: LogUsageScan
         var partialDays: Set<String>
-<<<<<<< HEAD
         /// The subset of `partialDays` whose gap is actionable (a completed live run with a missing or
         /// incomplete receipt). Failed/cancelled runs and imported legacy history stay lower bounds in
         /// `partialDays` but are explained — they must not raise the provider's missing-receipt warning.
         var unexplainedPartialDays: Set<String> = []
-=======
-        var unexplainedPartialDays: Set<String>
->>>>>>> t3/complete-rust-port
     }
 
     struct Revision: Codable, Equatable {
@@ -77,7 +73,6 @@ actor FreebuffDesktopUsageScanner {
         /// Whether the model came from the receipt rather than the thread's saved selection.
         var fromReceipt: Bool
         var partial: Bool
-<<<<<<< HEAD
         /// The hosted run's terminal status, when known. Optional so older persisted turns decode.
         var runStatus: String?
 
@@ -90,11 +85,6 @@ actor FreebuffDesktopUsageScanner {
             // Imported legacy history arrives as `cloud:import-…` and carries no token metrics by design.
             return !id.hasPrefix("cloud:import-") && !id.hasPrefix("import-")
         }
-=======
-        /// True when a hosted run's terminal state (failed/cancelled) or an imported hosted row
-        /// explains the missing receipt; nil for rows that predate run-status provenance.
-        var hasExplainedHostedGap: Bool?
->>>>>>> t3/complete-rust-port
     }
 
     /// The counts of one receipt. `invalid` keeps "the field was there but was not a number" apart
@@ -153,17 +143,16 @@ actor FreebuffDesktopUsageScanner {
     private var cachedSessionChats: [String: SessionChatInfo] = [:]
 
     init(
-<<<<<<< HEAD
-        // A busy Mac can take more than the default SQLite deadline to drain a large project's
-        // complete receipt history. The encompassing provider refresh still bounds the fold.
-        // No read-write fallback: these are another app's live databases — a non-readonly open can
-        // trigger journal/WAL recovery writes into them.
-        sqlite: any SQLiteAccessing = SQLiteCLIAccessor(allowsReadWriteFallback: false, queryTimeout: 15),
-=======
         // A project database can reach gigabytes of turn history (the MathNotes store is ~1.1 GB);
-        // the five-second default cap made its periodic reads fail loud every refresh.
-        sqlite: any SQLiteAccessing = NativeSQLiteAccessor(queryTimeout: 30),
->>>>>>> t3/complete-rust-port
+        // the five-second default cap made its periodic reads fail loud every refresh. The
+        // encompassing provider refresh still bounds the fold.
+        //
+        // No read-write fallback: these are another app's live databases — a non-readonly open can
+        // trigger journal/WAL recovery writes into them. The Rust-backed native accessor keeps the
+        // same read-only contract while allowing the wider budget.
+        sqlite: any SQLiteAccessing = NativeSQLiteAccessor(
+            allowsReadWriteFallback: false, queryTimeout: 30
+        ),
         databasePaths: @escaping @Sendable () throws -> [String] = FreebuffDesktopUsageScanner.defaultDatabasePaths,
         sessionEndsPath: @escaping @Sendable () -> String? = FreebuffDesktopUsageScanner.defaultSessionEndsPath,
         parseMetrics: @escaping @Sendable (String) -> [String: Any]? = { ProviderParse.jsonObject(Data($0.utf8)) },
@@ -327,7 +316,9 @@ actor FreebuffDesktopUsageScanner {
         func recordCoverage(of turn: DerivedTurn, on day: String) {
             guard turn.partial else { return }
             partialDays.insert(day)
-            if turn.hasExplainedHostedGap != true { unexplainedPartialDays.insert(day) }
+            // Only an actionable hosted gap raises the warning; explained lower bounds stay in
+            // `partialDays` alone.
+            if turn.isUnexplainedPartial { unexplainedPartialDays.insert(day) }
         }
         for databaseTurns in turnsByDatabase {
             for turn in databaseTurns {
@@ -339,18 +330,8 @@ actor FreebuffDesktopUsageScanner {
                     continue
                 }
                 let day = DailyUsageAccumulator.dayKey(from: date, calendar: calendar)
-<<<<<<< HEAD
-                guard let usage = turn.usage else {
-                    if turn.partial {
-                        partialDays.insert(day)
-                        if turn.isUnexplainedPartial { unexplainedPartialDays.insert(day) }
-                    }
-                    continue
-                }
-=======
                 recordCoverage(of: turn, on: day)
                 guard let usage = turn.usage else { continue }
->>>>>>> t3/complete-rust-port
                 // A hosted placeholder must not hide a measured older Desktop copy.
                 seen.insert(turn.id)
                 guard case .counts(let inputCount, let outputCount, let cachedCount,
@@ -408,13 +389,6 @@ actor FreebuffDesktopUsageScanner {
                     // not an unknown model. Tokens count; no warning triangle.
                     accumulator.addNamedUnpricedModel(day: day, model: model)
                 }
-<<<<<<< HEAD
-                if turn.partial {
-                    partialDays.insert(day)
-                    if turn.isUnexplainedPartial { unexplainedPartialDays.insert(day) }
-                }
-=======
->>>>>>> t3/complete-rust-port
             }
         }
         if unreadableRows > 0 {
@@ -433,12 +407,8 @@ actor FreebuffDesktopUsageScanner {
                 }
             }
         }
-<<<<<<< HEAD
-        let result = Scan(usage: accumulator.build(), partialDays: partialDays, unexplainedPartialDays: unexplainedPartialDays)
-=======
         let result = Scan(usage: accumulator.build(), partialDays: partialDays,
                           unexplainedPartialDays: unexplainedPartialDays)
->>>>>>> t3/complete-rust-port
         if snapshotStable, Self.fitsCachedScanBudget(result) {
             cachedScan = CachedScan(
                 databases: databaseSnapshots,
@@ -766,7 +736,6 @@ actor FreebuffDesktopUsageScanner {
         let usage = metrics["usage"] as? [String: Any]
         let recordedModel = (usage?["model"] as? String)?.nilIfEmpty
         let savedModel = recordedModel ?? text(row["selectedModel"]).nilIfEmpty
-        let runStatus = text(row["runStatus"])
         var derived = DerivedTurn(
             id: id,
             timestampMs: stamp,
@@ -774,12 +743,7 @@ actor FreebuffDesktopUsageScanner {
             savedModel: savedModel,
             fromReceipt: recordedModel != nil,
             partial: usage == nil || metrics["usageIncomplete"] as? Bool == true,
-<<<<<<< HEAD
             runStatus: text(row["runStatus"]).nilIfEmpty
-=======
-            hasExplainedHostedGap: runStatus.isEmpty
-                ? nil : (runStatus == "failed" || runStatus == "cancelled" || id.hasPrefix("cloud:import-"))
->>>>>>> t3/complete-rust-port
         )
         if let usage {
             derived.usage = .counts(

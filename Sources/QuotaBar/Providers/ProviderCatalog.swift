@@ -322,11 +322,7 @@ enum ProviderCatalog {
             RustAntigravityProvider(),
             CopilotProvider(),
             DevinProvider(),
-<<<<<<< HEAD
-            FreebuffProvider(authStore: FreebuffAuthStore(environment: openUsageEnvironment), defaults: defaults),
-=======
             RustFreebuffProvider(),
->>>>>>> t3/complete-rust-port
             GrokProvider(),
             HermesProvider(),
             openCode,

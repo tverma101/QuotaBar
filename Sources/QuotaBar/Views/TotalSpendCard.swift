@@ -23,8 +23,6 @@ struct TotalSpendCard: View {
     /// so a `snapshots` republish that changed no spend data skips re-windowing every daily history.
     @State private var aggregationCache = TotalSpendAggregationCache()
 
-    @State private var aggregationCache = TotalSpendAggregationCache()
-
     private var period: TotalSpendPeriod {
         TotalSpendPeriod(rawValue: periodRawValue) ?? .today
     }
@@ -49,13 +47,7 @@ struct TotalSpendCard: View {
     }
 
     private var total: TotalSpend {
-<<<<<<< HEAD
         aggregationCache.total(
-=======
-        // The store precomputes one total per period at snapshot publish; the cache is the
-        // fallback before the first publish.
-        dataStore.totalSpendByPeriod[period] ?? aggregationCache.total(
->>>>>>> t3/complete-rust-port
             for: period,
             providers: providers,
             snapshots: dataStore.snapshots,
@@ -267,7 +259,6 @@ final class TotalSpendAggregationCache {
         snapshots: [String: ProviderSnapshot],
         dormantHistories: [String: ProviderUsageHistory],
         now: Date = Date(),
-<<<<<<< HEAD
         calendar: Calendar = .current,
         selection: SpendPeriodSettings.Selection? = nil
     ) -> TotalSpend {
@@ -278,32 +269,17 @@ final class TotalSpendAggregationCache {
         let key = Key(
             period: period,
             selection: selection,
-=======
-        calendar: Calendar = .current
-    ) -> TotalSpend {
-        // `now` doubles as the key's day component and the aggregator's window anchor, so the two
-        // can't disagree across a midnight boundary.
-        let key = Key(
-            period: period,
->>>>>>> t3/complete-rust-port
             day: DailyUsageAccumulator.dayKey(from: now, calendar: calendar),
             calendarID: calendar.identifier,
             timeZoneID: calendar.timeZone.identifier,
             inputs: providers.map { provider in
                 Input(
                     provider: provider,
-<<<<<<< HEAD
                     line: !usesHistory && dormantHistories[provider.id] == nil
                         ? snapshots[provider.id]?.line(label: label)
                         : nil,
                     history: dormantHistories[provider.id]
                         ?? (usesHistory ? snapshots[provider.id]?.usageHistory : nil)
-=======
-                    line: dormantHistories[provider.id] == nil
-                        ? snapshots[provider.id]?.line(label: period.lineLabel)
-                        : nil,
-                    history: dormantHistories[provider.id]
->>>>>>> t3/complete-rust-port
                 )
             }
         )
@@ -314,12 +290,8 @@ final class TotalSpendAggregationCache {
             snapshots: snapshots,
             dormantHistories: dormantHistories,
             now: now,
-<<<<<<< HEAD
             calendar: calendar,
             selection: selection
-=======
-            calendar: calendar
->>>>>>> t3/complete-rust-port
         )
         self.key = key
         self.value = value
@@ -328,10 +300,7 @@ final class TotalSpendAggregationCache {
 
     private struct Key: Equatable {
         let period: TotalSpendPeriod
-<<<<<<< HEAD
         let selection: SpendPeriodSettings.Selection?
-=======
->>>>>>> t3/complete-rust-port
         /// The local day the period windows against — the same inputs on a different day are
         /// different inputs (dormant histories and the 30-day window move with the calendar).
         let day: String

@@ -1,19 +1,31 @@
 //! Antigravity quota and local conversation accounting (`Providers/Antigravity`).
 //!
-//! Probe order: Antigravity's language server, then `agy`'s, then Google Cloud Code with the
-//! Keychain token. Each source prefers `RetrieveUserQuotaSummary` (merged pools + weekly windows);
-//! legacy per-model endpoints only run when the summary RPC is absent.
+//! Public builds read only local conversation history. Every Google-backed live-quota source — the
+//! language-server probe, the Keychain login, Google OAuth refresh, and Cloud Code — is behind the
+//! `google-private-access` Cargo feature, gated at its call sites below. A build without that
+//! feature has no code path that can reach those sources: `refresh()` returns local history only
+//! and logs the policy once. Private owner builds keep the probe order documented here:
+//! Antigravity's language server, then `agy`'s, then Google Cloud Code with the Keychain token.
+//! Each source prefers `RetrieveUserQuotaSummary` (merged pools + weekly windows); legacy
+//! per-model endpoints only run when the summary RPC is absent.
 
 mod auth;
 mod client;
+#[cfg(feature = "google-private-access")]
 mod discovery;
 mod mapper;
 mod proto;
 mod scanner;
 
-use self::auth::{AntigravityAuth, AuthError};
-use self::client::{AntigravityClient, CloudCodeBatch, CloudCodeOutcome, TokenRefresh};
+use self::auth::AntigravityAuth;
+#[cfg(feature = "google-private-access")]
+use self::auth::AuthError;
+use self::client::AntigravityClient;
+#[cfg(feature = "google-private-access")]
+use self::client::{CloudCodeBatch, CloudCodeOutcome, TokenRefresh};
+#[cfg(feature = "google-private-access")]
 use self::discovery::{Discovered, Options};
+#[cfg(feature = "google-private-access")]
 use self::mapper::QuotaSummary;
 use self::scanner::{AntigravityScanResult, AntigravityScanner};
 use super::{cancelled_snapshot, ProviderRuntime};
@@ -21,7 +33,9 @@ use crate::accounting::{
     append_token_usage, append_usage_trend, DayZone, TokenUsageOptions, UsageHistoryWindow,
 };
 use crate::context::RefreshContext;
-use crate::host::{self, SecureAccount, SecureReadOutcome, SecureReadRequest};
+use crate::host;
+#[cfg(feature = "google-private-access")]
+use crate::host::{SecureAccount, SecureReadOutcome, SecureReadRequest};
 use crate::model::{
     ErrorCategory, MetricLine, ProviderInfo, ProviderSnapshot, ProviderUsageHistory,
 };
@@ -31,8 +45,15 @@ use std::sync::Arc;
 
 pub const ID: &str = "antigravity";
 const USAGE_SOURCE_NOTE: &str = "From your Antigravity conversations";
+/// Once-only diagnostic for a public build: the missing Session/Weekly meters are a deliberate
+/// policy state, not a failed refresh. Cleared in tests via `diagnostic_gate::clear`.
+const POLICY_DISABLED_LOG_GATE: &str = "antigravity.live-quota-disabled-by-policy";
+const POLICY_DISABLED_LOG: &str =
+    "live Antigravity quota is disabled by build policy; only local conversation history is read";
+#[cfg(feature = "google-private-access")]
 const SUMMARY_INCOMPLETE_WARNING: &str =
     "Some Antigravity quota limits could not be read. Missing limits may retain older values.";
+#[cfg(feature = "google-private-access")]
 const SUMMARY_UNREADABLE_WARNING: &str =
     "Antigravity quota summary could not be read. Existing limits are retained.";
 const HISTORY_UNREADABLE_WARNING: &str =
@@ -43,12 +64,14 @@ const HISTORY_FAILED_WARNING: &str =
     "Some Antigravity conversation stores could not be read. Visible totals are lower bounds.";
 const HISTORY_PARTIAL_FAILED_WARNING: &str = "Some Antigravity conversation stores could not be read, and some history could not be dated or counted. Visible totals are lower bounds.";
 
+#[cfg(feature = "google-private-access")]
 const ANTIGRAVITY_SERVER: Options = Options {
     process_name: "language_server",
     markers: &["antigravity", "antigravity-ide"],
     csrf_flag: "--csrf_token",
     port_flag: Some("--extension_server_port"),
 };
+#[cfg(feature = "google-private-access")]
 const AGY_SERVER: Options = Options {
     process_name: "agy",
     markers: &[],
@@ -132,6 +155,7 @@ impl AntigravityProvider {
         })
     }
 
+    #[cfg(feature = "google-private-access")]
     fn probe(&self, ctx: &RefreshContext) -> Result<StrategyResult, (String, ErrorCategory)> {
         if ctx.is_cancelled() {
             return Err(("Refresh cancelled.".into(), ErrorCategory::Cancelled));
@@ -147,6 +171,7 @@ impl AntigravityProvider {
         self.probe_cloud_code(ctx)
     }
 
+    #[cfg(feature = "google-private-access")]
     fn probe_ls(
         &self,
         options: &Options,
@@ -250,6 +275,7 @@ impl AntigravityProvider {
         Ok(None)
     }
 
+    #[cfg(feature = "google-private-access")]
     fn probe_cloud_code(
         &self,
         ctx: &RefreshContext,
@@ -407,6 +433,7 @@ impl AntigravityProvider {
         ))
     }
 
+    #[cfg(feature = "google-private-access")]
     fn fetch_cloud_code(&self, token: &str, ctx: &RefreshContext) -> CloudProbe {
         let load_code_assist = self.client.cloud_code(
             client::LOAD_CODE_ASSIST_PATH,
@@ -597,6 +624,7 @@ impl AntigravityProvider {
     }
 }
 
+#[cfg(feature = "google-private-access")]
 enum CloudProbe {
     Success(StrategyResult),
     AuthFailed,
@@ -605,6 +633,7 @@ enum CloudProbe {
     Unavailable,
 }
 
+#[cfg(feature = "google-private-access")]
 fn finish_cloud(not_found: bool, unusable_success: bool, transient: bool) -> CloudProbe {
     if (not_found || unusable_success) && !transient {
         CloudProbe::NotFound
@@ -613,6 +642,7 @@ fn finish_cloud(not_found: bool, unusable_success: bool, transient: bool) -> Clo
     }
 }
 
+#[cfg(feature = "google-private-access")]
 fn endpoints(discovered: &Discovered) -> Vec<(String, u16)> {
     let mut endpoints = Vec::new();
     for port in &discovered.ports {
@@ -625,6 +655,7 @@ fn endpoints(discovered: &Discovered) -> Vec<(String, u16)> {
     endpoints
 }
 
+#[cfg(feature = "google-private-access")]
 fn strategy_from_summary(summary: QuotaSummary, plan: Option<String>) -> StrategyResult {
     StrategyResult {
         plan,

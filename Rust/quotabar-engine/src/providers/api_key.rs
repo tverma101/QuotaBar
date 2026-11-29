@@ -193,7 +193,7 @@ pub fn key_from_config_text(text: &str) -> Option<String> {
     }
 }
 
-/// Dispatch `credentialAction` RPC for user API-key providers (`openrouter`, later `zai`).
+/// Dispatch `credentialAction` RPC for user API-key providers (`openrouter`, `zai`).
 pub fn dispatch(provider_id: &str, action: &str, key: Option<&str>) -> Result<Value, String> {
     let spec = match provider_id {
         "openrouter" => super::openrouter::auth::live_spec(),
@@ -204,6 +204,13 @@ pub fn dispatch(provider_id: &str, action: &str, key: Option<&str>) -> Result<Va
             ))
         }
     };
+    dispatch_for_spec(&spec, action, key)
+}
+
+/// The action routing shared by live dispatch and its tests. Keeping resolution of the live spec
+/// separate lets the full Swift key-editor flow (status / current / save / delete) be exercised
+/// against temporary config files instead of the user's real ones.
+fn dispatch_for_spec(spec: &ApiKeySpec, action: &str, key: Option<&str>) -> Result<Value, String> {
     match action {
         "status" => Ok(json!({ "status": spec.key_status() })),
         "current" => Ok(json!({ "key": spec.load_key() })),
@@ -274,5 +281,46 @@ mod tests {
         assert!(!primary.exists());
         assert!(!alt.exists());
         assert_eq!(spec.key_status(), ApiKeyStatus::NotSet);
+    }
+
+    /// The Swift `APIKeyManaging` flow for Z.ai / OpenRouter: `status` drives the editor mode,
+    /// `current` is the reveal action, `save` is add *and* replace (config beats env), and `delete`
+    /// clears every saved path. Mirrors `ZAIProviderTests.testProviderAPIKeyManagingDelegatesToAuthStore`
+    /// and `OpenRouterProviderTests.testProviderAPIKeyManagingDelegatesToAuthStore`.
+    #[test]
+    fn dispatch_covers_add_replace_reveal_and_clear_for_both_providers() {
+        for provider_id in ["openrouter", "zai"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("key.json");
+            let spec = ApiKeySpec {
+                provider_id,
+                config_paths: vec![path.clone()],
+                env_names: &[],
+                missing_key_error: "missing",
+                save_failed_error: "save_failed",
+                delete_failed_error: "delete_failed",
+            };
+
+            assert_eq!(dispatch_for_spec(&spec, "status", None).unwrap()["status"], "notSet");
+            assert!(dispatch_for_spec(&spec, "current", None).unwrap()["key"].is_null());
+
+            // Add: trimmed JSON write, then the revealed key and the Saved status.
+            let added = dispatch_for_spec(&spec, "save", Some("  sk-first  ")).unwrap();
+            assert_eq!(added["status"], "saved");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), r#"{"apiKey":"sk-first"}"#);
+            assert_eq!(dispatch_for_spec(&spec, "current", None).unwrap()["key"], "sk-first");
+
+            // Replace: saving again overwrites the same primary file.
+            dispatch_for_spec(&spec, "save", Some("sk-second")).unwrap();
+            assert_eq!(dispatch_for_spec(&spec, "current", None).unwrap()["key"], "sk-second");
+
+            // Clear: the file is gone and status returns to NotSet.
+            let cleared = dispatch_for_spec(&spec, "delete", None).unwrap();
+            assert_eq!(cleared["status"], "notSet");
+            assert!(!path.exists());
+            assert!(dispatch_for_spec(&spec, "current", None).unwrap()["key"].is_null());
+        }
+        assert!(dispatch("nope", "status", None).is_err());
+        assert!(dispatch("zai", "bogus", None).is_err());
     }
 }

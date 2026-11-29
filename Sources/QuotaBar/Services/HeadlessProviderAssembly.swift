@@ -22,11 +22,7 @@ struct HeadlessProviderAssembly {
     let providerIdentityKeys: [String: String]
     /// Identity-key probes assembly skipped because the caller named the cards it would refresh.
     /// Each loader runs exactly one provider's credential read (Cursor's sqlite3 queries,
-<<<<<<< HEAD
-    /// Antigravity's Keychain query) on first access — the deferred cost a one-shot scan worker
-=======
     /// Antigravity's Keychain query) on first access — the deferred cost a one-shot headless read
->>>>>>> t3/complete-rust-port
     /// avoids for providers its parent never asked it to fold.
     private let deferredIdentityKeyLoaders: [String: @Sendable () async -> String]
 
@@ -139,22 +135,14 @@ struct HeadlessProviderAssembly {
         // when something actually asks. `nil` keeps the CLI's catalog-wide read.
         if identityKeyProviderIDs == nil {
             providerIdentityKeys["cursor"] = await loadOffMainActor {
-<<<<<<< HEAD
-                CursorAuthStore().cacheIdentityKeyForLaunch()
-=======
                 CursorProvider.cacheIdentityKeyForLaunch()
->>>>>>> t3/complete-rust-port
             }
             providerIdentityKeys["antigravity"] = await loadOffMainActor {
                 AntigravityAuthStore().cacheIdentityKeyForLaunch()
             }
         } else {
             deferredIdentityKeyLoaders["cursor"] = {
-<<<<<<< HEAD
-                await loadOffMainActor { CursorAuthStore().cacheIdentityKeyForLaunch() }
-=======
                 await loadOffMainActor { CursorProvider.cacheIdentityKeyForLaunch() }
->>>>>>> t3/complete-rust-port
             }
             deferredIdentityKeyLoaders["antigravity"] = {
                 await loadOffMainActor { AntigravityAuthStore().cacheIdentityKeyForLaunch() }

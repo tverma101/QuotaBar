@@ -83,11 +83,7 @@ enum AggregateComputeResult: Sendable {
 
 /// What callers should do with the fold result.
 enum AggregateCacheOutcome: Sendable {
-<<<<<<< HEAD
-    case complete(LogUsageScan?, damagedLines: Int)
-=======
     case complete(LogUsageScan?, damagedLines: Int = 0)
->>>>>>> t3/complete-rust-port
     case deferredByFutureTimestamp
     case incomplete
 }
@@ -114,11 +110,8 @@ actor LogUsageAggregateCache {
         /// Once `now` reaches it, the aggregate is stale by time alone: an event that was "not yet
         /// eligible" then has become eligible now.
         var validUntil: Date?
-<<<<<<< HEAD
-=======
         /// Damaged records the producing fold skipped. Optional so entries persisted before the
         /// field existed still decode (as zero damage).
->>>>>>> t3/complete-rust-port
         var damagedLines: Int?
     }
 
@@ -156,15 +149,10 @@ actor LogUsageAggregateCache {
            now >= entry.computedAt,
            now.timeIntervalSince(entry.computedAt) <= Self.maxReuseAge
         {
-<<<<<<< HEAD
-            return .complete(Self.windowFiltered(entry.scan, daysBack: days, now: now),
-                             damagedLines: entry.damagedLines ?? 0)
-=======
             return .complete(
                 Self.windowFiltered(entry.scan, daysBack: days, now: now),
                 damagedLines: entry.damagedLines ?? 0
             )
->>>>>>> t3/complete-rust-port
         }
         switch await compute() {
         case .deferredByFutureTimestamp:

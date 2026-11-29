@@ -3,13 +3,6 @@ import SQLite3
 @testable import QuotaBar
 
 /// Writes a `sessions.db` fixture with the `message_nodes` table the Devin CLI uses: one row per
-<<<<<<< HEAD
-/// streamed assistant copy, metered token counters under `metadata.metrics`.
-enum DevinSessionDatabaseFixture {
-    struct Row {
-        var createdAt: Int64
-        var message: [String: Any]
-=======
 /// streamed assistant copy, metered token counters under `metadata.metrics`. The schema mirrors the
 /// real database's `AUTOINCREMENT` row ids and session covering index so the incremental fold's
 /// prefix checks run against the same plan they get in production.
@@ -35,24 +28,17 @@ enum DevinSessionDatabaseFixture {
         static func userRow(requestID: String, timestamp: Date, metrics: [String: Any]) -> Row {
             DevinSessionDatabaseFixture.userRow(requestID: requestID, timestamp: timestamp, metrics: metrics)
         }
->>>>>>> t3/complete-rust-port
     }
 
     static func assistantRow(
         requestID: String,
         timestamp: Date,
         metrics: [String: Any],
-<<<<<<< HEAD
-        model: String = "swe-2-max"
-    ) -> Row {
-        Row(
-=======
         model: String = "swe-2-max",
         sessionID: String = "fixture-session"
     ) -> Row {
         Row(
             sessionID: sessionID,
->>>>>>> t3/complete-rust-port
             createdAt: Int64(timestamp.timeIntervalSince1970),
             message: [
                 "role": "assistant",
@@ -68,10 +54,7 @@ enum DevinSessionDatabaseFixture {
 
     static func userRow(requestID: String, timestamp: Date, metrics: [String: Any]) -> Row {
         Row(
-<<<<<<< HEAD
-=======
             sessionID: "fixture-session",
->>>>>>> t3/complete-rust-port
             createdAt: Int64(timestamp.timeIntervalSince1970),
             message: [
                 "role": "user",
@@ -92,8 +75,6 @@ enum DevinSessionDatabaseFixture {
         try insert(at: url, rows: rows, createTable: false)
     }
 
-<<<<<<< HEAD
-=======
     /// Rewrite one row's `chat_message` in place, keeping its `row_id` — the update pattern the
     /// CLI's `AFTER UPDATE OF chat_message` trigger exists for.
     static func update(at url: URL, rowId: Int64, message: [String: Any]) throws {
@@ -150,7 +131,6 @@ enum DevinSessionDatabaseFixture {
         return ids
     }
 
->>>>>>> t3/complete-rust-port
     private static func insert(at url: URL, rows: [Row], createTable: Bool) throws {
         var db: OpaquePointer?
         guard sqlite3_open(url.path, &db) == SQLITE_OK, let db else {
@@ -160,12 +140,6 @@ enum DevinSessionDatabaseFixture {
         if createTable {
             let schema = """
             CREATE TABLE message_nodes(
-<<<<<<< HEAD
-                row_id INTEGER PRIMARY KEY,
-                created_at INTEGER NOT NULL,
-                chat_message TEXT NOT NULL
-            )
-=======
                 row_id INTEGER PRIMARY KEY AUTOINCREMENT,
                 session_id TEXT NOT NULL,
                 node_id INTEGER NOT NULL,
@@ -173,18 +147,11 @@ enum DevinSessionDatabaseFixture {
                 chat_message TEXT NOT NULL
             );
             CREATE INDEX idx_message_nodes_session ON message_nodes(session_id);
->>>>>>> t3/complete-rust-port
             """
             guard sqlite3_exec(db, schema, nil, nil, nil) == SQLITE_OK else {
                 throw SQLiteError.queryFailed("Could not create Devin session fixture")
             }
         }
-<<<<<<< HEAD
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(
-            db,
-            "INSERT INTO message_nodes(created_at, chat_message) VALUES (?, ?)",
-=======
         var nextNodeId: Int64 = 0
         var counter: OpaquePointer?
         if sqlite3_prepare_v2(
@@ -206,7 +173,6 @@ enum DevinSessionDatabaseFixture {
         guard sqlite3_prepare_v2(
             db,
             "INSERT INTO message_nodes(session_id, node_id, created_at, chat_message) VALUES (?, ?, ?, ?)",
->>>>>>> t3/complete-rust-port
             -1, &statement, nil
         ) == SQLITE_OK, let statement else {
             throw SQLiteError.queryFailed("Could not create Devin session fixture")
@@ -219,13 +185,6 @@ enum DevinSessionDatabaseFixture {
             )
             sqlite3_reset(statement)
             sqlite3_clear_bindings(statement)
-<<<<<<< HEAD
-            sqlite3_bind_int64(statement, 1, row.createdAt)
-            sqlite3_bind_text(statement, 2, json, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
-            guard sqlite3_step(statement) == SQLITE_DONE else {
-                throw SQLiteError.queryFailed("Could not create Devin session fixture")
-            }
-=======
             sqlite3_bind_text(statement, 1, row.sessionID, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
             sqlite3_bind_int64(statement, 2, nextNodeId)
             sqlite3_bind_int64(statement, 3, row.createdAt)
@@ -245,7 +204,6 @@ enum DevinSessionDatabaseFixture {
         defer { sqlite3_close(db) }
         guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else {
             throw SQLiteError.queryFailed("Could not write Devin session fixture")
->>>>>>> t3/complete-rust-port
         }
     }
 }

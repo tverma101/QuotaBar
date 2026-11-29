@@ -9,11 +9,7 @@ QuotaBar accepts contributions through a strict, issue-first workflow, and the q
 
 ## Philosophy
 
-<<<<<<< HEAD
-QuotaBar focuses on clean design, fast performance, and tracking AI coding subscription usage. Contributions that try to expand that scope, add unnecessary complexity, or compromise the UX will be closed.
-=======
-QuotaBar is highly opinionated. It focuses on clean design, fast performance, and a great user experience. The feature set is intentionally limited to core functionality: tracking AI coding subscription usage, nothing more. Contributions that try to expand that scope, add unnecessary complexity, or compromise the UX will be closed.
->>>>>>> t3/complete-rust-port
+QuotaBar focuses on clean design, fast performance, and a great user experience. The feature set is intentionally limited to core functionality: tracking AI coding subscription usage, nothing more. Contributions that try to expand that scope, add unnecessary complexity, or compromise the UX will be closed.
 
 If you're unsure whether your idea fits, open an issue first. External pull requests without a linked, maintainer-approved issue assigned to their author are closed automatically — without review.
 
@@ -26,11 +22,7 @@ If you're unsure whether your idea fits, open an issue first. External pull requ
 - Test your changes. If it touches UI, include before/after screenshots.
 - Keep it simple. Don't over-engineer.
 - One PR per concern. Don't bundle unrelated changes.
-<<<<<<< HEAD
 - Match the existing design language inherited from OpenUsage. [AGENTS.md](AGENTS.md) documents QuotaBar's display conventions.
-=======
-- Match the existing design language. QuotaBar has a specific look and feel, inherited from OpenUsage — [AGENTS.md](AGENTS.md) documents the display conventions.
->>>>>>> t3/complete-rust-port
 
 ## Pull Request Policy
 
@@ -61,28 +53,17 @@ By submitting a pull request, you agree that your contribution is licensed under
 
 ### Add a provider
 
-<<<<<<< HEAD
-On macOS, each provider is a Swift module under `Sources/QuotaBar/Providers/<Name>/` that conforms to `ProviderRuntime`. An auth store reads credentials already on the user's machine, a usage client calls the provider's API, and a mapper normalizes the response into metric lines. See [Adding a Provider](docs/adding-a-provider.md) for the Swift walkthrough and [Windows plugin API](windows/docs/plugins/api.md) for the Tauri port.
+On macOS, each provider is a module under `Sources/QuotaBar/Providers/<Name>/` that holds its identity, widget descriptors, and engine configuration. The provider runtime — an auth store that reads credentials already on the user's machine, a usage client that calls the provider's API, and a mapper that normalizes the response into metric lines — lives in the Rust engine (`Rust/quotabar-engine/`) and reaches the app over the C ABI. See [Adding a Provider](docs/adding-a-provider.md) for the walkthrough, [Architecture](docs/architecture.md) for how the pieces fit together, and [Windows plugin API](windows/docs/plugins/api.md) for the Tauri port.
 
 1. Open or comment on an issue and wait for a maintainer to approve it (`approved` label) and assign it to you — include why the provider fits and how its usage data is accessible
-2. Create `Sources/QuotaBar/Providers/<Name>/` and implement `ProviderRuntime` for a macOS provider
-=======
-Each provider is a small Swift module under `Sources/QuotaBar/Providers/<Name>/` that conforms to `ProviderRuntime`: an auth store reads credentials already on the user's machine, a usage client calls the provider's API, and a mapper normalizes the response into metric lines. See [docs/adding-a-provider.md](docs/adding-a-provider.md) for the full walkthrough (and [docs/architecture.md](docs/architecture.md) for how the pieces fit together).
-
-1. Open or comment on an issue and wait for a maintainer to approve it (`approved` label) and assign it to you — include why the provider fits and how its usage data is accessible
-2. Create `Sources/QuotaBar/Providers/<Name>/` and implement `ProviderRuntime`
->>>>>>> t3/complete-rust-port
+2. Create `Sources/QuotaBar/Providers/<Name>/` with its Swift wrapper and implement the runtime in the Rust engine
 3. Register the provider in `AppContainer`
 4. Add focused tests under `Tests/QuotaBarTests/`
 5. Add a provider page in `docs/providers/` (metrics, credential sources, endpoints, troubleshooting)
 6. Test it locally with `./script/build_and_run.sh`
 7. Open a PR with screenshots showing it working
 
-<<<<<<< HEAD
 You can also [request a provider](https://github.com/tverma101/QuotaBar/issues/new?template=new_provider.yml).
-=======
-You can also [open an issue](https://github.com/tverma101/QuotaBar/issues/new?template=new_provider.yml) to request a provider without building it yourself.
->>>>>>> t3/complete-rust-port
 
 ### Fix a bug
 
@@ -93,11 +74,7 @@ You can also [open an issue](https://github.com/tverma101/QuotaBar/issues/new?te
 
 ### Request a feature
 
-<<<<<<< HEAD
 Don't open a PR for a feature without an approved issue assigned to you first. [Open an issue](https://github.com/tverma101/QuotaBar/issues/new?template=feature_request.yml), describe your request, and wait for a maintainer to add the `approved` label and assign it to you.
-=======
-Don't open a PR for a feature without an approved issue assigned to you first. [Open an issue](https://github.com/tverma101/QuotaBar/issues/new?template=feature_request.yml), make your case, and wait for a maintainer to add the `approved` label and assign it to you.
->>>>>>> t3/complete-rust-port
 
 ## What Gets Accepted
 
@@ -127,14 +104,7 @@ Don't open a PR for a feature without an approved issue assigned to you first. [
 
 ## Maintainers
 
-<<<<<<< HEAD
-QuotaBar is maintained in this fork by [@tverma101](https://github.com/tverma101). QuotaBar release versions and tags require the fork owner's approval. See [upstream provenance](UPSTREAM.md) for OpenUsage attribution.
-=======
-- [@tverma101](https://github.com/tverma101) (owner)
-
-All PRs require maintainer approval before merging.
-Release tags (`v*`) are owner-managed and can only be created by [@tverma101](https://github.com/tverma101).
->>>>>>> t3/complete-rust-port
+QuotaBar is maintained in this fork by [@tverma101](https://github.com/tverma101) (owner). All PRs require maintainer approval before merging. QuotaBar release versions and tags require the owner's approval: release tags (`v*`) can only be created by [@tverma101](https://github.com/tverma101). See [upstream provenance](UPSTREAM.md) for OpenUsage attribution.
 
 ## Questions?
 

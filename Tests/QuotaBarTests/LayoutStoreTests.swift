@@ -725,16 +725,10 @@ final class LayoutStoreTests: XCTestCase {
             "codex.credits", "codex.rateLimitResets", "codex.today", "codex.yesterday", "codex.last30"
         ])
         XCTAssertEqual(primaryByProvider["devin"], ["devin.daily", "devin.weekly", "devin.trend"])
-<<<<<<< HEAD
         XCTAssertEqual(expandedByProvider["devin"], ["devin.extra", "devin.today", "devin.yesterday", "devin.last30"])
         for id in ["devin.trend", "devin.today", "devin.yesterday", "devin.last30"] {
             XCTAssertFalse(store.isPinned(id))
         }
-=======
-        XCTAssertEqual(expandedByProvider["devin"], [
-            "devin.extra", "devin.today", "devin.yesterday", "devin.last30"
-        ])
->>>>>>> t3/complete-rust-port
         XCTAssertEqual(primaryByProvider["grok"], ["grok.weekly", "grok.trend"])
         XCTAssertEqual(expandedByProvider["grok"], [
             "grok.payAsYouGo", "grok.today", "grok.yesterday", "grok.last30"

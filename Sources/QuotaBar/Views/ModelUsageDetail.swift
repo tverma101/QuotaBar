@@ -99,13 +99,9 @@ struct ModelUsageDetail: View {
                         .lineLimit(1)
                     if !contributors.isEmpty {
                         Button {
-<<<<<<< HEAD
-                            otherExpanded.toggle()
-=======
                             withAnimation(Motion.spring) {
                                 otherExpanded.toggle()
                             }
->>>>>>> t3/complete-rust-port
                         } label: {
                             Image(systemName: otherExpanded ? "chevron.up" : "chevron.down")
                                 .font(.system(size: density.supportingPointSize - 3, weight: .semibold))
