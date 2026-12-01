@@ -277,10 +277,10 @@ enum AntigravityUsageMapper {
 
     static func line(pool: String, fraction: Double, resetTime: Date?, periodMs: Int) -> MetricLine {
         let clamped = max(0, min(1, fraction))
-        let used = (1 - clamped) * 100
+        let used = 100 - clamped * 100
         return .progress(
             label: pool,
-            used: used.rounded(), // keep whole percents so a fresh window reads 0 and "Not started" works
+            used: used,
             limit: 100,
             format: .percent,
             resetsAt: resetTime,

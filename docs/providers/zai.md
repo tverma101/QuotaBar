@@ -58,7 +58,7 @@ The Today / Yesterday / Last 30 Days tiles come from this Mac's `~/.zcode/cli/db
 count recorded input and output across models used in ZCode, including cached input once, and
 estimate cost at public API rates. This is local app usage, not the Coding Plan quota or a billing
 figure. A day with no recorded ZCode usage reads "No data" rather than a zero. They appear below
-the caret and are not pinned by default. Damaged SQLite rows are skipped with a warning so the rest of the history remains visible.
+the caret and are not pinned by default. Damaged SQLite rows are skipped with a warning and a note on the card, so the rest of the history remains visible.
 
 ## Under the hood
 

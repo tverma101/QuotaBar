@@ -71,6 +71,9 @@ else
 fi
 
 DIST_DIR="$ROOT_DIR/dist"
+if [ "$QUOTABAR_GOOGLE_PRIVATE_ACCESS" = "1" ]; then
+  DIST_DIR="$DIST_DIR/local-google"
+fi
 APP_BUNDLE="$DIST_DIR/$APP_DISPLAY.app"
 STAGING_APP_BUNDLE="$DIST_DIR/.$APP_DISPLAY.staging.$$"
 DIST_BACKUP_BUNDLE="$DIST_DIR/.$APP_DISPLAY.backup.$$"
@@ -248,6 +251,7 @@ fi
 echo "==> staging $STAGING_APP_BUNDLE"
 trash_if_present "$STAGING_APP_BUNDLE"
 mkdir -p "$APP_MACOS" "$APP_HELPERS" "$APP_RESOURCES"
+cp "$ROOT_DIR/THIRD_PARTY_NOTICES.txt" "$APP_RESOURCES/"
 if [ "$RELEASE" = "1" ]; then
   trash_if_present "$PACKAGE_SCRATCH_DIR"
   mkdir -p "$PACKAGE_SCRATCH_DIR"

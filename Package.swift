@@ -4,9 +4,12 @@ import PackageDescription
 
 // Absolute path to the Rust static library directory, so the CQuotabarCore clang target can
 // link the archive produced by script/build_rust_core.sh regardless of the checkout location.
+let privateGoogleEngine = ProcessInfo.processInfo.environment["QUOTABAR_GOOGLE_PRIVATE_ACCESS"] == "1"
+    && ProcessInfo.processInfo.environment["RELEASE"] != "1"
+let rustTargetDirectory = privateGoogleEngine ? "target/private-google" : "target"
 let rustCoreReleaseLibrary = URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent()
-    .appendingPathComponent("Rust/quotabar-core/target/release")
+    .appendingPathComponent("Rust/quotabar-core/\(rustTargetDirectory)/release")
     .path
 
 let package = Package(
@@ -33,6 +36,12 @@ let package = Package(
             publicHeadersPath: "include",
             linkerSettings: [
                 .linkedLibrary("quotabar_core"),
+                // System libraries the Rust engine needs (`cargo rustc -- --print native-static-libs`):
+                // TLS and certificate trust, the system proxy settings, and iconv.
+                .linkedFramework("Security"),
+                .linkedFramework("SystemConfiguration"),
+                .linkedFramework("CoreFoundation"),
+                .linkedLibrary("iconv"),
                 // The Rust static library is produced by script/build_rust_core.sh (run
                 // automatically by build_and_run.sh, ci.yml and script/test_suites.sh).
                 .unsafeFlags(["-L", rustCoreReleaseLibrary])

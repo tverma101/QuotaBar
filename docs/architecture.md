@@ -59,6 +59,8 @@ history window, while aggregation and pricing still run on every refresh from th
 The launch refresh serializes provider starts once, then returns to concurrent refreshes for the normal
 cadence. This preserves stale-while-revalidate display while preventing a large multi-account local
 corpus from competing with every network provider during app startup.
+Claude and Codex individual refreshes and setup checks use each card's configured account identity,
+including cards for additional accounts.
 
 ## Stores
 

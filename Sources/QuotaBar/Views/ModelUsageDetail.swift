@@ -99,7 +99,9 @@ struct ModelUsageDetail: View {
                         .lineLimit(1)
                     if !contributors.isEmpty {
                         Button {
-                            otherExpanded.toggle()
+                            withAnimation(Motion.spring) {
+                                otherExpanded.toggle()
+                            }
                         } label: {
                             Image(systemName: otherExpanded ? "chevron.up" : "chevron.down")
                                 .font(.system(size: density.supportingPointSize - 3, weight: .semibold))
