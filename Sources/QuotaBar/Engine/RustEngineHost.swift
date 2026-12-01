@@ -4,7 +4,7 @@ import Synchronization
 
 /// Supplies platform services to Rust on its worker threads.
 enum RustEngineHost {
-    private static let environment = ProcessEnvironmentReader()
+    static let environment: any EnvironmentReading = QuotaBarEnvironmentReader()
     private static let keychain = SecurityKeychainAccessor()
     private static let refreshes = Mutex<[UInt64: Refresh]>([:])
     private static let claudeDesktopKeyCache = Mutex<SafeStorageKeyCache?>(nil)
@@ -42,7 +42,8 @@ enum RustEngineHost {
     static func handle(
         _ request: Data,
         keychain: any KeychainAccessing = keychain,
-        claudeKeyCache: SafeStorageKeyCache? = claudeDesktopKeyCache.withLock { $0 }
+        claudeKeyCache: SafeStorageKeyCache? = claudeDesktopKeyCache.withLock { $0 },
+        environment: any EnvironmentReading = environment
     ) -> String? {
         do {
             let envelope = try JSONDecoder().decode(Request.self, from: request)

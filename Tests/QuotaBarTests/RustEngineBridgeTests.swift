@@ -4,6 +4,31 @@ import XCTest
 /// The Swift side of the Rust engine bridge. Provider behavior itself is tested in Rust
 /// (`Rust/quotabar-engine`, `cargo test`); these tests pin the JSON contract and the C ABI round trip.
 final class RustEngineBridgeTests: XCTestCase {
+    func testEngineHostUsesTheQuotaBarEnvironmentBoundary() {
+        XCTAssertTrue(
+            RustEngineHost.environment is QuotaBarEnvironmentReader,
+            "the engine host must keep Orca-managed CODEX_HOME values out of the default account path"
+        )
+    }
+
+    func testEngineHostEnvironmentRequestHonorsTheQuotaBarBoundary() throws {
+        func decoded(_ response: String?) throws -> Any {
+            let data = Data(try XCTUnwrap(response).utf8)
+            return try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
+        }
+
+        let request = Data(#"{"method":"env","params":{"name":"CODEX_HOME"}}"#.utf8)
+        let orcaHome = "/Users/dev/Library/Application Support/orca/codex-runtime-home/home"
+        let filtered = QuotaBarEnvironmentReader(base: FakeEnvironment(["CODEX_HOME": orcaHome]))
+        let custom = QuotaBarEnvironmentReader(base: FakeEnvironment(["CODEX_HOME": "/tmp/custom-codex"]))
+
+        XCTAssertTrue(try decoded(RustEngineHost.handle(request, environment: filtered)) is NSNull)
+        XCTAssertEqual(
+            try decoded(RustEngineHost.handle(request, environment: custom)) as? String,
+            "/tmp/custom-codex"
+        )
+    }
+
     /// Exactly what the engine emits for a successful Devin refresh (see the Rust test
     /// `snapshot_serializes_like_swift`).
     private let devinSnapshotJSON = """

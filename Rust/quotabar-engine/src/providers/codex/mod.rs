@@ -201,10 +201,7 @@ impl CodexProvider {
                 .map(|h| paths::expand_home(h))
                 .collect()
         } else {
-            match std::env::var("CODEX_HOME")
-                .ok()
-                .filter(|v| !v.trim().is_empty())
-            {
+            match crate::host::env_var("CODEX_HOME").filter(|v| !v.trim().is_empty()) {
                 Some(value) => value
                     .split(',')
                     .map(str::trim)
@@ -832,6 +829,42 @@ mod tests {
             provider.resolved_identity(&info, &config).as_deref(),
             Some("acct")
         );
+    }
+
+    struct CodexHomeEnvHost;
+
+    impl crate::host::Host for CodexHomeEnvHost {
+        fn log(&self, _level: crate::host::LogLevel, _tag: &str, _message: &str) {}
+
+        fn log_level(&self) -> crate::host::LogLevel {
+            crate::host::LogLevel::Error
+        }
+
+        fn secure_read(
+            &self,
+            _request: &crate::host::SecureReadRequest,
+        ) -> crate::host::SecureReadOutcome {
+            crate::host::SecureReadOutcome::NotFound
+        }
+
+        fn env_var(&self, name: &str) -> Option<String> {
+            (name == "CODEX_HOME").then(|| "/tmp/host-login-shell-codex".to_string())
+        }
+    }
+
+    #[test]
+    fn default_log_homes_use_the_host_environment() {
+        crate::host::with_test_host(Arc::new(CodexHomeEnvHost), || {
+            let provider = CodexProvider::new(
+                http::mock::MockClient::new(Vec::new()),
+                PathBuf::from("/tmp/process-home"),
+            );
+            let config = CodexConfig::from_value(None);
+            assert_eq!(
+                provider.log_homes(&config),
+                vec![PathBuf::from("/tmp/host-login-shell-codex")]
+            );
+        });
     }
 
     #[test]
