@@ -669,6 +669,7 @@ mod tests {
     fn cancel_stops_an_in_flight_batch_and_omits_cancelled_members() {
         struct SlowProvider {
             info: ProviderInfo,
+            started: Arc<AtomicBool>,
             saw_cancel: Arc<AtomicBool>,
         }
         impl ProviderRuntime for SlowProvider {
@@ -679,6 +680,7 @@ mod tests {
                 true
             }
             fn refresh(&self, ctx: &RefreshContext) -> ProviderSnapshot {
+                self.started.store(true, Ordering::SeqCst);
                 let started = Instant::now();
                 while started.elapsed() < Duration::from_secs(2) {
                     if ctx.is_cancelled() {
@@ -690,12 +692,14 @@ mod tests {
                 ProviderSnapshot::new(&self.info, None, vec![], ctx.now)
             }
         }
+        let started = Arc::new(AtomicBool::new(false));
         let saw_cancel = Arc::new(AtomicBool::new(false));
         let engine = Arc::new(Engine::new(vec![Arc::new(SlowProvider {
             info: ProviderInfo {
                 id: "claude".into(),
                 display_name: "Claude".into(),
             },
+            started: started.clone(),
             saw_cancel: saw_cancel.clone(),
         })]));
         let worker_engine = engine.clone();
@@ -712,7 +716,14 @@ mod tests {
                 .to_string(),
             )
         });
-        std::thread::sleep(Duration::from_millis(30));
+        let wait_started = Instant::now();
+        while !started.load(Ordering::SeqCst) && wait_started.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(
+            started.load(Ordering::SeqCst),
+            "the batch provider must start before cancellation is exercised"
+        );
         assert!(engine.cancel(99));
         let reply: Value = serde_json::from_str(&worker.join().unwrap()).unwrap();
         assert!(reply["ok"]["snapshots"].as_object().unwrap().is_empty());
