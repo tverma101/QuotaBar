@@ -687,7 +687,7 @@ final class WidgetDataStore {
         }
         if ProviderRefreshContext.scope.suppressesLiveQuota, !providerIDs.isEmpty {
             let foldProviders = providerIDs.reduce(into: [String: Provider]()) { partial, id in
-                if let runtime = providersByID[id], runtime.provider.id != "freebuff" { partial[id] = runtime.provider }
+                if let provider = providersByID[id]?.provider { partial[id] = provider }
             }
             // Both fold scopes map to the accounting failure domain only, so one key covers them.
             let prefetchTime = now()
@@ -737,7 +737,7 @@ final class WidgetDataStore {
                 prefetchedFoldIdentityKeys = fetched.identityKeys
                 AppLog.info(
                     .refresh,
-                    "engine batch folded \(fetched.snapshots.count)/\(staleIDs.count) stale providers (of \(foldProviders.count) enabled)"
+                    "batched scan worker folded \(fetched.snapshots.count)/\(staleIDs.count) stale providers (of \(foldProviders.count) enabled)"
                 )
                 // Reservations deliberately stay in place: each member's chunk task releases its
                 // own before performRefresh, and the batch defer above covers members that never

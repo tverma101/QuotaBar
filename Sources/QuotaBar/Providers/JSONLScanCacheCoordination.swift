@@ -330,7 +330,13 @@ enum PersistentJSONLScanCaches {
     /// caches only when the process crosses its unload ceiling. These append caches are capped,
     /// and keeping them warm avoids reparsing unchanged session history between provider cards.
     static func unloadAfterHeavyProvider(providerID: String) async {
-        if ProcessMemoryBudget.isOverSoftUnloadCeiling {
+        // A scan worker's heap is reclaimed wholesale when the child exits. Keep its capped parse
+        // caches warm between serialized providers instead of unloading and rebuilding them during
+        // the same fold; still flush their durable increments so a later child crash loses nothing.
+        let isScanWorker = ProcessInfo.processInfo.environment["QUOTABAR_IN_SCAN_WORKER"] != nil
+        if isScanWorker {
+            await flushPendingWrites()
+        } else if ProcessMemoryBudget.isOverSoftUnloadCeiling {
             await flushPendingWrites()
             ProcessMemoryBudget.noteSoftLimitUnload()
             CodexLogUsageScanner.unloadSharedTailCacheItems()

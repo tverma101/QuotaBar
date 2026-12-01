@@ -74,9 +74,11 @@ Shared engine infrastructure:
 - In-process zstd decoding for compressed Codex archives.
 - Model pricing catalogs, resolution, and spend imputation.
 - Accounting folds, spend tiles, day buckets, and presentation rows.
-- The engine's `refreshBatch` is the production local/accounting fold path; the old Swift child-process
-  design is retired. If a batch member is missing or the batch itself fails, the store falls back to
-  that provider's ordinary Rust-backed runtime refresh.
+- Production local/accounting folds run inside a short-lived scan-worker child. The child uses the
+  same Rust-backed provider runtimes and shared disk caches, while process exit reclaims transient
+  parse memory that a long-lived allocator cannot reliably return. The engine's `refreshBatch` remains
+  the lower-level batched-fold API and test path; if a worker member is missing or the worker cannot
+  run, the store falls back to that provider's ordinary Rust-backed runtime refresh.
 
 Swift owns the UI, account discovery and identity selection, the Keychain/environment host
 callbacks, and iCloud history reconciliation. Freebuff keeps its receipt and model-identity
@@ -159,8 +161,8 @@ script/measure_backend_efficiency.sh
 prints the refresh hot path, end to end:
 
 - `BENCH batch_all_providers` — all providers through `refreshBatch`, cold and warm, with total
-  allocations and allocated bytes from a counting allocator. The `localAccounting` line is the
-  fold-only accounting pass.
+  allocations and allocated bytes from a counting allocator. The `localAccounting` line measures the
+  same fold work the scan worker performs one provider at a time in production.
 - `BENCH opencode_scan` — a synthetic 100k-row OpenCode SQLite database, cold (cache cleared) and
   warm, so the parsed-row cache's effect is visible.
 - `BENCH c_abi_large_reply` — an 8 MiB SQLite reply through the C ABI, plus the extra copy the old

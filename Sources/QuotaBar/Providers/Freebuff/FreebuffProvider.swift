@@ -99,6 +99,11 @@ final class FreebuffProvider: ProviderRuntime {
 
     func refresh() async -> ProviderSnapshot {
         guard !Task.isCancelled else { return cancelledRefreshSnapshot(provider: provider) }
+        if ProviderRefreshContext.scope.suppressesLiveQuota {
+            return await ScanWorkerClient.shared.foldOnlySnapshot(provider: provider) {
+                await self.refreshInProcess()
+            }
+        }
         return await refreshInProcess()
     }
 
