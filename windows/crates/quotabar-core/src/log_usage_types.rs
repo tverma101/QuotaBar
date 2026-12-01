@@ -9,8 +9,12 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 /// SIMD-accelerated byte substring search used to cheaply reject irrelevant log lines.
+pub fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    memchr::memmem::find(haystack, needle)
+}
+
 pub fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
-    memchr::memmem::find(haystack, needle).is_some()
+    find_bytes(haystack, needle).is_some()
 }
 
 /// Invoke `line` for every complete or final unterminated line without allocating a
@@ -125,6 +129,56 @@ pub fn usage_file_fingerprint(path: &Path, size: u64) -> u64 {
         }
     }
     hasher.finish()
+}
+
+
+/// Whole-scan memo for providers whose output is deterministic for an exact set of
+/// fingerprinted input files. Rows are small (one per day), while input events can number
+/// in the hundreds of thousands, so cloning rows is far cheaper than re-folding events.
+pub struct ScanResultCache {
+    key: String,
+    rows: Vec<DailyUsageRow>,
+}
+
+impl ScanResultCache {
+    pub fn lookup(cache: &Mutex<Option<ScanResultCache>>, key: &str) -> Option<Vec<DailyUsageRow>> {
+        let guard = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.as_ref().filter(|cached| cached.key == key).map(|cached| cached.rows.clone())
+    }
+
+    pub fn store(cache: &Mutex<Option<ScanResultCache>>, key: String, rows: &[DailyUsageRow]) {
+        *cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Self {
+            key,
+            rows: rows.to_vec(),
+        });
+    }
+}
+
+pub fn usage_scan_result_key(
+    since: chrono::DateTime<chrono::Utc>,
+    pricing_revision: u64,
+    file_tokens: impl Iterator<Item = String>,
+) -> String {
+    // Rows are grouped by local calendar day. Including the active offset prevents a
+    // long-running process from reusing rows after the machine crosses time zones.
+    let local_offset = chrono::Local::now().offset().local_minus_utc();
+    format!(
+        "{}:{}:{}:{}",
+        since.timestamp_micros(),
+        pricing_revision,
+        local_offset,
+        file_tokens.collect::<Vec<_>>().join("|")
+    )
+}
+
+pub fn usage_scan_file_token(path: &Path, size: u64, mtime: SystemTime) -> String {
+    format!(
+        "{}:{}:{:?}:{:x}",
+        path.to_string_lossy(),
+        size,
+        mtime,
+        usage_file_fingerprint(path, size)
+    )
 }
 
 pub struct UsageFileCache<T> {

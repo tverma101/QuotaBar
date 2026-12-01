@@ -4,7 +4,7 @@ use crate::log_usage_types::{
     DailyUsageRow, LogScanStatus, ModelDayUsage, TokenBreakdown, cap_log_files_by_mtime,
     expand_tilde, host_query_response, local_day_key_from_offset, merge_daily_rows,
     since_local_midnight, warn_unreadable_usage_file, UsageFileCache, USAGE_FILE_CACHE_MAX_FILES,
-    contains_bytes,
+    ScanResultCache, contains_bytes, usage_scan_file_token, usage_scan_result_key,
 };
 use crate::model_pricing::{ModelPricing, default_pricing};
 use chrono::{DateTime, NaiveDate, Utc};
@@ -17,6 +17,7 @@ use std::sync::Mutex;
 use std::time::SystemTime;
 
 static FILE_CACHE: Mutex<Option<UsageFileCache<ClaudeEntry>>> = Mutex::new(None);
+static SCAN_RESULT_CACHE: Mutex<Option<ScanResultCache>> = Mutex::new(None);
 
 
 #[derive(Clone)]
@@ -88,6 +89,16 @@ fn scan_roots(roots: &[PathBuf], since: DateTime<Utc>, pricing: &ModelPricing) -
     if files.is_empty() {
         return None;
     }
+    let result_key = usage_scan_result_key(
+        since,
+        pricing.revision(),
+        files.iter().filter(|file| !file_mtime_before(&file.mtime, since)).map(|file| {
+            usage_scan_file_token(&file.path, file.size, file.mtime)
+        }),
+    );
+    if let Some(rows) = ScanResultCache::lookup(&SCAN_RESULT_CACHE, &result_key) {
+        return Some(rows);
+    }
     let mut entries = Vec::new();
     if let Ok(mut guard) = FILE_CACHE.lock() {
         let cache = guard.get_or_insert_with(UsageFileCache::default);
@@ -113,7 +124,9 @@ fn scan_roots(roots: &[PathBuf], since: DateTime<Utc>, pricing: &ModelPricing) -
             USAGE_FILE_CACHE_MAX_FILES,
         );
     }
-    Some(aggregate(&dedup(entries), since, pricing))
+    let rows = aggregate(&dedup(entries), since, pricing);
+    ScanResultCache::store(&SCAN_RESULT_CACHE, result_key, &rows);
+    Some(rows)
 }
 
 
@@ -664,6 +677,40 @@ mod tests {
         let rows = scan(1, Some(&tmp.path().to_string_lossy()), default_pricing()).unwrap();
         assert!(!rows.is_empty());
         assert!(rows[0].total_tokens >= 150);
+    }
+
+    #[test]
+    fn scan_result_cache_reuses_rows_and_fingerprint_catches_same_size_same_mtime_rewrite() {
+        let tmp = TempDir::new().unwrap();
+        let projects = tmp.path().join("projects").join("demo");
+        fs::create_dir_all(&projects).unwrap();
+        let log = projects.join("sess.jsonl");
+        let write_line = |input: i32, id: &str| {
+            format!(
+                r#"{{"timestamp":"{}","message":{{"id":"{}","model":"claude-sonnet-4-20250514","usage":{{"input_tokens":{},"output_tokens":50}}}},"requestId":"{}","version":"1.0.0"}}"#,
+                Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                id,
+                input,
+                id
+            )
+        };
+        fs::write(&log, format!("{}
+", write_line(100, "m1"))).unwrap();
+        let home = tmp.path().to_string_lossy().to_string();
+        let first = scan(1, Some(&home), default_pricing()).unwrap();
+        assert_eq!(first[0].total_tokens, 150);
+        let second = scan(1, Some(&home), default_pricing()).unwrap();
+        assert_eq!(second[0].total_tokens, 150);
+
+        let original_mtime = fs::metadata(&log).unwrap().modified().unwrap();
+        let rewritten = format!("{}
+", write_line(200, "m1"));
+        assert_eq!(rewritten.len(), fs::metadata(&log).unwrap().len() as usize);
+        fs::write(&log, rewritten).unwrap();
+        fs::File::options().write(true).open(&log).unwrap().set_modified(original_mtime).unwrap();
+        assert_eq!(fs::metadata(&log).unwrap().modified().unwrap(), original_mtime);
+        let third = scan(1, Some(&home), default_pricing()).unwrap();
+        assert_eq!(third[0].total_tokens, 250);
     }
 
     #[test]

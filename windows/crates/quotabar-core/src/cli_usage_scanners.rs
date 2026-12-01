@@ -6,9 +6,9 @@
 
 use crate::claude_usage_scanner::parse_iso_timestamp;
 use crate::log_usage_types::{
-    DailyUsageRow, LogScanStatus, ModelDayUsage, TokenBreakdown, UsageFileCache,
+    DailyUsageRow, LogScanStatus, ModelDayUsage, ScanResultCache, TokenBreakdown, UsageFileCache,
     USAGE_FILE_CACHE_MAX_FILES, bounded_token_count, cap_log_files_by_mtime, contains_bytes,
-    expand_tilde, for_each_line, since_local_midnight,
+    expand_tilde, for_each_line, since_local_midnight, usage_scan_file_token, usage_scan_result_key,
     warn_unreadable_usage_file,
 };
 use crate::model_pricing::{ModelPricing, default_pricing};
@@ -31,12 +31,9 @@ static KIMI_WIRE_CACHE: Mutex<Option<UsageFileCache<UsageEntry>>> = Mutex::new(N
 static COPILOT_SESSION_CACHE: Mutex<Option<UsageFileCache<CopilotSessionParsed>>> = Mutex::new(None);
 static COPILOT_OTEL_CACHE: Mutex<Option<UsageFileCache<CopilotOtelCandidate>>> = Mutex::new(None);
 
-struct CachedScanResult {
-    key: String,
-    rows: Vec<DailyUsageRow>,
-}
-
-static AMP_SCAN_RESULT_CACHE: Mutex<Option<CachedScanResult>> = Mutex::new(None);
+static AMP_SCAN_RESULT_CACHE: Mutex<Option<ScanResultCache>> = Mutex::new(None);
+static KIMI_SCAN_RESULT_CACHE: Mutex<Option<ScanResultCache>> = Mutex::new(None);
+static COPILOT_SCAN_RESULT_CACHE: Mutex<Option<ScanResultCache>> = Mutex::new(None);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LocalCliProvider {
@@ -374,6 +371,14 @@ fn build_tokens(
         is_fast: false,
     };
     (breakdown.total_tokens() > 0).then_some(breakdown)
+}
+
+fn scan_result_key(
+    since: DateTime<Utc>,
+    pricing: &ModelPricing,
+    file_tokens: impl Iterator<Item = String>,
+) -> String {
+    usage_scan_result_key(since, pricing.revision(), file_tokens)
 }
 
 fn aggregate_entries<'a>(
@@ -948,32 +953,15 @@ pub(crate) fn scan_amp(
     }
     cap_log_files_by_mtime(&mut files, |f| f.mtime, |f| f.size);
 
-    let result_key = format!(
-        "{}:{}:{}",
-        since.timestamp_micros(),
-        pricing.revision(),
-        files
-            .iter()
-            .filter(|file| !file_mtime_before(&file.mtime, since))
-            .map(|file| format!(
-                "{}:{}:{:?}:{:x}",
-                file.path.to_string_lossy(),
-                file.size,
-                file.mtime,
-                crate::log_usage_types::usage_file_fingerprint(&file.path, file.size)
-            ))
-            .collect::<Vec<_>>()
-            .join("|")
+    let result_key = scan_result_key(
+        since,
+        pricing,
+        files.iter().filter(|file| !file_mtime_before(&file.mtime, since)).map(|file| {
+            usage_scan_file_token(&file.path, file.size, file.mtime)
+        }),
     );
-    {
-        let guard = AMP_SCAN_RESULT_CACHE
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(cached) = guard.as_ref() {
-            if cached.key == result_key {
-                return cached.rows.clone();
-            }
-        }
+    if let Some(rows) = ScanResultCache::lookup(&AMP_SCAN_RESULT_CACHE, &result_key) {
+        return rows;
     }
 
     let mut cached_entry_files = Vec::new();
@@ -1003,12 +991,7 @@ pub(crate) fn scan_amp(
         since,
         pricing,
     );
-    *AMP_SCAN_RESULT_CACHE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(CachedScanResult {
-        key: result_key,
-        rows: rows.clone(),
-    });
+    ScanResultCache::store(&AMP_SCAN_RESULT_CACHE, result_key, &rows);
     rows
 }
 
@@ -1163,6 +1146,22 @@ pub(crate) fn scan_kimi(
     }
     cap_log_files_by_mtime(&mut files_with_model, |x| x.0.mtime, |x| x.0.size);
 
+    let result_key = scan_result_key(
+        since,
+        pricing,
+        files_with_model
+            .iter()
+            .filter(|(file, _)| !file_mtime_before(&file.mtime, since))
+            .map(|(file, default_model)| format!(
+                "{}=>{}",
+                usage_scan_file_token(&file.path, file.size, file.mtime),
+                default_model
+            )),
+    );
+    if let Some(rows) = ScanResultCache::lookup(&KIMI_SCAN_RESULT_CACHE, &result_key) {
+        return rows;
+    }
+
     let mut cached_entry_files = Vec::new();
     let mut guard = KIMI_WIRE_CACHE
         .lock()
@@ -1186,11 +1185,13 @@ pub(crate) fn scan_kimi(
         USAGE_FILE_CACHE_MAX_FILES,
     );
     drop(guard);
-    aggregate_entries(
+    let rows = aggregate_entries(
         cached_entry_files.iter().flat_map(|entries| entries.iter()),
         since,
         pricing,
-    )
+    );
+    ScanResultCache::store(&KIMI_SCAN_RESULT_CACHE, result_key, &rows);
+    rows
 }
 
 // ---------------------------------------------------------------------------
@@ -1513,6 +1514,26 @@ pub(crate) fn scan_copilot(
     since: DateTime<Utc>,
     pricing: &ModelPricing,
 ) -> Vec<DailyUsageRow> {
+    let result_key = scan_result_key(
+        since,
+        pricing,
+        sources
+            .session_files
+            .iter()
+            .filter(|file| !file_mtime_before(&file.mtime, since))
+            .map(|file| format!("s:{}", usage_scan_file_token(&file.path, file.size, file.mtime)))
+            .chain(
+                sources
+                    .otel_files
+                    .iter()
+                    .filter(|file| !file_mtime_before(&file.mtime, since))
+                    .map(|file| format!("o:{}", usage_scan_file_token(&file.path, file.size, file.mtime))),
+            ),
+    );
+    if let Some(rows) = ScanResultCache::lookup(&COPILOT_SCAN_RESULT_CACHE, &result_key) {
+        return rows;
+    }
+
     let mut session_entry_files = Vec::new();
     let mut covered_response_ids = HashSet::new();
     let mut covered_service_request_ids = HashSet::new();
@@ -1614,7 +1635,9 @@ pub(crate) fn scan_copilot(
             }
             Some(&candidate.entry)
         });
-    aggregate_entries(session_entries.chain(otel_entries), since, pricing)
+    let rows = aggregate_entries(session_entries.chain(otel_entries), since, pricing);
+    ScanResultCache::store(&COPILOT_SCAN_RESULT_CACHE, result_key, &rows);
+    rows
 }
 
 #[cfg(test)]

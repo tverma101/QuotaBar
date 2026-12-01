@@ -5,7 +5,7 @@ use crate::claude_usage_scanner::parse_iso_timestamp;
 use crate::log_usage_types::{
     DailyUsageRow, LogScanStatus, ModelDayUsage, TokenBreakdown, cap_log_files_by_mtime,
     expand_tilde, host_query_response, local_day_key_from_offset, since_local_midnight,
-    warn_unreadable_usage_file, UsageFileCache, USAGE_FILE_CACHE_MAX_FILES,
+    warn_unreadable_usage_file, usage_scan_file_token, usage_scan_result_key, ScanResultCache, UsageFileCache, USAGE_FILE_CACHE_MAX_FILES,
 };
 use crate::model_pricing::{ModelPricing, default_pricing};
 use chrono::{DateTime, NaiveDate, Utc};
@@ -23,6 +23,7 @@ const COST_TICKS_PER_USD: f64 = 10_000_000_000.0;
 
 
 static FILE_CACHE: Mutex<Option<UsageFileCache<Entry>>> = Mutex::new(None);
+static SCAN_RESULT_CACHE: Mutex<Option<ScanResultCache>> = Mutex::new(None);
 
 #[derive(Clone)]
 struct Entry {
@@ -91,6 +92,16 @@ fn scan(
     if files.is_empty() {
         return None;
     }
+    let result_key = usage_scan_result_key(
+        since,
+        pricing.revision(),
+        files.iter().filter(|file| !file_mtime_before(&file.mtime, since)).map(|file| {
+            usage_scan_file_token(&file.path, file.size, file.mtime)
+        }),
+    );
+    if let Some(rows) = ScanResultCache::lookup(&SCAN_RESULT_CACHE, &result_key) {
+        return Some(rows);
+    }
     let mut parsed_entries = Vec::new();
     if let Ok(mut guard) = FILE_CACHE.lock() {
         let cache = guard.get_or_insert_with(UsageFileCache::default);
@@ -116,7 +127,9 @@ fn scan(
     let entries = parsed_entries
         .into_iter()
         .filter(|entry| entry.timestamp >= since);
-    Some(aggregate(dedup(entries), pricing))
+    let rows = aggregate(dedup(entries), pricing);
+    ScanResultCache::store(&SCAN_RESULT_CACHE, result_key, &rows);
+    Some(rows)
 }
 
 fn grok_home(home_path: Option<&str>) -> PathBuf {

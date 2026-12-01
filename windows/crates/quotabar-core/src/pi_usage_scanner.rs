@@ -3,8 +3,8 @@
 
 use crate::claude_usage_scanner::parse_iso_timestamp;
 use crate::log_usage_types::{
-    DailyUsageRow, ModelDayUsage, TokenBreakdown, cap_log_files_by_mtime, expand_tilde,
-    local_day_key_from_offset, since_local_midnight, warn_unreadable_usage_file, UsageFileCache,
+    DailyUsageRow, ModelDayUsage, TokenBreakdown, cap_log_files_by_mtime, contains_bytes, expand_tilde,
+    local_day_key_from_offset, since_local_midnight, warn_unreadable_usage_file, UsageFileCache, ScanResultCache, usage_scan_file_token, usage_scan_result_key,
     USAGE_FILE_CACHE_MAX_FILES,
 };
 use crate::model_pricing::{ModelPricing, default_pricing};
@@ -19,6 +19,7 @@ use std::time::SystemTime;
 
 
 static FILE_CACHE: Mutex<Option<UsageFileCache<Entry>>> = Mutex::new(None);
+static SCAN_RESULT_CACHE: Mutex<Option<ScanResultCache>> = Mutex::new(None);
 
 #[derive(Clone)]
 struct Entry {
@@ -101,6 +102,20 @@ fn scan(card_id: &str, days_back: i32, pricing: &ModelPricing) -> Option<Vec<Dai
         return None;
     }
     let since = since_local_midnight(days_back);
+    let result_key = format!(
+        "{}:{}",
+        card_id,
+        usage_scan_result_key(
+            since,
+            pricing.revision(),
+            files.iter().filter(|file| !file_mtime_before(&file.mtime, since)).map(|file| {
+                usage_scan_file_token(&file.path, file.size, file.mtime)
+            }),
+        )
+    );
+    if let Some(rows) = ScanResultCache::lookup(&SCAN_RESULT_CACHE, &result_key) {
+        return Some(rows);
+    }
     let mut entries = Vec::new();
     if let Ok(mut guard) = FILE_CACHE.lock() {
         let cache = guard.get_or_insert_with(UsageFileCache::default);
@@ -126,7 +141,9 @@ fn scan(card_id: &str, days_back: i32, pricing: &ModelPricing) -> Option<Vec<Dai
             USAGE_FILE_CACHE_MAX_FILES,
         );
     }
-    Some(aggregate(&dedup(entries), card_id, since, pricing))
+    let rows = aggregate(&dedup(entries), card_id, since, pricing);
+    ScanResultCache::store(&SCAN_RESULT_CACHE, result_key, &rows);
+    Some(rows)
 }
 
 fn jsonl_files(dir: &Path) -> Vec<DiscoveredFile> {
@@ -187,7 +204,7 @@ fn parse_file(path: &Path) -> Vec<Entry> {
                 return vec![];
             }
         }
-        if line.windows(marker.len()).any(|w| w == marker) {
+        if contains_bytes(&line, marker) {
             if let Some(entry) = parse_line(&line) {
                 entries.push(entry);
             }

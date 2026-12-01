@@ -11,6 +11,37 @@ use std::time::{Duration, Instant};
 
 const PROBE_TIMEOUT_SECS: u64 = 30;
 
+thread_local! {
+    // Probe workers process several providers on the same blocking thread. A fresh
+    // QuickJS Context still isolates each provider run, while reusing the worker's
+    // Runtime avoids paying runtime construction cost for every account refresh.
+    static PROBE_RUNTIME: RefCell<Option<(Runtime, u32)>> = const { RefCell::new(None) };
+}
+
+const PROBE_RUNTIME_REUSE_LIMIT: u32 = 64;
+
+
+fn reset_cached_probe_runtime() {
+    PROBE_RUNTIME.with(|cached| {
+        *cached.borrow_mut() = None;
+    });
+}
+
+fn cached_probe_runtime() -> Option<Runtime> {
+    PROBE_RUNTIME.with(|cached| {
+        let mut cached = cached.borrow_mut();
+        if let Some((runtime, uses)) = cached.as_mut() {
+            if *uses < PROBE_RUNTIME_REUSE_LIMIT {
+                *uses += 1;
+                return Some(runtime.clone());
+            }
+        }
+        let runtime = Runtime::new().ok()?;
+        *cached = Some((runtime.clone(), 1));
+        Some(runtime)
+    })
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ProgressFormat {
@@ -229,15 +260,27 @@ fn run_probe_with_account_timeout(
         .unwrap_or_else(Instant::now);
     let deadline = host_api::ProbeDeadline::at(deadline_at);
 
-    let rt = match Runtime::new() {
-        Ok(rt) => rt,
-        Err(_) => return fallback,
+    let rt = match cached_probe_runtime() {
+        Some(rt) => rt,
+        None => return fallback,
     };
     rt.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline_at)));
 
-    let ctx = match Context::full(&rt) {
-        Ok(ctx) => ctx,
-        Err(_) => return fallback,
+    let (_rt, ctx) = match Context::full(&rt) {
+        Ok(ctx) => (rt, ctx),
+        Err(_) => {
+            reset_cached_probe_runtime();
+            let rt = match Runtime::new() {
+                Ok(rt) => rt,
+                Err(_) => return fallback,
+            };
+            rt.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline_at)));
+            let ctx = match Context::full(&rt) {
+                Ok(ctx) => ctx,
+                Err(_) => return fallback,
+            };
+            (rt, ctx)
+        }
     };
 
     let base_plugin_id = account
@@ -1668,6 +1711,32 @@ mod tests {
                 MetricLine::Text { label, value, .. } if label == "Data source" && value == "Mock (QuotaBar dev)"
             )));
             assert!(!output.lines.iter().any(|line| matches!(line, MetricLine::Badge { label, .. } if label == "Error")));
+        }
+    }
+
+    #[test]
+    fn reused_probe_runtime_keeps_quickjs_contexts_isolated() {
+        let script = r#"
+            const leaked = globalThis.__quotabar_reuse_probe_marker === true;
+            globalThis.__quotabar_reuse_probe_marker = true;
+            globalThis.__openusage_plugin = {
+                probe() {
+                    return { lines: [{ type: "text", label: "State", value: leaked ? "leaked" : "clean" }] };
+                }
+            };
+        "#;
+        let plugin = test_plugin_with_id("runtime-reuse", "Runtime Reuse", script);
+        let dir = temp_app_dir("runtime-reuse-isolation");
+        for iteration in 0..4 {
+            let output = run_probe(&plugin, &dir, "test");
+            assert!(
+                output.lines.iter().any(|line| matches!(
+                    line,
+                    MetricLine::Text { label, value, .. } if label == "State" && value == "clean"
+                )),
+                "iteration {iteration} leaked context state: {:?}",
+                output.lines
+            );
         }
     }
 
