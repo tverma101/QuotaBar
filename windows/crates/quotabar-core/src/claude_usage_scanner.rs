@@ -99,7 +99,7 @@ fn scan_roots(roots: &[PathBuf], since: DateTime<Utc>, pricing: &ModelPricing) -
     if let Some(rows) = ScanResultCache::lookup(&SCAN_RESULT_CACHE, &result_key) {
         return Some(rows);
     }
-    let mut entries = Vec::new();
+    let mut cached_entry_files = Vec::new();
     if let Ok(mut guard) = FILE_CACHE.lock() {
         let cache = guard.get_or_insert_with(UsageFileCache::default);
         let mut scanned_paths = HashSet::new();
@@ -111,12 +111,7 @@ fn scan_roots(roots: &[PathBuf], since: DateTime<Utc>, pricing: &ModelPricing) -
             let file_entries = cache.get_or_parse(&file.path, file.size, file.mtime, || {
                 parse_file(&file.path)
             });
-            entries.extend(
-                file_entries
-                    .iter()
-                    .filter(|entry| entry.timestamp >= since)
-                    .cloned(),
-            );
+            cached_entry_files.push(file_entries);
         }
         cache.finish_scan(
             &scanned_paths,
@@ -124,7 +119,10 @@ fn scan_roots(roots: &[PathBuf], since: DateTime<Utc>, pricing: &ModelPricing) -
             USAGE_FILE_CACHE_MAX_FILES,
         );
     }
-    let rows = aggregate(&dedup(entries), since, pricing);
+    let entries = cached_entry_files
+        .iter()
+        .flat_map(|entries| entries.iter().filter(|entry| entry.timestamp >= since));
+    let rows = aggregate(dedup(entries), since, pricing);
     ScanResultCache::store(&SCAN_RESULT_CACHE, result_key, &rows);
     Some(rows)
 }
@@ -474,28 +472,28 @@ pub fn parse_iso_timestamp(raw: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(raw).ok().map(|dt| dt.with_timezone(&Utc))
 }
 
-#[derive(Hash, PartialEq, Eq)]
-struct ExactKey {
-    message_id: String,
-    request_id: Option<String>,
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+struct ExactKey<'a> {
+    message_id: &'a str,
+    request_id: Option<&'a str>,
 }
 
-fn dedup(entries: Vec<ClaudeEntry>) -> Vec<ClaudeEntry> {
+fn dedup<'a>(entries: impl IntoIterator<Item = &'a ClaudeEntry>) -> Vec<&'a ClaudeEntry> {
     let mut deduped = Vec::new();
-    let mut exact_index: HashMap<ExactKey, usize> = HashMap::new();
-    let mut message_index: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut exact_index: HashMap<ExactKey<'a>, usize> = HashMap::new();
+    let mut message_index: HashMap<&'a str, Vec<usize>> = HashMap::new();
 
     for entry in entries {
-        let Some(message_id) = entry.message_id.clone() else {
+        let Some(message_id) = entry.message_id.as_deref() else {
             deduped.push(entry);
             continue;
         };
         let key = ExactKey {
-            message_id: message_id.clone(),
-            request_id: entry.request_id.clone(),
+            message_id,
+            request_id: entry.request_id.as_deref(),
         };
         let collision = exact_index.get(&key).copied().or_else(|| {
-            message_index.get(&message_id).and_then(|indices| {
+            message_index.get(message_id).and_then(|indices| {
                 indices.iter().copied().find(|&idx| {
                     entry.is_sidechain || deduped[idx].is_sidechain
                 })
@@ -503,12 +501,12 @@ fn dedup(entries: Vec<ClaudeEntry>) -> Vec<ClaudeEntry> {
         });
 
         if let Some(index) = collision {
-            if should_replace(&entry, &deduped[index]) {
-                let old = &deduped[index];
-                if let Some(old_id) = &old.message_id {
+            if should_replace(entry, deduped[index]) {
+                let old = deduped[index];
+                if let Some(old_id) = old.message_id.as_deref() {
                     exact_index.remove(&ExactKey {
-                        message_id: old_id.clone(),
-                        request_id: old.request_id.clone(),
+                        message_id: old_id,
+                        request_id: old.request_id.as_deref(),
                     });
                 }
                 deduped[index] = entry;
@@ -543,7 +541,7 @@ fn total_tokens(tokens: &TokenBreakdown) -> i32 {
         .fold(0, i32::saturating_add)
 }
 
-fn aggregate(entries: &[ClaudeEntry], since: DateTime<Utc>, pricing: &ModelPricing) -> Vec<DailyUsageRow> {
+fn aggregate<'a>(entries: impl IntoIterator<Item = &'a ClaudeEntry>, since: DateTime<Utc>, pricing: &ModelPricing) -> Vec<DailyUsageRow> {
     let mut by_day: BTreeMap<String, DailyUsageRow> = BTreeMap::new();
 
     for entry in entries {

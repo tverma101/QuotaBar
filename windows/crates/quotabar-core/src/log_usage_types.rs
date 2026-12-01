@@ -206,8 +206,24 @@ impl<T> UsageFileCache<T> {
         mtime: SystemTime,
         parse: impl FnOnce() -> Vec<T>,
     ) -> Arc<Vec<T>> {
-        let key = path.to_string_lossy().to_string();
-        self.get_or_parse_with_key(key, path, size, mtime, parse)
+        let key = path.to_string_lossy();
+        let fingerprint = usage_file_fingerprint(path, size);
+        if let Some(cached) = self.files.get(key.as_ref()) {
+            if cached.size == size && cached.mtime == mtime && cached.fingerprint == fingerprint {
+                return cached.entries.clone();
+            }
+        }
+        let entries = Arc::new(parse());
+        self.files.insert(
+            key.into_owned(),
+            CachedUsageFile {
+                size,
+                mtime,
+                fingerprint,
+                entries: entries.clone(),
+            },
+        );
+        entries
     }
 
     /// Variant for parsers whose output depends on inputs beyond the file bytes

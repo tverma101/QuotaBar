@@ -111,7 +111,7 @@ fn scan_homes(homes: &[PathBuf], days_back: i32, pricing: &ModelPricing) -> Opti
     if let Some(rows) = ScanResultCache::lookup(&SCAN_RESULT_CACHE, &result_key) {
         return Some(rows);
     }
-    let mut events = Vec::new();
+    let mut cached_event_files = Vec::new();
     if let Ok(mut guard) = FILE_CACHE.lock() {
         let cache = guard.get_or_insert_with(UsageFileCache::default);
         let mut scanned_paths = HashSet::new();
@@ -123,12 +123,7 @@ fn scan_homes(homes: &[PathBuf], days_back: i32, pricing: &ModelPricing) -> Opti
             let file_events = cache.get_or_parse(&file.path, file.size, file.mtime, || {
                 parse_file(&file.path)
             });
-            events.extend(
-                file_events
-                    .iter()
-                    .filter(|event| event.timestamp >= since)
-                    .cloned(),
-            );
+            cached_event_files.push(file_events);
         }
         cache.finish_scan(
             &scanned_paths,
@@ -136,7 +131,10 @@ fn scan_homes(homes: &[PathBuf], days_back: i32, pricing: &ModelPricing) -> Opti
             USAGE_FILE_CACHE_MAX_FILES,
         );
     }
-    let rows = aggregate(&dedup_events(events), since, pricing);
+    let events = cached_event_files
+        .iter()
+        .flat_map(|events| events.iter().filter(|event| event.timestamp >= since));
+    let rows = aggregate(dedup_events(events), since, pricing);
     ScanResultCache::store(&SCAN_RESULT_CACHE, result_key, &rows);
     Some(rows)
 }
@@ -649,15 +647,15 @@ pub(crate) fn auto_review_fallback(date: &str) -> String {
         .unwrap_or_else(|| "gpt-5".to_string())
 }
 
-fn dedup_events(events: Vec<CodexEvent>) -> Vec<CodexEvent> {
-    let mut seen: HashSet<(i128, String, Option<String>, i32, i32, i32, i32)> = HashSet::new();
+fn dedup_events<'a>(events: impl IntoIterator<Item = &'a CodexEvent>) -> Vec<&'a CodexEvent> {
+    let mut seen: HashSet<(i128, &str, Option<&str>, i32, i32, i32, i32)> = HashSet::new();
     let mut out = Vec::new();
     for e in events {
         let key = (
             i128::from(e.timestamp.timestamp()) * 1_000_000_000
                 + i128::from(e.timestamp.timestamp_subsec_nanos()),
-            e.model.clone(),
-            e.pricing_model.clone(),
+            e.model.as_str(),
+            e.pricing_model.as_deref(),
             e.input,
             e.cached,
             e.output,
@@ -670,7 +668,7 @@ fn dedup_events(events: Vec<CodexEvent>) -> Vec<CodexEvent> {
     out
 }
 
-fn aggregate(events: &[CodexEvent], since: DateTime<Utc>, pricing: &ModelPricing) -> Vec<DailyUsageRow> {
+fn aggregate<'a>(events: impl IntoIterator<Item = &'a CodexEvent>, since: DateTime<Utc>, pricing: &ModelPricing) -> Vec<DailyUsageRow> {
     let mut tokens_by_day: BTreeMap<String, i32> = BTreeMap::new();
     let mut cost_by_day: BTreeMap<String, f64> = BTreeMap::new();
     let mut priced_days: HashSet<String> = HashSet::new();
@@ -883,8 +881,9 @@ mod tests {
         let files = session_files_with_default(&[managed.clone(), alias, default.clone()], Some(&default));
         assert_eq!(files.len(), 2);
         assert!(files.iter().any(|file| file.path == fs::canonicalize(&canonical).unwrap()));
+        let parsed: Vec<_> = files.iter().flat_map(|file| parse_file(&file.path)).collect();
         let rows = aggregate(
-            &dedup_events(files.iter().flat_map(|file| parse_file(&file.path)).collect()),
+            dedup_events(parsed.iter()),
             since_local_midnight(1),
             default_pricing(),
         );
