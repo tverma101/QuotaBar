@@ -140,6 +140,49 @@ fn auth_store_reads_jwt_expiry_and_refuses_corrupt_overwrite() {
     ));
 }
 
+#[cfg(unix)]
+#[test]
+fn save_replacing_preserves_an_auth_json_symlink() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("dotfiles/auth.json");
+    std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+    let entry = json!({
+        "https://auth.x.ai::client": {
+            "key": "original",
+            "refresh_token": "r1",
+            "expires_at": "2026-07-01T00:00:00.000Z"
+        }
+    });
+    std::fs::write(&real, serde_json::to_vec(&entry).unwrap()).unwrap();
+    let link = dir.path().join("home/auth.json");
+    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+
+    let store = GrokAuthStore::at(link.clone());
+    let mut state = store
+        .load_auth_candidates()
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+    let original = state.clone();
+    state.entry.key = Some("rotated".into());
+    store.save_replacing(&state, &original).unwrap();
+
+    assert!(
+        std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "credential rotation must not replace the user's dotfiles symlink"
+    );
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&real).unwrap()).unwrap();
+    assert_eq!(
+        saved["https://auth.x.ai::client"]["key"].as_str(),
+        Some("rotated")
+    );
+}
+
 #[test]
 fn credits_config_decoder_and_mapper_cover_proto_defaults_and_caps() {
     let body = credits_body(

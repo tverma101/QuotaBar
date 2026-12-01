@@ -9,7 +9,7 @@ use crate::time;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 pub const ID: &str = "grok";
 pub const DEFAULT_CLIENT_ID: &str = "b1a00492-073a-47ea-816f-4c329264a828";
@@ -234,7 +234,8 @@ impl GrokAuthStore {
         }
         let encoded = serde_json::to_vec_pretty(&Value::Object(auth_object))
             .map_err(|_| GrokAuthError::InvalidAuth)?;
-        write_atomic(&path, &encoded).map_err(|_| GrokAuthError::CredentialsUnreadable)
+        crate::providers::private_file::write_private_file(&path, &encoded)
+            .map_err(|_| GrokAuthError::CredentialsUnreadable)
     }
 
     pub fn needs_refresh(&self, entry: &GrokAuthEntry, token: &str, now: f64) -> bool {
@@ -294,21 +295,4 @@ pub fn parse_auth(text: &str) -> Option<BTreeMap<String, GrokAuthEntry>> {
 fn trimmed(value: Option<&str>) -> Option<String> {
     let t = value?.trim();
     (!t.is_empty()).then(|| t.to_string())
-}
-
-fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let dir = path.parent().unwrap_or_else(|| Path::new("."));
-    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-    use std::io::Write;
-    tmp.write_all(bytes)?;
-    tmp.flush()?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = tmp
-            .as_file()
-            .set_permissions(std::fs::Permissions::from_mode(0o600));
-    }
-    tmp.persist(path).map_err(|e| e.error)?;
-    Ok(())
 }
