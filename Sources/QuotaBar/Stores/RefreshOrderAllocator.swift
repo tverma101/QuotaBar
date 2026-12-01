@@ -32,22 +32,28 @@ final class RefreshOrderAllocator: @unchecked Sendable {
         max(persistedOrders()[providerID] ?? 0, floor)
     }
 
-    /// Reserve the next order for `providerID` — strictly greater than every order issued so far and
-    /// than `floor`. `nil` when the sequence is exhausted or the map cannot be encoded.
-    func reserve(providerID: String, floor: UInt64) -> UInt64? {
+    /// Reserve one strictly increasing order per provider with one persisted map update.
+    /// An exhausted provider does not prevent other providers from receiving an order.
+    func reserve(floors: [String: UInt64]) -> [String: UInt64] {
+        guard !floors.isEmpty else { return [:] }
         var updated = persistedOrders()
-        let previous = max(updated[providerID] ?? 0, floor)
-        guard previous < UInt64.max else { return nil }
-        let next = previous + 1
-        updated[providerID] = next
+        var reserved: [String: UInt64] = [:]
+        for (providerID, floor) in floors {
+            let previous = max(updated[providerID] ?? 0, floor)
+            guard previous < UInt64.max else { continue }
+            let next = previous + 1
+            updated[providerID] = next
+            reserved[providerID] = next
+        }
+        guard !reserved.isEmpty else { return [:] }
         let orders = updated
         guard let data = try? JSONEncoder().encode(orders) else {
-            AppLog.warn(.cache, "refresh order map could not be encoded; order not reserved")
-            return nil
+            AppLog.warn(.cache, "refresh order map could not be encoded; orders not reserved")
+            return [:]
         }
         defaults.set(data, forKey: key)
         state.withLock { $0 = (bytes: data, orders: orders) }
-        return next
+        return reserved
     }
 
     /// The persisted map, decoded only when the bytes on disk changed.

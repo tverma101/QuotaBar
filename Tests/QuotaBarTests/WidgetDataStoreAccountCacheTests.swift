@@ -108,6 +108,31 @@ final class WidgetDataStoreAccountCacheTests: XCTestCase {
         XCTAssertNotNil(sameAccount.snapshots["opencode"]?.line(label: "Session"))
     }
 
+    #if !QUOTABAR_GOOGLE_PRIVATE_ACCESS
+    func testPublicAntigravityDiscardsLegacyQuotaAtLaunchAndKeepsHistory() {
+        let defaults = makeUserDefaults("public-antigravity-legacy")
+        let cache = ProviderSnapshotCache(userDefaults: defaults, storageKey: "snapshots", ttl: 600)
+        var previous = snapshot("antigravity", used: 70)
+        previous.plan = "Previously Saved Plan"
+        previous.usageHistory = ProviderUsageHistory(series: DailyUsageSeries(daily: [
+            DailyUsageEntry(date: DailyUsageAccumulator.dayKey(from: Date()), totalTokens: 500, costUSD: 5)
+        ]))
+        cache.store(previous)
+        let runtime = RustAntigravityProvider()
+        let store = WidgetDataStore(
+            registry: WidgetRegistry(providers: [runtime.provider], descriptors: runtime.widgetDescriptors),
+            providers: [runtime],
+            cache: cache,
+            defaults: defaults
+        )
+
+        let reloaded = store.snapshots["antigravity"]
+        XCTAssertNil(reloaded?.plan)
+        XCTAssertNil(reloaded?.line(label: "Session"))
+        XCTAssertEqual(reloaded?.usageHistory?.series.daily.first?.totalTokens, 500)
+    }
+    #endif
+
     func testAntigravityCredentialMismatchClearsQuotaAndRetainsMachineHistory() {
         let defaults = makeUserDefaults("antigravity-mismatch")
         let now = Date(timeIntervalSince1970: 1_800_000_000)

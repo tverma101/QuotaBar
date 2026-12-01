@@ -1,6 +1,22 @@
 import CoreFoundation
 import Foundation
 
+/// Typed failures for the Hermes scanner, so telemetry groups them by a stable category
+/// (see `ErrorCategory.swift`).
+enum HermesUsageError: Error, LocalizedError, Equatable {
+    /// The Hermes database exists but a query failed. `detail` carries the underlying cause for the
+    /// log file; the user-facing description stays friendly. A failed scan must not render as zero
+    /// usage, so this throws rather than returning an empty result.
+    case databaseUnreadable(detail: String)
+
+    var errorDescription: String? {
+        switch self {
+        case .databaseUnreadable:
+            return "Couldn't read Hermes' local database. Quit Hermes and refresh, or check the state database's permissions."
+        }
+    }
+}
+
 /// The three token-count periods the Hermes card renders. Boundaries are the user's local calendar
 /// (days grouped like every other provider's spend tiles), so "This Week" is the local Monday-start
 /// week and "This Month" the local calendar month.

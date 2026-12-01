@@ -116,6 +116,13 @@ enum CodexRolloutRustParser {
             return state
         }
 
+        /// Lines the engine skipped as damaged (mirrors `FileParser.damagedLineCount`).
+        var damagedLineCount: Int {
+            Int(qb_codex_parser_damaged_count(parser))
+        }
+
+        /// Whether any line carried malformed token usage (the Swift reference's
+        /// `hasMalformedUsage`/`malformedTokenCounts` signal, exported as a boolean by the FFI).
         var hasMalformedUsage: Bool {
             qb_codex_parser_malformed(parser) != 0
         }

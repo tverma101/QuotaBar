@@ -6,12 +6,30 @@
 # Set QUOTABAR_RUST_UNIVERSAL=1 to build a universal arm64 + x86_64 archive instead (used by
 # RELEASE=1 ./script/build_and_run.sh). Missing rust targets are installed via rustup.
 #
-# The archive always lands at Rust/quotabar-core/target/release/libquotabar_core.a, the path the
-# Package.swift linker setting searches, regardless of per-target intermediate directories.
+# Package.swift uses target/release for public builds and target/private-google/release when
+# QUOTABAR_GOOGLE_PRIVATE_ACCESS=1. Each configuration also has its own Cargo intermediates.
 set -euo pipefail
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 crate_dir="$repo_root/Rust/quotabar-core"
+
+# Google-backed Antigravity live quota is a compile-time engine feature, off for public builds.
+# Mirror build_and_run.sh's refusal here so invoking this script directly cannot smuggle the
+# feature into a release archive.
+release="${RELEASE:-0}"
+google_private_access="${QUOTABAR_GOOGLE_PRIVATE_ACCESS:-0}"
+if [ "$google_private_access" = "1" ] && [ "$release" = "1" ]; then
+    echo "QUOTABAR_GOOGLE_PRIVATE_ACCESS=1 cannot be combined with RELEASE=1: public builds must follow Google's terms" >&2
+    exit 1
+fi
+engine_features=()
+target_dir="$crate_dir/target"
+if [ "$google_private_access" = "1" ]; then
+    echo "==> private owner build: enabling Rust engine's google-private-access feature (not for distribution)"
+    engine_features=(--features google-private-access)
+    target_dir="$target_dir/private-google"
+fi
 
 if ! command -v cargo >/dev/null 2>&1; then
     echo "error: cargo not found. Install Rust (https://rustup.rs) to build the QuotaBar core." >&2
@@ -19,7 +37,12 @@ if ! command -v cargo >/dev/null 2>&1; then
 fi
 
 host_triple="$(rustc -vV | awk '/^host:/ {print $2}')"
-if [[ "${QUOTABAR_RUST_UNIVERSAL:-0}" == "1" ]]; then
+if [[ -n "${QUOTABAR_RUST_TARGET:-}" ]]; then
+    # Explicit cross-target, e.g. x86_64-pc-windows-msvc or x86_64-unknown-linux-gnu.
+    # Cross-linking still needs that target's linker on PATH; `cargo check --target` verifies
+    # the code compiles without one.
+    targets=("$QUOTABAR_RUST_TARGET")
+elif [[ "${QUOTABAR_RUST_UNIVERSAL:-0}" == "1" ]]; then
     targets=(aarch64-apple-darwin x86_64-apple-darwin)
 else
     targets=("$host_triple")
@@ -30,19 +53,26 @@ for target in "${targets[@]}"; do
         echo "==> rustup target add $target"
         rustup target add "$target"
     fi
-    cargo build --release --locked --manifest-path "$crate_dir/Cargo.toml" --target "$target"
+    cargo build --release --locked --manifest-path "$crate_dir/Cargo.toml" --target-dir "$target_dir" --target "$target" \
+        ${engine_features[@]+"${engine_features[@]}"}
 done
 
-out_dir="$crate_dir/target/release"
+out_dir="$target_dir/release"
 mkdir -p "$out_dir"
+
+# MSVC emits quotabar_core.lib; every other staticlib target emits libquotabar_core.a.
+lib_name="libquotabar_core.a"
+if [[ "${targets[0]}" == *-windows-* ]]; then
+    lib_name="quotabar_core.lib"
+fi
 archives=()
 for target in "${targets[@]}"; do
-    archives+=("$crate_dir/target/$target/release/libquotabar_core.a")
+    archives+=("$target_dir/$target/release/$lib_name")
 done
 
 if [[ ${#archives[@]} -eq 1 ]]; then
-    cp "${archives[0]}" "$out_dir/libquotabar_core.a"
+    cp "${archives[0]}" "$out_dir/$lib_name"
 else
     lipo -create "${archives[@]}" -output "$out_dir/libquotabar_core.a"
 fi
-echo "==> Rust core ready: $out_dir/libquotabar_core.a (${targets[*]})"
+echo "==> Rust core ready: $out_dir/$lib_name (${targets[*]})"

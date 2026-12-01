@@ -9,6 +9,28 @@ struct StalenessHint: Equatable {
     let tooltip: String
 }
 
+/// Everything a provider section header renders, computed once per snapshot publish instead of
+/// once per view body evaluation. Views read `WidgetDataStore.providerHeaderInfo`; the per-provider
+/// accessor methods (`plan(for:)`, `headerNotice(for:)`, `stalenessHint(for:)`, …) remain the
+/// source of truth the map is built from.
+struct ProviderHeaderInfo: Equatable {
+    /// `plan(for:)` — the provider's subscription label, if the latest snapshot carries one.
+    var plan: String?
+    /// `headerNotice(for:)` — the rendered triangle text: the hard refresh error if any, else the
+    /// last-good snapshot's soft warning.
+    var warningMessage: String?
+    /// `stalenessHint(for:)` sampled at rebuild time. Ages between rebuilds; views needing the live
+    /// value can still call `stalenessHint(for:)`.
+    var stalenessHint: StalenessHint?
+    /// `errorMessage(for:)` — the latest refresh failure, if any.
+    var errorMessage: String?
+    /// `errorCategory(for:)` — the error's telemetry/empty-state bucket.
+    var errorCategory: ErrorCategory?
+    /// Whether the provider was inside `refresh()` when the map was built. Kept current at the
+    /// `refreshingProviderIDs` mutation sites between rebuilds.
+    var isRefreshing: Bool
+}
+
 @MainActor
 @Observable
 final class WidgetDataStore {
@@ -21,8 +43,8 @@ final class WidgetDataStore {
     /// `ProviderEnablementStore` without owning it; defaults to "all enabled" for tests and previews.
     private let isProviderEnabled: @MainActor (String) -> Bool
     /// Overridable for tests: the batched fold delegation point for accounting passes. Production
-    /// always uses `ScanWorkerClient.shared`.
-    var scanWorker: ScanWorkerClient
+    /// always uses `EngineFoldBatchClient.shared`.
+    var foldBatch: EngineFoldBatchClient
     /// The user's widget order (already enablement-filtered) that drives the menu-bar value. Injected
     /// so the store reads `LayoutStore.visiblePlaced` without owning it; defaults to registry order.
     private let orderedDescriptors: @MainActor () -> [WidgetDescriptor]
@@ -107,9 +129,28 @@ final class WidgetDataStore {
     /// cancelled at `defaultProviderRefreshTimeout`, so this only has to cover the unwind.
     private static let forceWaitGrace: TimeInterval = 5
 
+    private(set) var historyPresentationRevision: UInt64 = 0
+
+    func historyAccountIdentity(for providerID: String) -> String? {
+        providerIdentityKeys[providerID]
+    }
+
+    private func historyDidChange(
+        previous: [String: ProviderSnapshot], current: [String: ProviderSnapshot]
+    ) -> Bool {
+        previous.contains { id, snapshot in snapshot.usageHistory != current[id]?.usageHistory }
+            || current.contains { id, snapshot in previous[id] == nil && snapshot.usageHistory != nil }
+    }
+
     /// Rendered snapshots consumed by every UI/API surface. Equal to `localSnapshots` when iCloud sync
     /// is off; machine-local history rows are rebuilt from the union while sync is on.
-    var snapshots: [String: ProviderSnapshot] = [:]
+    var snapshots: [String: ProviderSnapshot] = [:] {
+        didSet {
+            if historyDidChange(previous: oldValue, current: snapshots) {
+                historyPresentationRevision &+= 1
+            }
+        }
+    }
     private struct SpendWindowCacheEntry {
         let history: ProviderUsageHistory
         let days: Set<String>
@@ -126,6 +167,28 @@ final class WidgetDataStore {
     /// peer contribution can never echo back out and multiply on the next device.
     private(set) var localSnapshots: [String: ProviderSnapshot] = [:]
     var refreshingProviderIDs: Set<String> = []
+
+    /// Header state for every provider, rebuilt inside `rebuildRenderedSnapshots` so views read a
+    /// map instead of re-deriving plan / notice / staleness per render. Entries exist only for
+    /// providers that rendered a snapshot or are mid-refresh; `isRefreshing` is also patched at the
+    /// `refreshingProviderIDs` mutation sites between rebuilds.
+    var providerHeaderInfo: [String: ProviderHeaderInfo] = [:]
+    /// `data(for:)` resolved once per rebuild for every enabled ordered descriptor whose provider
+    /// has a rendered snapshot. `data(for:)` stays the resolver; views read this map instead of
+    /// re-resolving every row per render. A missing key means no snapshot backs the descriptor —
+    /// call `data(for:)` for the deterministic no-data value.
+    var widgetDataByDescriptorID: [String: WidgetData] = [:]
+    /// `TotalSpendAggregator.total` for every period, computed once per rebuild over the
+    /// spend-capable provider set (registry order) with dormant providers folded from retained
+    /// history. The Total Spend card reads this instead of folding per body evaluation.
+    var totalSpendByPeriod: [TotalSpendPeriod: TotalSpend] = [:]
+    /// `Self.stalenessThreshold` sampled once per rebuild: reading it hits IOPSCopyPowerSourcesInfo,
+    /// so per-call use multiplies an IOKit syscall by provider × render. Falls back to the live
+    /// computation when no rebuild has run yet.
+    @ObservationIgnored private var renderedStalenessThreshold: TimeInterval?
+    /// The local day the rendered snapshots were built under. Lets the periodic VM Box check
+    /// rebuild on day rollover even when the drop itself did not change.
+    @ObservationIgnored private var renderedDayKey: String?
     /// Running batches keyed by their complete execution policy, so a second caller asking for the same
     /// thing joins it instead of starting its own set of per-provider tasks. Manual action identity is
     /// part of the key: a new Refresh Now must not join work whose Keychain prompt budget it superseded.
@@ -293,15 +356,10 @@ final class WidgetDataStore {
     }
 
     func unloadProviderCachesForMemoryPressure() async {
-        if let antigravity = providersByID["antigravity"] as? AntigravityProvider {
-            await antigravity.unloadLocalAccountingCachesForMemoryPressure()
-        }
-        if let freebuff = providersByID["freebuff"] as? FreebuffProvider {
-            await freebuff.unloadLocalAccountingCachesForMemoryPressure()
-        }
-        if let zai = providersByID["zai"] as? ZAIProvider {
-            await zai.unloadLocalAccountingCachesForMemoryPressure()
-        }
+        // Providers served by the Rust engine keep their recomputable local-accounting caches there.
+        // Unload them as one engine pass so account-scoped Claude/Codex cards share the same pressure
+        // response without depending on which Swift wrapper the catalog constructed.
+        await RustEngine.unloadCaches()
         // Callers relieve the malloc zone at the end of the chain so one free-list walk covers
         // every unload in the cycle.
     }
@@ -338,7 +396,7 @@ final class WidgetDataStore {
         postNotification: (@MainActor (String, String, String, String) async -> Bool)? = nil,
         providerIdentityKeys: [String: String] = [:],
         vmBoxHistoryDirectory: URL? = nil,
-        scanWorker: ScanWorkerClient? = nil
+        foldBatch: EngineFoldBatchClient? = nil
     ) {
         precondition(slowProviderRefreshThreshold >= 0)
         precondition(providerRefreshTimeout > 0)
@@ -362,7 +420,7 @@ final class WidgetDataStore {
             }
         self.providerIdentityKeys = providerIdentityKeys
         self.vmBoxHistory = vmBoxHistoryDirectory.map(VMBoxUsageHistory.init(directory:))
-        self.scanWorker = scanWorker ?? .shared
+        self.foldBatch = foldBatch ?? .shared
         self.meterStyle = defaults.enumValue(forKey: Self.meterStyleKey, default: .remaining)
         self.resetDisplayMode = defaults.enumValue(forKey: Self.resetDisplayModeKey, default: .relative)
         self.alwaysShowPacing = defaults.bool(forKey: Self.alwaysShowPacingKey)
@@ -393,15 +451,17 @@ final class WidgetDataStore {
                 loaded.removeValue(forKey: cardID)
             }
         }
+        loaded = applyingBuildQuotaPolicy(to: loaded)
         self.localSnapshots = loaded
         self.snapshots = Self.removingExpiredZCodePromotions(from: loaded, through: retentionDate)
         if vmBoxHistory != nil {
+            _ = refreshVMBoxIfChanged(now: now())
             rebuildRenderedSnapshots()
             vmBoxHistoryTask = Task { [weak self] in
                 while !Task.isCancelled {
                     do { try await Task.sleep(for: .seconds(30)) } catch { return }
                     guard let self else { return }
-                    self.rebuildRenderedSnapshots()
+                    self.vmBoxPeriodicCheck()
                 }
             }
         }
@@ -596,10 +656,10 @@ final class WidgetDataStore {
         }
         let start = monotonicNow()
         AppLog.info(.refresh, "batch start (\(providerIDs.count) providers, force=\(force), scope=\(Self.batchScopeLabel(ProviderRefreshContext.scope)))")
-        // One batched scan-worker child folds the whole provider set: the per-process fixed costs
-        // (account discovery, login shell, Keychain metadata queries, Swift-runtime startup) are
-        // paid once per pass instead of once per provider. Providers the child can't cover fall
-        // back to the in-process fold inside performRefresh, exactly as if delegation never ran.
+        // One engine batch folds the whole provider set, so shared pricing/cache state and batch
+        // scheduling are paid once per pass instead of once per provider. Providers the batch
+        // can't cover fall back to their ordinary Rust-backed runtime inside performRefresh,
+        // exactly as if batching never ran.
         //
         // Members whose snapshot cache is TTL-fresh are left out of the child entirely — they hit
         // the cache inside performRefresh as usual, so a panel-open pass within the window pays
@@ -607,59 +667,88 @@ final class WidgetDataStore {
         var prefetchedFoldSnapshots: [String: ProviderSnapshot] = [:]
         var prefetchedFoldIdentityKeys: [String: String] = [:]
         var prefetchedFoldOrders: [String: UInt64] = [:]
-        // In-flight markers for the child window so the strip/spinners reflect the fold and the
-        // memory-pressure deferral sees it; cleared before member tasks run (they re-mark themselves).
-        var preMarkedInFlight: Set<String> = []
+        // In-process request orders allocated BEFORE the engine starts, alongside the cache orders.
+        // A member's consuming pass runs after the child returns — possibly after a newer meter
+        // pass already resolved that provider's identity — so it must present the pre-spawn order
+        // or the older child result would win the identity fence it should lose.
+        var prefetchedFoldRequestOrders: [String: UInt64] = [:]
+        // Fold-scope reservations held under this batch's ID for the whole child + consumption
+        // window, so meter passes may overlap the fold (the scopes are independent) while
+        // conflicting fold/meter admissions still serialize. `runningProviderRefreshScopes` is
+        // the real overlap ledger — not a UI-only pre-mark — so deferred-request emission sees
+        // the same scopes the admission gate does. Members release their reservation as their
+        // chunk task starts; this defer covers members a cancelled batch never scheduled.
+        var foldReservations: Set<String> = []
+        defer {
+            for id in foldReservations {
+                endRunningRefresh(batchID, providerID: id)
+                emitReadyDeferredRefreshes(for: id)
+            }
+        }
         if ProviderRefreshContext.scope.suppressesLiveQuota, !providerIDs.isEmpty {
             let foldProviders = providerIDs.reduce(into: [String: Provider]()) { partial, id in
-                if let provider = providersByID[id]?.provider { partial[id] = provider }
+                if let runtime = providersByID[id], runtime.provider.id != "freebuff" { partial[id] = runtime.provider }
             }
+            // Both fold scopes map to the accounting failure domain only, so one key covers them.
+            let prefetchTime = now()
             var staleIDs = foldProviders.keys.filter { id in
-                force || bypassSnapshotCache
+                // A provider already running local work must not also fold in the child: the
+                // reservation model covers idle providers, and a redundant subprocess fold would
+                // race the in-process pass's own publication.
+                guard !refreshingProviderIDs.contains(id) else { return false }
+                let retryAfter = failureRetryAfter[FailureBackoffKey(providerID: id, domain: .accounting)]
+                guard force || bypassFailureBackoff || retryAfter.map({ $0 <= prefetchTime }) != false
+                else { return false }
+                return force || bypassSnapshotCache
                     || cache.hasStaleAccountStamp(providerID: id, currentIdentityKey: providerIdentityKeys[id])
-                    || cache.snapshot(providerID: id, freshnessInterval: nil) == nil
+                    || cache.snapshot(providerID: id, freshnessInterval: nil, includeMeterFreshness: false) == nil
             }
             staleIDs.sort()
             if !staleIDs.isEmpty {
-                let staleProviders = staleIDs.reduce(into: [String: Provider]()) { $0[$1] = foldProviders[$1] }
-                // Allocate the cache refresh orders BEFORE the child starts, so a result arriving
+                // Allocate the cache refresh orders BEFORE the engine starts, so a result arriving
                 // 60s from now still loses to a newer write committed in between (the cross-process
                 // fence reads this order). Allocating inside performRefresh after the child returns
-                // would make every prefetched result look newer than any concurrent commit.
+                // would make every prefetched result look newer than any concurrent commit. The
+                // in-process request orders are allocated here for the same reason: a meter pass
+                // overlapping the engine window resolves identity under a later order, and the
+                // child's older answer must still lose that fence when it is consumed.
+                prefetchedFoldOrders = cache.beginRefreshOrders(providerIDs: staleIDs)
+                staleIDs.removeAll { prefetchedFoldOrders[$0] == nil }
                 for id in staleIDs {
-                    if let order = cache.beginRefreshOrder(providerID: id) {
-                        prefetchedFoldOrders[id] = order
-                    }
+                    prefetchedFoldRequestOrders[id] = nextProviderRefreshRequestOrder(id)
                 }
-                // Mark the fold in flight on the UI-observed set only. The overlap-capable
-                // `runningProviderRefreshScopes` is deliberately untouched — meter passes may
-                // overlap a fold-only pass by design.
-                preMarkedInFlight = Set(staleIDs)
-                for id in preMarkedInFlight where !refreshingProviderIDs.contains(id) {
-                    refreshingProviderIDs.insert(id)
+                // Reserve each stale member under the fold scope for the engine window. Meter
+                // passes overlap these reservations by design; a second fold or an ineligible
+                // request defers against them exactly as it would against a running pass.
+                foldReservations = Set(staleIDs)
+                for id in foldReservations {
+                    beginRunningRefresh(batchID, providerID: id, scope: ProviderRefreshContext.scope)
                 }
-                let fetched = await self.scanWorker.fetchFoldSnapshots(
+                let staleProviders = staleIDs.reduce(into: [String: Provider]()) { $0[$1] = foldProviders[$1] }
+                let engineConfigs = staleIDs.reduce(into: [String: EngineProviderConfig]()) { partial, id in
+                    if let config = providersByID[id]?.engineConfig { partial[id] = config }
+                }
+                let fetched = await self.foldBatch.fetchFoldSnapshots(
                     providers: staleProviders,
+                    engineConfigs: engineConfigs,
                     paced: ProviderRefreshContext.accountingCPUThrottleEnabled
                 )
                 prefetchedFoldSnapshots = fetched.snapshots
                 prefetchedFoldIdentityKeys = fetched.identityKeys
                 AppLog.info(
                     .refresh,
-                    "batched scan worker folded \(fetched.snapshots.count)/\(staleIDs.count) stale providers (of \(foldProviders.count) enabled)"
+                    "engine batch folded \(fetched.snapshots.count)/\(staleIDs.count) stale providers (of \(foldProviders.count) enabled)"
                 )
-                // Clear before members run: performRefresh reads `refreshingProviderIDs` as its
-                // in-flight gate, so leaving our placeholder set would make every member defer
-                // against its own marker. The window is covered by these markers; members mark
-                // themselves for the (instant) consuming phase as usual.
-                for id in preMarkedInFlight { refreshingProviderIDs.remove(id) }
-                // Resume anything that deferred behind the fold child the instant the window closes,
-                // instead of waiting for a consumption-phase unregister (which a mid-loop cancellation
-                // could skip entirely for some providers).
-                for id in preMarkedInFlight { emitReadyDeferredRefreshes(for: id) }
-                preMarkedInFlight = []
+                // Reservations deliberately stay in place: each member's chunk task releases its
+                // own before performRefresh, and the batch defer above covers members that never
+                // get scheduled. Nothing is re-emitted here — deferred requests resume when the
+                // provider's last real scope ends, not when the child process exits.
             }
         }
+        // Snapshot-blob writes coalesce into one encode+flush at the end of the batch; each provider
+        // `cache.store` otherwise re-encodes the whole all-providers payload on the MainActor.
+        cache.beginDeferredWrites()
+        defer { cache.flushDeferredWrites() }
         let startingHistoryRevision = localHistoryRevision
         var concurrency = max(1, maxConcurrentProviders ?? providerIDs.count)
         var outcomes: [RefreshOutcome] = []
@@ -705,6 +794,10 @@ final class WidgetDataStore {
                 let requestGeneration = requestGenerations[providerID, default: 0]
                 let task = Task { @MainActor [weak self] in
                     guard let self else { return RefreshOutcome.skipped }
+                    // Release this member's fold reservation before its own pass registers:
+                    // performRefresh's in-flight gate must see the scopes that can actually
+                    // conflict, not the batch's stand-in for the engine window.
+                    self.endRunningRefresh(batchID, providerID: providerID)
                     return await self.performRefresh(
                         providerID: providerID,
                         taskID: taskID,
@@ -715,7 +808,10 @@ final class WidgetDataStore {
                         bypassFailureBackoff: bypassFailureBackoff,
                         prefetchedFoldSnapshot: prefetchedFoldSnapshots[providerID],
                         prefetchedFoldIdentityKey: prefetchedFoldIdentityKeys[providerID],
-                        prefetchedRefreshOrder: prefetchedFoldOrders[providerID]
+                        prefetchedRefreshOrder: prefetchedFoldSnapshots[providerID] == nil
+                            ? nil : prefetchedFoldOrders[providerID],
+                        prefetchedFoldRequestOrder: prefetchedFoldSnapshots[providerID] == nil
+                            ? nil : prefetchedFoldRequestOrders[providerID]
                     )
                 }
                 registerProviderRefreshTask(
@@ -1043,13 +1139,15 @@ final class WidgetDataStore {
         guard let requests = deferredRefreshRequests[providerID], !requests.isEmpty else { return }
         let activeScopes = Array(runningProviderRefreshScopes[providerID, default: [:]].values)
         // Mirror the admission gate exactly: a resumed non-forced pass runs iff the provider is not
-        // marked in flight, or its meter scope may overlap the running scopes. The batched fold child
-        // pre-marks providers while `runningProviderRefreshScopes` stays empty; emitting on "no running
-        // scopes" alone re-latched passes the gate instantly re-deferred — a millisecond spin that
-        // lasted the whole fold (up to minutes) and burned CPU on all-deferred batches.
+        // marked in flight, or its meter scope may overlap the running scopes. Fold reservations and
+        // member passes hold real entries in `runningProviderRefreshScopes` for the whole fold
+        // window, so a deferred meter request stays queued until the provider's last scope ends —
+        // emitting on "no running scopes" alone would re-latch it into the instant re-defer spin
+        // this check exists to prevent.
         let ready = requests.filter { request in
             !refreshingProviderIDs.contains(providerID)
-                || Self.mayOverlapMeterRefresh(request.scope, with: activeScopes)
+                || (Self.mayOverlapMeterRefresh(request.scope, with: activeScopes)
+                    && providersByID[providerID]?.panelMetersRefreshIncludesHistory != true)
         }
         guard !ready.isEmpty else { return }
         deferredRefreshRequests[providerID] = requests.subtracting(ready)
@@ -1175,6 +1273,32 @@ final class WidgetDataStore {
         }
     }
 
+    /// Registers one running scope for a provider — a member pass's own task ID, or a batch's fold
+    /// reservation while its engine batch is in flight. Only writes `refreshingProviderIDs`
+    /// when membership actually changes: `@Observable` publishes every write, and that set is a
+    /// single slot the footer and health surfaces observe. Mounted dashboard cards read the provider header projection.
+    private func beginRunningRefresh(_ id: UUID, providerID: String, scope: ProviderRefreshContext.Scope) {
+        runningProviderRefreshScopes[providerID, default: [:]][id] = scope
+        if !refreshingProviderIDs.contains(providerID) {
+            refreshingProviderIDs.insert(providerID)
+            // Write through to the card's slot only when one exists — never create one here, so
+            // offscreen providers keep their lazy behavior.
+            providerHeaderInfo[providerID]?.isRefreshing = true
+        }
+    }
+
+    /// Releases one running scope. The provider leaves `refreshingProviderIDs` only when its last
+    /// scope ends, so overlapping meter/fold work keeps the spinner (and the in-flight gate) alive
+    /// until the final publication.
+    private func endRunningRefresh(_ id: UUID, providerID: String) {
+        guard runningProviderRefreshScopes[providerID]?.removeValue(forKey: id) != nil else { return }
+        if runningProviderRefreshScopes[providerID]?.isEmpty == true {
+            runningProviderRefreshScopes[providerID] = nil
+            refreshingProviderIDs.remove(providerID)
+            providerHeaderInfo[providerID]?.isRefreshing = false
+        }
+    }
+
     private func performRefresh(
         providerID: String,
         taskID: UUID,
@@ -1185,14 +1309,15 @@ final class WidgetDataStore {
         bypassFailureBackoff: Bool = false,
         prefetchedFoldSnapshot: ProviderSnapshot? = nil,
         prefetchedFoldIdentityKey: String? = nil,
-        prefetchedRefreshOrder: UInt64? = nil
+        prefetchedRefreshOrder: UInt64? = nil,
+        prefetchedFoldRequestOrder: UInt64? = nil
     ) async -> RefreshOutcome {
         guard isProviderEnabled(providerID) else { return .skipped }
         let manualActionID = ProviderRefreshContext.manualActionID
         guard isCurrentProviderRequest(providerID: providerID, generation: requestGeneration) else {
             return .skipped
         }
-        let requestOrder = nextProviderRefreshRequestOrder(providerID)
+        let requestOrder = prefetchedFoldRequestOrder ?? nextProviderRefreshRequestOrder(providerID)
         if let manualActionID,
            !KeychainPermissionGate.shared.isCurrentManualAction(manualActionID)
         {
@@ -1214,7 +1339,11 @@ final class WidgetDataStore {
             ? RefreshSetting.quotaCacheInterval
             : nil
         if !force, !bypassSnapshotCache, !staleAccountStamp,
-           let cachedSnapshot = cache.snapshot(providerID: providerID, freshnessInterval: freshnessInterval) {
+           let cachedSnapshot = cache.snapshot(
+            providerID: providerID,
+            freshnessInterval: freshnessInterval,
+            includeMeterFreshness: !ProviderRefreshContext.scope.suppressesLiveQuota
+        ) {
             var cached = cachedSnapshot
             if let history = cached.usageHistory {
                 let compacted = history.retainingHistory(through: now())
@@ -1292,8 +1421,14 @@ final class WidgetDataStore {
             let activeScopes = Array(runningProviderRefreshScopes[providerID, default: [:]].values)
             let requestedScope = ProviderRefreshContext.scope
             let canOverlapFold = Self.mayOverlapMeterRefresh(requestedScope, with: activeScopes)
-            if canOverlapFold && (!force || requestedScope == .panelMeters) {
-                AppLog.debug(.refresh, "meter refresh overlaps fold-only work for \(providerID)")
+                && providersByID[providerID]?.panelMetersRefreshIncludesHistory != true
+            let canCommitPrefetchedFold = requestedScope.suppressesLiveQuota
+                && prefetchedFoldSnapshot != nil
+                && !activeScopes.isEmpty
+                && activeScopes.allSatisfy(\.skipsLocalAccounting)
+                && provider.panelMetersRefreshIncludesHistory != true
+            if canCommitPrefetchedFold || (canOverlapFold && (!force || requestedScope == .panelMeters)) {
+                AppLog.debug(.refresh, "overlapping independent quota and accounting work for \(providerID)")
             } else if !force {
                 AppLog.debug(.refresh, "cache skip \(providerID) (already in flight)")
                 deferredRefreshRequests[providerID, default: []].insert(DeferredRefreshRequest(
@@ -1350,24 +1485,11 @@ final class WidgetDataStore {
             )
             return .skipped
         }
-        runningProviderRefreshScopes[providerID, default: [:]][taskID] = ProviderRefreshContext.scope
-        // Only write when the membership actually changes: `@Observable` publishes every write, and
-        // `refreshingProviderIDs` is a single slot that every provider card observes.
-        if !refreshingProviderIDs.contains(providerID) {
-            refreshingProviderIDs.insert(providerID)
-        }
-        defer {
-            runningProviderRefreshScopes[providerID]?[taskID] = nil
-            if runningProviderRefreshScopes[providerID]?.isEmpty == true {
-                runningProviderRefreshScopes[providerID] = nil
-                if refreshingProviderIDs.contains(providerID) {
-                    refreshingProviderIDs.remove(providerID)
-                }
-            }
-        }
+        beginRunningRefresh(taskID, providerID: providerID, scope: ProviderRefreshContext.scope)
+        defer { endRunningRefresh(taskID, providerID: providerID) }
         // App and CLI share persisted snapshots but have independent in-process request generations.
         // The cache order fences a slower result if a newer refresh starts in the other process.
-        // A prefetched fold allocated its order before the scan-worker child started, so the fence
+        // A prefetched fold allocated its order before the engine batch started, so the fence
         // can still reject it in favor of a newer commit; only in-process passes allocate here.
         let cacheRefreshOrder = prefetchedRefreshOrder ?? cache.beginRefreshOrder(providerID: providerID)
         let start = monotonicNow()
@@ -1376,7 +1498,7 @@ final class WidgetDataStore {
         let cacheIdentityResult = ProviderCacheIdentityResult()
         var fetchedSnapshot: ProviderSnapshot? = nil
         if let prefetchedFoldSnapshot {
-            // Batched scan-worker fold already produced this provider's snapshot; treat it as the
+            // Batched engine batch fold already produced this provider's snapshot; treat it as the
             // runtime result (including its identity key, reported through the batch response).
             if let prefetchedFoldIdentityKey { cacheIdentityResult.set(prefetchedFoldIdentityKey) }
             fetchedSnapshot = prefetchedFoldSnapshot
@@ -1401,7 +1523,13 @@ final class WidgetDataStore {
             AppLog.debug(.refresh, "superseded cross-process provider request (\(providerID))")
             return .skipped
         }
-        if let identityKey = cacheIdentityResult.value {
+        // Antigravity's history is machine-local, so a fold-scope result can never prove which
+        // Google account owns the cached quota. Ignore any identity it reports — including a key
+        // forwarded by an older or misbehaving engine batch — and let only a live-quota scope move
+        // the account stamp.
+        if let identityKey = cacheIdentityResult.value,
+           providerID != "antigravity" || !scope.suppressesLiveQuota
+        {
             let lastIdentityOrder = providerIdentityResolutionOrders[providerID, default: 0]
             let currentIdentityKey = providerIdentityKeys[providerID]
             if requestOrder < lastIdentityOrder, currentIdentityKey != identityKey {
@@ -1756,7 +1884,7 @@ final class WidgetDataStore {
     }
 
     /// Provider IDs / families whose refresh parses large on-disk JSONL corpora. Internal so the
-    /// scan-worker child can serialize them the same way the app serializes its own heavy providers.
+    /// engine batch can serialize them the same way the app serializes its own heavy providers.
     nonisolated static let heavyLocalLogProviders: Set<String> = [
         // Large on-disk corpora whose folds allocate real parse working sets: JSONL logs,
         // protobuf-over-SQLite receipt stores, multi-thousand-row usage CSVs.
@@ -1893,6 +2021,7 @@ final class WidgetDataStore {
     /// available to direct API reads, but disabled providers stop receiving peer contributions.
     func providerEnablementDidChange(changedProviderIDs: Set<String> = []) {
         invalidateMergedHistoryCache()
+        _ = refreshVMBoxIfChanged(now: now())
         rebuildRenderedSnapshots()
         let disabledProviderIDs = changedProviderIDs.filter { !isProviderEnabled($0) }
         let enabledProviderIDs = changedProviderIDs.filter { isProviderEnabled($0) }
@@ -1949,6 +2078,7 @@ final class WidgetDataStore {
         peerHistoryDocuments = UsageHistoryDocument.newestByDevice(documents)
             .filter { $0.deviceID != ownDeviceID }
         invalidateMergedHistoryCache()
+        _ = refreshVMBoxIfChanged(now: now())
         rebuildRenderedSnapshots()
     }
 
@@ -1956,6 +2086,7 @@ final class WidgetDataStore {
         guard !peerHistoryDocuments.isEmpty else { return }
         peerHistoryDocuments = []
         invalidateMergedHistoryCache()
+        _ = refreshVMBoxIfChanged(now: now())
         rebuildRenderedSnapshots()
     }
 
@@ -2021,21 +2152,72 @@ final class WidgetDataStore {
     /// The guard makes the whole family idempotent — one place, so every caller benefits and none can
     /// forget it. `ProviderSnapshot` is `Equatable`, so the comparison is cheap relative to the work this
     /// function has just done.
+    /// Reloads the VM Box accounting drop and retains the result the renderer uses. Returns whether
+    /// it changed, so the periodic check can skip the merge/render pass while the drop is untouched —
+    /// `rebuildRenderedSnapshots` itself no longer pays the directory scan on every provider publish.
+    @discardableResult
+    private func refreshVMBoxIfChanged(now: Date) -> Bool {
+        guard let vmBoxHistory else { return false }
+        let vmBox = vmBoxHistory.load(
+            identityKeys: providerIdentityKeys,
+            providerIDs: Set(registry.providers.map(\.id)),
+            now: now
+        )
+        guard vmBox != lastVMBoxHistory else { return false }
+        lastVMBoxHistory = vmBox
+        invalidateMergedHistoryCache()
+        return true
+    }
+
+    /// The periodic VM Box check. Rebuilds only when something the render depends on moved: the
+    /// drop's contents, the local day (spend/history windows re-window), or a lapsed ZCode promo row.
+    /// The common case — an untouched drop mid-day — costs one directory scan instead of a full
+    /// merge + render + dictionary compare.
+    private func vmBoxPeriodicCheck() {
+        let checkDate = now()
+        let vmBoxChanged = refreshVMBoxIfChanged(now: checkDate)
+        let dayRolled = renderedDayKey != nil
+            && renderedDayKey != DailyUsageAccumulator.dayKey(from: checkDate)
+        let promoExpired = snapshots != Self.removingExpiredZCodePromotions(
+            from: snapshots, through: checkDate
+        )
+        if vmBoxChanged || dayRolled || promoExpired {
+            rebuildRenderedSnapshots()
+        }
+    }
+
+    private func applyingBuildQuotaPolicy(
+        to values: [String: ProviderSnapshot]
+    ) -> [String: ProviderSnapshot] {
+        var visible = values
+        if !GoogleTermsPolicy.allowsPrivateGoogleAccess,
+           providersByID["antigravity"] is RustAntigravityProvider,
+           let antigravity = visible["antigravity"] {
+            visible["antigravity"] = Self.snapshotByClearingQuotaState(antigravity)
+        }
+        if let runtime = providersByID["freebuff"] as? FreebuffProvider,
+           !runtime.usageClient.hasTransport, let freebuff = visible["freebuff"] {
+            var local = Self.snapshotByClearingQuotaState(freebuff)
+            local.lines.removeAll { ["Hours Balance", "Monthly Spend", "Active Sessions"].contains($0.label) }
+            local.activeSessions = []
+            local.warning = FreebuffUsageError.liveAccessUnavailable.localizedDescription
+            visible["freebuff"] = local
+        }
+        return visible
+    }
+
     private func rebuildRenderedSnapshots() {
         let renderDate = now()
-        let vmBox = vmBoxHistory?.load(identityKeys: providerIdentityKeys,
-            providerIDs: Set(registry.providers.map(\.id)), now: renderDate) ?? .init()
-        if vmBox != lastVMBoxHistory {
-            lastVMBoxHistory = vmBox
-            invalidateMergedHistoryCache()
-        }
+        let policySnapshots = applyingBuildQuotaPolicy(to: localSnapshots)
+        let vmBox = lastVMBoxHistory
         let peerDocuments = UsageHistoryDocument.newestByDevice(peerHistoryDocuments + vmBox.documents)
         guard !peerDocuments.isEmpty else {
             let rendered = Self.removingExpiredZCodePromotions(
-                from: applyingVMBoxWarnings(vmBox.warnings, to: applyingVMBoxZCodeTotal(vmBox.documents, to: localSnapshots)),
+                from: applyingVMBoxWarnings(vmBox.warnings, to: applyingVMBoxZCodeTotal(vmBox.documents, to: policySnapshots)),
                 through: renderDate
             )
             if snapshots != rendered { snapshots = rendered }
+            rebuildDerivedViewState(now: renderDate)
             return
         }
         let renderDayKey = DailyUsageAccumulator.dayKey(from: renderDate)
@@ -2052,7 +2234,7 @@ final class WidgetDataStore {
             merged = mergedHistoryCache
         } else {
             merged = UsageHistoryAggregator.merged(
-                localSnapshots: localSnapshots,
+                localSnapshots: policySnapshots,
                 peerDocuments: peerDocuments,
                 descriptors: enabledDescriptors,
                 providerIdentityKeys: providerIdentityKeys,
@@ -2061,12 +2243,12 @@ final class WidgetDataStore {
             mergedHistoryCache = merged
             mergedHistoryCacheDayKey = renderDayKey
         }
-        var rendered = localSnapshots
+        var rendered = policySnapshots
         for (providerID, history) in merged {
             guard let descriptor = registry.historyDescriptorsByProvider[providerID],
                   let provider = registry.provider(id: providerID)
             else { continue }
-            let local = localSnapshots[providerID] ?? ProviderSnapshot(
+            let local = policySnapshots[providerID] ?? ProviderSnapshot(
                 providerID: providerID,
                 displayName: provider.displayName,
                 lines: [],
@@ -2083,6 +2265,46 @@ final class WidgetDataStore {
         rendered = applyingVMBoxWarnings(vmBox.warnings, to: rendered)
         rendered = Self.removingExpiredZCodePromotions(from: rendered, through: renderDate)
         if snapshots != rendered { snapshots = rendered }
+        rebuildDerivedViewState(now: renderDate)
+    }
+
+    /// Rebuilds the published view-state maps (`providerHeaderInfo`, `widgetDataByDescriptorID`,
+    /// `totalSpendByPeriod`) from the freshly rendered `snapshots`. Runs once per rebuild so views
+    /// read memoized values instead of re-deriving them per render; each map is reassigned only when
+    /// it actually changed, matching the `snapshots` write policy above.
+    private func rebuildDerivedViewState(now renderDate: Date) {
+        renderedStalenessThreshold = Self.stalenessThreshold
+        renderedDayKey = DailyUsageAccumulator.dayKey(from: renderDate)
+
+        var headers: [String: ProviderHeaderInfo] = [:]
+        headers.reserveCapacity(snapshots.count)
+        for providerID in snapshots.keys {
+            headers[providerID] = headerInfo(for: providerID)
+        }
+        if providerHeaderInfo != headers { providerHeaderInfo = headers }
+
+        var resolved: [String: WidgetData] = [:]
+        for descriptor in orderedDescriptors()
+        where isProviderEnabled(descriptor.providerID) && snapshots[descriptor.providerID] != nil
+        {
+            resolved[descriptor.id] = data(for: descriptor)
+        }
+        if widgetDataByDescriptorID != resolved { widgetDataByDescriptorID = resolved }
+
+        let spendCapableIDs = Set(registry.descriptors.filter(\.isSpendTile).map(\.providerID))
+        let spendProviders = registry.providers.filter { spendCapableIDs.contains($0.id) }
+        let dormantHistories = dormantUsageHistories(for: spendProviders.map(\.id))
+        var totals: [TotalSpendPeriod: TotalSpend] = [:]
+        for period in TotalSpendPeriod.allCases {
+            totals[period] = TotalSpendAggregator.total(
+                for: period,
+                providers: spendProviders,
+                snapshots: snapshots,
+                dormantHistories: dormantHistories,
+                now: renderDate
+            )
+        }
+        if totalSpendByPeriod != totals { totalSpendByPeriod = totals }
     }
 
     /// Drops a cached Z.ai promotional row once its expiry has passed — or when an older build
@@ -2107,6 +2329,7 @@ final class WidgetDataStore {
         result["zai"] = snapshot
         return result
     }
+
 
     private func applyingVMBoxWarnings(_ warnings: [String: String], to values: [String: ProviderSnapshot]) -> [String: ProviderSnapshot] {
         var result = values
@@ -2184,6 +2407,20 @@ final class WidgetDataStore {
     /// real "Token expired" failure. When there's no error, the soft warning (if any) shows.
     func headerNotice(for providerID: String) -> String? {
         errorMessage(for: providerID) ?? warningMessage(for: providerID)
+    }
+
+    /// Live-computed `ProviderHeaderInfo` for providers the published `providerHeaderInfo` map does
+    /// not cover (no snapshot yet). Views should read the map first and fall back to this — the map
+    /// exists to keep these derivations off the per-render path.
+    func headerInfo(for providerID: String) -> ProviderHeaderInfo {
+        ProviderHeaderInfo(
+            plan: plan(for: providerID),
+            warningMessage: headerNotice(for: providerID),
+            stalenessHint: stalenessHint(for: providerID),
+            errorMessage: errorMessage(for: providerID),
+            errorCategory: errorCategory(for: providerID),
+            isRefreshing: refreshingProviderIDs.contains(providerID)
+        )
     }
 
     /// Local history may succeed beside a failed quota read. Any explicit provider error remains a
@@ -2421,7 +2658,8 @@ final class WidgetDataStore {
             stamps.append(snapshot.historyRefreshedAt ?? snapshot.refreshedAt)
         }
         let age = now().timeIntervalSince(stamps.min() ?? snapshot.refreshedAt)
-        guard age >= Self.stalenessThreshold, let duration = Formatters.compactDuration(age) else {
+        guard age >= (renderedStalenessThreshold ?? Self.stalenessThreshold),
+              let duration = Formatters.compactDuration(age) else {
             return nil
         }
         return StalenessHint(label: "Outdated", tooltip: "Last updated \(duration) ago")
@@ -2470,6 +2708,7 @@ final class WidgetDataStore {
             result.sessionStartSignal = descriptor.sample.sessionStartSignal
             // Same reason: a timer segment is a descriptor opt-in, and `.progress` rebuilds the row.
             result.trayStyle = descriptor.sample.trayStyle
+            result.showsFractionalPercentAtEdges = descriptor.sample.showsFractionalPercentAtEdges
             result.boundedDetail = detail
             return result
         case .text:

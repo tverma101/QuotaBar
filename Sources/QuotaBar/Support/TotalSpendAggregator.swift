@@ -1,3 +1,4 @@
+import CQuotabarCore
 import Foundation
 
 /// The spend period the Total Spend card can show — matching the three per-provider spend tiles
@@ -278,63 +279,38 @@ enum TotalSpendAggregator {
             ?? windowDayKeys(for: period, now: now, calendar: calendar)
         guard !days.isEmpty else { return nil }
 
-        var amount = 0.0
-        var hasValidDollarAmount = false
-        var dollarsOverflowed = false
-        var tokens = 0.0
-        var tokenCountSaturated = false
-        var estimated = false
-        var hasIncompleteCost = false
-
-        for entry in history.series.daily {
+        let rows: [QbSpendDay] = history.series.daily.compactMap { entry in
             guard let day = dayKey(fromUsageDate: entry.date, calendar: calendar), days.contains(day)
-            else { continue }
-            if entry.tokenCountSaturated { tokenCountSaturated = true }
-            if entry.totalTokens > 0 {
-                let next = tokens + Double(entry.totalTokens)
-                if next.isFinite { tokens = next } else { tokenCountSaturated = true }
+            else { return nil }
+            var flags: UInt8 = 0
+            if entry.tokenCountSaturated { flags |= UInt8(QB_SPEND_TOKEN_SATURATED) }
+            if !entry.costIsComplete { flags |= UInt8(QB_SPEND_COST_INCOMPLETE) }
+            if entry.hasUnexplainedCostGap(
+                hasUnknownModels: history.unknownModelsByDay[day]?.isEmpty == false,
+                isPartial: history.partialDays?.contains(day) == true
+            ) {
+                flags |= UInt8(QB_SPEND_COST_UNEXPLAINED)
             }
-            // A day whose cost is incomplete but unexplained (and not a running local session) has no
-            // trustworthy subtotal; keep its tokens and mark the period's dollars incomplete.
-            let dayCostIsTrustworthy = entry.costIsComplete
-                || entry.hasUnexplainedIncompleteCost == false
-                || history.partialDays?.contains(day) == true
-                || history.unknownModelsByDay[day]?.isEmpty == false
-            guard let cost = entry.costUSD, cost.isFinite, cost >= 0 else {
-                if entry.totalTokens > 0 { hasIncompleteCost = true }
-                continue
+            if history.estimatedCostDays?.contains(day) == true {
+                flags |= UInt8(QB_SPEND_COST_ESTIMATED)
             }
-            guard dayCostIsTrustworthy else {
-                hasIncompleteCost = true
-                continue
-            }
-            guard !dollarsOverflowed else { continue }
-            let next = amount + cost
-            if next.isFinite {
-                amount = next
-                hasValidDollarAmount = true
-            } else {
-                dollarsOverflowed = true
-                hasIncompleteCost = true
-            }
-            if !entry.costIsComplete { hasIncompleteCost = true }
-            if history.estimatedCostDays?.contains(day) == true { estimated = true }
+            return QbSpendDay(tokens: Int64(entry.totalTokens), dollars: entry.costUSD ?? .nan, flags: flags)
         }
-
-        // A partial (still-running) day inside the window makes the period's figures lower bounds.
-        let windowIsPartial = days.contains { history.partialDays?.contains($0) == true }
-        if windowIsPartial { hasIncompleteCost = true }
-        guard hasValidDollarAmount || tokens > 0 || tokenCountSaturated else { return nil }
+        let windowIsPartial = history.partialDays?.contains(where: days.contains) == true
+        let total = rows.withUnsafeBufferPointer { rows in
+            qb_spend_window(rows.baseAddress, rows.count, windowIsPartial ? 1 : 0)
+        }
+        guard total.has_dollars != 0 || total.tokens > 0 || total.token_saturated != 0 else { return nil }
 
         return TotalSpendSlice(
             provider: provider,
-            amountUSD: amount,
-            hasDollarAmount: hasValidDollarAmount,
-            tokenCount: tokens,
-            tokenCountSaturated: tokenCountSaturated,
-            estimated: estimated,
+            amountUSD: total.dollars,
+            hasDollarAmount: total.has_dollars != 0,
+            tokenCount: Double(total.tokens),
+            tokenCountSaturated: total.token_saturated != 0,
+            estimated: total.estimated != 0,
             isPartial: windowIsPartial,
-            hasIncompleteCost: hasIncompleteCost || (tokens > 0 && !hasValidDollarAmount)
+            hasIncompleteCost: total.incomplete_cost != 0
         )
     }
 

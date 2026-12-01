@@ -488,6 +488,9 @@ actor CodexLogUsageScanner {
                 sharedAttribution: sharedAttribution
             )
             let cacheKey = "codex-native|\(scopeKey)"
+            // A future-timestamp deferral is not cacheable and not a failure; remember it so the
+            // provider can still say why history is paused after the cache reports `.incomplete`.
+            let deferred = OSAllocatedUnfairLock(initialState: false)
             let outcome = await aggregateCache.scan(
                 key: cacheKey,
                 pricingStamp: LogUsagePricingStamp.of(pricing),
@@ -504,6 +507,7 @@ actor CodexLogUsageScanner {
                 case .complete(let scan, let damagedLines):
                     return .complete(scan, validUntil: nil, damagedLines: damagedLines)
                 case .deferredByFutureTimestamp:
+                    deferred.withLock { $0 = true }
                     return .deferredByFutureTimestamp
                 case .incomplete:
                     return .incomplete
@@ -515,7 +519,7 @@ actor CodexLogUsageScanner {
             case .deferredByFutureTimestamp:
                 return .deferredByFutureTimestamp
             case .incomplete:
-                return .incomplete
+                return deferred.withLock { $0 } ? .deferredByFutureTimestamp : .incomplete
             }
         }
         return await scanResultUncached(
@@ -680,7 +684,7 @@ actor CodexLogUsageScanner {
                     emitSince: context.cacheSince,
                     retentionDays: context.retentionDays
                 )
-                if let events = outcome.events {
+                if outcome.events != nil {
                     damage.note(url.path, outcome.damagedLines)
                 }
                 return outcome.events
@@ -1025,7 +1029,8 @@ actor CodexLogUsageScanner {
         guard let discovered = Self.sessionFilesIfComplete(
             homes: homes,
             peerHomes: peerHomes,
-            homeDirectory: homeDirectory
+            homeDirectory: homeDirectory,
+            gatewayAppendWitnessesSince: context.cacheSince
         ) else { return false }
         let files = rolloutNameDeduper?.retainingFirstOccurrence(of: discovered) ?? discovered
         let futureIdentity = "codex.gateway.\(context.identity)"
@@ -1064,7 +1069,8 @@ actor CodexLogUsageScanner {
                 visit(event)
             },
             fileStarted: { bucket.begin($0) },
-            fileCompleted: { path, _ in bucket.finish(path) }
+            fileCompleted: { path, _ in bucket.finish(path) },
+            toleratesGatewayAppends: true
         )
         guard complete else { return false }
         // Index once instead of scanning the whole file list per future-timestamp entry.
@@ -1215,7 +1221,8 @@ actor CodexLogUsageScanner {
         peerHomes: [URL] = [],
         homeDirectory: @Sendable () -> URL = { FileManager.default.homeDirectoryForCurrentUser },
         peerInodeDiscovery: (@Sendable (URL) -> Set<FileIdentity>?)? = nil,
-        sharedAttribution: SharedAttribution? = nil
+        sharedAttribution: SharedAttribution? = nil,
+        gatewayAppendWitnessesSince: Date? = nil
     ) -> [JSONLScanning.DiscoveredFile]? {
         guard !Task.isCancelled else { return nil }
         let defaultCodexPath = homeDirectory()
@@ -1289,24 +1296,16 @@ actor CodexLogUsageScanner {
             if sourceDirs.isEmpty {
                 continue
             }
-            // `.jsonl.zst` archives are always discovered; when zstd itself is absent they are
-            // dropped (with one process-wide warning) so the fold degrades to today's behavior
-            // instead of failing the whole source as unreadable.
             for dir in sourceDirs.map({ $0.resolvingSymlinksInPath() }) where seenDirs.insert(dir.path).inserted {
                 guard !Task.isCancelled,
-                      let discovered = JSONLScanning.jsonlFilesIfComplete(under: dir, includeCompressedJSONL: true)
+                      let discovered = JSONLScanning.jsonlFilesIfComplete(
+                        under: dir,
+                        includeCompressedJSONL: true,
+                        gatewayAppendWitnessesSince: gatewayAppendWitnessesSince
+                      )
                 else { return nil }
                 for file in discovered {
                     guard !Task.isCancelled else { return nil }
-                    if file.path.hasSuffix(".zst"), ZstdDecompressor.shared.zstdExecutable == nil {
-                        DiagnosticGate.logOnce(for: "codex.zstd-unavailable") {
-                            AppLog.warn(
-                                LogTag.plugin("codex"),
-                                "zstd is not installed (expected at /opt/homebrew/bin/zstd or /usr/local/bin/zstd); compressed rollout archives are skipped"
-                            )
-                        }
-                        continue
-                    }
                     let relative = String(file.path.dropFirst(dir.path.count))
                     guard seenRelative.insert(relative).inserted else { continue }
                     let fileURL = URL(fileURLWithPath: file.path)
@@ -1537,7 +1536,7 @@ actor CodexLogUsageScanner {
             for case let url as URL in enumerator {
                 guard !Task.isCancelled else { return nil }
                 let compressed = url.lastPathComponent.hasSuffix(".jsonl.zst")
-                guard url.pathExtension == "jsonl" || (ZstdDecompressor.shared.zstdExecutable != nil && compressed) else { continue }
+                guard url.pathExtension == "jsonl" || compressed else { continue }
                 guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey]) else { return nil }
                 guard values.isRegularFile == true else { continue }
                 guard let identity = fileIdentity(at: url) else { return nil }
@@ -1586,10 +1585,7 @@ actor CodexLogUsageScanner {
         return parser.finish()
     }
 
-    /// Parse a finished `.jsonl.zst` rollout through the decompressor. The decompressor itself is
-    /// optional equipment — nil here means "zstd missing", which the discovery path already filtered
-    /// out, so this is reached only on machines with zstd. Results are memoized per process keyed on
-    /// the archive's revision; appends never happen to a finished rollout, so the memo is exact.
+    /// Finished archives are immutable. Cache parsed events by the full file revision.
     private final class CompressedRolloutCache: @unchecked Sendable {
         static let shared = CompressedRolloutCache()
         private struct Entry {
@@ -1605,15 +1601,20 @@ actor CodexLogUsageScanner {
             "\(revision.device)-\(revision.inode)-\(revision.size)-\(times.mtimeSeconds)-\(times.mtimeNanoseconds)-\(times.ctimeSeconds)-\(times.ctimeNanoseconds)"
         }
 
-        func load(path: String, revision: AppendOnlyFileRevision, times: AppendOnlyFileModificationTimes) -> (events: [Event], damagedLines: Int)? {
+        func load(
+            path: String, revision: AppendOnlyFileRevision, times: AppendOnlyFileModificationTimes
+        ) -> (items: [Event], damagedLines: Int)? {
             let keyValue = Self.key(revision: revision, times: times)
-            return lock.withLock {
+            return lock.withLock { () -> (items: [Event], damagedLines: Int)? in
                 guard let entry = entries[path], entry.mtimeKey == keyValue else { return nil }
                 return (entry.items, entry.damagedLines)
             }
         }
 
-        func store(path: String, revision: AppendOnlyFileRevision, times: AppendOnlyFileModificationTimes, items: [Event], damagedLines: Int) {
+        func store(
+            path: String, revision: AppendOnlyFileRevision, times: AppendOnlyFileModificationTimes,
+            items: [Event], damagedLines: Int
+        ) {
             let keyValue = Self.key(revision: revision, times: times)
             lock.withLock {
                 if entries.count >= 512 {
@@ -1626,22 +1627,29 @@ actor CodexLogUsageScanner {
         }
     }
 
-    nonisolated private static func parseCompressedRollout(at url: URL, emitSince: Date) -> (events: [Event]?, damagedLines: Int) {
+    nonisolated private static func parseCompressedRollout(
+        at url: URL,
+        emitSince: Date
+    ) -> (events: [Event]?, damagedLines: Int) {
         let key = url.standardizedFileURL.path
         guard let stamp = AppendOnlyFileProbe.stamp(at: url) else { return (nil, 0) }
         if let cached = CompressedRolloutCache.shared.load(path: key, revision: stamp.revision, times: stamp.modificationTimes) {
-            return (cached.events.filter { $0.timestamp >= emitSince }, cached.damagedLines)
+            return (cached.items.filter { $0.timestamp >= emitSince }, cached.damagedLines)
         }
         do {
-            guard let data = try ZstdDecompressor.shared.decompress(path: url.path) else { return (nil, 0) }
+            let data = try ZstdDecompressor.shared.decompress(path: url.path)
             var parser = FileParser(emitSince: nil)
             for line in data.split(separator: UInt8(ascii: "\n")) {
                 autoreleasepool {
                     parser.consume(line)
                 }
             }
+            // Damaged records are skipped and counted, exactly like plain rollouts.
             let items = parser.finish()
-            CompressedRolloutCache.shared.store(path: key, revision: stamp.revision, times: stamp.modificationTimes, items: items, damagedLines: parser.damagedLineCount)
+            CompressedRolloutCache.shared.store(
+                path: key, revision: stamp.revision, times: stamp.modificationTimes,
+                items: items, damagedLines: parser.damagedLineCount
+            )
             return (items.filter { $0.timestamp >= emitSince }, parser.damagedLineCount)
         } catch is CancellationError {
             return (nil, 0)
@@ -1770,8 +1778,8 @@ actor CodexLogUsageScanner {
         _ = retentionDays
         let before = AppendOnlyFileProbe.stamp(at: url)
 
-        // Fast path: the quotabar-core Rust parser. It runs with the same state machine as the
-        // Swift reference parser and declines the whole file when a line carries a timestamp this
+        // Fast path: the quotabar-core Rust parser. It runs the same state machine as the Swift
+        // reference parser and declines the whole file when a line carries a timestamp this
         // library cannot emulate — the Swift parser then re-parses from scratch, so results never
         // come from a mix of the two engines.
         if let attempt = attemptRustFullParse(at: url, emitSince: emitSince) {
@@ -1782,10 +1790,11 @@ actor CodexLogUsageScanner {
             case .malformed:
                 break
             case .parsed(let events, let checkpoint, let read):
-                return finishFullParse(
+                let finished = finishFullParse(
                     at: url, before: before, read: read, key: key,
                     checkpoint: checkpoint, events: events
                 )
+                return (finished.events, finished.damagedLines)
             }
         }
         return fullParseAndCheckpointSwift(
@@ -1824,9 +1833,13 @@ actor CodexLogUsageScanner {
             }
         }
         guard !declined else { return nil }
+        // The Rust parser flags Swift's `malformedTokenCounts` semantics through the FFI side
+        // channel; let the Swift reference parser handle the file in that case so the two engines
+        // never disagree about a damaged usage object.
         guard !parser.hasMalformedUsage else { return .malformed }
         guard let events = parser.finish() else { return nil }
-        guard let checkpoint = rustCheckpoint(from: parser.checkpoint()) else { return nil }
+        guard var checkpoint = rustCheckpoint(from: parser.checkpoint()) else { return nil }
+        checkpoint.damagedLines = parser.damagedLineCount
         return .parsed(events: events, checkpoint: checkpoint, read: read)
     }
 
@@ -1918,7 +1931,9 @@ actor CodexLogUsageScanner {
             chunkSize: 64 * 1024,
             deliverFinalPartial: false
         ) { line in
-            parser.consume(line)
+            autoreleasepool {
+                parser.consume(line)
+            }
         }
         guard read.isComplete else {
             sharedTailCache.remove(key)
@@ -1929,10 +1944,11 @@ actor CodexLogUsageScanner {
             return true
         }
         let events = parser.finish()
-        return finishFullParse(
+        let finished = finishFullParse(
             at: url, before: before, read: read, key: key,
             checkpoint: parser.checkpoint(), events: events
         )
+        return (finished.events, finished.damagedLines)
     }
 
     /// JSONL permits a complete final record without a newline. Keep an invalid final fragment as
@@ -1956,12 +1972,12 @@ actor CodexLogUsageScanner {
 
     /// Internal wrapper so tests can compare the Rust engine against the Swift reference parser
     /// line by line (FFI parity coverage).
-    static func parseFileForTesting(_ data: Data, emitSince: Date? = nil) -> (events: [Event], malformed: Bool) {
+    static func parseFileForTesting(_ data: Data, emitSince: Date? = nil) -> (events: [Event], damagedLines: Int) {
         var parser = FileParser(emitSince: emitSince)
         for line in data.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: true) {
             parser.consume(line)
         }
-        return (parser.finish(), parser.damagedLineCount > 0)
+        return (parser.finish(), parser.damagedLineCount)
     }
 
     private struct FileParser {
@@ -2504,19 +2520,15 @@ actor CodexLogUsageScanner {
             effectiveRates.cacheReadAbove200kPerMillion = longContext.cacheRead
             effectiveRates.longContextThresholdTokens = 272_000
         }
-        if codexModelHasNoCacheDiscount(model) {
-            effectiveRates.cacheReadPerMillion = effectiveRates.inputPerMillion
-            effectiveRates.cacheReadAbove200kPerMillion = effectiveRates.inputAbove200kPerMillion
-        } else if !rates.cacheReadIsExplicit {
-            effectiveRates.cacheReadPerMillion = effectiveRates.inputPerMillion
-            effectiveRates.cacheReadAbove200kPerMillion = effectiveRates.inputAbove200kPerMillion
-        }
         effectiveRates.fastMultiplier = fastMultiplier
 
-        let nonCached = max(0, event.input - event.cached)
+        // No-discount models bill the whole prompt as input regardless of lane; every other model
+        // uses its explicit selected or hardcoded long-context cache-read rate.
+        let cached = codexModelHasNoCacheDiscount(model) ? 0 : event.cached
+        let nonCached = max(0, event.input - cached)
         return effectiveRates.costDollars(for: TokenBreakdown(
             input: nonCached,
-            cacheRead: event.cached,
+            cacheRead: cached,
             output: event.output,
             isFast: fastTier
         ))
