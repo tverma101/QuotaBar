@@ -110,4 +110,17 @@ Optional providers now require a manual toggle in Customize; updates never turn 
 
 ## Windows
 
-Open Settings from **Options** or press **Ctrl+,** in the Modern dashboard. Settings groups controls into **General**, **Tray**, **Look**, **Providers**, and **Advanced**. Choose **Look → UI layout** to switch between Classic and Modern. New profiles start in Modern and saved layout choices carry forward. Local usage history is under **Advanced**.
+Open Settings from **Options** or press **Ctrl+,** in the Modern dashboard. Settings are grouped into
+**General**, **Tray**, **Look**, **Providers**, and **Advanced**. The groups are not identical to macOS:
+Windows includes language/currency, auto-refresh cadence, start-on-login/start-hidden, usage alerts and
+sounds, provider-account management, usage-history retention/export, support-bundle/log actions, and
+troubleshooting diagnostics. **Look** contains theme, Classic/Modern layout, density, UI scale, and time
+format; **Tray** contains tray-icon style and pinned readout behavior. New profiles start in Modern and
+saved layout choices carry forward.
+
+Windows has no iCloud Sync equivalent. Its screen-share control uses the Windows capture-exclusion API:
+the QuotaBar window is blank in supported shares/recordings/screenshots, while the OS-owned tray icon
+remains visible. Account identity display, Codex account enrollment, notification behavior, and
+local-history controls are implemented through the Windows/Tauri settings backend where available. Use
+the signed in-app updater for updates; do not replace installer files manually unless recovering a
+broken installation.

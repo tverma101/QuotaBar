@@ -16,8 +16,8 @@ The code is grouped by role:
 - `Services/` — shared infrastructure (HTTP, the local API, process running).
 - `Support/` — small shared helpers (formatting, parsing, animations).
 - `Views/` — the SwiftUI screens (dashboard, customize, settings, menu-bar strip).
-- `CQuotabarCore/` — C ABI for the [Rust core](rust-core.md): a static library of hot primitives
-  (today, the Claude usage-line parser) that Swift calls over FFI.
+- `CQuotabarCore/` — C ABI for the [Rust engine](rust-core.md), which handles macOS provider refreshes
+  and also exposes local scanning and pricing primitives.
 
 ## Composition root
 
@@ -26,7 +26,7 @@ providers, turns it into a `WidgetRegistry`, creates the stores, starts the peri
 starts the local HTTP API. Everything else receives what it needs from here rather than reaching for
 globals, which keeps the pieces testable in isolation.
 
-The `quotabar` executable imports the same module. A normal invocation reads `ProviderSnapshotCache`
+The `quotabar-cli` executable imports the same module. A normal invocation reads `ProviderSnapshotCache`
 and exits; `--force` constructs the canonical `ProviderCatalog` and calls `WidgetDataStore`'s forced
 refresh path before reading. Providers annotate the scalar resources they export through the stable
 limits contract; the CLI and `/v1/limits` share one serializer over those same normalized snapshots.
@@ -34,7 +34,8 @@ It never launches the GUI or duplicates provider, auth, pricing, or mapping logi
 
 ## The provider pipeline
 
-Each provider is a small module that conforms to `ProviderRuntime`. A refresh flows through three parts:
+On macOS, Swift provider adapters conform to `ProviderRuntime` and route refreshes to the Rust engine
+through the C ABI. A refresh flows through three parts:
 
 1. **Auth store** — reads credentials that already exist on the machine (config files, keychain). QuotaBar
    never asks the user to paste tokens.
@@ -47,14 +48,9 @@ Because every provider produces the same normalized `MetricLine` shapes, the UI 
 way and doesn't need to know provider-specific details. To add one, see
 [Adding a provider](adding-a-provider.md).
 
-Claude, Codex, and pi share `IncrementalJSONLScanner` for local JSONL history. Its per-file parsed events
-are cached by path, size, content modification time, and attribute modification time in a versioned
-Application Support store, partitioned by provider/home identity. Provider instances reading the same
-home share one scanner actor, which avoids duplicate parsing across cards; the disk store provides the
-reuse across process launches. Claude also path-deduplicates overlapping config roots, and the OpenCode
-gateway fold shares Claude's source identity so a cold refresh does not parse the same terminal sessions
-under a second cache key. Scans drop source-file records as their modification dates leave the requested
-history window, while aggregation and pricing still run on every refresh from the cached events.
+The engine reuses incremental checkpoints for local accounting. Large folds can run in an isolated
+worker process, while the parent owns publication of the resulting provider snapshot. See the
+[Rust engine documentation](rust-core.md) for the ABI, host callbacks, and supported scan paths.
 
 The launch refresh serializes provider starts once, then returns to concurrent refreshes for the normal
 cadence. This preserves stale-while-revalidate display while preventing a large multi-account local
@@ -103,6 +99,17 @@ SwiftUI measures each screen's content and drives panel resizing on the same ani
 navigation. Row positions used for drag reordering stay outside observable view state, so scrolling and
 screen transitions don't rebuild their entire lists, and the panel's shadow updates once its size settles.
 Settings stays mounted after its first visit so returning to it reuses its native controls.
+
+## Windows app
+
+The Windows app is a separate native edge in `windows/`: a Tauri/Rust backend owns the tray,
+window lifecycle, probe scheduler, provider-account store, local HTTP API, updater, and native usage
+scanners, while a React/WebView2 frontend renders the dashboard and settings. Most remote providers
+run as bundled JavaScript plugins inside a sandboxed QuickJS runtime; host capabilities such as HTTP,
+file access, local usage scanners, credential lookup, and usage-history ingestion are exposed by Rust.
+The Windows workspace does not yet link the macOS Rust engine. The
+[cross-platform proposal](cross-platform-consolidation.md) describes how to compare normalized usage
+and reuse provider logic while retaining each platform's UI, windowing, and credential integration.
 
 ## Platform support
 
