@@ -155,10 +155,9 @@ impl AntigravityProvider {
     }
 
     fn pricing(&self, ctx: &RefreshContext) -> Arc<ModelPricing> {
-        self.pricing_override.clone().unwrap_or_else(|| {
-            pricing::shared()
-                .current(ctx.skip_model_catalog_refresh || ctx.scope.suppresses_live_quota())
-        })
+        self.pricing_override
+            .clone()
+            .unwrap_or_else(|| pricing::shared().current(ctx.skip_model_catalog_refresh))
     }
 
     #[cfg(feature = "google-private-access")]

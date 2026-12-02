@@ -191,7 +191,15 @@ pub(super) fn dispatch(engine: &Engine, method: &str, params: Value) -> Result<V
             if p.background.unwrap_or(false) {
                 let _ = store.current(false);
             } else {
-                store.refresh_now();
+                let deadline = p
+                    .max_seconds
+                    .filter(|s| s.is_finite() && *s > 0.0)
+                    .map(|s| std::time::Instant::now() + std::time::Duration::from_secs_f64(s));
+                if p.join_only.unwrap_or(false) {
+                    store.join_pricing_activity(deadline);
+                } else {
+                    store.refresh_now_deadline(deadline);
+                }
             }
             Ok(store.status())
         }
@@ -358,6 +366,8 @@ struct RefreshParams {
 #[serde(rename_all = "camelCase")]
 struct PricingRefreshParams {
     background: Option<bool>,
+    max_seconds: Option<f64>,
+    join_only: Option<bool>,
 }
 
 #[derive(Deserialize)]

@@ -5,6 +5,8 @@
 //! shared engine, and keep a small revision-keyed fold cache so an unchanged database is not
 //! decoded again on every panel-open pass.
 
+#[path = "projection.rs"]
+pub(super) mod projection;
 pub(super) mod roots;
 
 use super::proto::{self, GenerationEvent, StepIdentity};
@@ -66,6 +68,7 @@ struct CachedFold {
     revision: DatabaseRevision,
     events: Arc<[GenerationEvent]>,
     bytes: usize,
+    incomplete: bool,
 }
 
 #[derive(Default)]
@@ -75,18 +78,24 @@ struct FoldCache {
 }
 
 impl FoldCache {
-    fn get(&mut self, revision: &DatabaseRevision) -> Option<Arc<[GenerationEvent]>> {
+    fn get(&mut self, revision: &DatabaseRevision) -> Option<(Arc<[GenerationEvent]>, bool)> {
         let index = self
             .entries
             .iter()
             .position(|entry| &entry.revision == revision)?;
         let entry = self.entries.remove(index)?;
         let events = Arc::clone(&entry.events);
+        let incomplete = entry.incomplete;
         self.entries.push_back(entry);
-        Some(events)
+        Some((events, incomplete))
     }
 
-    fn insert(&mut self, revision: DatabaseRevision, events: Arc<[GenerationEvent]>) {
+    fn insert(
+        &mut self,
+        revision: DatabaseRevision,
+        events: Arc<[GenerationEvent]>,
+        incomplete: bool,
+    ) {
         let bytes = std::mem::size_of_val(events.as_ref())
             .saturating_add(events.iter().map(|event| event.model.capacity()).sum());
         if bytes > CACHE_BYTES || self.get(&revision).is_some() {
@@ -103,6 +112,7 @@ impl FoldCache {
             revision,
             events,
             bytes,
+            incomplete,
         });
     }
 
@@ -195,7 +205,8 @@ impl AntigravityScanner {
                 continue;
             }
             match self.read_fold(&path, cancel) {
-                Some(events) => {
+                Some((events, incomplete)) => {
+                    read_failures |= incomplete;
                     for event in events.iter() {
                         accumulate(event, since, pricing, &mut accumulator);
                     }
@@ -211,7 +222,11 @@ impl AntigravityScanner {
         }
     }
 
-    fn read_fold(&self, path: &Path, cancel: &CancelToken) -> Option<Arc<[GenerationEvent]>> {
+    fn read_fold(
+        &self,
+        path: &Path,
+        cancel: &CancelToken,
+    ) -> Option<(Arc<[GenerationEvent]>, bool)> {
         let revision = DatabaseRevision::read(path)?;
         if let Ok(mut cache) = folds().lock() {
             if let Some(events) = cache.get(&revision) {
@@ -221,7 +236,7 @@ impl AntigravityScanner {
         if cancel.is_cancelled() {
             return None;
         }
-        let (events, oversized) = match read_database(path) {
+        let (events, incomplete) = match read_database(path) {
             Ok(result) => result,
             Err(error) => {
                 qlog!(
@@ -232,11 +247,11 @@ impl AntigravityScanner {
                 return None;
             }
         };
-        if oversized {
+        if incomplete {
             qlog!(
                 Warn,
                 host::plugin_tag("antigravity"),
-                "generation records larger than {MAXIMUM_BLOB_BYTES} bytes were skipped"
+                "some oversized generation records could not be accounted"
             );
         }
         // Do not cache a fold whose database changed while it was being read; the next pass retries.
@@ -245,9 +260,9 @@ impl AntigravityScanner {
         }
         let events: Arc<[GenerationEvent]> = events.into();
         if let Ok(mut cache) = folds().lock() {
-            cache.insert(revision, Arc::clone(&events));
+            cache.insert(revision, Arc::clone(&events), incomplete);
         }
-        Some(events)
+        Some((events, incomplete))
     }
 
     pub fn unload_caches() {
@@ -330,7 +345,8 @@ pub(super) fn open_readonly(path: &Path) -> Result<(Connection, bool), rusqlite:
 
 fn page_sql() -> String {
     format!(
-        "SELECT idx, CASE WHEN length(data) <= {MAXIMUM_BLOB_BYTES} THEN data ELSE NULL END AS data \
+        "SELECT idx, length(data) AS byte_count, \
+         CASE WHEN length(data) <= {MAXIMUM_BLOB_BYTES} THEN data ELSE NULL END AS data \
          FROM gen_metadata WHERE idx > ?1 AND data IS NOT NULL ORDER BY idx LIMIT {BATCH_SIZE}"
     )
 }
@@ -410,22 +426,37 @@ fn read_database(path: &Path) -> Result<(Vec<GenerationEvent>, bool), rusqlite::
     loop {
         let rows = statement.query_map(params![last_index], |row| {
             let idx: i64 = row.get(0)?;
-            let data: Option<Vec<u8>> = row.get(1)?;
-            Ok((idx, data))
+            let byte_count: i64 = row.get(1)?;
+            let data: Option<Vec<u8>> = row.get(2)?;
+            Ok((idx, byte_count, data))
         })?;
-        let batch: Vec<(i64, Option<Vec<u8>>)> = rows.collect::<Result<_, _>>()?;
+        let batch: Vec<(i64, i64, Option<Vec<u8>>)> = rows.collect::<Result<_, _>>()?;
         if batch.is_empty() {
             break;
         }
         let count = batch.len();
         let mut stalled = false;
-        for (idx, data) in batch {
+        for (idx, byte_count, data) in batch {
             if idx <= last_index {
                 stalled = true;
                 break;
             }
             last_index = idx;
-            let Some(blob) = data else {
+            let blob = match data {
+                Some(blob) => Some(blob),
+                None if byte_count > MAXIMUM_BLOB_BYTES => {
+                    match projection::read_projection(&transaction, idx, byte_count as usize) {
+                        Ok(projected) => projected,
+                        Err(projection::ProjectionError::Sqlite(error)) => return Err(error),
+                        Err(projection::ProjectionError::Invalid) => None,
+                    }
+                }
+                None => {
+                    oversized = true;
+                    None
+                }
+            };
+            let Some(blob) = blob else {
                 oversized = true;
                 continue;
             };
@@ -572,6 +603,49 @@ mod tests {
         // A second scan reuses the fold cache; the result stays identical.
         let again = scanner.scan(30, timestamp as f64 + 60.0, &pricing(), &CancelToken::new());
         assert_eq!(again.scan.unwrap().series, scan.series);
+        AntigravityScanner::unload_caches();
+    }
+
+    fn oversized_generation_blob() -> Vec<u8> {
+        let encoded =
+            proto::encode_generation_blob("gemini-2.5-flash", 10, 20, 7, 3, 1_800_000_000);
+        assert_eq!(encoded[0], 0x0a);
+        let nested_len = usize::from(encoded[1]);
+        let nested = encoded[2..2 + nested_len].to_vec();
+        let mut blob = vec![0x0a];
+        blob.extend(proto::encode_varint(nested.len() as u64));
+        blob.extend(nested);
+        blob.extend(proto::encode_varint(99 << 3 | 2));
+        let padding = vec![9u8; (MAXIMUM_BLOB_BYTES as usize) + 128];
+        blob.extend(proto::encode_varint(padding.len() as u64));
+        blob.extend(padding);
+        blob
+    }
+
+    #[test]
+    fn oversized_generation_records_are_projected_not_dropped() {
+        AntigravityScanner::unload_caches();
+        let dir = TempDir::new().unwrap();
+        let conversations = dir.path().join(".gemini/antigravity/conversations");
+        fs::create_dir_all(&conversations).unwrap();
+        let database = conversations.join("oversized.db");
+        seed(&database, &[(1, Some(oversized_generation_blob()))]);
+        assert!(
+            fs::metadata(&database).unwrap().len() > MAXIMUM_BLOB_BYTES as u64,
+            "fixture must exercise the oversized-row path"
+        );
+
+        let result = AntigravityScanner::with_home(dir.path().to_path_buf()).scan(
+            30,
+            1_800_000_060.0,
+            &pricing(),
+            &CancelToken::new(),
+        );
+
+        assert!(!result.has_read_failures);
+        let scan = result.scan.expect("oversized row should still scan");
+        assert_eq!(scan.series.daily[0].total_tokens, 40);
+        assert!(scan.series.daily[0].cost_usd.unwrap() > 0.0);
         AntigravityScanner::unload_caches();
     }
 

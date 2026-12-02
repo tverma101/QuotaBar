@@ -110,6 +110,38 @@ final class ScanWorkerClientTests: XCTestCase {
         XCTAssertTrue(runner.lastArguments.contains("--return-only"))
     }
 
+    func testSingleFoldPropagatesModelCatalogRefreshPolicy() async throws {
+        let payload = try encodeResponse(ScanWorkerCommand.Response(
+            schema: ScanWorkerCommand.schemaName, snapshots: [:], errors: [:], identityKeys: [:]
+        ))
+        let runner = CannedScanWorkerRunner(outcome: .success(stdout: payload))
+        let client = makeClient(runner: runner)
+
+        _ = await ProviderRefreshContext.$scope.withValue(.localAccounting) {
+            await ProviderRefreshContext.$skipModelCatalogRefresh.withValue(true) {
+                await client.foldOnlySnapshot(provider: provider, inProcessFallback: { await self.fallback() })
+            }
+        }
+
+        XCTAssertTrue(runner.lastArguments.contains("--skip-model-catalog-refresh"))
+    }
+
+    func testSingleFoldOmitsModelCatalogSkipWhenParentAllowsRefresh() async throws {
+        let payload = try encodeResponse(ScanWorkerCommand.Response(
+            schema: ScanWorkerCommand.schemaName, snapshots: [:], errors: [:], identityKeys: [:]
+        ))
+        let runner = CannedScanWorkerRunner(outcome: .success(stdout: payload))
+        let client = makeClient(runner: runner)
+
+        _ = await ProviderRefreshContext.$scope.withValue(.panelAccounting) {
+            await ProviderRefreshContext.$skipModelCatalogRefresh.withValue(false) {
+                await client.foldOnlySnapshot(provider: provider, inProcessFallback: { await self.fallback() })
+            }
+        }
+
+        XCTAssertFalse(runner.lastArguments.contains("--skip-model-catalog-refresh"))
+    }
+
     func testChildErrorBecomesErrorSnapshotWithoutRescan() async throws {
         let payload = try encodeResponse(ScanWorkerCommand.Response(
             schema: ScanWorkerCommand.schemaName,
@@ -267,6 +299,36 @@ final class ScanWorkerBatchTests: XCTestCase {
         XCTAssertTrue(joined.contains("claude,codex"), "child receives every provider id: \(joined)")
         XCTAssertTrue(runner.lastArguments.contains("panel-accounting"))
         XCTAssertFalse(runner.lastArguments.contains("--paced"))
+    }
+
+    func testBatchFoldPropagatesModelCatalogRefreshPolicy() async throws {
+        let payload = try encode(ScanWorkerCommand.Response(
+            schema: ScanWorkerCommand.schemaName, snapshots: [:], errors: [:], identityKeys: [:]
+        ))
+        let runner = CannedScanWorkerRunner(outcome: .success(stdout: payload))
+        let client = makeClient(runner: runner)
+
+        _ = await ProviderRefreshContext.$scope.withValue(.localAccounting) {
+            await ProviderRefreshContext.$skipModelCatalogRefresh.withValue(true) {
+                await client.fetchFoldSnapshots(providers: [codex.id: codex], paced: false)
+            }
+        }
+
+        XCTAssertTrue(runner.lastArguments.contains("--skip-model-catalog-refresh"))
+    }
+
+    func testBatchFoldAllowsCatalogRefreshWhenParentDoes() async throws {
+        let payload = try encode(ScanWorkerCommand.Response(
+            schema: ScanWorkerCommand.schemaName, snapshots: [:], errors: [:], identityKeys: [:]
+        ))
+        let runner = CannedScanWorkerRunner(outcome: .success(stdout: payload))
+        let client = makeClient(runner: runner)
+
+        _ = await ProviderRefreshContext.$scope.withValue(.panelAccounting) {
+            await client.fetchFoldSnapshots(providers: [codex.id: codex], paced: false)
+        }
+
+        XCTAssertFalse(runner.lastArguments.contains("--skip-model-catalog-refresh"))
     }
 
     func testBatchFoldPacedPassesThrough() async throws {

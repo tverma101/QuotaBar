@@ -101,6 +101,7 @@ final class ScanWorkerClient {
             "--scope", scopeArgument,
             "--return-only",
         ] + (paced ? ["--paced"] : [])
+          + (ProviderRefreshContext.skipModelCatalogRefresh ? ["--skip-model-catalog-refresh"] : [])
         do {
             // The runner blocks its calling thread for the child's whole lifetime; keep that wait
             // off the main actor (see `loadOffMainActor`).
@@ -206,6 +207,7 @@ final class ScanWorkerClient {
             "--scope", scopeArgument,
             "--return-only",
         ] + pacedArgument
+          + (ProviderRefreshContext.skipModelCatalogRefresh ? ["--skip-model-catalog-refresh"] : [])
         do {
             let runResult = try await loadOffMainActor { [runner] in
                 try runner.run(

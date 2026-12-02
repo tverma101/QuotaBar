@@ -21,13 +21,14 @@ public enum ScanWorkerCommand {
     struct Options: Equatable, Sendable {
         struct InvalidArguments: LocalizedError {
             var errorDescription: String? {
-                "Usage: QuotaBar --scan-worker --providers <id[,id...]> [--scope local-accounting|panel-accounting] [--paced] [--return-only]"
+                "Usage: QuotaBar --scan-worker --providers <id[,id...]> [--scope local-accounting|panel-accounting] [--paced] [--return-only] [--skip-model-catalog-refresh]"
             }
         }
         var providerIDs: [String] = []
         var scope: ProviderRefreshContext.Scope = .panelAccounting
         var paced = false
         var returnOnly = false
+        var skipModelCatalogRefresh = false
 
         static func parse(_ arguments: [String]) throws -> Options {
             var options = Options()
@@ -41,6 +42,8 @@ public enum ScanWorkerCommand {
                     options.paced = true
                 case "--return-only":
                     options.returnOnly = true
+                case "--skip-model-catalog-refresh":
+                    options.skipModelCatalogRefresh = true
                 case "--providers":
                     index += 1
                     guard index < arguments.count else { throw InvalidArguments() }
@@ -128,11 +131,11 @@ public enum ScanWorkerCommand {
                 // Fold-only scope: local corpora recompute, no live quota APIs. Closed-panel background
                 // passes run paced (7.5% of one core); panel-open accounting runs unpaced to make its
                 // provider deadline, mirroring the scheduler's pacing choice in the app. The model
-                // catalog is likewise the app's job — a one-shot child would discard any feed
-                // refresh it fetched, so it only reads what is already on disk.
+                // catalog policy is carried over the process boundary so the worker preserves the
+                // accounting scope's pricing semantics.
                 await ProviderRefreshContext.$scope.withValue(options.scope) {
                     await ProviderRefreshContext.$accountingCPUThrottleEnabled.withValue(options.paced) {
-                        await ProviderRefreshContext.$skipModelCatalogRefresh.withValue(true) {
+                        await ProviderRefreshContext.$skipModelCatalogRefresh.withValue(options.skipModelCatalogRefresh) {
                             for providerID in options.providerIDs {
                                 _ = await dataStore.refresh(
                                     providerID: providerID,
@@ -168,6 +171,18 @@ public enum ScanWorkerCommand {
             // A one-shot process has no run loop to outlive the scan caches' debounced writes;
             // drain them before the results (and their cache inputs) are reported.
             await PersistentJSONLScanCaches.flushPendingWrites()
+            // The engine revalidates pricing on detached threads (hourly catalog refresh and
+            // unknown-model discovery) whose completion this short-lived process would otherwise
+            // never survive: every worker could restart the same download and exit before it
+            // lands. Join in-flight work here — and, when the pass's policy allows revalidation,
+            // run due fetches — bounded so a slow network cannot consume the fold's deadline.
+            // Even a catalog-skipping pass joins: a missing catalog legitimately starts fetching
+            // inside the fold, and abandoning that download only makes the next worker restart it.
+            _ = try? await RustEngine.pricingRefresh(
+                background: false,
+                maxSeconds: 30,
+                joinOnly: options.skipModelCatalogRefresh
+            )
             let encoder = JSONEncoder()
             encoder.dateEncodingStrategy = .iso8601
             let data = try encoder.encode(response)
@@ -275,9 +290,9 @@ public enum ScanWorkerCommand {
         let snapshot = await ProviderRefreshContext.$scope.withValue(options.scope) {
             await ProviderRefreshContext.$accountingCPUThrottleEnabled.withValue(options.paced) {
                 await ProviderRefreshContext.$cacheIdentityResult.withValue(identity) {
-                    // A one-shot child discards whatever feed it refreshes; the app owns catalog
-                    // freshness, so the fold reads only what is already on disk.
-                    await ProviderRefreshContext.$skipModelCatalogRefresh.withValue(true) {
+                    // The parent serializes its catalog policy explicitly; the child preserves the
+                    // accounting scope's pricing semantics across the process boundary.
+                    await ProviderRefreshContext.$skipModelCatalogRefresh.withValue(options.skipModelCatalogRefresh) {
                         await ProviderRefreshDeadline.snapshot(
                             from: provider, timeout: WidgetDataStore.defaultProviderRefreshTimeout
                         )

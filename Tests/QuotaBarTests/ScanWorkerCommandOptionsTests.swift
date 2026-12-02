@@ -10,6 +10,14 @@ final class ScanWorkerCommandOptionsTests: XCTestCase {
         XCTAssertEqual(options.scope, .localAccounting)
         XCTAssertTrue(options.paced)
         XCTAssertTrue(options.returnOnly)
+        XCTAssertFalse(options.skipModelCatalogRefresh)
+    }
+
+    func testParsesModelCatalogRefreshPolicy() throws {
+        let options = try ScanWorkerCommand.Options.parse(
+            ["--scan-worker", "--providers", "codex", "--skip-model-catalog-refresh"]
+        )
+        XCTAssertTrue(options.skipModelCatalogRefresh)
     }
 
     func testDefaultsArePanelAccountingUnpaced() throws {
@@ -19,6 +27,7 @@ final class ScanWorkerCommandOptionsTests: XCTestCase {
         XCTAssertEqual(options.scope, .panelAccounting)
         XCTAssertFalse(options.paced)
         XCTAssertFalse(options.returnOnly)
+        XCTAssertFalse(options.skipModelCatalogRefresh)
         XCTAssertEqual(options.providerIDs, ["freebuff"])
     }
 
