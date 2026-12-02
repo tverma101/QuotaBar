@@ -231,12 +231,21 @@ public enum ScanWorkerCommand {
             }
         }
 
-        await withTaskGroup(of: (String, ProviderSnapshot?, String?).self) { group in
+        if options.paced {
+            // Paced background passes inherit the engine batch's serialized light-member policy.
+            // Running several scanners at once would multiply CPU use even when each one is small.
             for provider in light {
-                let work = FoldWork(provider: provider)
-                group.addTask { await work.run(options: options) }
+                guard !Task.isCancelled else { break }
+                await record(await fold(provider, options: options))
             }
-            for await result in group { await record(result) }
+        } else {
+            await withTaskGroup(of: (String, ProviderSnapshot?, String?).self) { group in
+                for provider in light {
+                    let work = FoldWork(provider: provider)
+                    group.addTask { await work.run(options: options) }
+                }
+                for await result in group { await record(result) }
+            }
         }
         for provider in heavy {
             guard !Task.isCancelled else { break }

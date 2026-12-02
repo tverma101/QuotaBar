@@ -17,7 +17,8 @@ private struct ScanWorkerSchemaError: LocalizedError {
 /// executable (tests, `swift run` without an app bundle), spawn errors, and undecodable payloads
 /// all return `nil` from `foldOnlySnapshot`, and the child's own per-provider error responses come
 /// back as error snapshots the store already knows how to surface. `QUOTABAR_DISABLE_SCAN_WORKER=1`
-/// turns the worker off entirely.
+/// turns the worker off entirely. Manual credential-interactive folds deliberately stay in-process:
+/// their shared one-dialog Keychain budget is process-local and cannot be transferred to the child.
 ///
 /// The accounting pass folds several providers through `runBatch`: `fetchFoldSnapshots` delegates
 /// the whole set to ONE child instead of one child per provider. Account discovery, the login
@@ -60,6 +61,10 @@ final class ScanWorkerClient {
     private var workerExecutableURL: URL? {
         guard ProcessInfo.processInfo.environment["QUOTABAR_IN_SCAN_WORKER"] == nil else { return nil }
         guard ProcessInfo.processInfo.environment["QUOTABAR_DISABLE_SCAN_WORKER"] == nil else { return nil }
+        // A visible retry owns a process-local manual action ID and one shared Keychain-dialog
+        // budget. Those objects cannot cross the process boundary, so an interactive fold stays
+        // in-process rather than silently losing its credential prompt or opening a second one.
+        guard !ProviderRefreshContext.isManual, ProviderRefreshContext.credentialInteractionGate == nil else { return nil }
         if let executableURLOverride { return executableURLOverride }
         guard Bundle.main.bundleURL.pathExtension == "app",
               let executableURL = Bundle.main.executableURL
@@ -138,6 +143,7 @@ final class ScanWorkerClient {
                 )
             }
             if let snapshot = response.snapshots[provider.id] {
+                guard snapshot.providerID == provider.id else { throw ScanWorkerSchemaError() }
                 if snapshot.errorCategory == .cancelled {
                     // The child asked to skip (e.g. an account inventory it cannot resolve). The
                     // in-process path re-checks the same conditions, so a rare divergence costs one
@@ -239,7 +245,7 @@ final class ScanWorkerClient {
                 )
             }
             for (providerID, snapshot) in response.snapshots where result.snapshots[providerID] == nil {
-                guard providers[providerID] != nil else { continue }
+                guard providers[providerID] != nil, snapshot.providerID == providerID else { continue }
                 if snapshot.errorCategory == .cancelled {
                     // The child asked to skip (e.g. an account inventory it cannot resolve); the
                     // caller re-folds this one provider in-process instead.

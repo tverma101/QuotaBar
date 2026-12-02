@@ -199,6 +199,21 @@ final class ScanWorkerClientTests: XCTestCase {
         XCTAssertEqual(fallbackRunCount, 1)
         XCTAssertEqual(result.providerID, provider.id)
     }
+
+    func testManualFoldStaysInProcessToPreserveKeychainDialogBudget() async {
+        let runner = CannedScanWorkerRunner(outcome: .success(stdout: ""))
+        let client = makeClient(runner: runner)
+
+        let result = await ProviderRefreshContext.$scope.withValue(.panelAccounting) {
+            await ProviderRefreshContext.$isManual.withValue(true) {
+                await client.foldOnlySnapshot(provider: provider, inProcessFallback: { await self.fallback() })
+            }
+        }
+
+        XCTAssertEqual(runner.spawnCount, 0, "a manual fold must not lose its process-local one-dialog Keychain context")
+        XCTAssertEqual(fallbackRunCount, 1)
+        XCTAssertEqual(result.providerID, provider.id)
+    }
 }
 
 @MainActor
@@ -334,6 +349,7 @@ final class ScanWorkerBatchTests: XCTestCase {
             schema: ScanWorkerCommand.schemaName,
             snapshots: [
                 codex.id: snapshot(for: codex),
+                claude.id: snapshot(for: codex),
                 "evil": snapshot(for: Provider(id: "evil", displayName: "Evil", icon: .providerMark("codex"))),
             ],
             errors: ["evil": "unrequested"],
@@ -350,6 +366,7 @@ final class ScanWorkerBatchTests: XCTestCase {
         XCTAssertEqual(result.snapshots.count, 1)
         XCTAssertNotNil(result.snapshots[codex.id])
         XCTAssertNil(result.snapshots["evil"], "unrequested provider IDs in the child response must be ignored")
+        XCTAssertNil(result.snapshots[claude.id], "a snapshot embedded under the wrong provider key must be ignored")
         XCTAssertEqual(result.identityKeys, [codex.id: "codex-identity"])
     }
 
@@ -363,5 +380,20 @@ final class ScanWorkerBatchTests: XCTestCase {
 
         XCTAssertEqual(runner.spawnCount, 0)
         XCTAssertTrue(result.snapshots.isEmpty)
+    }
+
+    func testManualBatchFoldDoesNotSpawn() async {
+        let runner = CannedScanWorkerRunner(outcome: .success(stdout: "{}"))
+        let client = makeClient(runner: runner)
+
+        let result = await ProviderRefreshContext.$scope.withValue(.panelAccounting) {
+            await ProviderRefreshContext.$isManual.withValue(true) {
+                await client.fetchFoldSnapshots(providers: [codex.id: codex, claude.id: claude], paced: false)
+            }
+        }
+
+        XCTAssertEqual(runner.spawnCount, 0, "manual batch folds keep their Keychain interaction context in-process")
+        XCTAssertTrue(result.snapshots.isEmpty)
+        XCTAssertTrue(result.identityKeys.isEmpty)
     }
 }
