@@ -346,7 +346,7 @@ pub(super) fn open_readonly(path: &Path) -> Result<(Connection, bool), rusqlite:
 fn page_sql() -> String {
     format!(
         "SELECT idx, length(data) AS byte_count, \
-         CASE WHEN length(data) <= {MAXIMUM_BLOB_BYTES} THEN data ELSE NULL END AS data, rowid \
+         CASE WHEN length(data) <= {MAXIMUM_BLOB_BYTES} THEN data ELSE NULL END AS data \
          FROM gen_metadata WHERE idx > ?1 AND data IS NOT NULL ORDER BY idx LIMIT {BATCH_SIZE}"
     )
 }
@@ -428,16 +428,15 @@ fn read_database(path: &Path) -> Result<(Vec<GenerationEvent>, bool), rusqlite::
             let idx: i64 = row.get(0)?;
             let byte_count: i64 = row.get(1)?;
             let data: Option<Vec<u8>> = row.get(2)?;
-            let rowid: i64 = row.get(3)?;
-            Ok((idx, byte_count, data, rowid))
+            Ok((idx, byte_count, data))
         })?;
-        let batch: Vec<(i64, i64, Option<Vec<u8>>, i64)> = rows.collect::<Result<_, _>>()?;
+        let batch: Vec<(i64, i64, Option<Vec<u8>>)> = rows.collect::<Result<_, _>>()?;
         if batch.is_empty() {
             break;
         }
         let count = batch.len();
         let mut stalled = false;
-        for (idx, byte_count, data, _rowid) in batch {
+        for (idx, byte_count, data) in batch {
             if idx <= last_index {
                 stalled = true;
                 break;

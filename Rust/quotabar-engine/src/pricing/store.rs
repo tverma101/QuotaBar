@@ -15,8 +15,8 @@ use crate::{paths, qlog, time};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
 
 const REFRESH_INTERVAL: f64 = 60.0 * 60.0;
 /// Retry a failed source after this long (keeps failure logs from repeating every pass).
@@ -123,6 +123,7 @@ pub struct PricingStore {
     pub(super) config: StoreConfig,
     pub(super) state: Mutex<StoreState>,
     pub(super) sink: Arc<UnresolvedSink>,
+    refresh_condvar: Condvar,
 }
 
 static SHARED: OnceLock<Arc<PricingStore>> = OnceLock::new();
@@ -150,6 +151,7 @@ impl PricingStore {
                 discovery: DiscoveryState::default(),
             }),
             sink: Arc::new(UnresolvedSink::default()),
+            refresh_condvar: Condvar::new(),
         })
     }
 
@@ -177,7 +179,7 @@ impl PricingStore {
                 state.refresh_running = true;
                 let store = self.clone();
                 if !spawn("quotabar-pricing-refresh", move || {
-                    store.refresh_due_sources()
+                    store.refresh_due_sources(None)
                 }) {
                     state.refresh_running = false;
                 }
@@ -191,15 +193,42 @@ impl PricingStore {
 
     /// Run any due fetches to completion on the calling thread (tests, deterministic refresh points).
     pub fn refresh_now(self: &Arc<Self>) {
+        self.refresh_now_deadline(None);
+    }
+
+    /// `refresh_now` with an optional deadline bounding how long this thread participates: an
+    /// in-flight background refresh is *joined* (not duplicated) until it finishes or the deadline
+    /// passes, and no new source fetch starts past the deadline. One-shot callers (the scan worker)
+    /// use this so a short-lived process reliably lands due revalidation in the shared disk cache
+    /// instead of abandoning a detached thread at process exit.
+    pub fn refresh_now_deadline(self: &Arc<Self>, deadline: Option<Instant>) {
         {
             let mut state = self.lock();
             self.load_if_needed(&mut state);
-            if state.refresh_running {
-                return;
+            while state.refresh_running {
+                match deadline {
+                    Some(deadline) => {
+                        let now = Instant::now();
+                        if now >= deadline {
+                            return;
+                        }
+                        let (guard, _) = self
+                            .refresh_condvar
+                            .wait_timeout(state, deadline - now)
+                            .unwrap_or_else(|e| e.into_inner());
+                        state = guard;
+                    }
+                    None => {
+                        state = self
+                            .refresh_condvar
+                            .wait(state)
+                            .unwrap_or_else(|e| e.into_inner());
+                    }
+                }
             }
             state.refresh_running = true;
         }
-        self.refresh_due_sources();
+        self.refresh_due_sources(deadline);
     }
 
     pub fn clear_caches(&self) {
@@ -393,7 +422,7 @@ impl PricingStore {
     }
 
     /// Expects `refresh_running` already set by the caller; clears it when done.
-    fn refresh_due_sources(self: &Arc<Self>) {
+    fn refresh_due_sources(self: &Arc<Self>, deadline: Option<Instant>) {
         let due: Vec<SourceId> = {
             let state = self.lock();
             SourceId::ALL
@@ -404,6 +433,9 @@ impl PricingStore {
         let mut changed = false;
         let mut attempted_open_router = false;
         for source in due {
+            if deadline.is_some_and(|d| Instant::now() >= d) {
+                break;
+            }
             attempted_open_router |=
                 source == SourceId::OpenRouter && self.config.source_urls.contains_key(&source);
             changed |= self.fetch(source);
@@ -431,6 +463,8 @@ impl PricingStore {
             state.discovery.absorb_external_attempt(&state.pricing, now);
         }
         state.refresh_running = false;
+        drop(guard);
+        self.refresh_condvar.notify_all();
     }
 
     /// Fetch one source and update its cache file. Returns true when new data was stored.

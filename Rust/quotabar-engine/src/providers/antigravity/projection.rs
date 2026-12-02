@@ -292,6 +292,65 @@ mod tests {
     }
 
     #[test]
+    fn projection_rejects_truncated_length_delimited_field() {
+        // A nested message whose declared length runs past the end of the blob must fail closed
+        // rather than slice out of bounds or fabricate accounting fields.
+        let mut blob = encode_varint(1 << 3 | 2);
+        blob.extend(encode_varint(500));
+        blob.extend([1, 2, 3]);
+        let source = blob.clone();
+        assert!(project(blob.len(), |range| Ok(source[range].to_vec()))
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn projection_rejects_unterminated_varint() {
+        // Ten continuation bytes without a terminator overflow the varint bound.
+        let mut blob = encode_varint(1 << 3 | 2);
+        blob.extend(encode_varint(12));
+        blob.extend([0xff; 12]);
+        let source = blob.clone();
+        assert!(project(blob.len(), |range| Ok(source[range].to_vec()))
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn projection_rejects_wire_types_it_cannot_skip() {
+        // Wire types 3/4 (groups) are not length-delimited; treating them as skippable payloads
+        // would misalign every following field.
+        let nested = nested_generation();
+        let mut blob = encode_varint(1 << 3 | 2);
+        blob.extend(encode_varint(nested.len() as u64));
+        blob.extend(&nested);
+        blob.extend(encode_varint(99 << 3 | 3));
+        blob.extend([0x01, 0x02]);
+        let source = blob.clone();
+        let projected = project(blob.len(), |range| Ok(source[range].to_vec()));
+        if let Ok(Some(bytes)) = projected {
+            // Group framing is either rejected outright or the accounting fields survive intact
+            // with the unskippable field excluded — never a misaligned parse.
+            let event = proto::generation_event_with_timestamp(&bytes, || None).expect("event");
+            assert_eq!(event.input_tokens, 30);
+        }
+    }
+
+    #[test]
+    fn projection_rejects_truncated_mid_field() {
+        // The blob simply stops in the middle of the nested message.
+        let nested = nested_generation();
+        let truncated = &nested[..nested.len() / 2];
+        let mut blob = encode_varint(1 << 3 | 2);
+        blob.extend(encode_varint(nested.len() as u64));
+        blob.extend(truncated);
+        let source = blob.clone();
+        assert!(project(blob.len(), |range| Ok(source[range].to_vec()))
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
     fn projection_rejects_unbounded_nested_output() {
         let mut one_model_field = encode_varint(19 << 3 | 2);
         one_model_field.push(1);

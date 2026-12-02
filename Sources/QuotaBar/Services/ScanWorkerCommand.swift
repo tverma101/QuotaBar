@@ -171,6 +171,14 @@ public enum ScanWorkerCommand {
             // A one-shot process has no run loop to outlive the scan caches' debounced writes;
             // drain them before the results (and their cache inputs) are reported.
             await PersistentJSONLScanCaches.flushPendingWrites()
+            if !options.skipModelCatalogRefresh {
+                // The engine revalidates due pricing catalogs on a detached thread whose completion
+                // this short-lived process would otherwise never survive: every worker could start
+                // the same download and exit before it lands. Join (or run) the revalidation here,
+                // bounded so a slow network cannot consume the fold's process deadline; per-source
+                // disk cache writes persist whatever completes.
+                _ = try? await RustEngine.pricingRefresh(background: false, maxSeconds: 30)
+            }
             let encoder = JSONEncoder()
             encoder.dateEncodingStrategy = .iso8601
             let data = try encoder.encode(response)

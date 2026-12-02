@@ -440,9 +440,11 @@ enum RustEngine {
         return ok
     }
 
-    static func pricingRefresh(background: Bool = false) async throws -> [String: Any] {
+    static func pricingRefresh(background: Bool = false, maxSeconds: Double? = nil) async throws -> [String: Any] {
         prepare()
-        let data = try await call(["method": "pricingRefresh", "params": ["background": background]]).get()
+        var params: [String: Any] = ["background": background]
+        if let maxSeconds { params["maxSeconds"] = maxSeconds }
+        let data = try await call(["method": "pricingRefresh", "params": params]).get()
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let ok = root["ok"] as? [String: Any] else {
             throw EngineError.failed("pricingRefresh reply could not be decoded")

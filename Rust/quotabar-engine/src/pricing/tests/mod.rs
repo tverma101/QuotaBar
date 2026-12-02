@@ -4,6 +4,7 @@
 mod bundled;
 mod codecs;
 mod resolution;
+mod store_refresh;
 
 use super::catalog::PricingCatalog;
 use super::rates::{ModelRates, TokenBreakdown};
