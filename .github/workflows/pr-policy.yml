@@ -15,6 +15,10 @@ concurrency:
 jobs:
   enforce:
     name: Enforce Approved Issue
+    # Trusted authors are already exempt; skip allocating a runner for them.
+    if: >-
+      ${{ !contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association) &&
+      github.event.pull_request.user.login != 'dependabot[bot]' }}
     runs-on: ubuntu-latest
     steps:
       # This privileged workflow only inspects GitHub API data. Never check out

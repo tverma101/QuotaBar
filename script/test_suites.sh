@@ -3,6 +3,7 @@ set -euo pipefail
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
 
 if [[ $# -gt 1 || ( $# -eq 1 && "$1" != --build ) ]]; then
     printf 'Usage: %s [--build]\n' "${0##*/}" >&2
