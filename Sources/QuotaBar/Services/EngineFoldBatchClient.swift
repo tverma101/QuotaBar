@@ -5,10 +5,11 @@ struct EngineFoldBatchError: LocalizedError {
     var errorDescription: String? { message }
 }
 
-/// Delegates one accounting pass's fold-only providers to the Rust engine in a single batch.
+/// Delegates one accounting pass's fold-only providers to a short-lived scan-worker child.
 /// Production providers are already thin Rust wrappers, so a missing member or whole-batch failure
-/// simply falls back to the provider's ordinary in-process engine refresh; no Swift scan worker is
-/// involved in the production path.
+/// simply falls back to the provider's ordinary runtime refresh. The worker boundary is
+/// what keeps large local-history scan allocations and allocator fragmentation out of the menu-bar
+/// process; falling back remains correct, but is logged loudly.
 @MainActor
 final class EngineFoldBatchClient {
     typealias BatchExecutor = @MainActor (
@@ -25,8 +26,10 @@ final class EngineFoldBatchClient {
     nonisolated private static let batchFoldTimeout: TimeInterval = 300
 
     private let executeBatch: BatchExecutor
+    private let usesScanWorker: Bool
 
     init(batchExecutor: BatchExecutor? = nil) {
+        self.usesScanWorker = batchExecutor == nil
         self.executeBatch = batchExecutor ?? { items, scope, paced in
             try await RustEngine.refreshBatch(
                 items: items,
@@ -57,6 +60,13 @@ final class EngineFoldBatchClient {
         let scope = ProviderRefreshContext.scope
         guard scope == .localAccounting || scope == .panelAccounting else { return result }
 
+        // The production path delegates the whole fold set to one short-lived scan-worker child.
+        // A test-injected executor still exercises the Rust-batch plumbing below; production never
+        // pays scan allocations in this process.
+        if usesScanWorker {
+            let fetched = await ScanWorkerClient.shared.fetchFoldSnapshots(providers: providers, paced: paced)
+            return FoldBatchResult(snapshots: fetched.snapshots, identityKeys: fetched.identityKeys)
+        }
         let items = providers.keys.sorted().map { id in
             RustEngine.BatchItem(
                 providerID: id,

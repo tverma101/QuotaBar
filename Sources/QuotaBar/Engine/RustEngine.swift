@@ -68,8 +68,18 @@ enum RustEngine {
     // MARK: - Calls
 
     /// Refresh one provider in the engine. Engine failures become a visible error snapshot and an
-    /// error log line, never a silent empty card.
+    /// error log line, never a silent empty card. Fold-only scopes use the scan-worker boundary so
+    /// narrow history retries receive the same memory isolation as batched accounting passes.
     static func refresh(provider: Provider, config: EngineProviderConfig? = nil) async -> ProviderSnapshot {
+        if ProviderRefreshContext.scope.suppressesLiveQuota {
+            return await ScanWorkerClient.shared.foldOnlySnapshot(provider: provider) {
+                await refreshInProcess(provider: provider, config: config)
+            }
+        }
+        return await refreshInProcess(provider: provider, config: config)
+    }
+
+    private static func refreshInProcess(provider: Provider, config: EngineProviderConfig? = nil) async -> ProviderSnapshot {
         prepare()
         let requestID = requestCounter.next()
         let keychain = RustEngineHost.Refresh()
@@ -158,7 +168,8 @@ enum RustEngine {
         let identityKeys: [String: String]
     }
 
-    /// Run a batched local/panel refresh inside the Rust engine (replaces the out-of-process scan worker).
+    /// Run a batched local/panel refresh inside the Rust engine. This remains the lower-level
+    /// engine-batch API and test path; production wraps provider folds in scan-worker processes.
     static func refreshBatch(
         items: [BatchItem],
         scope: ProviderRefreshContext.Scope = .panelAccounting,
