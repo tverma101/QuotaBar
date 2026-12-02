@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { resolveTrayBarsForLayout } from "@/lib/modern-tray-bars"
+import { resolveTrayBarsForLayout, resolveTrayReadout } from "@/lib/modern-tray-bars"
 import { metricId } from "@/lib/metric-id"
 import type { PluginMeta } from "@/lib/plugin-types"
 import type { PluginSettings } from "@/lib/settings"
@@ -89,5 +89,23 @@ describe("resolveTrayBarsForLayout", () => {
       preferWeeklyLimit: false,
     })
     expect(bars.length).toBeGreaterThan(0)
+  })
+})
+
+describe("resolveTrayReadout", () => {
+  it("keeps the focused provider's quota when another provider owns all pins", () => {
+    const readout = resolveTrayReadout({
+      uiLayout: "modern",
+      pinnedMetricIds: [metricId("claude", "Weekly")],
+      pluginsMeta: [claudeMeta, { ...claudeMeta, id: "codex", name: "Codex" }],
+      pluginSettings: { ...settings, order: ["claude", "codex"] },
+      pluginStates: { ...claudeState, codex: claudeState.claude },
+      displayMode: "left",
+      preferWeeklyLimit: false,
+    }, "codex")
+
+    expect(readout.barsForPreview.map((bar) => bar.id)).toEqual(["claude"])
+    expect(readout.tooltipBars.map((bar) => bar.id)).toEqual(["claude"])
+    expect(readout.providerBars).toMatchObject([{ id: "codex", items: [{ label: "Session", fraction: 0.5 }] }])
   })
 })

@@ -121,6 +121,9 @@ copying every Claude/Codex/Grok/pi entry again. Rows without provider IDs are fi
 model, tokens, and cost so identical rows from overlapping files are not double-counted. Kimi's cache
 key includes the configured default model, and Copilot applies cross-session deduplication after
 reading cached raw events so replacing cached entries cannot count one response twice.
+Each parsed log cache keeps up to 32 MiB of estimated retained data, favoring newer files. Larger
+files and older files beyond the budget still contribute to the scan. Active parsing and the
+WebView2 process have separate memory costs.
 
 Windows plugin probes reuse the QuickJS runtime belonging to their worker thread, while still creating
 a fresh isolated JavaScript context for every provider and account. A worker runtime is retired after

@@ -5,7 +5,7 @@ import { TrayIcon } from "@tauri-apps/api/tray"
 import type { PluginMeta } from "@/lib/plugin-types"
 import type { DisplayMode, MenubarIconStyle, PluginSettings } from "@/lib/settings"
 import { getEnabledPluginIds, getProviderInstanceMeta } from "@/lib/settings"
-import { resolveTrayBarsForLayout } from "@/lib/modern-tray-bars"
+import { resolveTrayReadout } from "@/lib/modern-tray-bars"
 import { parseMetricId } from "@/lib/metric-id"
 
 import {
@@ -331,10 +331,7 @@ export function useTrayIcon({
       })
       if (trayProviderId) lastTrayProviderIdRef.current = trayProviderId
 
-      // Resolve the tray model once per update. The preview, focused-provider icon,
-      // and tooltip previously re-walked every provider three times; slicing this
-      // single result preserves the same ordering and fallback semantics.
-      const allTrayBars = resolveTrayBarsForLayout({
+      const { barsForPreview, providerBars, tooltipBars } = resolveTrayReadout({
         uiLayout: uiLayoutRef.current,
         pinnedMetricIds: pinnedMetricIdsRef.current,
         pluginsMeta: pluginsMetaRef.current,
@@ -342,12 +339,7 @@ export function useTrayIcon({
         pluginStates: pluginStatesRef.current,
         displayMode: displayModeRef.current,
         preferWeeklyLimit: preferMenubarWeeklyLimitRef.current,
-        maxBars: Number.MAX_SAFE_INTEGER,
-      })
-      const barsForPreview = allTrayBars.slice(0, 4)
-      const providerBars = trayProviderId
-        ? allTrayBars.filter((bar) => bar.id === trayProviderId).slice(0, 1)
-        : []
+      }, trayProviderId)
 
       const providerMeta = trayProviderId
         ? getProviderInstanceMeta(trayProviderId, currentSettings, pluginsMetaRef.current)
@@ -381,7 +373,6 @@ export function useTrayIcon({
         isSameTraySettingsPreview(prev, nextPreview) ? prev : nextPreview
       )
 
-      const tooltipBars = allTrayBars.slice(0, 20)
       const baseTooltip = formatTrayTooltip(
         tooltipBars,
         pluginsMetaRef.current,

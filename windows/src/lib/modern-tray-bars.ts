@@ -9,8 +9,7 @@ type PluginState = {
   error: string | null
 }
 
-/** Modern: pinned metrics first; fall back to classic tray lines when pins are empty or still loading. */
-export function resolveTrayBarsForLayout(args: {
+type TrayBarsArgs = {
   uiLayout: UILayout
   pinnedMetricIds: string[]
   pluginsMeta: PluginMeta[]
@@ -20,7 +19,10 @@ export function resolveTrayBarsForLayout(args: {
   preferWeeklyLimit: boolean
   maxBars?: number
   pluginId?: string
-}): TrayPrimaryBar[] {
+}
+
+/** Modern: pinned metrics first; fall back to classic tray lines when pins are empty or still loading. */
+export function resolveTrayBarsForLayout(args: TrayBarsArgs): TrayPrimaryBar[] {
   const {
     uiLayout,
     pinnedMetricIds,
@@ -54,4 +56,18 @@ export function resolveTrayBarsForLayout(args: {
     pluginId,
     preferWeeklyLimit,
   })
+}
+
+export function resolveTrayReadout(
+  args: Omit<TrayBarsArgs, "maxBars" | "pluginId">,
+  focusedProviderId: string | null,
+) {
+  const tooltipBars = resolveTrayBarsForLayout({ ...args, maxBars: 20 })
+  const focusedBar = tooltipBars.find((bar) => bar.id === focusedProviderId)
+  const providerBars = focusedBar
+    ? [focusedBar]
+    : focusedProviderId
+      ? resolveTrayBarsForLayout({ ...args, maxBars: 1, pluginId: focusedProviderId })
+      : []
+  return { barsForPreview: tooltipBars.slice(0, 4), providerBars, tooltipBars }
 }

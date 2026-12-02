@@ -104,7 +104,12 @@ fn scan(
     }
     let mut cached_entry_files = Vec::new();
     if let Ok(mut guard) = FILE_CACHE.lock() {
-        let cache = guard.get_or_insert_with(UsageFileCache::default);
+        let cache = guard.get_or_insert_with(|| {
+            UsageFileCache::with_heap_bytes(|entry| {
+                entry.model.capacity()
+                    + entry.event_id.as_ref().map_or(0, String::capacity)
+            })
+        });
         let mut scanned_paths = HashSet::new();
         for file in &files {
             scanned_paths.insert(file.path.to_string_lossy().to_string());

@@ -173,6 +173,15 @@ struct UsageEntry {
     source_id: Option<std::sync::Arc<str>>,
 }
 
+impl UsageEntry {
+    fn heap_bytes(&self) -> usize {
+        self.model.capacity()
+            + self.dedup_id.as_ref().map_or(0, String::capacity)
+            // This identifier may be shared across rows. Counting it per row is conservative.
+            + self.source_id.as_ref().map_or(0, |id| id.len())
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct DiscoveredFile {
     path: PathBuf,
@@ -777,7 +786,7 @@ pub(crate) fn scan_opencode(
     let mut guard = OPENCODE_JSON_CACHE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let cache = guard.get_or_insert_with(UsageFileCache::default);
+    let cache = guard.get_or_insert_with(|| UsageFileCache::with_heap_bytes(UsageEntry::heap_bytes));
     let mut scanned_paths = HashSet::new();
     for file in &json_files {
         scanned_paths.insert(file.path.to_string_lossy().to_string());
@@ -968,7 +977,7 @@ pub(crate) fn scan_amp(
     let mut guard = AMP_THREAD_CACHE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let cache = guard.get_or_insert_with(UsageFileCache::default);
+    let cache = guard.get_or_insert_with(|| UsageFileCache::with_heap_bytes(UsageEntry::heap_bytes));
     let mut scanned_paths = HashSet::new();
     for file in &files {
         if file_mtime_before(&file.mtime, since) {
@@ -1166,7 +1175,7 @@ pub(crate) fn scan_kimi(
     let mut guard = KIMI_WIRE_CACHE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let cache = guard.get_or_insert_with(UsageFileCache::default);
+    let cache = guard.get_or_insert_with(|| UsageFileCache::with_heap_bytes(UsageEntry::heap_bytes));
     let mut scanned_keys = HashSet::new();
     for (file, default_model) in &files_with_model {
         if file_mtime_before(&file.mtime, since) {
@@ -1280,6 +1289,26 @@ struct CopilotSessionParsed {
     service_request_ids: HashSet<String>,
     /// Latest `session.shutdown` timestamp and entries (cumulative per model).
     latest_shutdown: Option<(DateTime<Utc>, Vec<UsageEntry>)>,
+}
+
+impl CopilotSessionParsed {
+    fn heap_bytes(&self) -> usize {
+        fn usage_bytes(rows: &Vec<UsageEntry>) -> usize {
+            rows.capacity() * std::mem::size_of::<UsageEntry>()
+                + rows.iter().map(UsageEntry::heap_bytes).sum::<usize>()
+        }
+
+        fn id_bytes(ids: &HashSet<String>) -> usize {
+            ids.capacity() * std::mem::size_of::<String>()
+                + ids.iter().map(String::capacity).sum::<usize>()
+        }
+
+        self.session_id.capacity()
+            + usage_bytes(&self.usage_records)
+            + id_bytes(&self.response_ids)
+            + id_bytes(&self.service_request_ids)
+            + self.latest_shutdown.as_ref().map_or(0, |(_, rows)| usage_bytes(rows))
+    }
 }
 
 fn parse_copilot_session_file(path: &Path) -> CopilotSessionParsed {
@@ -1428,6 +1457,15 @@ struct CopilotOtelCandidate {
     conversation_id: Option<String>,
 }
 
+impl CopilotOtelCandidate {
+    fn heap_bytes(&self) -> usize {
+        self.entry.heap_bytes()
+            + self.response_id.as_ref().map_or(0, String::capacity)
+            + self.service_request_id.as_ref().map_or(0, String::capacity)
+            + self.conversation_id.as_ref().map_or(0, String::capacity)
+    }
+}
+
 fn parse_copilot_otel_file(path: &Path) -> Vec<CopilotOtelCandidate> {
     let Ok(file) = fs::File::open(path) else {
         warn_unreadable_usage_file(path);
@@ -1542,7 +1580,7 @@ pub(crate) fn scan_copilot(
     let mut session_guard = COPILOT_SESSION_CACHE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let session_cache = session_guard.get_or_insert_with(UsageFileCache::default);
+    let session_cache = session_guard.get_or_insert_with(|| UsageFileCache::with_heap_bytes(CopilotSessionParsed::heap_bytes));
     let mut scanned_sessions = HashSet::new();
     for file in &sources.session_files {
         if file_mtime_before(&file.mtime, since) {
@@ -1581,7 +1619,7 @@ pub(crate) fn scan_copilot(
     let mut otel_guard = COPILOT_OTEL_CACHE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let otel_cache = otel_guard.get_or_insert_with(UsageFileCache::default);
+    let otel_cache = otel_guard.get_or_insert_with(|| UsageFileCache::with_heap_bytes(CopilotOtelCandidate::heap_bytes));
     let mut scanned_otel = HashSet::new();
     for file in &sources.otel_files {
         if file_mtime_before(&file.mtime, since) {
