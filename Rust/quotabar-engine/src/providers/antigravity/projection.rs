@@ -32,9 +32,8 @@ pub fn read_projection(
     expected_bytes: usize,
 ) -> Result<Option<Vec<u8>>, ProjectionError> {
     let row_id = {
-        let mut statement = connection.prepare(
-            "SELECT rowid, length(data) FROM gen_metadata WHERE idx = ?1 LIMIT 2",
-        )?;
+        let mut statement = connection
+            .prepare("SELECT rowid, length(data) FROM gen_metadata WHERE idx = ?1 LIMIT 2")?;
         let mut rows = statement.query(params![index])?;
         let Some(row) = rows.next()? else {
             return Err(ProjectionError::Invalid);
@@ -46,13 +45,7 @@ pub fn read_projection(
         }
         row_id
     };
-    let blob = connection.blob_open(
-        DatabaseName::Main,
-        "gen_metadata",
-        "data",
-        row_id,
-        true,
-    )?;
+    let blob = connection.blob_open(DatabaseName::Main, "gen_metadata", "data", row_id, true)?;
     if blob.size() < 0 || blob.size() as usize != expected_bytes {
         return Err(ProjectionError::Invalid);
     }
@@ -197,7 +190,8 @@ where
                     if length > (range.end - offset) as u64 {
                         return Err(ProjectionError::Invalid);
                     }
-                    let nested_end = offset + usize::try_from(length).map_err(|_| ProjectionError::Invalid)?;
+                    let nested_end =
+                        offset + usize::try_from(length).map_err(|_| ProjectionError::Invalid)?;
                     if !wrapped && field == 1 {
                         let nested = self.message(offset..nested_end, true)?;
                         output.extend(encode_varint(tag));
@@ -247,10 +241,18 @@ mod tests {
     use crate::providers::antigravity::proto;
 
     fn nested_generation() -> Vec<u8> {
-        let encoded = proto::encode_generation_blob("gemini-2.5-flash", 10, 20, 7, 3, 1_800_000_000);
-        assert_eq!(encoded[0], 0x0a, "test fixture is the outer field-1 wrapper");
+        let encoded =
+            proto::encode_generation_blob("gemini-2.5-flash", 10, 20, 7, 3, 1_800_000_000);
+        assert_eq!(
+            encoded[0], 0x0a,
+            "test fixture is the outer field-1 wrapper"
+        );
         let length = usize::from(encoded[1]);
-        assert_eq!(encoded.len(), length + 2, "small fixture uses a one-byte length");
+        assert_eq!(
+            encoded.len(),
+            length + 2,
+            "small fixture uses a one-byte length"
+        );
         encoded[2..].to_vec()
     }
 
@@ -299,10 +301,8 @@ mod tests {
         blob.extend(encode_varint(huge_small_fields.len() as u64));
         blob.extend(&huge_small_fields);
         let source = blob.clone();
-        assert!(
-            project(blob.len(), |range| Ok(source[range].to_vec()))
-                .unwrap()
-                .is_none()
-        );
+        assert!(project(blob.len(), |range| Ok(source[range].to_vec()))
+            .unwrap()
+            .is_none());
     }
 }

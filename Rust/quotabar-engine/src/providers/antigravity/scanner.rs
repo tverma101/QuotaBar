@@ -90,7 +90,12 @@ impl FoldCache {
         Some((events, incomplete))
     }
 
-    fn insert(&mut self, revision: DatabaseRevision, events: Arc<[GenerationEvent]>, incomplete: bool) {
+    fn insert(
+        &mut self,
+        revision: DatabaseRevision,
+        events: Arc<[GenerationEvent]>,
+        incomplete: bool,
+    ) {
         let bytes = std::mem::size_of_val(events.as_ref())
             .saturating_add(events.iter().map(|event| event.model.capacity()).sum());
         if bytes > CACHE_BYTES || self.get(&revision).is_some() {
@@ -217,7 +222,11 @@ impl AntigravityScanner {
         }
     }
 
-    fn read_fold(&self, path: &Path, cancel: &CancelToken) -> Option<(Arc<[GenerationEvent]>, bool)> {
+    fn read_fold(
+        &self,
+        path: &Path,
+        cancel: &CancelToken,
+    ) -> Option<(Arc<[GenerationEvent]>, bool)> {
         let revision = DatabaseRevision::read(path)?;
         if let Ok(mut cache) = folds().lock() {
             if let Some(events) = cache.get(&revision) {
@@ -599,14 +608,8 @@ mod tests {
     }
 
     fn oversized_generation_blob() -> Vec<u8> {
-        let encoded = proto::encode_generation_blob(
-            "gemini-2.5-flash",
-            10,
-            20,
-            7,
-            3,
-            1_800_000_000,
-        );
+        let encoded =
+            proto::encode_generation_blob("gemini-2.5-flash", 10, 20, 7, 3, 1_800_000_000);
         assert_eq!(encoded[0], 0x0a);
         let nested_len = usize::from(encoded[1]);
         let nested = encoded[2..2 + nested_len].to_vec();
