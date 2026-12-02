@@ -2,14 +2,14 @@
 
 ## Executive recommendation
 
-Use a **shared Rust core with two native shells**, not a single cross-platform UI.
+Use a **shared Rust core with two native shells**, not a single cross-platform UI. The non-negotiable end state is **write provider and behavior changes once** in the shared core/provider artifact and have both macOS and Windows consume them. macOS-specific Swift provider implementations are transitional compatibility code, not the canonical home for new provider work.
 
 - **macOS shell:** SwiftUI/AppKit, `NSStatusItem`/custom `NSPanel`, Keychain, Apple notifications, iCloud, Sparkle later.
 - **Windows shell:** Tauri/React/WebView2, Win32 tray/window behavior, Windows credential mechanisms, Tauri updater.
 - **Shared core:** deterministic usage meaning — pricing, scanners, parsing, aggregation, dedup/fingerprints, usage-history models, settings schema/migrations, diagnostics contracts, and golden fixtures.
 - **Shell-owned capabilities:** network execution, secure credential access, file pickers/special directories, tray/menu bar rendering, notifications, updater installation, iCloud, analytics, and OS power/window lifecycle.
 
-The right parity target is **semantic compatibility**, not pixel or implementation identity: the same account, files, clock, pricing snapshot, and settings should produce the same usage facts on both platforms, while each platform keeps native interactions and visual behavior.
+The right parity target is **semantic compatibility and single-source behavior**, not pixel or implementation identity: the same account, files, clock, pricing snapshot, and settings should produce the same usage facts on both platforms, while each platform keeps native interactions and visual behavior.
 
 This is the approach validated by public cross-platform systems:
 
@@ -92,13 +92,15 @@ Crux notes that practical apps usually need fewer than ten capabilities. QuotaBa
 
 ### Provider consolidation strategy
 
-Do not rewrite every provider twice more. Use three provider classes:
+Do not rewrite every provider twice more, and do not treat the current Swift/macOS implementations as the source that Windows manually copies. The canonical implementation must live outside either shell:
 
-1. **Rust-native deterministic providers/scanners** — Claude/Codex/pi/Grok/OpenCode/Amp/Kimi/Copilot local logs, SQLite projections, pricing, aggregation. These are correctness- and performance-critical and already benefit most from Rust.
-2. **Shared plugin-pack providers** — network-centric providers with ordinary JSON APIs. Move the QuickJS runtime into the shared core and embed it in both shells, with identical host capabilities. This preserves the plugin ecosystem and avoids maintaining Swift plus JavaScript implementations for every long-tail provider.
-3. **Platform-exception providers** — rare cases that truly require a platform-specific integration. These must be explicit, versioned exceptions, not accidental drift.
+1. **Rust-native deterministic providers/scanners** — Claude/Codex/pi/Grok/OpenCode/Amp/Kimi/Copilot local logs, SQLite projections, pricing, and aggregation. A scanner fix or edge-case fix lands once in Rust and is consumed directly by Windows and through the macOS ABI adapter.
+2. **Shared plugin-pack providers** — network-centric providers with ordinary JSON APIs. Move the QuickJS runtime into the shared core and embed it in both shells, with identical host capabilities. A provider update ships as one versioned artifact consumed by both platforms.
+3. **Platform-exception providers** — rare cases that truly require platform-specific integration. These must be explicit owner-approved exceptions with a migration/expiry plan, never a convenient place for new drift.
 
-The QuickJS engine should keep the current isolation rule: runtime reuse may happen only within a worker, while every provider/account probe gets a fresh context. The host ABI must be versioned and deny ambient access to arbitrary files, environment variables, tokens, or network endpoints.
+After Wave 0, new providers and provider behavior changes are **shared-core-first**. If a change cannot be expressed there, the implementation PR must document why and create the missing core capability instead of adding another shell-only copy. Existing Swift and Windows JavaScript implementations are compatibility adapters or migration sources until their canonical behavior is moved.
+
+The QuickJS engine keeps the current isolation rule: runtime reuse may happen only within a worker, while every provider/account probe gets a fresh context. The host ABI must be versioned and deny ambient access to arbitrary files, environment variables, tokens, or network endpoints.
 
 ## Settings consolidation proposal
 
@@ -388,9 +390,23 @@ Every PR must preserve behavior independently and be revertible.
 | Platform integration | hidden-panel no-work rules, notification permissions, updater validation, CLI parity |
 | Performance | metadata-only unchanged scans, append deltas, memory bounds, no hidden recurring UI work |
 
+## Anti-fragility requirements
+
+The shared implementation is not acceptable if it merely deduplicates happy-path code. Every shared scanner/provider contract must survive these failure classes before replacing a platform implementation:
+
+- exact-accounting invariants: no row is counted twice across overlapping files, copied files, hardlink-equivalent sources, retries, or gateway projections; repeated legitimate rows inside one source remain counted;
+- mutation invariants: same-size rewrites, unchanged mtimes, truncation, rotation, atomic replacement, torn writes, and out-of-order database rows are detected by fingerprints/revisions rather than guessed from path metadata alone;
+- time invariants: fixed-clock tests cover DST, leap dates, negative skew, mixed seconds/milliseconds, reset boundaries, and locale-independent parsing;
+- cancellation invariants: cancellation cannot publish partial facts as complete, leave poisoned cache entries, or leak one account's state into another;
+- resource invariants: bounded memory, bounded probe concurrency, no recursive reparse storms, no hidden timer/UI work, and explicit degradation under battery/power pressure;
+- schema invariants: future unknown fields are preserved or rejected explicitly; corrupt caches never become authoritative usage facts;
+- adversarial input invariants: huge lines, malformed UTF-8, invalid numeric ranges, conflicting identities, missing prices, duplicate model aliases, and hostile filenames fail closed with visible diagnostics.
+
+Use deterministic replay, property tests, and fuzzed/corrupt fixture variants in addition to fixed examples. A shared provider replaces a shell implementation only when its canonical output matches the legacy oracle on valid fixtures and its failure classification matches on invalid fixtures.
+
 ## Rollout and rollback
 
-Ship contract-versioned adapters before deleting old implementations. Compare old and new outputs in shadow mode during transition, while users still see the old output. Roll out provider-by-provider, starting with read-only local scanners. Keep migration compatibility for two stable releases after the last supported legacy schema. Back up settings before migration; rollback restores the backup and refuses unknown future schemas rather than destroying them. Use explicit logged per-provider kill switches during transition, never silent fallback. Updater rollout remains independent of core merges.
+Freeze new shell-only provider behavior at the start of migration, then ship contract-versioned adapters before deleting old implementations. Compare old and new outputs in shadow mode during transition, while users still see the old output. Roll out provider-by-provider, starting with read-only local scanners. Keep migration compatibility for two stable releases after the last supported legacy schema. Back up settings before migration; rollback restores the backup and refuses unknown future schemas rather than destroying them. Use explicit logged per-provider kill switches during transition, never silent fallback. Updater rollout remains independent of core merges.
 
 ## Security and privacy requirements
 
@@ -410,7 +426,7 @@ A cross-platform change is incomplete until the compatibility matrix and generat
 ## Final acceptance criteria
 
 1. One canonical fixture corpus proves identical usage facts on macOS and Windows.
-2. Scanner and pricing behavior are single-source in Rust.
+2. Scanner and pricing behavior are single-source in Rust, and a provider change requires one implementation change rather than parallel macOS/Windows edits.
 3. Accounts, settings migrations, diagnostics, and provider behavior carry compatibility versions.
 4. Supported long-tail network providers use shared definitions/artifacts.
 5. Native UI differences remain intentional and documented.
