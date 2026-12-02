@@ -90,6 +90,25 @@ describe("useUsageAlert", () => {
     )
   })
 
+  it("alerts for an added account and uses the base provider icon", () => {
+    useAppPreferencesStore.getState().setUsagePaceAlertEnabled(false)
+    useAppPluginStore.getState().setPluginSettings({
+      order: ["cursor", "cursor:work"],
+      disabled: [],
+      providerInstances: { "cursor:work": { baseProviderId: "cursor", label: "Work" } },
+    })
+    const { result } = renderHook(() => useUsageAlert())
+    result.current.checkUsageAlert(makeOutput({ providerId: "cursor:work", displayName: "Cursor (Work)" }))
+    vi.advanceTimersByTime(USAGE_ALERT_GROUP_DELAY_MS)
+
+    expect(sendNotificationAsync).toHaveBeenCalledTimes(1)
+    expect(sendNotificationAsync).toHaveBeenCalledWith(expect.objectContaining({
+      title: "Almost Out",
+      subtitle: "Cursor (Work) Total usage",
+      iconPath: "/icon.png",
+    }))
+  })
+
   it("does not repeat an alert until the metric recovers", () => {
     const { result } = renderHook(() => useUsageAlert())
     result.current.checkUsageAlert(makeOutput())

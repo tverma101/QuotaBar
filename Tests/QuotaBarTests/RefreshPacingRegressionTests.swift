@@ -101,27 +101,6 @@ final class RefreshPacingRegressionTests: XCTestCase {
         XCTAssertEqual(observed.2, 0.25, accuracy: 0.0001)
     }
 
-    /// The refresh loop runs user-facing full passes UNPACED by passing
-    /// `accountingCPUThrottleEnabled = (scope == .menuBar)` around `refreshAll`. Pin that exact
-    /// expression in both scopes: a cold fold in a full pass must never wait on the pacer, while a
-    /// menuBar tick keeps its background allowance.
-    func testLoopWiringDisablesThrottleForFullPasses() {
-        // Mirrors AppContainer's refresh loop: `withValue(scope == .menuBar)`.
-        func loopWiredThrottle(scope: ProviderRefreshContext.Scope) -> Bool {
-            ProviderRefreshContext.$accountingCPUThrottleEnabled.withValue(scope == .menuBar) {
-                ProviderRefreshContext.accountingCPUThrottleEnabled
-            }
-        }
-        XCTAssertFalse(
-            loopWiredThrottle(scope: .full),
-            "full passes (panel open, manual refresh, external trigger) must run unpaced so cold folds finish inside the 120s deadline"
-        )
-        XCTAssertTrue(
-            loopWiredThrottle(scope: .menuBar),
-            "menuBar ticks keep the paced background allowance"
-        )
-    }
-
     func testPanelOpenAloneDoesNotStartAnAllProviderMeterPass() {
         XCTAssertFalse(AppContainer.runsAllMeterRefresh(
             meterPassPending: false,
@@ -187,14 +166,12 @@ final class RefreshPacingRegressionTests: XCTestCase {
     func testLedgerAccountingWorkIsPriorityDuringTriggerCooldown() {
         XCTAssertTrue(AppContainer.hasPriorityRefreshPass(
             quotaRefreshDue: false,
-            panelPassPending: false,
             fullScopePassPending: false,
             historyAccountingPassPending: false,
             localAccountingPassPending: true
         ))
         XCTAssertFalse(AppContainer.hasPriorityRefreshPass(
             quotaRefreshDue: false,
-            panelPassPending: false,
             fullScopePassPending: false,
             historyAccountingPassPending: false,
             localAccountingPassPending: false

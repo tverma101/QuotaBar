@@ -40,7 +40,8 @@ it with the same models it already renders.
 
 The host callbacks let the engine read Keychain items through the app's signed identity (keeping
 "Always Allow" grants and the manual-refresh interaction budget intact) and ask for environment
-values captured from the login shell. A provider never shells out to `security`, `sqlite3`, or `zstd`.
+values captured from the login shell. The host sends its home and app-data directories before
+the built-in providers are created, so their scanners use the configured locations. A provider never shells out to `security`, `sqlite3`, or `zstd`.
 
 ## What runs in Rust
 
@@ -190,7 +191,9 @@ Engine-backed refreshes run on Rust worker threads. The bridge encodes one reque
 the resulting snapshot. Providers share one Rust pricing catalogue. Revision-keyed scanners reuse
 unchanged input: OpenCode caches parsed rows by source
 signature, and Antigravity caches decoded conversation folds for the whole database set (its byte
-budget, not a small database-count cap, bounds memory). Devin transcript rows are shared immutable
+budget, not a small database-count cap, bounds memory). Antigravity reuses file metadata for
+deduplication and lookup, and derives dates from cached timestamps using the current local
+calendar. Devin transcript rows are shared immutable
 vectors and are aggregated file by file, so warm folds do not deep-copy the local corpus. Devin's
 first full session-database fold is
 split into row-id chunks so no statement hits SQLite's per-query interrupt; the one-time build gets
