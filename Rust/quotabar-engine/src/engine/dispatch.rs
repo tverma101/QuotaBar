@@ -195,7 +195,11 @@ pub(super) fn dispatch(engine: &Engine, method: &str, params: Value) -> Result<V
                     .max_seconds
                     .filter(|s| s.is_finite() && *s > 0.0)
                     .map(|s| std::time::Instant::now() + std::time::Duration::from_secs_f64(s));
-                store.refresh_now_deadline(deadline);
+                if p.join_only.unwrap_or(false) {
+                    store.join_pricing_activity(deadline);
+                } else {
+                    store.refresh_now_deadline(deadline);
+                }
             }
             Ok(store.status())
         }
@@ -363,6 +367,7 @@ struct RefreshParams {
 struct PricingRefreshParams {
     background: Option<bool>,
     max_seconds: Option<f64>,
+    join_only: Option<bool>,
 }
 
 #[derive(Deserialize)]

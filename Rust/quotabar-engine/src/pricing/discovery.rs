@@ -165,7 +165,14 @@ impl PricingStore {
     pub fn schedule_discovery_if_queued(self: &Arc<Self>, skip_model_catalog_refresh: bool) {
         if let Some(wanted) = self.claim_discovery_round(skip_model_catalog_refresh) {
             let store = self.clone();
-            if !spawn("quotabar-pricing-discovery", move || store.discover(wanted)) {
+            if !spawn("quotabar-pricing-discovery", move || {
+                let cleanup = Arc::clone(&store);
+                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| store.discover(wanted)))
+                    .is_err()
+                {
+                    cleanup.finish_aborted_discovery();
+                }
+            }) {
                 self.lock().discovery.running = false;
             }
         }
@@ -239,5 +246,7 @@ impl PricingStore {
         state.discovery.back_off(&names, &state.pricing, now);
         state.discovery.apply_miss_streak(&names, &state.pricing);
         state.discovery.running = false;
+        drop(guard);
+        self.refresh_condvar().notify_all();
     }
 }

@@ -440,10 +440,11 @@ enum RustEngine {
         return ok
     }
 
-    static func pricingRefresh(background: Bool = false, maxSeconds: Double? = nil) async throws -> [String: Any] {
+    static func pricingRefresh(background: Bool = false, maxSeconds: Double? = nil, joinOnly: Bool = false) async throws -> [String: Any] {
         prepare()
         var params: [String: Any] = ["background": background]
         if let maxSeconds { params["maxSeconds"] = maxSeconds }
+        if joinOnly { params["joinOnly"] = joinOnly }
         let data = try await call(["method": "pricingRefresh", "params": params]).get()
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let ok = root["ok"] as? [String: Any] else {

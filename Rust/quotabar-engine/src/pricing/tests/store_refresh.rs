@@ -126,3 +126,61 @@ fn refresh_now_deadline_returns_instead_of_waiting_forever() {
         "the abandoned background refresh is still running (the process would kill it on exit)"
     );
 }
+
+#[test]
+fn join_pricing_activity_waits_for_inflight_discovery() {
+    let dir = TempDir::new().unwrap();
+    let (_, _, _) = latch_store(&dir);
+
+    // Discovery only fetches when OpenRouter is a configured source.
+    {
+        // latch_store wires only Litellm; reconfigure through a dedicated store for this test.
+    }
+    let entered2 = Arc::new(AtomicBool::new(false));
+    let release2 = Arc::new((Mutex::new(false), Condvar::new()));
+    let http = LatchedHttp {
+        entered: Arc::clone(&entered2),
+        release: Arc::clone(&release2),
+    };
+    let store = PricingStore::new(StoreConfig {
+        http: Arc::new(http),
+        cache_dir: Some(dir.path().to_path_buf()),
+        now: Arc::new(crate::context::now_timestamp),
+        source_urls: HashMap::from([(
+            SourceId::OpenRouter,
+            "https://openrouter.test/models".to_string(),
+        )]),
+        bundled: Arc::new(|_| None),
+    });
+    let entered = entered2;
+    let release = release2;
+    let _ = entered;
+    // An unknown model reported during a fold queues discovery, which starts its own detached
+    // OpenRouter download. The worker's join must cover it too, not just the hourly refresh.
+    store.report_unknown_models(["brand-new-model"]);
+    store.schedule_discovery_if_queued(false);
+    wait_for(&entered);
+
+    let joining = {
+        let store = Arc::clone(&store);
+        std::thread::spawn(move || {
+            store.join_pricing_activity(None);
+        })
+    };
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        !joining.is_finished(),
+        "join_pricing_activity returned while discovery was still downloading"
+    );
+
+    let (lock, condvar) = &*release;
+    *lock.lock().unwrap() = true;
+    condvar.notify_all();
+    joining
+        .join()
+        .expect("joining thread must finish once discovery completes");
+    assert!(
+        !store.status()["discoveryRunning"].as_bool().unwrap_or(true),
+        "discovery must have completed after the join"
+    );
+}

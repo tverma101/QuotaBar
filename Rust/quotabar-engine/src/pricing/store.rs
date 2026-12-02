@@ -159,6 +159,23 @@ impl PricingStore {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    pub(super) fn refresh_condvar(&self) -> &Condvar {
+        &self.refresh_condvar
+    }
+
+    /// A panic in the detached refresh/discovery thread must not strand `refresh_running` or
+    /// `discovery.running` forever: unbounded joiners would wait indefinitely and every later
+    /// revalidation would be suppressed. The unwound thread clears its flag and wakes joiners.
+    pub(super) fn finish_aborted_refresh(&self) {
+        self.lock().refresh_running = false;
+        self.refresh_condvar.notify_all();
+    }
+
+    pub(super) fn finish_aborted_discovery(&self) {
+        self.lock().discovery.running = false;
+        self.refresh_condvar.notify_all();
+    }
+
     pub(super) fn now(&self) -> f64 {
         (self.config.now)()
     }
@@ -179,7 +196,14 @@ impl PricingStore {
                 state.refresh_running = true;
                 let store = self.clone();
                 if !spawn("quotabar-pricing-refresh", move || {
-                    store.refresh_due_sources(None)
+                    let cleanup = Arc::clone(&store);
+                    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        store.refresh_due_sources(None)
+                    }))
+                    .is_err()
+                    {
+                        cleanup.finish_aborted_refresh();
+                    }
                 }) {
                     state.refresh_running = false;
                 }
@@ -196,6 +220,35 @@ impl PricingStore {
         self.refresh_now_deadline(None);
     }
 
+    /// Wait for any in-flight pricing activity (catalog revalidation or unknown-model discovery)
+    /// to finish, without starting new work. One-shot callers use this when the pass's policy
+    /// forbids new downloads: a fold may still have *legitimately* started a missing-catalog
+    /// fetch, and abandoning it at process exit only forces the next worker to restart it.
+    pub fn join_pricing_activity(&self, deadline: Option<Instant>) {
+        let mut state = self.lock();
+        while state.refresh_running || state.discovery.running {
+            match deadline {
+                Some(deadline) => {
+                    let now = Instant::now();
+                    if now >= deadline {
+                        return;
+                    }
+                    let (guard, _) = self
+                        .refresh_condvar
+                        .wait_timeout(state, deadline - now)
+                        .unwrap_or_else(|e| e.into_inner());
+                    state = guard;
+                }
+                None => {
+                    state = self
+                        .refresh_condvar
+                        .wait(state)
+                        .unwrap_or_else(|e| e.into_inner());
+                }
+            }
+        }
+    }
+
     /// `refresh_now` with an optional deadline bounding how long this thread participates: an
     /// in-flight background refresh is *joined* (not duplicated) until it finishes or the deadline
     /// passes, and no new source fetch starts past the deadline. One-shot callers (the scan worker)
@@ -205,7 +258,7 @@ impl PricingStore {
         {
             let mut state = self.lock();
             self.load_if_needed(&mut state);
-            while state.refresh_running {
+            while state.refresh_running || state.discovery.running {
                 match deadline {
                     Some(deadline) => {
                         let now = Instant::now();
@@ -438,7 +491,7 @@ impl PricingStore {
             }
             attempted_open_router |=
                 source == SourceId::OpenRouter && self.config.source_urls.contains_key(&source);
-            changed |= self.fetch(source);
+            changed |= self.fetch_within(source, deadline);
         }
         let mut guard = self.lock();
         let state = &mut *guard;
@@ -469,19 +522,30 @@ impl PricingStore {
 
     /// Fetch one source and update its cache file. Returns true when new data was stored.
     pub(super) fn fetch(&self, source: SourceId) -> bool {
+        self.fetch_within(source, None)
+    }
+
+    /// `fetch` bounded by an optional deadline: requests still in flight when it passes finish
+    /// (a single bounded request each), but no new page or retry starts past it, and the
+    /// per-request timeout shrinks to the remaining budget so the total stays near the deadline.
+    fn fetch_within(&self, source: SourceId, deadline: Option<Instant>) -> bool {
         let Some(url) = self.config.source_urls.get(&source).cloned() else {
             return false;
         };
         if source == SourceId::OpenRouter {
             self.lock().discovery.note_open_router_attempt(self.now());
-            return self.fetch_open_router(&url);
+            return self.fetch_open_router_within(&url, deadline);
         }
         let etag = self
             .lock()
             .source_states
             .get(&source)
             .and_then(|s| s.etag.clone());
-        let mut request = Request::get(url).timeout(FETCH_TIMEOUT);
+        let timeout = deadline.map_or(FETCH_TIMEOUT, |d| {
+            let remaining = d.saturating_duration_since(Instant::now());
+            remaining.min(FETCH_TIMEOUT)
+        });
+        let mut request = Request::get(url).timeout(timeout);
         if let Some(etag) = etag {
             request = request.header("If-None-Match", etag);
         }
@@ -501,20 +565,24 @@ impl PricingStore {
 
     /// Every page is fetched before a new snapshot is written; a partial sequence never replaces a
     /// complete catalogue. OpenRouter sends no ETag, so requests are unconditional.
-    fn fetch_open_router(&self, base_url: &str) -> bool {
+    fn fetch_open_router_within(&self, base_url: &str, deadline: Option<Instant>) -> bool {
         let outcome = (|| -> Result<Option<(Option<String>, f64)>, String> {
             let mut all: Vec<Value> = Vec::new();
             let mut expected: Option<i64> = None;
             let mut offset = 0i64;
             for page_index in 0..OPEN_ROUTER_MAX_PAGES {
+                if deadline.is_some_and(|d| Instant::now() >= d) {
+                    return Err("deadline reached during pagination".to_string());
+                }
+                let timeout = deadline.map_or(FETCH_TIMEOUT, |d| {
+                    d.saturating_duration_since(Instant::now())
+                        .min(FETCH_TIMEOUT)
+                });
                 let url = open_router_page_url(base_url, offset);
                 let response = self
                     .config
                     .http
-                    .send(
-                        &Request::get(url).timeout(FETCH_TIMEOUT),
-                        &CancelToken::new(),
-                    )
+                    .send(&Request::get(url).timeout(timeout), &CancelToken::new())
                     .map_err(|e| e.to_string())?;
                 if response.status == 304 && page_index == 0 {
                     return Ok(None);
