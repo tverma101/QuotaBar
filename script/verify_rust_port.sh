@@ -3,16 +3,23 @@
 set -uo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
+if [[ $# -gt 1 || ( $# -eq 1 && "$1" != --after-public-suite ) ]]; then
+    printf 'Usage: %s [--after-public-suite]\n' "${0##*/}" >&2
+    exit 2
+fi
 engine="Rust/quotabar-engine/Cargo.toml"
-core="Rust/quotabar-core/Cargo.toml"
-public_archive="Rust/quotabar-core/target/release/libquotabar_core.a"
-private_archive="Rust/quotabar-core/target/private-google/release/libquotabar_core.a"
+public_target="Rust/quotabar-core/target"
+private_target="$public_target/private-google"
+public_archive="$public_target/release/libquotabar_core.a"
+private_archive="$private_target/release/libquotabar_core.a"
 jobs="${QUOTABAR_TEST_JOBS:-2}"
 passed=0
 failed=0
 
 # Configuration is chosen here so a caller's shell flags cannot change which target a stage verifies.
 unset QUOTABAR_GOOGLE_PRIVATE_ACCESS RELEASE QUOTABAR_RUST_UNIVERSAL QUOTABAR_RUST_TARGET
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
+host_triple="$(rustc -vV | awk '/^host:/ {print $2}')" || exit 1
 
 stage() {
     local label="$1"
@@ -53,14 +60,14 @@ check_public_artifacts() {
 }
 
 stage "Engine formatting" cargo fmt --manifest-path "$engine" -- --check
-stage "Core formatting" cargo fmt --manifest-path "$core" -- --check
-stage "Public engine tests" cargo test --release --locked --manifest-path "$engine"
-stage "Private Google engine tests" cargo test --release --locked --manifest-path "$engine" --features google-private-access
-stage "C ABI tests" cargo test --release --locked --manifest-path "$core"
+stage "Core formatting" cargo fmt --manifest-path Rust/quotabar-core/Cargo.toml -- --check
+stage "Public engine tests" cargo test --release --locked --manifest-path "$engine" --target-dir "$public_target" --target "$host_triple"
+stage "Private Google engine tests" cargo test --release --locked --manifest-path "$engine" --target-dir "$private_target" --target "$host_triple" --features google-private-access
 stage "Private Google archive" env QUOTABAR_GOOGLE_PRIVATE_ACCESS=1 bash script/build_rust_core.sh
 stage "Private Google Swift products" env QUOTABAR_GOOGLE_PRIVATE_ACCESS=1 swift build -j "$jobs" --disable-index-store --scratch-path .build/private-google -Xswiftc -DQUOTABAR_GOOGLE_PRIVATE_ACCESS
-stage "Public archive" bash script/build_rust_core.sh
-stage "Public Swift tests and products" swift test -j "$jobs" --disable-index-store
+if [[ $# -eq 0 ]]; then
+    stage "Public archive, C ABI, Swift products and test suites" bash script/test_suites.sh --build
+fi
 stage "Release rejects private access" reject_release_with_private_access
 stage "Public archives and executables exclude private transport" check_public_artifacts
 
