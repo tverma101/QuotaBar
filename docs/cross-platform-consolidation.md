@@ -282,6 +282,156 @@ Only if desired separately: design end-to-end encrypted sync for settings/histor
 3. Decide whether macOS auto-update is a product goal; if yes, approve Sparkle key/appcast work separately.
 4. Decide whether cross-platform data sync is in scope at all; it is separate from build compatibility.
 
+## End-to-end implementation contract
+
+### Canonical domain model
+
+The first shared contract is deliberately small. It exposes usage facts, not provider responses or UI rows:
+
+- `ProviderIdentity`: provider family, account/installation identity, and source kind.
+- `UsageWindow`: fixed start/end/reset, time-zone policy, and completeness.
+- `UsageFact`: tokens, recorded or estimated cost, request count, model, source provenance.
+- `ProviderStatus`: `ok`, `stale`, `partial`, `unauthorized`, `unavailable`, `unsupported`, or `error`.
+- `CapabilityState`: `available`, `unavailable`, `permission-needed`, `unsupported`, or `unknown`.
+- `ContractVersion`: core behavior, settings schema, plugin ABI, local API, and diagnostics versions.
+
+Rules: every fact carries parser version, source kind, pricing revision, and recorded-versus-estimated provenance; uncertainty is explicit rather than converted to zero; platform adapters transport values but never change accounting semantics; schemas are additive within a major version.
+
+### Core operations
+
+Use coarse batch operations rather than chatty FFI:
+
+```text
+scan_usage(request) -> ScanBatch
+price_usage(facts, pricing_revision) -> PricedBatch
+aggregate_history(facts, window) -> HistoryProjection
+migrate_settings(blob, target_version) -> MigrationResult
+validate_plugin_pack(pack) -> ValidationReport
+run_plugin_probe(request, capability_session) -> ProbeResult
+diagnose_provider(request) -> ProviderDiagnostics
+```
+
+Internals may be zero-copy Rust, but each FFI crossing serializes one batch. Add streaming only if measurements prove batch serialization is a bottleneck.
+
+### Scoped capability session
+
+Provider execution receives least-privilege capabilities rather than ambient OS access:
+
+```text
+provider_instance_id
+granted scopes: http hosts, file roots, credential references, persistence namespace
+clock/time-zone access
+cancellation token
+redaction policy
+diagnostic context
+```
+
+The shell implements operations and returns structured errors. Secrets stay behind references where practical and are redacted by contract in logs, support bundles, diagnostics, and fixtures.
+
+### Settings catalog entry
+
+```toml
+[[setting]]
+key = "appearance.theme"
+type = "enum(system,light,dark)"
+default = "system"
+introduced = "1.0"
+platforms = ["macos", "windows"]
+group = "appearance"
+machine_local = true
+privacy = "non_sensitive"
+reset = "default"
+```
+
+Generate typed Rust/Swift/TypeScript accessors, migrations, documentation, redaction metadata, and reset behavior from the same catalog.
+
+## Concrete implementation waves
+
+| Wave | Scope | Merge gate |
+|---|---|---|
+| 0 — Contract freeze | divergence matrix, schemas, fixture runner, compatibility policy | fixtures reproduce current behavior; boundary/non-goals approved |
+| 1 — Pricing/facts | shared pricing crate and canonical JSON output | byte-identical canonical facts on fixture corpus |
+| 2 — Scanner extraction | one Rust workspace for macOS/Windows scanners | scanner tests plus golden fixtures pass on both platforms |
+| 3 — Capability adapters | shell implementations and scoped ABI | no direct OS calls in domain/scanner crates; cancellation/redaction tests pass |
+| 4 — Provider pilot | one low-risk network provider through the shared path | same provider definition works on both shells |
+| 5 — Settings migration | generated types/docs and migration graph | real legacy blobs round-trip without silent behavior changes |
+| 6 — Release train | unified tag workflow and release manifest | dry-run release builds both lanes without publishing |
+| 7 — macOS updater | Sparkle keys/appcast/beta/rollback validation | signed beta update and rollback rehearsal pass |
+| 8 — Parity hardening | remaining providers/settings/diagnostics | support matrix accurate; exceptions explicitly approved |
+
+Waves 0–2 are prerequisites. Waves 3–5 can overlap after contracts stabilize. Wave 7 must not block core consolidation.
+
+## First pull requests after approval
+
+1. Contract skeleton: schemas, fixture runner, divergence matrix; no production behavior change.
+2. Pricing extraction: one workspace crate consumed by both edges.
+3. Scanner fixture oracle: representative Claude/Codex/OpenCode corpora and canonical-output comparison.
+4. Windows direct-core adapter behind contract types.
+5. macOS ABI adapter preserving the existing C ABI while internals call the shared crate.
+6. Settings catalog prototype for a small low-risk subset before storage migration.
+7. Capability prototype using `Clock`, `Http`, `Persistence`, and `CredentialDiscovery` for one harmless probe.
+8. Unsigned release-manifest generator in CI before touching updater feeds.
+
+Every PR must preserve behavior independently and be revertible.
+
+## Verification matrix
+
+| Layer | Required adversarial coverage |
+|---|---|
+| Schema | invalid, missing, future, removed, and unknown enum fields; migration ordering |
+| Scanner correctness | rotation, truncation, copied files, torn writes, malformed UTF-8, empty files, huge lines |
+| Time | DST, UTC offsets, mixed seconds/milliseconds, midnight boundaries, clock rollback |
+| Pricing | missing models, alias collisions, zero/negative/overflow counts, recorded-vs-estimated precedence |
+| Capability security | denied host/path access, redaction, cancellation, timeout, malformed plugin output |
+| Concurrency | simultaneous accounts/providers, overlapping scans, stale cancellation, cross-account leakage |
+| Persistence | interrupted writes, corrupt caches, downgrade attempts, backup/restore |
+| Platform integration | hidden-panel no-work rules, notification permissions, updater validation, CLI parity |
+| Performance | metadata-only unchanged scans, append deltas, memory bounds, no hidden recurring UI work |
+
+## Rollout and rollback
+
+Ship contract-versioned adapters before deleting old implementations. Compare old and new outputs in shadow mode during transition, while users still see the old output. Roll out provider-by-provider, starting with read-only local scanners. Keep migration compatibility for two stable releases after the last supported legacy schema. Back up settings before migration; rollback restores the backup and refuses unknown future schemas rather than destroying them. Use explicit logged per-provider kill switches during transition, never silent fallback. Updater rollout remains independent of core merges.
+
+## Security and privacy requirements
+
+No tokens in fixtures, logs, support bundles, or canonical facts. Capability sessions are scoped by host, file root, credential reference, and lifetime. Plugin packs are bundled first; externally distributed packs require signing or hash pinning after ABI stabilization. Updates never point at upstream feeds, and platform signing keys remain separate. Cross-platform user-data sync, if ever approved, is opt-in end-to-end encrypted and excludes credentials by design.
+
+## Ownership model
+
+- Core/domain owner: scanners, pricing, canonical facts.
+- macOS shell owner: AppKit/SwiftUI, Keychain, iCloud, notifications, Sparkle.
+- Windows shell owner: Tauri/React, Win32 integration, Windows credentials, Tauri updater.
+- Provider-pack owner: manifests, API mappings, response fixtures.
+- Release owner: tags, manifests, signing keys, channels, rollback drills.
+- Documentation owner: generated settings/provider matrices and migration notes.
+
+A cross-platform change is incomplete until the compatibility matrix and generated documentation are updated.
+
+## Final acceptance criteria
+
+1. One canonical fixture corpus proves identical usage facts on macOS and Windows.
+2. Scanner and pricing behavior are single-source in Rust.
+3. Accounts, settings migrations, diagnostics, and provider behavior carry compatibility versions.
+4. Supported long-tail network providers use shared definitions/artifacts.
+5. Native UI differences remain intentional and documented.
+6. One release train produces both installers and machine-readable metadata.
+7. Windows updates remain intact; macOS Sparkle is either validated or explicitly deferred.
+8. No silent fallback hides consolidation failures.
+9. Rollback and settings-restore drills pass.
+10. Support matrices are generated or mechanically checked.
+
+## Decision log for Wave 0 approval
+
+| Decision | Recommendation | Needed |
+|---|---|---|
+| UI consolidation | reject; keep native shells | approve non-goal |
+| Provider model | hybrid Rust scanner core + shared plugin packs | approve prototype |
+| Swift binding path | narrow C ABI first, evaluate UniFFI after Wave 2 | approve sequencing |
+| macOS updater | Sparkle later, not prerequisite | approve or defer |
+| Cross-platform data sync | separate optional E2EE project | explicitly in/out of scope |
+| Settings support window | two stable releases after final legacy schema | approve burden |
+| Plugin distribution | bundled first; signed external packs after ABI stabilizes | approve security posture |
+
 ## Research sources
 
 - Mozilla shared Rust components: https://firefox-source-docs.mozilla.org/rust-components/developing-rust-components/index.html
