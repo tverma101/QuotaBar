@@ -115,7 +115,7 @@ fingerprint, catching same-size rewrites without hashing every log byte on each 
 per-day rows are also memoized for the exact fingerprinted input set, lookback window, local time-zone
 offset, and pricing revision, so an unchanged provider scan only clones its small day rows instead of
 re-folding hundreds of thousands of events. Changed scans fold borrowed cached events rather than
-copying every Claude/Codex/Grok entry again. Rows without provider IDs are fingerprinted by timestamp,
+copying every Claude/Codex/Grok/pi entry again. Rows without provider IDs are fingerprinted by timestamp,
 model, tokens, and cost so identical rows from overlapping files are not double-counted. Kimi's cache
 key includes the configured default model, and Copilot applies cross-session deduplication after
 reading cached raw events so replacing cached entries cannot count one response twice.

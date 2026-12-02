@@ -116,7 +116,7 @@ fn scan(card_id: &str, days_back: i32, pricing: &ModelPricing) -> Option<Vec<Dai
     if let Some(rows) = ScanResultCache::lookup(&SCAN_RESULT_CACHE, &result_key) {
         return Some(rows);
     }
-    let mut entries = Vec::new();
+    let mut cached_entry_files = Vec::new();
     if let Ok(mut guard) = FILE_CACHE.lock() {
         let cache = guard.get_or_insert_with(UsageFileCache::default);
         let mut scanned_paths = HashSet::new();
@@ -128,12 +128,7 @@ fn scan(card_id: &str, days_back: i32, pricing: &ModelPricing) -> Option<Vec<Dai
             let file_entries = cache.get_or_parse(&file.path, file.size, file.mtime, || {
                 parse_file(&file.path)
             });
-            entries.extend(
-                file_entries
-                    .iter()
-                    .filter(|entry| entry.timestamp >= since && entry.card_id == card_id)
-                    .cloned(),
-            );
+            cached_entry_files.push(file_entries);
         }
         cache.finish_scan(
             &scanned_paths,
@@ -141,7 +136,10 @@ fn scan(card_id: &str, days_back: i32, pricing: &ModelPricing) -> Option<Vec<Dai
             USAGE_FILE_CACHE_MAX_FILES,
         );
     }
-    let rows = aggregate(&dedup(entries), card_id, since, pricing);
+    let entries = cached_entry_files
+        .iter()
+        .flat_map(|entries| entries.iter().filter(|entry| entry.timestamp >= since && entry.card_id == card_id));
+    let rows = aggregate(dedup(entries), card_id, since, pricing);
     ScanResultCache::store(&SCAN_RESULT_CACHE, result_key, &rows);
     Some(rows)
 }
@@ -284,14 +282,16 @@ fn token_count(value: Option<&Value>, required: bool) -> Option<i32> {
         .then_some(count as i32)
 }
 
-fn dedup(mut entries: Vec<Entry>) -> Vec<Entry> {
+fn dedup<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> Vec<&'a Entry> {
     let mut seen = HashSet::new();
-    entries.retain(|entry| entry.id.as_ref().is_none_or(|id| seen.insert(id.clone())));
     entries
+        .into_iter()
+        .filter(|entry| entry.id.as_deref().is_none_or(|id| seen.insert(id)))
+        .collect()
 }
 
-fn aggregate(
-    entries: &[Entry],
+fn aggregate<'a>(
+    entries: impl IntoIterator<Item = &'a Entry>,
     card_id: &str,
     since: DateTime<Utc>,
     pricing: &ModelPricing,
@@ -486,8 +486,9 @@ mod tests {
     fn keeps_unpriced_tokens_and_deduplicates_replayed_ids() {
         let mut entry = parse_line(&line("anthropic", 0, 0, None)).unwrap();
         entry.model = "not-in-the-catalog".into();
-        let entries = dedup(vec![entry.clone(), entry]);
-        let days = aggregate(&entries, "claude", DateTime::<Utc>::UNIX_EPOCH, default_pricing());
+        let input = [entry.clone(), entry];
+        let entries = dedup(input.iter());
+        let days = aggregate(entries, "claude", DateTime::<Utc>::UNIX_EPOCH, default_pricing());
         assert_eq!(days.len(), 1);
         assert_eq!(days[0].total_tokens, 150);
         assert_eq!(days[0].total_cost, None);
