@@ -11,15 +11,15 @@ enum QuotaBarMain {
         URLCache.shared.diskCapacity = 0
         URLCache.shared.memoryCapacity = 0
         let arguments = Array(CommandLine.arguments.dropFirst())
-        if arguments.contains("--diagnose") {
-            let status = await HeadlessDiagnosticCommand.run(
+        if arguments.contains("--scan-worker") {
+            let status = await ScanWorkerCommand.run(
                 arguments: arguments,
                 defaultsDomain: Bundle.main.bundleIdentifier ?? "com.tverma101.quotabar"
             )
             exit(status)
         }
-        if arguments.contains("--scan-worker") {
-            let status = await ScanWorkerCommand.run(
+        if arguments.contains("--diagnose") {
+            let status = await HeadlessDiagnosticCommand.run(
                 arguments: arguments,
                 defaultsDomain: Bundle.main.bundleIdentifier ?? "com.tverma101.quotabar"
             )

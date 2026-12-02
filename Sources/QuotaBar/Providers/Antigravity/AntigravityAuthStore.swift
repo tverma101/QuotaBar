@@ -82,6 +82,7 @@ struct AntigravityAuthStore: Sendable {
     /// blocks this background read, the stable unresolved marker fences previously attributed quota;
     /// the next live Cloud Code refresh can replace it with the credential fingerprint.
     func cacheIdentityKeyForLaunch() -> String {
+        guard GoogleTermsPolicy.allowsPrivateGoogleAccess else { return Self.unresolvedCacheIdentityKey }
         do {
             guard let raw = try keychain.readGenericPasswordForRefresh(
                 service: Self.keychainService,

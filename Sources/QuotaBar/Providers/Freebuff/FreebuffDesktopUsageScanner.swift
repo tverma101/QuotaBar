@@ -1,4 +1,3 @@
-import CoreFoundation
 import Foundation
 
 /// Freebuff Desktop persists measured usage on assistant messages and separate mission-manager
@@ -6,7 +5,7 @@ import Foundation
 /// revision cache avoids starting sqlite3 on each fold, and the cache holds the *derived* numbers
 /// rather than the raw JSON, so unchanged history is not decoded again on every fold.
 actor FreebuffDesktopUsageScanner {
-    struct Scan: Sendable {
+    struct Scan: Codable, Equatable, Sendable {
         var usage: LogUsageScan
         var partialDays: Set<String>
         /// The subset of `partialDays` whose gap is actionable (a completed live run with a missing or
@@ -15,34 +14,8 @@ actor FreebuffDesktopUsageScanner {
         var unexplainedPartialDays: Set<String> = []
     }
 
-    struct Revision: Codable, Equatable {
-        var path: String
-        var size: UInt64
-        var modified: Date
-        var changed: Date
-    }
-
-    private struct DatabaseSnapshot: Equatable {
-        var path: String
-        var revisions: [Revision]
-    }
-
-    private struct CachedDatabase {
-        var revision: [Revision]
-        var rows: [DerivedTurn]
-        var unreadableRows: Int
-    }
-
-    private struct CachedScan {
-        var databases: [DatabaseSnapshot]
-        var hostedReceipts: [FreebuffUsageReceipt]
-        var pricingToken: String
-        var catalog: [String: FreebuffModelCatalog.Entry]
-        var calendar: Calendar
-        var computedAt: Date
-        var nextFutureTimestamp: Date?
-        var result: Scan
-    }
+    private typealias AccountingCache = FreebuffDesktopAccountingCache
+    private typealias TurnRecord = FreebuffDesktopTurnPersistence.Record
 
     /// How long the resolved project database list stays fresh.
     static let pathCacheInterval: TimeInterval = 300
@@ -59,46 +32,7 @@ actor FreebuffDesktopUsageScanner {
     /// large number of distinct model spellings and daily breakdown rows.
     static let maximumCachedScanBytes = 8 * 1_024 * 1_024
 
-    /// One assistant or mission-manager usage event reduced to what the fold needs. Its JSON is
-    /// parsed once, when the database changes, instead of on every fold. Codable so the derived
-    /// rows survive in the per-database disk record (see `FreebuffDesktopTurnPersistence`).
-    struct DerivedTurn: Codable {
-        var id: String
-        var timestampMs: Double
-        /// `nil` when the receipt carries no usage object at all.
-        var usage: DerivedUsage?
-        /// The model the receipt named, or the thread's saved selection.
-        var savedModel: String?
-        /// Whether the model came from the receipt rather than the thread's saved selection.
-        var fromReceipt: Bool
-        var partial: Bool
-        /// The hosted run's terminal status, when known. Optional so older persisted turns decode.
-        var runStatus: String?
-
-        /// A partial turn is an actionable gap only when a hosted COMPLETED live run lost or incompletely
-        /// reported its receipt (a retry might still recover it). Failed/cancelled runs, imported legacy
-        /// history, and local Desktop turns (abort/interrupt/no-metrics facts the SDK never retries) are
-        /// explained: the day stays an honest lower bound but raises no warning.
-        var isUnexplainedPartial: Bool {
-            guard partial, runStatus == "completed", id.hasPrefix("cloud:") else { return false }
-            // Imported legacy history arrives as `cloud:import-…` and carries no token metrics by design.
-            return !id.hasPrefix("cloud:import-") && !id.hasPrefix("import-")
-        }
-    }
-
-    /// The counts of one receipt. `invalid` keeps "the field was there but was not a number" apart
-    /// from "the field was not there", because the two are reported differently.
-    enum Count: Codable, Equatable {
-        case absent
-        case value(Int)
-        case invalid
-    }
-
-    enum DerivedUsage: Codable {
-        case counts(input: Count, output: Count, cached: Count, reasoning: Count, reportedTotal: Count)
-    }
-
-    private var databases: [String: CachedDatabase] = [:]
+    private var databases: [String: TurnRecord] = [:]
     /// The project databases in the order they were read, so the oldest can be dropped first.
     private var databaseOrder: [String] = []
     private var retainedTurns = 0
@@ -107,7 +41,9 @@ actor FreebuffDesktopUsageScanner {
     /// Reuses the completed daily fold while the local databases and pricing inputs are unchanged.
     /// File revisions still get checked every refresh; cached derived turns remain the fallback when
     /// pricing changes or a future-dated row crosses into the scan window.
-    private var cachedScan: CachedScan?
+    private var cachedScan: AccountingCache.Fold?
+    private let accountingCacheDirectory: URL?
+    private let foldCache: CompletedUsageCache<AccountingCache.Fold>?
     private var cachedPaths: [String]?
     private var cachedPathsAt: Date?
     private var modelIdentity = FreebuffModelIdentity(entries: [:], pricing: .empty)
@@ -146,13 +82,21 @@ actor FreebuffDesktopUsageScanner {
         // complete receipt history. The encompassing provider refresh still bounds the fold.
         // No read-write fallback: these are another app's live databases — a non-readonly open can
         // trigger journal/WAL recovery writes into them.
-        sqlite: any SQLiteAccessing = SQLiteCLIAccessor(allowsReadWriteFallback: false, queryTimeout: 15),
+        sqlite: (any SQLiteAccessing)? = nil,
         databasePaths: @escaping @Sendable () throws -> [String] = FreebuffDesktopUsageScanner.defaultDatabasePaths,
         sessionEndsPath: @escaping @Sendable () -> String? = FreebuffDesktopUsageScanner.defaultSessionEndsPath,
         parseMetrics: @escaping @Sendable (String) -> [String: Any]? = { ProviderParse.jsonObject(Data($0.utf8)) },
-        maximumRetainedTurns: Int = FreebuffDesktopUsageScanner.maximumRetainedTurns
+        maximumRetainedTurns: Int = FreebuffDesktopUsageScanner.maximumRetainedTurns,
+        accountingCacheDirectory: URL? = nil
     ) {
-        self.sqlite = sqlite
+        self.sqlite = sqlite ?? NativeSQLiteAccessor(
+            allowsReadWriteFallback: false, queryTimeout: 15, queryMemoryMapBytes: 2 * 1_024 * 1_024 * 1_024
+        )
+        let directory = accountingCacheDirectory ?? (sqlite == nil ? JSONLScanCachePaths.defaultDirectory : nil)
+        self.accountingCacheDirectory = directory
+        foldCache = directory.map {
+            CompletedUsageCache(directory: $0, namespace: AccountingCache.namespace, identity: "projects")
+        }
         self.databasePaths = databasePaths
         self.sessionEndsPath = sessionEndsPath
         self.parseMetrics = parseMetrics
@@ -210,199 +154,111 @@ actor FreebuffDesktopUsageScanner {
             return nil
         }
         let calendar = Calendar.current
-        // The content token changes only when prices or aliases change; retrieval timestamps do not
-        // force route-index rebuilds or a full token-accounting fold.
         let pricingToken = pricing.aggregateCacheToken
+        let inputs = AccountingCache.Inputs(
+            hostedReceipts: AccountingCache.hostedReceipts(hostedReceipts),
+            pricingToken: pricingToken, catalog: modelCatalog, calendar: calendar
+        )
+        let sources = try paths.map { try AccountingCache.Source(path: $0) }
+        if let cachedScan, cachedScan.sources == sources, cachedScan.applies(to: inputs, now: now) {
+            return cachedScan.result
+        }
+        let diskEligible = sources.allSatisfy(\.hasDatabase)
+        let previousFold = cachedScan ?? (diskEligible ? foldCache?.read() : nil)
+        if let previousFold, previousFold.sources == sources, previousFold.applies(to: inputs, now: now),
+           try sourcesAreCurrent(sources) {
+            cachedScan = previousFold
+            return previousFold.result
+        }
+
+        var records: [TurnRecord] = []
+        records.reserveCapacity(sources.count)
+        for source in sources {
+            try Task.checkCancellation()
+            records.append(try readTurns(for: source))
+        }
+        let projections = records.map(\.projection)
+        if let previousFold, previousFold.projections == projections,
+           paths == previousFold.sources.map(\.path), previousFold.applies(to: inputs, now: now) {
+            var replacement = previousFold
+            replacement.sources = sources
+            try saveFold(replacement, diskEligible: diskEligible, records: records)
+            return replacement.result
+        }
+
+        // The catalogue token changes only when prices or aliases change.
         if routePricingToken != pricingToken || routeCatalog != modelCatalog {
             modelIdentity = FreebuffModelIdentity(entries: modelCatalog, pricing: pricing)
             routePricingToken = pricingToken
             routeCatalog = modelCatalog
         }
-        trimRetainedTurns()
-
-        let databaseSnapshots = try paths.map { path in
-            DatabaseSnapshot(path: path, revisions: try revisions([path]))
-        }
-        if let cachedScan,
-           cachedScan.databases == databaseSnapshots,
-           cachedScan.hostedReceipts == hostedReceipts,
-           cachedScan.pricingToken == pricingToken,
-           cachedScan.catalog == modelCatalog,
-           cachedScan.calendar == calendar,
-           now >= cachedScan.computedAt,
-           cachedScan.nextFutureTimestamp.map({ now < $0 }) ?? true {
-            return cachedScan.result
-        }
-        cachedScan = nil
-
-        // Keep references to each database's cached turn array instead of flattening every row into
-        // a second 200k-element array on every changed-project scan.
         // The current hosted receipt wins over an older Desktop copy of the same cloud:<run>.
-        let hosted = try hostedReceipts.compactMap { try Self.deriveTurn($0.scannerRow, parseMetrics: parseMetrics) }
-        var turnsByDatabase: [[DerivedTurn]] = [hosted]
-        turnsByDatabase.reserveCapacity(databaseSnapshots.count)
-        var unreadableRows = 0
-        var snapshotStable = true
-        for snapshot in databaseSnapshots {
-            let path = snapshot.path
-            let before = snapshot.revisions
-            if let cached = databases[path], cached.revision == before {
-                turnsByDatabase.append(cached.rows)
-                unreadableRows += cached.unreadableRows
-            } else if let diskRecord = FreebuffDesktopTurnPersistence.read(path: path, revision: before) {
-                // Disk-warm start: a fresh process (scan-worker child, or after a memory-pressure
-                // unload) reloads derived turns without another SQLite read. The record's revision
-                // was validated against `before`, so the rows match this pass's snapshot exactly.
-                let derived = DerivedTurns(turns: diskRecord.rows, unreadable: diskRecord.unreadableRows)
-                store(path: path, revision: before, derived: derived)
-                turnsByDatabase.append(diskRecord.rows)
-                unreadableRows += diskRecord.unreadableRows
-            } else {
-                try Task.checkCancellation()
-                // Saved selection is used only when a receipt lacks its serving model. Mission
-                // manager calls carry their own model and are kept separate from assistant turns.
-                //
-                // Every selected expression is COALESCEd: SQLite's `||` yields NULL when one side is
-                // NULL, and a single NULL element used to fail the whole array cast — taking the
-                // entire history with it. An empty value now marks one unreadable row instead.
-                let text = try FreebuffDesktopUsageSQL.readRows(sqlite: sqlite, path: path)
-                guard let text,
-                      let data = text.data(using: .utf8)
-                else { throw FreebuffUsageError.localHistoryUnreadable }
-                let derived = try Self.deriveTurns(from: data, parseMetrics: parseMetrics)
-                turnsByDatabase.append(derived.turns)
-                unreadableRows += derived.unreadable
-                // One query is a consistent SQLite snapshot. If another turn commits while it is
-                // running, keep that result for this pass and re-read the changed DB on the next.
-                if try revisions([path]) == before {
-                    store(path: path, revision: before, derived: derived)
-                    FreebuffDesktopTurnPersistence.write(
-                        FreebuffDesktopTurnPersistence.Record(
-                            schema: FreebuffDesktopTurnPersistence.schema,
-                            revision: before,
-                            rows: derived.turns,
-                            unreadableRows: derived.unreadable
-                        ),
-                        path: path
-                    )
-                } else {
-                    snapshotStable = false
-                }
-            }
-        }
-        var accumulator = DailyUsageAccumulator()
-        var partialDays: Set<String> = []
-        var unexplainedPartialDays: Set<String> = []
-        var seen: Set<String> = []
-        var nextFutureTimestamp: Date?
-        for databaseTurns in turnsByDatabase {
-            for turn in databaseTurns {
-                try Task.checkCancellation()
-                guard !seen.contains(turn.id) else { continue }
-                let date = Date(timeIntervalSince1970: turn.timestampMs / 1000)
-                guard date <= now else {
-                    if nextFutureTimestamp.map({ date < $0 }) ?? true { nextFutureTimestamp = date }
-                    continue
-                }
-                let day = DailyUsageAccumulator.dayKey(from: date, calendar: calendar)
-                guard let usage = turn.usage else {
-                    if turn.partial {
-                        partialDays.insert(day)
-                        if turn.isUnexplainedPartial { unexplainedPartialDays.insert(day) }
-                    }
-                    continue
-                }
-                // A hosted placeholder must not hide a measured older Desktop copy.
-                seen.insert(turn.id)
-                guard case .counts(let inputCount, let outputCount, let cachedCount,
-                                  let reasoningCount, let reportedTotal) = usage else { continue }
-                let input = try Self.required(inputCount)
-                let output = try Self.required(outputCount)
-                let sum = input.addingReportingOverflow(output)
-                guard !sum.overflow else { throw FreebuffUsageError.localHistoryUnreadable }
-                let total = sum.partialValue
-                switch reportedTotal {
-                case .absent: break
-                case .value(let reported): if reported != total { throw FreebuffUsageError.localHistoryUnreadable }
-                case .invalid: throw FreebuffUsageError.localHistoryUnreadable
-                }
-                guard total > 0 else { continue }
-                let cached = try Self.optional(cachedCount)
-                let reasoning = try Self.optional(reasoningCount)
-                guard cached <= input, reasoning <= output else { throw FreebuffUsageError.localHistoryUnreadable }
-                let saved = turn.savedModel
-                let identity = saved.map { modelIdentity.resolve($0, pricing: pricing) }
-                let route = identity?.route
-                let displayName = identity?.displayName
-                let legacyWithoutIdentity = displayName == nil && !turn.fromReceipt
-                    && !turn.id.hasPrefix("cloud:")
-                    && (saved == nil || saved?.hasPrefix("m-") == true || saved?.hasPrefix("fbm1.") == true)
-                let model = legacyWithoutIdentity ? FreebuffModelIdentity.olderUsageName : displayName
-                    ?? saved.flatMap { (turn.fromReceipt || $0.contains("/")) && !$0.hasPrefix("fbm1.") ? $0 : nil }
-                    ?? ModelUsageEntry.unattributedModelName
-                // A turn aggregates multiple requests, so do not apply single-request context tiers.
-                // Cached input is already in input; reasoning is already in output.
-                let cost = route.flatMap { pricing.resolve(model: $0) }?.costDollars(
-                    for: TokenBreakdown(input: input - cached, cacheRead: cached, output: output),
-                    at: date,
-                    applyLongContextRates: false
-                )
-                accumulator.add(day: day, tokens: total, cost: cost, model: model,
-                                canonical: identity?.group, costIsComplete: cost != nil)
-                if let cost {
-                    accumulator.markEstimatedCost(day: day)
-                    accumulator.addApiEstimate(day: day, cost: cost)
-                } else if legacyWithoutIdentity {
-                    // A retired/missing label on older local records is an explained history gap,
-                    // not an actionable pricing failure. Preserve tokens and the lower-bound cost.
-                    accumulator.addNamedUnpricedModel(day: day, model: model)
-                } else if displayName == nil {
-                    // A raw receipt slug nothing names and unattributed streams stay unknown: the app
-                    // genuinely cannot tell what served them, so the warning stays honest.
-                    accumulator.addUnknownModel(day: day, model: model)
-                } else {
-                    // The catalog names the model but no public route prices it — an explained gap,
-                    // not an unknown model. Tokens count; no warning triangle.
-                    accumulator.addNamedUnpricedModel(day: day, model: model)
-                }
-                if turn.partial {
-                    partialDays.insert(day)
-                    if turn.isUnexplainedPartial { unexplainedPartialDays.insert(day) }
-                }
-            }
-        }
-        if unreadableRows > 0 {
-            DiagnosticGate.logOnce(for: "auth.freebuff.history.unreadable-rows") {
-                AppLog.warn(
-                    LogTag.auth("freebuff"),
-                    "\(unreadableRows) local history row(s) had no identifier or timestamp and were skipped"
-                )
-            }
-        }
-        if snapshotStable {
-            for snapshot in databaseSnapshots {
-                if try revisions([snapshot.path]) != snapshot.revisions {
-                    snapshotStable = false
-                    break
-                }
-            }
-        }
-        let result = Scan(usage: accumulator.build(), partialDays: partialDays, unexplainedPartialDays: unexplainedPartialDays)
-        if snapshotStable, Self.fitsCachedScanBudget(result) {
-            cachedScan = CachedScan(
-                databases: databaseSnapshots,
-                hostedReceipts: hostedReceipts,
-                pricingToken: pricingToken,
-                catalog: modelCatalog,
-                calendar: calendar,
-                computedAt: now,
-                nextFutureTimestamp: nextFutureTimestamp,
-                result: result
-            )
-        } else {
-            cachedScan = nil
-        }
+        let (result, nextFutureTimestamp) = try Self.fold(
+            hostedReceipts: hostedReceipts, records: records, parseMetrics: parseMetrics,
+            now: now, calendar: calendar, pricing: pricing, modelIdentity: &modelIdentity
+        )
+        let fold = AccountingCache.Fold(
+            sources: sources, projections: projections, inputs: inputs, computedAt: now,
+            nextFutureTimestamp: nextFutureTimestamp, result: result
+        )
+        try saveFold(fold, diskEligible: diskEligible, records: records)
         return result
+    }
+
+    private func sourcesAreCurrent(_ sources: [AccountingCache.Source]) throws -> Bool {
+        for source in sources where try AccountingCache.Source(path: source.path) != source { return false }
+        return true
+    }
+
+    private func saveFold(
+        _ fold: AccountingCache.Fold, diskEligible: Bool, records: [TurnRecord]
+    ) throws {
+        try Task.checkCancellation()
+        guard zip(fold.sources, records).allSatisfy({ $0.revisions == $1.revision }),
+              Self.fitsCachedScanBudget(fold.result), try sourcesAreCurrent(fold.sources)
+        else {
+            cachedScan = nil
+            return
+        }
+        cachedScan = fold
+        if diskEligible { foldCache?.write(fold) }
+    }
+
+    private func readTurns(for source: AccountingCache.Source) throws -> TurnRecord {
+        let path = source.path
+        var previous = databases[path]
+        if previous == nil, source.hasDatabase, let accountingCacheDirectory {
+            previous = FreebuffDesktopTurnPersistence.read(path: path, directory: accountingCacheDirectory)
+        }
+        if let previous, previous.revision == source.revisions {
+            if databases[path] == nil { store(path: path, record: previous) }
+            return previous
+        }
+        guard let text = try FreebuffDesktopUsageSQL.readRows(sqlite: sqlite, path: path) else {
+            throw FreebuffUsageError.localHistoryUnreadable
+        }
+        try Task.checkCancellation()
+        let data = Data(text.utf8)
+        let projection = AccountingCache.projection(data)
+        var record: TurnRecord
+        if let previous, previous.projection == projection {
+            record = previous
+            record.revision = source.revisions
+        } else {
+            record = try Self.deriveTurns(from: data, parseMetrics: parseMetrics, previous: previous,
+                                          revision: source.revisions, projection: projection)
+        }
+        // A single SELECT is consistent, but it can span a commit. Use the query result for this
+        // pass and do not bind it to the earlier revision if the files moved during the read.
+        if try AccountingCache.Source(path: path) == source {
+            store(path: path, record: record)
+            if source.hasDatabase, let accountingCacheDirectory {
+                FreebuffDesktopTurnPersistence.write(record, path: path, directory: accountingCacheDirectory)
+            }
+        } else {
+            record.revision = []
+        }
+        return record
     }
 
     func resolveLocalSessions(
@@ -600,142 +456,17 @@ actor FreebuffDesktopUsageScanner {
     }
 
     /// Keep a database's derived turns while evicting whole older databases to stay under the cap.
-    private func store(path: String, revision: [Revision], derived: DerivedTurns) {
+    private func store(path: String, record: TurnRecord) {
         if let existing = databases.removeValue(forKey: path) { retainedTurns -= existing.rows.count }
         databaseOrder.removeAll { $0 == path }
-        guard derived.turns.count <= maximumRetainedTurns else { return }
-        while retainedTurns > maximumRetainedTurns - derived.turns.count,
+        guard record.rows.count <= maximumRetainedTurns else { return }
+        while retainedTurns > maximumRetainedTurns - record.rows.count,
               let oldest = databaseOrder.first {
             databaseOrder.removeFirst()
             if let dropped = databases.removeValue(forKey: oldest) { retainedTurns -= dropped.rows.count }
         }
         databaseOrder.append(path)
-        databases[path] = CachedDatabase(revision: revision, rows: derived.turns, unreadableRows: derived.unreadable)
-        retainedTurns += derived.turns.count
-    }
-
-    /// Drop the oldest projects' caches until the retained history fits the cap. Only the projects
-    /// beyond the cap are read again on the next fold.
-    private func trimRetainedTurns() {
-        while retainedTurns > maximumRetainedTurns, let oldest = databaseOrder.first {
-            databaseOrder.removeFirst()
-            if let dropped = databases.removeValue(forKey: oldest) { retainedTurns -= dropped.rows.count }
-        }
-    }
-
-    // MARK: - Derivation
-
-    private struct DerivedTurns {
-        var turns: [DerivedTurn]
-        var unreadable: Int
-    }
-
-    /// Reduce the rows SQLite returned to the numbers the fold needs.
-    ///
-    /// The payload is decoded as `[[String: Any]]` rather than `[[String: String]]` because a JSON
-    /// `null` — which is what a NULL column becomes — fails the whole array cast instead of just the
-    /// one row that carries it.
-    private static func deriveTurns(
-        from data: Data,
-        parseMetrics: @Sendable (String) -> [String: Any]?
-    ) throws -> DerivedTurns {
-        guard let decoded = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-            throw FreebuffUsageError.localHistoryUnreadable
-        }
-        var turns: [DerivedTurn] = []
-        turns.reserveCapacity(decoded.count)
-        var unreadable = 0
-        for row in decoded {
-            // A row without an identifier or a timestamp cannot be measured or deduplicated. Skip
-            // it and keep the rest of the history, instead of failing every day the row is in.
-            guard let turn = try deriveTurn(row, parseMetrics: parseMetrics) else {
-                unreadable += 1
-                continue
-            }
-            turns.append(turn)
-        }
-        return DerivedTurns(turns: turns, unreadable: unreadable)
-    }
-
-    private static func deriveTurn(
-        _ row: [String: Any],
-        parseMetrics: @Sendable (String) -> [String: Any]?
-    ) throws -> DerivedTurn? {
-        let id = text(row["id"])
-        guard !id.isEmpty, let stamp = Double(text(row["timestamp"])), stamp.isFinite else { return nil }
-        guard let metrics = parseMetrics(text(row["metrics"])) else {
-            throw FreebuffUsageError.localHistoryUnreadable
-        }
-        let usage = metrics["usage"] as? [String: Any]
-        let recordedModel = (usage?["model"] as? String)?.nilIfEmpty
-        let savedModel = recordedModel ?? text(row["selectedModel"]).nilIfEmpty
-        var derived = DerivedTurn(
-            id: id,
-            timestampMs: stamp,
-            usage: nil,
-            savedModel: savedModel,
-            fromReceipt: recordedModel != nil,
-            partial: usage == nil || metrics["usageIncomplete"] as? Bool == true,
-            runStatus: text(row["runStatus"]).nilIfEmpty
-        )
-        if let usage {
-            derived.usage = .counts(
-                input: count(usage["inputTokens"]),
-                output: count(usage["outputTokens"]),
-                cached: count(usage["cachedInputTokens"]),
-                reasoning: count(usage["reasoningOutputTokens"]),
-                reportedTotal: count(usage["totalTokens"])
-            )
-        }
-        return derived
-    }
-
-    /// A column's text, with a JSON null (or a non-string) read as empty.
-    private static func text(_ value: Any?) -> String {
-        guard let value, !(value is NSNull) else { return "" }
-        return (value as? String) ?? ""
-    }
-
-    /// A required count: absent and invalid are both "no usable number".
-    private static func count(_ value: Any?) -> Count {
-        guard let value else { return .absent }
-        guard let number = value as? NSNumber,
-              CFGetTypeID(number) != CFBooleanGetTypeID(),
-              number.doubleValue.isFinite, number.doubleValue >= 0,
-              number.doubleValue < Double(Int.max),
-              number.doubleValue.rounded(.towardZero) == number.doubleValue
-        else { return .invalid }
-        return .value(number.intValue)
-    }
-
-    /// A count the receipt must carry.
-    private static func required(_ count: Count) throws -> Int {
-        switch count {
-        case .value(let value): return value
-        case .absent, .invalid: throw FreebuffUsageError.localHistoryUnreadable
-        }
-    }
-
-    /// An optional count: absent counts as zero, invalid is a broken receipt.
-    private static func optional(_ count: Count) throws -> Int {
-        switch count {
-        case .absent: return 0
-        case .value(let value): return value
-        case .invalid: throw FreebuffUsageError.localHistoryUnreadable
-        }
-    }
-
-    private func revisions(_ paths: [String]) throws -> [Revision] {
-        try paths.flatMap { path in
-            try [path, path + "-wal"].compactMap { name in
-                guard FileManager.default.fileExists(atPath: name) else { return nil }
-                let attrs = try FileManager.default.attributesOfItem(atPath: name)
-                let url = URL(fileURLWithPath: name)
-                let values = try url.resourceValues(forKeys: [.attributeModificationDateKey])
-                return Revision(path: name, size: (attrs[.size] as? NSNumber)?.uint64Value ?? 0,
-                                modified: attrs[.modificationDate] as? Date ?? .distantPast,
-                                changed: values.attributeModificationDate ?? .distantPast)
-            }
-        }
+        databases[path] = record
+        retainedTurns += record.rows.count
     }
 }

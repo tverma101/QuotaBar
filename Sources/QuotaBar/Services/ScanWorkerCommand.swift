@@ -21,13 +21,14 @@ public enum ScanWorkerCommand {
     struct Options: Equatable, Sendable {
         struct InvalidArguments: LocalizedError {
             var errorDescription: String? {
-                "Usage: QuotaBar --scan-worker --providers <id[,id...]> [--scope local-accounting|panel-accounting] [--paced] [--return-only]"
+                "Usage: QuotaBar --scan-worker --providers <id[,id...]> [--scope local-accounting|panel-accounting] [--paced] [--return-only] [--skip-model-catalog-refresh]"
             }
         }
         var providerIDs: [String] = []
         var scope: ProviderRefreshContext.Scope = .panelAccounting
         var paced = false
         var returnOnly = false
+        var skipModelCatalogRefresh = false
 
         static func parse(_ arguments: [String]) throws -> Options {
             var options = Options()
@@ -41,6 +42,8 @@ public enum ScanWorkerCommand {
                     options.paced = true
                 case "--return-only":
                     options.returnOnly = true
+                case "--skip-model-catalog-refresh":
+                    options.skipModelCatalogRefresh = true
                 case "--providers":
                     index += 1
                     guard index < arguments.count else { throw InvalidArguments() }
@@ -107,7 +110,13 @@ public enum ScanWorkerCommand {
                 // child was asked to fold so a narrow batch pays only its own credential reads.
                 var providerIdentityKeys = assembly.providerIdentityKeys
                 for providerID in options.providerIDs {
-                    providerIdentityKeys[providerID] = await assembly.providerIdentityKey(for: providerID)
+                    // Antigravity history is machine-local; a fold cannot resolve the quota
+                    // account. Stamp the unresolved sentinel rather than probing Keychain: the
+                    // store treats a missing key as "no fence", so nil would leave a stale stamped
+                    // entry unfenced while the sentinel keeps the read-side protection.
+                    providerIdentityKeys[providerID] = providerID == "antigravity"
+                        ? AntigravityAuthStore.unresolvedCacheIdentityKey
+                        : await assembly.providerIdentityKey(for: providerID)
                 }
                 let dataStore = WidgetDataStore(
                     registry: assembly.registry,
@@ -122,11 +131,11 @@ public enum ScanWorkerCommand {
                 // Fold-only scope: local corpora recompute, no live quota APIs. Closed-panel background
                 // passes run paced (7.5% of one core); panel-open accounting runs unpaced to make its
                 // provider deadline, mirroring the scheduler's pacing choice in the app. The model
-                // catalog is likewise the app's job — a one-shot child would discard any feed
-                // refresh it fetched, so it only reads what is already on disk.
+                // catalog policy is carried over the process boundary so the worker preserves the
+                // accounting scope's pricing semantics.
                 await ProviderRefreshContext.$scope.withValue(options.scope) {
                     await ProviderRefreshContext.$accountingCPUThrottleEnabled.withValue(options.paced) {
-                        await ProviderRefreshContext.$skipModelCatalogRefresh.withValue(true) {
+                        await ProviderRefreshContext.$skipModelCatalogRefresh.withValue(options.skipModelCatalogRefresh) {
                             for providerID in options.providerIDs {
                                 _ = await dataStore.refresh(
                                     providerID: providerID,
@@ -140,12 +149,21 @@ public enum ScanWorkerCommand {
                 response = Response(
                     schema: schemaName,
                     snapshots: options.providerIDs.reduce(into: [:]) { partial, id in
-                        if let snapshot = dataStore.snapshots[id] { partial[id] = snapshot }
+                        guard let snapshot = dataStore.snapshots[id] else { return }
+                        // The standalone fold is explicitly history-only: even a snapshot stamped
+                        // with the matching unresolved sentinel may carry quota a prior live
+                        // request measured, so the response redacts it without touching disk.
+                        partial[id] = id == "antigravity"
+                            ? WidgetDataStore.snapshotByClearingQuotaState(snapshot)
+                            : snapshot
                     },
                     errors: options.providerIDs.reduce(into: [:]) { partial, id in
                         if let error = dataStore.providerErrors[id] { partial[id] = error }
                     },
                     identityKeys: options.providerIDs.reduce(into: [:]) { partial, id in
+                        // Antigravity's fold can never prove which Google account owns the cached
+                        // quota, so the worker must not advertise one in either mode.
+                        guard id != "antigravity" else { return }
                         if let key = providerIdentityKeys[id] { partial[id] = key }
                     }
                 )
@@ -153,6 +171,18 @@ public enum ScanWorkerCommand {
             // A one-shot process has no run loop to outlive the scan caches' debounced writes;
             // drain them before the results (and their cache inputs) are reported.
             await PersistentJSONLScanCaches.flushPendingWrites()
+            // The engine revalidates pricing on detached threads (hourly catalog refresh and
+            // unknown-model discovery) whose completion this short-lived process would otherwise
+            // never survive: every worker could restart the same download and exit before it
+            // lands. Join in-flight work here — and, when the pass's policy allows revalidation,
+            // run due fetches — bounded so a slow network cannot consume the fold's deadline.
+            // Even a catalog-skipping pass joins: a missing catalog legitimately starts fetching
+            // inside the fold, and abandoning that download only makes the next worker restart it.
+            _ = try? await RustEngine.pricingRefresh(
+                background: false,
+                maxSeconds: 30,
+                joinOnly: options.skipModelCatalogRefresh
+            )
             let encoder = JSONEncoder()
             encoder.dateEncodingStrategy = .iso8601
             let data = try encoder.encode(response)
@@ -203,22 +233,34 @@ public enum ScanWorkerCommand {
             let (id, snapshot, identity) = result
             if let snapshot {
                 response.snapshots[id] = snapshot
-                if let identity {
-                    response.identityKeys[id] = identity
-                } else {
-                    response.identityKeys[id] = await defaultIdentityKey(id)
+                // Antigravity history is machine-local; a fold cannot resolve the quota account.
+                if id != "antigravity" {
+                    if let identity {
+                        response.identityKeys[id] = identity
+                    } else {
+                        response.identityKeys[id] = await defaultIdentityKey(id)
+                    }
                 }
             } else {
                 response.errors[id] = "Accounting refresh timed out"
             }
         }
 
-        await withTaskGroup(of: (String, ProviderSnapshot?, String?).self) { group in
+        if options.paced {
+            // Paced background passes inherit the engine batch's serialized light-member policy.
+            // Running several scanners at once would multiply CPU use even when each one is small.
             for provider in light {
-                let work = FoldWork(provider: provider)
-                group.addTask { await work.run(options: options) }
+                guard !Task.isCancelled else { break }
+                await record(await fold(provider, options: options))
             }
-            for await result in group { await record(result) }
+        } else {
+            await withTaskGroup(of: (String, ProviderSnapshot?, String?).self) { group in
+                for provider in light {
+                    let work = FoldWork(provider: provider)
+                    group.addTask { await work.run(options: options) }
+                }
+                for await result in group { await record(result) }
+            }
         }
         for provider in heavy {
             guard !Task.isCancelled else { break }
@@ -248,9 +290,9 @@ public enum ScanWorkerCommand {
         let snapshot = await ProviderRefreshContext.$scope.withValue(options.scope) {
             await ProviderRefreshContext.$accountingCPUThrottleEnabled.withValue(options.paced) {
                 await ProviderRefreshContext.$cacheIdentityResult.withValue(identity) {
-                    // A one-shot child discards whatever feed it refreshes; the app owns catalog
-                    // freshness, so the fold reads only what is already on disk.
-                    await ProviderRefreshContext.$skipModelCatalogRefresh.withValue(true) {
+                    // The parent serializes its catalog policy explicitly; the child preserves the
+                    // accounting scope's pricing semantics across the process boundary.
+                    await ProviderRefreshContext.$skipModelCatalogRefresh.withValue(options.skipModelCatalogRefresh) {
                         await ProviderRefreshDeadline.snapshot(
                             from: provider, timeout: WidgetDataStore.defaultProviderRefreshTimeout
                         )

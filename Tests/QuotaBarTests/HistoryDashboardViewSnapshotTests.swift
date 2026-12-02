@@ -3,7 +3,7 @@ import SwiftUI
 import XCTest
 @testable import QuotaBar
 
-/// Headless render of the real `HistoryDashboardView` against fixture data — the screen's live proof
+/// Headless render of the Usage History report content against fixture data — the screen's live proof
 /// without needing to click the menu bar. Renders through `NSHostingView.cacheDisplay` (AppKit's
 /// production renderer, no window, no GUI automation — `ImageRenderer` blanks out when the view
 /// reads `@Observable` objects from the environment in this xctest process), saves a PNG, and
@@ -85,7 +85,7 @@ final class HistoryDashboardViewSnapshotTests: XCTestCase {
             section.rows.contains { $0.slug == "space bunny" && $0.cost == nil && $0.tokens > 0 }
         }, "the stealth codename row must show tokens with a dashed cost")
 
-        let view = HistoryDashboardView(now: { TestLocalInstant.date(2026, 10, 5, 12) })
+        let view = HistoryDashboardContent(report: report)
             .environment(layout)
             .environment(dataStore)
             .environment(\.colorScheme, .dark)
@@ -148,7 +148,7 @@ final class HistoryDashboardViewSnapshotTests: XCTestCase {
         XCTAssertFalse(report.showsAPIEstimateCard,
                        "estimate equals the hero total — the duplicate card must be suppressed")
 
-        let view = HistoryDashboardView(now: { TestLocalInstant.date(2026, 10, 5, 12) })
+        let view = HistoryDashboardContent(report: report)
             .environment(layout)
             .environment(dataStore)
             .environment(\.colorScheme, .dark)

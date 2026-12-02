@@ -25,6 +25,10 @@ The session and weekly limit meters described below exist only in private builds
 compiles for personal use with `QUOTABAR_GOOGLE_PRIVATE_ACCESS=1 ./script/build_and_run.sh`. That
 flag is refused for release builds, so it can never ship.
 
+The Rust engine reads local conversation history in both builds. The public archive is built
+with the optional Google access feature disabled. Generation Speed uses the same local history
+sources and neither requests Google quota nor needs a Google login.
+
 ## Limit meters (private builds only)
 
 Antigravity has two shared quota pools, and each pool has two windows — a rolling 5-hour window and a weekly window:
