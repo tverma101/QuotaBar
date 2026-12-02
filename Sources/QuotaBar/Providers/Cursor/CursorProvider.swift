@@ -60,6 +60,6 @@ final class CursorProvider: ProviderRuntime {
     /// The history-cache identity for launch, read from Cursor's state database only (never the
     /// Keychain), so starting the app never prompts.
     nonisolated static func cacheIdentityKeyForLaunch() -> String {
-        RustEngine.cacheIdentityKey(providerID: "cursor") ?? "cursor-unresolved-\(UUID().uuidString)"
+        RustEngine.cacheIdentityKey(providerID: "cursor") ?? CursorAuthStore.unresolvedCacheIdentityPrefix + UUID().uuidString
     }
 }

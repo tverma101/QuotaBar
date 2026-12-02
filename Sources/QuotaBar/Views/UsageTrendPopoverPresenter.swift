@@ -100,6 +100,7 @@ final class HoverPopoverController: NSObject, NSPopoverDelegate {
     private static let live = NSHashTable<HoverPopoverController>.weakObjects()
 
     var isPresented: Binding<Bool>
+    private let makePopover: () -> NSPopover
 
     /// `nil` until the first presentation: every `motionAwareHoverPopover` site builds one of these
     /// coordinators at mount (one per hoverable row), but most are never hovered, so the NSPopover
@@ -120,8 +121,9 @@ final class HoverPopoverController: NSObject, NSPopoverDelegate {
     /// expanded rows, claim banners, pending request IDs — would reopen with its previous values.
     private var presentationGeneration = 0
 
-    init(isPresented: Binding<Bool>) {
+    init(isPresented: Binding<Bool>, makePopover: @escaping () -> NSPopover = { NSPopover() }) {
         self.isPresented = isPresented
+        self.makePopover = makePopover
         super.init()
         Self.live.add(self)
     }
@@ -134,7 +136,7 @@ final class HoverPopoverController: NSObject, NSPopoverDelegate {
     private func ensurePopover() -> (popover: NSPopover, host: NSHostingController<AnyView>) {
         if let createdPopover, let host { return (createdPopover, host) }
         let host = NSHostingController(rootView: AnyView(EmptyView()))
-        let popover = NSPopover()
+        let popover = makePopover()
         popover.behavior = .applicationDefined
         popover.contentViewController = host
         popover.delegate = self

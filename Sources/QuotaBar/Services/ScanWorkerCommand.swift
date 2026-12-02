@@ -17,6 +17,9 @@ import Foundation
 /// paths consult it and run their scanners in-process here rather than spawning another child.
 public enum ScanWorkerCommand {
     static let schemaName = "quotabar.scan-worker.v1"
+    nonisolated static let batchProcessTimeout: TimeInterval = 300
+    /// Leave time to cancel the last fold, flush scan caches and encode completed results.
+    private static let batchCollectionBudget: Duration = .seconds(260)
 
     struct Options: Equatable, Sendable {
         struct InvalidArguments: LocalizedError {
@@ -70,7 +73,7 @@ public enum ScanWorkerCommand {
 
     /// The one-shot result for the requested providers. Snapshot payloads are the same Codable
     /// format the snapshot cache persists, so no boundary type needs a second encoding.
-    struct Response: Codable {
+    struct Response: Codable, Sendable {
         var schema: String
         var snapshots: [String: ProviderSnapshot]
         var errors: [String: String]
@@ -81,6 +84,9 @@ public enum ScanWorkerCommand {
     public static func run(arguments: [String], defaultsDomain: String) async -> Int32 {
         do {
             let options = try Options.parse(arguments)
+            let batchDeadline: ContinuousClock.Instant? = options.returnOnly && options.providerIDs.count > 1
+                ? .now + batchCollectionBudget
+                : nil
             let defaults = try HeadlessDiagnosticCommand.settingsDefaults(domain: defaultsDomain)
             let requestedFamilies = Set(options.providerIDs.map { ProviderAccountID.family(of: $0) })
             let assembly = try await HeadlessProviderAssembly.assemble(
@@ -102,6 +108,7 @@ public enum ScanWorkerCommand {
                 response = await Self.collectUnpublishedSnapshots(
                     options: options,
                     providers: assembly.providers,
+                    batchDeadline: batchDeadline,
                     defaultIdentityKey: { await assembly.providerIdentityKey(for: $0) }
                 )
             } else {
@@ -218,6 +225,7 @@ public enum ScanWorkerCommand {
     static func collectUnpublishedSnapshots(
         options: Options,
         providers: [ProviderRuntime],
+        batchDeadline: ContinuousClock.Instant? = nil,
         defaultIdentityKey: (String) async -> String?
     ) async -> Response {
         let byID = Dictionary(uniqueKeysWithValues: providers.map { ($0.provider.id, $0) })
@@ -251,20 +259,20 @@ public enum ScanWorkerCommand {
             // Running several scanners at once would multiply CPU use even when each one is small.
             for provider in light {
                 guard !Task.isCancelled else { break }
-                await record(await fold(provider, options: options))
+                await record(await fold(provider, options: options, batchDeadline: batchDeadline))
             }
         } else {
             await withTaskGroup(of: (String, ProviderSnapshot?, String?).self) { group in
                 for provider in light {
                     let work = FoldWork(provider: provider)
-                    group.addTask { await work.run(options: options) }
+                    group.addTask { await work.run(options: options, batchDeadline: batchDeadline) }
                 }
                 for await result in group { await record(result) }
             }
         }
         for provider in heavy {
             guard !Task.isCancelled else { break }
-            await record(await fold(provider, options: options))
+            await record(await fold(provider, options: options, batchDeadline: batchDeadline))
         }
         return response
     }
@@ -277,15 +285,30 @@ public enum ScanWorkerCommand {
             self.provider = provider
         }
 
-        func run(options: Options) async -> (String, ProviderSnapshot?, String?) {
-            await ScanWorkerCommand.fold(provider, options: options)
+        func run(
+            options: Options,
+            batchDeadline: ContinuousClock.Instant?
+        ) async -> (String, ProviderSnapshot?, String?) {
+            await ScanWorkerCommand.fold(provider, options: options, batchDeadline: batchDeadline)
         }
     }
 
     @MainActor
     private static func fold(
-        _ provider: ProviderRuntime, options: Options
+        _ provider: ProviderRuntime,
+        options: Options,
+        batchDeadline: ContinuousClock.Instant?
     ) async -> (String, ProviderSnapshot?, String?) {
+        let perProviderLimit = WidgetDataStore.defaultProviderRefreshTimeout
+        let timeout: TimeInterval
+        if let batchDeadline {
+            let budget = ContinuousClock.now.duration(to: batchDeadline)
+            guard budget > .zero else { return (provider.provider.id, nil, nil) }
+            let parts = budget.components
+            timeout = min(perProviderLimit, Double(parts.seconds) + Double(parts.attoseconds) / 1e18)
+        } else {
+            timeout = perProviderLimit
+        }
         let identity = ProviderCacheIdentityResult()
         let snapshot = await ProviderRefreshContext.$scope.withValue(options.scope) {
             await ProviderRefreshContext.$accountingCPUThrottleEnabled.withValue(options.paced) {
@@ -294,7 +317,7 @@ public enum ScanWorkerCommand {
                     // accounting scope's pricing semantics across the process boundary.
                     await ProviderRefreshContext.$skipModelCatalogRefresh.withValue(options.skipModelCatalogRefresh) {
                         await ProviderRefreshDeadline.snapshot(
-                            from: provider, timeout: WidgetDataStore.defaultProviderRefreshTimeout
+                            from: provider, timeout: timeout
                         )
                     }
                 }

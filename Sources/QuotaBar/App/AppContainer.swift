@@ -141,7 +141,7 @@ final class AppContainer {
         )
         var providerIdentityKeys = accountAssembly.identityKeysByCard
         providerIdentityKeys["cursor"] = cursorHistoryIdentityKey
-            ?? "cursor-unresolved-\(UUID().uuidString)"
+            ?? CursorAuthStore.unresolvedCacheIdentityPrefix + UUID().uuidString
         providerIdentityKeys["antigravity"] = antigravityIdentityKey
         if let openCodeGoAccountInventory {
             providerIdentityKeys["opencode"] = openCodeGoAccountInventory.cacheIdentityKey

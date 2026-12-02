@@ -90,7 +90,9 @@ export function ModernShell({
   )
 
   const compact = modernDensity === "compact"
+  const dashboardActive = screen.id === "dashboard"
   const nearestResetAtMs = useMemo(() => {
+    if (!dashboardActive) return null
     const startedAt = Date.now()
     let nearest: number | null = null
     for (const state of displayPlugins) {
@@ -102,9 +104,12 @@ export function ModernShell({
       }
     }
     return nearest
-  }, [displayPlugins])
-  const nowMs = useNowTicker({ intervalMs: countdownTickerIntervalMs(nearestResetAtMs) })
-  const dashboard = useModernDashboard(displayPlugins, nowMs)
+  }, [dashboardActive, displayPlugins])
+  const nowMs = useNowTicker({
+    enabled: dashboardActive || screen.id === "history",
+    intervalMs: countdownTickerIntervalMs(nearestResetAtMs),
+  })
+  const dashboard = useModernDashboard(displayPlugins, dashboardActive ? nowMs : null)
   const { pluginSettings, pluginsMeta, descriptors, placedMetricIds } = dashboard
 
   const push = useCallback((next: ModernScreen) => setStack((s) => [...s, next]), [])

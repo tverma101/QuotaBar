@@ -96,8 +96,12 @@ shortcut recorder just work. `App/` owns that AppKit layer and hosts the SwiftUI
 the bulk of the UI can stay plain SwiftUI.
 
 SwiftUI measures each screen's content and drives panel resizing on the same animation clock as screen
-navigation. Row positions used for drag reordering stay outside observable view state, so scrolling and
-screen transitions don't rebuild their entire lists, and the panel's shadow updates once its size settles.
+navigation. The panel's shadow updates once its size settles. The dashboard and Customize keep reorder
+frames relative to the scrolling content. Each row reports changes directly and scrolling moves a
+single shared origin. Drag handlers use content coordinates for hit testing and panel coordinates
+for the floating preview. These measurements stay outside observable view state. The dashboard
+owns its scroll position locally. While it scrolls, the panel holds its height and applies the
+latest measured target when scrolling ends.
 Settings stays mounted after its first visit so returning to it reuses its native controls.
 
 ## Windows app
@@ -110,6 +114,13 @@ file access, local usage scanners, credential lookup, and usage-history ingestio
 The Windows workspace does not yet link the macOS Rust engine. The
 [cross-platform proposal](cross-platform-consolidation.md) describes how to compare normalized usage
 and reuse provider logic while retaining each platform's UI, windowing, and credential integration.
+
+### Panel rendering
+
+The Classic panel observes when the end of the scroll content becomes visible to update its fade.
+The browser handles scrolling without measuring the panel on each scroll event.
+Modern keeps metric placement available in Customize. It formats dashboard rows only on the
+dashboard, and its display clock runs on the dashboard and History.
 
 ## Platform support
 

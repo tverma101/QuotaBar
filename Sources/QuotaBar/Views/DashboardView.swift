@@ -31,7 +31,7 @@ struct DashboardView: View {
     /// reopen) establishes it without animation; afterwards, changes spring.
     @State private var didEstablishHeight = false
     /// Popover auto-fit height computation: per-screen measured pieces summed into each screen's clamped
-    /// morph target (`heightCoordinator.measuredIdeal` / `.target(for:)`). Written from the geometry
+    /// morph target (`heightCoordinator.target(for:)`). Written from the geometry
     /// actions below. The animation itself — `animatedHeight`, the slide, the `withAnimation` spring —
     /// stays in this view; the coordinator holds only the deterministic measurement.
     @State private var heightCoordinator = PanelHeightCoordinator(topBarHeight: Self.topBarHeight)
@@ -42,8 +42,6 @@ struct DashboardView: View {
     /// id, a freshly-started transition pins to the outgoing screen so the first frame never flashes
     /// the destination.
     @State private var animatedSlideID = 0
-    /// Reset to the top whenever the popover closes, so it never reopens mid-scroll.
-    @State private var dashboardScrollPosition = ScrollPosition(edge: .top)
     /// Settings is expensive to mount because each menu picker creates an `NSPopUpButton`. Keep its
     /// view tree alive after the first visit so later screen switches don't rebuild those controls.
     @State private var hasVisitedSettings = false
@@ -229,8 +227,8 @@ struct DashboardView: View {
             // loads rows): re-target the height on the same spring. Establishment is allowed even mid-
             // slide (a measurement that lands during a switch must seed the height — there's nothing to
             // fight yet); the animated *re-target* defers to the switch path while a slide is in flight.
-            .onChange(of: heightCoordinator.measuredIdeal[layout.screen]) { _, _ in
-                guard let target = heightCoordinator.target(for: layout.screen) else { return }
+            .onChange(of: heightCoordinator.target(for: layout.screen)) { _, target in
+                guard let target else { return }
                 if !didEstablishHeight {
                     didEstablishHeight = true
                     animatedHeight = target
@@ -262,6 +260,8 @@ struct DashboardView: View {
     /// Establish `animatedHeight` from the current measurement when we have one. Used on the
     /// popoverShown rising edge and onAppear so EmptyView teardown/reopen still seeds without a jump.
     private func seedHeightIfNeeded() {
+        // A new display anchor can change the clamp even with identical content measurements.
+        heightCoordinator.refreshTarget(for: layout.screen)
         guard let target = heightCoordinator.target(for: layout.screen) else { return }
         didEstablishHeight = true
         animatedHeight = target
@@ -301,9 +301,9 @@ struct DashboardView: View {
         // Drop the driven height so the next open re-establishes it (un-animated) from the reopened
         // screen's measurement instead of springing from this session's last value. Until then the
         // 0 sentinel keeps `PanelHeightModifier` from pushing, so the controller's opening guess stands.
+        heightCoordinator.setDashboardScrolling(false)
         animatedHeight = 0
         didEstablishHeight = false
-        dashboardScrollPosition.scrollTo(edge: .top)
     }
 
     /// The popover's screens as a horizontal pager. At rest only the current screen is mounted (one
@@ -458,9 +458,8 @@ struct DashboardView: View {
     @ViewBuilder
     private func screenView(_ screen: PopoverScreen, includeChrome: Bool = true) -> some View {
         scrollBody(for: screen)
-            // Auto-fit: the scroll content publishes its intrinsic height (invariant to the viewport),
-            // which we sum with the chrome into this screen's ideal window height. Keyed by the per-page
-            // `screen`, so during a slide each mounted page measures its own content.
+            // Each mounted page reports its scroll content height. The coordinator adds the chrome
+            // and clamps the target, holding the dashboard height steady through scrolling.
             .onPreferenceChange(ScrollContentHeightKey.self) { height in
                 heightCoordinator.setScrollContent(height, for: screen)
             }
@@ -506,8 +505,8 @@ struct DashboardView: View {
                 reorderSpaceName: Self.reorderSpace,
                 horizontalPadding: Self.outerPadding,
                 bottomGap: Self.contentBottomGap,
-                reorderLift: $reorderLift,
-                scrollPosition: $dashboardScrollPosition
+                onScrollingChanged: heightCoordinator.setDashboardScrolling,
+                reorderLift: $reorderLift
             )
         case .customize:
             CustomizeView(

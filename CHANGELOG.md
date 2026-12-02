@@ -62,6 +62,10 @@ QuotaBar's first public downloadable build. It does not update automatically; us
 
 ## Unreleased
 
+- Reduce macOS layout work while scrolling the dashboard and Customize by keeping drag targets relative to their scroll content.
+- Keep the macOS panel height steady through dashboard scrolling and retain completed accounting results when a scan batch runs long.
+- Restore cached Cursor history as soon as a refresh verifies the same account after launch.
+- Keep Windows Classic scroll work out of the panel render and skip Modern dashboard formatting while on other screens.
 - Windows: redraw the tray icon and rewrite the saved Modern layout only when their content changes, instead of after every provider result.
 - Resume deferred provider refreshes in narrow per-provider batches instead of re-running the full accounting pass — a single skipped provider no longer re-folds every provider's history.
 - Open the spend model breakdown directly on hover or tap for every period — the Last 30 Days tile no longer hides its list behind a Show Model Breakdown button.

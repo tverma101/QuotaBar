@@ -18,7 +18,7 @@ struct ProviderReorderListView: View {
                         .contentShape(Rectangle())
                         .highPriorityGesture(dragGesture(for: row.provider))
                         .opacity(activeProviderID == row.id ? 0 : 1)
-                        .reorderFrame(id: row.id, in: .named(reorderSpaceName))
+                        .reorderFrame(id: row.id, in: frameStore)
                 }
             }
             .cardSurface()
@@ -31,7 +31,7 @@ struct ProviderReorderListView: View {
             id: provider.id, coordinateSpaceName: reorderSpaceName, frameStore: frameStore,
             active: $activeProviderID, lift: $reorderLift,
             makeLift: { ReorderLift.make(id: provider.id, payload: .providerOrder(provider: provider),
-                                        value: $0, frames: frameStore.frames) },
+                                        value: $0, frameStore: frameStore) },
             orderedIDs: { layout.orderedProviderIDs() },
             reorder: { layout.reorderAnyProvider(dragged: provider.id, target: $0) },
             onEditBegan: { layout.beginCoalescedEdit() },

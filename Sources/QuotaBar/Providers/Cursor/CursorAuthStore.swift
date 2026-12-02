@@ -44,6 +44,7 @@ enum CursorAuthError: Error, LocalizedError, Equatable {
 }
 
 struct CursorAuthStore: Sendable {
+    static let unresolvedCacheIdentityPrefix = "cursor-unresolved-"
     static let stateDBPath = "~/Library/Application Support/Cursor/User/globalStorage/state.vscdb"
     static let accessTokenKey = "cursorAuth/accessToken"
     static let refreshTokenKey = "cursorAuth/refreshToken"
@@ -368,7 +369,7 @@ struct CursorAuthStore: Sendable {
     /// Free accounts can select a different Keychain token than the SQLite token, so that ambiguous
     /// case deliberately gets a per-launch identity and cannot reuse history from an unverified user.
     func cacheIdentityKeyForLaunch() -> String {
-        let unresolvedIdentity = "cursor-unresolved-\(UUID().uuidString)"
+        let unresolvedIdentity = Self.unresolvedCacheIdentityPrefix + UUID().uuidString
         do {
             let membership = try readStateValue(Self.membershipTypeKey)?
                 .trimmingCharacters(in: .whitespacesAndNewlines)

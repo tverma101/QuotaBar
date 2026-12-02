@@ -3,6 +3,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core"
 import { Menu, MenuItem, PredefinedMenuItem } from "@tauri-apps/api/menu"
 import { ChevronDown, ChevronLeft, X } from "lucide-react"
 import { AppContent, type AppContentActionProps } from "@/components/app/app-content"
+import { ClassicScrollArea } from "@/components/app/classic-scroll-area"
 import { OnboardingWizard } from "@/components/onboarding-wizard"
 import type { UILayout } from "@/lib/settings"
 import { LiquidGlassFilter } from "@/components/liquid-glass-filter"
@@ -79,7 +80,6 @@ export function AppShell({
   const {
     containerRef,
     scrollRef,
-    canScrollDown,
     maxPanelHeightPx,
   } = usePanel({
     activeView,
@@ -208,24 +208,15 @@ export function AppShell({
               {showOnboardingWizard ? (
                 <OnboardingWizard onComplete={onOnboardingComplete} onSkip={onOnboardingSkip} />
               ) : null}
-              <div
-                ref={scrollRef}
-                data-panel-scroll
-                className="min-h-0 flex-1 overflow-y-auto scrollbar-none"
-              >
-                <div className="min-h-full min-w-0">
-                  <AppContent
-                    {...appContentProps}
-                    displayPlugins={displayPlugins}
-                    settingsPlugins={settingsPlugins}
-                    compactSettings={compactPopover}
-                    selectedPlugin={selectedPlugin}
-                  />
-                </div>
-              </div>
-              <div
-                className={`app-scroll-fade pointer-events-none absolute inset-x-0 bottom-0 h-14 transition-opacity duration-200 ${canScrollDown ? "opacity-100" : "opacity-0"}`}
-              />
+              <ClassicScrollArea scrollRef={scrollRef}>
+                <AppContent
+                  {...appContentProps}
+                  displayPlugins={displayPlugins}
+                  settingsPlugins={settingsPlugins}
+                  compactSettings={compactPopover}
+                  selectedPlugin={selectedPlugin}
+                />
+              </ClassicScrollArea>
             </div>
             <PanelFooter
               version={appVersion}

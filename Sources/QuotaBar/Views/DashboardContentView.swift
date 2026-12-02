@@ -8,10 +8,12 @@ struct DashboardContentView: View {
     let reorderSpaceName: String
     let horizontalPadding: CGFloat
     let bottomGap: CGFloat
+    let onScrollingChanged: (Bool) -> Void
 
     @Binding var reorderLift: ReorderLift?
-    @Binding var scrollPosition: ScrollPosition
 
+    @Environment(PopoverTransparencyStore.self) private var transparency
+    @State private var scrollPosition = ScrollPosition(edge: .top)
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
     @AppStorage(TotalSpendSetting.key) private var showTotalSpend = true
 
@@ -35,6 +37,11 @@ struct DashboardContentView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .scrollPosition($scrollPosition)
+        .onScrollPhaseChange { _, phase in onScrollingChanged(phase.isScrolling) }
+        .onDisappear { onScrollingChanged(false) }
+        .onChange(of: transparency.popoverShown) { _, shown in
+            if !shown { scrollPosition.scrollTo(edge: .top) }
+        }
     }
 
     @ViewBuilder

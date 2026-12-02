@@ -68,6 +68,10 @@ released when hidden. Opening it reads cached usage for the cards in view. Scrol
 cards, and expanding a card loads its On Demand metrics. A closed panel has no dashboard timers or
 animation loops running.
 
+When a batch of accounting scans runs long, the worker returns completed providers before its process
+deadline. Unfinished providers report their own accounting timeout, and successful quota readings
+stay visible. The app decodes the worker output off the UI thread.
+
 Lightweight provider refreshes remain active while the panel is closed so the menu-bar strip stays
 current. They honor the snapshot cache and failure backoff, normally fetch pinned provider meters
 concurrently (serializing under memory pressure), and coalesce menu-bar image updates when several

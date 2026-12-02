@@ -62,6 +62,28 @@ final class ScanWorkerCommandOptionsTests: XCTestCase {
     }
 
     @MainActor
+    func testBatchDeadlineReturnsCompletedFoldsAndSkipsRemainingWork() async throws {
+        let cursor = UnpublishedWorkerTestProvider(id: "cursor")
+        let slowProvider = UnpublishedWorkerTestProvider(id: "claude", delay: .seconds(10))
+        let deferredProvider = UnpublishedWorkerTestProvider(id: "codex")
+        let options = try ScanWorkerCommand.Options.parse(
+            ["--providers", "cursor,claude,codex", "--return-only"]
+        )
+        let response = await ScanWorkerCommand.collectUnpublishedSnapshots(
+            options: options,
+            providers: [cursor, slowProvider, deferredProvider],
+            batchDeadline: .now + .seconds(2),
+            defaultIdentityKey: { _ in nil }
+        )
+
+        XCTAssertNotNil(response.snapshots["cursor"]?.usageHistory)
+        XCTAssertEqual(response.identityKeys["cursor"], "actual")
+        XCTAssertEqual(response.errors["claude"], "Accounting refresh timed out")
+        XCTAssertEqual(response.errors["codex"], "Accounting refresh timed out")
+        XCTAssertEqual(deferredProvider.refreshCount, 0)
+    }
+
+    @MainActor
     func testAntigravityFoldDoesNotResolveQuotaIdentity() async throws {
         // Antigravity's fold produces machine-local history only: it can never prove which Google
         // account owns the cached quota, so the response must carry no identity for it — and must
@@ -109,16 +131,21 @@ final class ScanWorkerCommandOptionsTests: XCTestCase {
 private final class UnpublishedWorkerTestProvider: ProviderRuntime {
     let provider: Provider
     let widgetDescriptors: [WidgetDescriptor] = []
+    let delay: Duration
+    private(set) var refreshCount = 0
     private let reportedIdentity: String?
 
-    init(id: String = "opencode", reportedIdentity: String? = "actual") {
+    init(id: String = "opencode", reportedIdentity: String? = "actual", delay: Duration = .zero) {
         provider = Provider(id: id, displayName: id.capitalized, icon: .providerMark(id))
         self.reportedIdentity = reportedIdentity
+        self.delay = delay
     }
 
     func hasLocalCredentials() async -> Bool { false }
 
     func refresh() async -> ProviderSnapshot {
+        refreshCount += 1
+        if delay > .zero { try? await Task.sleep(for: delay) }
         if let reportedIdentity {
             ProviderRefreshContext.cacheIdentityResult?.set(reportedIdentity)
         }
