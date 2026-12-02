@@ -85,6 +85,9 @@ a no-work wake; OS memory pressure and panel closing still release caches immedi
 
 ## Caching
 
+Completed provider results are saved as they arrive, using the same write lock as the CLI.
+A slow provider in the batch no longer delays saving results that are ready.
+
 Snapshots are cached on disk and load instantly at launch, so you see your last-known values immediately instead of placeholders — even before the first fetch finishes.
 
 Claude and Codex cache entries also remember which account produced them. If you swap the account

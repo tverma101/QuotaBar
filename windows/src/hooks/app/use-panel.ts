@@ -154,7 +154,7 @@ export function usePanel({
 
       let nextView: ActiveView | undefined
 
-      if (activeView === "settings" || activeView === "polls") {
+      if (activeView === "settings") {
         nextView = event.key === "ArrowUp" ? views[views.length - 1] : views[0]
       } else {
         const currentIndex = views.indexOf(activeView)

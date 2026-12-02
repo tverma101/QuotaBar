@@ -116,7 +116,8 @@ Windows includes language/currency, auto-refresh cadence, start-on-login/start-h
 sounds, provider-account management, usage-history retention/export, support-bundle/log actions, and
 troubleshooting diagnostics. **Look** contains theme, Classic/Modern layout, density, UI scale, and time
 format; **Tray** contains tray-icon style and pinned readout behavior. New profiles start in Modern and
-saved layout choices carry forward.
+saved layout choices carry forward. Usage alerts use the selected metric and label for each
+configured provider account.
 
 Windows has no iCloud Sync equivalent. Its screen-share control uses the Windows capture-exclusion API:
 the QuotaBar window is blank in supported shares/recordings/screenshots, while the OS-owned tray icon

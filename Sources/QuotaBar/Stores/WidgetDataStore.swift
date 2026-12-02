@@ -471,20 +471,6 @@ final class WidgetDataStore {
         vmBoxHistoryTask?.cancel()
     }
 
-    /// Mark Codex card snapshots stale for this session so a ledger wake can re-scan JSONL without
-    /// a full `force` (which would also re-hit Cursor/network). Last-good UI rows stay painted until
-    /// the refetch completes.
-    func invalidateSessionFreshnessForCodexSpend() {
-        // Codex only: the ledger rows OpenCode's card would fold are the ones it skips, so an OpenCode
-        // snapshot is not made stale by a router append. `invalidateLocalAccountingFreshness` covers
-        // the trigger path, which does need both families.
-        let ids = providersByID.keys.filter { ProviderAccountID.family(of: $0) == "codex" }
-        cache.invalidateSessionFreshness(providerIDs: Array(ids))
-        if !ids.isEmpty {
-            AppLog.debug(.refresh, "codex spend cache invalidated (\(ids.count) cards) after ledger wake")
-        }
-    }
-
     /// An external background refresh can append or replace local usage data for any provider with
     /// a history descriptor. Drop those providers' session freshness so the next ordinary refresh
     /// recomputes their local history while unrelated cards continue to use their cache.
@@ -745,10 +731,6 @@ final class WidgetDataStore {
                 // provider's last real scope ends, not when the child process exits.
             }
         }
-        // Snapshot-blob writes coalesce into one encode+flush at the end of the batch; each provider
-        // `cache.store` otherwise re-encodes the whole all-providers payload on the MainActor.
-        cache.beginDeferredWrites()
-        defer { cache.flushDeferredWrites() }
         let startingHistoryRevision = localHistoryRevision
         var concurrency = max(1, maxConcurrentProviders ?? providerIDs.count)
         var outcomes: [RefreshOutcome] = []

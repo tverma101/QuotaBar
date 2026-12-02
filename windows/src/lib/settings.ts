@@ -1183,79 +1183,6 @@ export async function saveModernDensity(value: ModernDensity): Promise<void> {
   await store.save();
 }
 
-// --- Product polls (consent-first; default ON) ---
-
-const PRODUCT_POLLS_ENABLED_KEY = "polls.enabled";
-const PRODUCT_POLLS_INSTALL_ID_KEY = "polls.installId";
-const PRODUCT_POLLS_ANSWERED_KEY = "polls.answered";
-const PRODUCT_POLLS_DISMISSED_KEY = "polls.dismissed";
-const PRODUCT_POLLS_LAST_FETCH_AT_KEY = "polls.lastFetchAt";
-
-// Off by default in the QuotaBar port: the polls backend domain is owned by the
-// QuotaBar fork, not QuotaBar. Re-enable only when a QuotaBar-owned API exists.
-export const DEFAULT_PRODUCT_POLLS_ENABLED = false;
-
-export async function loadProductPollsEnabled(): Promise<boolean> {
-  const stored = await store.get<unknown>(PRODUCT_POLLS_ENABLED_KEY);
-  if (typeof stored === "boolean") return stored;
-  return DEFAULT_PRODUCT_POLLS_ENABLED;
-}
-
-export async function saveProductPollsEnabled(value: boolean): Promise<void> {
-  await store.set(PRODUCT_POLLS_ENABLED_KEY, value);
-  await store.save();
-}
-
-export async function loadProductPollsInstallId(): Promise<string | null> {
-  const stored = await store.get<unknown>(PRODUCT_POLLS_INSTALL_ID_KEY);
-  return typeof stored === "string" && stored.length > 0 ? stored : null;
-}
-
-export async function saveProductPollsInstallId(value: string): Promise<void> {
-  await store.set(PRODUCT_POLLS_INSTALL_ID_KEY, value);
-  await store.save();
-}
-
-export async function loadProductPollsAnswered(): Promise<Record<string, string>> {
-  const stored = await store.get<unknown>(PRODUCT_POLLS_ANSWERED_KEY);
-  if (!stored || typeof stored !== "object" || Array.isArray(stored)) return {};
-  const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(stored as Record<string, unknown>)) {
-    if (typeof v === "string") out[k] = v;
-  }
-  return out;
-}
-
-export async function saveProductPollsAnswered(value: Record<string, string>): Promise<void> {
-  await store.set(PRODUCT_POLLS_ANSWERED_KEY, value);
-  await store.save();
-}
-
-export async function loadProductPollsDismissed(): Promise<Record<string, number>> {
-  const stored = await store.get<unknown>(PRODUCT_POLLS_DISMISSED_KEY);
-  if (!stored || typeof stored !== "object" || Array.isArray(stored)) return {};
-  const out: Record<string, number> = {};
-  for (const [k, v] of Object.entries(stored as Record<string, unknown>)) {
-    if (typeof v === "number" && Number.isFinite(v)) out[k] = v;
-  }
-  return out;
-}
-
-export async function saveProductPollsDismissed(value: Record<string, number>): Promise<void> {
-  await store.set(PRODUCT_POLLS_DISMISSED_KEY, value);
-  await store.save();
-}
-
-export async function loadProductPollsLastFetchAt(): Promise<number | null> {
-  const stored = await store.get<unknown>(PRODUCT_POLLS_LAST_FETCH_AT_KEY);
-  return typeof stored === "number" && Number.isFinite(stored) ? stored : null;
-}
-
-export async function saveProductPollsLastFetchAt(value: number): Promise<void> {
-  await store.set(PRODUCT_POLLS_LAST_FETCH_AT_KEY, value);
-  await store.save();
-}
-
 /** Plugin ids we already notified about after an update (#838). */
 const NOTIFIED_NEW_PROVIDERS_KEY = "notifiedNewProviders";
 
@@ -1305,6 +1232,5 @@ export async function resetAllUserPreferences(): Promise<void> {
   await store.set(PERSIST_USAGE_HISTORY_KEY, false);
   await store.set(HIDE_FROM_SCREEN_SHARE_KEY, false);
   await store.set(USAGE_HISTORY_RETENTION_DAYS_KEY, DEFAULT_USAGE_HISTORY_RETENTION_DAYS);
-  await store.set(PRODUCT_POLLS_ENABLED_KEY, DEFAULT_PRODUCT_POLLS_ENABLED);
   await store.save();
 }

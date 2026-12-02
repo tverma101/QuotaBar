@@ -9,11 +9,6 @@ pub struct GenerationEvent {
     pub output_tokens: i64,
     pub cache_read_tokens: i64,
     pub timestamp_seconds: i64,
-    /// Local calendar day of `timestamp_seconds`, computed once when the event is decoded. The
-    /// fold cache serves these events repeatedly, so reformatting the day on every refresh was
-    /// pure allocation and timezone-conversion churn.
-    #[serde(default)]
-    pub day: String,
 }
 
 impl GenerationEvent {
@@ -217,7 +212,6 @@ pub(crate) fn generation_event_with_timestamp(
         output_tokens: output,
         cache_read_tokens: cache_read,
         timestamp_seconds,
-        day: crate::accounting::day_key(timestamp_seconds as f64),
     })
 }
 

@@ -6,7 +6,7 @@ use super::zcode_leveldb::{
 use crate::accounting::{DailyUsageAccumulator, LogUsageScan, RowOptions};
 use crate::model::{DailyUsageEntry, DailyUsageSeries};
 use crate::paths;
-use crate::pricing::{shared as shared_pricing, ModelPricing, TokenBreakdown};
+use crate::pricing::{ModelPricing, TokenBreakdown};
 use crate::scan::discover::Revision;
 use crate::sqlite::{query_value, SqliteError};
 use serde::{Deserialize, Serialize};
@@ -112,20 +112,12 @@ impl ZCodeUsageScanner {
     pub fn usage(
         &self,
         now: Option<f64>,
-        pricing_override: Option<&ModelPricing>,
+        pricing: &ModelPricing,
     ) -> Result<Option<ZCodeUsageResult>, SqliteError> {
         let sqlite_stamp = sqlite_stamp(&self.sqlite_path);
         let leveldb_files = load_leveldb_files(&self.leveldb_dir);
         let leveldb_stamp = leveldb_stamp(leveldb_files.as_deref());
 
-        let owned_pricing;
-        let pricing = match pricing_override {
-            Some(p) => p,
-            None => {
-                owned_pricing = shared_pricing().current(false);
-                &owned_pricing
-            }
-        };
         let pricing_token = pricing.aggregate_cache_token();
 
         let effective_now = now.unwrap_or_else(current_unix_secs);

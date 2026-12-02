@@ -55,8 +55,4 @@ final class RustAntigravityProvider: ProviderRuntime {
     func refresh() async -> ProviderSnapshot {
         await RustEngine.refresh(provider: provider)
     }
-
-    func unloadLocalAccountingCachesForMemoryPressure() async {
-        await RustEngine.unloadCaches(providerID: provider.id)
-    }
 }

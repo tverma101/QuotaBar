@@ -309,31 +309,6 @@ final class LayoutStore {
         if initial.shouldPersistExpandOnEnable {
             persistExpandOnEnable()
         }
-        if registry.descriptor(id: "zai.weekendBuild") != nil && !placed.contains(where: { $0.descriptorID == "zai.weekendBuild" }) {
-            placed.append(PlacedWidget(descriptorID: "zai.weekendBuild"))
-            persist()
-        }
-        for spendID in ["zai.today", "zai.yesterday", "zai.last30"] {
-            if registry.descriptor(id: spendID) != nil && !placed.contains(where: { $0.descriptorID == spendID }) {
-                placed.append(PlacedWidget(descriptorID: spendID))
-                persist()
-            }
-            if registry.descriptor(id: spendID) != nil && !expandedMetricIDs.contains(spendID) {
-                expandedMetricIDs.insert(spendID)
-                persistExpanded()
-            }
-        }
-        let freebuffTrend = "freebuff.trend"
-        if registry.descriptor(id: freebuffTrend) != nil && !placed.contains(where: { $0.descriptorID == freebuffTrend }) {
-            if let idx = placed.firstIndex(where: { $0.descriptorID == "freebuff.today" }) {
-                placed.insert(PlacedWidget(descriptorID: freebuffTrend), at: idx)
-            } else if let lastFreebuff = placed.lastIndex(where: { $0.descriptorID.hasPrefix("freebuff.") }) {
-                placed.insert(PlacedWidget(descriptorID: freebuffTrend), at: lastFreebuff + 1)
-            } else {
-                placed.append(PlacedWidget(descriptorID: freebuffTrend))
-            }
-            persist()
-        }
         if initial.shouldPersistExpanded { persistExpanded() }
         if let seededDefaults = initial.seededDefaultsToPersist { persistSeededDefaults(seededDefaults) }
         if initial.shouldPersistPins { persistPins() }

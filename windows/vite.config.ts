@@ -34,7 +34,6 @@ export default defineConfig(async () => ({
           }
           if (
             id.includes("src/pages/settings.tsx") ||
-            id.includes("src/pages/polls.tsx") ||
             id.includes("src/components/onboarding-wizard.tsx") ||
             id.includes("src/components/about-dialog.tsx") ||
             id.includes("src/components/changelog-dialog.tsx")

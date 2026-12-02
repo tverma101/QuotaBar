@@ -326,6 +326,23 @@ final class LayoutStoreTests: XCTestCase {
         XCTAssertEqual(reloaded.placed.map(\.descriptorID), ["claude.session"])
     }
 
+    func testZAIAndFreebuffDefaultMetricChoicesSurviveRelaunch() {
+        let defaults = makeDefaults("ProviderDefaultMetricChoices")
+        let registry = WidgetRegistry.from([ZAIProvider(), FreebuffProvider()])
+        let store = LayoutStore(registry: registry, defaults: defaults, storageKey: "layout")
+        for id in ["zai.weekendBuild", "zai.yesterday", "freebuff.trend"] {
+            XCTAssertTrue(store.isMetricEnabled(id), id)
+            store.setMetricEnabled(id, false)
+        }
+        XCTAssertTrue(store.expandedMetricIDs.contains("zai.today"))
+        XCTAssertTrue(moveMetric("zai.today", expanded: false, in: store))
+        let reloaded = LayoutStore(registry: registry, defaults: defaults, storageKey: "layout")
+        for id in ["zai.weekendBuild", "zai.yesterday", "freebuff.trend"] {
+            XCTAssertFalse(reloaded.isMetricEnabled(id), id)
+        }
+        XCTAssertFalse(reloaded.expandedMetricIDs.contains("zai.today"))
+    }
+
     func testFreshLayoutTreatsCurrentDefaultsAsAlreadySeeded() {
         let defaults = makeDefaults("FreshSeeded")
         let store = LayoutStore(

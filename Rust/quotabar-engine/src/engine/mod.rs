@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 pub struct Engine {
-    providers: Vec<Arc<dyn ProviderRuntime>>,
+    providers: OnceLock<Vec<Arc<dyn ProviderRuntime>>>,
     in_flight: Mutex<HashMap<u64, CancelToken>>,
     batch_children: Mutex<HashMap<u64, Vec<CancelToken>>>,
 }
@@ -25,20 +25,24 @@ pub struct Engine {
 impl Engine {
     pub fn new(providers: Vec<Arc<dyn ProviderRuntime>>) -> Self {
         Engine {
-            providers,
+            providers: OnceLock::from(providers),
             in_flight: Mutex::new(HashMap::new()),
             batch_children: Mutex::new(HashMap::new()),
         }
     }
 
-    /// The process-wide engine with every built-in provider.
+    /// Built-in providers are created on first use, after the host's startup configure RPC.
     pub fn global() -> &'static Engine {
         static ENGINE: OnceLock<Engine> = OnceLock::new();
-        ENGINE.get_or_init(|| Engine::new(providers::all()))
+        ENGINE.get_or_init(|| Engine {
+            providers: OnceLock::new(),
+            in_flight: Mutex::new(HashMap::new()),
+            batch_children: Mutex::new(HashMap::new()),
+        })
     }
 
     pub fn provider(&self, id: &str) -> Option<Arc<dyn ProviderRuntime>> {
-        self.providers.iter().find(|p| p.info().id == id).cloned()
+        self.providers().iter().find(|p| p.info().id == id).cloned()
     }
 
     fn provider_for_card(
@@ -69,11 +73,14 @@ impl Engine {
     }
 
     pub fn providers(&self) -> &[Arc<dyn ProviderRuntime>] {
-        &self.providers
+        self.providers.get_or_init(providers::all)
     }
 
     pub fn provider_ids(&self) -> Vec<String> {
-        self.providers.iter().map(|p| p.info().id.clone()).collect()
+        self.providers()
+            .iter()
+            .map(|p| p.info().id.clone())
+            .collect()
     }
 
     pub(crate) fn register_token(&self, request_id: Option<u64>, token: &mut CancelToken) {

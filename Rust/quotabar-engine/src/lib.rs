@@ -2,8 +2,8 @@
 //!
 //! Everything except drawing lives here: reading credentials already on the machine, calling
 //! provider APIs, scanning local usage logs and databases, pricing, caches. The macOS app links it
-//! through the C ABI in `Rust/quotabar-core` and renders the `ProviderSnapshot` JSON it returns; the
-//! Windows app depends on this crate directly.
+//! through the C ABI in `Rust/quotabar-core` and renders the `ProviderSnapshot` JSON it returns.
+//! The Windows app still uses its own plugin backend.
 
 pub mod accounting;
 pub mod context;

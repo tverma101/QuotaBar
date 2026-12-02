@@ -12,11 +12,11 @@ use crate::model::ModelUsageEntry;
 use crate::paths;
 use crate::pricing::{ModelPricing, TokenBreakdown};
 use crate::qlog;
+use crate::scan::discover::Revision;
 use crate::sqlite;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -28,7 +28,7 @@ pub enum CodexProxyScanResult {
 
 #[derive(Clone)]
 struct CachedFold {
-    revision: Vec<(PathBuf, u64, u64, u64)>,
+    revision: Vec<(PathBuf, Option<Revision>)>,
     window: usize,
     pricing_token: String,
     result: Option<LogUsageScan>,
@@ -354,21 +354,29 @@ fn split_paths(raw: &str) -> Vec<String> {
 }
 
 fn unique_paths(paths: &[PathBuf]) -> Vec<PathBuf> {
-    let mut seen = HashSet::new();
+    #[cfg(unix)]
+    let mut by_inode = HashSet::new();
+    #[cfg(windows)]
+    let mut by_handle = HashSet::new();
+    let mut by_path = HashSet::new();
     paths
         .iter()
         .filter(|path| {
-            let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| (*path).clone());
-            let identity = std::fs::metadata(&canonical)
-                .map(|meta| format!("inode:{:?}:{:?}", meta.dev(), meta.ino()))
-                .unwrap_or_else(|_| format!("path:{}", canonical.display()));
-            seen.insert(identity)
+            #[cfg(unix)]
+            if let Ok(stamp) = Revision::read(path) {
+                return by_inode.insert((stamp.dev, stamp.ino));
+            }
+            #[cfg(windows)]
+            if let Ok(handle) = same_file::Handle::from_path(path) {
+                return by_handle.insert(handle);
+            }
+            by_path.insert(std::fs::canonicalize(path).unwrap_or_else(|_| (*path).clone()))
         })
         .cloned()
         .collect()
 }
 
-fn revision(paths: &[PathBuf]) -> Vec<(PathBuf, u64, u64, u64)> {
+fn revision(paths: &[PathBuf]) -> Vec<(PathBuf, Option<Revision>)> {
     let mut result = Vec::new();
     for path in paths {
         for candidate in [
@@ -376,24 +384,17 @@ fn revision(paths: &[PathBuf]) -> Vec<(PathBuf, u64, u64, u64)> {
             with_suffix(path, "-wal"),
             with_suffix(path, "-shm"),
         ] {
-            let meta = std::fs::metadata(&candidate).ok();
-            result.push((
-                candidate,
-                meta.as_ref().map(|m| m.len()).unwrap_or(0),
-                meta.as_ref()
-                    .and_then(|m| m.modified().ok())
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map(|d| d.as_nanos() as u64)
-                    .unwrap_or(0),
-                meta.as_ref().map(|m| m.ino()).unwrap_or(0),
-            ));
+            let stamp = Revision::read(&candidate).ok();
+            result.push((candidate, stamp));
         }
     }
     result
 }
 
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
-    PathBuf::from(format!("{}{suffix}", path.display()))
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
 }
 
 fn has_required_schema(payload: &str) -> bool {
@@ -493,6 +494,21 @@ mod tests {
                 "openai/gpt-6-luna",
                 "gpt-6-luna"
             ]
+        );
+    }
+
+    #[test]
+    fn deduplicates_physical_ledgers_without_merging_distinct_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("original.db");
+        let alias = dir.path().join("alias.db");
+        let distinct = dir.path().join("distinct.db");
+        std::fs::write(&original, b"one").unwrap();
+        std::fs::hard_link(&original, &alias).unwrap();
+        std::fs::write(&distinct, b"one").unwrap();
+        assert_eq!(
+            unique_paths(&[original.clone(), alias, distinct.clone()]),
+            vec![original, distinct]
         );
     }
 }

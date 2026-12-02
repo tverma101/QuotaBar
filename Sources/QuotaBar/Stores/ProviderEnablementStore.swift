@@ -159,9 +159,6 @@ final class ProviderEnablementStore {
     private(set) var firstRunCredentialProbeRevision: UInt64?
     private(set) var pendingProviderCredentialProbeIDs: Set<String>
     private let defaults: UserDefaults
-    /// In-memory revisions distinguish a final user choice from the store merely returning to the
-    /// same enabled set while an asynchronous credential probe is running.
-    private var userChoiceRevisions: [String: UInt64] = [:]
 
     init(defaults: UserDefaults = .standard) {
         ProviderEnablementPersistence.recoverPendingResetIntent(defaults: defaults)
@@ -278,15 +275,6 @@ final class ProviderEnablementStore {
         return accountIsExplicitlyOff ? nil : accountID
     }
 
-    /// Revisions captured before an async seed probe. No-op toggles do not advance the revision.
-    func userChoiceRevisionsSnapshot(for ids: Set<String>) -> [String: UInt64] {
-        Dictionary(uniqueKeysWithValues: ids.map { ($0, userChoiceRevisions[$0, default: 0]) })
-    }
-
-    func userChangedChoices(since revisions: [String: UInt64]) -> Bool {
-        revisions.contains { userChoiceRevisions[$0.key, default: 0] != $0.value }
-    }
-
     /// Apply a detected new-provider default without treating it as a manual user toggle.
     func enableDetectedProvider(_ id: String) {
         updateEnabled(true, for: id, recordsUserChoice: false)
@@ -333,7 +321,6 @@ final class ProviderEnablementStore {
             defaults.set(disabledIDs.sorted(), forKey: Self.disabledStorageKey)
         }
         if recordsUserChoice {
-            userChoiceRevisions[id, default: 0] &+= 1
             persistentUserChoiceRevision = nextPersistentChoiceRevision ?? persistentUserChoiceRevision
             userChoiceProviderIDs.insert(id)
             defaults.set(persistentUserChoiceRevision, forKey: Self.userChoiceRevisionKey)

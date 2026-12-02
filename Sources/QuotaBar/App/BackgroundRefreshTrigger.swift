@@ -71,19 +71,6 @@ final class BackgroundRefreshTrigger: @unchecked Sendable {
         self.debounceNanoseconds = debounceNanoseconds
     }
 
-    /// Posts the trigger from a Swift caller. `deliverImmediately` is required because the
-    /// distributed center only coalesces within a run loop, and a one-shot benchmark script has
-    /// none.
-    static func requestRefresh(
-        distributedCenter: DistributedNotificationCenter = DistributedNotificationCenter()
-    ) {
-        distributedCenter.postNotificationName(
-            distributedNotificationName,
-            object: nil,
-            deliverImmediately: true
-        )
-    }
-
     deinit {
         // `stop()` is async on `queue`; deinit cannot await, so tear down synchronously here.
         removeObserver()

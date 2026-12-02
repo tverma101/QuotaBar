@@ -30,10 +30,6 @@ final class AntigravityProvider: ProviderRuntime {
     let pricing: @Sendable () async -> ModelPricing
     let quotaAccess: AntigravityQuotaAccess
 
-    func unloadLocalAccountingCachesForMemoryPressure() async {
-        await dbUsageScanner.unloadCachesForMemoryPressure()
-    }
-
     nonisolated private static let antigravityServerOptions = LanguageServerDiscovery.Options(
         processName: "language_server",
         markers: ["antigravity", "antigravity-ide"],

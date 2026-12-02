@@ -570,8 +570,6 @@ final class AppContainer {
             /// `.localAccounting` scope: the codex/opencode local folds recompute without re-reading
             /// live quota APIs, so Today tracks routed turns even while the panel is closed.
             var pendingLocalAccountingPass = false
-            /// Set when a deferred panel meter pass is ready to resume.
-            var pendingPanelPass = false
             /// Accounting folds run in a tracked task so they cannot block the next meter deadline.
             var pendingHistoryAccountingPass = false
             /// A scheduled history deadline must perform a new fold even when its cached snapshot has
@@ -635,7 +633,6 @@ final class AppContainer {
                 var passRan = false
                 let hasPriorityPass = Self.hasPriorityRefreshPass(
                     quotaRefreshDue: quotaRefreshDue,
-                    panelPassPending: pendingPanelPass,
                     fullScopePassPending: pendingFullScopePass,
                     historyAccountingPassPending: pendingHistoryAccountingPass,
                     localAccountingPassPending: pendingLocalAccountingPass,
@@ -650,7 +647,7 @@ final class AppContainer {
                     // Today's freshness with it would stall local accounting until the next wake.
                     dropNextRefreshPass = false
                     AppLog.info(.refresh, "background refresh pass skipped (inside trigger cooldown)")
-                } else if !quotaRefreshDue && !pendingPanelPass && !pendingFullScopePass
+                } else if !quotaRefreshDue && !pendingFullScopePass
                     && !pendingHistoryAccountingPass && !pendingLocalAccountingPass
                     && pendingNarrowResumes.isEmpty {
                     // A timeout/notification race can leave a stale wake token in the shared stream
@@ -691,7 +688,7 @@ final class AppContainer {
                     // closed-panel minute ticks stay pinned-only. Every fold then runs asynchronously so a
                     // slow local corpus cannot hold later subscription meter deadlines.
                     let runAllMeters = Self.runsAllMeterRefresh(
-                        meterPassPending: pendingFullScopePass || pendingPanelPass,
+                        meterPassPending: pendingFullScopePass,
                         panelOpen: panelOpen,
                         quotaRefreshDue: quotaRefreshDue,
                         lastAllMeterCheckUptime: lastAllMeterCheckUptime,
@@ -701,7 +698,7 @@ final class AppContainer {
                         || pendingNarrowResumes[.panelMeters] != nil
                     if runAllMeters || quotaRefreshDue || hasNarrowMeterResume {
                         passRan = true
-                        let requestsHistoryFold = pendingFullScopePass || pendingPanelPass || newlyDueHistoryPass
+                        let requestsHistoryFold = pendingFullScopePass || newlyDueHistoryPass
                         if runAllMeters || quotaRefreshDue {
                             let meterScope: ProviderRefreshContext.Scope = runAllMeters ? .panelMeters : .menuBar
                             // A scheduled pass already refreshes every provider its scope selects, so it
@@ -755,7 +752,6 @@ final class AppContainer {
                         if runAllMeters {
                             lastAllMeterCheckUptime = nowUptime
                             pendingFullScopePass = false
-                            pendingPanelPass = false
                             if requestsHistoryFold {
                                 pendingHistoryAccountingPass = true
                                 pendingLocalAccountingPass = false
@@ -943,7 +939,7 @@ final class AppContainer {
                     && (pendingHistoryAccountingPass || pendingLocalAccountingPass
                         || pendingNarrowResumes[.localAccounting] != nil
                         || pendingNarrowResumes[.panelAccounting] != nil)
-                let hasRunnableMeters = pendingFullScopePass || pendingPanelPass
+                let hasRunnableMeters = pendingFullScopePass
                     || pendingNarrowResumes[.menuBar] != nil
                     || pendingNarrowResumes[.panelMeters] != nil
                 // A fold outliving its history interval used to make `deadlineWait` zero and the loop
@@ -1070,13 +1066,12 @@ final class AppContainer {
 
     nonisolated static func hasPriorityRefreshPass(
         quotaRefreshDue: Bool,
-        panelPassPending: Bool,
         fullScopePassPending: Bool,
         historyAccountingPassPending: Bool,
         localAccountingPassPending: Bool,
         narrowResumesPending: Bool = false
     ) -> Bool {
-        quotaRefreshDue || panelPassPending || fullScopePassPending
+        quotaRefreshDue || fullScopePassPending
             || historyAccountingPassPending || localAccountingPassPending || narrowResumesPending
     }
 }

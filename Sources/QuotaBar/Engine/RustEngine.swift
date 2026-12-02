@@ -420,16 +420,6 @@ enum RustEngine {
         }
     }
 
-    /// Release one provider's recomputable engine caches (memory-pressure path).
-    static func unloadCaches(providerID: String) async {
-        prepare()
-        if case .failure(let error) = await call([
-            "method": "unloadProviderCaches", "params": ["providerId": providerID]
-        ]) {
-            AppLog.warn(LogTag.refresh, "engine unloadCaches for \(providerID) failed: \(error.localizedDescription)")
-        }
-    }
-
     static func pricingStatus() async throws -> [String: Any] {
         prepare()
         let data = try await call(["method": "pricingStatus", "params": [:]]).get()
