@@ -59,12 +59,14 @@ private struct ProviderSectionView: View {
         // the panel's initial mount. One resolution now drives both the visibility decision and the
         // rendered card.
         let resolved = resolveRows()
+        let headerInfo = dataStore.providerHeaderInfo[group.provider.id]
+            ?? dataStore.headerInfo(for: group.provider.id)
         let showSection = ProviderSectionVisibility.shouldRender(
             hasVisibleMetric: resolved.hasVisibleRow,
-            hasPlan: dataStore.plan(for: group.provider.id) != nil,
-            hasNotice: dataStore.headerNotice(for: group.provider.id) != nil,
+            hasPlan: headerInfo.plan != nil,
+            hasNotice: headerInfo.warningMessage != nil,
             isRefreshing: dataStore.refreshingProviderIDs.contains(group.provider.id),
-            hasStaleness: dataStore.stalenessHint(for: group.provider.id) != nil
+            hasStaleness: headerInfo.stalenessHint != nil
         )
         Group {
             if showSection {
@@ -96,15 +98,17 @@ private struct ProviderSectionView: View {
     }
 
     private var header: some View {
-        ProviderSectionHeader(
+        let headerInfo = dataStore.providerHeaderInfo[group.provider.id]
+            ?? dataStore.headerInfo(for: group.provider.id)
+        return ProviderSectionHeader(
             provider: group.provider,
-            plan: dataStore.plan(for: group.provider.id),
-            warning: dataStore.headerNotice(for: group.provider.id),
+            plan: headerInfo.plan,
+            warning: headerInfo.warningMessage,
             refreshing: dataStore.refreshingProviderIDs.contains(group.provider.id),
-            staleness: dataStore.stalenessHint(for: group.provider.id),
+            staleness: headerInfo.stalenessHint,
             cardIsHovered: isCardHovered,
             onCopyScreenshot: { shareCard() },
-            onRefresh: dataStore.errorMessage(for: group.provider.id) == nil
+            onRefresh: headerInfo.errorMessage == nil
                 ? nil
                 : { retryProvider(group.provider.id) }
         )
@@ -175,7 +179,10 @@ private struct ProviderSectionView: View {
         var id: String {
             switch self {
             case .metric(let row):
-                "metric:\(row.descriptor.id)"
+                // The raw descriptor id is unique here — the sentinel ids below can't collide with
+                // real "provider.metric" ids — so no "metric:" prefix (or its per-render
+                // interpolation) is needed.
+                row.descriptor.id
             case .divider:
                 "expanded-divider"
             case .links:
@@ -263,7 +270,7 @@ private struct ProviderSectionView: View {
     /// from `placed` instead would quietly switch all three off.
     private func resolvedRow(_ widget: PlacedWidget) -> ResolvedRow? {
         guard let descriptor = layout.descriptor(for: widget) else { return nil }
-        let data = dataStore.data(for: descriptor)
+        let data = dataStore.widgetDataByDescriptorID[descriptor.id] ?? dataStore.data(for: descriptor)
         guard ProviderSectionVisibility.shouldRenderMetricRow(
             providerID: descriptor.providerID,
             descriptorID: descriptor.id,
@@ -477,7 +484,8 @@ private struct ProviderSectionView: View {
     private func makeMetricLift(for descriptor: WidgetDescriptor, value: DragGesture.Value) -> ReorderLift? {
         ReorderLift.make(
             id: descriptor.id,
-            payload: .dashboardMetric(data: dataStore.data(for: descriptor)),
+            payload: .dashboardMetric(data: dataStore.widgetDataByDescriptorID[descriptor.id]
+                ?? dataStore.data(for: descriptor)),
             value: value,
             frameStore: frameStore
         )

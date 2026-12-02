@@ -215,6 +215,44 @@ protocol SQLiteAccessing: Sendable {
     func execute(path: String, sql: String) throws
 }
 
+struct NativeSQLiteAccessor: SQLiteAccessing {
+    var allowsReadWriteFallback = true
+    /// Wall-clock budget for each query. The five-second default suits credential probes and small
+    /// stores; scanners over large usage databases (OpenCode's multi-hundred-MB `opencode*.db`,
+    /// Freebuff's GB-scale project stores) pass a wider budget so cold-cache reads don't fail.
+    var queryTimeout: TimeInterval = 5
+    var queryMemoryMapBytes: UInt64? = nil
+
+    func queryValue(path: String, sql: String) throws -> String? {
+        var params: [String: Any] = [
+            "path": expandHome(path),
+            "sql": sql,
+            "allowWalRetry": allowsReadWriteFallback,
+            "timeoutSeconds": queryTimeout,
+        ]
+        if let queryMemoryMapBytes { params["memoryMapBytes"] = queryMemoryMapBytes }
+        do {
+            return try RustEngine.callSync([
+                "method": "sqliteQuery",
+                "params": params,
+            ], as: String?.self)
+        } catch {
+            throw SQLiteError.queryFailed(error.localizedDescription)
+        }
+    }
+
+    func execute(path: String, sql: String) throws {
+        do {
+            _ = try RustEngine.callSync([
+                "method": "sqliteExecute",
+                "params": ["path": expandHome(path), "sql": sql],
+            ], as: String?.self)
+        } catch {
+            throw SQLiteError.queryFailed(error.localizedDescription)
+        }
+    }
+}
+
 struct SQLiteCLIAccessor: SQLiteAccessing {
     var processRunner: ProcessRunning
     var allowsReadWriteFallback: Bool
@@ -245,8 +283,8 @@ struct SQLiteCLIAccessor: SQLiteAccessing {
         guard result.succeeded else {
             throw SQLiteError.queryFailed(result.stderr)
         }
-        let value = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-        return value.isEmpty ? nil : value
+        let trimmed = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     func execute(path: String, sql: String) throws {
@@ -282,12 +320,9 @@ struct SQLiteCLIAccessor: SQLiteAccessing {
     }
 
     private func databaseExists(_ path: String) throws -> Bool {
-        do {
-            _ = try FileManager.default.attributesOfItem(atPath: expandHome(path))
-            return true
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            return false
-        }
+        var isDirectory: ObjCBool = false
+        let expanded = expandHome(path)
+        return FileManager.default.fileExists(atPath: expanded, isDirectory: &isDirectory) && !isDirectory.boolValue
     }
 }
 

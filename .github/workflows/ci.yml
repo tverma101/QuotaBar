@@ -5,6 +5,7 @@ on:
     branches: [main, codex/token-accounting-cpu-benchmark]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -14,8 +15,39 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  route:
+    name: Classify macOS Changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      macos: ${{ steps.changes.outputs.macos }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Select macOS CI
+        id: changes
+        env:
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch || "$GITHUB_REF" == refs/heads/codex/token-accounting-cpu-benchmark ]]; then
+            macos=true
+          else
+            # Compare the actual PR merge result with its base, not the contributor's checkout.
+            base="$PUSH_BEFORE"
+            if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+              base=HEAD^1
+            fi
+            macos="$(bash script/ci_needs_macos.sh "$base")"
+          fi
+          printf 'macos=%s\n' "$macos" >> "$GITHUB_OUTPUT"
+
   check:
     name: Build and Test
+    needs: route
+    # A skipped job still reports a check; a path-filtered workflow would leave it pending.
+    if: ${{ !cancelled() && (needs.route.result != 'success' || needs.route.outputs.macos != 'false') }}
     # Builds against the macOS 26 SDK with the package's macOS 15 deployment target (Package.swift
     # .macOS(.v15)), so this compiles the whole codebase — including the `if #available(macOS 26, *)`
     # Liquid Glass branches — for the macOS 15 floor. That is the floor's compile guarantee: a binary
@@ -34,6 +66,10 @@ jobs:
 
       - name: Build and run test suites
         run: bash script/test_suites.sh --build
+
+      # The suite already built and tested the public archive, app, and CLI.
+      - name: Verify Rust port ladder
+        run: bash script/verify_rust_port.sh --after-public-suite
 
       # This dedicated public branch runs the deterministic synthetic-ledger benchmark on GitHub's
       # isolated macOS runner. It never copies or uploads a user's local usage ledger.

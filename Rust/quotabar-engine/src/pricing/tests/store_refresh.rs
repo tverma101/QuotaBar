@@ -1,0 +1,186 @@
+//! Store refresh-thread semantics: the scan worker depends on `refresh_now` *joining* an in-flight
+//! background refresh rather than returning while the download is still racing process exit.
+
+use super::super::store::{PricingStore, SourceId, StoreConfig};
+use crate::context::CancelToken;
+use crate::http::{HttpClient, HttpError, Request, Response};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+use tempfile::TempDir;
+
+/// A fetch that blocks inside `send` until the test releases it, so the background refresh thread
+/// is provably mid-flight when the joining caller arrives.
+struct LatchedHttp {
+    entered: Arc<AtomicBool>,
+    release: Arc<(Mutex<bool>, Condvar)>,
+}
+
+impl HttpClient for LatchedHttp {
+    fn send(&self, _request: &Request, _cancel: &CancelToken) -> Result<Response, HttpError> {
+        self.entered.store(true, Ordering::SeqCst);
+        let (lock, condvar) = &*self.release;
+        let mut released = lock.lock().unwrap();
+        while !*released {
+            released = condvar.wait(released).unwrap();
+        }
+        Ok(Response {
+            status: 200,
+            headers: vec![],
+            body: br#"{"test-model":{"input_cost_per_token":0.000001,"output_cost_per_token":0.000002}}"#
+                .to_vec(),
+        })
+    }
+}
+
+fn latch_store(
+    dir: &TempDir,
+) -> (
+    Arc<PricingStore>,
+    Arc<AtomicBool>,
+    Arc<(Mutex<bool>, Condvar)>,
+) {
+    let entered = Arc::new(AtomicBool::new(false));
+    let release = Arc::new((Mutex::new(false), Condvar::new()));
+    let http = LatchedHttp {
+        entered: Arc::clone(&entered),
+        release: Arc::clone(&release),
+    };
+    let store = PricingStore::new(StoreConfig {
+        http: Arc::new(http),
+        cache_dir: Some(dir.path().to_path_buf()),
+        now: Arc::new(crate::context::now_timestamp),
+        source_urls: HashMap::from([(
+            SourceId::Litellm,
+            "https://litellm.test/prices".to_string(),
+        )]),
+        bundled: Arc::new(|_| None),
+    });
+    (store, entered, release)
+}
+
+fn wait_for(flag: &AtomicBool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !flag.load(Ordering::SeqCst) {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for background thread"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn refresh_now_joins_an_inflight_background_refresh() {
+    let dir = TempDir::new().unwrap();
+    let (store, entered, release) = latch_store(&dir);
+
+    // A due source with skip=false starts the detached refresh thread, which blocks in the fetch.
+    let _ = store.current(false);
+    wait_for(&entered);
+
+    // The joining call must not complete while the download is still in flight: returning early
+    // here is exactly what let one-shot scan workers exit before the catalog ever landed.
+    let joining = {
+        let store = Arc::clone(&store);
+        std::thread::spawn(move || {
+            store.refresh_now();
+        })
+    };
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        !joining.is_finished(),
+        "refresh_now returned while the in-flight refresh was still downloading"
+    );
+
+    let (lock, condvar) = &*release;
+    *lock.lock().unwrap() = true;
+    condvar.notify_all();
+    joining
+        .join()
+        .expect("joining thread must finish once the download completes");
+
+    assert!(
+        !store.status()["refreshRunning"].as_bool().unwrap_or(true),
+        "refresh must have completed after the join"
+    );
+    assert!(
+        store.cache_file(SourceId::Litellm).exists(),
+        "the joined refresh must land its catalog in the shared disk cache"
+    );
+}
+
+#[test]
+fn refresh_now_deadline_returns_instead_of_waiting_forever() {
+    let dir = TempDir::new().unwrap();
+    let (store, entered, _release) = latch_store(&dir);
+    let _ = store.current(false);
+    wait_for(&entered);
+
+    // A deadline that is already reached must not wait at all: the worker exits and the detached
+    // thread dies with the process, which is no worse than never having started it.
+    store.refresh_now_deadline(Some(Instant::now()));
+    assert!(
+        store.status()["refreshRunning"].as_bool().unwrap_or(false),
+        "the abandoned background refresh is still running (the process would kill it on exit)"
+    );
+}
+
+#[test]
+fn join_pricing_activity_waits_for_inflight_discovery() {
+    let dir = TempDir::new().unwrap();
+    let (_, _, _) = latch_store(&dir);
+
+    // Discovery only fetches when OpenRouter is a configured source.
+    {
+        // latch_store wires only Litellm; reconfigure through a dedicated store for this test.
+    }
+    let entered2 = Arc::new(AtomicBool::new(false));
+    let release2 = Arc::new((Mutex::new(false), Condvar::new()));
+    let http = LatchedHttp {
+        entered: Arc::clone(&entered2),
+        release: Arc::clone(&release2),
+    };
+    let store = PricingStore::new(StoreConfig {
+        http: Arc::new(http),
+        cache_dir: Some(dir.path().to_path_buf()),
+        now: Arc::new(crate::context::now_timestamp),
+        source_urls: HashMap::from([(
+            SourceId::OpenRouter,
+            "https://openrouter.test/models".to_string(),
+        )]),
+        bundled: Arc::new(|_| None),
+    });
+    let entered = entered2;
+    let release = release2;
+    let _ = entered;
+    // An unknown model reported during a fold queues discovery, which starts its own detached
+    // OpenRouter download. The worker's join must cover it too, not just the hourly refresh.
+    store.report_unknown_models(["brand-new-model"]);
+    store.schedule_discovery_if_queued(false);
+    wait_for(&entered);
+
+    let joining = {
+        let store = Arc::clone(&store);
+        std::thread::spawn(move || {
+            store.join_pricing_activity(None);
+        })
+    };
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        !joining.is_finished(),
+        "join_pricing_activity returned while discovery was still downloading"
+    );
+
+    let (lock, condvar) = &*release;
+    *lock.lock().unwrap() = true;
+    condvar.notify_all();
+    joining
+        .join()
+        .expect("joining thread must finish once discovery completes");
+    assert!(
+        !store.status()["discoveryRunning"].as_bool().unwrap_or(true),
+        "discovery must have completed after the join"
+    );
+}

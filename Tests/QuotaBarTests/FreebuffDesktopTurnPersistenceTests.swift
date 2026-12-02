@@ -8,11 +8,9 @@ final class FreebuffDesktopTurnPersistenceTests: XCTestCase {
     override func setUpWithError() throws {
         scratch = FileManager.default.temporaryDirectory
             .appendingPathComponent("freebuff-turn-persistence-\(UUID().uuidString)", isDirectory: true)
-        FreebuffDesktopTurnPersistence.directoryOverride = scratch
     }
 
     override func tearDown() {
-        FreebuffDesktopTurnPersistence.directoryOverride = nil
         if let scratch { try? FileManager.default.removeItem(at: scratch) }
         super.tearDown()
     }
@@ -25,12 +23,16 @@ final class FreebuffDesktopTurnPersistenceTests: XCTestCase {
             schema: FreebuffDesktopTurnPersistence.schema,
             revision: revision,
             rows: rows,
-            unreadableRows: 0
+            unreadableRows: 0, projection: Data([1]), receipts: rows.map { _ in Data([2]) }
         )
     }
 
     private func revision(path: String, modified: Date) -> FreebuffDesktopUsageScanner.Revision {
-        FreebuffDesktopUsageScanner.Revision(path: path, size: 1024, modified: modified, changed: modified)
+        FreebuffDesktopUsageScanner.Revision(
+            path: path, device: 1, inode: 2, size: 1024,
+            modifiedSeconds: Int64(modified.timeIntervalSince1970), modifiedNanoseconds: 0,
+            changedSeconds: Int64(modified.timeIntervalSince1970), changedNanoseconds: 0
+        )
     }
 
     func testRoundTripsDerivedTurns() throws {
@@ -57,10 +59,11 @@ final class FreebuffDesktopTurnPersistenceTests: XCTestCase {
                 partial: true
             ),
         ]
-        FreebuffDesktopTurnPersistence.write(record(revision: liveRevision, rows: rows), path: path)
+        FreebuffDesktopTurnPersistence.write(record(revision: liveRevision, rows: rows), path: path, directory: scratch)
 
-        let loaded = FreebuffDesktopTurnPersistence.read(path: path, revision: liveRevision)
+        let loaded = FreebuffDesktopTurnPersistence.read(path: path, directory: scratch)
         XCTAssertNotNil(loaded)
+        XCTAssertEqual(loaded?.revision, liveRevision)
         XCTAssertEqual(loaded?.rows.count, 2)
         XCTAssertEqual(loaded?.unreadableRows, 0)
         // The `.invalid` reported-total count and the usage-less turn survive the round trip.
@@ -70,27 +73,15 @@ final class FreebuffDesktopTurnPersistenceTests: XCTestCase {
         XCTAssertEqual(reportedTotal, .invalid)
     }
 
-    func testRejectsRecordWhoseRevisionNoLongerMatches() throws {
-        let modified = TestLocalInstant.date(2026, 11, 10, 9)
-        let written = [revision(path: path, modified: modified)]
-        FreebuffDesktopTurnPersistence.write(record(revision: written), path: path)
-
-        let rewritten = [revision(path: path, modified: modified.addingTimeInterval(5))]
-        XCTAssertNil(FreebuffDesktopTurnPersistence.read(path: path, revision: rewritten))
-        // The exact revision still reads back.
-        XCTAssertNotNil(FreebuffDesktopTurnPersistence.read(path: path, revision: written))
-    }
-
     func testIgnoresRecordsWithOtherSchemaVersions() throws {
         let revision = [revision(path: path, modified: TestLocalInstant.date(2026, 11, 10, 9))]
-        let url = FreebuffDesktopTurnPersistence.fileURL(path: path)
+        let url = FreebuffDesktopTurnPersistence.fileURL(path: path, directory: scratch)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .secondsSince1970
         var stale = record(revision: revision)
         stale.schema = FreebuffDesktopTurnPersistence.schema + 99
         try encoder.encode(stale).write(to: url, options: .atomic)
 
-        XCTAssertNil(FreebuffDesktopTurnPersistence.read(path: path, revision: revision))
+        XCTAssertNil(FreebuffDesktopTurnPersistence.read(path: path, directory: scratch))
     }
 }

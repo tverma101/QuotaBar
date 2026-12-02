@@ -10,6 +10,14 @@ final class ScanWorkerCommandOptionsTests: XCTestCase {
         XCTAssertEqual(options.scope, .localAccounting)
         XCTAssertTrue(options.paced)
         XCTAssertTrue(options.returnOnly)
+        XCTAssertFalse(options.skipModelCatalogRefresh)
+    }
+
+    func testParsesModelCatalogRefreshPolicy() throws {
+        let options = try ScanWorkerCommand.Options.parse(
+            ["--scan-worker", "--providers", "codex", "--skip-model-catalog-refresh"]
+        )
+        XCTAssertTrue(options.skipModelCatalogRefresh)
     }
 
     func testDefaultsArePanelAccountingUnpaced() throws {
@@ -19,6 +27,7 @@ final class ScanWorkerCommandOptionsTests: XCTestCase {
         XCTAssertEqual(options.scope, .panelAccounting)
         XCTAssertFalse(options.paced)
         XCTAssertFalse(options.returnOnly)
+        XCTAssertFalse(options.skipModelCatalogRefresh)
         XCTAssertEqual(options.providerIDs, ["freebuff"])
     }
 
@@ -74,6 +83,35 @@ final class ScanWorkerCommandOptionsTests: XCTestCase {
         XCTAssertEqual(deferredProvider.refreshCount, 0)
     }
 
+    @MainActor
+    func testAntigravityFoldDoesNotResolveQuotaIdentity() async throws {
+        // Antigravity's fold produces machine-local history only: it can never prove which Google
+        // account owns the cached quota, so the response must carry no identity for it — and must
+        // not even fire the launch-identity fallback probe.
+        let options = try ScanWorkerCommand.Options.parse(["--providers", "antigravity", "--return-only"])
+        var defaultIdentityCalls: [String] = []
+        let response = await ScanWorkerCommand.collectUnpublishedSnapshots(
+            options: options,
+            providers: [UnpublishedWorkerTestProvider(id: "antigravity", reportedIdentity: nil)],
+            defaultIdentityKey: { id in
+                defaultIdentityCalls.append(id)
+                return AntigravityAuthStore.unresolvedCacheIdentityKey
+            }
+        )
+
+        let snapshot = try XCTUnwrap(response.snapshots["antigravity"])
+        XCTAssertNotNil(snapshot.usageHistory)
+        XCTAssertNil(
+            response.identityKeys["antigravity"],
+            "a history-only fold must not advertise a quota account identity"
+        )
+        XCTAssertTrue(
+            defaultIdentityCalls.isEmpty,
+            "the fold must not trigger the launch-identity fallback for Antigravity"
+        )
+        XCTAssertTrue(response.errors.isEmpty)
+    }
+
     func testRejectsMissingProviders() {
         XCTAssertThrowsError(try ScanWorkerCommand.Options.parse(["--scan-worker"]))
         XCTAssertThrowsError(try ScanWorkerCommand.Options.parse(["--scan-worker", "--providers", ""]))
@@ -95,9 +133,11 @@ private final class UnpublishedWorkerTestProvider: ProviderRuntime {
     let widgetDescriptors: [WidgetDescriptor] = []
     let delay: Duration
     private(set) var refreshCount = 0
+    private let reportedIdentity: String?
 
-    init(id: String = "opencode", delay: Duration = .zero) {
-        provider = Provider(id: id, displayName: id, icon: .providerMark(id))
+    init(id: String = "opencode", reportedIdentity: String? = "actual", delay: Duration = .zero) {
+        provider = Provider(id: id, displayName: id.capitalized, icon: .providerMark(id))
+        self.reportedIdentity = reportedIdentity
         self.delay = delay
     }
 
@@ -106,7 +146,9 @@ private final class UnpublishedWorkerTestProvider: ProviderRuntime {
     func refresh() async -> ProviderSnapshot {
         refreshCount += 1
         if delay > .zero { try? await Task.sleep(for: delay) }
-        ProviderRefreshContext.cacheIdentityResult?.set("actual")
+        if let reportedIdentity {
+            ProviderRefreshContext.cacheIdentityResult?.set(reportedIdentity)
+        }
         return .make(
             provider: provider,
             plan: nil,

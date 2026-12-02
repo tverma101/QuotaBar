@@ -16,7 +16,9 @@ final class CodexRouterAggregateIndex: @unchecked Sendable {
     /// identities and dated resolution, rather than every implementation detail of the cost formula.
     /// v16 gates unmeasured-day flagging on a response-start marker, so native image/search passthrough
     /// rows no longer flag the day; old aggregates must re-fold to drop those false partial days.
-    static let schema = 16
+    /// v17: cached-input selection now checks explicit lanes before falling back to input.
+    /// v18 combines both re-fold reasons so aggregates written before either change are invalidated.
+    static let schema = 18
     static let maxResidentRecords = 32
 
     struct Key: Codable, Equatable, Sendable {

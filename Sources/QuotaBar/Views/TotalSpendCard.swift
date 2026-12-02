@@ -19,7 +19,8 @@ struct TotalSpendCard: View {
     /// The selected metric (Cost / Cost/MTok / Tokens) survives the same way.
     @AppStorage(TotalSpendSetting.metricKey) private var metricRawValue = TotalSpendMetric.cost.rawValue
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
-
+    /// Plain-box memo like `ReorderFrameStore`: caches the aggregate on exactly the inputs it reads,
+    /// so a `snapshots` republish that changed no spend data skips re-windowing every daily history.
     @State private var aggregationCache = TotalSpendAggregationCache()
 
     private var period: TotalSpendPeriod {
@@ -76,7 +77,7 @@ struct TotalSpendCard: View {
             Image(systemName: "info.circle")
                 .imageScale(.small)
                 .foregroundStyle(.secondary)
-                .hoverTooltip(infoTooltip)
+                .hoverTooltip { infoTooltip }
             Spacer(minLength: 8)
             shareButton
         }
@@ -442,7 +443,7 @@ struct TotalSpendRingContent: View {
                 .lineLimit(1)
         }
         .padding(.horizontal, 10)
-        .hoverTooltip(centerTooltip)
+        .hoverTooltip { centerTooltip }
     }
 
     private var centerTooltip: String {

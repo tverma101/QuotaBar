@@ -16,6 +16,8 @@ private struct ScanWorkerSchemaError: LocalizedError {
 /// An unavailable worker, spawn error, or invalid payload falls back to the caller's fold. The
 /// child's own provider errors and process deadlines produce error snapshots for the store.
 /// `QUOTABAR_DISABLE_SCAN_WORKER=1` turns the worker off entirely.
+/// Manual credential-interactive folds stay in-process because their one-dialog Keychain
+/// allowance belongs to the process that handles the manual action.
 ///
 /// The accounting pass folds several providers through `runBatch`: `fetchFoldSnapshots` delegates
 /// the whole set to one child, sharing discovery and startup costs. The child stops collecting
@@ -48,6 +50,10 @@ final class ScanWorkerClient {
     private var workerExecutableURL: URL? {
         guard ProcessInfo.processInfo.environment["QUOTABAR_IN_SCAN_WORKER"] == nil else { return nil }
         guard ProcessInfo.processInfo.environment["QUOTABAR_DISABLE_SCAN_WORKER"] == nil else { return nil }
+        // A visible retry owns a process-local manual action ID and one shared Keychain-dialog
+        // budget. Those objects cannot cross the process boundary, so an interactive fold stays
+        // in-process rather than silently losing its credential prompt or opening a second one.
+        guard !ProviderRefreshContext.isManual, ProviderRefreshContext.credentialInteractionGate == nil else { return nil }
         if let executableURLOverride { return executableURLOverride }
         guard Bundle.main.bundleURL.pathExtension == "app",
               let executableURL = Bundle.main.executableURL
@@ -84,6 +90,7 @@ final class ScanWorkerClient {
             "--scope", scopeArgument,
             "--return-only",
         ] + (paced ? ["--paced"] : [])
+          + (ProviderRefreshContext.skipModelCatalogRefresh ? ["--skip-model-catalog-refresh"] : [])
         do {
             // The runner blocks its calling thread for the child's whole lifetime; keep that wait
             // off the main actor (see `loadOffMainActor`).
@@ -122,6 +129,7 @@ final class ScanWorkerClient {
                 )
             }
             if let snapshot = response.snapshots[provider.id] {
+                guard snapshot.providerID == provider.id else { throw ScanWorkerSchemaError() }
                 if snapshot.errorCategory == .cancelled {
                     // The child asked to skip (e.g. an account inventory it cannot resolve). The
                     // in-process path re-checks the same conditions, so a rare divergence costs one
@@ -184,6 +192,7 @@ final class ScanWorkerClient {
             "--scope", scopeArgument,
             "--return-only",
         ] + pacedArgument
+          + (ProviderRefreshContext.skipModelCatalogRefresh ? ["--skip-model-catalog-refresh"] : [])
         do {
             let runResult = try await loadOffMainActor { [runner] in
                 try runner.run(
@@ -219,7 +228,7 @@ final class ScanWorkerClient {
                 )
             }
             for (providerID, snapshot) in response.snapshots where result.snapshots[providerID] == nil {
-                guard providers[providerID] != nil else { continue }
+                guard providers[providerID] != nil, snapshot.providerID == providerID else { continue }
                 if snapshot.errorCategory == .cancelled {
                     // The child asked to skip (e.g. an account inventory it cannot resolve); the
                     // caller re-folds this one provider in-process instead.
