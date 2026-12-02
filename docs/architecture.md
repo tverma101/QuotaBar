@@ -17,7 +17,7 @@ The code is grouped by role:
 - `Support/` — small shared helpers (formatting, parsing, animations).
 - `Views/` — the SwiftUI screens (dashboard, customize, settings, menu-bar strip).
 - `CQuotabarCore/` — C ABI for the [Rust core](rust-core.md): a static library of hot primitives
-  (today, the Claude usage-line parser) that Swift calls over FFI.
+  (today, Claude/Codex log parsers, compact pricing-catalog decoding, and byte-search primitives) that Swift calls over FFI.
 
 ## Composition root
 
@@ -103,6 +103,18 @@ SwiftUI measures each screen's content and drives panel resizing on the same ani
 navigation. Row positions used for drag reordering stay outside observable view state, so scrolling and
 screen transitions don't rebuild their entire lists, and the panel's shadow updates once its size settles.
 Settings stays mounted after its first visit so returning to it reuses its native controls.
+
+## Windows app
+
+The Windows app is a separate native edge in `windows/`: a Tauri/Rust backend owns the tray,
+window lifecycle, probe scheduler, provider-account store, local HTTP API, updater, and native usage
+scanners, while a React/WebView2 frontend renders the dashboard and settings. Most remote providers
+run as bundled JavaScript plugins inside a sandboxed QuickJS runtime; host capabilities such as HTTP,
+file access, local usage scanners, credential lookup, and usage-history ingestion are exposed by Rust.
+This is deliberately different from the macOS Swift provider pipeline: the normalized metric shapes and
+usage semantics should match, but the UI implementation, windowing model, credential facilities, and
+provider execution environment are platform-specific. Shared behavior belongs in Rust core contracts
+and golden fixtures rather than in pixel-level or implementation-level duplication.
 
 ## Platform support
 
