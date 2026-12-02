@@ -16,13 +16,17 @@ The [gap matrix](GAPS.md) maps the reference inventory to Windows source files, 
 
 ## Stack and feasibility decision
 
-**Extend the existing Tauri 2 + React/TypeScript + Rust app, using WebView2 and targeted Win32 changes.** Reuse the shell in [`src-tauri/`](../../windows/src-tauri), the screens/hooks/stores in [`src/`](../../windows/src), the Windows Rust core and CLI in [`crates/`](../../windows/crates), the JS provider plugins in [`plugins/`](../../windows/plugins), and the [local API](../../windows/src-tauri/src/local_http_api). Keep credential and filesystem work in native/plugin-host paths, not UI storage. Swift providers implement `ProviderRuntime`; Windows probes are JS plugins executing against the Rust host plus native history/scanner helpers. Match inputs, normalized outputs, identity and failure semantics with fixtures; do not transplant provider architecture. The separate macOS [Rust core](../rust-core.md) is not the Windows workspace.
+**Extend the existing Tauri 2 + React/TypeScript + Rust app, using WebView2 and targeted Win32 changes.** Reuse the shell in [`src-tauri/`](../../windows/src-tauri), the screens/hooks/stores in [`src/`](../../windows/src), the Windows Rust core and CLI in [`crates/`](../../windows/crates), the JS provider plugins in [`plugins/`](../../windows/plugins), and the [local API](../../windows/src-tauri/src/local_http_api). Keep credential and filesystem work in native/plugin-host paths, not UI storage. The [macOS Rust engine](../rust-core.md) runs through a C ABI. Windows probes currently use QuickJS plugins and native scanner helpers. Use shared fixtures to compare normalized outputs, identity, and failure semantics.
 
 CSS/SVG/canvas let the existing React UI control app-owned geometry and produce deterministic share fixtures. WinUI or native Direct2D would replace working screens without solving Explorer or capture constraints; Windows Swift cannot reuse SwiftUI/AppKit. Use native changes where WebView2 cannot deliver the required focus, DPI, capture/privacy or lifecycle behavior, and verify those at runtime.
 
 **Tray limitation:** Explorer notification icons are fixed-size square slots; Windows offers no supported arbitrary-width menu-bar item. The port should ship one normal QuotaBar tray icon (tooltip and click to toggle) **plus an opt-in app-owned contiguous strip** anchored to the taskbar/notification area, with the identical text/bars layout, light/dark tint, pins, snooze, countdowns and wordmark privacy behavior. Prototype an owned top-level window (not injected into Explorer); use tray icon rect when available, fall back to monitor working area, avoid stealing focus or covering other apps/fullscreen surfaces. Account for overflow, auto-hide, Explorer restart, taskbar placement and multiple monitors. Do not represent the square icon alone as the strip. Absolute OS-pixel identity of Explorer vs the macOS status bar is not possible; release requires approval of this shell equivalence, or the requirement remains unmet.
 
 ## Platform API and dependency map
+
+The [cross-platform consolidation proposal](../cross-platform-consolidation.md#phase-2--shared-rust-scanners)
+starts with a Windows adapter to the macOS engine's Hermes SQLite scanner and defines the fixture and
+native performance checks for subsequent provider migrations.
 
 Swift paths below are relative to [`Sources/QuotaBar`](../../Sources/QuotaBar). The Windows column describes equivalent seams and validation targets, not a list of new subsystems; use [the gap matrix](GAPS.md) to distinguish what exists from what is proposed.
 

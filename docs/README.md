@@ -43,7 +43,7 @@ What each provider tracks, where its credentials come from, and what to do when 
 How the app is built and how to extend it.
 
 - [Testing](testing.md) — run all CI suites locally, or a focused efficiency subset
-- [Rust core](rust-core.md) — the small set of Rust-backed primitives and the Swift fallback contract
+- [Rust core](rust-core.md) — the macOS provider engine, C ABI, and platform services
 - [Cross-platform consolidation](cross-platform-consolidation.md) — proposed macOS/Windows compatibility architecture
 - [Architecture](architecture.md) — composition root, stores, the provider pipeline, the AppKit bridge
 - [Adding a provider](adding-a-provider.md) — the metric contract and the register/test/document steps

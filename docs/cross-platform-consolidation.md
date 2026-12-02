@@ -2,7 +2,10 @@
 
 ## Executive recommendation
 
-Use a **shared Rust core with two native shells**, not a single cross-platform UI. The non-negotiable end state is **write provider and behavior changes once** in the shared core/provider artifact and have both macOS and Windows consume them. macOS-specific Swift provider implementations are transitional compatibility code, not the canonical home for new provider work.
+Use a **shared Rust core with two native shells** so both platforms can consume the same provider and
+accounting logic. The [Rust engine](rust-core.md) already serves macOS through a C ABI. Windows still
+uses its own Rust core and QuickJS plugins. The first proposed integration is a Windows adapter
+for local Hermes accounting, with parity fixtures covering both implementations.
 
 - **macOS shell:** SwiftUI/AppKit, `NSStatusItem`/custom `NSPanel`, Keychain, Apple notifications, iCloud, Sparkle later.
 - **Windows shell:** Tauri/React/WebView2, Win32 tray/window behavior, Windows credential mechanisms, Tauri updater.
@@ -27,15 +30,15 @@ The macOS and Windows apps are not merely two frontends over the same backend. T
 | UI framework | SwiftUI hosted in AppKit | React inside WebView2 | Do not consolidate UI toolkits. Consolidate semantic view models and fixture expectations instead. |
 | Window/tray model | Custom key-capable `NSPanel`, exact popover measurement, AppKit event/monitors, menu-bar strip | Tauri window/tray commands, Win32 blur/placement logic, modern/classic React layouts | Keep shell implementations separate; define equivalent behavior requirements such as hide/show, focus, keyboard escape, and no hidden recurring work. |
 | UI state | Observable Swift stores and value types | React hooks/stores plus Tauri events | Shared state machines are possible only below rendering; direct state sharing would couple two incompatible reactive systems. |
-| Provider implementation | Mostly native Swift `ProviderRuntime` modules | Mostly JavaScript plugins executed in QuickJS, plus Rust scanners | Best long-term split: Rust for deterministic/hot/local scanners, shared plugin engine for network-only long-tail providers. |
+| Provider implementation | Swift `ProviderRuntime` adapters call `quotabar-engine` through the C ABI | QuickJS plugins plus native Rust scanners | Validate direct engine consumption in Windows with a local provider first. |
 | Auth/secrets | macOS Keychain, app config files, provider-specific stores | Windows files/credential stores plus QuotaBar account persistence | Create a narrow `SecretStore`/`CredentialLookup` capability; never standardize raw file formats as identity proof. |
-| Networking | Swift `URLSession` clients | Rust host-mediated plugin HTTP | Define canonical request/response and error taxonomy; implementation can remain native. |
-| Local scanning | Swift scanners plus a small Rust primitive library | Rust scanners heavily optimized and memoized | Move deterministic scanners into one Rust core first; this is the highest-value consolidation. |
+| Networking | Rust provider clients with platform host callbacks | Rust host-mediated plugin HTTP | Align error and cancellation behavior before sharing network probes. |
+| Local scanning | Rust incremental JSONL and SQLite paths, with isolated accounting workers for heavy folds | Separate native Rust scanners | Compare the same local history fixtures before retiring a scanner. |
 | Persistence/cache | macOS Application Support snapshot/history/cache stores | Windows app-data stores and SQLite/JSON files | Share schemas and migration logic; do not assume byte-identical storage locations or transactional behavior. |
 | History sync | iCloud container, macOS-only | no equivalent | iCloud cannot become cross-platform sync. Treat cross-OS sync as a separate optional encrypted product feature, not as build compatibility. |
 | CLI | Swift CLI linked to app module | `quotabar-cli.exe` Rust/Tauri sidecar | Move CLI semantics into the core and keep only executable packaging native. |
 | Diagnostics | macOS diagnostics schema | Windows diagnostics schema | Unify report taxonomy and provider status/error codes; retain platform-specific sections. |
-| Release/update | signed/notarized manual macOS DMG; no public auto-updater | signed Tauri updater feed and NSIS installer | One tag/release train, platform-native update lanes. Add Sparkle to macOS instead of porting macOS to Tauri. |
+| Release/update | Manual macOS builds with no public auto-updater | Signed Tauri updater feed and NSIS installer | Coordinate release tags while retaining native update lanes. |
 
 ## Product principle: compatibility contract, not forced sameness
 
@@ -217,11 +220,18 @@ Move pricing and local scan projection types first. They are low-UI-risk and hig
 
 Exit criteria: macOS and Windows produce byte-identical canonical facts for the fixture corpus.
 
-### Phase 2 — unified Rust scanner workspace
+### Phase 2 — shared Rust scanners
 
-Merge `Rust/quotabar-core` and `windows/crates/quotabar-core` into one workspace while preserving the existing macOS C ABI and direct Windows consumption.
+Start with one Windows GUI/CLI adapter to the existing Hermes SQLite scanner in
+`Rust/quotabar-engine`. The scanner accepts an explicit database path, day zone, and cancellation;
+the adapter maps its normalized results to the Windows history format. Compare day boundaries,
+missing or partial data, metric labels, stored history, and gateway attribution on the same synthetic
+databases before changing the default. Only one path should run per production probe.
 
-Order: pricing → Claude → Codex → pi/Grok → OpenCode/SQLite → Amp/Kimi/Copilot.
+After the pilot, migrate Claude, Codex, pi, and Grok one at a time. Keep provider/account cache
+paths isolated and verify unchanged scans, append, rotation, cancellation, and native Windows
+resource use before removing a legacy path. Keep the macOS C ABI and use direct crate consumption
+on Windows.
 
 Exit criteria: scanner implementations are single-source; platform adapters only provide files, time, and cancellation.
 
@@ -353,7 +363,7 @@ Generate typed Rust/Swift/TypeScript accessors, migrations, documentation, redac
 |---|---|---|
 | 0 — Contract freeze | divergence matrix, schemas, fixture runner, compatibility policy | fixtures reproduce current behavior; boundary/non-goals approved |
 | 1 — Pricing/facts | shared pricing crate and canonical JSON output | byte-identical canonical facts on fixture corpus |
-| 2 — Scanner extraction | one Rust workspace for macOS/Windows scanners | scanner tests plus golden fixtures pass on both platforms |
+| 2 — Scanner integration | Windows Hermes adapter, then one scanner at a time | scanner tests plus golden fixtures pass on both platforms |
 | 3 — Capability adapters | shell implementations and scoped ABI | no direct OS calls in domain/scanner crates; cancellation/redaction tests pass |
 | 4 — Provider pilot | one low-risk network provider through the shared path | same provider definition works on both shells |
 | 5 — Settings migration | generated types/docs and migration graph | real legacy blobs round-trip without silent behavior changes |
@@ -366,10 +376,10 @@ Waves 0–2 are prerequisites. Waves 3–5 can overlap after contracts stabilize
 ## First pull requests after approval
 
 1. Contract skeleton: schemas, fixture runner, divergence matrix; no production behavior change.
-2. Pricing extraction: one workspace crate consumed by both edges.
-3. Scanner fixture oracle: representative Claude/Codex/OpenCode corpora and canonical-output comparison.
-4. Windows direct-core adapter behind contract types.
-5. macOS ABI adapter preserving the existing C ABI while internals call the shared crate.
+2. Hermes fixture oracle: synthetic databases and canonical-output comparison.
+3. Windows direct-core Hermes adapter behind contract types.
+4. Verify native Windows CPU, retained memory, and warm/cold parity for the pilot.
+5. Adopt shared pricing and JSONL scanners incrementally, keeping the existing macOS ABI.
 6. Settings catalog prototype for a small low-risk subset before storage migration.
 7. Capability prototype using `Clock`, `Http`, `Persistence`, and `CredentialDiscovery` for one harmless probe.
 8. Unsigned release-manifest generator in CI before touching updater feeds.
