@@ -42,6 +42,11 @@ export function useModernDashboard(displayPlugins: DisplayPluginState[], nowMs: 
     })),
   )
 
+  const displayPluginById = useMemo(
+    () => new Map(displayPlugins.map((plugin) => [plugin.meta.id, plugin])),
+    [displayPlugins],
+  )
+
   const descriptors = useMemo(() => {
     const pluginStates = Object.fromEntries(displayPlugins.map((p) => [p.meta.id, { data: p.data }]))
     return buildMetricDescriptors(pluginsMeta, pluginSettings, pluginStates)
@@ -83,7 +88,7 @@ export function useModernDashboard(displayPlugins: DisplayPluginState[], nowMs: 
     const map = new Map<string, WidgetData>()
     if (!pluginSettings) return map
     for (const d of descriptors) {
-      const state = displayPlugins.find((p) => p.meta.id === d.pluginId)
+      const state = displayPluginById.get(d.pluginId)
       const line = findMetricLine(state?.data?.lines, d.lineLabel)
       const data = resolveWidgetData({
         metricId: d.id,
@@ -100,7 +105,7 @@ export function useModernDashboard(displayPlugins: DisplayPluginState[], nowMs: 
     }
     return map
     // displayCurrency / exchangeRatesRevision change the formatted money values.
-  }, [descriptors, displayPlugins, displayMode, resetTimerDisplayMode, nowMs, pluginSettings, displayCurrency, exchangeRatesRevision])
+  }, [descriptors, displayPluginById, displayMode, resetTimerDisplayMode, nowMs, pluginSettings, displayCurrency, exchangeRatesRevision])
 
   const groups = useMemo(() => {
     const bounded = new Map(descriptors.map((d) => [d.id, d.bounded]))
@@ -111,7 +116,7 @@ export function useModernDashboard(displayPlugins: DisplayPluginState[], nowMs: 
       metricOrderByProvider: layout.metricOrderByProvider,
       widgetDataById,
       getMeta: (id) => getProviderInstanceMeta(id, pluginSettings, pluginsMeta) ?? undefined,
-      getState: (id) => displayPlugins.find((p) => p.meta.id === id),
+      getState: (id) => displayPluginById.get(id),
       isBounded: (id) => bounded.get(id) ?? false,
       isOnDemand: (id, baseProviderId, label) =>
         isMetricOnDemand(id, baseProviderId, lineLabel.get(id) ?? label, layout.onDemandOverrides),
@@ -125,7 +130,7 @@ export function useModernDashboard(displayPlugins: DisplayPluginState[], nowMs: 
     widgetDataById,
     pluginSettings,
     pluginsMeta,
-    displayPlugins,
+    displayPluginById,
   ])
 
   const spendProviders = useMemo(

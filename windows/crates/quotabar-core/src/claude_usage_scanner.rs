@@ -4,6 +4,7 @@ use crate::log_usage_types::{
     DailyUsageRow, LogScanStatus, ModelDayUsage, TokenBreakdown, cap_log_files_by_mtime,
     expand_tilde, host_query_response, local_day_key_from_offset, merge_daily_rows,
     since_local_midnight, warn_unreadable_usage_file, UsageFileCache, USAGE_FILE_CACHE_MAX_FILES,
+    ScanResultCache, contains_bytes, usage_scan_file_token, usage_scan_result_key,
 };
 use crate::model_pricing::{ModelPricing, default_pricing};
 use chrono::{DateTime, NaiveDate, Utc};
@@ -16,6 +17,7 @@ use std::sync::Mutex;
 use std::time::SystemTime;
 
 static FILE_CACHE: Mutex<Option<UsageFileCache<ClaudeEntry>>> = Mutex::new(None);
+static SCAN_RESULT_CACHE: Mutex<Option<ScanResultCache>> = Mutex::new(None);
 
 
 #[derive(Clone)]
@@ -87,9 +89,25 @@ fn scan_roots(roots: &[PathBuf], since: DateTime<Utc>, pricing: &ModelPricing) -
     if files.is_empty() {
         return None;
     }
-    let mut entries = Vec::new();
+    let result_key = usage_scan_result_key(
+        since,
+        pricing.revision(),
+        files.iter().filter(|file| !file_mtime_before(&file.mtime, since)).map(|file| {
+            usage_scan_file_token(&file.path, file.size, file.mtime)
+        }),
+    );
+    if let Some(rows) = ScanResultCache::lookup(&SCAN_RESULT_CACHE, &result_key) {
+        return Some(rows);
+    }
+    let mut cached_entry_files = Vec::new();
     if let Ok(mut guard) = FILE_CACHE.lock() {
-        let cache = guard.get_or_insert_with(UsageFileCache::default);
+        let cache = guard.get_or_insert_with(|| {
+            UsageFileCache::with_heap_bytes(|entry| {
+                entry.message_id.as_ref().map_or(0, String::capacity)
+                    + entry.request_id.as_ref().map_or(0, String::capacity)
+                    + entry.model.as_ref().map_or(0, String::capacity)
+            })
+        });
         let mut scanned_paths = HashSet::new();
         for file in &files {
             if file_mtime_before(&file.mtime, since) {
@@ -99,12 +117,7 @@ fn scan_roots(roots: &[PathBuf], since: DateTime<Utc>, pricing: &ModelPricing) -
             let file_entries = cache.get_or_parse(&file.path, file.size, file.mtime, || {
                 parse_file(&file.path)
             });
-            entries.extend(
-                file_entries
-                    .iter()
-                    .filter(|entry| entry.timestamp >= since)
-                    .cloned(),
-            );
+            cached_entry_files.push(file_entries);
         }
         cache.finish_scan(
             &scanned_paths,
@@ -112,7 +125,12 @@ fn scan_roots(roots: &[PathBuf], since: DateTime<Utc>, pricing: &ModelPricing) -
             USAGE_FILE_CACHE_MAX_FILES,
         );
     }
-    Some(aggregate(&dedup(entries), since, pricing))
+    let entries = cached_entry_files
+        .iter()
+        .flat_map(|entries| entries.iter().filter(|entry| entry.timestamp >= since));
+    let rows = aggregate(dedup(entries), since, pricing);
+    ScanResultCache::store(&SCAN_RESULT_CACHE, result_key, &rows);
+    Some(rows)
 }
 
 
@@ -277,7 +295,7 @@ fn parse_file(path: &Path) -> Vec<ClaudeEntry> {
                 return vec![];
             }
         }
-        if line.windows(marker.len()).any(|w| w == marker) {
+        if contains_bytes(&line, marker) {
             entries.extend(parse_entries(&line));
         }
         line.clear();
@@ -460,28 +478,28 @@ pub fn parse_iso_timestamp(raw: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(raw).ok().map(|dt| dt.with_timezone(&Utc))
 }
 
-#[derive(Hash, PartialEq, Eq)]
-struct ExactKey {
-    message_id: String,
-    request_id: Option<String>,
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+struct ExactKey<'a> {
+    message_id: &'a str,
+    request_id: Option<&'a str>,
 }
 
-fn dedup(entries: Vec<ClaudeEntry>) -> Vec<ClaudeEntry> {
+fn dedup<'a>(entries: impl IntoIterator<Item = &'a ClaudeEntry>) -> Vec<&'a ClaudeEntry> {
     let mut deduped = Vec::new();
-    let mut exact_index: HashMap<ExactKey, usize> = HashMap::new();
-    let mut message_index: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut exact_index: HashMap<ExactKey<'a>, usize> = HashMap::new();
+    let mut message_index: HashMap<&'a str, Vec<usize>> = HashMap::new();
 
     for entry in entries {
-        let Some(message_id) = entry.message_id.clone() else {
+        let Some(message_id) = entry.message_id.as_deref() else {
             deduped.push(entry);
             continue;
         };
         let key = ExactKey {
-            message_id: message_id.clone(),
-            request_id: entry.request_id.clone(),
+            message_id,
+            request_id: entry.request_id.as_deref(),
         };
         let collision = exact_index.get(&key).copied().or_else(|| {
-            message_index.get(&message_id).and_then(|indices| {
+            message_index.get(message_id).and_then(|indices| {
                 indices.iter().copied().find(|&idx| {
                     entry.is_sidechain || deduped[idx].is_sidechain
                 })
@@ -489,12 +507,12 @@ fn dedup(entries: Vec<ClaudeEntry>) -> Vec<ClaudeEntry> {
         });
 
         if let Some(index) = collision {
-            if should_replace(&entry, &deduped[index]) {
-                let old = &deduped[index];
-                if let Some(old_id) = &old.message_id {
+            if should_replace(entry, deduped[index]) {
+                let old = deduped[index];
+                if let Some(old_id) = old.message_id.as_deref() {
                     exact_index.remove(&ExactKey {
-                        message_id: old_id.clone(),
-                        request_id: old.request_id.clone(),
+                        message_id: old_id,
+                        request_id: old.request_id.as_deref(),
                     });
                 }
                 deduped[index] = entry;
@@ -529,7 +547,7 @@ fn total_tokens(tokens: &TokenBreakdown) -> i32 {
         .fold(0, i32::saturating_add)
 }
 
-fn aggregate(entries: &[ClaudeEntry], since: DateTime<Utc>, pricing: &ModelPricing) -> Vec<DailyUsageRow> {
+fn aggregate<'a>(entries: impl IntoIterator<Item = &'a ClaudeEntry>, since: DateTime<Utc>, pricing: &ModelPricing) -> Vec<DailyUsageRow> {
     let mut by_day: BTreeMap<String, DailyUsageRow> = BTreeMap::new();
 
     for entry in entries {
@@ -663,6 +681,40 @@ mod tests {
         let rows = scan(1, Some(&tmp.path().to_string_lossy()), default_pricing()).unwrap();
         assert!(!rows.is_empty());
         assert!(rows[0].total_tokens >= 150);
+    }
+
+    #[test]
+    fn scan_result_cache_reuses_rows_and_fingerprint_catches_same_size_same_mtime_rewrite() {
+        let tmp = TempDir::new().unwrap();
+        let projects = tmp.path().join("projects").join("demo");
+        fs::create_dir_all(&projects).unwrap();
+        let log = projects.join("sess.jsonl");
+        let write_line = |input: i32, id: &str| {
+            format!(
+                r#"{{"timestamp":"{}","message":{{"id":"{}","model":"claude-sonnet-4-20250514","usage":{{"input_tokens":{},"output_tokens":50}}}},"requestId":"{}","version":"1.0.0"}}"#,
+                Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                id,
+                input,
+                id
+            )
+        };
+        fs::write(&log, format!("{}
+", write_line(100, "m1"))).unwrap();
+        let home = tmp.path().to_string_lossy().to_string();
+        let first = scan(1, Some(&home), default_pricing()).unwrap();
+        assert_eq!(first[0].total_tokens, 150);
+        let second = scan(1, Some(&home), default_pricing()).unwrap();
+        assert_eq!(second[0].total_tokens, 150);
+
+        let original_mtime = fs::metadata(&log).unwrap().modified().unwrap();
+        let rewritten = format!("{}
+", write_line(200, "m1"));
+        assert_eq!(rewritten.len(), fs::metadata(&log).unwrap().len() as usize);
+        fs::write(&log, rewritten).unwrap();
+        fs::File::options().write(true).open(&log).unwrap().set_modified(original_mtime).unwrap();
+        assert_eq!(fs::metadata(&log).unwrap().modified().unwrap(), original_mtime);
+        let third = scan(1, Some(&home), default_pricing()).unwrap();
+        assert_eq!(third[0].total_tokens, 250);
     }
 
     #[test]

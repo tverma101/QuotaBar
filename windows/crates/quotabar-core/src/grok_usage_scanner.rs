@@ -5,7 +5,7 @@ use crate::claude_usage_scanner::parse_iso_timestamp;
 use crate::log_usage_types::{
     DailyUsageRow, LogScanStatus, ModelDayUsage, TokenBreakdown, cap_log_files_by_mtime,
     expand_tilde, host_query_response, local_day_key_from_offset, since_local_midnight,
-    warn_unreadable_usage_file, UsageFileCache, USAGE_FILE_CACHE_MAX_FILES,
+    warn_unreadable_usage_file, usage_scan_file_token, usage_scan_result_key, ScanResultCache, UsageFileCache, USAGE_FILE_CACHE_MAX_FILES,
 };
 use crate::model_pricing::{ModelPricing, default_pricing};
 use chrono::{DateTime, NaiveDate, Utc};
@@ -23,6 +23,7 @@ const COST_TICKS_PER_USD: f64 = 10_000_000_000.0;
 
 
 static FILE_CACHE: Mutex<Option<UsageFileCache<Entry>>> = Mutex::new(None);
+static SCAN_RESULT_CACHE: Mutex<Option<ScanResultCache>> = Mutex::new(None);
 
 #[derive(Clone)]
 struct Entry {
@@ -91,21 +92,31 @@ fn scan(
     if files.is_empty() {
         return None;
     }
-    let mut parsed_entries = Vec::new();
+    let result_key = usage_scan_result_key(
+        since,
+        pricing.revision(),
+        files.iter().filter(|file| !file_mtime_before(&file.mtime, since)).map(|file| {
+            usage_scan_file_token(&file.path, file.size, file.mtime)
+        }),
+    );
+    if let Some(rows) = ScanResultCache::lookup(&SCAN_RESULT_CACHE, &result_key) {
+        return Some(rows);
+    }
+    let mut cached_entry_files = Vec::new();
     if let Ok(mut guard) = FILE_CACHE.lock() {
-        let cache = guard.get_or_insert_with(UsageFileCache::default);
+        let cache = guard.get_or_insert_with(|| {
+            UsageFileCache::with_heap_bytes(|entry| {
+                entry.model.capacity()
+                    + entry.event_id.as_ref().map_or(0, String::capacity)
+            })
+        });
         let mut scanned_paths = HashSet::new();
         for file in &files {
             scanned_paths.insert(file.path.to_string_lossy().to_string());
             let file_entries = cache.get_or_parse(&file.path, file.size, file.mtime, || {
                 parse_file(&file.path)
             });
-            parsed_entries.extend(
-                file_entries
-                    .iter()
-                    .filter(|entry| entry.timestamp >= since)
-                    .cloned(),
-            );
+            cached_entry_files.push(file_entries);
         }
         cache.finish_scan(
             &scanned_paths,
@@ -113,10 +124,12 @@ fn scan(
             USAGE_FILE_CACHE_MAX_FILES,
         );
     }
-    let entries = parsed_entries
-        .into_iter()
-        .filter(|entry| entry.timestamp >= since);
-    Some(aggregate(dedup(entries), pricing))
+    let entries = cached_entry_files
+        .iter()
+        .flat_map(|entries| entries.iter().filter(|entry| entry.timestamp >= since));
+    let rows = aggregate(dedup(entries), pricing);
+    ScanResultCache::store(&SCAN_RESULT_CACHE, result_key, &rows);
+    Some(rows)
 }
 
 fn grok_home(home_path: Option<&str>) -> PathBuf {
@@ -315,10 +328,10 @@ fn timestamp_in(object: &Value, params: Option<&Value>) -> Option<DateTime<Utc>>
     }
 }
 
-fn dedup(entries: impl Iterator<Item = Entry>) -> impl Iterator<Item = Entry> {
+fn dedup<'a>(entries: impl Iterator<Item = &'a Entry>) -> impl Iterator<Item = &'a Entry> {
     let mut seen = HashSet::new();
     entries.filter(move |e| match &e.event_id {
-        Some(id) => seen.insert(format!("{id}\0{}", e.model)),
+        Some(id) => seen.insert((id.as_str(), e.model.as_str())),
         None => true,
     })
 }
@@ -333,8 +346,8 @@ struct DayAcc {
     models: BTreeMap<String, (i32, Option<f64>)>,
 }
 
-fn aggregate(
-    entries: impl Iterator<Item = Entry>,
+fn aggregate<'a>(
+    entries: impl Iterator<Item = &'a Entry>,
     pricing: &ModelPricing,
 ) -> Vec<DailyUsageRow> {
     let mut days: BTreeMap<String, DayAcc> = BTreeMap::new();
@@ -360,7 +373,7 @@ fn aggregate(
         acc.output = acc.output.saturating_add(entry.tokens.output);
         acc.cache_create = acc.cache_create.saturating_add(entry.tokens.cache_write5m);
         acc.cache_read = acc.cache_read.saturating_add(entry.tokens.cache_read);
-        let m = acc.models.entry(entry.model).or_insert((0, None));
+        let m = acc.models.entry(entry.model.clone()).or_insert((0, None));
         m.0 = m.0.saturating_add(total);
         if let Some(cost) = cost {
             *acc.cost.get_or_insert(0.0) += cost;
@@ -459,24 +472,10 @@ mod tests {
     fn dedups_by_event_id_and_model() {
         let a = turn("grok-build", 1000.0, 0.0, 0.0, 0.0, Some("dup"));
         let b = turn("grok-other", 200.0, 0.0, 0.0, 0.0, Some("dup"));
-        assert_eq!(
-            dedup(
-                parse_completed_turn(&a)
-                    .into_iter()
-                    .chain(parse_completed_turn(&a))
-            )
-            .count(),
-            1
-        );
-        assert_eq!(
-            dedup(
-                parse_completed_turn(&a)
-                    .into_iter()
-                    .chain(parse_completed_turn(&b))
-            )
-            .count(),
-            2
-        );
+        let first = parse_completed_turn(&a);
+        let second = parse_completed_turn(&b);
+        assert_eq!(dedup(first.iter().chain(first.iter())).count(), 1);
+        assert_eq!(dedup(first.iter().chain(second.iter())).count(), 2);
     }
 
     #[test]
@@ -489,7 +488,7 @@ mod tests {
             } }
         });
         let entries = parse_completed_turn(&value);
-        let rows = aggregate(entries.into_iter(), default_pricing());
+        let rows = aggregate(entries.iter(), default_pricing());
         assert_eq!(rows[0].total_tokens, 100);
         assert_eq!(rows[0].total_cost, None);
         assert_eq!(rows[0].models["unknown-grok-fixture-model"].total_cost, None);

@@ -1,4 +1,4 @@
-use crate::log_usage_types::TokenBreakdown;
+use crate::log_usage_types::{TokenBreakdown, contains_bytes};
 use crate::model_pricing::default_pricing;
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -73,7 +73,7 @@ fn fold_file(
 }
 
 fn find_marker(bytes: &[u8], marker: &[u8]) -> bool {
-    bytes.split(|&byte| byte == b'"').any(|token| token == &marker[1..marker.len() - 1])
+    contains_bytes(bytes, marker)
 }
 
 fn invalid(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {

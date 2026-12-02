@@ -1,10 +1,37 @@
 //! Shared types for native Claude/Codex log scanners (ccusage-compatible daily output).
 
 use serde::Serialize;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
+
+/// SIMD-accelerated byte substring search used to cheaply reject irrelevant log lines.
+pub fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    memchr::memmem::find(haystack, needle)
+}
+
+pub fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    find_bytes(haystack, needle).is_some()
+}
+
+/// Invoke `line` for every complete or final unterminated line without allocating a
+/// fresh String/Vec for each line. JSON parsers accept the retained trailing newline.
+pub fn for_each_line(
+    mut reader: impl BufRead,
+    mut line: impl FnMut(&[u8]),
+) -> std::io::Result<()> {
+    let mut bytes = Vec::new();
+    loop {
+        bytes.clear();
+        if reader.read_until(b'\n', &mut bytes)? == 0 {
+            return Ok(());
+        }
+        line(&bytes);
+    }
+}
 
 /// Newest-N file cap per scan pass (upstream #888 bound for large log trees).
 pub const LOG_SCAN_MAX_FILES: usize = 500;
@@ -74,23 +101,121 @@ pub fn warn_unreadable_usage_file(path: &Path) {
     }
 }
 
+/// Cheap content fingerprint for cache validation: size plus up to five 4 KiB samples
+/// spread across the file. JSONL appends change the tail sample, while same-size rewrites
+/// are caught without paying the cost of hashing every byte on each refresh.
+pub fn usage_file_fingerprint(path: &Path, size: u64) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    size.hash(&mut hasher);
+    let Ok(mut file) = std::fs::File::open(path) else {
+        // Force a fresh parse attempt for unreadable files rather than reusing stale data.
+        SystemTime::now().hash(&mut hasher);
+        return hasher.finish();
+    };
+    const SAMPLE: u64 = 4096;
+    let offsets: &[u64] = if size <= SAMPLE {
+        &[0]
+    } else {
+        &[0, size / 4, size / 2, (size * 3) / 4, size - SAMPLE]
+    };
+    let mut buf = [0u8; SAMPLE as usize];
+    for &offset in offsets {
+        let len = SAMPLE.min(size.saturating_sub(offset)) as usize;
+        if len == 0 || file.seek(SeekFrom::Start(offset)).is_err() {
+            continue;
+        }
+        if file.read_exact(&mut buf[..len]).is_ok() {
+            hasher.write(&buf[..len]);
+        }
+    }
+    hasher.finish()
+}
+
+
+/// Whole-scan memo for providers whose output is deterministic for an exact set of
+/// fingerprinted input files. Rows are small (one per day), while input events can number
+/// in the hundreds of thousands, so cloning rows is far cheaper than re-folding events.
+pub struct ScanResultCache {
+    key: String,
+    rows: Vec<DailyUsageRow>,
+}
+
+impl ScanResultCache {
+    pub fn lookup(cache: &Mutex<Option<ScanResultCache>>, key: &str) -> Option<Vec<DailyUsageRow>> {
+        let guard = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.as_ref().filter(|cached| cached.key == key).map(|cached| cached.rows.clone())
+    }
+
+    pub fn store(cache: &Mutex<Option<ScanResultCache>>, key: String, rows: &[DailyUsageRow]) {
+        *cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Self {
+            key,
+            rows: rows.to_vec(),
+        });
+    }
+}
+
+pub fn usage_scan_result_key(
+    since: chrono::DateTime<chrono::Utc>,
+    pricing_revision: u64,
+    file_tokens: impl Iterator<Item = String>,
+) -> String {
+    // Rows are grouped by local calendar day. Including the active offset prevents a
+    // long-running process from reusing rows after the machine crosses time zones.
+    let local_offset = chrono::Local::now().offset().local_minus_utc();
+    format!(
+        "{}:{}:{}:{}",
+        since.timestamp_micros(),
+        pricing_revision,
+        local_offset,
+        file_tokens.collect::<Vec<_>>().join("|")
+    )
+}
+
+pub fn usage_scan_file_token(path: &Path, size: u64, mtime: SystemTime) -> String {
+    format!(
+        "{}:{}:{:?}:{:x}",
+        path.to_string_lossy(),
+        size,
+        mtime,
+        usage_file_fingerprint(path, size)
+    )
+}
+
+const USAGE_FILE_CACHE_MAX_BYTES: usize = 32 * 1024 * 1024;
+
 pub struct UsageFileCache<T> {
-    files: HashMap<String, CachedUsageFile<T>>,
+    files: HashMap<Arc<str>, CachedUsageFile<T>>,
+    oldest_first: BTreeSet<(SystemTime, Arc<str>)>,
+    retained_bytes: usize,
+    max_bytes: usize,
+    entry_heap_bytes: Option<fn(&T) -> usize>,
 }
 
 struct CachedUsageFile<T> {
     size: u64,
     mtime: SystemTime,
+    fingerprint: u64,
     entries: Arc<Vec<T>>,
+    bytes: usize,
 }
 
 impl<T> Default for UsageFileCache<T> {
     fn default() -> Self {
-        Self { files: HashMap::new() }
+        Self {
+            files: HashMap::new(),
+            oldest_first: BTreeSet::new(),
+            retained_bytes: 0,
+            max_bytes: USAGE_FILE_CACHE_MAX_BYTES,
+            entry_heap_bytes: None,
+        }
     }
 }
 
 impl<T> UsageFileCache<T> {
+    pub fn with_heap_bytes(entry_heap_bytes: fn(&T) -> usize) -> Self {
+        Self { entry_heap_bytes: Some(entry_heap_bytes), ..Self::default() }
+    }
+
     pub fn get_or_parse(
         &mut self,
         path: &Path,
@@ -98,22 +223,106 @@ impl<T> UsageFileCache<T> {
         mtime: SystemTime,
         parse: impl FnOnce() -> Vec<T>,
     ) -> Arc<Vec<T>> {
-        let key = path.to_string_lossy().to_string();
-        if let Some(cached) = self.files.get(&key) {
-            if cached.size == size && cached.mtime == mtime {
-                return cached.entries.clone();
+        self.get_or_parse_cached(&path.to_string_lossy(), path, size, mtime, parse)
+    }
+
+    /// Include any external parser inputs in `key` (for example, the default model).
+    pub fn get_or_parse_with_key(
+        &mut self,
+        key: String,
+        path: &Path,
+        size: u64,
+        mtime: SystemTime,
+        parse: impl FnOnce() -> Vec<T>,
+    ) -> Arc<Vec<T>> {
+        self.get_or_parse_cached(&key, path, size, mtime, parse)
+    }
+
+    fn get_or_parse_cached(
+        &mut self,
+        key: &str,
+        path: &Path,
+        size: u64,
+        mtime: SystemTime,
+        parse: impl FnOnce() -> Vec<T>,
+    ) -> Arc<Vec<T>> {
+        let fingerprint = usage_file_fingerprint(path, size);
+        if let Some(cached) = self.files.get(key) {
+            if cached.size == size && cached.mtime == mtime && cached.fingerprint == fingerprint {
+                return Arc::clone(&cached.entries);
+            }
+            self.remove(key);
+        }
+
+        let entries = Arc::new(parse());
+        let fixed = std::mem::size_of::<CachedUsageFile<T>>()
+            + std::mem::size_of::<(SystemTime, Arc<str>)>()
+            + std::mem::size_of::<Vec<T>>();
+        let mut bytes = fixed
+            .saturating_add(key.len())
+            .saturating_add(entries.capacity().saturating_mul(std::mem::size_of::<T>()));
+        if let Some(heap_bytes) = self.entry_heap_bytes {
+            for entry in entries.iter() {
+                if bytes > self.max_bytes {
+                    break;
+                }
+                bytes = bytes.saturating_add(heap_bytes(entry));
             }
         }
-        let entries = Arc::new(parse());
+        if bytes > self.max_bytes {
+            return entries;
+        }
+
+        // An older overflow file still contributes to this scan. Keep newer parses warm
+        // and plan eviction before touching the cache so a rejected candidate changes nothing.
+        let mut available = self.max_bytes - self.retained_bytes;
+        let mut slots = USAGE_FILE_CACHE_MAX_FILES - self.files.len();
+        let mut evictions = 0;
+        for (cached_time, cached_key) in &self.oldest_first {
+            if available >= bytes && slots > 0 {
+                break;
+            }
+            if (*cached_time, cached_key.as_ref()) >= (mtime, key) {
+                break;
+            }
+            available += self.files[cached_key.as_ref()].bytes;
+            slots += 1;
+            evictions += 1;
+        }
+        if available < bytes || slots == 0 {
+            return entries;
+        }
+        for _ in 0..evictions {
+            self.remove_oldest();
+        }
+
+        let key = Arc::<str>::from(key);
+        self.oldest_first.insert((mtime, Arc::clone(&key)));
+        self.retained_bytes += bytes;
         self.files.insert(
             key,
             CachedUsageFile {
                 size,
                 mtime,
-                entries: entries.clone(),
+                fingerprint,
+                entries: Arc::clone(&entries),
+                bytes,
             },
         );
         entries
+    }
+
+    fn remove(&mut self, key: &str) {
+        if let Some((key, cached)) = self.files.remove_entry(key) {
+            self.oldest_first.remove(&(cached.mtime, key));
+            self.retained_bytes -= cached.bytes;
+        }
+    }
+
+    fn remove_oldest(&mut self) {
+        let (_, key) = self.oldest_first.pop_first().expect("cache eviction has an entry");
+        let cached = self.files.remove(key.as_ref()).expect("eviction key is cached");
+        self.retained_bytes -= cached.bytes;
     }
 
     pub fn finish_scan(
@@ -122,24 +331,19 @@ impl<T> UsageFileCache<T> {
         reusable_mtime: impl Fn(&SystemTime) -> bool,
         max_files: usize,
     ) {
-        self.files.retain(|path, cached| {
-            scanned_paths.contains(path) || reusable_mtime(&cached.mtime)
-        });
-        if self.files.len() <= max_files {
-            return;
-        }
-        let mut newest: Vec<(String, SystemTime)> = self
-            .files
+        let expired: Vec<_> = self.files
             .iter()
-            .map(|(path, cached)| (path.clone(), cached.mtime))
+            .filter(|(key, cached)| {
+                !scanned_paths.contains(key.as_ref()) && !reusable_mtime(&cached.mtime)
+            })
+            .map(|(key, _)| Arc::clone(key))
             .collect();
-        newest.sort_by(|a, b| b.1.cmp(&a.1));
-        let keep: HashSet<String> = newest
-            .into_iter()
-            .take(max_files)
-            .map(|(path, _)| path)
-            .collect();
-        self.files.retain(|path, _| keep.contains(path));
+        for key in expired {
+            self.remove(&key);
+        }
+        while self.files.len() > max_files {
+            self.remove_oldest();
+        }
     }
 }
 
@@ -151,28 +355,60 @@ mod tests {
 
     #[test]
     fn usage_file_cache_reuses_unchanged_parse_and_reparses_changed_files() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("usage.jsonl");
+        std::fs::write(&path, b"0123456789").unwrap();
         let mut cache = UsageFileCache::default();
-        let path = Path::new("usage.jsonl");
         let mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(10);
         let parses = std::cell::Cell::new(0);
 
-        let first = cache.get_or_parse(path, 10, mtime, || {
+        let first = cache.get_or_parse(&path, 10, mtime, || {
             parses.set(parses.get() + 1);
             vec![1u8]
         });
-        let second = cache.get_or_parse(path, 10, mtime, || {
+        let second = cache.get_or_parse(&path, 10, mtime, || {
             parses.set(parses.get() + 1);
             vec![2u8]
         });
         assert!(Arc::ptr_eq(&first, &second));
         assert_eq!(parses.get(), 1);
 
-        let changed = cache.get_or_parse(path, 11, mtime, || {
+        std::fs::write(&path, b"01234567890").unwrap();
+        let changed = cache.get_or_parse(&path, 11, mtime, || {
             parses.set(parses.get() + 1);
             vec![3u8]
         });
         assert_eq!(changed.as_slice(), &[3]);
         assert_eq!(parses.get(), 2);
+    }
+
+    #[test]
+    fn usage_file_cache_fingerprint_catches_same_size_rewrite() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("usage.jsonl");
+        std::fs::write(&path, b"abcdefghij").unwrap();
+        let mut cache = UsageFileCache::default();
+        let mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(10);
+        let first = cache.get_or_parse(&path, 10, mtime, || vec![1u8]);
+        std::fs::write(&path, b"bbcdefghij").unwrap();
+        let second = cache.get_or_parse(&path, 10, mtime, || vec![2u8]);
+        assert_eq!(first.as_slice(), &[1]);
+        assert_eq!(second.as_slice(), &[2]);
+    }
+
+    #[test]
+    fn usage_file_cache_key_variant_separates_external_parser_inputs() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("usage.jsonl");
+        std::fs::write(&path, b"0123456789").unwrap();
+        let mut cache = UsageFileCache::default();
+        let mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(10);
+        let first = cache.get_or_parse_with_key("log\u{1f}model-a".into(), &path, 10, mtime, || vec![1u8]);
+        let second = cache.get_or_parse_with_key("log\u{1f}model-b".into(), &path, 10, mtime, || vec![2u8]);
+        let first_again = cache.get_or_parse_with_key("log\u{1f}model-a".into(), &path, 10, mtime, || vec![3u8]);
+        assert_eq!(first.as_slice(), &[1]);
+        assert_eq!(second.as_slice(), &[2]);
+        assert!(Arc::ptr_eq(&first, &first_again));
     }
 
     #[test]
@@ -189,6 +425,35 @@ mod tests {
         assert!(!cache.files.contains_key("usage-0.jsonl"));
         assert!(cache.files.contains_key("usage-1.jsonl"));
         assert_eq!(cache.files.len(), 3);
+    }
+
+    #[test]
+    fn usage_file_cache_bounds_heap_and_keeps_overflow_available() {
+        let root = tempfile::tempdir().unwrap();
+        let mut cache = UsageFileCache::with_heap_bytes(String::capacity);
+        cache.max_bytes = 1024;
+        let new = SystemTime::UNIX_EPOCH + Duration::from_secs(2);
+        let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1);
+        let parse = || vec!["x".repeat(600)];
+        let warm_path = root.path().join("warm");
+        std::fs::write(&warm_path, []).unwrap();
+        let warm = cache.get_or_parse(&warm_path, 0, new, parse);
+
+        for i in 0..100 {
+            let path = root.path().join(format!("old-{i}"));
+            assert_eq!(cache.get_or_parse(&path, 0, old, parse)[0].len(), 600);
+        }
+        let oversized = cache.get_or_parse(&root.path().join("huge"), 0, new, || vec!["x".repeat(2000)]);
+        assert_eq!(oversized[0].len(), 2000);
+        let reused = cache.get_or_parse(&warm_path, 0, new, || panic!("warm file was evicted"));
+        assert!(Arc::ptr_eq(&warm, &reused));
+
+        let newest = new + Duration::from_secs(1);
+        let newest_path = root.path().join("newest");
+        cache.get_or_parse(&newest_path, 0, newest, parse);
+        assert_eq!(cache.files.len(), 1);
+        assert!(cache.files.contains_key(newest_path.to_str().unwrap()));
+        assert!(cache.retained_bytes <= cache.max_bytes);
     }
 
     #[test]

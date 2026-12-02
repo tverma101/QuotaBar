@@ -6,6 +6,7 @@ use crate::log_usage_types::{
     DailyUsageRow, LogScanStatus, ModelDayUsage, cap_log_files_by_mtime,
     expand_tilde, host_query_response, local_day_key_from_offset, merge_daily_rows,
     since_local_midnight, warn_unreadable_usage_file, UsageFileCache, USAGE_FILE_CACHE_MAX_FILES,
+    ScanResultCache, contains_bytes, usage_scan_file_token, usage_scan_result_key,
 };
 use crate::model_pricing::{ModelPricing, default_pricing};
 use chrono::{DateTime, NaiveDate, Utc};
@@ -17,6 +18,7 @@ use std::sync::Mutex;
 use std::time::SystemTime;
 
 static FILE_CACHE: Mutex<Option<UsageFileCache<CodexEvent>>> = Mutex::new(None);
+static SCAN_RESULT_CACHE: Mutex<Option<ScanResultCache>> = Mutex::new(None);
 
 
 #[derive(Clone)]
@@ -99,9 +101,24 @@ fn scan_homes(homes: &[PathBuf], days_back: i32, pricing: &ModelPricing) -> Opti
         return None;
     }
     let since = since_local_midnight(days_back);
-    let mut events = Vec::new();
+    let result_key = usage_scan_result_key(
+        since,
+        pricing.revision(),
+        files.iter().filter(|file| !file_mtime_before(&file.mtime, since)).map(|file| {
+            usage_scan_file_token(&file.path, file.size, file.mtime)
+        }),
+    );
+    if let Some(rows) = ScanResultCache::lookup(&SCAN_RESULT_CACHE, &result_key) {
+        return Some(rows);
+    }
+    let mut cached_event_files = Vec::new();
     if let Ok(mut guard) = FILE_CACHE.lock() {
-        let cache = guard.get_or_insert_with(UsageFileCache::default);
+        let cache = guard.get_or_insert_with(|| {
+            UsageFileCache::with_heap_bytes(|entry| {
+                entry.model.capacity()
+                    + entry.pricing_model.as_ref().map_or(0, String::capacity)
+            })
+        });
         let mut scanned_paths = HashSet::new();
         for file in &files {
             if file_mtime_before(&file.mtime, since) {
@@ -111,12 +128,7 @@ fn scan_homes(homes: &[PathBuf], days_back: i32, pricing: &ModelPricing) -> Opti
             let file_events = cache.get_or_parse(&file.path, file.size, file.mtime, || {
                 parse_file(&file.path)
             });
-            events.extend(
-                file_events
-                    .iter()
-                    .filter(|event| event.timestamp >= since)
-                    .cloned(),
-            );
+            cached_event_files.push(file_events);
         }
         cache.finish_scan(
             &scanned_paths,
@@ -124,7 +136,12 @@ fn scan_homes(homes: &[PathBuf], days_back: i32, pricing: &ModelPricing) -> Opti
             USAGE_FILE_CACHE_MAX_FILES,
         );
     }
-    Some(aggregate(&dedup_events(events), since, pricing))
+    let events = cached_event_files
+        .iter()
+        .flat_map(|events| events.iter().filter(|event| event.timestamp >= since));
+    let rows = aggregate(dedup_events(events), since, pricing);
+    ScanResultCache::store(&SCAN_RESULT_CACHE, result_key, &rows);
+    Some(rows)
 }
 
 
@@ -389,11 +406,13 @@ fn parse_file(path: &Path) -> Vec<CodexEvent> {
             return vec![];
         }
     };
-    let turn_marker = br#""type":"turn_context""#;
-    let token_marker = br#""type":"token_count""#;
-    let session_meta_marker = br#""type":"session_meta""#;
-    let task_started_marker = br#""type":"task_started""#;
-    let thread_settings_marker = br#""type":"thread_settings_applied""#;
+    // Match event names rather than exact compact JSON so whitespace changes in the
+    // producer cannot make every line invisible to the scanner.
+    let turn_marker = br#""turn_context""#;
+    let token_marker = br#""token_count""#;
+    let session_meta_marker = br#""session_meta""#;
+    let task_started_marker = br#""task_started""#;
+    let thread_settings_marker = br#""thread_settings_applied""#;
 
     let mut events = Vec::new();
     let mut previous_totals: Option<RawUsage> = None;
@@ -404,19 +423,15 @@ fn parse_file(path: &Path) -> Vec<CodexEvent> {
     let mut replay_gate: Option<ChildReplayGate> = None;
 
     for line in data.split(|&b| b == b'\n') {
-        let is_turn = line.windows(turn_marker.len()).any(|w| w == turn_marker);
-        let is_session_meta =
-            !saw_session_meta && line.windows(session_meta_marker.len()).any(|w| w == session_meta_marker);
-        let is_task_started =
-            replay_gate.is_some() && line.windows(task_started_marker.len()).any(|w| w == task_started_marker);
-        let is_thread_settings = line
-            .windows(thread_settings_marker.len())
-            .any(|w| w == thread_settings_marker);
+        let is_turn = contains_bytes(line, turn_marker);
+        let is_session_meta = !saw_session_meta && contains_bytes(line, session_meta_marker);
+        let is_task_started = replay_gate.is_some() && contains_bytes(line, task_started_marker);
+        let is_thread_settings = contains_bytes(line, thread_settings_marker);
         if !is_turn
             && !is_session_meta
             && !is_task_started
             && !is_thread_settings
-            && !line.windows(token_marker.len()).any(|w| w == token_marker)
+            && !contains_bytes(line, token_marker)
         {
             continue;
         }
@@ -637,15 +652,15 @@ pub(crate) fn auto_review_fallback(date: &str) -> String {
         .unwrap_or_else(|| "gpt-5".to_string())
 }
 
-fn dedup_events(events: Vec<CodexEvent>) -> Vec<CodexEvent> {
-    let mut seen: HashSet<(i128, String, Option<String>, i32, i32, i32, i32)> = HashSet::new();
+fn dedup_events<'a>(events: impl IntoIterator<Item = &'a CodexEvent>) -> Vec<&'a CodexEvent> {
+    let mut seen: HashSet<(i128, &str, Option<&str>, i32, i32, i32, i32)> = HashSet::new();
     let mut out = Vec::new();
     for e in events {
         let key = (
             i128::from(e.timestamp.timestamp()) * 1_000_000_000
                 + i128::from(e.timestamp.timestamp_subsec_nanos()),
-            e.model.clone(),
-            e.pricing_model.clone(),
+            e.model.as_str(),
+            e.pricing_model.as_deref(),
             e.input,
             e.cached,
             e.output,
@@ -658,7 +673,7 @@ fn dedup_events(events: Vec<CodexEvent>) -> Vec<CodexEvent> {
     out
 }
 
-fn aggregate(events: &[CodexEvent], since: DateTime<Utc>, pricing: &ModelPricing) -> Vec<DailyUsageRow> {
+fn aggregate<'a>(events: impl IntoIterator<Item = &'a CodexEvent>, since: DateTime<Utc>, pricing: &ModelPricing) -> Vec<DailyUsageRow> {
     let mut tokens_by_day: BTreeMap<String, i32> = BTreeMap::new();
     let mut cost_by_day: BTreeMap<String, f64> = BTreeMap::new();
     let mut priced_days: HashSet<String> = HashSet::new();
@@ -759,6 +774,25 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn whitespace_formatted_event_lines_are_scanned() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("whitespace.jsonl");
+        let timestamp = Utc::now().to_rfc3339();
+        fs::write(
+            &path,
+            format!(
+                "{{ \"type\" : \"turn_context\", \"payload\" : {{ \"model\" : \"gpt-5\" }} }}\n\
+                 {{ \"timestamp\" : \"{timestamp}\", \"type\" : \"event_msg\", \"payload\" : {{ \"type\" : \"token_count\", \"info\" : {{ \"last_token_usage\" : {{ \"input_tokens\" : 10, \"output_tokens\" : 4 }} }} }} }}\n"
+            ),
+        )
+        .unwrap();
+        let events = parse_file(&path);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].input, 10);
+        assert_eq!(events[0].output, 4);
+    }
+
+    #[test]
     fn child_session_meta_null_parents_are_root() {
         let payload = json!({
             "forked_from_id": null,
@@ -852,8 +886,9 @@ mod tests {
         let files = session_files_with_default(&[managed.clone(), alias, default.clone()], Some(&default));
         assert_eq!(files.len(), 2);
         assert!(files.iter().any(|file| file.path == fs::canonicalize(&canonical).unwrap()));
+        let parsed: Vec<_> = files.iter().flat_map(|file| parse_file(&file.path)).collect();
         let rows = aggregate(
-            &dedup_events(files.iter().flat_map(|file| parse_file(&file.path)).collect()),
+            dedup_events(parsed.iter()),
             since_local_midnight(1),
             default_pricing(),
         );

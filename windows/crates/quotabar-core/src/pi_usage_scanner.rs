@@ -3,8 +3,8 @@
 
 use crate::claude_usage_scanner::parse_iso_timestamp;
 use crate::log_usage_types::{
-    DailyUsageRow, ModelDayUsage, TokenBreakdown, cap_log_files_by_mtime, expand_tilde,
-    local_day_key_from_offset, since_local_midnight, warn_unreadable_usage_file, UsageFileCache,
+    DailyUsageRow, ModelDayUsage, TokenBreakdown, cap_log_files_by_mtime, contains_bytes, expand_tilde,
+    local_day_key_from_offset, since_local_midnight, warn_unreadable_usage_file, UsageFileCache, ScanResultCache, usage_scan_file_token, usage_scan_result_key,
     USAGE_FILE_CACHE_MAX_FILES,
 };
 use crate::model_pricing::{ModelPricing, default_pricing};
@@ -19,6 +19,7 @@ use std::time::SystemTime;
 
 
 static FILE_CACHE: Mutex<Option<UsageFileCache<Entry>>> = Mutex::new(None);
+static SCAN_RESULT_CACHE: Mutex<Option<ScanResultCache>> = Mutex::new(None);
 
 #[derive(Clone)]
 struct Entry {
@@ -101,9 +102,29 @@ fn scan(card_id: &str, days_back: i32, pricing: &ModelPricing) -> Option<Vec<Dai
         return None;
     }
     let since = since_local_midnight(days_back);
-    let mut entries = Vec::new();
+    let result_key = format!(
+        "{}:{}",
+        card_id,
+        usage_scan_result_key(
+            since,
+            pricing.revision(),
+            files.iter().filter(|file| !file_mtime_before(&file.mtime, since)).map(|file| {
+                usage_scan_file_token(&file.path, file.size, file.mtime)
+            }),
+        )
+    );
+    if let Some(rows) = ScanResultCache::lookup(&SCAN_RESULT_CACHE, &result_key) {
+        return Some(rows);
+    }
+    let mut cached_entry_files = Vec::new();
     if let Ok(mut guard) = FILE_CACHE.lock() {
-        let cache = guard.get_or_insert_with(UsageFileCache::default);
+        let cache = guard.get_or_insert_with(|| {
+            UsageFileCache::with_heap_bytes(|entry| {
+                entry.model.capacity()
+                    + entry.card_id.capacity()
+                    + entry.id.as_ref().map_or(0, String::capacity)
+            })
+        });
         let mut scanned_paths = HashSet::new();
         for file in &files {
             if file_mtime_before(&file.mtime, since) {
@@ -113,12 +134,7 @@ fn scan(card_id: &str, days_back: i32, pricing: &ModelPricing) -> Option<Vec<Dai
             let file_entries = cache.get_or_parse(&file.path, file.size, file.mtime, || {
                 parse_file(&file.path)
             });
-            entries.extend(
-                file_entries
-                    .iter()
-                    .filter(|entry| entry.timestamp >= since && entry.card_id == card_id)
-                    .cloned(),
-            );
+            cached_entry_files.push(file_entries);
         }
         cache.finish_scan(
             &scanned_paths,
@@ -126,7 +142,12 @@ fn scan(card_id: &str, days_back: i32, pricing: &ModelPricing) -> Option<Vec<Dai
             USAGE_FILE_CACHE_MAX_FILES,
         );
     }
-    Some(aggregate(&dedup(entries), card_id, since, pricing))
+    let entries = cached_entry_files
+        .iter()
+        .flat_map(|entries| entries.iter().filter(|entry| entry.timestamp >= since && entry.card_id == card_id));
+    let rows = aggregate(dedup(entries), card_id, since, pricing);
+    ScanResultCache::store(&SCAN_RESULT_CACHE, result_key, &rows);
+    Some(rows)
 }
 
 fn jsonl_files(dir: &Path) -> Vec<DiscoveredFile> {
@@ -187,7 +208,7 @@ fn parse_file(path: &Path) -> Vec<Entry> {
                 return vec![];
             }
         }
-        if line.windows(marker.len()).any(|w| w == marker) {
+        if contains_bytes(&line, marker) {
             if let Some(entry) = parse_line(&line) {
                 entries.push(entry);
             }
@@ -267,14 +288,16 @@ fn token_count(value: Option<&Value>, required: bool) -> Option<i32> {
         .then_some(count as i32)
 }
 
-fn dedup(mut entries: Vec<Entry>) -> Vec<Entry> {
+fn dedup<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> Vec<&'a Entry> {
     let mut seen = HashSet::new();
-    entries.retain(|entry| entry.id.as_ref().is_none_or(|id| seen.insert(id.clone())));
     entries
+        .into_iter()
+        .filter(|entry| entry.id.as_deref().is_none_or(|id| seen.insert(id)))
+        .collect()
 }
 
-fn aggregate(
-    entries: &[Entry],
+fn aggregate<'a>(
+    entries: impl IntoIterator<Item = &'a Entry>,
     card_id: &str,
     since: DateTime<Utc>,
     pricing: &ModelPricing,
@@ -469,8 +492,9 @@ mod tests {
     fn keeps_unpriced_tokens_and_deduplicates_replayed_ids() {
         let mut entry = parse_line(&line("anthropic", 0, 0, None)).unwrap();
         entry.model = "not-in-the-catalog".into();
-        let entries = dedup(vec![entry.clone(), entry]);
-        let days = aggregate(&entries, "claude", DateTime::<Utc>::UNIX_EPOCH, default_pricing());
+        let input = [entry.clone(), entry];
+        let entries = dedup(input.iter());
+        let days = aggregate(entries, "claude", DateTime::<Utc>::UNIX_EPOCH, default_pricing());
         assert_eq!(days.len(), 1);
         assert_eq!(days[0].total_tokens, 150);
         assert_eq!(days[0].total_cost, None);

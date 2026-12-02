@@ -1,4 +1,4 @@
-use crate::log_usage_types::{TokenBreakdown, expand_tilde};
+use crate::log_usage_types::{TokenBreakdown, expand_tilde, find_bytes};
 use crate::model_pricing::default_pricing;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
@@ -89,10 +89,10 @@ fn latest_snapshot(bytes: &[u8]) -> Option<Value> {
     let key = ENTITLEMENT_KEY.as_bytes();
     let marker = b"{\"cachedAt\"";
     let mut start = 0;
-    while let Some(offset) = bytes[start..].windows(key.len()).position(|bytes| bytes == key) {
+    while let Some(offset) = find_bytes(&bytes[start..], key) {
         start += offset + key.len();
         let end = (start + 512).min(bytes.len());
-        if let Some(offset) = bytes[start..end].windows(marker.len()).position(|bytes| bytes == marker) {
+        if let Some(offset) = find_bytes(&bytes[start..end], marker) {
             let from = start + offset;
             let mut candidates = serde_json::Deserializer::from_slice(&bytes[from..(from + 25_000).min(bytes.len())])
                 .into_iter::<Value>();

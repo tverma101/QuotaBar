@@ -1,12 +1,17 @@
 //! Estimate daily Cursor activity from local agent transcript JSONL files (~/.cursor/projects).
 
-use std::collections::BTreeMap;
+use crate::log_usage_types::{for_each_line, UsageFileCache, USAGE_FILE_CACHE_MAX_FILES};
+use std::collections::{BTreeMap, HashSet};
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::SystemTime;
 
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::Serialize;
 
 const CHARS_PER_TOKEN: u64 = 4;
+static FILE_CACHE: Mutex<Option<UsageFileCache<u64>>> = Mutex::new(None);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -56,11 +61,9 @@ fn parse_since_day(since: &str) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(since, "%Y-%m-%d").ok()
 }
 
-fn day_key_from_mtime(path: &Path) -> Option<String> {
-    let meta = std::fs::metadata(path).ok()?;
-    let modified = meta.modified().ok()?;
+fn day_key_from_mtime(modified: SystemTime) -> String {
     let dt: DateTime<Utc> = modified.into();
-    Some(dt.format("%Y-%m-%d").to_string())
+    dt.format("%Y-%m-%d").to_string()
 }
 
 fn date_from_day_key(key: &str) -> Option<NaiveDate> {
@@ -79,20 +82,18 @@ fn yyyymmdd(date: NaiveDate) -> String {
 }
 
 fn estimate_tokens_in_jsonl(path: &Path) -> u64 {
-    let Ok(content) = std::fs::read_to_string(path) else {
+    let Ok(file) = std::fs::File::open(path) else {
         return 0;
     };
     let mut chars = 0u64;
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
+    let _ = for_each_line(BufReader::new(file), |line| {
+        if line.iter().all(u8::is_ascii_whitespace) {
+            return;
         }
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) else {
-            continue;
-        };
-        chars += extract_message_chars(&v);
-    }
+        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(line) {
+            chars += extract_message_chars(&v);
+        }
+    });
     chars / CHARS_PER_TOKEN
 }
 
@@ -147,22 +148,41 @@ pub fn query_daily_since(since: &str) -> (CursorLogsStatus, Vec<CursorDailyUsage
     collect_transcript_jsonl(&projects, &mut files);
 
     let mut by_day: BTreeMap<String, u64> = BTreeMap::new();
+    let mut guard = FILE_CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let cache = guard.get_or_insert_with(UsageFileCache::default);
+    let mut scanned_paths = HashSet::new();
     for path in files {
-        let Some(day_key) = day_key_from_mtime(&path) else {
+        let Ok(meta) = std::fs::metadata(&path) else {
             continue;
         };
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        let day_key = day_key_from_mtime(modified);
         let Some(file_day) = date_from_day_key(&day_key) else {
             continue;
         };
         if file_day < since_date {
             continue;
         }
-        let tokens = estimate_tokens_in_jsonl(&path);
+        scanned_paths.insert(path.to_string_lossy().to_string());
+        let tokens = cache
+            .get_or_parse(&path, meta.len(), modified, || vec![estimate_tokens_in_jsonl(&path)])
+            .first()
+            .copied()
+            .unwrap_or(0);
         if tokens == 0 {
             continue;
         }
         *by_day.entry(day_key).or_insert(0) += tokens;
     }
+    cache.finish_scan(
+        &scanned_paths,
+        |mtime| {
+            DateTime::<Utc>::from(*mtime).date_naive() >= since_date
+        },
+        USAGE_FILE_CACHE_MAX_FILES,
+    );
 
     if by_day.is_empty() {
         return (CursorLogsStatus::NoData, vec![]);

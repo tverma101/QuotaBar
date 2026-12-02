@@ -109,6 +109,27 @@ daily aggregate are mirrored to disk and validated against the database's file s
 process skips the SQLite read and protobuf decode entirely, and an appended database verifies its
 cached prefix and folds only the new rows.
 
+On Windows, Claude, Codex, pi, Grok, OpenCode legacy JSON files, Amp threads, Kimi wire logs, and
+Copilot session/telemetry logs keep an in-process parsed-file cache. Cursor transcript token estimates
+use the same metadata-and-content validation. An unchanged file only needs a metadata check on the
+next scan; a changed file is reparsed. Entries are validated by file metadata plus a sampled content
+fingerprint, catching same-size rewrites without hashing every log byte on each refresh. Finished
+per-day rows are also memoized for the exact fingerprinted input set, lookback window, local time-zone
+offset, and pricing revision, so an unchanged provider scan only clones its small day rows instead of
+re-folding hundreds of thousands of events. Changed scans fold borrowed cached events rather than
+copying every Claude/Codex/Grok/pi entry again. Rows without provider IDs are fingerprinted by timestamp,
+model, tokens, and cost so identical rows from overlapping files are not double-counted. Kimi's cache
+key includes the configured default model, and Copilot applies cross-session deduplication after
+reading cached raw events so replacing cached entries cannot count one response twice.
+Each parsed log cache keeps up to 32 MiB of estimated retained data, favoring newer files. Larger
+files and older files beyond the budget still contribute to the scan. Active parsing and the
+WebView2 process have separate memory costs.
+
+Windows plugin probes reuse the QuickJS runtime belonging to their worker thread, while still creating
+a fresh isolated JavaScript context for every provider and account. A worker runtime is retired after
+a bounded number of probes (or replaced if context creation fails), bounding accumulated runtime state
+without paying runtime construction cost for every refresh.
+
 QuotaBar keeps the capped native Codex session tail and Claude append cache warm between scans so
 appends do not reparse unchanged history. The larger CodexRouter index stays warm while the panel is
 open. When the process crosses its memory budget or macOS reports memory pressure, QuotaBar saves

@@ -6,8 +6,9 @@
 
 use crate::claude_usage_scanner::parse_iso_timestamp;
 use crate::log_usage_types::{
-    DailyUsageRow, LogScanStatus, ModelDayUsage, TokenBreakdown, bounded_token_count,
-    cap_log_files_by_mtime, expand_tilde, local_day_key_from_offset, since_local_midnight,
+    DailyUsageRow, LogScanStatus, ModelDayUsage, ScanResultCache, TokenBreakdown, UsageFileCache,
+    USAGE_FILE_CACHE_MAX_FILES, bounded_token_count, cap_log_files_by_mtime, contains_bytes,
+    expand_tilde, for_each_line, since_local_midnight, usage_scan_file_token, usage_scan_result_key,
     warn_unreadable_usage_file,
 };
 use crate::model_pricing::{ModelPricing, default_pricing};
@@ -16,13 +17,23 @@ use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::BufReader;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const DEFAULT_LOOKBACK_DAYS: i32 = 31;
 const KIMI_DEFAULT_MODEL: &str = "kimi-for-coding";
+
+static OPENCODE_JSON_CACHE: Mutex<Option<UsageFileCache<UsageEntry>>> = Mutex::new(None);
+static AMP_THREAD_CACHE: Mutex<Option<UsageFileCache<UsageEntry>>> = Mutex::new(None);
+static KIMI_WIRE_CACHE: Mutex<Option<UsageFileCache<UsageEntry>>> = Mutex::new(None);
+static COPILOT_SESSION_CACHE: Mutex<Option<UsageFileCache<CopilotSessionParsed>>> = Mutex::new(None);
+static COPILOT_OTEL_CACHE: Mutex<Option<UsageFileCache<CopilotOtelCandidate>>> = Mutex::new(None);
+
+static AMP_SCAN_RESULT_CACHE: Mutex<Option<ScanResultCache>> = Mutex::new(None);
+static KIMI_SCAN_RESULT_CACHE: Mutex<Option<ScanResultCache>> = Mutex::new(None);
+static COPILOT_SCAN_RESULT_CACHE: Mutex<Option<ScanResultCache>> = Mutex::new(None);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LocalCliProvider {
@@ -159,6 +170,16 @@ struct UsageEntry {
     model: String,
     tokens: TokenBreakdown,
     carried_cost: Option<f64>,
+    source_id: Option<std::sync::Arc<str>>,
+}
+
+impl UsageEntry {
+    fn heap_bytes(&self) -> usize {
+        self.model.capacity()
+            + self.dedup_id.as_ref().map_or(0, String::capacity)
+            // This identifier may be shared across rows. Counting it per row is conservative.
+            + self.source_id.as_ref().map_or(0, |id| id.len())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -166,6 +187,13 @@ pub(crate) struct DiscoveredFile {
     path: PathBuf,
     size: u64,
     mtime: SystemTime,
+}
+
+fn assign_entry_source(entries: &mut [UsageEntry], path: &Path) {
+    let source: std::sync::Arc<str> = path.to_string_lossy().into();
+    for entry in entries {
+        entry.source_id = Some(source.clone());
+    }
 }
 
 fn file_mtime_before(mtime: &SystemTime, since: DateTime<Utc>) -> bool {
@@ -354,8 +382,16 @@ fn build_tokens(
     (breakdown.total_tokens() > 0).then_some(breakdown)
 }
 
-fn aggregate_entries(
-    entries: &[UsageEntry],
+fn scan_result_key(
+    since: DateTime<Utc>,
+    pricing: &ModelPricing,
+    file_tokens: impl Iterator<Item = String>,
+) -> String {
+    usage_scan_result_key(since, pricing.revision(), file_tokens)
+}
+
+fn aggregate_entries<'a>(
+    entries: impl IntoIterator<Item = &'a UsageEntry>,
     since: DateTime<Utc>,
     pricing: &ModelPricing,
 ) -> Vec<DailyUsageRow> {
@@ -380,25 +416,76 @@ fn aggregate_entries(
         has_cost: bool,
     }
 
-    let mut by_day: BTreeMap<String, DayAcc> = BTreeMap::new();
-    let mut seen_ids: HashSet<String> = HashSet::new();
+    let mut by_day: BTreeMap<NaiveDate, DayAcc> = BTreeMap::new();
+    let mut seen_ids: HashSet<&str> = HashSet::new();
+    // Large local histories repeat one model thousands of times. Canonical alias matching walks
+    // regex rules and price resolution locks the shared catalog cache; memoize both per scan.
+    let mut canonical_by_model: HashMap<&str, Option<String>> = HashMap::new();
+    let mut rates_by_model: HashMap<&str, Option<crate::model_pricing::ModelRates>> = HashMap::new();
+    // Entries without a provider ID still get a content fingerprint. Identical rows are
+    // deduplicated only across different source files, so repeated legitimate events inside
+    // one log continue to count while copied/overlapping exports do not double-count.
+    let mut auto_fingerprint_sources = HashMap::new();
+    let mut cost_by_request_shape = HashMap::new();
 
     for entry in entries {
         if entry.timestamp < since {
             continue;
         }
         if let Some(ref id) = entry.dedup_id {
-            if !seen_ids.insert(id.clone()) {
+            if !seen_ids.insert(id.as_str()) {
                 continue;
             }
+        } else if let Some(source) = &entry.source_id {
+            let fingerprint = (
+                entry.timestamp.timestamp_nanos_opt().unwrap_or(i64::MAX),
+                entry.model.as_str(),
+                entry.tokens.input,
+                entry.tokens.cache_write5m,
+                entry.tokens.cache_write1h,
+                entry.tokens.cache_read,
+                entry.tokens.output,
+                entry.tokens.is_fast,
+                entry.carried_cost.map_or(u64::MAX, f64::to_bits),
+            );
+            match auto_fingerprint_sources.get(&fingerprint) {
+                Some(existing) if *existing != source.as_ref() => continue,
+                Some(_) => {}
+                None => {
+                    auto_fingerprint_sources.insert(fingerprint, source.as_ref());
+                }
+            }
         }
-        let day_key = local_day_key_from_offset(&entry.timestamp);
-        let model_key = pricing
-            .canonical_name(&entry.model)
-            .unwrap_or_else(|| entry.model.clone());
-        let entry_cost = entry
-            .carried_cost
-            .or_else(|| pricing.estimated_cost_dollars_at(&entry.model, &entry.tokens, entry.timestamp));
+        let day_key = entry.timestamp.with_timezone(&chrono::Local).date_naive();
+        let canonical = canonical_by_model
+            .entry(entry.model.as_str())
+            .or_insert_with(|| pricing.canonical_name(&entry.model));
+        let model_name = canonical.as_deref().unwrap_or(entry.model.as_str());
+        let entry_cost = if let Some(cost) = entry.carried_cost {
+            Some(cost)
+        } else {
+            let cost_key = (
+                entry.timestamp.timestamp_nanos_opt().unwrap_or(i64::MAX),
+                entry.model.as_str(),
+                entry.tokens.input,
+                entry.tokens.cache_write5m,
+                entry.tokens.cache_write1h,
+                entry.tokens.cache_read,
+                entry.tokens.output,
+                entry.tokens.is_fast,
+            );
+            if let Some(cost) = cost_by_request_shape.get(&cost_key) {
+                *cost
+            } else {
+                let cost = rates_by_model
+                    .entry(entry.model.as_str())
+                    .or_insert_with(|| pricing.resolve(&entry.model))
+                    .as_ref()
+                    .map(|rate| rate.cost_dollars_at(&entry.tokens, Some(entry.timestamp), true));
+                cost_by_request_shape.insert(cost_key, cost);
+                cost
+            }
+        };
 
         let day = by_day.entry(day_key).or_default();
         let cache_w = i64::from(entry.tokens.cache_write5m) + i64::from(entry.tokens.cache_write1h);
@@ -411,7 +498,10 @@ fn aggregate_entries(
             day.has_cost = true;
         }
 
-        let m = day.models.entry(model_key).or_default();
+        if !day.models.contains_key(model_name) {
+            day.models.insert(model_name.to_string(), ModelAcc::default());
+        }
+        let m = day.models.get_mut(model_name).expect("model accumulator inserted");
         m.input += i64::from(entry.tokens.input);
         m.output += i64::from(entry.tokens.output);
         m.cache_write += cache_w;
@@ -425,7 +515,8 @@ fn aggregate_entries(
     by_day
         .into_iter()
         .rev()
-        .map(|(date, day)| {
+        .map(|(day_date, day)| {
+            let date = day_date.format("%Y-%m-%d").to_string();
             let input_tokens = bounded_token_count(day.input);
             let output_tokens = bounded_token_count(day.output);
             let cache_creation_tokens = bounded_token_count(day.cache_write);
@@ -565,6 +656,7 @@ fn parse_opencode_message_json(
         model,
         tokens,
         carried_cost,
+        source_id: None,
     })
 }
 
@@ -591,9 +683,13 @@ fn read_opencode_db(db_path: &Path, since: DateTime<Utc>, seen_ids: &mut HashSet
 
     // Push down `time_created >= ?1` when `time_created` looks millisecond-scaled.
     let since_ms = since.timestamp_millis().saturating_sub(86_400_000);
+    let since_seconds = since.timestamp().saturating_sub(86_400);
+    // Sampling the first row is brittle: old databases can begin with legacy low-resolution
+    // rows and then append millisecond rows for years, which disables the date predicate and
+    // re-reads/parses the whole table on every refresh. `MAX` reflects current append-only data.
     let sample_ms: Option<i64> = conn
         .query_row(
-            "SELECT time_created FROM message WHERE time_created IS NOT NULL LIMIT 1",
+            "SELECT MAX(time_created) FROM message WHERE time_created IS NOT NULL",
             [],
             |row| row.get(0),
         )
@@ -601,7 +697,7 @@ fn read_opencode_db(db_path: &Path, since: DateTime<Utc>, seen_ids: &mut HashSet
     let use_pushdown = sample_ms.is_some_and(|v| v >= 100_000_000_000);
 
     let sql = if use_pushdown {
-        "SELECT id, data FROM message WHERE time_created >= ?1"
+        "SELECT id, data FROM message WHERE time_created >= ?1 OR (time_created >= ?2 AND time_created < 100000000000)"
     } else {
         "SELECT id, data FROM message"
     };
@@ -613,7 +709,8 @@ fn read_opencode_db(db_path: &Path, since: DateTime<Utc>, seen_ids: &mut HashSet
     let mut entries = Vec::new();
     let mut handle_row = |id: String, raw_data: String| {
         if let Ok(val) = serde_json::from_str::<Value>(&raw_data) {
-            if let Some(entry) = parse_opencode_message_json(&val, Some(&id), None) {
+            if let Some(mut entry) = parse_opencode_message_json(&val, Some(&id), None) {
+                entry.source_id = Some(db_path.to_string_lossy().into());
                 if let Some(ref eid) = entry.dedup_id {
                     seen_ids.insert(eid.clone());
                 }
@@ -623,7 +720,7 @@ fn read_opencode_db(db_path: &Path, since: DateTime<Utc>, seen_ids: &mut HashSet
     };
 
     if use_pushdown {
-        if let Ok(rows) = stmt.query_map([since_ms], |row| {
+        if let Ok(rows) = stmt.query_map([since_ms, since_seconds], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         }) {
             for r in rows.flatten() {
@@ -641,6 +738,22 @@ fn read_opencode_db(db_path: &Path, since: DateTime<Utc>, seen_ids: &mut HashSet
     entries
 }
 
+fn parse_opencode_json_file(path: &Path) -> Vec<UsageEntry> {
+    let Ok(bytes) = fs::read(path) else {
+        warn_unreadable_usage_file(path);
+        return Vec::new();
+    };
+    let Ok(val) = serde_json::from_slice::<Value>(&bytes) else {
+        return Vec::new();
+    };
+    let stem = path.file_stem().and_then(|s| s.to_str());
+    let mut out: Vec<_> = parse_opencode_message_json(&val, stem, Some(file_modified_utc(path)))
+        .into_iter()
+        .collect();
+    assign_entry_source(&mut out, path);
+    out
+}
+
 pub(crate) fn scan_opencode(
     dirs: &[PathBuf],
     since: DateTime<Utc>,
@@ -648,6 +761,7 @@ pub(crate) fn scan_opencode(
 ) -> Vec<DailyUsageRow> {
     let mut entries = Vec::new();
     let mut db_seen_ids = HashSet::new();
+    let mut json_files = Vec::new();
 
     for dir in dirs {
         if let Some(db_path) = find_opencode_db(dir) {
@@ -666,26 +780,27 @@ pub(crate) fn scan_opencode(
             });
         }
         cap_log_files_by_mtime(&mut files, |f| f.mtime, |f| f.size);
-
-        for file in files {
-            if file_mtime_before(&file.mtime, since) {
-                continue;
-            }
-            let Ok(bytes) = fs::read(&file.path) else {
-                warn_unreadable_usage_file(&file.path);
-                continue;
-            };
-            let Ok(val) = serde_json::from_slice::<Value>(&bytes) else {
-                continue;
-            };
-            let stem = file.path.file_stem().and_then(|s| s.to_str());
-            if let Some(entry) =
-                parse_opencode_message_json(&val, stem, Some(file_modified_utc(&file.path)))
-            {
-                entries.push(entry);
-            }
-        }
+        json_files.extend(files.into_iter().filter(|file| !file_mtime_before(&file.mtime, since)));
     }
+
+    let mut guard = OPENCODE_JSON_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let cache = guard.get_or_insert_with(|| UsageFileCache::with_heap_bytes(UsageEntry::heap_bytes));
+    let mut scanned_paths = HashSet::new();
+    for file in &json_files {
+        scanned_paths.insert(file.path.to_string_lossy().to_string());
+        let cached = cache.get_or_parse(&file.path, file.size, file.mtime, || {
+            parse_opencode_json_file(&file.path)
+        });
+        entries.extend(cached.iter().cloned());
+    }
+    cache.finish_scan(
+        &scanned_paths,
+        |mtime| !file_mtime_before(mtime, since),
+        USAGE_FILE_CACHE_MAX_FILES,
+    );
+    drop(guard);
 
     aggregate_entries(&entries, since, pricing)
 }
@@ -787,8 +902,10 @@ fn parse_amp_thread_file(path: &Path) -> Vec<UsageEntry> {
                 model,
                 tokens,
                 carried_cost: None,
+                source_id: None,
             });
         }
+        assign_entry_source(&mut out, path);
         return out;
     }
 
@@ -827,8 +944,10 @@ fn parse_amp_thread_file(path: &Path) -> Vec<UsageEntry> {
             model,
             tokens,
             carried_cost: None,
+            source_id: None,
         });
     }
+    assign_entry_source(&mut out, path);
     out
 }
 
@@ -843,14 +962,46 @@ pub(crate) fn scan_amp(
     }
     cap_log_files_by_mtime(&mut files, |f| f.mtime, |f| f.size);
 
-    let mut entries = Vec::new();
-    for file in files {
+    let result_key = scan_result_key(
+        since,
+        pricing,
+        files.iter().filter(|file| !file_mtime_before(&file.mtime, since)).map(|file| {
+            usage_scan_file_token(&file.path, file.size, file.mtime)
+        }),
+    );
+    if let Some(rows) = ScanResultCache::lookup(&AMP_SCAN_RESULT_CACHE, &result_key) {
+        return rows;
+    }
+
+    let mut cached_entry_files = Vec::new();
+    let mut guard = AMP_THREAD_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let cache = guard.get_or_insert_with(|| UsageFileCache::with_heap_bytes(UsageEntry::heap_bytes));
+    let mut scanned_paths = HashSet::new();
+    for file in &files {
         if file_mtime_before(&file.mtime, since) {
             continue;
         }
-        entries.extend(parse_amp_thread_file(&file.path));
+        scanned_paths.insert(file.path.to_string_lossy().to_string());
+        let cached = cache.get_or_parse(&file.path, file.size, file.mtime, || {
+            parse_amp_thread_file(&file.path)
+        });
+        cached_entry_files.push(cached);
     }
-    aggregate_entries(&entries, since, pricing)
+    cache.finish_scan(
+        &scanned_paths,
+        |mtime| !file_mtime_before(mtime, since),
+        USAGE_FILE_CACHE_MAX_FILES,
+    );
+    drop(guard);
+    let rows = aggregate_entries(
+        cached_entry_files.iter().flat_map(|entries| entries.iter()),
+        since,
+        pricing,
+    );
+    ScanResultCache::store(&AMP_SCAN_RESULT_CACHE, result_key, &rows);
+    rows
 }
 
 // ---------------------------------------------------------------------------
@@ -909,29 +1060,29 @@ fn parse_kimi_wire_file(path: &Path, default_model: &str) -> Vec<UsageEntry> {
     let reader = BufReader::new(file);
     let mut out = Vec::new();
 
-    for line in reader.lines().map_while(Result::ok) {
-        if !line.contains("\"token_usage\"") && !line.contains("\"usage.record\"") {
-            continue;
+    let _ = for_each_line(reader, |line| {
+        if !contains_bytes(line, br#""token_usage""#) && !contains_bytes(line, br#""usage.record""#) {
+            return;
         }
-        let Ok(val) = serde_json::from_str::<Value>(&line) else {
-            continue;
+        let Ok(val) = serde_json::from_slice::<Value>(line) else {
+            return;
         };
         let line_type = val.get("type").and_then(Value::as_str);
 
         if line_type == Some("usage.record") {
             // New Kimi Code format: only aggregate turn-level records (session records are cumulative).
             if val.get("usageScope").and_then(Value::as_str) != Some("turn") {
-                continue;
+                return;
             }
             let Some(usage) = val.get("usage") else {
-                continue;
+                return;
             };
             let input = json_u64(usage.get("inputOther"));
             let output = json_u64(usage.get("output"));
             let cw = json_u64(usage.get("inputCacheCreation"));
             let cr = json_u64(usage.get("inputCacheRead"));
             let Some(tokens) = build_tokens(input, output, cw, cr, 0, 0) else {
-                continue;
+                return;
             };
             let ts = parse_timestamp_value(val.get("time")).unwrap_or(fallback_ts);
             let raw_model = json_non_empty_str(val.get("model"))
@@ -946,20 +1097,21 @@ fn parse_kimi_wire_file(path: &Path, default_model: &str) -> Vec<UsageEntry> {
                 model,
                 tokens,
                 carried_cost: None,
+                source_id: None,
             });
-            continue;
+            return;
         }
 
         if line_type == Some("metadata") {
-            continue;
+            return;
         }
 
         // Old Kimi format: message.payload.token_usage
         let Some(payload) = val.get("message").and_then(|m| m.get("payload")) else {
-            continue;
+            return;
         };
         let Some(usage) = payload.get("token_usage") else {
-            continue;
+            return;
         };
         let input = json_u64(usage.get("input_other"));
         let output = json_u64(usage.get("output"));
@@ -967,7 +1119,7 @@ fn parse_kimi_wire_file(path: &Path, default_model: &str) -> Vec<UsageEntry> {
         let cr = json_u64(usage.get("input_cache_read"));
         let total = json_u64(usage.get("total"));
         let Some(tokens) = build_tokens(input, output, cw, cr, 0, total) else {
-            continue;
+            return;
         };
         let ts = parse_timestamp_value(val.get("timestamp")).unwrap_or(fallback_ts);
         let dedup_id = json_non_empty_str(payload.get("message_id"));
@@ -977,8 +1129,10 @@ fn parse_kimi_wire_file(path: &Path, default_model: &str) -> Vec<UsageEntry> {
             model: default_model.to_string(),
             tokens,
             carried_cost: None,
+            source_id: None,
         });
-    }
+    });
+    assign_entry_source(&mut out, path);
     out
 }
 
@@ -1001,14 +1155,52 @@ pub(crate) fn scan_kimi(
     }
     cap_log_files_by_mtime(&mut files_with_model, |x| x.0.mtime, |x| x.0.size);
 
-    let mut entries = Vec::new();
-    for (file, default_model) in files_with_model {
+    let result_key = scan_result_key(
+        since,
+        pricing,
+        files_with_model
+            .iter()
+            .filter(|(file, _)| !file_mtime_before(&file.mtime, since))
+            .map(|(file, default_model)| format!(
+                "{}=>{}",
+                usage_scan_file_token(&file.path, file.size, file.mtime),
+                default_model
+            )),
+    );
+    if let Some(rows) = ScanResultCache::lookup(&KIMI_SCAN_RESULT_CACHE, &result_key) {
+        return rows;
+    }
+
+    let mut cached_entry_files = Vec::new();
+    let mut guard = KIMI_WIRE_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let cache = guard.get_or_insert_with(|| UsageFileCache::with_heap_bytes(UsageEntry::heap_bytes));
+    let mut scanned_keys = HashSet::new();
+    for (file, default_model) in &files_with_model {
         if file_mtime_before(&file.mtime, since) {
             continue;
         }
-        entries.extend(parse_kimi_wire_file(&file.path, &default_model));
+        let key = format!("{}\u{1f}{}", file.path.to_string_lossy(), default_model);
+        scanned_keys.insert(key.clone());
+        let cached = cache.get_or_parse_with_key(key, &file.path, file.size, file.mtime, || {
+            parse_kimi_wire_file(&file.path, default_model)
+        });
+        cached_entry_files.push(cached);
     }
-    aggregate_entries(&entries, since, pricing)
+    cache.finish_scan(
+        &scanned_keys,
+        |mtime| !file_mtime_before(mtime, since),
+        USAGE_FILE_CACHE_MAX_FILES,
+    );
+    drop(guard);
+    let rows = aggregate_entries(
+        cached_entry_files.iter().flat_map(|entries| entries.iter()),
+        since,
+        pricing,
+    );
+    ScanResultCache::store(&KIMI_SCAN_RESULT_CACHE, result_key, &rows);
+    rows
 }
 
 // ---------------------------------------------------------------------------
@@ -1089,6 +1281,7 @@ fn copilot_sources() -> CopilotSources {
     }
 }
 
+#[derive(Clone)]
 struct CopilotSessionParsed {
     session_id: String,
     usage_records: Vec<UsageEntry>,
@@ -1096,6 +1289,26 @@ struct CopilotSessionParsed {
     service_request_ids: HashSet<String>,
     /// Latest `session.shutdown` timestamp and entries (cumulative per model).
     latest_shutdown: Option<(DateTime<Utc>, Vec<UsageEntry>)>,
+}
+
+impl CopilotSessionParsed {
+    fn heap_bytes(&self) -> usize {
+        fn usage_bytes(rows: &Vec<UsageEntry>) -> usize {
+            rows.capacity() * std::mem::size_of::<UsageEntry>()
+                + rows.iter().map(UsageEntry::heap_bytes).sum::<usize>()
+        }
+
+        fn id_bytes(ids: &HashSet<String>) -> usize {
+            ids.capacity() * std::mem::size_of::<String>()
+                + ids.iter().map(String::capacity).sum::<usize>()
+        }
+
+        self.session_id.capacity()
+            + usage_bytes(&self.usage_records)
+            + id_bytes(&self.response_ids)
+            + id_bytes(&self.service_request_ids)
+            + self.latest_shutdown.as_ref().map_or(0, |(_, rows)| usage_bytes(rows))
+    }
 }
 
 fn parse_copilot_session_file(path: &Path) -> CopilotSessionParsed {
@@ -1120,15 +1333,15 @@ fn parse_copilot_session_file(path: &Path) -> CopilotSessionParsed {
     };
     let reader = BufReader::new(file);
 
-    for line in reader.lines().map_while(Result::ok) {
-        if !line.contains("\"session.") {
-            continue;
+    let _ = for_each_line(reader, |line| {
+        if !contains_bytes(line, br#""session."#) {
+            return;
         }
-        let Ok(val) = serde_json::from_str::<Value>(&line) else {
-            continue;
+        let Ok(val) = serde_json::from_slice::<Value>(line) else {
+            return;
         };
         let Some(event_type) = val.get("type").and_then(Value::as_str) else {
-            continue;
+            return;
         };
         let data = val.get("data");
 
@@ -1140,10 +1353,10 @@ fn parse_copilot_session_file(path: &Path) -> CopilotSessionParsed {
             }
             "session.usage_record" => {
                 let Some(ts) = parse_timestamp_value(val.get("timestamp")) else {
-                    continue;
+                    return;
                 };
                 let Some(usage) = data.and_then(|d| d.get("usage")) else {
-                    continue;
+                    return;
                 };
                 let model = json_non_empty_str(usage.get("model"))
                     .unwrap_or_else(|| "unknown".to_string());
@@ -1153,7 +1366,7 @@ fn parse_copilot_session_file(path: &Path) -> CopilotSessionParsed {
                 let cw = json_u64(usage.get("cacheWriteTokens"));
                 let reasoning = json_u64(usage.get("reasoningTokens"));
                 let Some(tokens) = build_tokens(input, output, cw, cr, reasoning, 0) else {
-                    continue;
+                    return;
                 };
 
                 if let Some(rid) = json_non_empty_str(usage.get("apiCallId")) {
@@ -1175,17 +1388,18 @@ fn parse_copilot_session_file(path: &Path) -> CopilotSessionParsed {
                     model,
                     tokens,
                     carried_cost: None,
+                    source_id: None,
                 });
             }
             "session.shutdown" => {
                 let Some(ts) = parse_timestamp_value(val.get("timestamp")) else {
-                    continue;
+                    return;
                 };
                 let Some(metrics) = data
                     .and_then(|d| d.get("modelMetrics"))
                     .and_then(Value::as_object)
                 else {
-                    continue;
+                    return;
                 };
                 let mut shutdown_entries = Vec::new();
                 for (model_name, metric_val) in metrics {
@@ -1206,6 +1420,7 @@ fn parse_copilot_session_file(path: &Path) -> CopilotSessionParsed {
                         model: model_name.clone(),
                         tokens,
                         carried_cost: None,
+                        source_id: None,
                     });
                 }
                 if !shutdown_entries.is_empty() {
@@ -1220,17 +1435,38 @@ fn parse_copilot_session_file(path: &Path) -> CopilotSessionParsed {
             }
             _ => {}
         }
-    }
+    });
 
+    let source: std::sync::Arc<str> = path.to_string_lossy().into();
+    for entry in &mut parsed.usage_records {
+        entry.source_id = Some(source.clone());
+    }
+    if let Some((_, entries)) = &mut parsed.latest_shutdown {
+        for entry in entries {
+            entry.source_id = Some(source.clone());
+        }
+    }
     parsed
 }
 
-fn parse_copilot_otel_file(
-    path: &Path,
-    covered_response_ids: &HashSet<String>,
-    covered_service_request_ids: &HashSet<String>,
-    shutdown_cutoffs: &HashMap<String, DateTime<Utc>>,
-) -> Vec<UsageEntry> {
+#[derive(Clone)]
+struct CopilotOtelCandidate {
+    entry: UsageEntry,
+    response_id: Option<String>,
+    service_request_id: Option<String>,
+    conversation_id: Option<String>,
+}
+
+impl CopilotOtelCandidate {
+    fn heap_bytes(&self) -> usize {
+        self.entry.heap_bytes()
+            + self.response_id.as_ref().map_or(0, String::capacity)
+            + self.service_request_id.as_ref().map_or(0, String::capacity)
+            + self.conversation_id.as_ref().map_or(0, String::capacity)
+    }
+}
+
+fn parse_copilot_otel_file(path: &Path) -> Vec<CopilotOtelCandidate> {
     let Ok(file) = fs::File::open(path) else {
         warn_unreadable_usage_file(path);
         return Vec::new();
@@ -1238,35 +1474,28 @@ fn parse_copilot_otel_file(
     let reader = BufReader::new(file);
     let mut out = Vec::new();
 
-    for line in reader.lines().map_while(Result::ok) {
-        if !line.contains("gen_ai.usage.") {
-            continue;
+    let _ = for_each_line(reader, |line| {
+        if !contains_bytes(line, b"gen_ai.usage.") {
+            return;
         }
-        let Ok(val) = serde_json::from_str::<Value>(&line) else {
-            continue;
+        let Ok(val) = serde_json::from_slice::<Value>(line) else {
+            return;
         };
         let Some(attrs) = val.get("attributes").and_then(Value::as_object) else {
-            continue;
+            return;
         };
         if attrs
             .get("gen_ai.operation.name")
             .and_then(Value::as_str)
             .is_some_and(|op| op != "chat")
         {
-            continue;
+            return;
         }
 
-        // Skip spans already recorded by `session.usage_record`
-        if let Some(rid) = json_non_empty_str(attrs.get("gen_ai.response.id")) {
-            if covered_response_ids.contains(&rid) {
-                continue;
-            }
-        }
-        if let Some(srid) = json_non_empty_str(attrs.get("github.copilot.service_request_id")) {
-            if covered_service_request_ids.contains(&srid) {
-                continue;
-            }
-        }
+        let response_id = json_non_empty_str(attrs.get("gen_ai.response.id"));
+        let service_request_id =
+            json_non_empty_str(attrs.get("github.copilot.service_request_id"));
+        let conversation_id = json_non_empty_str(attrs.get("gen_ai.conversation.id"));
 
         let Some(ts) = parse_timestamp_value(val.get("endTime"))
             .or_else(|| parse_timestamp_value(val.get("startTime")))
@@ -1276,17 +1505,8 @@ fn parse_copilot_otel_file(
             .or_else(|| parse_timestamp_value(val.get("_hrTime")))
             .or_else(|| parse_timestamp_value(val.get("timeUnixNano")))
         else {
-            continue;
+            return;
         };
-
-        // Skip spans already covered by an earlier/equal `session.shutdown` snapshot for the same session.
-        if let Some(conv_id) = json_non_empty_str(attrs.get("gen_ai.conversation.id")) {
-            if let Some(cutoff) = shutdown_cutoffs.get(&conv_id) {
-                if ts <= *cutoff {
-                    continue;
-                }
-            }
-        }
 
         let model = json_non_empty_str(attrs.get("gen_ai.response.model"))
             .or_else(|| json_non_empty_str(attrs.get("gen_ai.request.model")))
@@ -1299,20 +1519,30 @@ fn parse_copilot_otel_file(
             .max(json_u64(attrs.get("gen_ai.usage.cache_creation_input_tokens")));
         let reasoning = json_u64(attrs.get("gen_ai.usage.reasoning_tokens"));
         let Some(tokens) = build_tokens(input, output, cw, cr, reasoning, 0) else {
-            continue;
+            return;
         };
 
-        let dedup_id = json_non_empty_str(attrs.get("gen_ai.response.id"))
+        let dedup_id = response_id
+            .clone()
             .or_else(|| json_non_empty_str(val.get("spanId")))
             .map(|id| format!("copilot:otel:{id}"));
 
-        out.push(UsageEntry {
-            dedup_id,
-            timestamp: ts,
-            model,
-            tokens,
-            carried_cost: None,
+        out.push(CopilotOtelCandidate {
+            entry: UsageEntry {
+                dedup_id,
+                timestamp: ts,
+                model,
+                tokens,
+                carried_cost: None,
+                source_id: None,
+            },
+            response_id,
+            service_request_id,
+            conversation_id,
         });
+    });
+    for candidate in &mut out {
+        candidate.entry.source_id = Some(path.to_string_lossy().into());
     }
     out
 }
@@ -1322,47 +1552,130 @@ pub(crate) fn scan_copilot(
     since: DateTime<Utc>,
     pricing: &ModelPricing,
 ) -> Vec<DailyUsageRow> {
-    let mut entries = Vec::new();
+    let result_key = scan_result_key(
+        since,
+        pricing,
+        sources
+            .session_files
+            .iter()
+            .filter(|file| !file_mtime_before(&file.mtime, since))
+            .map(|file| format!("s:{}", usage_scan_file_token(&file.path, file.size, file.mtime)))
+            .chain(
+                sources
+                    .otel_files
+                    .iter()
+                    .filter(|file| !file_mtime_before(&file.mtime, since))
+                    .map(|file| format!("o:{}", usage_scan_file_token(&file.path, file.size, file.mtime))),
+            ),
+    );
+    if let Some(rows) = ScanResultCache::lookup(&COPILOT_SCAN_RESULT_CACHE, &result_key) {
+        return rows;
+    }
+
+    let mut session_entry_files = Vec::new();
     let mut covered_response_ids = HashSet::new();
     let mut covered_service_request_ids = HashSet::new();
     let mut shutdown_cutoffs: HashMap<String, DateTime<Utc>> = HashMap::new();
 
+    let mut session_guard = COPILOT_SESSION_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let session_cache = session_guard.get_or_insert_with(|| UsageFileCache::with_heap_bytes(CopilotSessionParsed::heap_bytes));
+    let mut scanned_sessions = HashSet::new();
     for file in &sources.session_files {
         if file_mtime_before(&file.mtime, since) {
             continue;
         }
-        let parsed = parse_copilot_session_file(&file.path);
-        covered_response_ids.extend(parsed.response_ids);
-        covered_service_request_ids.extend(parsed.service_request_ids);
+        scanned_sessions.insert(file.path.to_string_lossy().to_string());
+        let parsed_file = session_cache.get_or_parse(&file.path, file.size, file.mtime, || {
+            vec![parse_copilot_session_file(&file.path)]
+        });
+        let parsed = &parsed_file[0];
+        covered_response_ids.extend(parsed.response_ids.iter().cloned());
+        covered_service_request_ids.extend(parsed.service_request_ids.iter().cloned());
 
-        if !parsed.usage_records.is_empty() {
-            entries.extend(parsed.usage_records);
-        } else if let Some((shutdown_ts, shutdown_entries)) = parsed.latest_shutdown {
-            shutdown_cutoffs
-                .entry(parsed.session_id)
-                .and_modify(|prev| {
-                    if shutdown_ts > *prev {
-                        *prev = shutdown_ts;
-                    }
-                })
-                .or_insert(shutdown_ts);
-            entries.extend(shutdown_entries);
+        if parsed.usage_records.is_empty() {
+            if let Some((shutdown_ts, _)) = &parsed.latest_shutdown {
+                shutdown_cutoffs
+                    .entry(parsed.session_id.clone())
+                    .and_modify(|prev| {
+                        if *shutdown_ts > *prev {
+                            *prev = *shutdown_ts;
+                        }
+                    })
+                    .or_insert(*shutdown_ts);
+            }
         }
+        session_entry_files.push(parsed_file);
     }
+    session_cache.finish_scan(
+        &scanned_sessions,
+        |mtime| !file_mtime_before(mtime, since),
+        USAGE_FILE_CACHE_MAX_FILES,
+    );
+    drop(session_guard);
 
+    let mut otel_entry_files = Vec::new();
+    let mut otel_guard = COPILOT_OTEL_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let otel_cache = otel_guard.get_or_insert_with(|| UsageFileCache::with_heap_bytes(CopilotOtelCandidate::heap_bytes));
+    let mut scanned_otel = HashSet::new();
     for file in &sources.otel_files {
         if file_mtime_before(&file.mtime, since) {
             continue;
         }
-        entries.extend(parse_copilot_otel_file(
-            &file.path,
-            &covered_response_ids,
-            &covered_service_request_ids,
-            &shutdown_cutoffs,
-        ));
+        scanned_otel.insert(file.path.to_string_lossy().to_string());
+        let candidates = otel_cache.get_or_parse(&file.path, file.size, file.mtime, || {
+            parse_copilot_otel_file(&file.path)
+        });
+        otel_entry_files.push(candidates);
     }
+    otel_cache.finish_scan(
+        &scanned_otel,
+        |mtime| !file_mtime_before(mtime, since),
+        USAGE_FILE_CACHE_MAX_FILES,
+    );
+    drop(otel_guard);
 
-    aggregate_entries(&entries, since, pricing)
+    let session_entries = session_entry_files.iter().flat_map(|parsed| {
+        let parsed = &parsed[0];
+        let entries: &[UsageEntry] = if !parsed.usage_records.is_empty() {
+            &parsed.usage_records
+        } else {
+            parsed
+                .latest_shutdown
+                .as_ref()
+                .map(|(_, entries)| entries.as_slice())
+                .unwrap_or(&[])
+        };
+        entries.iter()
+    });
+    let otel_entries = otel_entry_files
+        .iter()
+        .flat_map(|candidates| candidates.iter())
+        .filter_map(|candidate| {
+            if candidate
+                .response_id
+                .as_ref()
+                .is_some_and(|rid| covered_response_ids.contains(rid))
+                || candidate
+                    .service_request_id
+                    .as_ref()
+                    .is_some_and(|srid| covered_service_request_ids.contains(srid))
+                || candidate
+                    .conversation_id
+                    .as_ref()
+                    .and_then(|conv_id| shutdown_cutoffs.get(conv_id))
+                    .is_some_and(|cutoff| candidate.entry.timestamp <= *cutoff)
+            {
+                return None;
+            }
+            Some(&candidate.entry)
+        });
+    let rows = aggregate_entries(session_entries.chain(otel_entries), since, pricing);
+    ScanResultCache::store(&COPILOT_SCAN_RESULT_CACHE, result_key, &rows);
+    rows
 }
 
 #[cfg(test)]
@@ -1528,6 +1841,58 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "local performance measurement only"]
+    fn amp_cached_scan_benchmark() {
+        let dir = temp_dir("amp-bench");
+        let threads = dir.join("threads");
+        fs::create_dir_all(&threads).unwrap();
+        let now_iso = Utc::now().to_rfc3339();
+        for file_index in 0..12 {
+            let events: Vec<_> = (0..600)
+                .map(|event_index| {
+                    serde_json::json!({
+                        "id": format!("ev-{file_index}-{event_index}"),
+                        "timestamp": now_iso,
+                        "model": "claude-sonnet-4-20250514",
+                        "toMessageId": event_index,
+                        "tokens": { "input": 200, "output": 100 }
+                    })
+                })
+                .collect();
+            let thread = serde_json::json!({
+                "id": format!("thread-{file_index}"),
+                "messages": [],
+                "usageLedger": { "events": events }
+            });
+            fs::write(
+                threads.join(format!("t{file_index}.json")),
+                thread.to_string(),
+            )
+            .unwrap();
+        }
+
+        let roots = vec![dir.clone()];
+        let since = since_local_midnight(7);
+        let pricing = default_pricing();
+        let cold_start = std::time::Instant::now();
+        let cold_rows = scan_amp(&roots, since, &pricing);
+        let cold = cold_start.elapsed();
+        let warm_start = std::time::Instant::now();
+        let warm_rows = scan_amp(&roots, since, &pricing);
+        let warm = warm_start.elapsed();
+        println!(
+            "amp scan cold={cold:?} warm={warm:?} reduction={:.1}%",
+            (1.0 - warm.as_secs_f64() / cold.as_secs_f64().max(f64::EPSILON)) * 100.0
+        );
+        assert_eq!(cold_rows.len(), warm_rows.len());
+        assert_eq!(
+            cold_rows.iter().map(|row| row.total_tokens).sum::<i32>(),
+            warm_rows.iter().map(|row| row.total_tokens).sum::<i32>()
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn kimi_scans_old_and_new_wire_jsonl_formats() {
         let dir = temp_dir("kimi");
         fs::write(
@@ -1603,6 +1968,85 @@ mod tests {
         assert_eq!(rows[0].cache_read_tokens, 35);
         assert_eq!(rows[0].total_tokens, 470);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn kimi_auto_fingerprint_dedups_identical_rows_across_overlapping_files() {
+        let dir = temp_dir("kimi-overlap");
+        fs::write(dir.join("config.json"), r#"{"model":"kimi-k2-0905-preview"}"#).unwrap();
+        let now_ms = Utc::now().timestamp_millis();
+        let line = serde_json::json!({
+            "type": "usage.record",
+            "usageScope": "turn",
+            "model": "kimi-k2-0905-preview",
+            "time": now_ms,
+            "usage": { "inputOther": 200, "output": 80 }
+        }).to_string();
+        for name in ["one", "two"] {
+            let session = dir.join("sessions").join("group").join(name);
+            fs::create_dir_all(&session).unwrap();
+            fs::write(session.join("wire.jsonl"), format!("{line}
+")).unwrap();
+        }
+        let rows = scan_kimi(&[dir.clone()], since_local_midnight(7), default_pricing());
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].input_tokens, 200);
+        assert_eq!(rows[0].output_tokens, 80);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn opencode_simulated_mixed_scale_db_scans_recent_rows_once() {
+        let dir = temp_dir("opencode-mixed-scale");
+        let db_path = dir.join("opencode.db");
+        let conn = Connection::open(&db_path).expect("open sqlite");
+        conn.execute(
+            "CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT)",
+            [],
+        )
+        .expect("create table");
+        let now_ms = Utc::now().timestamp_millis();
+        for index in 0..250 {
+            let legacy_seconds = 1_600_000_000 + index;
+            conn.execute(
+                "INSERT INTO message (id, session_id, time_created, data) VALUES (?1, 's', ?2, '{}')",
+                rusqlite::params![format!("old-{index}"), legacy_seconds],
+            )
+            .unwrap();
+        }
+        for index in 0..100 {
+            let msg = serde_json::json!({
+                "id": format!("new-{index}"),
+                "modelID": "gpt-5",
+                "time": { "created": now_ms },
+                "tokens": { "input": 10, "output": 2 }
+            });
+            conn.execute(
+                "INSERT INTO message (id, session_id, time_created, data) VALUES (?1, 's', ?2, ?3)",
+                rusqlite::params![format!("new-{index}"), now_ms, msg.to_string()],
+            )
+            .unwrap();
+        }
+        let now_seconds = Utc::now().timestamp();
+        let seconds_msg = serde_json::json!({
+            "id": "current-seconds",
+            "modelID": "gpt-5",
+            "time": { "created": now_seconds },
+            "tokens": { "input": 10, "output": 2 }
+        });
+        conn.execute(
+            "INSERT INTO message (id, session_id, time_created, data) VALUES ('current-seconds', 's', ?1, ?2)",
+            rusqlite::params![now_seconds, seconds_msg.to_string()],
+        )
+        .unwrap();
+        drop(conn);
+
+        let rows = scan_opencode(&[dir.clone()], since_local_midnight(1), default_pricing());
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].input_tokens, 1010);
+        assert_eq!(rows[0].output_tokens, 202);
+        assert_eq!(rows[0].total_tokens, 1212);
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -4253,6 +4253,7 @@ dependencies = [
  "keyring",
  "libc",
  "log",
+ "memchr",
  "pbkdf2",
  "regex-lite",
  "reqwest",

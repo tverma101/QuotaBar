@@ -5,7 +5,7 @@ import { TrayIcon } from "@tauri-apps/api/tray"
 import type { PluginMeta } from "@/lib/plugin-types"
 import type { DisplayMode, MenubarIconStyle, PluginSettings } from "@/lib/settings"
 import { getEnabledPluginIds, getProviderInstanceMeta } from "@/lib/settings"
-import { resolveTrayBarsForLayout } from "@/lib/modern-tray-bars"
+import { resolveTrayReadout } from "@/lib/modern-tray-bars"
 import { parseMetricId } from "@/lib/metric-id"
 
 import {
@@ -331,7 +331,7 @@ export function useTrayIcon({
       })
       if (trayProviderId) lastTrayProviderIdRef.current = trayProviderId
 
-      const barsForPreview = resolveTrayBarsForLayout({
+      const { barsForPreview, providerBars, tooltipBars } = resolveTrayReadout({
         uiLayout: uiLayoutRef.current,
         pinnedMetricIds: pinnedMetricIdsRef.current,
         pluginsMeta: pluginsMetaRef.current,
@@ -339,22 +339,7 @@ export function useTrayIcon({
         pluginStates: pluginStatesRef.current,
         displayMode: displayModeRef.current,
         preferWeeklyLimit: preferMenubarWeeklyLimitRef.current,
-        maxBars: 4,
-      })
-
-      const providerBars = trayProviderId
-        ? resolveTrayBarsForLayout({
-            uiLayout: uiLayoutRef.current,
-            pinnedMetricIds: pinnedMetricIdsRef.current,
-            pluginsMeta: pluginsMetaRef.current,
-            pluginSettings: currentSettings,
-            pluginStates: pluginStatesRef.current,
-            displayMode: displayModeRef.current,
-            preferWeeklyLimit: preferMenubarWeeklyLimitRef.current,
-            maxBars: 1,
-            pluginId: trayProviderId,
-          })
-        : []
+      }, trayProviderId)
 
       const providerMeta = trayProviderId
         ? getProviderInstanceMeta(trayProviderId, currentSettings, pluginsMetaRef.current)
@@ -388,16 +373,6 @@ export function useTrayIcon({
         isSameTraySettingsPreview(prev, nextPreview) ? prev : nextPreview
       )
 
-      const tooltipBars = resolveTrayBarsForLayout({
-        uiLayout: uiLayoutRef.current,
-        pinnedMetricIds: pinnedMetricIdsRef.current,
-        pluginsMeta: pluginsMetaRef.current,
-        pluginSettings: currentSettings,
-        pluginStates: pluginStatesRef.current,
-        displayMode: displayModeRef.current,
-        preferWeeklyLimit: preferMenubarWeeklyLimitRef.current,
-        maxBars: 20,
-      })
       const baseTooltip = formatTrayTooltip(
         tooltipBars,
         pluginsMetaRef.current,
