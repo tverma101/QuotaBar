@@ -5,7 +5,7 @@
 //! shared engine, and keep a small revision-keyed fold cache so an unchanged database is not
 //! decoded again on every panel-open pass.
 
-mod roots;
+pub(super) mod roots;
 
 use super::proto::{self, GenerationEvent, StepIdentity};
 use crate::accounting::{DailyUsageAccumulator, LogUsageScan};
@@ -253,6 +253,20 @@ impl AntigravityScanner {
     pub fn unload_caches() {
         folds().lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
+
+    /// Silent, local-only setup probe for public builds: true when a conversation database exists
+    /// under a known client root. Lists directories and file names only — no database open, no
+    /// credential read, and no network access.
+    pub fn has_local_history(&self) -> bool {
+        roots::ConversationRoots::discover(&self.home)
+            .directories
+            .iter()
+            .any(|dir| {
+                database_files(dir)
+                    .map(|paths| !paths.is_empty())
+                    .unwrap_or(false)
+            })
+    }
 }
 
 #[derive(Hash, PartialEq, Eq)]
@@ -295,7 +309,7 @@ fn database_files(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
-fn open_readonly(path: &Path) -> Result<(Connection, bool), rusqlite::Error> {
+pub(super) fn open_readonly(path: &Path) -> Result<(Connection, bool), rusqlite::Error> {
     match Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY) {
         Ok(connection) => Ok((connection, false)),
         Err(error) => {

@@ -15,26 +15,36 @@ final class RustAntigravityProvider: ProviderRuntime {
     private static let usageSourceNote = "From your Antigravity conversations"
 
     var widgetDescriptors: [WidgetDescriptor] {
-        [
+        let history = WidgetDescriptor.usageTrend(provider: provider)
+            .exportingHistory(
+                scope: .machineLocal,
+                estimatedCost: true,
+                sourceNote: Self.usageSourceNote
+            )
+        // Match the Swift oracle: a build that cannot read live limits offers no limit rows.
+        guard AntigravityQuotaAccess.current.readsLiveQuota else {
+            return [history] + WidgetDescriptor.spendTiles(provider: provider)
+        }
+        return [
             .percent(id: AntigravityMetric.geminiID, provider: provider, title: AntigravityMetric.sessionLabel, sessionStartSignal: .zeroUsage)
-                .exportingLimit("geminiSession", unit: "percent"),
+                .exportingLimit("geminiSession", unit: "percent")
+                .showingFractionalPercentAtEdges(),
             .percent(id: AntigravityMetric.geminiWeeklyID, provider: provider, title: AntigravityMetric.weeklyLabel)
-                .exportingLimit("geminiWeekly", unit: "percent"),
+                .exportingLimit("geminiWeekly", unit: "percent")
+                .showingFractionalPercentAtEdges(),
             .percent(id: AntigravityMetric.argonWeeklyID, provider: provider, title: AntigravityMetric.argonWeeklyLabel)
                 .exportingLimit("argonWeekly", unit: "percent")
-                .hidingWhenEmpty(),
+                .hidingWhenEmpty()
+                .showingFractionalPercentAtEdges(),
             .percent(id: AntigravityMetric.claudeID, provider: provider, title: AntigravityMetric.claudeLabel, sessionStartSignal: .zeroUsage)
                 .exportingLimit("nonGeminiSession", unit: "percent")
-                .hidingWhenEmpty(),
+                .hidingWhenEmpty()
+                .showingFractionalPercentAtEdges(),
             .percent(id: AntigravityMetric.claudeWeeklyID, provider: provider, title: AntigravityMetric.claudeWeeklyLabel)
                 .exportingLimit("nonGeminiWeekly", unit: "percent")
-                .hidingWhenEmpty(),
-            .usageTrend(provider: provider)
-                .exportingHistory(
-                    scope: .machineLocal,
-                    estimatedCost: true,
-                    sourceNote: Self.usageSourceNote
-                )
+                .hidingWhenEmpty()
+                .showingFractionalPercentAtEdges(),
+            history
         ] + WidgetDescriptor.spendTiles(provider: provider)
     }
 

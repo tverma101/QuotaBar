@@ -139,6 +139,35 @@ pub(super) fn dispatch(engine: &Engine, method: &str, params: Value) -> Result<V
             engine.finish_token(p.request_id);
             serde_json::to_value(reply).map_err(|e| e.to_string())
         }
+        "generationSpeedScan" => {
+            let p: GenerationSpeedScanParams = from_params(params)?;
+            let request = crate::generation_speed::ScanRequest {
+                zcode_path: p.zcode_path,
+                antigravity_home: p.antigravity_home,
+                now_ms: p.now_ms,
+                calendar: p.calendar,
+            };
+            let mut cancel = CancelToken::new();
+            engine.register_token(p.request_id, &mut cancel);
+            let scan = crate::generation_speed::scan_report(&request, &cancel);
+            engine.finish_token(p.request_id);
+            match scan {
+                Ok(report) => serde_json::to_value(report).map_err(|e| e.to_string()),
+                Err(_) => Err("cancelled".into()),
+            }
+        }
+        "generationSpeedAggregate" => {
+            let p: GenerationSpeedAggregateParams = from_params(params)?;
+            let report = crate::generation_speed::aggregate_report(
+                &p.zcode_samples,
+                &p.antigravity_samples,
+                &p.calendar,
+                p.now_ms,
+                &p.unavailable,
+                &p.unsupported,
+            )?;
+            serde_json::to_value(report).map_err(|e| e.to_string())
+        }
         "unloadCaches" => {
             if let Some(pricing) = crate::pricing::shared_if_initialized() {
                 pricing.clear_caches();
@@ -282,6 +311,33 @@ struct ResetClaimParams {
     request_id: Option<u64>,
     #[serde(default)]
     now: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GenerationSpeedScanParams {
+    zcode_path: String,
+    #[serde(default)]
+    antigravity_home: Option<String>,
+    now_ms: i64,
+    calendar: crate::generation_speed::CalendarInput,
+    #[serde(default)]
+    request_id: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GenerationSpeedAggregateParams {
+    #[serde(default)]
+    zcode_samples: Vec<crate::generation_speed::SpeedSample>,
+    #[serde(default)]
+    antigravity_samples: Vec<crate::generation_speed::SpeedSample>,
+    now_ms: i64,
+    calendar: crate::generation_speed::CalendarInput,
+    #[serde(default)]
+    unavailable: Vec<String>,
+    #[serde(default)]
+    unsupported: Vec<String>,
 }
 
 #[derive(Deserialize)]

@@ -435,7 +435,8 @@ final class AntigravityProviderTests: XCTestCase {
                 ),
                 usageClient: AntigravityUsageClient(lsHTTP: http, http: http),
                 discovery: LanguageServerDiscovery(processRunner: LocalCredentialProcessRunner(command: command)),
-                dbUsageScanner: AntigravityDbUsageScanner(conversationsDirectory: { "/nonexistent-antigravity-tests" })
+                dbUsageScanner: AntigravityDbUsageScanner(conversationsDirectory: { "/nonexistent-antigravity-tests" }),
+                quotaAccess: .ownerBuild
             )
             let detected = await provider.hasLocalCredentials()
             XCTAssertFalse(detected, "a non-native process is not the app: \(command)")
@@ -488,7 +489,8 @@ final class AntigravityProviderTests: XCTestCase {
             ),
             usageClient: AntigravityUsageClient(lsHTTP: routing, http: routing),
             discovery: LanguageServerDiscovery(processRunner: EmptyProcessRunner()),
-            dbUsageScanner: AntigravityDbUsageScanner(conversationsDirectory: { "/nonexistent-antigravity-tests" })
+            dbUsageScanner: AntigravityDbUsageScanner(conversationsDirectory: { "/nonexistent-antigravity-tests" }),
+            quotaAccess: .ownerBuild
         )
         let detected = await provider.hasLocalCredentials()
         XCTAssertTrue(detected, "a saved sign-in counts as local credentials")
@@ -531,7 +533,8 @@ final class AntigravityProviderTests: XCTestCase {
             ),
             usageClient: AntigravityUsageClient(lsHTTP: http, http: http),
             discovery: LanguageServerDiscovery(processRunner: EmptyProcessRunner()),
-            dbUsageScanner: AntigravityDbUsageScanner(conversationsDirectory: { "/nonexistent-antigravity-tests" })
+            dbUsageScanner: AntigravityDbUsageScanner(conversationsDirectory: { "/nonexistent-antigravity-tests" }),
+            quotaAccess: .ownerBuild
         )
         let snapshot = await provider.refresh()
         XCTAssertEqual(snapshot.errorCategory?.rawValue, "credential_access")
@@ -585,7 +588,8 @@ final class AntigravityProviderTests: XCTestCase {
             ),
             usageClient: AntigravityUsageClient(lsHTTP: routing, http: routing),
             discovery: LanguageServerDiscovery(processRunner: EmptyProcessRunner()),
-            dbUsageScanner: AntigravityDbUsageScanner(conversationsDirectory: { "/nonexistent-antigravity-tests" })
+            dbUsageScanner: AntigravityDbUsageScanner(conversationsDirectory: { "/nonexistent-antigravity-tests" }),
+            quotaAccess: .ownerBuild
         )
         let snapshot = await ProviderRefreshContext.$isManual.withValue(true) {
             await provider.refresh()
@@ -618,7 +622,8 @@ final class AntigravityProviderTests: XCTestCase {
             ),
             usageClient: AntigravityUsageClient(lsHTTP: routing, http: routing),
             discovery: LanguageServerDiscovery(processRunner: LocalCredentialProcessRunner(command: command)),
-            dbUsageScanner: AntigravityDbUsageScanner(conversationsDirectory: { "/nonexistent-antigravity-tests" })
+            dbUsageScanner: AntigravityDbUsageScanner(conversationsDirectory: { "/nonexistent-antigravity-tests" }),
+            quotaAccess: .ownerBuild
         )
         let detected = await provider.hasLocalCredentials()
         XCTAssertTrue(detected)
@@ -1348,7 +1353,8 @@ final class AntigravityProviderTests: XCTestCase {
             authStore: authStore,
             usageClient: AntigravityUsageClient(lsHTTP: routing, http: routing),
             discovery: LanguageServerDiscovery(processRunner: EmptyProcessRunner()),
-            dbUsageScanner: AntigravityDbUsageScanner(conversationsDirectory: { "/nonexistent-antigravity-tests" })
+            dbUsageScanner: AntigravityDbUsageScanner(conversationsDirectory: { "/nonexistent-antigravity-tests" }),
+            quotaAccess: .ownerBuild
         )
 
         let snapshot = await provider.refresh()
@@ -1379,7 +1385,8 @@ final class AntigravityProviderTests: XCTestCase {
             authStore: authStore,
             usageClient: AntigravityUsageClient(lsHTTP: routing, http: routing),
             discovery: LanguageServerDiscovery(processRunner: EmptyProcessRunner()),
-            dbUsageScanner: AntigravityDbUsageScanner(conversationsDirectory: { "/nonexistent-antigravity-tests" })
+            dbUsageScanner: AntigravityDbUsageScanner(conversationsDirectory: { "/nonexistent-antigravity-tests" }),
+            quotaAccess: .ownerBuild
         )
 
         let snapshot = await provider.refresh()

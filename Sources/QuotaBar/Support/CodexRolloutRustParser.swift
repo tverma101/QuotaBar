@@ -121,6 +121,12 @@ enum CodexRolloutRustParser {
             Int(qb_codex_parser_damaged_count(parser))
         }
 
+        /// Whether any line carried malformed token usage (the Swift reference's
+        /// `hasMalformedUsage`/`malformedTokenCounts` signal, exported as a boolean by the FFI).
+        var hasMalformedUsage: Bool {
+            qb_codex_parser_malformed(parser) != 0
+        }
+
         /// Move out the events emitted so far. Valid to call once, after the last line.
         /// Returns nil when the result fails its bounds checks — the caller then re-parses the
         /// file with the Swift implementation. Silently returning an empty array would attribute

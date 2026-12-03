@@ -310,6 +310,85 @@ enum RustEngine {
         }
     }
 
+    /// Full local Generation Speed scan and report. The engine scans ZCode and Antigravity,
+    /// cancels cooperatively, and performs all aggregation; `calendar` carries Foundation's exact
+    /// local-day/DST boundaries.
+    static func generationSpeedScan(
+        zcodePath: String,
+        antigravityHome: URL,
+        now: Date,
+        calendar: GenerationSpeedEngineCalendar
+    ) async throws -> GenerationSpeedReport {
+        prepare()
+        let requestID = requestCounter.next()
+        let calendarObject = try jsonObject(calendar)
+        let reply = await withTaskCancellationHandler {
+            await call([
+                "method": "generationSpeedScan",
+                "params": [
+                    "zcodePath": expandHome(zcodePath),
+                    "antigravityHome": antigravityHome.path,
+                    "nowMs": Int64(now.timeIntervalSince1970 * 1000),
+                    "calendar": calendarObject,
+                    "requestId": requestID,
+                ],
+            ])
+        } onCancel: {
+            _ = qb_engine_cancel(requestID)
+        }
+        if Task.isCancelled { throw CancellationError() }
+        if case .failure(.failed(let message)) = reply, message == "cancelled" {
+            throw CancellationError()
+        }
+        let data = try reply.get()
+        do {
+            return try decoder.decode(OkReply<GenerationSpeedReport>.self, from: data).ok
+        } catch {
+            throw EngineError.failed("Generation Speed report could not be decoded")
+        }
+    }
+
+    /// Pure report aggregation used by regression tests; performs no file, network, or credential I/O.
+    static func generationSpeedAggregate(
+        zcodeSamples: [GenerationSpeedSample],
+        antigravitySamples: [GenerationSpeedSample],
+        now: Date,
+        calendar input: GenerationSpeedEngineCalendar,
+        unavailable: [GenerationSpeedSource] = [],
+        unsupported: [GenerationSpeedSource] = []
+    ) throws -> GenerationSpeedReport {
+        prepare()
+        func rows(_ samples: [GenerationSpeedSample]) -> [[String: Any]] {
+            samples.map { sample in
+                var row: [String: Any] = [
+                    "finishedMs": Int64(sample.finishedAt.timeIntervalSince1970 * 1000),
+                    // JSON has no NaN/±Infinity spelling. Every non-finite duration is outside the
+                    // accepted 0.2...300s interval, so send an out-of-range finite placeholder.
+                    "seconds": sample.seconds.isFinite ? sample.seconds : 301.0,
+                    "outputTokens": sample.outputTokens,
+                ]
+                if let model = sample.model { row["model"] = model }
+                return row
+            }
+        }
+        return try callSync([
+            "method": "generationSpeedAggregate",
+            "params": [
+                "zcodeSamples": rows(zcodeSamples),
+                "antigravitySamples": rows(antigravitySamples),
+                "nowMs": Int64(now.timeIntervalSince1970 * 1000),
+                "calendar": jsonObject(input),
+                "unavailable": unavailable.map(\.rawValue),
+                "unsupported": unsupported.map(\.rawValue),
+            ],
+        ], as: GenerationSpeedReport.self)
+    }
+
+    private static func jsonObject<Value: Encodable>(_ value: Value) throws -> Any {
+        let data = try JSONEncoder().encode(value)
+        return try JSONSerialization.jsonObject(with: data)
+    }
+
     /// A provider's launch-time cache identity (local state only, no Keychain), or nil when the engine
     /// could not answer.
     static func cacheIdentityKey(providerID: String) -> String? {

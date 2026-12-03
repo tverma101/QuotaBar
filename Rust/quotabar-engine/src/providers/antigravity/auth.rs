@@ -1,18 +1,25 @@
+#![cfg_attr(not(feature = "google-private-access"), allow(dead_code))]
 //! Antigravity credentials (`Providers/Antigravity/AntigravityAuthStore`).
 //!
 //! The app/`agy` CLI store a `go-keyring-base64:` JSON blob in the macOS Keychain (`gemini` /
 //! `antigravity`). QuotaBar never writes that item; refreshed access tokens live in a small
-//! app-owned cache bound to the refresh-token fingerprint.
+//! app-owned cache bound to the refresh-token fingerprint. Public builds omit every
+//! credential-reading method here: see `google-private-access` in Cargo.toml.
 
+#[cfg(feature = "google-private-access")]
 use crate::host::{self, SecureAccount, SecureReadOutcome, SecureReadRequest};
+#[cfg(feature = "google-private-access")]
 use crate::qlog;
 use base64::Engine as _;
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 
+#[cfg(feature = "google-private-access")]
 pub const KEYCHAIN_SERVICE: &str = "gemini";
+#[cfg(feature = "google-private-access")]
 pub const KEYCHAIN_ACCOUNT: &str = "antigravity";
 pub const REFRESH_BUFFER_SECS: f64 = 60.0;
+#[cfg(feature = "google-private-access")]
 pub const UNRESOLVED_CACHE_IDENTITY: &str = "antigravity-unresolved";
 pub(crate) const DERIVED_TOKEN_CACHE_FILE: &str = "native-auth.json";
 
@@ -23,6 +30,7 @@ pub struct KeychainToken {
     pub expiry: Option<f64>,
 }
 
+#[cfg(feature = "google-private-access")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AuthError {
     NotSignedIn,
@@ -32,6 +40,7 @@ pub enum AuthError {
     AuthExpired,
 }
 
+#[cfg(feature = "google-private-access")]
 impl AuthError {
     pub fn message(&self) -> &'static str {
         match self {
@@ -67,6 +76,7 @@ impl AntigravityAuth {
         AntigravityAuth { cache_path }
     }
 
+    #[cfg(feature = "google-private-access")]
     pub fn load_keychain_token(
         &self,
         is_manual: bool,
@@ -107,6 +117,7 @@ impl AntigravityAuth {
         }
     }
 
+    #[cfg(feature = "google-private-access")]
     /// Launch-time identity: a silent read, never a prompt. A blocked read keeps the stable
     /// unresolved marker so prior attribution cannot leak into another account's card.
     pub fn cache_identity_key_for_launch(&self) -> String {
@@ -128,6 +139,7 @@ impl AntigravityAuth {
         expiry.is_none_or(|expiry| expiry - now > REFRESH_BUFFER_SECS)
     }
 
+    #[cfg(feature = "google-private-access")]
     pub fn load_cached_token(&self, source: &KeychainToken, now: f64) -> Option<String> {
         let expected = credential_fingerprint(source.refresh_token.as_deref())?;
         let text = std::fs::read_to_string(&self.cache_path).ok()?;
@@ -149,6 +161,7 @@ impl AntigravityAuth {
         Some(access.to_string())
     }
 
+    #[cfg(feature = "google-private-access")]
     /// Persist a refreshed access token only if the Keychain login still matches the one the OAuth
     /// response came from. Returns false when the login changed during the request.
     pub fn cache_token(
@@ -207,6 +220,7 @@ impl AntigravityAuth {
         }
     }
 
+    #[cfg(feature = "google-private-access")]
     pub fn discard_cached_token(&self) {
         let _ = std::fs::remove_file(&self.cache_path);
     }

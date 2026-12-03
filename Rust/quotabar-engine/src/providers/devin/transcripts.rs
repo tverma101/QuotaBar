@@ -1,6 +1,7 @@
 //! Devin local transcript (`ATIF-v1.7`) and session-DB combiner (Swift `DevinTranscriptUsageScanner`).
 
 use super::auth::ID;
+use super::native_pricing::DevinNativePricing;
 use super::sessions::{DevinSessionEntry, DevinSessionUsageReader};
 use crate::accounting::{day_key, DailyUsageAccumulator, LogUsageScan, RowOptions};
 use crate::context::CancelToken;
@@ -196,12 +197,7 @@ impl DevinTranscriptUsageScanner {
         let pricing = pricing_provider();
         let mut accumulator = DailyUsageAccumulator::new();
         for entries in &by_file {
-            accumulate(
-                &mut accumulator,
-                entries.iter(),
-                since,
-                &pricing,
-            );
+            accumulate(&mut accumulator, entries.iter(), since, &pricing);
         }
         Some(accumulator.build())
     }
@@ -383,37 +379,56 @@ fn accumulate<'a>(
             continue;
         }
         let day = day_key(entry.timestamp);
-        let estimate = match entry.model.to_ascii_lowercase().as_str() {
-            "gemini-4-neon" | "gemini-4-neon-xhigh" => {
-                let route = "google/gemini-4-neon";
-                let rates = pricing.open_router.find_exact(route).map(|(_, r)| r);
-                if rates.is_none() {
-                    let _ = pricing.resolve(route);
+        // Devin's own dated rate card wins for SWE calls: its prices are not in the shared
+        // catalogues and each call must be priced at the rate in effect when it ran. Everything
+        // else keeps the neon exact-route override and the shared catalogue fallback.
+        let (model, canonical, estimate) = if let Some(native) =
+            DevinNativePricing::from_model(&entry.model)
+        {
+            let model = native.canonical_name().to_string();
+            let estimate = native.estimate(&entry.tokens, entry.timestamp);
+            (model.clone(), model, estimate)
+        } else {
+            match entry.model.to_ascii_lowercase().as_str() {
+                "gemini-4-neon" | "gemini-4-neon-xhigh" => {
+                    let route = "google/gemini-4-neon";
+                    let rates = pricing.open_router.find_exact(route).map(|(_, r)| r);
+                    if rates.is_none() {
+                        let _ = pricing.resolve(route);
+                    }
+                    (
+                        "gemini-4-neon".to_string(),
+                        route.to_string(),
+                        rates.map(|r| r.cost_dollars(&entry.tokens, Some(entry.timestamp), false)),
+                    )
                 }
-                rates.map(|r| r.cost_dollars(&entry.tokens, Some(entry.timestamp), false))
+                _ => {
+                    let model = entry.model.clone();
+                    let canonical = pricing.canonical_name(&model).unwrap_or_else(|| {
+                        pricing::catalog::normalized_key(&model).to_ascii_lowercase()
+                    });
+                    let estimate = pricing.estimated_cost_dollars(
+                        &model,
+                        &entry.tokens,
+                        Some(entry.timestamp),
+                        false,
+                    );
+                    (model, canonical, estimate)
+                }
             }
-            _ => pricing.estimated_cost_dollars(
-                &entry.model,
-                &entry.tokens,
-                Some(entry.timestamp),
-                false,
-            ),
         };
         if estimate.is_none() {
-            if entry.model == ModelUsageEntry::UNATTRIBUTED {
-                accumulator.add_unknown_model(&day, &entry.model);
+            if model == ModelUsageEntry::UNATTRIBUTED {
+                accumulator.add_unknown_model(&day, &model);
             } else {
-                accumulator.add_named_unpriced_model(&day, &entry.model);
+                accumulator.add_named_unpriced_model(&day, &model);
             }
         }
-        let canonical = pricing
-            .canonical_name(&entry.model)
-            .unwrap_or_else(|| pricing::catalog::normalized_key(&entry.model).to_ascii_lowercase());
         accumulator.add_with(
             &day,
             entry.tokens.total_tokens(),
             estimate,
-            &entry.model,
+            &model,
             RowOptions {
                 canonical: Some(&canonical),
                 cost_is_complete: estimate.is_some(),

@@ -8,6 +8,7 @@
 pub mod accounting;
 pub mod context;
 pub mod engine;
+pub mod generation_speed;
 pub mod host;
 pub mod http;
 pub mod model;

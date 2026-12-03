@@ -8,7 +8,6 @@
 //! This module only reads a preference value. It never touches credentials or the network.
 
 use super::day::{format_day, DayZone};
-use crate::host;
 use crate::model::Timestamp;
 use crate::qlog;
 use chrono::Days;
@@ -257,14 +256,20 @@ mod tests {
             preset: Preset::Today,
             custom_days: 14,
         };
-        assert_eq!(today.day_keys(now, zone), BTreeSet::from(["2026-11-25".to_string()]));
+        assert_eq!(
+            today.day_keys(now, zone),
+            BTreeSet::from(["2026-11-25".to_string()])
+        );
         assert_eq!(today.title(), "Today");
 
         let yesterday = Selection {
             preset: Preset::Yesterday,
             custom_days: 14,
         };
-        assert_eq!(yesterday.day_keys(now, zone), BTreeSet::from(["2026-11-24".to_string()]));
+        assert_eq!(
+            yesterday.day_keys(now, zone),
+            BTreeSet::from(["2026-11-24".to_string()])
+        );
         assert_eq!(yesterday.title(), "Yesterday");
 
         let custom = Selection {
@@ -295,9 +300,10 @@ mod tests {
         let periods = settings.periods(day(2026, 11, 25), DayZone::utc());
         assert_eq!(
             periods.iter().map(|p| p.label.as_str()).collect::<Vec<_>>(),
-            vec!["Last 2 Days"]
+            vec!["Last 2 Days", "Today"]
         );
         assert_eq!(periods[0].day_keys.len(), 2);
+        assert_eq!(periods[1].day_keys.len(), 1);
     }
 
     #[test]

@@ -16,6 +16,8 @@ mod discovery;
 mod mapper;
 mod proto;
 mod scanner;
+pub(crate) mod timing;
+mod timing_proto;
 
 use self::auth::AntigravityAuth;
 #[cfg(feature = "google-private-access")]
@@ -47,7 +49,9 @@ pub const ID: &str = "antigravity";
 const USAGE_SOURCE_NOTE: &str = "From your Antigravity conversations";
 /// Once-only diagnostic for a public build: the missing Session/Weekly meters are a deliberate
 /// policy state, not a failed refresh. Cleared in tests via `diagnostic_gate::clear`.
+#[cfg(not(feature = "google-private-access"))]
 const POLICY_DISABLED_LOG_GATE: &str = "antigravity.live-quota-disabled-by-policy";
+#[cfg(not(feature = "google-private-access"))]
 const POLICY_DISABLED_LOG: &str =
     "live Antigravity quota is disabled by build policy; only local conversation history is read";
 #[cfg(feature = "google-private-access")]
@@ -104,6 +108,8 @@ struct HistoryResult {
     warning: Option<String>,
 }
 
+// `auth` and `client` are live-path only; public builds keep the fields for the shared constructor.
+#[cfg_attr(not(feature = "google-private-access"), allow(dead_code))]
 pub struct AntigravityProvider {
     info: ProviderInfo,
     auth: AntigravityAuth,
@@ -665,6 +671,7 @@ fn strategy_from_summary(summary: QuotaSummary, plan: Option<String>) -> Strateg
     }
 }
 
+#[cfg(feature = "google-private-access")]
 fn auth_failure(error: AuthError) -> (String, ErrorCategory) {
     let category = match error {
         AuthError::NotSignedIn => ErrorCategory::NotLoggedIn,
@@ -683,23 +690,31 @@ impl ProviderRuntime for AntigravityProvider {
     }
 
     fn has_local_credentials(&self) -> bool {
-        if let Some(snapshot) = discovery::process_snapshot() {
-            if discovery::discover(&ANTIGRAVITY_SERVER, &snapshot).is_some()
-                || discovery::discover(&AGY_SERVER, &snapshot).is_some()
-            {
-                return true;
+        #[cfg(feature = "google-private-access")]
+        {
+            if let Some(snapshot) = discovery::process_snapshot() {
+                if discovery::discover(&ANTIGRAVITY_SERVER, &snapshot).is_some()
+                    || discovery::discover(&AGY_SERVER, &snapshot).is_some()
+                {
+                    return true;
+                }
+            }
+            let request = SecureReadRequest::silent(
+                auth::KEYCHAIN_SERVICE,
+                SecureAccount::Named(auth::KEYCHAIN_ACCOUNT.into()),
+                ID,
+            );
+            match host::secure_read(&request) {
+                SecureReadOutcome::Found { .. } | SecureReadOutcome::InteractionRequired => true,
+                // Indeterminate store failures keep the card enabled so refresh can show the repair.
+                SecureReadOutcome::Failed { .. } => true,
+                _ => false,
             }
         }
-        let request = SecureReadRequest::silent(
-            auth::KEYCHAIN_SERVICE,
-            SecureAccount::Named(auth::KEYCHAIN_ACCOUNT.into()),
-            ID,
-        );
-        match host::secure_read(&request) {
-            SecureReadOutcome::Found { .. } | SecureReadOutcome::InteractionRequired => true,
-            // Indeterminate store failures keep the card enabled so refresh can show the repair.
-            SecureReadOutcome::Failed { .. } => true,
-            _ => false,
+        #[cfg(not(feature = "google-private-access"))]
+        {
+            // Public build: a silent, local-only setup probe. No process scan, no Keychain read.
+            self.scanner.has_local_history()
         }
     }
 
@@ -718,11 +733,26 @@ impl ProviderRuntime for AntigravityProvider {
             let pricing = self.pricing(ctx);
             self.scan_history(ctx, &pricing)
         };
-        let quota = if ctx.scope.suppresses_live_quota() {
-            Ok(StrategyResult::empty())
-        } else {
-            self.probe(ctx)
-        };
+        let quota: Result<StrategyResult, (String, ErrorCategory)> =
+            if ctx.scope.suppresses_live_quota() {
+                Ok(StrategyResult::empty())
+            } else {
+                #[cfg(feature = "google-private-access")]
+                {
+                    self.probe(ctx)
+                }
+                #[cfg(not(feature = "google-private-access"))]
+                {
+                    // Public build: there is no live-quota source to probe. The once-only line makes a
+                    // card without Session/Weekly read as a deliberate policy state, not a failed refresh.
+                    if host::log_enabled(host::LogLevel::Info) {
+                        host::diagnostic_gate::log_once(POLICY_DISABLED_LOG_GATE, || {
+                            qlog!(Info, host::plugin_tag(ID), "{POLICY_DISABLED_LOG}");
+                        });
+                    }
+                    Ok(StrategyResult::empty())
+                }
+            };
         if ctx.is_cancelled() {
             return cancelled_snapshot(&self.info, ctx);
         }

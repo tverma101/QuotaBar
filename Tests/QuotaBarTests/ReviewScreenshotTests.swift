@@ -113,16 +113,23 @@ extension ReviewScreenshotTests {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
         let now = Date(timeIntervalSince1970: 1_795_262_400)
-        var report = GenerationSpeedReport(now: now, calendar: calendar)
+        var zcode: [GenerationSpeedSample] = []
+        var antigravity: [GenerationSpeedSample] = []
         for _ in 0..<2 {
-            report.add(.init(finishedAt: now, seconds: 2, outputTokens: 60, model: "glm-flash"), source: .zcode)
+            zcode.append(.init(finishedAt: now, seconds: 2, outputTokens: 60, model: "glm-flash"))
         }
         for _ in 0..<4 {
-            report.add(.init(finishedAt: now, seconds: 5, outputTokens: 250, model: "glm-standard"), source: .zcode)
+            zcode.append(.init(finishedAt: now, seconds: 5, outputTokens: 250, model: "glm-standard"))
         }
         for _ in 0..<6 {
-            report.add(.init(finishedAt: now, seconds: 5, outputTokens: 200, model: "gemini-pro"), source: .antigravity)
+            antigravity.append(.init(finishedAt: now, seconds: 5, outputTokens: 200, model: "gemini-pro"))
         }
+        let report = try RustEngine.generationSpeedAggregate(
+            zcodeSamples: zcode,
+            antigravitySamples: antigravity,
+            now: now,
+            calendar: GenerationSpeedEngineCalendar.make(now: now, calendar: calendar)
+        )
 
         let cards = GenerationSpeedResults(report: report, window: .today)
             .frame(width: 292).padding(14).background(Theme.traySurface)

@@ -10,13 +10,12 @@ final class GenerationSpeedTests: XCTestCase {
     }()
     private let now = Date(timeIntervalSince1970: 1_795_262_400) // 2026-11-21T12:00:00Z
 
-    private func report() -> GenerationSpeedReport {
-        var report = GenerationSpeedReport(now: now, calendar: calendar)
+    private func fixtureSamples() -> (zcode: [GenerationSpeedSample], antigravity: [GenerationSpeedSample]) {
         func sample(_ age: TimeInterval, seconds: Double, tokens: Int64, model: String? = "model-a") -> GenerationSpeedSample {
             GenerationSpeedSample(finishedAt: now.addingTimeInterval(-age), seconds: seconds,
                                   outputTokens: tokens, model: model)
         }
-        for sample in [
+        let zcode = [
             sample(60, seconds: 10, tokens: 200),
             sample(120, seconds: 1, tokens: 50),
             sample(180, seconds: 9, tokens: 250),
@@ -27,13 +26,22 @@ final class GenerationSpeedTests: XCTestCase {
             sample(30, seconds: .nan, tokens: 60),
             sample(30, seconds: 0.1, tokens: 60),                        // too short to be a response
             sample(30, seconds: 5, tokens: 0)                            // nothing generated
-        ] { report.add(sample, source: .zcode) }
-        report.add(sample(90, seconds: 4, tokens: 80, model: "gemini"), source: .antigravity)
-        return report
+        ]
+        return (zcode, [sample(90, seconds: 4, tokens: 80, model: "gemini")])
+    }
+
+    private func report() throws -> GenerationSpeedReport {
+        let samples = fixtureSamples()
+        return try RustEngine.generationSpeedAggregate(
+            zcodeSamples: samples.zcode,
+            antigravitySamples: samples.antigravity,
+            now: now,
+            calendar: GenerationSpeedEngineCalendar.make(now: now, calendar: calendar)
+        )
     }
 
     func testWindowsAndRatesUseRecordedIntervalsPerSource() throws {
-        let report = report()
+        let report = try report()
         let today = try XCTUnwrap(report.rows(window: .today).first { $0.id == .zcode })
         XCTAssertEqual(today.totals.samples, 3)
         XCTAssertEqual(today.totals.tokens, 500, accuracy: 1e-9)
@@ -60,16 +68,22 @@ final class GenerationSpeedTests: XCTestCase {
         calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
         let iso = ISO8601DateFormatter()
         let now = try XCTUnwrap(iso.date(from: "2026-11-02T16:00:00Z"))
-        var report = GenerationSpeedReport(now: now, calendar: calendar)
+        var samples: [GenerationSpeedSample] = []
         for (timestamp, model) in [
             ("2026-11-01T06:59:59Z", "previous-day"),
             ("2026-11-01T07:00:00Z", "yesterday"),
             ("2026-11-02T07:59:59Z", "yesterday"),
             ("2026-11-02T08:00:00Z", "today")
         ] {
-            report.add(GenerationSpeedSample(finishedAt: try XCTUnwrap(iso.date(from: timestamp)),
-                                             seconds: 2, outputTokens: 100, model: model), source: .zcode)
+            samples.append(GenerationSpeedSample(finishedAt: try XCTUnwrap(iso.date(from: timestamp)),
+                                                 seconds: 2, outputTokens: 100, model: model))
         }
+        let report = try RustEngine.generationSpeedAggregate(
+            zcodeSamples: samples,
+            antigravitySamples: [],
+            now: now,
+            calendar: GenerationSpeedEngineCalendar.make(now: now, calendar: calendar)
+        )
         let yesterday = try XCTUnwrap(report.rows(window: .yesterday).first)
         XCTAssertEqual(yesterday.models.map(\.id), ["yesterday"])
         XCTAssertEqual(yesterday.totals.samples, 2)
@@ -77,14 +91,20 @@ final class GenerationSpeedTests: XCTestCase {
     }
 
     func testUnavailableSourceDisclosesWithoutHidingReadRows() throws {
-        var report = report()
-        report.markUnavailable(.antigravity)
+        let samples = fixtureSamples()
+        let report = try RustEngine.generationSpeedAggregate(
+            zcodeSamples: samples.zcode,
+            antigravitySamples: samples.antigravity,
+            now: now,
+            calendar: GenerationSpeedEngineCalendar.make(now: now, calendar: calendar),
+            unavailable: [.antigravity]
+        )
         let rows = report.rows(window: .fortnight)
         XCTAssertEqual(Set(rows.map(\.id)), [.zcode, .antigravity])
         XCTAssertEqual(report.unavailable, [.antigravity])
     }
 
-    func testZCodeSamplesRequireCompletedTimingAndIntegerCounts() throws {
+    func testZCodeSamplesRequireCompletedTimingAndIntegerCounts() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -107,18 +127,19 @@ final class GenerationSpeedTests: XCTestCase {
             row(1_700_000_000_000, Int64(1_700_000_998_000), "m|name", Int64(100)),
             row(1_795_262_400_000, Int64(1_795_262_398_000), "m|name", "100")
         ].joined(separator: "\n"))
-        let since = Date(timeIntervalSince1970: 1_795_262_400).addingTimeInterval(-3_600)
-        let samples = try GenerationSpeedScanner(zcodePath: path).zcodeSamples(
-            since: since, now: Date(timeIntervalSince1970: 1_795_262_400))
-        let sample = try XCTUnwrap(samples.first)
-        XCTAssertEqual(samples.count, 1)
-        XCTAssertEqual(sample.model, "m|name")
-        XCTAssertEqual(sample.outputTokens, 100)
-        XCTAssertEqual(sample.seconds, 2, accuracy: 1e-9)
-        XCTAssertEqual(sample.finishedAt, Date(timeIntervalSince1970: 1_795_262_400))
+        let emptyHome = directory.appendingPathComponent("empty-home", isDirectory: true)
+        try FileManager.default.createDirectory(at: emptyHome, withIntermediateDirectories: true)
+        let scan = try await GenerationSpeedScanner(zcodePath: path, antigravityHome: emptyHome)
+            .scan(now: Date(timeIntervalSince1970: 1_795_262_400), calendar: calendar)
+        let row = try XCTUnwrap(scan.rows(window: .fortnight).first { $0.id == .zcode })
+        let model = try XCTUnwrap(row.models.first)
+        XCTAssertEqual(row.totals.samples, 1)
+        XCTAssertEqual(model.id, "m|name")
+        XCTAssertEqual(model.totals.tokens, 100, accuracy: 1e-9)
+        XCTAssertEqual(model.totals.seconds, 2, accuracy: 1e-9)
     }
 
-    func testAntigravityRequiresExplicitTimingAndDeduplicatesCopies() throws {
+    func testAntigravityRequiresExplicitTimingAndDeduplicatesCopies() async throws {
         let home = FileManager.default.temporaryDirectory
             .appendingPathComponent("genspeed-ag-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
@@ -137,13 +158,15 @@ final class GenerationSpeedTests: XCTestCase {
             try insertResponse(at: db, idx: 2, startMs: endMs - 60_000, endOffset: nil,
                                output: 200, responseId: "no-end-\(rootIndex)", status: 3)
         }
-        let since = now.addingTimeInterval(-14 * 86_400)
-        let scan = AntigravityConversationReader.responseScan(home: home, since: since, now: now)
-        XCTAssertFalse(scan.hasReadFailures)
-        XCTAssertEqual(scan.responses.count, 1)
-        XCTAssertEqual(scan.responses.first?.endMs, endMs - 50_000)
-        XCTAssertEqual(scan.responses.first?.startMs, endMs - 60_000)
-        XCTAssertEqual(scan.responses.first?.outputTokens, 200)
+        let scan = try await GenerationSpeedScanner(
+            zcodePath: home.appendingPathComponent("missing-zcode.db").path,
+            antigravityHome: home
+        ).scan(now: now, calendar: calendar)
+        XCTAssertFalse(scan.unavailable.contains(.antigravity))
+        let row = try XCTUnwrap(scan.rows(window: .fortnight).first { $0.id == .antigravity })
+        XCTAssertEqual(row.totals.samples, 1)
+        XCTAssertEqual(row.totals.seconds, 10, accuracy: 1e-9)
+        XCTAssertEqual(row.totals.tokens, 200, accuracy: 1e-9)
     }
 
     // MARK: - Fixtures (same shapes as the Antigravity corpus tests)

@@ -218,7 +218,8 @@ final class AntigravityT3CredentialTests: XCTestCase {
             ),
             usageClient: AntigravityUsageClient(lsHTTP: http, http: http),
             discovery: LanguageServerDiscovery(processRunner: EmptyProcessRunner()),
-            dbUsageScanner: AntigravityDbUsageScanner(conversationsDirectory: { "/nonexistent-antigravity-t3-test" })
+            dbUsageScanner: AntigravityDbUsageScanner(conversationsDirectory: { "/nonexistent-antigravity-t3-test" }),
+            quotaAccess: .ownerBuild
         )
     }
 

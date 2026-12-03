@@ -55,7 +55,7 @@ actor DevinTranscriptUsageScanner {
     }
 
     /// The same fold with the pricing snapshot resolved on demand: `pricing` runs only once
-    /// metered rows exist to price, so a scan-worker child that finds no Devin sessions or
+    /// metered rows exist to price, so an engine batch member that finds no Devin sessions or
     /// transcripts never pays the model-catalog decode.
     func scan(
         daysBack: Int = UsageHistoryWindow.previousDays,

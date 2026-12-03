@@ -85,23 +85,36 @@ stage_fmt() {
 # ---------------------------------------------------------------------------
 # 2 & 3. Rust unit tests.
 # ---------------------------------------------------------------------------
-stage_cargo_tests() { # crate-name, log-name, stdout-label
-    local crate="$1" log="$WORK_DIR/$2" manifest="$ROOT/Rust/$1/Cargo.toml"
+stage_cargo_tests() { # crate-name, log-name, stdout-label, [cargo-feature]
+    local crate="$1" log="$WORK_DIR/$2" manifest="$ROOT/Rust/$1/Cargo.toml" feature="${4:-}"
     require_cargo || return 0
     manifest_ok "$manifest" || return 0
     local lock="${manifest%/Cargo.toml}/Cargo.lock"
     if [ ! -f "$lock" ]; then skip "missing lockfile: ${lock#"$ROOT"/}"; return 0; fi
 
-    printf '  -> cargo test --release --locked (%s)\n' "$crate"
-    if cargo test --release --locked --manifest-path "$manifest" >"$log" 2>&1; then
-        if [ "$3" = core ] && grep -Eq 'running 0 tests|test result: ok\. 0 passed|no tests to run' "$log"; then
+    if [ -n "$feature" ]; then
+        printf '  -> cargo test --release --locked --features %s (%s)\n' "$feature" "$crate"
+    else
+        printf '  -> cargo test --release --locked (%s)\n' "$crate"
+    fi
+    local rc=0
+    if [ -n "$feature" ]; then
+        cargo test --release --locked --features "$feature" --manifest-path "$manifest" >"$log" 2>&1 || rc=$?
+    else
+        cargo test --release --locked --manifest-path "$manifest" >"$log" 2>&1 || rc=$?
+    fi
+    if [ "$rc" -eq 0 ]; then
+        local summary
+        summary="$(grep -m1 -E 'test result: ok\.' "$log" | cut -c1-120 || true)"
+        # Cargo also emits zero-test integration/doc targets after the unit-test summary. Use the
+        # first summary; otherwise a crate with real unit tests would be misreported as testless.
+        if [ "$3" = core ] && printf '%s' "$summary" | grep -q 'test result: ok\. 0 passed'; then
             pass "no tests defined (treated as pass)"
         else
-            pass "$(grep -m1 -E 'test result: ok\.' "$log" | cut -c1-120 || true)"
+            pass "$summary"
         fi
         return 0
     fi
-    local rc=$?
     # Defensive: a crate with no test target should never make the ladder red.
     if [ "$3" = core ] && grep -Eq 'running 0 tests|test result: ok\. 0 passed|no tests to run' "$log" \
         && ! grep -Eq '(^error|FAILED|test result: FAILED)' "$log"; then
@@ -116,26 +129,33 @@ stage_cargo_tests() { # crate-name, log-name, stdout-label
 # 4. Static library the SwiftPM target links. Run under `bash -x` so stage 8b
 #    can inspect the exact public cargo invocation without rebuilding.
 # ---------------------------------------------------------------------------
-stage_build_core() {
-    local script="$ROOT/script/build_rust_core.sh" log="$WORK_DIR/04-build-core.log"
+stage_build_core() { # private|public
+    local kind="$1"
+    local script="$ROOT/script/build_rust_core.sh"
+    local log="$WORK_DIR/0$([ "$kind" = private ] && echo 4 || echo 6)-build-core-$kind.log"
     if [ ! -f "$script" ]; then skip "script/build_rust_core.sh missing"; return 0; fi
     require_cargo || return 0
     local archive="$ROOT/Rust/quotabar-core/target/release/libquotabar_core.a"
 
-    printf '  -> bash script/build_rust_core.sh (public env, traced)\n'
-    # -u guarantees this is the PUBLIC path even if the caller has the private flag set.
+    printf '  -> bash script/build_rust_core.sh (%s env, traced)\n' "$kind"
+    # The archive path is shared, so the private and public builds are sequenced rather than
+    # assumed equivalent. `bash -x` leaves the exact feature flags in the log for the guardrail.
     local rc=0
-    env -u QUOTABAR_GOOGLE_PRIVATE_ACCESS bash -x "$script" >"$log" 2>&1 || rc=$?
+    if [ "$kind" = private ]; then
+        QUOTABAR_GOOGLE_PRIVATE_ACCESS=1 bash -x "$script" >"$log" 2>&1 || rc=$?
+    else
+        env -u QUOTABAR_GOOGLE_PRIVATE_ACCESS bash -x "$script" >"$log" 2>&1 || rc=$?
+    fi
     if [ "$rc" -eq 0 ]; then
         if [ -f "$archive" ]; then
-            pass "archive ready: ${archive#"$ROOT"/}"
+            pass "$kind archive ready: ${archive#"$ROOT"/}"
         else
             fail "script succeeded but $archive is missing"
         fi
         return 0
     fi
     show_tail "$log"
-    fail "exit $rc: $(reason_from "$log")"
+    fail "$kind core build exit $rc: $(reason_from "$log")"
 }
 
 # ---------------------------------------------------------------------------
@@ -151,7 +171,9 @@ stage_swift_build() { # private|public
     printf '  -> %s swift build --target QuotaBar\n' "$kind"
     local rc=0
     if [ "$kind" = private ]; then
-        QUOTABAR_GOOGLE_PRIVATE_ACCESS=1 swift build --target QuotaBar >"$log" 2>&1 || rc=$?
+        # The Swift compile-time gate is a `-D` flag. Merely exporting the environment variable
+        # would compile a public Swift binary while naming the stage "private".
+        swift build --target QuotaBar -Xswiftc -DQUOTABAR_GOOGLE_PRIVATE_ACCESS >"$log" 2>&1 || rc=$?
     else
         swift build --target QuotaBar >"$log" 2>&1 || rc=$?
     fi
@@ -193,22 +215,25 @@ stage_swift_test() {
 #     comment) backs the refusal.
 # ---------------------------------------------------------------------------
 stage_guardrail_release() {
-    local script="$ROOT/script/build_and_run.sh" log="$WORK_DIR/08a-guardrail-release.log"
+    local script="$ROOT/script/build_and_run.sh" entry rc bad="" elog
     if [ ! -f "$script" ]; then skip "script/build_and_run.sh missing"; return 0; fi
 
-    printf '  -> RELEASE=1 QUOTABAR_GOOGLE_PRIVATE_ACCESS=1 bash script/build_and_run.sh build\n'
-    local rc=0
-    if RELEASE=1 QUOTABAR_GOOGLE_PRIVATE_ACCESS=1 bash "$script" build >"$log" 2>&1; then
-        fail "release build ACCEPTED QUOTABAR_GOOGLE_PRIVATE_ACCESS=1 (exit 0)"
-        return 0
-    else
-        rc=$?
-    fi
-    if ! grep -Eiq 'public builds must follow Google|QUOTABAR_GOOGLE_PRIVATE_ACCESS.*RELEASE=1' "$log"; then
-        show_tail "$log"
-        fail "exit $rc but no Google-terms refusal message"
-        return 0
-    fi
+    # Both public entry points must refuse the forbidden combination: the app
+    # packager and the core builder it calls.
+    for entry in "$script" "$ROOT/script/build_rust_core.sh"; do
+        [ -f "$entry" ] || continue
+        elog="$WORK_DIR/08a-$(basename "$entry").log"
+        printf '  -> RELEASE=1 QUOTABAR_GOOGLE_PRIVATE_ACCESS=1 bash script/%s\n' "$(basename "$entry")"
+        rc=0
+        RELEASE=1 QUOTABAR_GOOGLE_PRIVATE_ACCESS=1 bash "$entry" build >"$elog" 2>&1 || rc=$?
+        if [ "$rc" -eq 0 ]; then
+            bad="${bad:+$bad; }$(basename "$entry") accepted the combination (exit 0)"
+        elif ! grep -Eiq 'public builds must follow Google|QUOTABAR_GOOGLE_PRIVATE_ACCESS.*RELEASE=1' "$elog"; then
+            bad="${bad:+$bad; }$(basename "$entry") exited $rc without a Google-terms refusal"
+        fi
+    done
+    if [ -n "$bad" ]; then show_tail "$WORK_DIR/08a-build_and_run.sh.log"; fail "$bad"; return 0; fi
+
     # The live exit proves it is not a comment. This extra check documents where.
     if ! awk '
         /QUOTABAR_GOOGLE_PRIVATE_ACCESS/ && $0 !~ /^[[:space:]]*#/ {start=NR}
@@ -219,7 +244,7 @@ stage_guardrail_release() {
         fail "refusal is not backed by an exit conditional in build_and_run.sh"
         return 0
     fi
-    pass "release build exits $rc and names Google terms (tested live, code-backed)"
+    pass "both release entry points exit nonzero and name Google terms (tested live, code-backed)"
 }
 
 # ---------------------------------------------------------------------------
@@ -246,7 +271,7 @@ stage_guardrail_public_feature() {
         return 0
     fi
 
-    local trace="$WORK_DIR/04-build-core.log"
+    local trace="$WORK_DIR/06-build-core-public.log"
     if [ ! -f "$trace" ]; then skip "no public core-build trace (stage 4 skipped)"; return 0; fi
     local line
     line="$(grep -m1 -E -- '--features[ =][^#]*'"$FEATURE"'|[ "-]F[ =][^#]*'"$FEATURE"'|--all-features|RUSTFLAGS=.*'"$FEATURE" "$trace" 2>/dev/null || true)"
@@ -276,14 +301,16 @@ main() {
     printf 'Logs: %s\n' "$WORK_DIR"
 
     run_stage "1. Rust formatting"                       stage_fmt
-    run_stage "2. Engine unit tests"                     stage_cargo_tests "quotabar-engine" "02-engine-tests.log" engine
+    run_stage "2. Engine unit tests (public)"            stage_cargo_tests "quotabar-engine" "02-engine-tests.log" engine
+    run_stage "2p. Engine unit tests (private feature)"  stage_cargo_tests "quotabar-engine" "02p-engine-private-tests.log" engine google-private-access
     run_stage "3. Core unit tests"                       stage_cargo_tests "quotabar-core" "03-core-tests.log" core
-    run_stage "4. Rust static library"                   stage_build_core
+    run_stage "4. Private Rust static library"           stage_build_core private
     run_stage "5. Private Swift compile"                 stage_swift_build private
-    run_stage "6. Public Swift compile"                  stage_swift_build public
-    run_stage "7. Swift tests"                           stage_swift_test
-    run_stage "8a. Guardrail: release refuses private"   stage_guardrail_release
-    run_stage "8b. Guardrail: public excludes feature"   stage_guardrail_public_feature
+    run_stage "6. Public Rust static library"            stage_build_core public
+    run_stage "7. Public Swift compile"                  stage_swift_build public
+    run_stage "8. Swift tests"                           stage_swift_test
+    run_stage "9a. Guardrail: release refuses private"   stage_guardrail_release
+    run_stage "9b. Guardrail: public excludes feature"   stage_guardrail_public_feature
 
     printf '\n%-5s  %-42s  %s\n' "STATUS" "STAGE" "DETAIL"
     printf '%-5s  %-42s  %s\n' "------" "------------------------------------------" "------------------------------------------------------------"

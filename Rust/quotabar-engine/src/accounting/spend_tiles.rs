@@ -4,8 +4,8 @@
 //! from its CSV export. The data shape ([`DailyUsageSeries`]) is a provider-neutral per-day carrier.
 
 use super::day::{day_key_from_usage_date, format_day, DayZone, UsageHistoryWindow};
-use super::spend_periods::{SpendPeriod, SpendPeriodSettings};
 use super::spend_model::{model_breakdown, BreakdownRequest};
+use super::spend_periods::{SpendPeriod, SpendPeriodSettings};
 use super::{adding_saturating, format_count_row};
 use crate::model::{
     DailyUsageEntry, DailyUsageSeries, MetricChartPoint, MetricKind, MetricLine, MetricValue,
@@ -227,7 +227,8 @@ pub fn append_token_usage_in_with_periods(
             Some(days) => windowed.iter().any(|(day, _)| days.contains(*day)),
             None => options.estimated,
         };
-        let window_days: BTreeSet<String> = windowed.iter().map(|(day, _)| day.to_string()).collect();
+        let window_days: BTreeSet<String> =
+            windowed.iter().map(|(day, _)| day.to_string()).collect();
         Some(MetricLine::Values {
             label: label.to_string(),
             values: spend_values(

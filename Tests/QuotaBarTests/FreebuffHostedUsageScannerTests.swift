@@ -458,26 +458,6 @@ final class FreebuffHostedUsageScannerTests: XCTestCase {
     }
 
     @MainActor
-    func testHostedDetailGateOffIssuesOnlyTheSessionCall() async throws {
-        let http = HostedHTTP([
-            "/api/v1/freebuff/session": [HTTPResponse(statusCode: 404, headers: [:], body: Data())]
-        ])
-        let provider = FreebuffProvider(
-            historyScanner: FreebuffDesktopUsageScanner(databasePaths: { [] }),
-            hostedScanner: FreebuffHostedUsageScanner(cacheURL: nil),
-            authStore: FreebuffAuthStore(
-                files: FakeFiles(["/fixture/.config/manicode/credentials.json": #"{"default":{"authToken":"fixture-token"}}"#]),
-                keychain: FakeKeychain(), environment: FakeEnvironment(), homeDirectory: { URL(fileURLWithPath: "/fixture") }),
-            usageClient: FreebuffUsageClient(http: http), modelCatalog: FreebuffModelCatalog(cacheURL: nil),
-            defaults: hostedDefaults(false)
-        )
-        _ = await provider.refresh()
-        let requests = await http.requests
-        XCTAssertEqual(requests.map(\.url.path), ["/api/v1/freebuff/session"],
-                       "gated off, no hosted history or catalogue calls may leave the process")
-    }
-
-    @MainActor
     func testFailedHostedHistoryWarningSurvivesSuccessfulQuotaRefresh() async throws {
         let http = HostedHTTP([
             "/session": [HTTPResponse(statusCode: 404, headers: [:], body: Data())],

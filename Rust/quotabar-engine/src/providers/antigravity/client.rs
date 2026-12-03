@@ -1,26 +1,44 @@
+#![cfg_attr(not(feature = "google-private-access"), allow(dead_code))]
 //! Antigravity network I/O: local language-server RPC, Cloud Code endpoints, and Google OAuth.
-//! (`Providers/Antigravity/AntigravityUsageClient`.)
+//! (`Providers/Antigravity/AntigravityUsageClient`.) Public builds omit every network method here:
+//! see `google-private-access` in Cargo.toml.
 
-use crate::context::CancelToken;
-use crate::http::{self, HttpClient, HttpError, Request};
+use crate::http::{self, HttpClient};
+#[cfg(feature = "google-private-access")]
+use crate::{
+    context::CancelToken,
+    http::{HttpError, Request},
+};
 use std::sync::Arc;
+#[cfg(feature = "google-private-access")]
 use std::time::Duration;
 
+#[cfg(feature = "google-private-access")]
 pub const LS_SERVICE: &str = "exa.language_server_pb.LanguageServerService";
+#[cfg(feature = "google-private-access")]
 pub const CLOUD_CODE_URLS: [&str; 2] = [
     "https://daily-cloudcode-pa.googleapis.com",
     "https://cloudcode-pa.googleapis.com",
 ];
+#[cfg(feature = "google-private-access")]
 pub const FETCH_MODELS_PATH: &str = "/v1internal:fetchAvailableModels";
+#[cfg(feature = "google-private-access")]
 pub const LOAD_CODE_ASSIST_PATH: &str = "/v1internal:loadCodeAssist";
+#[cfg(feature = "google-private-access")]
 pub const RETRIEVE_QUOTA_PATH: &str = "/v1internal:retrieveUserQuota";
+#[cfg(feature = "google-private-access")]
 pub const QUOTA_SUMMARY_PATH: &str = "/v1internal:retrieveUserQuotaSummary";
+#[cfg(feature = "google-private-access")]
 pub const GOOGLE_OAUTH_URL: &str = "https://oauth2.googleapis.com/token";
+#[cfg(feature = "google-private-access")]
 pub const GOOGLE_CLIENT_ID: &str =
     "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com";
+#[cfg(feature = "google-private-access")]
 pub const GOOGLE_CLIENT_SECRET: &str = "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";
+#[cfg(feature = "google-private-access")]
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
+#[cfg(feature = "google-private-access")]
 #[derive(Clone, Debug, PartialEq)]
 pub enum CloudCodeOutcome {
     Ok(Vec<u8>),
@@ -30,6 +48,7 @@ pub enum CloudCodeOutcome {
     Unavailable,
 }
 
+#[cfg(feature = "google-private-access")]
 #[derive(Clone, Debug, PartialEq)]
 pub enum CloudCodeBatch {
     Ok {
@@ -42,6 +61,7 @@ pub enum CloudCodeBatch {
     Unavailable,
 }
 
+#[cfg(feature = "google-private-access")]
 impl CloudCodeBatch {
     pub fn first(&self) -> CloudCodeOutcome {
         match self {
@@ -54,6 +74,7 @@ impl CloudCodeBatch {
     }
 }
 
+#[cfg(feature = "google-private-access")]
 #[derive(Clone, Debug, PartialEq)]
 pub enum TokenRefresh {
     Refreshed {
@@ -80,6 +101,7 @@ impl AntigravityClient {
         AntigravityClient { http }
     }
 
+    #[cfg(feature = "google-private-access")]
     /// Call one language-server RPC. `None` means this port is not the live one.
     pub fn call_ls(
         &self,
@@ -114,6 +136,7 @@ impl AntigravityClient {
         }
     }
 
+    #[cfg(feature = "google-private-access")]
     pub fn cloud_code(
         &self,
         path: &str,
@@ -126,6 +149,7 @@ impl AntigravityClient {
             .first()
     }
 
+    #[cfg(feature = "google-private-access")]
     pub fn cloud_code_summaries(&self, token: &str, cancel: &CancelToken) -> CloudCodeBatch {
         self.cloud_code_responses(
             QUOTA_SUMMARY_PATH,
@@ -137,6 +161,7 @@ impl AntigravityClient {
         )
     }
 
+    #[cfg(feature = "google-private-access")]
     fn cloud_code_responses(
         &self,
         path: &str,
@@ -224,6 +249,7 @@ impl AntigravityClient {
         }
     }
 
+    #[cfg(feature = "google-private-access")]
     pub fn refresh_google_token(&self, refresh_token: &str, cancel: &CancelToken) -> TokenRefresh {
         if cancel.is_cancelled() {
             return TokenRefresh::Unavailable;

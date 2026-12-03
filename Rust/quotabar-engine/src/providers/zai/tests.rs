@@ -595,6 +595,58 @@ fn zai_live_spec_lists_the_swift_config_paths_and_environment_names() {
     assert_eq!(auth::ENV_NAMES, ["ZAI_API_KEY", "GLM_API_KEY"]);
 }
 
+/// Forward-compatible and degenerate quota shapes from `ZAIQuotaValidationTests` and
+/// `ZAIUsageMapperTests`: unknown entries never hide a known meter, a lone weekly window still
+/// maps, and a zero web-search cap yields no meter without failing the whole response.
+#[test]
+fn zai_mapper_edge_shapes_from_deleted_swift_tests() {
+    let unknown_plus_known = map_quota(
+        br#"{"data":{"limits":[{"type":"FUTURE_LIMIT"},{"type":"TOKENS_LIMIT","unit":99,"number":1,"percentage":70},{"type":"TOKENS_LIMIT","unit":3,"number":5,"percentage":25}]}}"#,
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(unknown_plus_known[0].label(), "Session");
+    assert!(!unknown_plus_known.iter().any(|l| l.label() == "Weekly"));
+
+    let session_only = map_quota(
+        br#"{"data":{"limits":[{"type":"TOKENS_LIMIT","unit":3,"number":5,"percentage":0}]}}"#,
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(session_only[0].label(), "Session");
+    assert!(!session_only.iter().any(|l| l.label() == "Web Searches"));
+
+    let weekly_only = map_quota(
+        br#"{"data":{"limits":[{"type":"TOKENS_LIMIT","unit":6,"number":1,"percentage":25}]}}"#,
+        NOW,
+    )
+    .unwrap();
+    assert!(weekly_only.iter().all(|l| l.label() != "Session"));
+    assert!(
+        matches!(&weekly_only[0], MetricLine::Progress { label, used, .. } if label == "Weekly" && (*used - 25.0).abs() < 1e-3)
+    );
+
+    let zero_web_with_session = map_quota(
+        br#"{"data":{"limits":[{"type":"TOKENS_LIMIT","unit":3,"number":5,"percentage":15},{"type":"TIME_LIMIT","unit":5,"number":1,"usage":0,"currentValue":0}]}}"#,
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(zero_web_with_session[0].label(), "Session");
+    assert!(!zero_web_with_session
+        .iter()
+        .any(|l| l.label() == "Web Searches"));
+    assert!(!zero_web_with_session.iter().any(
+        |l| matches!(l, MetricLine::Badge { label, .. } if label == MetricLine::ERROR_BADGE_LABEL)
+    ));
+    assert!(!zero_web_with_session
+        .iter()
+        .any(|l| matches!(l, MetricLine::Progress { limit, .. } if *limit == 0.0)));
+
+    assert!(!is_no_coding_plan(
+        br#"{"code":500,"msg":"internal error","success":false}"#
+    ));
+}
+
 /// The two captured live payloads in `ZAILiveResponseMappingTests`: the original
 /// `TOKENS_LIMIT` / `TIME_LIMIT` shape (including `usageDetails`) and the renamed
 /// `CREDIT_LIMIT` shape. Both must map to Session / Weekly / Web Searches.
@@ -611,7 +663,12 @@ fn zai_maps_captured_live_responses() {
       {"type":"CREDIT_LIMIT","unit":6,"number":1,"usage":10000,"currentValue":9855,"remaining":145,"percentage":98,"nextResetTime":1786685679998}
     ],"level":"lite"},"success":true}"#;
 
-    let mapped = map(live_quota.as_bytes(), Some(live_subscription.as_bytes()), 1_782_000_000.0).unwrap();
+    let mapped = map(
+        live_quota.as_bytes(),
+        Some(live_subscription.as_bytes()),
+        1_782_000_000.0,
+    )
+    .unwrap();
     assert_eq!(mapped.plan.as_deref(), Some("GLM Coding Pro"));
     let find = |label: &str| mapped.lines.iter().find(|l| l.label() == label).unwrap();
     assert!(
@@ -656,11 +713,7 @@ fn zai_missing_unreadable_and_effective_keys_report_the_right_categories() {
     let spec = spec_with_paths(paths);
     with_env(&[], || {
         assert_eq!(spec.key_status(), ApiKeyStatus::SavedUnreadable);
-        let provider = ZAIProvider::new(
-            spec.clone(),
-            MockClient::new(vec![]),
-            empty_scanner(&dir),
-        );
+        let provider = ZAIProvider::new(spec.clone(), MockClient::new(vec![]), empty_scanner(&dir));
         assert!(provider.has_local_credentials());
         assert_eq!(
             provider.refresh(&ctx(NOW)).error_category,
@@ -669,7 +722,10 @@ fn zai_missing_unreadable_and_effective_keys_report_the_right_categories() {
     });
     with_env(&[("ZAI_API_KEY", "zai-env")], || {
         assert_eq!(spec.key_status(), ApiKeyStatus::EnvironmentFallback);
-        assert_eq!(spec.load_key_for_refresh().unwrap().as_deref(), Some("zai-env"));
+        assert_eq!(
+            spec.load_key_for_refresh().unwrap().as_deref(),
+            Some("zai-env")
+        );
     });
 }
 
@@ -692,7 +748,10 @@ fn zai_pure_local_history_suppresses_missing_key_warning() {
         );
         assert!(provider.has_local_credentials());
         let snap = provider.refresh(&ctx(1_794_160_000.0));
-        assert!(snap.warning.is_none(), "a pure-local user has no missing-key warning to show");
+        assert!(
+            snap.warning.is_none(),
+            "a pure-local user has no missing-key warning to show"
+        );
         assert_eq!(snap.plan.as_deref(), Some("Start Plan"));
         assert!(snap.lines.iter().any(|l| l.label() == "Today"));
     });
@@ -777,7 +836,9 @@ fn zcode_entitlement_survives_missing_sqlite_and_bogus_reset_instants() {
         Some("{\"cachedAt\":1794163892440,\"snapshot\":{\"quota\":{\"level\":\"Start\",\"limits\":[{\"planId\":\"zcode-v3-start-plan-zero\",\"period\":\"one_time\",\"unit\":100000000,\"usage\":0,\"remaining\":100000000,\"nextResetTime\":0},{\"planId\":\"zcode-v3-start-plan-secs\",\"period\":\"one_time\",\"unit\":100000000,\"usage\":0,\"remaining\":100000000,\"nextResetTime\":1794186000}]}}}"),
     );
     let usage = bogus.usage(Some(1_794_166_000.0), None).unwrap().unwrap();
-    let promo = usage.weekend_build.expect("an implausible reset must not hide the allowance");
+    let promo = usage
+        .weekend_build
+        .expect("an implausible reset must not hide the allowance");
     assert_eq!(promo.resets_at, None);
     assert_eq!(promo.expires_at, None);
 }
@@ -795,7 +856,10 @@ fn zcode_expired_and_drained_promotions_and_weekend_build_format() {
         Some("{\"cachedAt\":1794254217417,\"snapshot\":{\"quota\":{\"level\":\"Start\",\"limits\":[{\"planId\":\"zcode-v3-start-plan-1109\",\"period\":\"one_time\",\"unit\":300000000,\"usage\":30023335,\"remaining\":269976665,\"nextResetTime\":1794272400000}]},\"subscription\":{\"details\":[{\"productId\":\"zcode-v3-start-plan-1109\",\"expireTime\":\"2026-11-10T01:00:00.000Z\"}]}}}"),
     );
     let usage = expired.usage(Some(1_800_000_000.0), None).unwrap().unwrap();
-    assert!(usage.weekend_build.is_none(), "an expired allowance must auto-remove");
+    assert!(
+        usage.weekend_build.is_none(),
+        "an expired allowance must auto-remove"
+    );
     let provider = ZAIProvider::new(
         spec_with_paths(temp_config_paths(&expired_dir)),
         MockClient::new(vec![]),
@@ -812,7 +876,9 @@ fn zcode_expired_and_drained_promotions_and_weekend_build_format() {
         Some("{\"cachedAt\":1794254217417,\"snapshot\":{\"quota\":{\"level\":\"Start\",\"limits\":[{\"planId\":\"zcode-v3-start-plan-1109\",\"period\":\"one_time\",\"unit\":300000000,\"usage\":300000000,\"remaining\":0,\"nextResetTime\":1794272400000}]}}}"),
     );
     let usage = drained.usage(Some(1_794_160_000.0), None).unwrap().unwrap();
-    let promo = usage.weekend_build.expect("a drained bucket still surfaces");
+    let promo = usage
+        .weekend_build
+        .expect("a drained bucket still surfaces");
     assert_eq!(promo.used, 300_000_000.0);
     assert_eq!(promo.remaining, 0.0);
     assert_eq!(promo.expires_at, Some(1_794_272_400.0));
@@ -823,7 +889,11 @@ fn zcode_expired_and_drained_promotions_and_weekend_build_format() {
         drained,
     );
     let snap = provider.refresh(&ctx(1_794_160_000.0));
-    let line = snap.lines.iter().find(|l| l.label() == "Weekend Build").unwrap();
+    let line = snap
+        .lines
+        .iter()
+        .find(|l| l.label() == "Weekend Build")
+        .unwrap();
     assert!(
         matches!(line, MetricLine::Progress { used, limit, format: ProgressFormat::Count(suffix), detail: Some(detail), .. }
             if *used == 300_000_000.0 && *limit == 300_000_000.0 && suffix == "tokens" && detail.starts_with("Expires"))

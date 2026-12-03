@@ -301,18 +301,30 @@ mod tests {
                 delete_failed_error: "delete_failed",
             };
 
-            assert_eq!(dispatch_for_spec(&spec, "status", None).unwrap()["status"], "notSet");
+            assert_eq!(
+                dispatch_for_spec(&spec, "status", None).unwrap()["status"],
+                "notSet"
+            );
             assert!(dispatch_for_spec(&spec, "current", None).unwrap()["key"].is_null());
 
             // Add: trimmed JSON write, then the revealed key and the Saved status.
             let added = dispatch_for_spec(&spec, "save", Some("  sk-first  ")).unwrap();
             assert_eq!(added["status"], "saved");
-            assert_eq!(std::fs::read_to_string(&path).unwrap(), r#"{"apiKey":"sk-first"}"#);
-            assert_eq!(dispatch_for_spec(&spec, "current", None).unwrap()["key"], "sk-first");
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                r#"{"apiKey":"sk-first"}"#
+            );
+            assert_eq!(
+                dispatch_for_spec(&spec, "current", None).unwrap()["key"],
+                "sk-first"
+            );
 
             // Replace: saving again overwrites the same primary file.
             dispatch_for_spec(&spec, "save", Some("sk-second")).unwrap();
-            assert_eq!(dispatch_for_spec(&spec, "current", None).unwrap()["key"], "sk-second");
+            assert_eq!(
+                dispatch_for_spec(&spec, "current", None).unwrap()["key"],
+                "sk-second"
+            );
 
             // Clear: the file is gone and status returns to NotSet.
             let cleared = dispatch_for_spec(&spec, "delete", None).unwrap();

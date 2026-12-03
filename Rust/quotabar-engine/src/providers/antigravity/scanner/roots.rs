@@ -70,7 +70,8 @@ impl ConversationRoots {
         if t3_root.exists() {
             match fs::read_dir(&t3_root) {
                 Ok(entries) => {
-                    let mut names: Vec<_> = entries.flatten().map(|entry| entry.file_name()).collect();
+                    let mut names: Vec<_> =
+                        entries.flatten().map(|entry| entry.file_name()).collect();
                     names.sort();
                     for name in names {
                         let conversations = t3_root
@@ -80,9 +81,8 @@ impl ConversationRoots {
                         if !is_directory(&conversations) {
                             continue;
                         }
-                        directories.insert(
-                            fs::canonicalize(&conversations).unwrap_or(conversations),
-                        );
+                        directories
+                            .insert(fs::canonicalize(&conversations).unwrap_or(conversations));
                     }
                 }
                 Err(error) => {
@@ -126,7 +126,21 @@ mod tests {
 
         let roots = ConversationRoots::discover(home.path());
         assert!(roots.failures.is_empty());
-        assert_eq!(roots.directories, vec![native, xdg, t3]);
+        // T3 roots are canonicalized (macOS `/var` resolves to `/private/var`), so compare canonical
+        // paths as a set rather than relying on which spelling sorts first.
+        let actual: BTreeSet<_> = roots
+            .directories
+            .iter()
+            .map(|path| fs::canonicalize(path).unwrap())
+            .collect();
+        assert_eq!(
+            actual,
+            BTreeSet::from([
+                fs::canonicalize(&native).unwrap(),
+                fs::canonicalize(&xdg).unwrap(),
+                fs::canonicalize(&t3).unwrap()
+            ])
+        );
     }
 
     #[test]
