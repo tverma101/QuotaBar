@@ -1,7 +1,7 @@
 //! Shared types for native Claude/Codex log scanners (ccusage-compatible daily output).
 
 use serde::Serialize;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
@@ -10,7 +10,7 @@ use std::time::SystemTime;
 pub const LOG_SCAN_MAX_FILES: usize = 500;
 /// Soft byte budget for files considered in one pass (always keeps ≥1 file if any).
 pub const LOG_SCAN_MAX_BYTES: u64 = 256 * 1024 * 1024;
-pub const USAGE_FILE_CACHE_MAX_FILES: usize = 2 * LOG_SCAN_MAX_FILES;
+const USAGE_FILE_CACHE_MAX_FILES: usize = 2 * LOG_SCAN_MAX_FILES;
 
 /// Cap JSON token counts so malformed values cannot wrap `i32` (#1172).
 pub fn bounded_token_count(n: i64) -> i32 {
@@ -74,72 +74,104 @@ pub fn warn_unreadable_usage_file(path: &Path) {
     }
 }
 
+const USAGE_FILE_CACHE_MAX_BYTES: usize = 32 * 1024 * 1024;
+
 pub struct UsageFileCache<T> {
-    files: HashMap<String, CachedUsageFile<T>>,
+    files: HashMap<Arc<Path>, CachedUsageFile<T>>,
+    order: BTreeSet<(SystemTime, Arc<Path>)>,
+    retained_bytes: usize,
+    max_bytes: usize,
 }
 
 struct CachedUsageFile<T> {
     size: u64,
     mtime: SystemTime,
     entries: Arc<Vec<T>>,
+    bytes: usize,
 }
 
 impl<T> Default for UsageFileCache<T> {
     fn default() -> Self {
-        Self { files: HashMap::new() }
+        Self::with_byte_budget(USAGE_FILE_CACHE_MAX_BYTES)
     }
 }
 
 impl<T> UsageFileCache<T> {
+    fn with_byte_budget(max_bytes: usize) -> Self {
+        Self { files: HashMap::new(), order: BTreeSet::new(), retained_bytes: 0, max_bytes }
+    }
+
     pub fn get_or_parse(
         &mut self,
         path: &Path,
         size: u64,
         mtime: SystemTime,
         parse: impl FnOnce() -> Vec<T>,
+        heap_bytes: impl Fn(&T) -> usize,
     ) -> Arc<Vec<T>> {
-        let key = path.to_string_lossy().to_string();
-        if let Some(cached) = self.files.get(&key) {
+        if let Some(cached) = self.files.get(path) {
             if cached.size == size && cached.mtime == mtime {
-                return cached.entries.clone();
+                return Arc::clone(&cached.entries);
             }
+            self.remove(path);
         }
         let entries = Arc::new(parse());
-        self.files.insert(
-            key,
-            CachedUsageFile {
-                size,
-                mtime,
-                entries: entries.clone(),
-            },
-        );
+        let fixed_bytes = std::mem::size_of::<CachedUsageFile<T>>()
+            + std::mem::size_of::<(SystemTime, Arc<Path>)>()
+            + std::mem::size_of::<Vec<T>>();
+        let mut bytes = fixed_bytes
+            .saturating_add(path.as_os_str().len())
+            .saturating_add(entries.capacity().saturating_mul(std::mem::size_of::<T>()));
+        for entry in entries.iter() {
+            if bytes > self.max_bytes { break; }
+            bytes = bytes.saturating_add(heap_bytes(entry));
+        }
+        if bytes > self.max_bytes {
+            return entries;
+        }
+
+        let mut available = self.max_bytes - self.retained_bytes;
+        let mut evict = 0;
+        let mut slots = USAGE_FILE_CACHE_MAX_FILES - self.files.len();
+        // Do not evict a newer file to cache an older overflow file. Plan before mutating so
+        // an admission that cannot fit never displaces any of the warm entries.
+        for (old_time, old_path) in &self.order {
+            if available >= bytes && slots > 0 { break; }
+            if (*old_time, old_path.as_ref()) >= (mtime, path) { break; }
+            available += self.files[old_path.as_ref()].bytes;
+            evict += 1;
+            slots += 1;
+        }
+        if available < bytes || slots == 0 {
+            return entries;
+        }
+        for _ in 0..evict {
+            let (_, old_path) = self.order.pop_first().expect("planned cache eviction");
+            self.retained_bytes -= self.files.remove(old_path.as_ref()).expect("cached file").bytes;
+        }
+        let path: Arc<Path> = Arc::from(path);
+        self.order.insert((mtime, Arc::clone(&path)));
+        self.retained_bytes += bytes;
+        self.files.insert(path, CachedUsageFile { size, mtime, entries: Arc::clone(&entries), bytes });
         entries
     }
 
-    pub fn finish_scan(
-        &mut self,
-        scanned_paths: &HashSet<String>,
-        reusable_mtime: impl Fn(&SystemTime) -> bool,
-        max_files: usize,
-    ) {
-        self.files.retain(|path, cached| {
-            scanned_paths.contains(path) || reusable_mtime(&cached.mtime)
-        });
-        if self.files.len() <= max_files {
-            return;
+    fn remove(&mut self, path: &Path) {
+        if let Some((path, cached)) = self.files.remove_entry(path) {
+            self.retained_bytes -= cached.bytes;
+            self.order.remove(&(cached.mtime, path));
         }
-        let mut newest: Vec<(String, SystemTime)> = self
-            .files
-            .iter()
-            .map(|(path, cached)| (path.clone(), cached.mtime))
+    }
+
+    pub fn prune_before(&mut self, cutoff: SystemTime) {
+        let expired: Vec<_> = self.order.iter()
+            .take_while(|(mtime, _)| *mtime < cutoff)
+            .filter(|(mtime, _)| *mtime >= SystemTime::UNIX_EPOCH)
+            .map(|(_, path)| Arc::clone(path))
             .collect();
-        newest.sort_by(|a, b| b.1.cmp(&a.1));
-        let keep: HashSet<String> = newest
-            .into_iter()
-            .take(max_files)
-            .map(|(path, _)| path)
-            .collect();
-        self.files.retain(|path, _| keep.contains(path));
+        for path in expired {
+            self.remove(&path);
+        }
     }
 }
 
@@ -159,36 +191,93 @@ mod tests {
         let first = cache.get_or_parse(path, 10, mtime, || {
             parses.set(parses.get() + 1);
             vec![1u8]
-        });
+        }, |_| 0);
         let second = cache.get_or_parse(path, 10, mtime, || {
             parses.set(parses.get() + 1);
             vec![2u8]
-        });
+        }, |_| 0);
         assert!(Arc::ptr_eq(&first, &second));
         assert_eq!(parses.get(), 1);
 
         let changed = cache.get_or_parse(path, 11, mtime, || {
             parses.set(parses.get() + 1);
             vec![3u8]
-        });
+        }, |_| 0);
         assert_eq!(changed.as_slice(), &[3]);
         assert_eq!(parses.get(), 2);
     }
 
     #[test]
-    fn usage_file_cache_retains_reusable_entries_and_evicts_expired_or_overflow() {
+    fn usage_file_cache_prunes_only_expired_entries() {
         let mut cache = UsageFileCache::default();
         let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1);
         let new = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
         for index in 0..4 {
             let path = PathBuf::from(format!("usage-{index}.jsonl"));
-            cache.get_or_parse(&path, 1, if index == 0 { old } else { new }, || vec![index]);
+            cache.get_or_parse(&path, 1, if index == 0 { old } else { new }, || vec![index], |_| 0);
         }
 
-        cache.finish_scan(&HashSet::new(), |mtime| *mtime == new, 3);
-        assert!(!cache.files.contains_key("usage-0.jsonl"));
-        assert!(cache.files.contains_key("usage-1.jsonl"));
+        cache.prune_before(new);
+        assert!(!cache.files.contains_key(Path::new("usage-0.jsonl")));
+        assert!(cache.files.contains_key(Path::new("usage-1.jsonl")));
         assert_eq!(cache.files.len(), 3);
+    }
+
+    #[test]
+    fn usage_file_cache_keeps_warm_new_files_stable_under_pressure() {
+        let mut cache = UsageFileCache::with_byte_budget(1024);
+        let time_a = SystemTime::UNIX_EPOCH + Duration::from_secs(10);
+        let time_b = SystemTime::UNIX_EPOCH + Duration::from_secs(11);
+        let path_a = Path::new("new-a.jsonl");
+        let path_b = Path::new("new-b.jsonl");
+        let parse_string = || {
+            let mut value = String::with_capacity(256);
+            value.push('x');
+            vec![value]
+        };
+        let heap = |value: &String| value.capacity();
+        let warm_a = cache.get_or_parse(path_a, 1, time_a, parse_string, heap);
+        let warm_b = cache.get_or_parse(path_b, 1, time_b, parse_string, heap);
+        for index in 0..2_000 {
+            let path = PathBuf::from(format!("old-{index}.jsonl"));
+            cache.get_or_parse(&path, 1, SystemTime::UNIX_EPOCH + Duration::from_secs(2), parse_string, heap);
+        }
+        assert!(Arc::ptr_eq(&warm_a, &cache.get_or_parse(path_a, 1, time_a, parse_string, heap)));
+        assert!(Arc::ptr_eq(&warm_b, &cache.get_or_parse(path_b, 1, time_b, parse_string, heap)));
+        assert!(cache.retained_bytes <= 1024);
+        assert_eq!(cache.files.len(), 2);
+
+        let oversized = cache.get_or_parse(
+            Path::new("oversized.jsonl"), 1, SystemTime::UNIX_EPOCH + Duration::from_secs(13),
+            || vec!["x".repeat(2048)], heap,
+        );
+        assert!(!oversized.is_empty());
+        assert!(!cache.files.contains_key(Path::new("oversized.jsonl")));
+
+        let path_c = Path::new("new-c.jsonl");
+        let time_c = SystemTime::UNIX_EPOCH + Duration::from_secs(12);
+        cache.get_or_parse(path_c, 1, time_c, parse_string, heap);
+        assert!(!cache.files.contains_key(path_a));
+        assert!(cache.files.contains_key(path_b));
+        assert!(cache.files.contains_key(path_c));
+        cache.prune_before(time_c);
+        assert!(!cache.files.contains_key(path_b));
+        assert!(cache.files.contains_key(path_c));
+        let remaining = cache.files.get(path_c).expect("newest cache entry");
+        assert_eq!(cache.retained_bytes, remaining.bytes);
+    }
+
+    #[test]
+    fn usage_file_cache_keeps_the_newest_thousand_files() {
+        let mut cache = UsageFileCache::<u8>::default();
+        for index in 0..1_010u64 {
+            let path = PathBuf::from(format!("usage-{index}.jsonl"));
+            cache.get_or_parse(
+                &path, 1, SystemTime::UNIX_EPOCH + Duration::from_secs(index), || vec![0], |_| 0,
+            );
+        }
+        assert_eq!(cache.files.len(), USAGE_FILE_CACHE_MAX_FILES);
+        assert!(cache.files.contains_key(Path::new("usage-1009.jsonl")));
     }
 
     #[test]

@@ -111,3 +111,4 @@ Optional providers now require a manual toggle in Customize; updates never turn 
 ## Windows
 
 Open Settings from **Options** or press **Ctrl+,** in the Modern dashboard. Settings groups controls into **General**, **Tray**, **Look**, **Providers**, and **Advanced**. Choose **Look → UI layout** to switch between Classic and Modern. New profiles start in Modern and saved layout choices carry forward. Local usage history is under **Advanced**.
+Usage alerts use the selected metric and label for each configured provider account.

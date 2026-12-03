@@ -41,7 +41,6 @@
   "modern": {
     "dashboard": "Dashboard",
     "customize": "Customize",
-    "polls": "Polls",
     "settings": "Settings",
     "settingsTabGeneral": "General",
     "settingsTabTray": "Tray",
@@ -156,9 +155,9 @@
     },
     "resetAll": {
       "title": "Reset all settings",
-      "description": "Restore appearance, alerts, layout, shortcut, and tray prefs to defaults. Does not delete provider credentials or poll votes.",
+      "description": "Restore appearance, alerts, layout, shortcut, and tray prefs to defaults. Does not delete provider credentials.",
       "button": "Reset all settings",
-      "confirm": "Reset all settings to defaults? Provider accounts and poll answers stay."
+      "confirm": "Reset all settings to defaults? Provider accounts stay."
     },
     "startOnLogin": {
       "title": "Start on Login",

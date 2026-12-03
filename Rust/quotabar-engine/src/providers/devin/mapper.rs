@@ -51,6 +51,8 @@ pub fn map_user_status(user_status: &Value, now: Timestamp) -> Result<MappedUsag
     } else {
         reset_instant(plan_status.get("dailyQuotaResetAtUnix"), now)
     };
+    let has_weekly_window = parse::number(plan_status.get("weeklyQuotaResetAtUnix"))
+        .is_some_and(|seconds| seconds > 0.0);
     let weekly_reset = reset_instant(plan_status.get("weeklyQuotaResetAtUnix"), now);
     let extra_balance = parse::number(plan_status.get("overageBalanceMicros"))
         .map(|micros| micros.max(0.0) / 1_000_000.0);
@@ -66,7 +68,7 @@ pub fn map_user_status(user_status: &Value, now: Timestamp) -> Result<MappedUsag
             ));
         }
     }
-    let weekly = weekly_remaining.or(weekly_reset.map(|_| 0.0));
+    let weekly = weekly_remaining.or_else(|| has_weekly_window.then_some(0.0));
     if let Some(remaining) = weekly {
         lines.push(quota_line(
             "Weekly quota",

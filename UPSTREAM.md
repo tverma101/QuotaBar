@@ -126,8 +126,8 @@ the dashboard and local limits API. Existing USD output and the fork's uncapped-
 
 ## Devin weekly-quota exhausted-window adaptation
 
-Adapted upstream `6a28acec`: a missing weekly percentage paired with a valid future weekly
-reset is treated as an exhausted window (100% used), not "no weekly quota" — proto3 JSON
-omits zero values. The hidden-daily fallback in the Devin mapper now applies only when
-both the percentage and a usable reset are absent, and present-but-unreadable percentages
-fail as invalid responses.
+Adapted upstream `6a28acec`: proto3 JSON omits zero values, so a missing weekly quota percentage
+paired with a positive weekly reset timestamp means 100% used. The Rust mapper and Windows plugin
+also recognize an exhausted window when that timestamp has passed, but do not display the stale
+reset time. Without either field, the mapper can use the daily quota instead. An explicitly
+unreadable weekly percentage still fails as an invalid response.

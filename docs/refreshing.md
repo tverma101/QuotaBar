@@ -24,7 +24,9 @@ credential cache across its organizations rather than rereading it for each card
 - Catalog reloads always start a replacement scheduler with background permissions, even when a reload is triggered during **Refresh Now**. QuotaBar cancels the retired catalog's in-flight provider work before replacement, preventing an old manual Keychain grant from reaching background work or duplicate requests from running beside the new catalog.
 - If a newer manual Refresh supersedes a provider while it is loading credentials, QuotaBar discards that load before trying fallback credentials or publishing its stale result.
 - Canceling a provider load or starting a newer manual Refresh invalidates the LocalAuthentication context attached to an active Keychain read. Security.framework's `SecItemCopyMatching` call is synchronous, so macOS does not guarantee when the call returns or the prompt disappears after invalidation. QuotaBar keeps the interactive-query slot occupied until the call returns.
+- Each completed provider refresh saves its snapshot without waiting for other providers in the batch. The app and CLI share this cache; either can write without discarding the other's completed results.
 - The one-shot `quotabar` command reuses this same persisted cache for five minutes, refreshes missing or stale entries without starting the app, and exits. Its account identity scan runs off the main actor along with provider credential loads. `quotabar --force` runs the same forced provider refresh as ⌘R regardless of cache age.
+- Like other local usage scans, ZCode uses cached model prices during background refreshes that skip catalog downloads.
 
 ## Background refresh without opening the menu
 

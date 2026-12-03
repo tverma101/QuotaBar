@@ -16,11 +16,31 @@ The [gap matrix](GAPS.md) maps the reference inventory to Windows source files, 
 
 ## Stack and feasibility decision
 
-**Extend the existing Tauri 2 + React/TypeScript + Rust app, using WebView2 and targeted Win32 changes.** Reuse the shell in [`src-tauri/`](../../windows/src-tauri), the screens/hooks/stores in [`src/`](../../windows/src), the Windows Rust core and CLI in [`crates/`](../../windows/crates), the JS provider plugins in [`plugins/`](../../windows/plugins), and the [local API](../../windows/src-tauri/src/local_http_api). Keep credential and filesystem work in native/plugin-host paths, not UI storage. Swift providers implement `ProviderRuntime`; Windows probes are JS plugins executing against the Rust host plus native history/scanner helpers. Match inputs, normalized outputs, identity and failure semantics with fixtures; do not transplant provider architecture. The separate macOS [Rust core](../rust-core.md) is not the Windows workspace.
+**Extend the existing Tauri 2 + React/TypeScript + Rust app, using WebView2 and targeted Win32 changes.** Reuse the shell in [`src-tauri/`](../../windows/src-tauri), the screens/hooks/stores in [`src/`](../../windows/src), the Windows Rust core and CLI in [`crates/`](../../windows/crates), the JS provider plugins in [`plugins/`](../../windows/plugins), and the [local API](../../windows/src-tauri/src/local_http_api). Keep credential and filesystem work in native/plugin-host paths, not UI storage. Windows probes use JS plugins and native scanner helpers. macOS uses the portable [`quotabar-engine`](../rust-core.md) through a C ABI; Windows does not link that crate today.
 
 CSS/SVG/canvas let the existing React UI control app-owned geometry and produce deterministic share fixtures. WinUI or native Direct2D would replace working screens without solving Explorer or capture constraints; Windows Swift cannot reuse SwiftUI/AppKit. Use native changes where WebView2 cannot deliver the required focus, DPI, capture/privacy or lifecycle behavior, and verify those at runtime.
 
 **Tray limitation:** Explorer notification icons are fixed-size square slots; Windows offers no supported arbitrary-width menu-bar item. The port should ship one normal QuotaBar tray icon (tooltip and click to toggle) **plus an opt-in app-owned contiguous strip** anchored to the taskbar/notification area, with the identical text/bars layout, light/dark tint, pins, snooze, countdowns and wordmark privacy behavior. Prototype an owned top-level window (not injected into Explorer); use tray icon rect when available, fall back to monitor working area, avoid stealing focus or covering other apps/fullscreen surfaces. Account for overflow, auto-hide, Explorer restart, taskbar placement and multiple monitors. Do not represent the square icon alone as the strip. Absolute OS-pixel identity of Explorer vs the macOS status bar is not possible; release requires approval of this shell equivalence, or the requirement remains unmet.
+
+## Sharing provider code
+
+Keep SwiftUI/AppKit and React/Tauri as separate shells. Share the Rust code that turns provider data
+into usage: parsers, pricing, incremental checkpoints, and provider mapping. Hosts supply directory
+discovery, account identity, credential access, scheduling, and cancellation. Do not port a macOS
+credential store or enable private provider transports to get Windows parity.
+
+Start with Hermes local SQLite accounting. It already has a Rust scanner with explicit database
+paths and cancellation, and no login or network dependency. Evaluate one Windows adapter in the
+common GUI/CLI core that maps shared results into the existing Windows output and history format.
+Keep the QuickJS path for unmigrated providers; a migrated probe should run only one implementation.
+Compare the same synthetic databases on both paths, covering day boundaries, missing and partial
+data, meter labels, stored history, and OpenCode gateway attribution, before switching the default.
+
+Once that adapter is proven, migrate repeated JSONL work (Claude, Codex, pi, and Grok) provider by
+provider. Keep cache paths partitioned by provider and account, and run heavy folds separately from
+quota probes. Require unchanged-file, append, rotation, cancellation, and native resource-soak
+evidence before retiring each legacy path. This is a migration plan, not a claim that these
+providers already share a Windows runtime.
 
 ## Platform API and dependency map
 
@@ -86,7 +106,13 @@ These are **proposed release budgets**, not measurements or a reason to reduce b
 | Incremental Rust log parsing | One frozen 1 GiB, 1,000-file synthetic ledger per append-only log family: unchanged scan reads no log payload; appending 1 MiB across 10 files reads ≤2 MiB of log payload, p95 ≤750 ms wall / ≤250 ms CPU. Initial scan p95 ≤30 s on AC; rotation, truncation and torn writes must match the full-scan oracle. | Rust benchmark harness with byte/row counters and ETW File I/O; run cold, unchanged, append and rotation cases from reset fixture copies. Budget payload reads separately from metadata/checkpoint I/O; add indexed delta/row fixtures for database-backed sources. |
 | Startup and battery | Cold process start → responsive tray p95 ≤2 s; warm start p95 ≤750 ms; defer slow folds/device setup from both. Hidden background folds on battery target ≤7.5% of one core averaged over their active interval; use EcoQoS only for eligible background work. No reduced update/alert fidelity or stale display after wake. | Annotate process start, tray registration and first input acknowledgement; measure 30 launches per mode. Use WPR/WPA power, CPU and disk traces on a physical laptop for saver/AC and suspend/resume cycles; report energy versus app-off where available. Verify interactive threads stay unthrottled. |
 
-**Implementation order.** Move the recurring refresh deadline out of `src/hooks/app/use-probe-auto-update.ts` before suspending the hidden webview: Rust keeps tray state, scheduling, refresh and notifications alive without JS. Use the actual HWND visibility lifecycle, not DOM visibility alone; `use-now-ticker.ts` already pauses on `document.hidden`, and `panel_windows.rs` already blocks its 250 ms blur watcher while hidden. Evaluate WebView2 `TrySuspend`/`Resume` on the owning thread; fall back to no recurring JS work when suspension is unavailable or fails. Replace polling only if focus/owned-popup behavior holds. For scanner work, extend Windows `quotabar-core`: the current Claude/Codex scanners reuse entries by file size/mtime but reparse the changed file. Keep file identity, last complete offset, bounded incomplete tail and compact aggregate checkpoints in Rust; allow full rereads when replacement/mutation invalidates state. Do not treat cached raw-entry vectors as incremental tail parsing.
+**Implementation order.** Move the recurring refresh deadline out of `src/hooks/app/use-probe-auto-update.ts` before suspending the hidden webview: Rust keeps tray state, scheduling, refresh and notifications alive without JS. Use the actual HWND visibility lifecycle, not DOM visibility alone; `use-now-ticker.ts` already pauses on `document.hidden`, and `panel_windows.rs` already blocks its 250 ms blur watcher while hidden. Evaluate WebView2 `TrySuspend`/`Resume` on the owning thread; fall back to no recurring JS work when suspension is unavailable or fails. Replace polling only if focus/owned-popup behavior holds.
+
+The Windows Claude, Codex, pi, and Grok caches retain at most 32 MiB of estimated parsed data per
+scanner, prioritizing newer files. Larger or older overflow files still contribute to the current
+scan. These limits do not cap transient allocations, WebView2, or total process memory. Changed
+files still require a full parse; follow [the provider migration plan](#sharing-provider-code) to
+reuse incremental checkpoints rather than raising the cache limit.
 
 **Development baseline (Windows Server 2022 VM, 8 logical CPUs).** With the existing debug app and Vite running, PowerShell sampled cumulative CPU time and memory at both ends of two ~60 s no-input windows. It included QuotaBar and six stable WebView2 descendants, excluded the Vite/Cargo processes, and checked the main HWND was hidden at both hidden-sample endpoints.
 

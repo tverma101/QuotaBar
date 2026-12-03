@@ -1,4 +1,4 @@
-"""Regression tests for the CI workflow verifier itself (Python stdlib only)."""
+"""Regression tests for CI workflow, routing, and public-history guards (Python stdlib only)."""
 
 import subprocess
 import tempfile
@@ -9,6 +9,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "script" / "test_ci_workflow.sh"
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
+CLASSIFIER = ROOT / "script" / "ci_needs_macos.sh"
+HISTORY = ROOT / "script" / "check_public_history.py"
 
 
 class CIWorkflowContractTests(unittest.TestCase):
@@ -43,6 +45,15 @@ class CIWorkflowContractTests(unittest.TestCase):
         altered = self.substitute("run: bash script/test_suites.sh --build", "run: bash script/test_suites.sh")
         self.assertNotEqual(self.run_contract(altered).returncode, 0)
 
+    def test_rejects_rebuilding_public_suite_in_rust_port_ladder(self):
+        altered = self.substitute(
+            "run: bash script/verify_rust_port.sh --after-public-suite",
+            "run: bash script/verify_rust_port.sh",
+        )
+        result = self.run_contract(altered)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("must reuse the public suite build", result.stderr)
+
     def test_rejects_comment_only_pretend_suite(self):
         altered = self.substitute(
             "run: bash script/test_suites.sh", "run: |\n          # bash script/test_suites.sh\n          echo no tests"
@@ -50,11 +61,33 @@ class CIWorkflowContractTests(unittest.TestCase):
         self.assertNotEqual(self.run_contract(altered).returncode, 0)
 
     def test_rejects_missing_pull_request_trigger(self):
-        altered = self.substitute("  pull_request:\n", "  workflow_dispatch:\n")
+        altered = self.substitute("  pull_request:\n", "  pull_request_target:\n")
         self.assertNotEqual(self.run_contract(altered).returncode, 0)
 
-    def test_rejects_credentials_persisted(self):
-        altered = self.substitute("persist-credentials: false", "persist-credentials: true")
+    def test_rejects_path_filtered_pr(self):
+        altered = self.substitute(
+            "  pull_request:\n    branches: [main]\n",
+            "  pull_request:\n    branches: [main]\n    paths: [Sources/**]\n",
+        )
+        self.assertNotEqual(self.run_contract(altered).returncode, 0)
+
+    def test_rejects_credentials_persisted_in_route_or_check(self):
+        route_half, check_half = self.workflow.split("  check:\n", 1)
+        self.assertEqual(route_half.count("persist-credentials: false"), 1)
+        self.assertEqual(check_half.count("persist-credentials: false"), 1)
+        for name, altered_route, altered_check in (
+            ("route", route_half.replace("persist-credentials: false", "persist-credentials: true", 1), check_half),
+            ("check", route_half, check_half.replace("persist-credentials: false", "persist-credentials: true", 1)),
+        ):
+            with self.subTest(job=name):
+                altered = altered_route + "  check:\n" + altered_check
+                self.assertNotEqual(self.run_contract(altered).returncode, 0)
+
+    def test_rejects_always_skipped_check_condition(self):
+        altered = self.substitute(
+            "    if: ${{ !cancelled() && (needs.route.result != 'success' || needs.route.outputs.macos != 'false') }}",
+            "    if: ${{ false }}",
+        )
         self.assertNotEqual(self.run_contract(altered).returncode, 0)
 
     def test_rejects_wrong_runner(self):
@@ -64,6 +97,242 @@ class CIWorkflowContractTests(unittest.TestCase):
     def test_rejects_missing_main_branch(self):
         altered = self.substitute("branches: [main]", "branches: [develop]")
         self.assertNotEqual(self.run_contract(altered).returncode, 0)
+
+
+class TemporaryGitRepoMixin:
+    def run_git(self, repo, *args):
+        return subprocess.run(
+            ["git", *args],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+
+    def write_file(self, repo, relative_path, contents):
+        path = repo / relative_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(contents, encoding="utf-8")
+
+    def commit_paths(
+        self,
+        repo,
+        paths,
+        subject,
+        body=None,
+        author_name="Test",
+        author_email="test@example.com",
+    ):
+        for path in paths:
+            self.run_git(repo, "add", "--", str(path))
+        command = [
+            "git",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            f"user.name={author_name}",
+            "-c",
+            f"user.email={author_email}",
+            "commit",
+            "-q",
+            "-m",
+            subject,
+        ]
+        if body is not None:
+            command.extend(["-m", body])
+        subprocess.run(command, cwd=repo, capture_output=True, text=True, check=True)
+
+    def initialize_repo(self, repo):
+        self.run_git(repo, "init", "-q", "--template=")
+        files = {
+            "README.md": "# fixture\n",
+            "docs/guide.md": "guide\n",
+            "windows/app.txt": "windows\n",
+            ".github/workflows/windows-ci.yml": "name: Windows\n",
+            ".github/workflows/ci.yml": "name: CI\n",
+            "Package.resolved": "{}\n",
+            "Sources/App.swift": "struct App {}\n",
+        }
+        for relative_path, contents in files.items():
+            self.write_file(repo, relative_path, contents)
+        self.commit_paths(repo, files, "baseline")
+
+    def short_oid(self, repo, ref="HEAD"):
+        return self.run_git(repo, "rev-parse", "--short", ref).stdout.strip()
+
+
+class CINeedsMacOSClassifierTests(TemporaryGitRepoMixin, unittest.TestCase):
+    def classifier_result(self, repo, base):
+        return subprocess.run(
+            ["bash", str(CLASSIFIER), base],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def assert_classifier(self, repo, base, expected):
+        result = self.classifier_result(repo, base)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, expected + "\n")
+
+    def test_docs_windows_and_windows_ci_only_changes_skip_macos(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            self.initialize_repo(repo)
+            for relative_path in (
+                "README.md",
+                "docs/guide.md",
+                "windows/app.txt",
+                ".github/workflows/windows-ci.yml",
+            ):
+                path = repo / relative_path
+                path.write_text(path.read_text(encoding="utf-8") + "change\n", encoding="utf-8")
+            self.commit_paths(
+                repo,
+                [
+                    "README.md",
+                    "docs/guide.md",
+                    "windows/app.txt",
+                    ".github/workflows/windows-ci.yml",
+                ],
+                "ignored changes",
+            )
+            self.assert_classifier(repo, "HEAD^1", "false")
+
+    def test_mixed_docs_and_source_changes_run_macos(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            self.initialize_repo(repo)
+            docs = repo / "docs/guide.md"
+            source = repo / "Sources/App.swift"
+            docs.write_text(docs.read_text(encoding="utf-8") + "change\n", encoding="utf-8")
+            source.write_text(source.read_text(encoding="utf-8") + "// change\n", encoding="utf-8")
+            self.commit_paths(repo, ["docs/guide.md", "Sources/App.swift"], "mixed changes")
+            self.assert_classifier(repo, "HEAD^1", "true")
+
+    def test_sources_readme_addition_runs_macos(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            self.initialize_repo(repo)
+            self.write_file(repo, "Sources/README.md", "# runtime input documentation\n")
+            self.commit_paths(repo, ["Sources/README.md"], "add source readme")
+            self.assert_classifier(repo, "HEAD^1", "true")
+
+    def test_package_resolved_change_runs_macos(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            self.initialize_repo(repo)
+            self.write_file(repo, "Package.resolved", "{\"pins\": []}\n")
+            self.commit_paths(repo, ["Package.resolved"], "package change")
+            self.assert_classifier(repo, "HEAD^1", "true")
+
+    def test_ci_workflow_change_runs_macos(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            self.initialize_repo(repo)
+            self.write_file(repo, ".github/workflows/ci.yml", "name: Changed CI\n")
+            self.commit_paths(repo, [".github/workflows/ci.yml"], "ci change")
+            self.assert_classifier(repo, "HEAD^1", "true")
+
+    def test_source_moved_into_docs_runs_macos(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            self.initialize_repo(repo)
+            source = repo / "Sources/App.swift"
+            self.write_file(repo, "docs/App.swift", source.read_text(encoding="utf-8"))
+            source.unlink()
+            self.commit_paths(repo, ["Sources/App.swift", "docs/App.swift"], "move source")
+            self.assert_classifier(repo, "HEAD^1", "true")
+
+    def test_nonexistent_base_runs_macos(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            self.initialize_repo(repo)
+            self.assert_classifier(repo, "does-not-exist", "true")
+
+    def test_empty_base_runs_macos(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            self.initialize_repo(repo)
+            self.assert_classifier(repo, "", "true")
+
+
+class PublicHistoryCheckTests(TemporaryGitRepoMixin, unittest.TestCase):
+    def history_result(self, repo, base, head=None):
+        command = ["python3", str(HISTORY), base]
+        if head is not None:
+            command.append(head)
+        return subprocess.run(command, cwd=repo, capture_output=True, text=True, check=False)
+
+    def test_flags_generated_checkpoints_attribution_and_private_links_without_leaking_content(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            self.initialize_repo(repo)
+            base = self.short_oid(repo)
+            private_url = "https://app.devin.ai/sessions/private-fixture-id"
+            author_email = "freebuff@example.invalid"
+
+            self.write_file(repo, "incoming-one.txt", "one\n")
+            self.commit_paths(
+                repo,
+                ["incoming-one.txt"],
+                "WIP: Freebuff/private checkpoint",
+                body="Generated with Freebuff\n\n" + private_url,
+                author_name="Freebuff",
+                author_email=author_email,
+            )
+            first = self.short_oid(repo)
+
+            self.write_file(repo, "incoming-two.txt", "two\n")
+            self.commit_paths(
+                repo,
+                ["incoming-two.txt"],
+                "Add clean-looking feature",
+                body="Co-authored-by: Codebuff <noreply@codebuff.com>",
+            )
+            second = self.short_oid(repo)
+
+            result = self.history_result(repo, base)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn(first, result.stderr)
+            self.assertIn(second, result.stderr)
+            self.assertIn("FreeBuff/Codebuff author or WIP checkpoint; review provenance", result.stderr)
+            self.assertIn("generated attribution", result.stderr)
+            self.assertIn("private coding-session or attachment link", result.stderr)
+            self.assertNotIn(private_url, result.stderr)
+            self.assertNotIn(author_email, result.stderr)
+
+    def test_only_incoming_range_counts_and_provider_mention_is_allowed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            self.initialize_repo(repo)
+            self.write_file(repo, "checkpoint.txt", "checkpoint\n")
+            self.commit_paths(
+                repo,
+                ["checkpoint.txt"],
+                "WIP: Freebuff/private checkpoint",
+                author_name="Freebuff",
+                author_email="freebuff@example.invalid",
+            )
+            base = self.short_oid(repo)
+
+            self.write_file(repo, "provider.txt", "provider\n")
+            self.commit_paths(repo, ["provider.txt"], "Add Freebuff provider support")
+
+            result = self.history_result(repo, base)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stderr, "")
+
+    def test_unknown_base_exits_two(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            self.initialize_repo(repo)
+            result = self.history_result(repo, "does-not-exist")
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("Could not inspect the requested commit range.", result.stderr)
 
 
 if __name__ == "__main__":

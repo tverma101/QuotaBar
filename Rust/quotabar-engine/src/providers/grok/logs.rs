@@ -7,12 +7,12 @@ use crate::host::{self, diagnostic_gate};
 use crate::model::ReportedUsageCost;
 use crate::paths;
 use crate::pricing::{ModelPricing, TokenBreakdown};
-use crate::providers::claude::util::{expand_home, since_date, stable_fingerprint, zone_signature};
+use crate::providers::claude::util::{expand_home, since_date, stable_fingerprint};
 use crate::qlog;
 use crate::scan::discover::{DiscoveredFile, Revision};
 use crate::scan::{
-    fingerprint, first_future_dated, FileItems, IncrementalScanner, LineError, LineParser, Reader,
-    Record, ScanError, ScanStore, Writer,
+    first_future_dated, FileItems, IncrementalScanner, LineError, LineParser, Reader, Record,
+    ScanError, ScanStore, Writer,
 };
 use crate::time;
 use serde_json::Value;
@@ -413,9 +413,7 @@ impl GrokLogUsageScanner {
             return None;
         }
         diagnostic_gate::clear(FUTURE_TIMESTAMP_KEY);
-        let _zone = zone_signature(since, now);
         let entries = dedup(scanned.iter().flat_map(|f| f.iter().cloned()));
-        let _ = fingerprint(&scanned, &[]);
         let pricing = pricing_provider();
         Some(aggregate(&entries, since, &pricing))
     }

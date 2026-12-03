@@ -287,6 +287,32 @@ final class RefreshBatchCoalescingTests: XCTestCase {
         )
     }
 
+    func testCompletedProviderPersistsWhileAnotherProviderIsStillRefreshing() async {
+        let runtimes = ["a", "b"].map { id in
+            ControlledRuntime(provider: Provider(id: id, displayName: id.uppercased(), icon: .providerMark("codex")))
+        }
+        let suiteName = "OpenUsageTests.BatchPersistence.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let store = makeStore(runtimes: runtimes, defaults: defaults)
+        let batch = Task { await store.refreshAll(force: true) }
+        await runtimes[0].waitForEntries(1)
+        await runtimes[1].waitForEntries(1)
+        runtimes[0].resolve(1, with: snapshot(runtimes[0].provider, plan: "A"))
+        await waitUntil({ store.snapshots["a"]?.plan == "A" }, "first app result is published")
+        let cli = ProviderSnapshotCache(userDefaults: defaults, storageKey: "snapshots", ttl: 600)
+        XCTAssertEqual(cli.loadSnapshots(providerIDs: ["a"])["a"]?.plan, "A")
+        let external = Provider(id: "c", displayName: "C", icon: .providerMark("codex"))
+        cli.store(snapshot(external, plan: "C"))
+        runtimes[1].resolve(1, with: snapshot(runtimes[1].provider, plan: "B"))
+        await batch.value
+        let reader = ProviderSnapshotCache(userDefaults: defaults, storageKey: "snapshots", ttl: 600)
+        let persisted = reader.loadSnapshots(providerIDs: ["a", "b", "c"])
+        XCTAssertEqual(persisted["a"]?.plan, "A")
+        XCTAssertEqual(persisted["b"]?.plan, "B")
+        XCTAssertEqual(persisted["c"]?.plan, "C")
+    }
+
     /// A deferred-request resume folds only its own provider. The scheduler calls
     /// `refreshAll(onlyProviderIDs:)` for these resumes; without the subset, a single deferred
     /// Freebuff fold re-ran the whole nine-provider batch and re-armed the deferral loop.
@@ -366,10 +392,12 @@ final class RefreshBatchCoalescingTests: XCTestCase {
         )
     }
 
-    private func makeStore(runtimes: [ControlledRuntime]) -> WidgetDataStore {
+    private func makeStore(runtimes: [ControlledRuntime], defaults: UserDefaults? = nil) -> WidgetDataStore {
         let suiteName = "OpenUsageTests.BatchCoalescing.\(UUID().uuidString)"
-        let suite = UserDefaults(suiteName: suiteName)!
-        suite.removePersistentDomain(forName: suiteName)
+        let suite = defaults ?? UserDefaults(suiteName: suiteName)!
+        if defaults == nil {
+            suite.removePersistentDomain(forName: suiteName)
+        }
         let providers = runtimes.map(\.provider)
         let descriptors = runtimes.flatMap(\.widgetDescriptors)
         return WidgetDataStore(

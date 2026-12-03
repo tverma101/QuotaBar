@@ -1093,6 +1093,7 @@ dependencies = [
  "reqwest",
  "rusqlite",
  "ruzstd",
+ "same-file",
  "serde",
  "serde_json",
  "sha1",

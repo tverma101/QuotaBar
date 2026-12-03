@@ -4,8 +4,8 @@
 use crate::claude_usage_scanner::parse_iso_timestamp;
 use crate::log_usage_types::{
     DailyUsageRow, LogScanStatus, ModelDayUsage, TokenBreakdown, cap_log_files_by_mtime,
-    expand_tilde, host_query_response, local_day_key_from_offset, since_local_midnight,
-    warn_unreadable_usage_file, UsageFileCache, USAGE_FILE_CACHE_MAX_FILES,
+    expand_tilde, host_query_response, since_local_midnight, warn_unreadable_usage_file,
+    UsageFileCache,
 };
 use crate::model_pricing::{ModelPricing, default_pricing};
 use chrono::{DateTime, NaiveDate, Utc};
@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 /// Cap before i32 conversion. Swift uses 1e12; DailyUsageRow tokens are i32.
@@ -91,30 +91,21 @@ fn scan(
     if files.is_empty() {
         return None;
     }
-    let mut parsed_entries = Vec::new();
+    let mut parsed_files: Vec<Arc<Vec<Entry>>> = Vec::with_capacity(files.len());
     if let Ok(mut guard) = FILE_CACHE.lock() {
         let cache = guard.get_or_insert_with(UsageFileCache::default);
-        let mut scanned_paths = HashSet::new();
+        cache.prune_before(SystemTime::from(since));
         for file in &files {
-            scanned_paths.insert(file.path.to_string_lossy().to_string());
-            let file_entries = cache.get_or_parse(&file.path, file.size, file.mtime, || {
-                parse_file(&file.path)
-            });
-            parsed_entries.extend(
-                file_entries
-                    .iter()
-                    .filter(|entry| entry.timestamp >= since)
-                    .cloned(),
+            let file_entries = cache.get_or_parse(
+                &file.path, file.size, file.mtime, || parse_file(&file.path),
+                |row| row.model.capacity() + row.event_id.as_ref().map_or(0, String::capacity),
             );
+            parsed_files.push(file_entries);
         }
-        cache.finish_scan(
-            &scanned_paths,
-            |mtime| !file_mtime_before(mtime, since),
-            USAGE_FILE_CACHE_MAX_FILES,
-        );
     }
-    let entries = parsed_entries
-        .into_iter()
+    let entries = parsed_files
+        .iter()
+        .flat_map(|file| file.iter())
         .filter(|entry| entry.timestamp >= since);
     Some(aggregate(dedup(entries), pricing))
 }
@@ -315,10 +306,10 @@ fn timestamp_in(object: &Value, params: Option<&Value>) -> Option<DateTime<Utc>>
     }
 }
 
-fn dedup(entries: impl Iterator<Item = Entry>) -> impl Iterator<Item = Entry> {
+fn dedup<'a>(entries: impl Iterator<Item = &'a Entry> + 'a) -> impl Iterator<Item = &'a Entry> + 'a {
     let mut seen = HashSet::new();
-    entries.filter(move |e| match &e.event_id {
-        Some(id) => seen.insert(format!("{id}\0{}", e.model)),
+    entries.filter(move |entry| match entry.event_id.as_deref() {
+        Some(id) => seen.insert((id, entry.model.as_str())),
         None => true,
     })
 }
@@ -333,11 +324,11 @@ struct DayAcc {
     models: BTreeMap<String, (i32, Option<f64>)>,
 }
 
-fn aggregate(
-    entries: impl Iterator<Item = Entry>,
+fn aggregate<'a>(
+    entries: impl Iterator<Item = &'a Entry>,
     pricing: &ModelPricing,
 ) -> Vec<DailyUsageRow> {
-    let mut days: BTreeMap<String, DayAcc> = BTreeMap::new();
+    let mut days: BTreeMap<chrono::NaiveDate, DayAcc> = BTreeMap::new();
     for entry in entries {
         let cost = entry
             .carried_cost
@@ -345,7 +336,7 @@ fn aggregate(
 
         let total = entry.tokens.total_tokens();
         let acc = days
-            .entry(local_day_key_from_offset(&entry.timestamp))
+            .entry(entry.timestamp.with_timezone(&chrono::Local).date_naive())
             .or_insert(DayAcc {
                 tokens: 0,
                 cost: None,
@@ -360,7 +351,10 @@ fn aggregate(
         acc.output = acc.output.saturating_add(entry.tokens.output);
         acc.cache_create = acc.cache_create.saturating_add(entry.tokens.cache_write5m);
         acc.cache_read = acc.cache_read.saturating_add(entry.tokens.cache_read);
-        let m = acc.models.entry(entry.model).or_insert((0, None));
+        if !acc.models.contains_key(&entry.model) {
+            acc.models.insert(entry.model.clone(), (0, None));
+        }
+        let m = acc.models.get_mut(&entry.model).expect("model inserted");
         m.0 = m.0.saturating_add(total);
         if let Some(cost) = cost {
             *acc.cost.get_or_insert(0.0) += cost;
@@ -370,7 +364,7 @@ fn aggregate(
     days.into_iter()
         .rev()
         .map(|(date, acc)| DailyUsageRow {
-            date,
+            date: date.format("%Y-%m-%d").to_string(),
             input_tokens: acc.input,
             output_tokens: acc.output,
             cache_creation_tokens: acc.cache_create,
@@ -459,24 +453,14 @@ mod tests {
     fn dedups_by_event_id_and_model() {
         let a = turn("grok-build", 1000.0, 0.0, 0.0, 0.0, Some("dup"));
         let b = turn("grok-other", 200.0, 0.0, 0.0, 0.0, Some("dup"));
-        assert_eq!(
-            dedup(
-                parse_completed_turn(&a)
-                    .into_iter()
-                    .chain(parse_completed_turn(&a))
-            )
-            .count(),
-            1
-        );
-        assert_eq!(
-            dedup(
-                parse_completed_turn(&a)
-                    .into_iter()
-                    .chain(parse_completed_turn(&b))
-            )
-            .count(),
-            2
-        );
+        let a = parse_completed_turn(&a);
+        let b = parse_completed_turn(&b);
+        assert_eq!(dedup(a.iter().chain(a.iter())).count(), 1);
+        assert_eq!(dedup(a.iter().chain(b.iter())).count(), 2);
+        assert!(std::ptr::eq(
+            dedup(a.iter().chain(a.iter())).next().unwrap(),
+            &a[0]
+        ));
     }
 
     #[test]
@@ -489,7 +473,7 @@ mod tests {
             } }
         });
         let entries = parse_completed_turn(&value);
-        let rows = aggregate(entries.into_iter(), default_pricing());
+        let rows = aggregate(entries.iter(), default_pricing());
         assert_eq!(rows[0].total_tokens, 100);
         assert_eq!(rows[0].total_cost, None);
         assert_eq!(rows[0].models["unknown-grok-fixture-model"].total_cost, None);

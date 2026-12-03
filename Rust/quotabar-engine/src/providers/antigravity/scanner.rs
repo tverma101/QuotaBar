@@ -10,17 +10,18 @@ pub(super) mod projection;
 pub(super) mod roots;
 
 use super::proto::{self, GenerationEvent, StepIdentity};
-use crate::accounting::{DailyUsageAccumulator, LogUsageScan};
+use crate::accounting::{format_day, DailyUsageAccumulator, DayZone, LogUsageScan};
 use crate::context::CancelToken;
 use crate::host;
 use crate::pricing::{ModelPricing, TokenBreakdown};
 use crate::qlog;
+use crate::scan::discover::Revision;
+use chrono::NaiveDate;
 use rusqlite::{params, Connection, OpenFlags};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::UNIX_EPOCH;
 
 pub const MAXIMUM_BLOB_BYTES: i64 = 1_048_576;
 const BATCH_SIZE: i64 = 256;
@@ -31,35 +32,36 @@ const CACHE_BYTES: usize = 8 * 1024 * 1024;
 const CACHE_DATABASES: usize = 1_024;
 
 #[derive(Clone, PartialEq, Eq)]
-struct FileRevision {
-    length: u64,
-    modified_nanos: u128,
-}
-
-impl FileRevision {
-    fn read(path: &Path) -> Option<Self> {
-        let metadata = fs::metadata(path).ok()?;
-        let modified = metadata.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
-        Some(FileRevision {
-            length: metadata.len(),
-            modified_nanos: modified.as_nanos(),
-        })
-    }
-}
-
-#[derive(Clone, PartialEq, Eq)]
 struct DatabaseRevision {
-    main: FileRevision,
-    wal: Option<FileRevision>,
+    main: Revision,
+    wal: Option<Revision>,
+    #[cfg(not(unix))]
+    path: PathBuf,
 }
 
 impl DatabaseRevision {
+    fn identity(&self) -> DatabaseIdentity {
+        #[cfg(unix)]
+        {
+            DatabaseIdentity::Inode(self.main.dev, self.main.ino)
+        }
+        #[cfg(not(unix))]
+        {
+            DatabaseIdentity::Path(self.path.clone())
+        }
+    }
+
     fn read(path: &Path) -> Option<Self> {
-        let main = FileRevision::read(path)?;
+        let main = Revision::read(path).ok()?;
         let mut wal_path = path.as_os_str().to_owned();
         wal_path.push("-wal");
-        let wal = FileRevision::read(Path::new(&wal_path));
-        Some(DatabaseRevision { main, wal })
+        let wal = Revision::read(Path::new(&wal_path)).ok();
+        Some(DatabaseRevision {
+            main,
+            wal,
+            #[cfg(not(unix))]
+            path: fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
+        })
     }
 }
 
@@ -157,6 +159,17 @@ impl AntigravityScanner {
         pricing: &ModelPricing,
         cancel: &CancelToken,
     ) -> AntigravityScanResult {
+        self.scan_in_zone(days_back, now, pricing, cancel, DayZone::Local)
+    }
+
+    fn scan_in_zone(
+        &self,
+        days_back: usize,
+        now: f64,
+        pricing: &ModelPricing,
+        cancel: &CancelToken,
+        zone: DayZone,
+    ) -> AntigravityScanResult {
         if cancel.is_cancelled() {
             return AntigravityScanResult::default();
         }
@@ -193,22 +206,24 @@ impl AntigravityScanner {
         paths.dedup();
 
         let mut accumulator = DailyUsageAccumulator::new();
+        let mut day_keys: HashMap<NaiveDate, String> = HashMap::new();
         let mut seen = HashSet::new();
         for path in paths {
             if cancel.is_cancelled() {
                 return AntigravityScanResult::default();
             }
-            let Some(identity) = database_identity(&path) else {
+            let Some(revision) = DatabaseRevision::read(&path) else {
+                read_failures = true;
                 continue;
             };
-            if !seen.insert(identity) {
+            if !seen.insert(revision.identity()) {
                 continue;
             }
-            match self.read_fold(&path, cancel) {
+            match self.read_fold(&path, revision, cancel) {
                 Some((events, incomplete)) => {
                     read_failures |= incomplete;
                     for event in events.iter() {
-                        accumulate(event, since, pricing, &mut accumulator);
+                        accumulate(event, since, pricing, &mut accumulator, zone, &mut day_keys);
                     }
                 }
                 None if cancel.is_cancelled() => return AntigravityScanResult::default(),
@@ -225,9 +240,9 @@ impl AntigravityScanner {
     fn read_fold(
         &self,
         path: &Path,
+        revision: DatabaseRevision,
         cancel: &CancelToken,
     ) -> Option<(Arc<[GenerationEvent]>, bool)> {
-        let revision = DatabaseRevision::read(path)?;
         if let Ok(mut cache) = folds().lock() {
             if let Some(events) = cache.get(&revision) {
                 return Some(events);
@@ -290,21 +305,6 @@ enum DatabaseIdentity {
     Inode(u64, u64),
     #[cfg(not(unix))]
     Path(PathBuf),
-}
-
-fn database_identity(path: &Path) -> Option<DatabaseIdentity> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let metadata = fs::metadata(path).ok()?;
-        Some(DatabaseIdentity::Inode(metadata.dev(), metadata.ino()))
-    }
-    #[cfg(not(unix))]
-    {
-        Some(DatabaseIdentity::Path(
-            fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
-        ))
-    }
 }
 
 fn database_files(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
@@ -478,6 +478,8 @@ fn accumulate(
     since: f64,
     pricing: &ModelPricing,
     accumulator: &mut DailyUsageAccumulator,
+    zone: DayZone,
+    day_keys: &mut HashMap<NaiveDate, String>,
 ) {
     if (event.timestamp_seconds as f64) < since {
         return;
@@ -487,7 +489,13 @@ fn accumulate(
     let Some(total) = total.filter(|&value| value > 0) else {
         return;
     };
-    let day = &event.day;
+    let day = match zone.local_date(event.timestamp_seconds as f64) {
+        Some(date) => day_keys
+            .entry(date)
+            .or_insert_with(|| format_day(date))
+            .as_str(),
+        None => "0000-00-00",
+    };
     let tokens = TokenBreakdown {
         input: event.input_tokens,
         cache_read: event.cache_read_tokens,
@@ -547,6 +555,47 @@ mod tests {
                 )
                 .unwrap();
         }
+    }
+
+    #[test]
+    fn cached_generation_events_follow_the_current_calendar() {
+        let dir = TempDir::new().unwrap();
+        let conversations = dir.path().join(".gemini/antigravity/conversations");
+        fs::create_dir_all(&conversations).unwrap();
+        let database = conversations.join("session.db");
+        let timestamp = 1_800_000_000u64 - (1_800_000_000u64 % 86_400) + 60;
+        seed(
+            &database,
+            &[(
+                1,
+                Some(proto::encode_generation_blob(
+                    "gemini-2.5-flash",
+                    10,
+                    20,
+                    7,
+                    3,
+                    timestamp,
+                )),
+            )],
+        );
+        let scanner = AntigravityScanner::with_home(dir.path().to_path_buf());
+        let cancel = CancelToken::new();
+        let pricing = pricing();
+        let now = timestamp as f64 + 60.0;
+        let utc = scanner.scan_in_zone(30, now, &pricing, &cancel, DayZone::utc());
+        let west = scanner.scan_in_zone(
+            30,
+            now,
+            &pricing,
+            &cancel,
+            DayZone::fixed_east(-3600).unwrap(),
+        );
+        let utc = utc.scan.unwrap().series.daily;
+        let west = west.scan.unwrap().series.daily;
+        assert_eq!(utc.len(), 1);
+        assert_eq!(west.len(), 1);
+        assert_ne!(utc[0].date, west[0].date);
+        assert_eq!(utc[0].total_tokens, west[0].total_tokens);
     }
 
     #[test]
@@ -686,7 +735,6 @@ mod tests {
             .path()
             .join(roots::T3_PROFILES_ROOT_SUBPATH)
             .join("instance-a/antigravity-acp/conversations");
-        // Distinct blob sizes keep the revision-keyed fold cache from colliding between fixtures.
         for (root, tokens) in [(&native, 11u64), (&xdg, 300), (&t3, 50_000)] {
             fs::create_dir_all(root).unwrap();
             seed(
@@ -744,7 +792,14 @@ mod tests {
             .join("alias/antigravity-acp");
         fs::create_dir_all(&t3_parent).unwrap();
         #[cfg(unix)]
-        std::os::unix::fs::symlink(&native, t3_parent.join("conversations")).unwrap();
+        {
+            fs::create_dir_all(t3_parent.join("conversations")).unwrap();
+            fs::hard_link(
+                native.join("session.db"),
+                t3_parent.join("conversations/alias.db"),
+            )
+            .unwrap();
+        }
 
         let result = AntigravityScanner::with_home(dir.path().to_path_buf()).scan(
             30,

@@ -5,7 +5,7 @@ use crate::codex_pricing::{self, CodexCostInput};
 use crate::log_usage_types::{
     DailyUsageRow, LogScanStatus, ModelDayUsage, cap_log_files_by_mtime,
     expand_tilde, host_query_response, local_day_key_from_offset, merge_daily_rows,
-    since_local_midnight, warn_unreadable_usage_file, UsageFileCache, USAGE_FILE_CACHE_MAX_FILES,
+    since_local_midnight, warn_unreadable_usage_file, UsageFileCache,
 };
 use crate::model_pricing::{ModelPricing, default_pricing};
 use chrono::{DateTime, NaiveDate, Utc};
@@ -102,15 +102,15 @@ fn scan_homes(homes: &[PathBuf], days_back: i32, pricing: &ModelPricing) -> Opti
     let mut events = Vec::new();
     if let Ok(mut guard) = FILE_CACHE.lock() {
         let cache = guard.get_or_insert_with(UsageFileCache::default);
-        let mut scanned_paths = HashSet::new();
+        cache.prune_before(SystemTime::from(since));
         for file in &files {
             if file_mtime_before(&file.mtime, since) {
                 continue;
             }
-            scanned_paths.insert(file.path.to_string_lossy().to_string());
-            let file_events = cache.get_or_parse(&file.path, file.size, file.mtime, || {
-                parse_file(&file.path)
-            });
+            let file_events = cache.get_or_parse(
+                &file.path, file.size, file.mtime, || parse_file(&file.path),
+                |row| row.model.capacity() + row.pricing_model.as_ref().map_or(0, String::capacity),
+            );
             events.extend(
                 file_events
                     .iter()
@@ -118,11 +118,6 @@ fn scan_homes(homes: &[PathBuf], days_back: i32, pricing: &ModelPricing) -> Opti
                     .cloned(),
             );
         }
-        cache.finish_scan(
-            &scanned_paths,
-            |mtime| !file_mtime_before(mtime, since),
-            USAGE_FILE_CACHE_MAX_FILES,
-        );
     }
     Some(aggregate(&dedup_events(events), since, pricing))
 }

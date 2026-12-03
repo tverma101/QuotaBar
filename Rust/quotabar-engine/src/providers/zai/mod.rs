@@ -18,7 +18,7 @@ use crate::http::{self, HttpClient, HttpError, Request};
 use crate::model::{
     ErrorCategory, MetricLine, ProgressFormat, ProviderInfo, ProviderSnapshot, ProviderUsageHistory,
 };
-use crate::pricing::ModelPricing;
+use crate::pricing::{self, PricingStore};
 use crate::{qlog, time};
 use mapper::{
     is_no_coding_plan, map, plan_name as parse_plan_name, INVALID_RESPONSE_ERROR,
@@ -52,7 +52,7 @@ pub struct ZAIProvider {
     http: Arc<dyn HttpClient>,
     scanner: ZCodeUsageScanner,
     sub_cache: Mutex<Option<CachedSubscription>>,
-    pricing_override: Option<Arc<ModelPricing>>,
+    pricing_store: Option<Arc<PricingStore>>,
 }
 
 impl ZAIProvider {
@@ -66,7 +66,7 @@ impl ZAIProvider {
             http: http::shared(),
             scanner: ZCodeUsageScanner::live(),
             sub_cache: Mutex::new(None),
-            pricing_override: None,
+            pricing_store: None,
         }
     }
 
@@ -80,13 +80,8 @@ impl ZAIProvider {
             http,
             scanner,
             sub_cache: Mutex::new(None),
-            pricing_override: None,
+            pricing_store: None,
         }
-    }
-
-    pub fn with_pricing_override(mut self, pricing: Arc<ModelPricing>) -> Self {
-        self.pricing_override = Some(pricing);
-        self
     }
 
     fn effective_spec(&self) -> ApiKeySpec {
@@ -252,10 +247,12 @@ impl ProviderRuntime for ZAIProvider {
             return quota;
         }
 
-        let usage = match self
-            .scanner
-            .usage(Some(ctx.now), self.pricing_override.as_deref())
-        {
+        let pricing_store = self
+            .pricing_store
+            .as_ref()
+            .unwrap_or_else(|| pricing::shared());
+        let pricing = pricing_store.current(ctx.skip_model_catalog_refresh);
+        let usage = match self.scanner.usage(Some(ctx.now), &pricing) {
             Ok(Some(usage)) => usage,
             Ok(None) => return quota,
             Err(err) => {

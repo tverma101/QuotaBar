@@ -11,10 +11,15 @@ Keychain/environment host shim, and telemetry); they are listed below.
 - `Rust/quotabar-core/` — the macOS static library (`staticlib` + `rlib`). It exposes the C ABI in
   `Sources/CQuotabarCore/include/quotabar_core.h` and depends on `quotabar-engine`. It also keeps the
   line parsers and compact pricing-catalog codec that Swift still calls directly.
-- `Rust/quotabar-engine/` — the cross-platform backend (`rlib`). It is linked into the macOS archive
-  through `quotabar-core` and is a normal dependency of the Windows app. It contains provider
-  runtimes, the in-process SQLite reader, the incremental JSONL scanner, pricing, and the accounting
-  fold.
+- `Rust/quotabar-engine/` — the portable backend (`rlib`), linked into the macOS archive through
+  `quotabar-core`. It contains provider runtimes, the in-process SQLite reader, the incremental
+  JSONL scanner, pricing, and accounting.
+- `windows/crates/quotabar-core/` — a separate Rust crate used by the Windows Tauri app and CLI.
+  It runs QuickJS providers with native helpers and does not yet link `quotabar-engine`. Changes
+  in the macOS engine do not automatically reach Windows.
+
+See the [Windows port plan](windows-port/PLAN.md#sharing-provider-code) for where to share provider
+code and what must stay platform-specific.
 
 `Sources/CQuotabarCore/` is a clang target whose header declares the ABI; the `.c` shim is a link
 probe. `Sources/QuotaBar/Engine/RustEngine.swift` is the Swift client, and
@@ -40,6 +45,8 @@ it with the same models it already renders.
 The host callbacks let the engine read Keychain items through the app's signed identity (keeping
 "Always Allow" grants and the manual-refresh interaction budget intact) and ask for environment
 values captured from the login shell. A provider never shells out to `security`, `sqlite3`, or `zstd`.
+
+The macOS host sends its home and app-data directories before the built-in providers are created, so providers that capture their roots at startup use the configured locations.
 
 ## What runs in Rust
 
@@ -189,7 +196,7 @@ Engine-backed refreshes run on Rust worker threads. The bridge encodes one reque
 the resulting snapshot. Providers share one Rust pricing catalogue. Revision-keyed scanners reuse
 unchanged input: OpenCode caches parsed rows by source
 signature, and Antigravity caches decoded conversation folds for the whole database set (its byte
-budget, not a small database-count cap, bounds memory). Devin transcript rows are shared immutable
+budget, not a small database-count cap, bounds memory). Each pass uses the same file metadata for deduplication and cache lookup, and formats each local day once even when it contains many generations. Devin transcript rows are shared immutable
 vectors and are aggregated file by file, so warm folds do not deep-copy the local corpus. Devin's
 first full session-database fold is
 split into row-id chunks so no statement hits SQLite's per-query interrupt; the one-time build gets

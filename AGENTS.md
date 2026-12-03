@@ -96,6 +96,10 @@ than a crash; `rm -rf .build/out/Intermediates.noindex/XCBuildData .build/.lock`
 
 ## Pull Requests
 
+Before publishing or merging into this public repository, run `python3 script/check_public_history.py origin/main <incoming-ref>` on the exact incoming range. Do not import raw assistant WIP checkpoints, private session links, or generated attribution. Preserve credit for substantive contributions; review flagged authorship instead of silently relabeling it.
+
+Keep private coding-session links, signed private attachment URLs, credentials, and personal paths out of PR descriptions, reviews, and comments. Use anonymized screenshots attached directly to GitHub for visual changes.
+
 Every PR description must follow this structure so reviewers can skim it quickly:
 
 - **TL;DR** — open with a one- or two-sentence plain-English summary of the change.

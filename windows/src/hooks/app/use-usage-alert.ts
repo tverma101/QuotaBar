@@ -4,6 +4,7 @@ import type { PluginOutput } from "@/lib/plugin-types"
 import { calculatePaceStatus, stableResetKeyMs } from "@/lib/pace-status"
 import { sendNotificationAsync } from "@/lib/notification"
 import { resolvePrimaryProgressLine } from "@/lib/primary-progress-line"
+import { getProviderInstanceMeta } from "@/lib/settings"
 import {
   createUsageAlertBatcher,
   type GroupedUsageAlert,
@@ -31,7 +32,7 @@ export function useUsageAlert() {
     (alert: GroupedUsageAlert) => {
       const iconFilePath =
         alert.providerIds.length === 1
-          ? pluginsMeta.find((plugin) => plugin.id === alert.providerIds[0])?.iconFilePath
+          ? getProviderInstanceMeta(alert.providerIds[0], pluginSettings, pluginsMeta)?.iconFilePath
           : undefined
 
       void sendNotificationAsync({
@@ -46,7 +47,7 @@ export function useUsageAlert() {
         console.error("Failed to send usage alert notification:", error)
       })
     },
-    [pluginsMeta, usageAlertSound],
+    [pluginSettings, pluginsMeta, usageAlertSound],
   )
 
   const deliverRef = useRef(deliver)
@@ -67,7 +68,7 @@ export function useUsageAlert() {
       if (!pluginSettings) return
 
       const instanceId = output.providerId
-      const meta = pluginsMeta.find((p) => p.id === instanceId)
+      const meta = getProviderInstanceMeta(instanceId, pluginSettings, pluginsMeta)
       if (!meta) return
 
       const primary = resolvePrimaryProgressLine({

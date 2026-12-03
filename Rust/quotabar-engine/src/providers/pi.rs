@@ -4,7 +4,7 @@
 //! the underlying QuotaBar provider (`claude`, `codex`, ...) rather than rendered on a card of its
 //! own. Shared by Claude and Codex in Batch 3C.
 
-use super::claude::util::{expand_home, since_date, stable_fingerprint, zone_signature};
+use super::claude::util::{expand_home, since_date, stable_fingerprint};
 use crate::accounting::{day_key, DailyUsageAccumulator, LogUsageScan};
 use crate::context::CancelToken;
 use crate::host::{self, diagnostic_gate};
@@ -13,8 +13,8 @@ use crate::paths;
 use crate::pricing::{ModelPricing, TokenBreakdown};
 use crate::qlog;
 use crate::scan::{
-    discover, fingerprint, first_future_dated, Extensions, FileItems, IncrementalScanner,
-    LineError, LineParser, Reader, Record, ScanError, ScanStore, Writer,
+    discover, first_future_dated, Extensions, FileItems, IncrementalScanner, LineError, LineParser,
+    Reader, Record, ScanError, ScanStore, Writer,
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -387,7 +387,6 @@ impl PiUsageScanner {
             return PiScanResult::Incomplete;
         }
         diagnostic_gate::clear(&gate);
-        let _zone = zone_signature(since, now);
         let entries = dedup(scanned.iter().flat_map(|f| f.iter().cloned()));
         let filtered: Vec<PiEntry> = entries
             .into_iter()
@@ -400,7 +399,6 @@ impl PiUsageScanner {
         if filtered.is_empty() {
             return PiScanResult::Complete(None);
         }
-        let _ = fingerprint(&scanned, &[card_id]);
         PiScanResult::Complete(Some(aggregate(&filtered, card_id, since, pricing)))
     }
 

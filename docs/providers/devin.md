@@ -6,7 +6,7 @@ Tracks your Devin quota using the login from the Devin CLI or the Devin app, plu
 
 | Metric | Meaning |
 |---|---|
-| Weekly | Weekly quota used (falls back to the daily figure only when Devin reports neither a weekly percentage nor a usable weekly reset; a valid reset with no percentage means the window is exhausted) |
+| Weekly | Weekly quota used. If Devin omits the weekly percentage, a positive weekly reset timestamp means 100% used; without one, the row uses the daily figure. |
 | Daily | Daily quota used (hidden by default when Devin does not return a daily quota; an explicit Customize opt-in keeps the empty state visible) |
 | Extra Balance | Overage/extra-usage balance in dollars |
 | Usage Trend | Token usage per day for the last 30 days, from local CLI sessions |
@@ -54,7 +54,7 @@ If the CLI credentials fail but the app is signed in with a different account, t
 - **"Devin's service returned an error (HTTP …)"** — Devin's API answered with an error status. QuotaBar logs the status; try again in a moment.
 - **"Devin returned quota data QuotaBar couldn't read"** — the response no longer matches the expected shape. QuotaBar logs this so the change can be diagnosed.
 - **"Couldn't reach Devin"** — the request never completed. Check the connection and try again.
-- **Weekly shows the daily figure** — only when Devin reports neither a weekly percentage nor a usable weekly reset does the daily quota fill the Weekly row (with no reset time of its own). A valid weekly reset with an absent percentage instead means the weekly window is exhausted, so the row reads 100% used.
+- **Weekly shows the daily figure** — Devin did not report a weekly percentage or a positive weekly reset timestamp. If Devin reports a positive timestamp but omits the percentage, the row shows 100% used. Stale reset times are not displayed.
 
 ## Under the hood
 

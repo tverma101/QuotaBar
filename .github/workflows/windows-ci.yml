@@ -3,10 +3,10 @@ name: Windows CI
 on:
   push:
     branches: [main]
-    paths: ['windows/**', '.github/workflows/windows-ci.yml']
+    paths: ['windows/**', 'Sources/QuotaBar/Resources/pricing_litellm_snapshot.json', 'Sources/QuotaBar/Resources/pricing_models_dev_snapshot.json', '.github/workflows/windows-ci.yml']
   pull_request:
     branches: [main]
-    paths: ['windows/**', '.github/workflows/windows-ci.yml']
+    paths: ['windows/**', 'Sources/QuotaBar/Resources/pricing_litellm_snapshot.json', 'Sources/QuotaBar/Resources/pricing_models_dev_snapshot.json', '.github/workflows/windows-ci.yml']
   workflow_dispatch:
 
 permissions:
@@ -85,6 +85,10 @@ jobs:
               throw "Expected one updater signature for the installer, found $($signatures.Count)."
             }
           }
+
+      # The installer build stages frontendDist, the plugin resources, and the CLI sidecar.
+      - name: Test Native Tauri App
+        run: cargo test --locked --release -p quotabar --lib
 
       - name: Smoke-test Installation and Bundled CLI
         shell: pwsh

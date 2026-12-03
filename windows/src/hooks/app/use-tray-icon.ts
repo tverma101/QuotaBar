@@ -306,8 +306,7 @@ export function useTrayIcon({
       const nextActiveView = activeViewRef.current
       const activeProviderId =
         nextActiveView !== "home" &&
-        nextActiveView !== "settings" &&
-        nextActiveView !== "polls"
+        nextActiveView !== "settings"
           ? nextActiveView
           : null
 

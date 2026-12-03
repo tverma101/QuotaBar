@@ -361,7 +361,7 @@ fn invalid_weekly_percentage_is_invalid_response() {
 }
 
 #[test]
-fn stale_weekly_reset_with_absent_percentage_uses_daily_fallback() {
+fn stale_weekly_reset_with_absent_percentage_preserves_exhausted_window() {
     let mut status = user_status("Max");
     let plan_status = plan_status_mut(&mut status);
     plan_status["planInfo"]["hideDailyQuota"] = json!(true);
@@ -373,7 +373,7 @@ fn stale_weekly_reset_with_absent_percentage_uses_daily_fallback() {
     );
     let mapped = map_user_status(&status, NOW).unwrap();
     let weekly = progress(&mapped.lines, "Weekly quota").unwrap();
-    assert_eq!((weekly.0, weekly.2), (70.0, None));
+    assert_eq!((weekly.0, weekly.2), (100.0, None));
 }
 
 #[test]
