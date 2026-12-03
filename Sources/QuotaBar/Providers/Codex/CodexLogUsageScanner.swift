@@ -31,6 +31,9 @@ actor CodexLogUsageScanner {
     private let environment: EnvironmentReading
     private let homeDirectory: @Sendable () -> URL
     private let scanner: IncrementalJSONLScanner<Event>
+    /// The rollout list this scanner just discovered, so the TPS pass measures the same attributed
+    /// files without a second directory walk. Reset when the scan starts or discovery fails.
+    private var lastThroughputFiles: [JSONLScanning.DiscoveredFile]?
 
     struct Event: Codable, Sendable, Equatable {
         var timestamp: Date
@@ -412,6 +415,7 @@ actor CodexLogUsageScanner {
         peerHomes peerHomesOverride: [URL]? = nil
     ) async -> CodexLogUsageScanResult {
         guard !Task.isCancelled else { return .incomplete }
+        lastThroughputFiles = nil
         let homes = codexHomes()
         guard !Task.isCancelled else { return .incomplete }
         let context = Self.scanContext(homes: homes, daysBack: daysBack, now: now)
@@ -431,6 +435,7 @@ actor CodexLogUsageScanner {
             return .incomplete
         }
         guard !Task.isCancelled else { return .incomplete }
+        lastThroughputFiles = files
         guard !files.isEmpty else {
             FutureTimestampRevisionGate.retain(identity: futureIdentity, paths: [])
             DiagnosticGate.clearFailure(Self.futureTimestampDiagnosticKey(for: futureIdentity))
@@ -1050,6 +1055,17 @@ actor CodexLogUsageScanner {
 
     private func codexHomes() -> [URL] {
         Self.discoverCodexHomes(environment: environment, homeDirectory: homeDirectory)
+    }
+
+    /// Session rollouts eligible for throughput measurement, using the same home discovery, inode
+    /// and rollout-name deduplication, and peer-home attribution as the spend scan.
+    func throughputSessionFiles(peerHomes: [URL] = []) -> [JSONLScanning.DiscoveredFile]? {
+        if let lastThroughputFiles { return lastThroughputFiles }
+        return Self.sessionFilesIfComplete(
+            homes: codexHomes(),
+            peerHomes: peerHomes,
+            homeDirectory: homeDirectory
+        )
     }
 
     /// Enumerate Codex session rollouts under `homes`.

@@ -179,6 +179,10 @@ actor ClaudeLogUsageScanner {
     private let allowsUnattributedSessions: Bool
     private let ownershipLookup: @Sendable (JSONLScanning.DiscoveredFile) async -> ClaudeSessionOwnershipLookupResult
     private var aggregateCache: ClaudeUsageFoldCache<LogUsageScan>?
+    /// The file list this scanner just walked, so the TPS pass can measure the same account-scoped
+    /// sources without enumerating every project directory a second time. Reset at the start of each
+    /// scan; `throughputFiles()` rediscovers when a scan has not run yet.
+    private var lastThroughputFiles: [JSONLScanning.DiscoveredFile]?
     /// OpenCode needs only hosted gateway entries. Bound that projection independently of the much
     /// larger native history; oversized projections keep using the streaming fold.
     private var gatewayCache: ClaudeUsageFoldCache<[Entry]>?
@@ -259,9 +263,11 @@ actor ClaudeLogUsageScanner {
         let since = JSONLScanning.sinceDate(daysBack: daysBack, now: now)
         let cacheIdentity = parseCacheIdentity()
         let futureIdentity = futureGateIdentity(kind: "sessions", cacheIdentity: cacheIdentity)
+        lastThroughputFiles = nil
         let roots = claudeRoots()
         guard !roots.isEmpty else {
             aggregateCache = nil
+            lastThroughputFiles = []
             FutureTimestampRevisionGate.retain(identity: futureIdentity, paths: [])
             _ = await scanner.items(
                 from: [], since: since, cacheIdentity: cacheIdentity, parseFile: { url in Self.parseFile(at: url) }
@@ -278,6 +284,7 @@ actor ClaudeLogUsageScanner {
             files = owned
         }
         guard !Task.isCancelled else { return .incomplete }
+        lastThroughputFiles = files
         guard !files.isEmpty else {
             aggregateCache = nil
             FutureTimestampRevisionGate.retain(identity: futureIdentity, paths: [])
@@ -643,6 +650,23 @@ actor ClaudeLogUsageScanner {
             }
         }
         return dirs.sorted { $0.path < $1.path }
+    }
+
+    /// Files eligible for throughput measurement, reusing this scanner's roots, account ownership
+    /// filter, and symlink handling. `nil` means a present source could not be completely enumerated;
+    /// the TPS row then simply has fewer samples rather than publishing a partial account mix.
+    func throughputFiles() async -> [JSONLScanning.DiscoveredFile]? {
+        if let lastThroughputFiles { return lastThroughputFiles }
+        let roots = claudeRoots()
+        guard !roots.isEmpty else { return [] }
+        guard var files = Self.usageFilesIfComplete(under: roots) else { return nil }
+        if let organizationID {
+            guard let owned = await ownedUsageFiles(files, organizationID: organizationID) else {
+                return nil
+            }
+            files = owned
+        }
+        return files
     }
 
     /// Every `*.jsonl` under each root's `projects/`, path-sorted so the dedup pass (keep-first wins)

@@ -19,6 +19,7 @@ final class ClaudeProvider: ProviderRuntime {
     let authStore: ClaudeAuthStore
     let usageClient: ClaudeUsageClient
     let logUsageScanner: ClaudeLogUsageScanner
+    let throughputScanner: ClaudeThroughputScanner
     let piUsageScanner: PiUsageScanner
     let allowsUnattributedPiUsage: Bool
     let now: @Sendable () -> Date
@@ -40,6 +41,7 @@ final class ClaudeProvider: ProviderRuntime {
         authStore: ClaudeAuthStore = ClaudeAuthStore(),
         usageClient: ClaudeUsageClient = ClaudeUsageClient(),
         logUsageScanner: ClaudeLogUsageScanner = ClaudeLogUsageScanner(),
+        throughputScanner: ClaudeThroughputScanner = .shared,
         piUsageScanner: PiUsageScanner = .shared,
         allowsUnattributedPiUsage: Bool = true,
         now: @escaping @Sendable () -> Date = Date.init,
@@ -49,6 +51,7 @@ final class ClaudeProvider: ProviderRuntime {
         self.authStore = authStore
         self.usageClient = usageClient
         self.logUsageScanner = logUsageScanner
+        self.throughputScanner = throughputScanner
         self.piUsageScanner = piUsageScanner
         self.allowsUnattributedPiUsage = allowsUnattributedPiUsage
         self.now = now
@@ -75,7 +78,11 @@ final class ClaudeProvider: ProviderRuntime {
                     scope: .machineLocal,
                     estimatedCost: true,
                     sourceNote: "From your Claude usage history (estimated)"
-                )
+                ),
+            // Opt-in detail: the median end-to-end output rate of recent turns, measured from the
+            // same local session logs as the spend tiles. Off by default; enable it in Customize.
+            .values(id: "\(provider.id).tps", provider: provider, title: "TPS", metricLabel: "TPS")
+                .hidingWhenEmpty()
         ] + WidgetDescriptor.spendTiles(provider: provider)
     }
 
@@ -556,6 +563,15 @@ final class ClaudeProvider: ProviderRuntime {
                 apiEstimateByDay: scan.apiEstimateByDay
             )
             SpendTileMapper.appendUsageTrend(scan.series, to: &mapped.lines, now: now(), note: note)
+        }
+        // Output throughput is a local measurement over the same account-scoped session files. It is
+        // deliberately independent of the pricing/cost fold: a pricing gap must not hide a speed
+        // reading, and an unreadable file only reduces the sample count.
+        if let files = await logUsageScanner.throughputFiles() {
+            let analysis = await throughputScanner.scan(files: files, now: scanNow)
+            if let line = ThroughputRow.line(for: analysis) {
+                mapped.lines.append(line)
+            }
         }
 
         MetricLine.appendNoDataIfNeeded(&mapped.lines)

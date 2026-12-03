@@ -14,6 +14,7 @@ the same account and organization through both Claude Code and Claude Desktop st
 | Fable | Separate weekly Fable limit (model-scoped window from the `limits` array) |
 | Sonnet | Separate weekly Sonnet limit (plan-dependent; hidden until Claude returns it, unless you explicitly enable the row) |
 | Extra Usage | Extra-usage credits spent against your monthly cap |
+| TPS | Median output speed of recent local turns, measured from the same session logs (off by default; see [Output speed](../tps.md)) |
 | Today / Yesterday / Last 30 Days | Local spend, as cost, tokens, or both (see below) |
 
 Fable is enabled and always visible directly below Weekly by default. Sonnet stays off until you
@@ -61,6 +62,11 @@ Today / Yesterday / Last 30 Days are computed **locally**: QuotaBar reads the Cl
 Sessions that do not identify their account, including usage from pi and third-party tools such as
 Conductor, count as long as QuotaBar has never seen more than one Claude account. Once multiple
 accounts are discovered, unattributed usage is left out instead of being assigned to the wrong card.
+
+Output speed (TPS) is measured from the same local session logs, but it never depends on pricing or
+login state. It reads the request's start and end and its output tokens, folds replayed subagent
+copies once, and keeps a bounded tail cache so unchanged sessions cost no file reads. See
+[Output speed](../tps.md) for the method and its limits.
 
 Local spend does not require a Claude OAuth login. If Claude Code uses an API-key gateway instead, the spend tiles and usage trend still load from its session logs; the Claude header shows **Not logged in** because the live Session and Weekly meters still require a Claude subscription login.
 

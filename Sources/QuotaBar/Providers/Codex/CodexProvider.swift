@@ -18,6 +18,7 @@ final class CodexProvider: ProviderRuntime {
     let authStore: CodexAuthStore
     let usageClient: CodexUsageClient
     let logUsageScanner: CodexLogUsageScanner
+    let throughputScanner: CodexThroughputScanner
     let proxyUsageScanner: CodexProxyUsageScanner
     let routerUsageScanner: CodexRouterUsageScanner
     let piUsageScanner: PiUsageScanner
@@ -42,6 +43,7 @@ final class CodexProvider: ProviderRuntime {
         authStore: CodexAuthStore = CodexAuthStore(),
         usageClient: CodexUsageClient = CodexUsageClient(),
         logUsageScanner: CodexLogUsageScanner = CodexLogUsageScanner(),
+        throughputScanner: CodexThroughputScanner = .shared,
         proxyUsageScanner: CodexProxyUsageScanner = CodexProxyUsageScanner(),
         routerUsageScanner: CodexRouterUsageScanner = CodexRouterUsageScanner(),
         piUsageScanner: PiUsageScanner = .shared,
@@ -58,6 +60,7 @@ final class CodexProvider: ProviderRuntime {
         self.authStore = authStore.scoped(to: normalizedIdentity)
         self.usageClient = usageClient
         self.logUsageScanner = logUsageScanner
+        self.throughputScanner = throughputScanner
         self.proxyUsageScanner = proxyUsageScanner
         self.routerUsageScanner = routerUsageScanner
         self.piUsageScanner = piUsageScanner
@@ -95,7 +98,11 @@ final class CodexProvider: ProviderRuntime {
                     scope: .machineLocal,
                     estimatedCost: true,
                     sourceNote: "From your Codex logs (estimated)"
-                )
+                ),
+            // Opt-in detail: median model-active output rate across recent turns. Off by default;
+            // enable it in Customize.
+            .values(id: "\(provider.id).tps", provider: provider, title: "TPS", metricLabel: "TPS")
+                .hidingWhenEmpty()
         ] + WidgetDescriptor.spendTiles(provider: provider)
     }
 
@@ -594,6 +601,15 @@ final class CodexProvider: ProviderRuntime {
             apiEstimateByDay: scan.apiEstimateByDay
         )
         SpendTileMapper.appendUsageTrend(scan.series, to: &lines, now: now, note: note)
+        // Native model-active throughput from the same rollouts. This rides the local-history fold
+        // (including fold-only wakes) and is carried across meter-only passes by the data store's
+        // merge, like the spend rows.
+        if let files = await logUsageScanner.throughputSessionFiles(peerHomes: peerHomes()) {
+            let analysis = await throughputScanner.scan(files: files, now: now)
+            if let line = ThroughputRow.line(for: analysis) {
+                lines.append(line)
+            }
+        }
         // Damaged records are skipped, not fatal — but the caveat must be visible instead of the
         // numbers silently drifting low.
         let damagedLines = routerDamagedLines + nativeDamagedLines

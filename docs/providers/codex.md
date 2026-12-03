@@ -11,6 +11,7 @@ Tracks your ChatGPT/Codex subscription limits using the login from the Codex CLI
 | Spark / Spark Weekly | GPT-5.3-Codex-Spark model limits — a 5-hour and a weekly window. Hidden when Codex does not return those optional limits; if returned, they appear below the "show more" caret by default |
 | Rate Limit Resets | On-demand rate-limit reset credits, shown as a count (e.g. `2 available`) with a colored dot for the soonest expiry; hover the value for a timeline of each credit's expiry |
 | Extra Usage | Flex credits, shown verbatim as dollars + credits (e.g. `$31.84 · 796 credits`); hidden when Codex omits the balance |
+| TPS | Median model-active output speed of recent local turns, measured from the same rollouts (off by default; see [Output speed](../tps.md)) |
 | Today / Yesterday / Last 30 Days | Local spend, as cost, tokens, or both (see below) |
 
 When Codex reports your plan name, QuotaBar shows it beside the provider name.
@@ -30,6 +31,11 @@ Registered homes are included even when login-shell environment capture is tempo
 If you already authenticated a custom Codex home, use **Use Existing Codex Home…** and select the directory containing its `auth.json`. The existing `OPENUSAGE_CODEX_HOMES` environment variable remains supported for scripted setups. Registered homes and environment homes are merged and normalized, while PR 92's identity checks still collapse duplicate homes for the same account and reject unattributed credentials.
 
 ## The spend tiles
+
+Output speed (TPS) comes from the same rollouts. Codex records per-item start and end times, so the
+measurement excludes tool waits and uses the model's actual reasoning and message spans. A response
+without its own span is skipped rather than given another response's time; older rollouts without item
+spans fall back only for a single-response, tool-free turn. See [Output speed](../tps.md).
 
 Native Codex session rollouts remain the primary local source. FCC-routed Codex requests are also folded
 from the local FCC usage ledger (`~/.fcc/usage.db`, or `FCC_USAGE_DB`) when its request-start account

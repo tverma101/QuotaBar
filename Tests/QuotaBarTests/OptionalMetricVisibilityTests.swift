@@ -24,8 +24,8 @@ final class OptionalMetricVisibilityTests: XCTestCase {
         let store = LayoutStore(registry: registry, defaults: defaults, defaultMetricIDs: [])
         let expectedConditionalIDs: Set<String> = [
             "antigravity.argonWeekly", "antigravity.claude", "antigravity.claudeWeekly",
-            "claude.fable", "claude.sonnet", "claude.extra",
-            "codex.spark", "codex.sparkWeekly", "codex.credits", "codex.rateLimitResets",
+            "claude.fable", "claude.sonnet", "claude.extra", "claude.tps",
+            "codex.spark", "codex.sparkWeekly", "codex.credits", "codex.rateLimitResets", "codex.tps",
             "copilot.premium", "copilot.extra", "copilot.orgCredits", "copilot.orgSpend", "copilot.chat", "copilot.completions",
             "cursor.usage", "cursor.auto", "cursor.api", "cursor.grokBot", "cursor.onDemand", "cursor.requests", "cursor.credits",
             "devin.daily", "devin.extra",
