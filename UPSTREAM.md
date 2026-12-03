@@ -115,3 +115,12 @@ Adapted upstream `214ba770`: the screenshot action appears while the pointer is 
 
 Adapted upstream `8a883219` to carry Claude Extra Usage's billing currency and minor-unit scale through
 the dashboard and local limits API. Existing USD output and the fork's uncapped-row behavior are retained.
+
+## Devin weekly-quota exhausted-window adaptation
+
+Adapted upstream `6a28acec`: proto3 JSON omits zero values, so a missing weekly percentage paired
+with a weekly reset timestamp is treated as an exhausted window (100% used), not "no weekly quota".
+The hidden-daily fallback applies only when both the percentage and reset are absent, and a
+present-but-unreadable percentage fails as an invalid response. QuotaBar also treats a positive but
+stale reset timestamp as evidence of the weekly window while withholding that stale instant from
+the row, matching the Windows plugin.

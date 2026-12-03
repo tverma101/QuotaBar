@@ -1,6 +1,6 @@
 use super::{
-    CURRENT_LITELLM_JSON, MODELS_DEV_JSON, ModelPricing, ModelRates, PricingSupplement,
-    PromptRateTier, SUPPLEMENT_JSON, SupplementFile, build_supplement,
+    LITELLM_JSON, MODELS_DEV_JSON, ModelPricing, ModelRates, PricingSupplement,
+    PromptRateTier, SupplementFile, build_supplement, bundled_supplement_file,
 };
 use chrono::{DateTime, NaiveDate, Utc};
 use reqwest::blocking::Client;
@@ -152,7 +152,7 @@ fn decode(source: Source, cache: &CachedSource, pricing: &ModelPricing) -> anyho
         }
         Source::LiteLlm => {
             let entries = lite_llm(body)?;
-            Ok(Layer::LiteLlm(merge_catalog(pricing.primary.clone(), entries, cache.retrieved_ms, CURRENT_LITELLM_JSON)))
+            Ok(Layer::LiteLlm(merge_catalog(pricing.primary.clone(), entries, cache.retrieved_ms, LITELLM_JSON)))
         }
         Source::ModelsDev => {
             let (entries, conflicts) = models_dev(body)?;
@@ -203,7 +203,7 @@ fn merge_catalog(mut bundled: Catalog, mut live: Catalog, retrieved_ms: i64, sna
 }
 
 fn merge_supplement(live: SupplementFile) -> anyhow::Result<PricingSupplement> {
-    let bundled: SupplementFile = serde_json::from_str(SUPPLEMENT_JSON)?;
+    let bundled: SupplementFile = bundled_supplement_file();
     let bundled_time = date(bundled.updated_at.as_deref());
     let live_time = date(live.updated_at.as_deref());
     let preserve_bundle_alias_retirements = live_time <= bundled_time || live.retired_alias_patterns.is_none();
@@ -225,7 +225,16 @@ fn merge_supplement(live: SupplementFile) -> anyhow::Result<PricingSupplement> {
     if preserve_bundle_alias_retirements {
         retired.extend(keep_retired_aliases);
     }
+    let mut cursor_aliases = newer.cursor_alias_rules;
+    let mut seen_cursor: HashSet<_> =
+        cursor_aliases.iter().map(|rule| rule.pattern.clone()).collect();
+    cursor_aliases.extend(
+        base.cursor_alias_rules
+            .into_iter()
+            .filter(|rule| seen_cursor.insert(rule.pattern.clone())),
+    );
     base.alias_rules = aliases;
+    base.cursor_alias_rules = cursor_aliases;
     base.retired_alias_patterns = Some(retired);
     Ok(build_supplement(base))
 }

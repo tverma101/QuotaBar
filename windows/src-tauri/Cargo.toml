@@ -2,7 +2,7 @@
 name = "quotabar"
 version = "1.6.1"
 description = "QuotaBar — cross-platform fork of OpenUsage, an open source AI subscription limit tracker"
-authors = ["tverma101 <nirasushi221@gmail.com>"]
+authors = ["QuotaBar contributors"]
 homepage = "https://github.com/tverma101/QuotaBar"
 edition = "2024"
 

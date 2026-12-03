@@ -71,20 +71,21 @@ If a new alias rule maps a slug that appears in real usage, add a resolution tes
 
 If the user requests publication, branch from `main`, commit (`fix(pricing): ...` or `feat(pricing): ...`), and open a PR following the repo's PR description structure (TL;DR / What was happening / What this changes). Cite the source for each manual price or alias so the owner can verify it. Never push pricing changes directly to `main`.
 
-### 6. Verify publication after an approved merge
+### 6. Verify the upstream feed after upstream publication
 
-Once merged, the `Publish pricing supplement` workflow runs. Confirm it landed:
+QuotaBar does not own or run the OpenUsage supplement publishing pipeline. Do not look for a
+`pricing-supplement.yml` or Pages deploy workflow in this repository. After an upstream change is
+meant to be live, verify only the public feed:
 
 ```sh
-gh run list --workflow=pricing-supplement.yml --limit 1
 curl -s https://robinebers.github.io/openusage/pricing_supplement.json | python3 -c "import json,sys; print(json.load(sys.stdin)['updated_at'])"
 ```
 
-The `updated_at` served must match the merged file. Publishing is two hops: the supplement workflow pushes the file to the `gh-pages` branch, then `.github/workflows/deploy-pages.yml` on `main` deploys that branch to the live site (Pages source is "GitHub Actions"). If the URL is stale after ~10 minutes, check `gh run list --workflow=deploy-pages.yml` and re-run **`gh workflow run deploy-pages.yml --ref main`** (not `--ref gh-pages`).
+The served `updated_at` must match the expected upstream supplement before relying on it here.
 
 ## Optional: refresh bundled snapshots
 
-The bundled LiteLLM/models.dev snapshots (`pricing_*_snapshot.json`) are a separate concern — offline fallbacks refreshed with `./script/update_pricing_snapshots.sh`, typically before a release. Staleness is harmless; only regenerate them if asked or as part of release prep, in their own commit.
+The bundled LiteLLM/models.dev snapshots (`pricing_*_snapshot.json`) are a separate concern — offline fallbacks refreshed with `./script/update_pricing_snapshots.sh`, typically before a release. Staleness is not harmless for first launches and offline machines; regenerate them when asked or as part of release prep, in their own commit.
 
 ## Rules
 

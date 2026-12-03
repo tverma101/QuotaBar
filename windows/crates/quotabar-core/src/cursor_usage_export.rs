@@ -1457,8 +1457,12 @@ fn fetch_cursor_usage_rows_via_events(
                 is_fast: false,
             };
             let cost_usd = pricing
-                .resolve(model)
-                .map(|r| r.cost_dollars_with_options(&tb, false))
+                .estimated_cursor_cost_dollars_at(
+                    model,
+                    &tb,
+                    date.and_hms_opt(12, 0, 0).unwrap().and_utc(),
+                    false,
+                )
                 .unwrap_or(0.0);
             rows.push(CsvUsageRow {
                 day_key: day_key.clone(),

@@ -95,6 +95,18 @@ fn bundled_pricing_resolves_claude_sonnet() {
 }
 
 #[test]
+fn bundled_supplement_decodes_cursor_aliases_and_prompt_tiers() {
+    let p = ModelPricing::from_bundled();
+    assert_eq!(
+        p.cursor_canonical_name("Grok 4.7 (Auto Balanced)").as_deref(),
+        Some("grok-4.7")
+    );
+    let haiku = p.resolve("claude-haiku-5-5").expect("haiku supplement rates");
+    assert!(!haiku.prompt_rate_tiers.is_empty(), "shared supplement tiers must decode");
+    assert_eq!(haiku.cache_write_1h_per_million, Some(0.2));
+}
+
+#[test]
 fn opus_fast_override_from_supplement() {
     let p = ModelPricing::from_bundled();
     let rates = p.resolve("claude-opus-4-7-fast").expect("opus fast");
@@ -115,7 +127,7 @@ fn grok_4_5_and_kimi_k2_7_aliases() {
     let grok = p.resolve("grok-4.5-fast-high").expect("grok fast high");
     let grok_fast = p.resolve("grok-4.5-fast").expect("grok fast");
     assert!((grok.input_per_million - grok_fast.input_per_million).abs() < 0.01);
-    assert!((grok_fast.output_per_million - 12.0).abs() < 0.01);
+    assert!((grok_fast.output_per_million - 18.0).abs() < 0.01);
     assert!(p.can_price("cursor-grok-4.5-fast-xhigh"));
     assert!(p.can_price("kimi-k2.7-code"));
     assert!(p.can_price("kimi-k2p7"));

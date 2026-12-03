@@ -7,7 +7,7 @@ use crate::log_usage_types::TokenBreakdown;
 use chrono::{DateTime, Utc};
 use regex_lite::{Regex, RegexBuilder};
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, RwLock};
 
@@ -23,9 +23,10 @@ mod rates;
 pub use rates::ModelRates;
 use rates::{PromptRateTier, UTC_DAYS, UtcRateOverride};
 
-const SUPPLEMENT_JSON: &str = include_str!("../data/pricing_supplement.json");
-const LITELLM_JSON: &str = include_str!("../data/pricing_litellm_snapshot.json");
-const CURRENT_LITELLM_JSON: &str =
+const SUPPLEMENT_JSON: &str =
+    include_str!("../../../../Sources/QuotaBar/Resources/pricing_supplement.json");
+const WINDOWS_SUPPLEMENT_JSON: &str = include_str!("../data/pricing_supplement.json");
+const LITELLM_JSON: &str =
     include_str!("../../../../Sources/QuotaBar/Resources/pricing_litellm_snapshot.json");
 const MODELS_DEV_JSON: &str =
     include_str!("../../../../Sources/QuotaBar/Resources/pricing_models_dev_snapshot.json");
@@ -42,13 +43,16 @@ struct PricingSupplement {
     pricing: HashMap<String, ModelRates>,
     fast_multipliers: HashMap<String, f64>,
     alias_rules: Vec<AliasRule>,
+    cursor_alias_rules: Vec<AliasRule>,
 }
 
 #[derive(Deserialize)]
-struct SupplementFile {
+pub(super) struct SupplementFile {
     pricing: HashMap<String, SupplementRates>,
     fast_multipliers: HashMap<String, f64>,
     alias_rules: Vec<AliasRuleFile>,
+    #[serde(default)]
+    cursor_alias_rules: Vec<AliasRuleFile>,
     updated_at: Option<String>,
     #[serde(default)]
     retired_pricing_keys: Vec<String>,
@@ -63,6 +67,10 @@ struct SupplementRates {
     cache_write_per_million: Option<f64>,
     #[serde(default)]
     cache_read_per_million: Option<f64>,
+    #[serde(default)]
+    cache_write_1h_per_million: Option<f64>,
+    #[serde(default)]
+    prompt_rate_tiers: Vec<PromptRateTier>,
 }
 
 #[derive(Deserialize)]
@@ -132,9 +140,8 @@ pub fn default_pricing() -> &'static ModelPricing {
 
 impl ModelPricing {
     pub fn from_bundled() -> Self {
-        let supplement = load_supplement(SUPPLEMENT_JSON);
-        let mut primary = load_compact_catalog(LITELLM_JSON);
-        primary.extend(load_compact_catalog(CURRENT_LITELLM_JSON));
+        let supplement = load_bundled_supplement();
+        let primary = load_compact_catalog(LITELLM_JSON);
         let secondary = load_compact_catalog(MODELS_DEV_JSON);
         Self {
             supplement,
@@ -163,6 +170,40 @@ impl ModelPricing {
     /// Supplement alias canonical name when a rule matches; otherwise `None`.
     pub fn canonical_name(&self, model: &str) -> Option<String> {
         self.fallback.read().unwrap().supplement(&self.supplement).canonical_name(model)
+    }
+
+    pub fn cursor_canonical_name(&self, model: &str) -> Option<String> {
+        self.fallback.read().unwrap().supplement(&self.supplement).cursor_canonical_name(model)
+    }
+
+    /// Dollar cost for Cursor exports. Cursor-scoped aliases prefer Cursor-specific rates and
+    /// otherwise fall back to the shared public-catalog lookup.
+    pub fn estimated_cursor_cost_dollars_at(
+        &self,
+        model: &str,
+        tokens: &TokenBreakdown,
+        at: DateTime<Utc>,
+        apply_long_context_rates: bool,
+    ) -> Option<f64> {
+        let rates = if let Some(canonical) = self.cursor_canonical_name(model) {
+            self.lookup_rate(&format!("cursor-{canonical}"))
+                .or_else(|| self.lookup_rate(&canonical))
+                .or_else(|| self.resolve(model))
+        } else {
+            self.resolve(model)
+        }?;
+        Some(rates.cost_dollars_at(tokens, Some(at), apply_long_context_rates))
+    }
+
+    fn lookup_rate(&self, name: &str) -> Option<ModelRates> {
+        let fallback = self.fallback.read().unwrap();
+        PricingLookup {
+            supplement: fallback.supplement(&self.supplement),
+            primary: fallback.primary(&self.primary),
+            secondary: fallback.secondary(&self.secondary),
+            open_router: &self.open_router.read().unwrap(),
+        }
+        .lookup(name)
     }
 
     pub fn resolve(&self, model: &str) -> Option<ModelRates> {
@@ -366,6 +407,20 @@ impl PricingSupplement {
         None
     }
 
+    fn cursor_canonical_name(&self, model: &str) -> Option<String> {
+        for rule in &self.cursor_alias_rules {
+            if let Some(ref forbidden) = rule.forbidden_prefix {
+                if model == forbidden {
+                    continue;
+                }
+            }
+            if rule.pattern.is_match(model) {
+                return Some(rule.canonical.clone());
+            }
+        }
+        None
+    }
+
     fn fast_multiplier(&self, model: &str) -> Option<f64> {
         if let Some(v) = self.fast_multipliers.get(model) {
             return Some(*v);
@@ -382,16 +437,54 @@ impl PricingSupplement {
     }
 }
 
-fn load_supplement(json: &str) -> PricingSupplement {
-    let file: SupplementFile = serde_json::from_str(json).unwrap_or(SupplementFile {
-        pricing: HashMap::new(),
-        fast_multipliers: HashMap::new(),
-        alias_rules: vec![],
-        updated_at: None,
-        retired_pricing_keys: Vec::new(),
-        retired_alias_patterns: None,
-    });
-    build_supplement(file)
+
+fn parse_supplement(json: &str) -> SupplementFile {
+    serde_json::from_str(json)
+        .unwrap_or_else(|err| panic!("invalid bundled pricing supplement: {err}"))
+}
+
+/// Merge the shared supplement over the Windows compatibility overlay. Shared entries and rules win;
+/// overlay-only entries remain so the Windows port does not lose provider coverage it already had.
+fn merge_supplement_files(mut base: SupplementFile, newer: SupplementFile) -> SupplementFile {
+    base.pricing.extend(newer.pricing);
+    base.fast_multipliers.extend(newer.fast_multipliers);
+    base.retired_pricing_keys.extend(newer.retired_pricing_keys);
+
+    let mut aliases = newer.alias_rules;
+    let mut seen: HashSet<_> = aliases.iter().map(|rule| rule.pattern.clone()).collect();
+    aliases.extend(
+        base.alias_rules
+            .into_iter()
+            .filter(|rule| seen.insert(rule.pattern.clone())),
+    );
+    base.alias_rules = aliases;
+
+    let mut cursor_aliases = newer.cursor_alias_rules;
+    let mut seen_cursor: HashSet<_> =
+        cursor_aliases.iter().map(|rule| rule.pattern.clone()).collect();
+    cursor_aliases.extend(
+        base.cursor_alias_rules
+            .into_iter()
+            .filter(|rule| seen_cursor.insert(rule.pattern.clone())),
+    );
+    base.cursor_alias_rules = cursor_aliases;
+
+    let mut retired_aliases = base.retired_alias_patterns.take().unwrap_or_default();
+    retired_aliases.extend(newer.retired_alias_patterns.unwrap_or_default());
+    base.retired_alias_patterns = (!retired_aliases.is_empty()).then_some(retired_aliases);
+    base.updated_at = newer.updated_at.or(base.updated_at);
+    base
+}
+
+pub(super) fn bundled_supplement_file() -> SupplementFile {
+    merge_supplement_files(
+        parse_supplement(WINDOWS_SUPPLEMENT_JSON),
+        parse_supplement(SUPPLEMENT_JSON),
+    )
+}
+
+fn load_bundled_supplement() -> PricingSupplement {
+    build_supplement(bundled_supplement_file())
 }
 
 fn build_supplement(mut file: SupplementFile) -> PricingSupplement {
@@ -403,7 +496,8 @@ fn build_supplement(mut file: SupplementFile) -> PricingSupplement {
     }
     let mut pricing = HashMap::new();
     for (model, entry) in file.pricing {
-        let cache_read_is_explicit = entry.cache_read_per_million.is_some();
+        let cache_read_is_explicit = entry.cache_read_per_million.is_some()
+            || entry.prompt_rate_tiers.iter().any(|tier| tier.cache_read_per_million.is_some());
         let fast_multiplier = file.fast_multipliers.get(&model).copied().unwrap_or(1.0);
         pricing.insert(
             model,
@@ -415,9 +509,9 @@ fn build_supplement(mut file: SupplementFile) -> PricingSupplement {
                     .unwrap_or(entry.input_per_million),
                 cache_read_per_million: entry
                     .cache_read_per_million
-                    .unwrap_or(entry.input_per_million * 0.1),
-                cache_write_1h_per_million: None,
-                prompt_rate_tiers: Vec::new(),
+                    .unwrap_or(entry.input_per_million),
+                cache_write_1h_per_million: entry.cache_write_1h_per_million,
+                prompt_rate_tiers: entry.prompt_rate_tiers,
                 utc_rate_overrides: Vec::new(),
                 input_above_200k: None,
                 output_above_200k: None,
@@ -429,21 +523,25 @@ fn build_supplement(mut file: SupplementFile) -> PricingSupplement {
             },
         );
     }
-    let alias_rules = file
-        .alias_rules
-        .into_iter()
-        .filter_map(|rule| {
-            compile_alias_pattern(&rule.pattern).map(|(pattern, forbidden_prefix)| AliasRule {
-                pattern,
-                forbidden_prefix,
-                canonical: rule.canonical,
+    fn compile_rules(rules: Vec<AliasRuleFile>) -> Vec<AliasRule> {
+        rules
+            .into_iter()
+            .filter_map(|rule| {
+                compile_alias_pattern(&rule.pattern).map(|(pattern, forbidden_prefix)| AliasRule {
+                    pattern,
+                    forbidden_prefix,
+                    canonical: rule.canonical,
+                })
             })
-        })
-        .collect();
+            .collect()
+    }
+    let alias_rules = compile_rules(file.alias_rules);
+    let cursor_alias_rules = compile_rules(file.cursor_alias_rules);
     PricingSupplement {
         pricing,
         fast_multipliers: file.fast_multipliers,
         alias_rules,
+        cursor_alias_rules,
     }
 }
 

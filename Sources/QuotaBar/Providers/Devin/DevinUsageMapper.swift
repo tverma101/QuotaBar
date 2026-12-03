@@ -33,7 +33,13 @@ enum DevinUsageMapper {
 
         let dailyRemaining = ProviderParse.number(planStatus["dailyQuotaRemainingPercent"])
         let weeklyRemaining = ProviderParse.number(planStatus["weeklyQuotaRemainingPercent"])
+        // A present-but-unparsable percentage is schema drift, not an omitted zero: fail loudly
+        // instead of turning it into a credible exhausted window below.
+        if planStatus["weeklyQuotaRemainingPercent"] != nil, weeklyRemaining == nil {
+            throw DevinUsageError.invalidResponse
+        }
         let dailyReset = hideDailyQuota ? nil : unixSecondsToDate(planStatus["dailyQuotaResetAtUnix"], now: now)
+        let weeklyResetSeconds = ProviderParse.number(planStatus["weeklyQuotaResetAtUnix"])
         let weeklyReset = unixSecondsToDate(planStatus["weeklyQuotaResetAtUnix"], now: now)
         let extraUsageBalance = dollarsFromMicros(planStatus["overageBalanceMicros"])
 
@@ -48,7 +54,10 @@ enum DevinUsageMapper {
             ))
         }
 
-        if let weeklyRemaining {
+        // Proto3 JSON omits zero values. Any positive weekly reset timestamp identifies a weekly
+        // window even when that instant is too stale to display, so absence of the percentage means
+        // exhaustion. The hidden-daily fallback is only for responses with no weekly window at all.
+        if let weeklyRemaining = weeklyRemaining ?? ((weeklyResetSeconds ?? 0) > 0 ? 0 : nil) {
             lines.append(quotaLine(
                 label: "Weekly quota",
                 remaining: weeklyRemaining,
@@ -57,12 +66,12 @@ enum DevinUsageMapper {
             ))
         } else if hideDailyQuota,
                   let dailyRemaining {
-            // No weekly quota in the response: surface the (hidden) daily quota in the Weekly row so
+            // No weekly percentage or reset: surface the hidden daily quota in the Weekly row so
             // the tile stays meaningful. Still flipped from remaining→used, just like every quota row.
             lines.append(quotaLine(
                 label: "Weekly quota",
                 remaining: dailyRemaining,
-                resetsAt: weeklyReset,
+                resetsAt: nil,
                 periodDurationMs: weekPeriodMs
             ))
         }
