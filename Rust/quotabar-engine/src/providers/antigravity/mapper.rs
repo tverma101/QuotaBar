@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "google-private-access"), allow(dead_code))]
 //! Antigravity quota mapping (`Providers/Antigravity/AntigravityUsageMapper` and
 //! `AntigravityQuotaSummary`): quota summary pools, legacy per-model pooling, and plan names.
 

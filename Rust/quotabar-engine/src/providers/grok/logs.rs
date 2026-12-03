@@ -23,9 +23,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 const FUTURE_TIMESTAMP_KEY: &str = "grok.sessions.future-timestamp";
 const SUMMARY_CACHE_CAP: usize = 4096;
 
-/// Test-only probe for the "one price resolution per entry" contract. It lives here, next to the
-/// fold it instruments, so a regression to pricing an entry twice is observable without changing
-/// the shared pricing engine or its public API.
+// Test-only probe for the "one price resolution per entry" contract. It lives here, next to the
+// fold it instruments, so a regression to pricing an entry twice is observable without changing
+// the shared pricing engine or its public API.
 #[cfg(test)]
 thread_local! {
     static ESTIMATE_CALLS: std::cell::Cell<usize> = std::cell::Cell::new(0);

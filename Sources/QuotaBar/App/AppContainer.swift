@@ -799,8 +799,8 @@ final class AppContainer {
                                 }
                             }
                         // Closed-panel accounting is background bookkeeping: pace the engine batch
-                        // children (--paced caps each at a fraction of a core) and cap concurrency so
-                        // the periodic history sweep cannot stack one 100%-core child per provider.
+                        // members (the paced flag caps each at a fraction of a core) and cap concurrency
+                        // so the periodic history sweep cannot stack one 100%-core fold per provider.
                         // Panel-open passes stay unpaced for responsiveness.
                         let panelClosed = !panelOpen
                         passRan = true

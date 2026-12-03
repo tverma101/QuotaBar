@@ -115,6 +115,17 @@ requires the archive to exist first.
 `QUOTABAR_RUST_UNIVERSAL=1` builds arm64 + x86_64 and lipo-combines them. `QUOTABAR_RUST_TARGET`
 builds a specific triple for cross-compilation checks.
 
+`google-private-access` is an opt-in Cargo feature on `quotabar-engine` (forwarded by
+`quotabar-core`) that compiles in Antigravity's Google-backed live sources: the language-server
+probe, Keychain login, Google OAuth refresh, and Cloud Code. The gate lives at the call sites in
+`Rust/quotabar-engine/src/providers/antigravity/mod.rs`, with the matching network and credential
+helpers removed from public builds in `client.rs` and `auth.rs`. It is off by default;
+`script/build_rust_core.sh` passes `--features google-private-access` only for
+`QUOTABAR_GOOGLE_PRIVATE_ACCESS=1` and refuses that combination with `RELEASE=1`. Without the
+feature, `refresh()` reads local conversation history only, `has_local_credentials()` checks local
+conversation folders only, and a once-only log line explains that live quota is disabled by policy.
+See [Antigravity](providers/antigravity.md).
+
 The macOS target uses the system TLS stack (Security.framework) and links Security,
 SystemConfiguration, CoreFoundation, and iconv, as declared in `Package.swift`.
 
@@ -122,6 +133,7 @@ SystemConfiguration, CoreFoundation, and iconv, as declared in `Package.swift`.
 
 ```sh
 cargo test --release --manifest-path Rust/quotabar-engine/Cargo.toml
+cargo test --release --features google-private-access --manifest-path Rust/quotabar-engine/Cargo.toml
 cargo test --release --manifest-path Rust/quotabar-core/Cargo.toml
 swift test --filter RustEngineBridgeTests
 ```

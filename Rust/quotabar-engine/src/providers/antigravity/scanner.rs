@@ -253,6 +253,16 @@ impl AntigravityScanner {
     pub fn unload_caches() {
         folds().lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
+
+    /// Silent, local-only setup probe for public builds: true when a conversation database exists
+    /// under a known client root. Lists directories and file names only — no database open, no
+    /// credential read, and no network access.
+    pub fn has_local_history(&self) -> bool {
+        roots::ConversationRoots::discover(&self.home)
+            .directories
+            .iter()
+            .any(|dir| database_files(dir).map(|paths| !paths.is_empty()).unwrap_or(false))
+    }
 }
 
 #[derive(Hash, PartialEq, Eq)]

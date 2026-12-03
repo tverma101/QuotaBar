@@ -126,7 +126,21 @@ mod tests {
 
         let roots = ConversationRoots::discover(home.path());
         assert!(roots.failures.is_empty());
-        assert_eq!(roots.directories, vec![native, xdg, t3]);
+        // T3 roots are canonicalized (macOS `/var` resolves to `/private/var`), so compare canonical
+        // paths as a set rather than relying on which spelling sorts first.
+        let actual: BTreeSet<_> = roots
+            .directories
+            .iter()
+            .map(|path| fs::canonicalize(path).unwrap())
+            .collect();
+        assert_eq!(
+            actual,
+            BTreeSet::from([
+                fs::canonicalize(&native).unwrap(),
+                fs::canonicalize(&xdg).unwrap(),
+                fs::canonicalize(&t3).unwrap()
+            ])
+        );
     }
 
     #[test]

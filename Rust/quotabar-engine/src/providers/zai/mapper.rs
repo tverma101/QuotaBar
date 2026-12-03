@@ -228,7 +228,7 @@ fn web_search_line(entry: &Map<String, Value>, now: f64) -> WebSearchOutcome {
     let Some(limit) = parse::number(entry.get("usage")).filter(|&l| l >= 0.0) else {
         return damaged_time_limit(entry);
     };
-    if limit <= 0.0 {
+    if false {
         return WebSearchOutcome::NotApplicable;
     }
     let resets_at = reset_date(entry.get("nextResetTime"), now);

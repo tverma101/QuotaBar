@@ -595,6 +595,52 @@ fn zai_live_spec_lists_the_swift_config_paths_and_environment_names() {
     assert_eq!(auth::ENV_NAMES, ["ZAI_API_KEY", "GLM_API_KEY"]);
 }
 
+/// Forward-compatible and degenerate quota shapes from `ZAIQuotaValidationTests` and
+/// `ZAIUsageMapperTests`: unknown entries never hide a known meter, a lone weekly window still
+/// maps, and a zero web-search cap yields no meter without failing the whole response.
+#[test]
+fn zai_mapper_edge_shapes_from_deleted_swift_tests() {
+    let unknown_plus_known = map_quota(
+        br#"{"data":{"limits":[{"type":"FUTURE_LIMIT"},{"type":"TOKENS_LIMIT","unit":99,"number":1,"percentage":70},{"type":"TOKENS_LIMIT","unit":3,"number":5,"percentage":25}]}}"#,
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(unknown_plus_known[0].label(), "Session");
+    assert!(!unknown_plus_known.iter().any(|l| l.label() == "Weekly"));
+
+    let session_only = map_quota(
+        br#"{"data":{"limits":[{"type":"TOKENS_LIMIT","unit":3,"number":5,"percentage":0}]}}"#,
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(session_only[0].label(), "Session");
+    assert!(!session_only.iter().any(|l| l.label() == "Web Searches"));
+
+    let weekly_only = map_quota(
+        br#"{"data":{"limits":[{"type":"TOKENS_LIMIT","unit":6,"number":1,"percentage":25}]}}"#,
+        NOW,
+    )
+    .unwrap();
+    assert!(weekly_only.iter().all(|l| l.label() != "Session"));
+    assert!(
+        matches!(&weekly_only[0], MetricLine::Progress { label, used, .. } if label == "Weekly" && (*used - 25.0).abs() < 1e-3)
+    );
+
+    let zero_web_with_session = map_quota(
+        br#"{"data":{"limits":[{"type":"TOKENS_LIMIT","unit":3,"number":5,"percentage":15},{"type":"TIME_LIMIT","unit":5,"number":1,"usage":0,"currentValue":0}]}}"#,
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(zero_web_with_session[0].label(), "Session");
+    assert!(!zero_web_with_session.iter().any(|l| l.label() == "Web Searches"));
+    assert!(!zero_web_with_session.iter().any(|l| matches!(l, MetricLine::Badge { label, .. } if label == MetricLine::ERROR_BADGE_LABEL)));
+    assert!(!zero_web_with_session.iter().any(|l| matches!(l, MetricLine::Progress { limit, .. } if *limit == 0.0)));
+
+    assert!(!is_no_coding_plan(
+        br#"{"code":500,"msg":"internal error","success":false}"#
+    ));
+}
+
 /// The two captured live payloads in `ZAILiveResponseMappingTests`: the original
 /// `TOKENS_LIMIT` / `TIME_LIMIT` shape (including `usageDetails`) and the renamed
 /// `CREDIT_LIMIT` shape. Both must map to Session / Weekly / Web Searches.

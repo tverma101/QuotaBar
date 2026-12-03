@@ -32,6 +32,11 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      # Rust-port ladder: formatting, both crates, the static archive, private/public
+      # compiles, and the two Google-terms guardrails. Additive to the suites below.
+      - name: Verify Rust port ladder
+        run: bash script/verify_rust_port.sh
+
       - name: Build and run test suites
         run: bash script/test_suites.sh --build
 

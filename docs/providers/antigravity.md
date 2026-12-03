@@ -24,6 +24,15 @@ The session and weekly limit meters described below exist only in private builds
 compiles for personal use with `QUOTABAR_GOOGLE_PRIVATE_ACCESS=1 ./script/build_and_run.sh`. That
 flag is refused for release builds, so it can never ship.
 
+In the Rust engine the gate is a build-time Cargo feature named `google-private-access`, off by
+default. It sits at the live-source call points in `Rust/quotabar-engine/src/providers/antigravity/`:
+with the feature off, the language-server probe, Keychain login, Google token refresh, and Cloud
+Code calls are not part of a public binary at all, and setup detection checks only local
+conversation folders. `script/build_rust_core.sh` enables the feature only for
+`QUOTABAR_GOOGLE_PRIVATE_ACCESS=1` and refuses it with `RELEASE=1`. A public build logs once that
+live quota is disabled by policy and only local history is read, so a card without Session/Weekly is
+a deliberate policy state rather than a failed refresh.
+
 ## Limit meters (private builds only)
 
 Antigravity has two shared quota pools, and each pool has two windows — a rolling 5-hour window and a weekly window:

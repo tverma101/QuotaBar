@@ -522,3 +522,55 @@ fn plan_label_is_read_at_most_hourly_and_survives_a_failed_refresh() {
     );
     assert_eq!(settings.lock().unwrap().0, 4, "manual refresh bypasses the cache");
 }
+
+#[test]
+fn recorded_cost_and_public_rate_estimate_stay_separate_numbers() {
+    // One price resolution per entry feeds both numbers, but they are different numbers: the day's
+    // cost is what Grok recorded, the API estimate is the same tokens at public rates.
+    let line = completed_turn(
+        "2026-06-10T10:00:00.000Z",
+        "grok-4.5-build",
+        1_000_000,
+        700_000,
+        100_000,
+        250_000,
+        Some(1_000_000_000),
+        None,
+    );
+    let mut rates = std::collections::HashMap::new();
+    rates.insert(
+        "grok-4.5-build".to_string(),
+        ModelRates::new(4.0, 12.0, 4.0, 0.6),
+    );
+    let pricing = ModelPricing::new(
+        PricingSupplement::default(),
+        PricingCatalog::from_entries(rates),
+        PricingCatalog::default(),
+        PricingCatalog::default(),
+        None,
+    );
+
+    let scan = aggregate(&parse_line(&line).unwrap(), 0.0, &pricing);
+    assert!((scan.series.daily[0].cost_usd.unwrap() - 0.1).abs() < 1e-6);
+    let day = crate::accounting::day_key(time::parse_iso8601("2026-06-10T10:00:00Z").unwrap());
+    assert!(
+        (scan.api_estimate_by_day.unwrap()[&day] - 4.62).abs() < 1e-6,
+        "the API comparison uses public rates, not the carried cost"
+    );
+}
+
+#[test]
+fn each_entry_is_priced_once_per_fold() {
+    // A regression to pricing an entry twice (once for the day's cost, once for the API comparison)
+    // doubles the catalog work on every fold. Both numbers come from one resolution.
+    let ts = "2026-06-10T10:00:00.000Z";
+    let carried = completed_turn(ts, "grok-4.5-build", 100, 0, 0, 50, Some(1_000_000_000), Some("e1"));
+    let uncarried = completed_turn(ts, "grok-4.5-build", 200, 0, 0, 50, None, Some("e2"));
+    let entries = [parse_line(&carried).unwrap(), parse_line(&uncarried).unwrap()].concat();
+    assert_eq!(entries.len(), 2);
+
+    reset_estimate_calls();
+    let scan = aggregate(&entries, 0.0, &ModelPricing::default());
+    assert_eq!(estimate_calls(), 2, "exactly one price resolution per entry");
+    assert!(scan.series.daily[0].cost_usd.is_some());
+}

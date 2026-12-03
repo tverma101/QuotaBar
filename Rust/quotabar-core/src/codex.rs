@@ -861,6 +861,22 @@ pub unsafe extern "C" fn qb_codex_parser_damaged_count(parser: *const CodexParse
     unsafe { &*parser }.damaged_line_count
 }
 
+/// Nonzero when at least one line failed Swift's `hasMalformedUsage` accounting.
+///
+/// The modern parser tracks that flag as `damagedLineCount` (the Swift reference renamed it),
+/// so this is the same signal as [`qb_codex_parser_damaged_count`] reduced to a boolean. Kept as
+/// a separate entry point because older callers link against it by name.
+///
+/// # Safety
+/// `parser` must be a live pointer from [`qb_codex_parser_create`].
+#[no_mangle]
+pub unsafe extern "C" fn qb_codex_parser_malformed(parser: *const CodexParser) -> u32 {
+    if parser.is_null() {
+        return 0;
+    }
+    u32::from(unsafe { &*parser }.damaged_line_count > 0)
+}
+
 /// Move out the events emitted so far (the parser keeps its file state). Call once at the end
 /// of a file. The result must be passed to [`qb_codex_take_events_destroy`].
 ///
@@ -1148,4 +1164,28 @@ pub unsafe extern "C" fn qb_codex_parser_destroy(parser: *mut CodexParser) {
         return;
     }
     unsafe { drop(Box::from_raw(parser)) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn malformed_flag_tracks_damaged_lines() {
+        let parser = qb_codex_parser_create(0, 0.0);
+        assert_eq!(qb_codex_parser_malformed(parser), 0);
+
+        // A rate-limit ping with `info: null` is not damage.
+        let ping = br#"{"timestamp":"2026-01-01T00:00:00.000Z","type":"event_msg","payload":{"type":"token_count","info":null}}"#;
+        assert_eq!(qb_codex_parser_feed_line(parser, ping.as_ptr(), ping.len()), QB_CODEX_FEED_OK);
+        assert_eq!(qb_codex_parser_malformed(parser), 0);
+
+        // A token_count with no usable usage is damage, so the flag flips.
+        let damaged = br#"{"timestamp":"2026-01-01T00:00:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{}}}"#;
+        assert_eq!(qb_codex_parser_feed_line(parser, damaged.as_ptr(), damaged.len()), QB_CODEX_FEED_OK);
+        assert_eq!(qb_codex_parser_damaged_count(parser), 1);
+        assert_eq!(qb_codex_parser_malformed(parser), 1);
+
+        unsafe { qb_codex_parser_destroy(parser) };
+    }
 }

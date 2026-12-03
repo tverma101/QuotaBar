@@ -3,6 +3,7 @@
 pub mod auth;
 pub mod client;
 pub mod mapper;
+pub mod native_pricing;
 pub mod sessions;
 mod sessions_cache;
 pub mod transcripts;

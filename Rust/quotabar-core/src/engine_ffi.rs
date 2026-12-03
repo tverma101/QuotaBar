@@ -56,15 +56,31 @@ struct FfiHost {
 impl FfiHost {
     /// One JSON round trip to the host; `None` when the host has no handler or cannot answer.
     fn call(&self, method: &str, params: serde_json::Value) -> Option<serde_json::Value> {
-        let host_call = self.host_call?;
+        let Some(host_call) = self.host_call else {
+            host::log(LogLevel::Error, "ffi", &format!("host has no callback for {method}"));
+            return None;
+        };
         let request = serde_json::json!({ "method": method, "params": params }).to_string();
         let reply = host_call(self.context as *mut c_void, request.as_ptr(), request.len());
         if reply.is_null() {
+            // No silent degradation: a host that cannot answer is a real failure. The caller
+            // turns this into a typed failure outcome, and the line below makes it observable.
+            host::log(LogLevel::Error, "ffi", &format!("host returned no reply for {method}"));
             return None;
         }
         let text = unsafe { std::ffi::CStr::from_ptr(reply) }.to_string_lossy().into_owned();
         unsafe { free(reply.cast()) };
-        serde_json::from_str(&text).ok()
+        match serde_json::from_str(&text) {
+            Ok(value) => Some(value),
+            Err(error) => {
+                host::log(
+                    LogLevel::Error,
+                    "ffi",
+                    &format!("host reply for {method} could not be decoded: {error}"),
+                );
+                None
+            }
+        }
     }
 }
 
@@ -126,7 +142,12 @@ impl Host for FfiHost {
         match self.call("env", serde_json::json!({ "name": name })) {
             Some(serde_json::Value::String(value)) if !value.is_empty() => Some(value),
             Some(_) => None,
-            None => std::env::var(name).ok().filter(|v| !v.is_empty()),
+            // A configured host owns the answer (the macOS host captures the login-shell
+            // environment the GUI process never inherits). Falling back to `std::env` after a
+            // host failure would hide that failure, so only hosts with no callback at all use
+            // the process environment. `call` already logged the failure.
+            None if self.host_call.is_none() => std::env::var(name).ok().filter(|v| !v.is_empty()),
+            None => None,
         }
     }
 }
