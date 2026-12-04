@@ -1,8 +1,9 @@
 import SwiftUI
 
 struct GenerationSpeedDashboardView: View {
-    @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
-    @State private var window = GenerationSpeedWindow.today
+    @Environment(AppContainer.self) private var container
+    @Environment(LayoutStore.self) private var layout
+    @AppStorage("quotabar.tps.period") private var period = GenerationSpeedPeriod.today
     @State private var report: GenerationSpeedReport?
     @State private var scanID = 0
     @State private var isLoading = true
@@ -10,132 +11,252 @@ struct GenerationSpeedDashboardView: View {
 
     var body: some View {
         PopoverScrollView {
-            VStack(alignment: .leading, spacing: density.sectionSpacing) {
-                Picker("Period", selection: $window) {
-                    ForEach(GenerationSpeedWindow.allCases) { window in
-                        Text(window.rawValue).tag(window)
-                    }
+            VStack(alignment: .leading, spacing: 10) {
+                PeriodSegmentedControl(periods: GenerationSpeedPeriod.allCases, selection: $period) {
+                    $0.rawValue
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
 
-                if let report {
-                    GenerationSpeedResults(report: report, window: window)
-                } else if !didFail {
-                    ProgressView("Reading Timing History").controlSize(.small)
+                GenerationSpeedResults(report: report, period: period, isLoading: isLoading)
+
+                if didFail || report?.customUnavailable == true {
+                    Text(didFail
+                        ? (report == nil ? "Couldn’t read local timing." : "Refresh failed. Showing the previous results.")
+                        : "Couldn’t read custom provider timing.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-                if didFail {
-                    Text("Could not read timing history.").font(.subheadline).foregroundStyle(.secondary)
+
+                HStack {
+                    Text(isLoading ? "Reading Local Timing…" : "Recorded Output Speed")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button {
+                        scanID += 1
+                    } label: {
+                        Label("Refresh TPS", systemImage: "arrow.clockwise")
+                            .labelStyle(.iconOnly)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut("r", modifiers: .command)
+                    .disabled(isLoading)
                 }
-                if didFail || report?.unavailable.isEmpty == false {
-                    Button("Retry") { scanID += 1 }.disabled(isLoading)
-                }
+                .padding(.horizontal, 4)
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 12)
+            .padding(.top, 10)
+            .padding(.bottom, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .task(id: scanID) { await reload() }
+        .task(id: ScanTrigger(isActive: layout.screen == .generationSpeed, id: scanID)) {
+            if layout.screen == .generationSpeed { await reload() }
+        }
+    }
+
+    private struct ScanTrigger: Hashable {
+        var isActive: Bool
+        var id: Int
     }
 
     private func reload() async {
         isLoading = true
-        defer { isLoading = false }
+        defer {
+            if !Task.isCancelled { isLoading = false }
+        }
         do {
-            let updated = try await GenerationSpeedScanner().scan()
+            let updated = try await GenerationSpeedScanner(codexHomes: container.codexAccounts.registeredHomes).scan()
             try Task.checkCancellation()
+            for source in GenerationSpeedSource.allCases where updated[source].issue == .unavailable {
+                AppLog.error(.refresh, "\(source.rawValue) TPS timing could not be read completely")
+            }
             report = updated
             didFail = false
         } catch is CancellationError {
             return
         } catch {
+            guard !Task.isCancelled else { return }
+            AppLog.error(.refresh, "Could not read local TPS: \(error)")
             didFail = true
         }
     }
 }
 
 struct GenerationSpeedResults: View {
-    let report: GenerationSpeedReport
-    let window: GenerationSpeedWindow
-    @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
+    let report: GenerationSpeedReport?
+    let period: GenerationSpeedPeriod
+    var isLoading = false
 
-    var body: some View {
-        let rows = report.rows(window: window)
-        VStack(alignment: .leading, spacing: density.sectionSpacing) {
-            if rows.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("No Timed Responses").font(.subheadline.weight(.semibold))
-                    Text("This period has no completed responses with recorded timing from ZCode or Antigravity.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                .padding(14)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .cardSurface()
-            }
-            ForEach(rows) { row in
-                GenerationSpeedProviderCard(row: row, density: density)
-            }
-            ForEach(GenerationSpeedSource.allCases.filter { report.unavailable.contains($0) }) { source in
-                Text("\(source.rawValue) timing history could not be read completely.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            ForEach(GenerationSpeedSource.allCases.filter { report.unsupported.contains($0) }) { source in
-                Text("This version of \(source.rawValue) does not record supported timing.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            if !rows.isEmpty {
-                Text("Average output tokens per second. Timing differs by provider; not a benchmark.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        }
+    private enum Expansion {
+        case automatic
+        case collapsed
+        case provider(GenerationSpeedReport.Section.ID)
     }
-}
 
-private struct GenerationSpeedProviderCard: View {
-    let row: GenerationSpeedReport.Row
-    let density: DensitySetting
+    @State private var expansion = Expansion.automatic
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            line(title: row.id.rawValue, totals: row.totals, minimumSamples: 5, isHeadline: true)
-            Text(row.id.timing).font(.caption).foregroundStyle(.secondary)
-            Divider()
-            ForEach(row.models) { model in
-                line(title: model.id, totals: model.totals, minimumSamples: 3, isHeadline: false)
+        let sections = GenerationSpeedReport.sections(for: report)
+        let expanded = expandedSection(in: sections)
+        VStack(spacing: 0) {
+            ForEach(sections) { section in
+                if section.id != .standard(.claude) {
+                    Divider().padding(.leading, 40)
+                }
+
+                let reading = section.reading
+                let hasModels = reading?.hasModels(for: period) == true
+                let isExpanded = expanded == section.id && hasModels
+                providerRow(section, hasModels: hasModels, isExpanded: isExpanded)
+                if isExpanded, let reading {
+                    modelRows(reading.models(for: period))
+                        .transition(.opacity)
+                }
             }
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
         .cardSurface()
+        .animation(.easeOut(duration: 0.16), value: period)
     }
 
-    private func line(title: String, totals: GenerationSpeedTotals, minimumSamples: Int, isHeadline: Bool) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(title)
-                .font(isHeadline ? .system(size: density.headerPointSize, weight: .semibold) : .subheadline)
-                .lineLimit(1)
-                .truncationMode(.middle)
-            Spacer(minLength: 2)
-            VStack(alignment: .trailing, spacing: 2) {
-                if let rate = totals.rate(minimumSamples: minimumSamples) {
-                    Text("\(rate, format: .number.precision(.fractionLength(1))) tok/s")
-                        .monospacedDigit()
-                        .font(isHeadline ? .subheadline.weight(.semibold) : .subheadline)
-                } else {
-                    Text("Not Enough Samples")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Text("\(totals.samples) \(totals.samples == 1 ? "sample" : "samples")")
-                    .font(.caption)
+    private func expandedSection(in sections: [GenerationSpeedReport.Section]) -> GenerationSpeedReport.Section.ID? {
+        switch expansion {
+        case .collapsed:
+            nil
+        case .provider(let id):
+            id
+        case .automatic:
+            sections.first { $0.reading?.hasAttributedModels(for: period) == true }?.id
+                ?? sections.first { $0.reading?.hasModels(for: period) == true }?.id
+        }
+    }
+
+    @ViewBuilder
+    private func providerRow(
+        _ section: GenerationSpeedReport.Section,
+        hasModels: Bool,
+        isExpanded: Bool
+    ) -> some View {
+        let reading = section.reading
+        let totals = reading?.totals(for: period)
+        let content = HStack(spacing: 8) {
+            providerIcon(section.id)
+                .frame(width: 17, height: 17)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(section.title).lineLimit(1)
+                    .font(.system(size: 12, weight: .semibold))
+                Text(status(reading, samples: totals?.samples ?? 0))
+                    .font(.caption2)
                     .foregroundStyle(.secondary)
             }
-            .fixedSize(horizontal: true, vertical: false)
+            Spacer(minLength: 8)
+            rateValue(totals?.rate, headline: true)
+            Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                .font(.system(size: 8, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 8)
+                .opacity(hasModels ? 1 : 0)
+                .accessibilityHidden(true)
         }
+        .padding(.horizontal, 13)
+        .frame(height: 46)
+        .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
+
+        if hasModels {
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    expansion = isExpanded ? .collapsed : .provider(section.id)
+                }
+            } label: {
+                content
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(isExpanded ? "Hides model speeds" : "Shows model speeds")
+        } else {
+            content
+        }
+    }
+
+    private func modelRows(_ models: [GenerationSpeedReading.Model]) -> some View {
+        VStack(spacing: 0) {
+            ForEach(models) { model in
+                Divider().opacity(0.5)
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(model.name)
+                            .font(.system(size: 11, weight: .medium))
+                            .lineLimit(2)
+                            .truncationMode(.middle)
+                        Text(model.isRequested
+                             ? "\(responseCount(model.totals.samples)) · Requested Model"
+                             : responseCount(model.totals.samples))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 2)
+                    rateValue(model.totals.rate, headline: false)
+                }
+                .padding(.vertical, 7)
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .padding(.leading, 40)
+        .padding(.trailing, 29)
+    }
+
+    @ViewBuilder
+    private func rateValue(_ rate: Double?, headline: Bool) -> some View {
+        if let rate {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                rateLabel(rate)
+                    .font(.system(size: headline ? 19 : 13, weight: .semibold))
+                    .monospacedDigit()
+                    .contentTransition(.numericText())
+                Text("tok/s")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+        } else {
+            Text("—")
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(.tertiary)
+                .accessibilityHidden(true)
+        }
+    }
+
+    @ViewBuilder
+    private func providerIcon(_ id: GenerationSpeedReport.Section.ID) -> some View {
+        switch id {
+        case .standard(.zcode), .custom:
+            Image(systemName: "terminal")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(Theme.iconGray)
+        case .standard(let source):
+            ProviderIcon(source: .providerMark(source.rawValue.lowercased()), inset: 0.04)
+        }
+    }
+
+    private func rateLabel(_ rate: Double) -> Text {
+        if rate < 0.1 { return Text("<0.1") }
+        return Text(rate, format: .number.precision(.fractionLength(1)))
+    }
+
+    private func responseCount(_ samples: Int) -> String {
+        samples == 1 ? "1 Response" : "\(samples) Responses"
+    }
+
+    private func status(_ reading: GenerationSpeedReading?, samples: Int) -> String {
+        switch reading?.issue {
+        case .unsupported: "Timing Unavailable"
+        case .unavailable: samples == 0 ? "Couldn’t Read Timing" : "\(samples) Timed · Partial"
+        case nil:
+            if samples > 0 { responseCount(samples) }
+            else if reading == nil { isLoading ? "" : "Timing Unavailable" }
+            else { "No Timed Responses" }
+        }
     }
 }

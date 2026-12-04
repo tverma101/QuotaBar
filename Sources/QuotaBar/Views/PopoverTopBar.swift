@@ -3,6 +3,8 @@ import SwiftUI
 /// Fixed popover navigation chrome. It always reads the destination screen, so both pages mounted
 /// during a slide draw the same bar and only the scrolling content moves.
 struct PopoverTopBar: View {
+    @Environment(\.colorScheme) private var colorScheme
+
     let layout: LayoutStore
     let height: CGFloat
     let horizontalPadding: CGFloat
@@ -50,7 +52,10 @@ struct PopoverTopBar: View {
                 EmptyView()
             }
         case .generationSpeed:
-            navigationBar(title: "Generation Speed") {
+            navigationBar(
+                title: "Token Speed",
+                titleStyle: AnyShapeStyle(colorScheme == .dark ? Color.white : Color.black)
+            ) {
                 withAnimation(Motion.modeSwitch) { layout.screen = .dashboard }
             } trailing: {
                 EmptyView()
@@ -72,11 +77,12 @@ struct PopoverTopBar: View {
 
     private func navigationBar<Trailing: View>(
         title: String,
+        titleStyle: AnyShapeStyle = AnyShapeStyle(.primary),
         back: @escaping () -> Void,
         @ViewBuilder trailing: () -> Trailing
     ) -> some View {
         ZStack {
-            AccountNameText(text: title, font: .headline)
+            AccountNameText(text: title, font: .headline, foregroundStyle: titleStyle)
                 .frame(maxWidth: .infinity)
 
             HStack(spacing: 0) {

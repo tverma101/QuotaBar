@@ -12,7 +12,6 @@ struct TotalSpendCard: View {
     @Environment(LayoutStore.self) private var layout
     @Environment(WidgetDataStore.self) private var dataStore
     @Environment(\.colorScheme) private var colorScheme
-    @Namespace private var pickerNamespace
 
     /// The selected period survives popover closes and relaunches, like the meter-style toggles.
     @AppStorage(TotalSpendSetting.periodKey) private var periodRawValue = TotalSpendPeriod.today.rawValue
@@ -22,6 +21,7 @@ struct TotalSpendCard: View {
     /// Plain-box memo like `ReorderFrameStore`: caches the aggregate on exactly the inputs it reads,
     /// so a `snapshots` republish that changed no spend data skips re-windowing every daily history.
     @State private var aggregationCache = TotalSpendAggregationCache()
+    @State private var editingPeriod: TotalSpendPeriod?
 
     private var period: TotalSpendPeriod {
         TotalSpendPeriod(rawValue: periodRawValue) ?? .today
@@ -73,6 +73,16 @@ struct TotalSpendCard: View {
     /// trailing where a provider header shows its mark.
     private var header: some View {
         HStack(spacing: 5) {
+            if metric == .tokens {
+                Button(action: openTokenSpeed) {
+                    Text(metric.title)
+                        .font(.system(size: density.headerPointSize, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Opens provider and model token speeds")
+            }
             metricMenu
             Image(systemName: "info.circle")
                 .imageScale(.small)
@@ -91,7 +101,10 @@ struct TotalSpendCard: View {
         Menu {
             ForEach(TotalSpendMetric.allCases) { option in
                 Button {
-                    metricRawValue = option.rawValue
+                    MenuHostSafeNavigation.afterMenuDismiss {
+                        metricRawValue = option.rawValue
+                        if option == .tokens { openTokenSpeed() }
+                    }
                 } label: {
                     if option == metric {
                         Label(option.title, systemImage: "checkmark")
@@ -102,19 +115,28 @@ struct TotalSpendCard: View {
             }
         } label: {
             HStack(spacing: 4) {
-                Text(metric.title)
-                    .font(.system(size: density.headerPointSize, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
+                if metric != .tokens {
+                    Text(metric.title)
+                        .font(.system(size: density.headerPointSize, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                }
                 Image(systemName: "chevron.down")
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(.secondary)
+                    .frame(minWidth: 12, minHeight: 18)
+                    .contentShape(Rectangle())
             }
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
+        .menuIndicator(.hidden)
         .accessibilityLabel("Total Spend Metric")
         .accessibilityValue(metric.title)
+    }
+
+    private func openTokenSpeed() {
+        withAnimation(Motion.modeSwitch) { layout.screen = .generationSpeed }
     }
 
     /// Names the providers actually feeding the ring — the enabled spend-capable set — instead of a
@@ -163,13 +185,13 @@ struct TotalSpendCard: View {
                 emptyState
             } else {
                 TotalSpendRingContent(projection: projection)
+                    .animation(.easeInOut(duration: 0.22), value: period)
             }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
         .frame(maxWidth: .infinity)
         .cardSurface()
-        .animation(Motion.spring, value: periodRawValue)
         .animation(Motion.spring, value: metricRawValue)
         .contextMenu {
             Button("Share Screenshot") {
@@ -183,44 +205,23 @@ struct TotalSpendCard: View {
         }
     }
 
-    /// A capsule segmented switcher in the app's own design language (the footer's glass capsule
-    /// controls), replacing the stock `.segmented` picker whose legacy rounded-rect chrome clashes
-    /// with the Tahoe look. The selected segment is a Liquid Glass capsule (frosted material on
-    /// macOS 15) that slides between segments via `matchedGeometryEffect`.
     private var periodPicker: some View {
-        HStack(spacing: 2) {
-            ForEach(TotalSpendPeriod.allCases) { candidate in
-                periodSegment(candidate)
-            }
+        PeriodSegmentedControl(
+            periods: TotalSpendPeriod.allCases,
+            selection: Binding(get: { period }, set: { periodRawValue = $0.rawValue }),
+            onHold: { editingPeriod = $0 }
+        ) { candidate in
+            dataStore.spendPeriods.selection(for: candidate).shortTitle
         }
-        .padding(3)
-        .background(.quinary, in: Capsule())
-        .frame(maxWidth: .infinity)
-    }
-
-    private func periodSegment(_ candidate: TotalSpendPeriod) -> some View {
-        let isSelected = candidate == period
-        return Button {
-            periodRawValue = candidate.rawValue
-        } label: {
-            Text(dataStore.spendPeriods.selection(for: candidate).shortTitle)
-                .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
-                .foregroundStyle(isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 4)
-                .frame(maxWidth: .infinity)
-                .contentShape(Capsule())
+        .popover(item: $editingPeriod, arrowEdge: .top) { slot in
+            PeriodPresetPopover(selection: Binding(
+                get: { dataStore.spendPeriods.selection(for: slot) },
+                set: {
+                    dataStore.spendPeriods[keyPath: SpendPeriodSettings.slot(for: slot)] = $0
+                    periodRawValue = slot.rawValue
+                }
+            ))
         }
-        .buttonStyle(.plain)
-        .background {
-            if isSelected {
-                Capsule()
-                    .fill(.background)
-                    .shadow(color: .black.opacity(0.12), radius: 2, y: 1)
-                    .matchedGeometryEffect(id: "totalSpendPeriod", in: pickerNamespace)
-            }
-        }
-        .animation(Motion.spring, value: periodRawValue)
     }
 
     /// A metric/period combination with nothing to show mirrors the spend tiles' "No data" rule —

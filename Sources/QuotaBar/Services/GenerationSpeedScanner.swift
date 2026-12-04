@@ -1,65 +1,155 @@
 import Foundation
 
-struct GenerationSpeedEngineCalendar: Encodable {
-    struct Day: Encodable {
-        let key: String
-        let startMs: Int64
-        let endMs: Int64
-    }
+struct GenerationSpeedScanWindow: Encodable {
+    let nowMs: Int64
+    let todayMs: Int64
+    let yesterdayMs: Int64
+    let weekMs: Int64
 
-    struct Window: Encodable {
-        let id: String
-        let startMs: Int64
-        let endMs: Int64?
-    }
+    init(now: Date, calendar: Calendar) {
+        func milliseconds(_ date: Date) -> Int64 {
+            Int64(date.timeIntervalSince1970 * 1000)
+        }
 
-    let days: [Day]
-    let windows: [Window]
-
-    static func make(now: Date, calendar: Calendar) -> GenerationSpeedEngineCalendar {
         let today = calendar.startOfDay(for: now)
-        var days: [Day] = []
-        days.reserveCapacity(14)
-        for index in 0..<14 {
-            let offset = index - 13
-            let nominal = calendar.date(byAdding: .day, value: offset, to: today) ?? today
-            let start = calendar.startOfDay(for: nominal)
-            let end = calendar.date(byAdding: .day, value: 1, to: start)
-                ?? start.addingTimeInterval(86_400)
-            days.append(Day(
-                key: DailyUsageAccumulator.dayKey(from: start, calendar: calendar),
-                startMs: milliseconds(start),
-                endMs: milliseconds(end)
-            ))
-        }
-        let windows = GenerationSpeedWindow.allCases.map { window in
-            Window(
-                id: window.engineID,
-                startMs: milliseconds(window.start(now: now, calendar: calendar)),
-                endMs: window == .yesterday ? milliseconds(today) : nil
-            )
-        }
-        return GenerationSpeedEngineCalendar(days: days, windows: windows)
-    }
-
-    private static func milliseconds(_ date: Date) -> Int64 {
-        Int64(date.timeIntervalSince1970 * 1000)
+        nowMs = milliseconds(now)
+        todayMs = milliseconds(today)
+        yesterdayMs = milliseconds(calendar.date(byAdding: .day, value: -1, to: today) ?? today)
+        weekMs = milliseconds(calendar.date(byAdding: .day, value: -6, to: today) ?? today)
     }
 }
 
-/// Local-only Generation Speed scanner. Both source scans, filtering, deduplication, bucketing,
-/// and report aggregation run in the Rust engine; Foundation supplies the user's calendar/DST day
-/// boundaries as explicit input so the visible windows remain exactly the platform calendar's.
 struct GenerationSpeedScanner: Sendable {
     var zcodePath: String = ZAIProvider.zcodeSqlitePath
-    var antigravityHome: URL = FileManager.default.homeDirectoryForCurrentUser
+    var home: URL?
+    var codexHomes: [String] = []
 
     func scan(now: Date = Date(), calendar: Calendar = .current) async throws -> GenerationSpeedReport {
         try await RustEngine.generationSpeedScan(
             zcodePath: zcodePath,
-            antigravityHome: antigravityHome,
-            now: now,
-            calendar: GenerationSpeedEngineCalendar.make(now: now, calendar: calendar)
+            home: home,
+            codexHomes: codexHomes,
+            window: GenerationSpeedScanWindow(now: now, calendar: calendar)
         )
+    }
+}
+
+/// Headless local-only view of the same data the TPS panel renders.
+public enum GenerationSpeedDiagnostics {
+    @MainActor
+    public static func read(defaults: UserDefaults, warmCache: Bool) async throws -> Data {
+        let homes = defaults.stringArray(forKey: CodexAccountRegistrationStore.storageKey) ?? []
+        let scanner = GenerationSpeedScanner(codexHomes: homes)
+        let now = Date()
+        if warmCache {
+            _ = try await scanner.scan(now: now)
+        }
+        return try encode(await scanner.scan(now: now))
+    }
+
+    static func encode(_ report: GenerationSpeedReport) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try encoder.encode(Report(report))
+    }
+
+    private struct Report: Encodable {
+        let report: GenerationSpeedReport
+
+        init(_ report: GenerationSpeedReport) { self.report = report }
+
+        func encode(to encoder: any Encoder) throws {
+            var container = encoder.container(keyedBy: ReportKey.self)
+            for source in GenerationSpeedSource.allCases {
+                try container.encode(ProviderReading(report[source]), forKey: ReportKey(stringValue: source.rawValue))
+            }
+            if !report.customProviders.isEmpty {
+                try container.encode(report.customProviders.map(CustomReading.init), forKey: ReportKey(stringValue: "customProviders"))
+            }
+            if report.customUnavailable {
+                try container.encode(true, forKey: ReportKey(stringValue: "customUnavailable"))
+            }
+        }
+    }
+
+    private struct ReportKey: CodingKey {
+        let stringValue: String
+        var intValue: Int? { nil }
+        init(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { return nil }
+    }
+
+    private struct CustomReading: Encodable {
+        let id: String
+        let name: String
+        let combined: ProviderReading
+        let subscriptions: [String: ProviderReading]
+
+        init(_ custom: GenerationSpeedReport.CustomProvider) {
+            id = custom.provider.id
+            name = custom.provider.name
+            combined = ProviderReading(custom.reading)
+            subscriptions = Dictionary(uniqueKeysWithValues: custom.provider.subscriptions.map {
+                ($0, ProviderReading(custom.subscriptionReadings[$0] ?? GenerationSpeedReading()))
+            })
+        }
+    }
+
+    private struct ProviderReading: Encodable {
+        let today: Measurement
+        let yesterday: Measurement
+        let sevenDays: Measurement
+        let issue: GenerationSpeedReading.Issue?
+        let models: ModelReadings
+        let transcriptFiles: GenerationSpeedReading.TranscriptFiles?
+        let databaseFiles: GenerationSpeedReading.DatabaseFiles?
+
+        init(_ reading: GenerationSpeedReading) {
+            today = Measurement(reading.today)
+            yesterday = Measurement(reading.yesterday)
+            sevenDays = Measurement(reading.week)
+            issue = reading.issue
+            models = ModelReadings(reading)
+            transcriptFiles = reading.files
+            databaseFiles = reading.databases
+        }
+    }
+
+    private struct ModelReadings: Encodable {
+        let today: [ModelMeasurement]
+        let yesterday: [ModelMeasurement]
+        let sevenDays: [ModelMeasurement]
+
+        init(_ reading: GenerationSpeedReading) {
+            today = reading.models(for: .today).map(ModelMeasurement.init)
+            yesterday = reading.models(for: .yesterday).map(ModelMeasurement.init)
+            sevenDays = reading.models(for: .week).map(ModelMeasurement.init)
+        }
+    }
+
+    private struct ModelMeasurement: Encodable {
+        let model: String?
+        let requestedModel: Bool
+        let measurement: Measurement
+
+        init(_ row: GenerationSpeedReading.Model) {
+            model = row.reportedName
+            requestedModel = row.isRequested
+            measurement = Measurement(row.totals)
+        }
+    }
+
+    private struct Measurement: Encodable {
+        let outputTokens: Double
+        let timedSeconds: Double
+        let responses: Int
+        let tokensPerSecond: Double?
+
+        init(_ totals: GenerationSpeedTotals) {
+            outputTokens = totals.tokens
+            timedSeconds = totals.seconds
+            responses = totals.samples
+            tokensPerSecond = totals.rate
+        }
     }
 }

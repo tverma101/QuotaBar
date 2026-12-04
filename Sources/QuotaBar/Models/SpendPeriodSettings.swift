@@ -55,12 +55,16 @@ struct SpendPeriodSettings: Codable, Equatable {
     var middle = Selection(preset: .week)
     var last = Selection(preset: .month)
 
-    func selection(for period: TotalSpendPeriod) -> Selection {
+    static func slot(for period: TotalSpendPeriod) -> WritableKeyPath<Self, Selection> {
         switch period {
-        case .today: first
-        case .yesterday: middle
-        case .last30: last
+        case .today: \.first
+        case .yesterday: \.middle
+        case .last30: \.last
         }
+    }
+
+    func selection(for period: TotalSpendPeriod) -> Selection {
+        self[keyPath: Self.slot(for: period)]
     }
 
     func selection(for descriptor: WidgetDescriptor) -> Selection? {

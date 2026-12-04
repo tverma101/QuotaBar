@@ -10,98 +10,24 @@ final class GenerationSpeedTests: XCTestCase {
     }()
     private let now = Date(timeIntervalSince1970: 1_795_262_400) // 2026-11-21T12:00:00Z
 
-    private func fixtureSamples() -> (zcode: [GenerationSpeedSample], antigravity: [GenerationSpeedSample]) {
-        func sample(_ age: TimeInterval, seconds: Double, tokens: Int64, model: String? = "model-a") -> GenerationSpeedSample {
-            GenerationSpeedSample(finishedAt: now.addingTimeInterval(-age), seconds: seconds,
-                                  outputTokens: tokens, model: model)
-        }
-        let zcode = [
-            sample(60, seconds: 10, tokens: 200),
-            sample(120, seconds: 1, tokens: 50),
-            sample(180, seconds: 9, tokens: 250),
-            sample(2 * 86_400, seconds: 2, tokens: 100, model: "model-b"),
-            sample(10 * 86_400, seconds: 12, tokens: 120, model: "model-b"),
-            sample(14 * 86_400 + 60, seconds: 5, tokens: 60),            // outside the window
-            sample(-1, seconds: 5, tokens: 60),                          // future
-            sample(30, seconds: .nan, tokens: 60),
-            sample(30, seconds: 0.1, tokens: 60),                        // too short to be a response
-            sample(30, seconds: 5, tokens: 0)                            // nothing generated
-        ]
-        return (zcode, [sample(90, seconds: 4, tokens: 80, model: "gemini")])
-    }
-
-    private func report() throws -> GenerationSpeedReport {
-        let samples = fixtureSamples()
-        return try RustEngine.generationSpeedAggregate(
-            zcodeSamples: samples.zcode,
-            antigravitySamples: samples.antigravity,
-            now: now,
-            calendar: GenerationSpeedEngineCalendar.make(now: now, calendar: calendar)
-        )
-    }
-
-    func testWindowsAndRatesUseRecordedIntervalsPerSource() throws {
-        let report = try report()
-        let today = try XCTUnwrap(report.rows(window: .today).first { $0.id == .zcode })
-        XCTAssertEqual(today.totals.samples, 3)
-        XCTAssertEqual(today.totals.tokens, 500, accuracy: 1e-9)
-        XCTAssertEqual(today.totals.seconds, 20, accuracy: 1e-9)
-        XCTAssertEqual(today.totals.rate(minimumSamples: 3) ?? 0, 25, accuracy: 1e-9)
-        XCTAssertNil(today.totals.rate(minimumSamples: 5), "a provider rate needs five samples")
-        XCTAssertEqual(try XCTUnwrap(today.models.first).id, "model-a")
-
-        let week = try XCTUnwrap(report.rows(window: .week).first { $0.id == .zcode })
-        XCTAssertEqual(week.totals.samples, 4)
-        let fortnight = try XCTUnwrap(report.rows(window: .fortnight).first { $0.id == .zcode })
-        XCTAssertEqual(fortnight.totals.samples, 5)
-        XCTAssertEqual(fortnight.totals.tokens, 720, accuracy: 1e-9)
-        XCTAssertEqual(fortnight.totals.seconds, 34, accuracy: 1e-9)
-
-        // Sources keep their own denominators and identities — never summed across providers.
-        let other = try XCTUnwrap(report.rows(window: .fortnight).first { $0.id == .antigravity })
-        XCTAssertEqual(other.totals.samples, 1)
-        XCTAssertEqual(other.models.map(\.id), ["gemini"])
-    }
-
-    func testYesterdayUsesCalendarMidnightsAcrossAutumnClockChange() throws {
+    func testPeriodBoundariesFollowCalendarAcrossClockChange() throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
         let iso = ISO8601DateFormatter()
         let now = try XCTUnwrap(iso.date(from: "2026-11-02T16:00:00Z"))
-        var samples: [GenerationSpeedSample] = []
-        for (timestamp, model) in [
-            ("2026-11-01T06:59:59Z", "previous-day"),
-            ("2026-11-01T07:00:00Z", "yesterday"),
-            ("2026-11-02T07:59:59Z", "yesterday"),
-            ("2026-11-02T08:00:00Z", "today")
-        ] {
-            samples.append(GenerationSpeedSample(finishedAt: try XCTUnwrap(iso.date(from: timestamp)),
-                                                 seconds: 2, outputTokens: 100, model: model))
-        }
-        let report = try RustEngine.generationSpeedAggregate(
-            zcodeSamples: samples,
-            antigravitySamples: [],
-            now: now,
-            calendar: GenerationSpeedEngineCalendar.make(now: now, calendar: calendar)
-        )
-        let yesterday = try XCTUnwrap(report.rows(window: .yesterday).first)
-        XCTAssertEqual(yesterday.models.map(\.id), ["yesterday"])
-        XCTAssertEqual(yesterday.totals.samples, 2)
-        XCTAssertEqual(report.rows(window: .today).first?.models.map(\.id), ["today"])
+        let window = GenerationSpeedScanWindow(now: now, calendar: calendar)
+        XCTAssertEqual(window.todayMs - window.yesterdayMs, 25 * 60 * 60 * 1000)
+        XCTAssertEqual(window.todayMs - window.weekMs, (6 * 24 + 1) * 60 * 60 * 1000)
     }
 
-    func testUnavailableSourceDisclosesWithoutHidingReadRows() throws {
-        let samples = fixtureSamples()
-        let report = try RustEngine.generationSpeedAggregate(
-            zcodeSamples: samples.zcode,
-            antigravitySamples: samples.antigravity,
-            now: now,
-            calendar: GenerationSpeedEngineCalendar.make(now: now, calendar: calendar),
-            unavailable: [.antigravity]
-        )
-        let rows = report.rows(window: .fortnight)
-        XCTAssertEqual(Set(rows.map(\.id)), [.zcode, .antigravity])
-        XCTAssertEqual(report.unavailable, [.antigravity])
+    func testPeriodDragHitTestingMatchesThePaintedTrack() {
+        let size = CGSize(width: 300, height: 28)
+        let geometry = PeriodSegmentedControl<GenerationSpeedPeriod>.self
+        XCTAssertEqual(geometry.visualIndex(at: CGPoint(x: 0, y: 10), in: size, inset: 3, count: 3), 0)
+        XCTAssertEqual(geometry.visualIndex(at: CGPoint(x: 150, y: 10), in: size, inset: 3, count: 3), 1)
+        XCTAssertEqual(geometry.visualIndex(at: CGPoint(x: 300, y: 30), in: size, inset: 3, count: 3), 2)
+        XCTAssertNil(geometry.visualIndex(at: CGPoint(x: 301, y: 10), in: size, inset: 3, count: 3))
+        XCTAssertNil(geometry.visualIndex(at: CGPoint(x: 200, y: 50), in: size, inset: 3, count: 3))
     }
 
     func testZCodeSamplesRequireCompletedTimingAndIntegerCounts() async throws {
@@ -129,14 +55,17 @@ final class GenerationSpeedTests: XCTestCase {
         ].joined(separator: "\n"))
         let emptyHome = directory.appendingPathComponent("empty-home", isDirectory: true)
         try FileManager.default.createDirectory(at: emptyHome, withIntermediateDirectories: true)
-        let scan = try await GenerationSpeedScanner(zcodePath: path, antigravityHome: emptyHome)
+        let scan = try await GenerationSpeedScanner(zcodePath: path, home: emptyHome)
             .scan(now: Date(timeIntervalSince1970: 1_795_262_400), calendar: calendar)
-        let row = try XCTUnwrap(scan.rows(window: .fortnight).first { $0.id == .zcode })
-        let model = try XCTUnwrap(row.models.first)
-        XCTAssertEqual(row.totals.samples, 1)
-        XCTAssertEqual(model.id, "m|name")
-        XCTAssertEqual(model.totals.tokens, 100, accuracy: 1e-9)
-        XCTAssertEqual(model.totals.seconds, 2, accuracy: 1e-9)
+        XCTAssertEqual(scan.zcode.today.samples, 1)
+        XCTAssertEqual(scan.zcode.today.tokens, 100)
+        XCTAssertEqual(scan.zcode.today.seconds, 2)
+        XCTAssertEqual(scan.zcode.today.rate, 50)
+        let models = scan.zcode.models(for: .today)
+        XCTAssertEqual(models.map(\.name), ["m|name"])
+        XCTAssertEqual(models.first?.totals.rate, 50)
+        XCTAssertNil(scan.zcode.yesterday.rate)
+        XCTAssertNil(scan.antigravity.week.rate)
     }
 
     func testAntigravityRequiresExplicitTimingAndDeduplicatesCopies() async throws {
@@ -160,13 +89,130 @@ final class GenerationSpeedTests: XCTestCase {
         }
         let scan = try await GenerationSpeedScanner(
             zcodePath: home.appendingPathComponent("missing-zcode.db").path,
-            antigravityHome: home
+            home: home
         ).scan(now: now, calendar: calendar)
-        XCTAssertFalse(scan.unavailable.contains(.antigravity))
-        let row = try XCTUnwrap(scan.rows(window: .fortnight).first { $0.id == .antigravity })
-        XCTAssertEqual(row.totals.samples, 1)
-        XCTAssertEqual(row.totals.seconds, 10, accuracy: 1e-9)
-        XCTAssertEqual(row.totals.tokens, 200, accuracy: 1e-9)
+        XCTAssertNil(scan.antigravity.issue)
+        XCTAssertEqual(scan.antigravity.today.samples, 1)
+        XCTAssertEqual(scan.antigravity.week.seconds, 10)
+        XCTAssertEqual(scan.antigravity.week.tokens, 200)
+    }
+
+    func testIdenticalModelNamesKeepIndependentRatesForEveryProvider() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let finish = Int64(now.timeIntervalSince1970 * 1000)
+        let start = finish - 2_000
+        let iso = ISO8601DateFormatter()
+        let started = iso.string(from: Date(timeIntervalSince1970: Double(start) / 1000))
+        let completed = iso.string(from: now)
+        let model = "shared-model"
+
+        try writeEvents([
+            ["type": "api-request", "timestamp": started],
+            ["type": "assistant", "timestamp": completed, "requestId": "request", "message": [
+                "model": model, "stop_reason": "end_turn", "usage": ["output_tokens": 60]
+            ]]
+        ], to: home.appendingPathComponent(".claude/projects/p/claude.jsonl"))
+        try writeEvents([
+            ["type": "event_msg", "payload": ["type": "task_started"]],
+            ["type": "turn_context", "payload": ["turn_id": "turn", "model": "requested-model"]],
+            ["type": "event_msg", "payload": ["type": "item_completed", "thread_id": "thread",
+                    "turn_id": "turn", "started_at_ms": start, "completed_at_ms": finish,
+                    "item": ["type": "Reasoning", "id": "reason"]]],
+            ["type": "response_item", "payload": ["type": "reasoning", "id": "reason"]],
+            ["type": "token_usage_record", "timestamp": completed, "payload": [
+                "turn_id": "turn", "thread_id": "thread", "response_id": "reply",
+                "model": model, "usage": ["output_tokens": 80]
+            ]]
+        ], to: home.appendingPathComponent(".codex/sessions/codex.jsonl"))
+
+        let conversations = home.appendingPathComponent(".gemini/antigravity/conversations")
+        try FileManager.default.createDirectory(at: conversations, withIntermediateDirectories: true)
+        let antigravity = conversations.appendingPathComponent("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.db").path
+        try createConversation(at: antigravity)
+        try insertResponse(at: antigravity, idx: 1, startMs: start, endOffset: 2000,
+                           output: 100, responseId: "antigravity", status: 3)
+        let chat = SpeedProto.stringField(19, model)
+        let generation = SpeedProto.bytesField(1, chat) + SpeedProto.varintField(2, 1)
+        try sqlite(antigravity, """
+            INSERT INTO gen_metadata (idx, data, size) VALUES (1, x'\(SpeedProto.hex(generation))', \(generation.count));
+            """)
+
+        let zcode = home.appendingPathComponent("zcode.sqlite").path
+        try sqlite(zcode, """
+            CREATE TABLE model_usage(status TEXT, completed_at, first_token_at, model_id, output_tokens);
+            INSERT INTO model_usage VALUES ('completed', \(finish), \(start), '\(model)', 120);
+            INSERT INTO model_usage VALUES ('completed', \(finish - 86_400_000), \(start - 86_400_000), 'yesterday-only', 180);
+            """)
+
+        let scanner = GenerationSpeedScanner(zcodePath: zcode, home: home)
+        let report = try await scanner.scan(now: now, calendar: calendar)
+        let warm = try await scanner.scan(now: now, calendar: calendar)
+        XCTAssertEqual(warm.antigravity.databases?.cacheHits, 1)
+        let expected: [GenerationSpeedSource: Double] = [.claude: 30, .codex: 40, .antigravity: 50, .zcode: 60]
+        for source in GenerationSpeedSource.allCases {
+            let reading = report[source]
+            XCTAssertTrue(reading.hasAttributedModels(for: .today))
+            XCTAssertEqual(reading.models(for: .today).map(\.name), [model])
+            XCTAssertEqual(reading.models(for: .today).first?.totals.rate, expected[source])
+            XCTAssertEqual(reading.models(for: .today).first?.totals, reading.today)
+            XCTAssertEqual(warm[source].models(for: .today).first?.totals, reading.today)
+        }
+        XCTAssertEqual(report.zcode.models(for: .yesterday).map(\.name), ["yesterday-only"])
+        XCTAssertEqual(report.zcode.models(for: .week).first { $0.name == "yesterday-only" }?.totals.rate, 90)
+    }
+
+    func testCustomBundleDecodesAndPublishesCombinedAndSubscriptionModelRates() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folder = home.appendingPathComponent(".quotabar")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let path = folder.appendingPathComponent("provider-usage.sqlite3").path
+        let end = Int64(now.timeIntervalSince1970 * 1000)
+        try sqlite(path, """
+            CREATE TABLE providers(id TEXT, name TEXT);
+            CREATE TABLE subscriptions(provider_id TEXT, id TEXT);
+            CREATE TABLE receipts(provider_id TEXT, subscription_id TEXT, response_id TEXT,
+                                  model TEXT, first_output_ms INTEGER, finished_ms INTEGER, output_tokens INTEGER);
+            INSERT INTO providers VALUES ('lab', 'Claude');
+            INSERT INTO subscriptions VALUES ('lab', 'personal'), ('lab', 'team'), ('lab', 'empty');
+            INSERT INTO receipts VALUES
+                ('lab', 'personal', 'r1', 'm1', \(end - 2_000), \(end), 40),
+                ('lab', 'team', 'r1', 'm1', \(end - 4_000), \(end), 200),
+                ('lab', 'team', 'r2', 'm2', \(end - 1_000), \(end), 5);
+            """)
+        let report = try await GenerationSpeedScanner(zcodePath: home.appendingPathComponent("absent.sqlite").path, home: home)
+            .scan(now: now, calendar: calendar)
+        XCTAssertFalse(report.customUnavailable)
+        let sections = GenerationSpeedReport.sections(for: report)
+        XCTAssertEqual(sections.filter { $0.title == "Claude" }.map(\.id), [.standard(.claude), .custom("lab")])
+        let provider = try XCTUnwrap(report.customProviders.first)
+        XCTAssertEqual(provider.reading.models(for: .today).map(\.name), ["m1", "m2"])
+        XCTAssertEqual(provider.reading.models(for: .today).map { $0.totals.rate }, [40, 5])
+        XCTAssertEqual(provider.subscriptionReadings["team"]?.models(for: .today).first?.totals.rate, 50)
+        XCTAssertNil(report.claude.today.rate)
+
+        let encoded = try XCTUnwrap(JSONSerialization.jsonObject(with: GenerationSpeedDiagnostics.encode(report)) as? [String: Any])
+        let custom = try XCTUnwrap((encoded["customProviders"] as? [[String: Any]])?.first)
+        XCTAssertEqual(custom["id"] as? String, "lab")
+        let subscriptions = try XCTUnwrap(custom["subscriptions"] as? [String: [String: Any]])
+        XCTAssertEqual(Set(subscriptions.keys), ["personal", "team", "empty"])
+        XCTAssertEqual((subscriptions["empty"]?["today"] as? [String: Any])?["responses"] as? Int, 0)
+        let combined = try XCTUnwrap(custom["combined"] as? [String: Any])
+        let combinedModels = try XCTUnwrap(combined["models"] as? [String: [[String: Any]]])
+        XCTAssertEqual(combinedModels["today"]?.compactMap { $0["model"] as? String }, ["m1", "m2"])
+    }
+
+    private func writeEvents(_ events: [[String: Any]], to file: URL) throws {
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        var jsonl = Data()
+        for event in events {
+            jsonl += try JSONSerialization.data(withJSONObject: event)
+            jsonl.append(10)
+        }
+        try jsonl.write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: file.path)
     }
 
     // MARK: - Fixtures (same shapes as the Antigravity corpus tests)

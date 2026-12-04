@@ -38,6 +38,42 @@ points to the signed helper inside QuotaBar, so in-place app updates also update
 Exit codes are `0` for success, `2` for invalid arguments or an unknown provider, and `4` when a
 refresh or local read fails.
 
+## Custom Provider Usage on macOS
+
+Register a provider bundle once per subscription. Use the same provider ID for subscriptions you
+want grouped in Token Speed. The IDs are stable identifiers for scripts. The display name is optional.
+
+```sh
+quotabar provider add my-provider personal --name "My Provider"
+quotabar provider add my-provider team
+quotabar provider list
+```
+
+Send completed usage receipts from your agent or existing proxy as JSON Lines. Use the timestamp
+of the first output token and the completion timestamp from the same response, in Unix
+milliseconds. Use the output-token count reported for that response. Skip responses that did
+not report an output count or a measured interval. The collector accepts durations from 200 ms
+to 5 minutes and output counts from 1 to 10 million. The example below is a historical receipt
+that illustrates the format. Send current receipts to see them in Token Speed.
+
+```sh
+printf '%s\n' '{"responseId":"response-1","model":"my-model","firstOutputMs":1795262398000,"finishedMs":1795262400000,"outputTokens":120}' |
+  quotabar provider receive my-provider team
+```
+
+`model` may be omitted when the provider did not identify it. Give each response a stable ID
+within its subscription. An identical retry is counted once. If a retry changes any usage field,
+the CLI rejects that batch and preserves the earlier receipt. The receiver accepts a live pipe,
+commits complete batches as they arrive, and prints recorded and duplicate counts when stdin
+closes. On error it exits nonzero. Previous batches remain committed, so retrying a stream with
+the same response IDs is safe.
+
+Click **Tokens** in QuotaBar and refresh Token Speed if it is already open. The bundle shows one
+combined provider row with a model breakdown. `quotabar --diagnose-tps` also returns separate
+rates for each subscription. The receiver stores timing, model, and output counts in
+`~/.quotabar/provider-usage.sqlite3`. The agent or proxy continues to call its own endpoint.
+Receipts carry neither prompts nor API credentials.
+
 ## Windows
 
 The per-user installer includes `quotabar-cli.exe`. It does not change `PATH`.

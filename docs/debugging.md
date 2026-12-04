@@ -73,6 +73,31 @@ short trail in the log file:
   snapshot exists yet` — the login-shell capture failed after its one bounded retry, so the named
   families were left unread this launch; a successful later launch persists a snapshot for fallback.
 
+## Capture the Panel Without Focus
+
+Start the development app with capture enabled, then request the current panel or open a mode
+without making QuotaBar the foreground app.
+
+```sh
+open -g --env QUOTABAR_PANEL_DIAGNOSTICS=1 dist/QuotaBar.app
+swift script/diagnose_panel.swift --peek tps
+swift script/diagnose_panel.swift
+```
+
+If the development app was already running, quit it before launching with the capture environment
+variable. Use `--peek quota` for the quota dashboard, or omit `--peek` to capture whichever screen
+is already open. The JSON includes the panel’s pixel dimensions, key-window state, whether the
+frontmost app changed, and the path to the PNG in your macOS temporary directory. The tool captures
+only QuotaBar’s panel. It needs a graphical login session, and draws through AppKit without a Screen
+Recording grant. A first TPS capture can show the loading state. Run the capture again to see the
+finished rows.
+
+For the TPS backend alone, run the packaged CLI’s `quotabar --diagnose-tps`. It reads local timing
+directly and returns output tokens, measured seconds, sample counts, and provider and model rates
+as JSON. Custom bundles include separate subscription rates. Rate fields are absent when there is
+no measurement. Add `--warm-cache` to prime the cache and report a second scan in the same process.
+The report counts parsed transcript files and Antigravity databases alongside cache hits.
+
 ## Tips
 
 For local diagnosis without clicking the menu bar, use the running app's control command:

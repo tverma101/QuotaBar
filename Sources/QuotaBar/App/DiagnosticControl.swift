@@ -1,11 +1,21 @@
 import Foundation
 
+enum DiagnosticPanelMode: String, Sendable {
+    case quota
+    case tps
+
+    var screen: PopoverScreen {
+        self == .quota ? .dashboard : .generationSpeed
+    }
+}
+
 enum DiagnosticRequest: Equatable, Sendable {
     case show(providerID: String?)
     case close
     case refresh(providerID: String?)
+    case panelSnapshot(id: UUID, mode: DiagnosticPanelMode?)
 
-    init?(command: String?, providerID: Any?) {
+    init?(command: String?, providerID: Any?, requestID: Any? = nil, mode: Any? = nil) {
         switch command {
         case "show":
             if let providerID, !(providerID is String) { return nil }
@@ -14,6 +24,14 @@ enum DiagnosticRequest: Equatable, Sendable {
         case "refresh":
             if let providerID, !(providerID is String) { return nil }
             self = .refresh(providerID: (providerID as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty)
+        case "panelSnapshot":
+            guard let requestID = requestID as? String, let id = UUID(uuidString: requestID) else { return nil }
+            if let mode {
+                guard let rawValue = mode as? String, let mode = DiagnosticPanelMode(rawValue: rawValue) else { return nil }
+                self = .panelSnapshot(id: id, mode: mode)
+            } else {
+                self = .panelSnapshot(id: id, mode: nil)
+            }
         default: return nil
         }
     }
@@ -35,7 +53,9 @@ final class DiagnosticControl: @unchecked Sendable {
         observer = center.addObserver(forName: Self.name, object: nil, queue: .main) { notification in
             guard notification.userInfo?["bundleID"] as? String == bundleIdentifier else { return }
             guard let request = DiagnosticRequest(command: notification.object as? String,
-                                                  providerID: notification.userInfo?["providerID"]) else {
+                                                  providerID: notification.userInfo?["providerID"],
+                                                  requestID: notification.userInfo?["requestID"],
+                                                  mode: notification.userInfo?["mode"]) else {
                 AppLog.warn(.config, "ignored invalid local diagnostic command")
                 return
             }

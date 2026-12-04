@@ -92,7 +92,7 @@ struct HeaderView: View {
         }
 
         Button { toggle(.generationSpeed) } label: {
-            Label("Generation Speed", systemImage: "speedometer")
+            Label("Token Speed", systemImage: "speedometer")
         }
 
         Button { toggle(.settings) } label: {

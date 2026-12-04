@@ -4,6 +4,8 @@ struct CLIArguments: Equatable, Sendable {
     var providerID: String?
     var force = false
     var diagnostic = false
+    var diagnoseTPS = false
+    var warmCache = false
     var showHelp = false
     var showVersion = false
 
@@ -13,6 +15,8 @@ struct CLIArguments: Equatable, Sendable {
             switch argument {
             case "--force": parsed.force = true
             case "--diagnose": parsed.diagnostic = true
+            case "--diagnose-tps": parsed.diagnoseTPS = true
+            case "--warm-cache": parsed.warmCache = true
             case "-h", "--help": parsed.showHelp = true
             case "-v", "--version": parsed.showVersion = true
             default:
@@ -24,6 +28,12 @@ struct CLIArguments: Equatable, Sendable {
                 }
                 parsed.providerID = argument.lowercased()
             }
+        }
+        if parsed.diagnoseTPS, parsed.force || parsed.diagnostic || parsed.providerID != nil {
+            throw CLIError.usage("--diagnose-tps reads all supported local timing sources and takes no provider or refresh option.")
+        }
+        if parsed.warmCache && !parsed.diagnoseTPS {
+            throw CLIError.usage("--warm-cache requires --diagnose-tps.")
         }
         return parsed
     }

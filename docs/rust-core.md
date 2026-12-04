@@ -62,12 +62,20 @@ Engine-backed providers — credentials, API calls, mapping, and their local his
   sources through the batch path; the Swift scanner survives as a test oracle.
 - Muse and pi local scanners are engine modules: pi folds into the Claude and Codex histories, and
   Muse folds into OpenCode's gateway history. Neither has a standalone provider wrapper.
-- Generation Speed is a unified local engine scan: ZCode timing queries use the in-process SQLite
-  reader, Antigravity planner-response discovery, protobuf decoding, model resolution, stale-store
-  skipping, cancellation, cross-store deduplication, sample validation, report bucketing, and model
-  ordering run in `generation_speed.rs` / `providers/antigravity/timing.rs` behind the cancellable
-  `generationSpeedScan` method. Swift supplies Foundation's exact local-calendar/DST boundaries and
-  keeps only the decoded presentation model and dashboard.
+- The cancellable `generationSpeedScan` method folds local TPS samples by provider, model, and period.
+  Swift supplies the local-calendar boundaries. Claude and Codex scan up to 24 recent transcript
+  tails of 2 MiB apiece. The engine caches parsed timing samples in memory using file identity,
+  size, modification time, and change time. An unchanged file with no usable timing can hit the
+  same cache. A replacement or edit triggers a fresh check, including for unknown formats. Partial
+  reads stay out of the cache. Antigravity reads planner steps and ZCode queries recorded timings
+  through SQLite, so database reads include changes still in the WAL.
+
+- Token Speed borrows transcript payloads until their timing fields are needed and skips unrelated
+  response content. Antigravity reuses complete scan results while the database, WAL, and journal
+  revisions match. A changed database or an earlier window cutoff triggers another read. Its timing
+  and model records are read in one SQLite transaction. Custom provider receipts share a local
+  SQLite store across app and CLI. Receipts are unique within a provider subscription, and indexed
+  by completion time for the Token Speed scan.
 
 Shared engine infrastructure:
 

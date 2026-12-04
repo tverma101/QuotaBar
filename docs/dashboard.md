@@ -28,11 +28,37 @@ The total also counts providers you've turned **off**. Disabling a provider stop
 
 The ring center is always two short lines — a compact number on top and a quiet unit underneath (`$533` / `dollars`, `12.4` / `million`, or `$1.37` / `MTok`) — so Cost/MTok and big totals stay readable in the hole. Cost modes keep the `$` on the number. Hover the center for the exact one-line figure. Each provider keeps a fixed color drawn from its brand (Claude's terracotta, OpenAI's green, and so on), and even a tiny share keeps a visible sliver of the ring. Providers with nothing for the selected metric simply don't appear — they're never counted as zero. (An enabled provider counts even if you've hidden its own spend rows in Customize; other dollar rows, like OpenRouter's API spend, never mix in.) The header's share icon (or right-clicking the card) copies a branded PNG of the ring to your clipboard, just like sharing a provider card. The header also carries a small ⓘ naming the providers that feed the total. A period with nothing to show for the active metric shows a quiet empty state instead of hiding the card. Don't want the card at all? Turn it off with **Show Total Spend** at the top of [Settings](settings.md).
 
-## Generation Speed
+## Token Speed
 
-Open **Options → Generation Speed** to see average output tokens per second by provider and model. Pick **Today**, **Yesterday**, **7 Days**, or **14 Days**; the same period applies to every card. Changing it doesn't reread your logs.
+Choose **Tokens** from the spend card’s metric menu or click its **Tokens** heading to open a
+dedicated view. The back button returns to the dashboard and its token totals. Each provider
+shows its measured output speed. Open a provider to see the rates and sample counts for its
+models. Only one provider expands at a time. Results without a recorded model appear under
+**Unattributed**. [Custom providers](cli.md#custom-provider-usage-on-macos) can bundle several
+subscriptions into one row and receive timing records from a coding agent or proxy.
 
-Only completed ZCode and Antigravity responses with recorded timing are counted. ZCode measures first token to completion; Antigravity measures response creation to the end of generation. Averages use the output tokens divided by the total measured time, not the average of individual speeds. Rates need five timed responses per provider or three per model. A small sample never appears as zero. Nothing is fetched over the network.
+Choose **Today**, **Yesterday**, or **7 Days** by clicking a period or pressing, sliding, and
+releasing. The same gesture works on the dashboard’s spend periods. To customize a spend
+period, hold that segment in place or choose **Edit Period** from its context menu. Pick a
+preset or enter a custom number of days. The setting also applies to the corresponding period
+on provider spend rows.
+
+Rates divide recorded output tokens by the sum of their measured response time. A dash means
+there is no usable measurement for that period. **Partial** means some local timing history
+could not be read.
+
+| Source | Recorded interval | Model label |
+| --- | --- | --- |
+| Claude | API request marker through the last response block, including time to first token | The response’s model |
+| Codex | Reasoning and message timestamps paired with the same response’s token record | The usage record or the matching turn’s requested model, labeled separately |
+| Antigravity | Planner-response creation through end of generation | The response model linked to that planner step |
+| ZCode | First token through completion | The usage row’s model ID |
+
+Codex skips responses containing output items that lack matching spans, including tool calls whose
+argument-generation time is missing. Timing boundaries vary by source. Transcript sampling covers
+the tails of up to 24 recently changed files per CLI. The latest seven calendar days include today.
+Changing periods uses the current snapshot. Opening Token Speed or clicking its refresh button reads
+local files. Token Speed makes no provider requests.
 
 ## Rows
 
@@ -102,17 +128,17 @@ When QuotaBar ships a new default metric, existing layouts get it once. If you t
 
 | Key | Action |
 |---|---|
-| Return | From the dashboard, open Customize; from a provider detail, return to the provider list; from the provider list or Settings, return to the dashboard |
-| Esc | From a provider detail, return to the provider list; from the provider list or Settings, return to the dashboard; from the dashboard, close the popover |
+| Return | Open Customize on the dashboard. In a provider detail, return to the provider list. From other screens, return to the dashboard. |
+| Esc | From a provider detail, return to the provider list. From other screens, return to the dashboard. From the dashboard, close the panel. |
 | ⌘Z | Undo the last customization change (app-wide; repeat to step back) |
-| ⌘R | Refresh now from the dashboard or Settings (skips the cache) |
+| ⌘R | Refresh quota on the dashboard or in Settings. Rescan local files in Token Speed. |
 | ⌘, | Open / close Settings (in the popover) |
 
 A global shortcut (recorded in Settings) toggles the popover from anywhere.
 
 ## Closing
 
-Closing the popover resets navigation state: scroll position returns to the top and Customize / Settings close. Provider cards remember whether their expand caret was open.
+Closing the popover returns you to the top of the dashboard on the next open. Provider cards remember whether their expand caret was open.
 
 ## Reorder Providers
 

@@ -1,0 +1,68 @@
+import Foundation
+import XCTest
+@testable import QuotaBarCLI
+
+final class CustomProviderCommandTests: XCTestCase {
+    func testCommandsKeepStableProviderAndSubscriptionIDsSeparate() throws {
+        XCTAssertEqual(try CustomProviderCommand.parse(["add", "lab", "personal", "--name", "My Lab"]),
+                       .add(provider: "lab", subscription: "personal", name: "My Lab"))
+        XCTAssertEqual(try CustomProviderCommand.parse(["add", "lab", "team"]),
+                       .add(provider: "lab", subscription: "team", name: nil))
+        XCTAssertEqual(try CustomProviderCommand.parse(["receive", "lab", "personal"]),
+                       .receive(provider: "lab", subscription: "personal"))
+        XCTAssertEqual(try CustomProviderCommand.parse(["list"]), .list)
+    }
+
+    func testRejectsMissingSubscriptionAndUnexpectedArguments() {
+        XCTAssertThrowsError(try CustomProviderCommand.parse(["receive", "lab"]))
+        XCTAssertThrowsError(try CustomProviderCommand.parse(["list", "--force"]))
+        XCTAssertThrowsError(try CustomProviderCommand.parse(["add", "lab", "team", "--name"]))
+    }
+    func testReceiverBatchesJSONLinesAndAcceptsCRLFAndUnterminatedLastLine() async throws {
+        let lines = (0...129).map { #"{"responseId":"\#($0)"}"# }
+        try await withInput(lines.joined(separator: "\r\n")) { handle in
+            var sizes: [Int] = []
+            var received: [String] = []
+            let reply = try await CustomProviderCommand.receive(
+                provider: "lab", subscription: "team", input: handle
+            ) { provider, subscription, records in
+                XCTAssertEqual(provider, "lab")
+                XCTAssertEqual(subscription, "team")
+                sizes.append(records.count)
+                received += records.compactMap { $0["responseId"] as? String }
+                return try JSONSerialization.data(withJSONObject: ["recorded": records.count, "duplicates": 0])
+            }
+
+            XCTAssertTrue(sizes.allSatisfy { (1...64).contains($0) })
+            XCTAssertEqual(sizes.reduce(0, +), 130)
+            XCTAssertEqual(received, (0...129).map(String.init))
+            XCTAssertEqual(try JSONSerialization.jsonObject(with: reply) as? [String: Int],
+                           ["recorded": 130, "duplicates": 0])
+        }
+    }
+
+    func testReceiverRejectsMalformedAndOversizedLinesBeforeWriting() async throws {
+        for input in ["not JSON", String(repeating: "a", count: 8193)] {
+            try await withInput(input) { handle in
+                do {
+                    _ = try await CustomProviderCommand.receive(provider: "lab", subscription: "team", input: handle) { _, _, _ in
+                        XCTFail("Invalid input reached the store.")
+                        return Data()
+                    }
+                    XCTFail("The receiver accepted invalid input.")
+                } catch CLIError.usage(let message) {
+                    XCTAssertTrue(message.contains("line 1"))
+                }
+            }
+        }
+    }
+
+    private func withInput(_ input: String, check: (FileHandle) async throws -> Void) async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data(input.utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        try await check(handle)
+    }
+}
