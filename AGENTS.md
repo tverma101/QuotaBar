@@ -33,8 +33,8 @@ hand with `./script/build_and_run.sh build`.
   Do not treat the Settings section as a working feature.
 - **Public builds follow Google's Antigravity and Gemini terms.** They read local Antigravity
   conversation history, plus limits from one official command: the user's own installed
-  `agy usage --json`, run as-is (no copied credentials, no custom home, at most every 10 minutes in the
-  background). Never add any other public-build path that reads Antigravity/Gemini/`agy` logins,
+  `agy usage --json`, run as-is (no copied credentials, no custom home, launched only when local
+  Antigravity activity, a passed reset, or a 30-minute idle ceiling says limits could have moved). Never add any other public-build path that reads Antigravity/Gemini/`agy` logins,
   refreshes Google tokens, probes Antigravity's language server, wraps other `agy` commands, reads
   Google browser cookies, or calls Cloud Code, Google OAuth, or gemini.google.com. Such access belongs only behind
   `QUOTABAR_GOOGLE_PRIVATE_ACCESS` (`GoogleTermsPolicy` / `AntigravityQuotaAccess` on macOS,

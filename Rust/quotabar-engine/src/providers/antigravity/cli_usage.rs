@@ -3,8 +3,12 @@
 //!
 //! QuotaBar runs the user's own installed `agy` with the user's normal environment. It never reads,
 //! copies, or refreshes the CLI's sign-in: `agy` reads its own login and prints the quota buckets.
-//! Each launch unpacks a large runtime, so a successful or failed read is reused for
-//! [`MIN_READ_INTERVAL_SECONDS`]; a manual refresh may re-read after [`MIN_MANUAL_INTERVAL_SECONDS`].
+//!
+//! Each launch is heavy, so reads are event-driven instead of timed: limits only move when the user
+//! works in Antigravity, when a window resets, or when another machine uses the same account. A
+//! cached reading is therefore reused until local conversation history changes, a reported reset
+//! time passes, or [`MAX_IDLE_SECONDS`] elapses — never more often than [`MIN_ACTIVE_SECONDS`]
+//! for background passes, or [`MIN_MANUAL_SECONDS`] for a manual refresh.
 
 use super::mapper::{
     line, CLAUDE_LABEL, CLAUDE_WEEKLY_LABEL, SESSION_LABEL, SESSION_MS, WEEKLY_LABEL, WEEK_MS,
@@ -21,8 +25,14 @@ use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-pub const MIN_READ_INTERVAL_SECONDS: f64 = 600.0;
-pub const MIN_MANUAL_INTERVAL_SECONDS: f64 = 60.0;
+/// Floor between background launches while the user is actively working in Antigravity.
+pub const MIN_ACTIVE_SECONDS: f64 = 120.0;
+/// Floor between launches for a manual refresh.
+pub const MIN_MANUAL_SECONDS: f64 = 60.0;
+/// Ceiling for an idle Mac, so usage on another machine still shows up.
+pub const MAX_IDLE_SECONDS: f64 = 1_800.0;
+/// Retry delay after a transient failure (timeout, crash, unreadable output).
+pub const FAILURE_RETRY_SECONDS: f64 = 300.0;
 const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_STDOUT_BYTES: usize = 256 * 1024;
 const MAX_STDERR_BYTES: usize = 16 * 1024;
@@ -51,7 +61,50 @@ pub enum CliUsage {
 struct CachedRead {
     executable: PathBuf,
     read_at: f64,
+    /// Local conversation activity when the read ran (`AntigravityScanner::activity_fingerprint`).
+    activity: Option<u64>,
     usage: CliUsage,
+}
+
+impl CachedRead {
+    /// The earliest future reset among the reading's windows, as of the read.
+    fn next_reset(&self) -> Option<f64> {
+        let CliUsage::Limits(lines) = &self.usage else {
+            return None;
+        };
+        lines
+            .iter()
+            .filter_map(|line| match line {
+                MetricLine::Progress { resets_at, .. } => *resets_at,
+                _ => None,
+            })
+            .filter(|reset| *reset > self.read_at)
+            .min_by(f64::total_cmp)
+    }
+}
+
+/// Whether a cached reading still describes the account. Pure so the policy is testable.
+fn is_current(cached: &CachedRead, now: f64, manual: bool, activity: Option<u64>) -> bool {
+    let age = now - cached.read_at;
+    if !(0.0..).contains(&age) {
+        return false;
+    }
+    if manual {
+        return age < MIN_MANUAL_SECONDS;
+    }
+    if age < MIN_ACTIVE_SECONDS {
+        return true;
+    }
+    let ceiling = match cached.usage {
+        CliUsage::Unavailable { keeps_prior: true, .. } => FAILURE_RETRY_SECONDS,
+        _ => MAX_IDLE_SECONDS,
+    };
+    if age >= ceiling {
+        return false;
+    }
+    let used_antigravity = activity.is_some() && activity != cached.activity;
+    let window_reset = cached.next_reset().is_some_and(|reset| now >= reset);
+    !used_antigravity && !window_reset
 }
 
 fn cache() -> &'static Mutex<Option<CachedRead>> {
@@ -92,20 +145,16 @@ fn is_executable(path: &Path) -> bool {
     }
 }
 
-/// Reads limits through `agy`, reusing a recent read so background meter passes never relaunch it.
-pub fn read(ctx: &RefreshContext) -> CliUsage {
+/// Reads limits through `agy`, reusing the last reading while nothing could have moved them.
+/// `activity` is a cheap fingerprint of local Antigravity history; `None` disables that trigger.
+pub fn read(ctx: &RefreshContext, activity: impl FnOnce() -> Option<u64>) -> CliUsage {
     let Some(executable) = locate() else {
         return CliUsage::NotInstalled;
     };
-    let min_interval = if ctx.is_manual {
-        MIN_MANUAL_INTERVAL_SECONDS
-    } else {
-        MIN_READ_INTERVAL_SECONDS
-    };
+    let activity = activity();
     if let Ok(guard) = cache().lock() {
         if let Some(cached) = guard.as_ref() {
-            let age = ctx.now - cached.read_at;
-            if cached.executable == executable && (0.0..min_interval).contains(&age) {
+            if cached.executable == executable && is_current(cached, ctx.now, ctx.is_manual, activity) {
                 return cached.usage.clone();
             }
         }
@@ -118,6 +167,7 @@ pub fn read(ctx: &RefreshContext) -> CliUsage {
         *guard = Some(CachedRead {
             executable,
             read_at: ctx.now,
+            activity,
             usage: usage.clone(),
         });
     }
@@ -391,6 +441,55 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn cached(usage: CliUsage, activity: Option<u64>) -> CachedRead {
+        CachedRead {
+            executable: PathBuf::from("/usr/local/bin/agy"),
+            read_at: 1_000.0,
+            activity,
+            usage,
+        }
+    }
+
+    fn limits(reset: Option<f64>) -> CliUsage {
+        CliUsage::Limits(vec![line(SESSION_LABEL, 0.5, reset, SESSION_MS)])
+    }
+
+    #[test]
+    fn idle_reading_is_reused_until_the_ceiling() {
+        let read = cached(limits(None), Some(7));
+        assert!(is_current(&read, 1_000.0 + 600.0, false, Some(7)));
+        assert!(is_current(&read, 1_000.0 + MAX_IDLE_SECONDS - 1.0, false, Some(7)));
+        assert!(!is_current(&read, 1_000.0 + MAX_IDLE_SECONDS, false, Some(7)));
+    }
+
+    #[test]
+    fn local_activity_rereads_after_the_active_floor() {
+        let read = cached(limits(None), Some(7));
+        assert!(is_current(&read, 1_000.0 + MIN_ACTIVE_SECONDS - 1.0, false, Some(8)));
+        assert!(!is_current(&read, 1_000.0 + MIN_ACTIVE_SECONDS, false, Some(8)));
+    }
+
+    #[test]
+    fn a_passed_reset_rereads() {
+        let read = cached(limits(Some(1_500.0)), Some(7));
+        assert!(is_current(&read, 1_400.0, false, Some(7)));
+        assert!(!is_current(&read, 1_500.0, false, Some(7)));
+    }
+
+    #[test]
+    fn manual_refresh_and_transient_failures_use_their_own_windows() {
+        let read = cached(limits(None), Some(7));
+        assert!(is_current(&read, 1_000.0 + MIN_MANUAL_SECONDS - 1.0, true, Some(7)));
+        assert!(!is_current(&read, 1_000.0 + MIN_MANUAL_SECONDS, true, Some(7)));
+        let failed = cached(
+            CliUsage::Unavailable { warning: FAILED_WARNING, keeps_prior: true },
+            Some(7),
+        );
+        assert!(is_current(&failed, 1_000.0 + FAILURE_RETRY_SECONDS - 1.0, false, Some(7)));
+        assert!(!is_current(&failed, 1_000.0 + FAILURE_RETRY_SECONDS, false, Some(7)));
+        assert!(!is_current(&read, 900.0, false, Some(7)), "a clock step back rereads");
+    }
+
     #[test]
     fn runs_the_cli_once_per_interval() {
         use std::os::unix::fs::PermissionsExt;

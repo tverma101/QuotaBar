@@ -164,11 +164,12 @@ impl AntigravityProvider {
         self
     }
 
-    /// Public live limits: the official `agy usage --json` command, reused for ten minutes (one minute after a manual refresh).
+    /// Public live limits: the official `agy usage --json` command, relaunched only when local
+    /// Antigravity activity, a passed reset, or the idle ceiling says the limits could have moved.
     #[cfg_attr(feature = "google-private-access", allow(dead_code))]
     fn agy_usage_quota(&self, ctx: &RefreshContext) -> StrategyResult {
         let usage = if self.reads_agy_usage {
-            cli_usage::read(ctx)
+            cli_usage::read(ctx, || Some(self.scanner.activity_fingerprint()))
         } else {
             CliUsage::NotInstalled
         };

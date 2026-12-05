@@ -24,8 +24,15 @@ How the limits are read:
   sign-in; QuotaBar never reads, copies, or refreshes it, and never contacts Google itself.
 - `agy` is looked for on your `PATH` and in the usual install folders. If it isn't installed, the card
   shows local history only and the limit rows stay hidden.
-- Each `agy` launch is heavy, so a result is reused for 10 minutes. A manual refresh can read again
-  after 1 minute. Automatic updates are turned off for these runs.
+- Each `agy` launch is heavy, so QuotaBar only runs it when your limits could have changed:
+  - you used Antigravity on this Mac (any app, IDE, CLI or T3 Code conversation changed), at most
+    every 2 minutes;
+  - a limit window's reset time passed;
+  - 30 minutes went by, to catch use on another machine;
+  - you pressed Refresh (at most once a minute).
+
+  Checking for local activity only looks at file sizes and dates; it opens nothing. Automatic
+  updates are turned off for these runs.
 - If `agy` isn't signed in, or is older than 1.5.22, the card says so. Other failures keep the last
   known limits and say they may be out of date.
 
@@ -168,7 +175,7 @@ Rows without a trustworthy timestamp are excluded from dated totals rather than 
 - **"Update the Antigravity CLI (agy) to 1.5.22 or newer to see limits."** — your `agy` predates the
   `usage` command.
 - **"Antigravity limits could not be read. Last known values are shown."** — `agy` failed or timed out.
-  QuotaBar tries again on the next 10-minute read.
+  QuotaBar tries again after 5 minutes.
 - **"Start Antigravity or run `agy`…"** — sign in to the Antigravity app (or run `agy`) so a usable token exists, then refresh.
 - **"Couldn't read Antigravity credentials…"** — unlock Keychain or sign in to Antigravity again. QuotaBar will not use its cached access token until the current login can be verified.
 - **"Antigravity needs permission to read its Keychain item"** — use the Antigravity card's **Refresh** action and approve the macOS Keychain prompt. Local history can still refresh without this permission.
