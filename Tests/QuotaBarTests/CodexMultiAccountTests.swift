@@ -15,6 +15,24 @@ final class CodexMultiAccountTests: XCTestCase {
         #"{"tokens":{"access_token":"\#(accessToken)","account_id":"\#(accountID)"}}"#
     }
 
+    private struct ExactScopedCodexKeychain: KeychainAccessing {
+        let exactAccount: String
+        let value: String?
+        var needsPermission = false
+
+        func readGenericPassword(service: String) throws -> String? {
+            throw KeychainError.readFailed("service-only Codex Keychain lookup is forbidden")
+        }
+
+        func writeGenericPassword(service: String, value: String) throws {}
+
+        func readGenericPassword(service: String, account: String, allowInteraction: Bool) throws -> String? {
+            guard service == CodexAuthStore.keychainService, account == exactAccount else { return nil }
+            if needsPermission && !allowInteraction { throw KeychainError.interactionNotAllowed }
+            return value
+        }
+    }
+
     func testTwoConfiguredHomesBecomeTwoStableCodexCards() throws {
         let defaults = makeScratchDefaults()
         let store = ProviderAccountsStore(defaults: defaults)
@@ -330,6 +348,147 @@ final class CodexMultiAccountTests: XCTestCase {
         XCTAssertNil(label)
         XCTAssertEqual(files.lastReadWasOnMainThread, false)
         XCTAssertEqual(accounts.registeredHomes, [normalizedHome.path])
+    }
+
+
+    func testExitZeroRegistrationCanRetrySameHomeWithoutOAuth() async throws {
+        let defaults = makeScratchDefaults()
+        let accounts = CodexAccountRegistrationStore(defaults: defaults)
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("OpenUsageTests-CodexRegistrationRetry-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let bin = root.appendingPathComponent("bin", isDirectory: true)
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        let script = bin.appendingPathComponent("codex")
+        try "#!/bin/sh\nexit 0\n".write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+
+        let authJSON = codexAuth(accountID: "ACCOUNT-RETRY", accessToken: "token-retry")
+        let service = CodexAccountRegistrationService(
+            accounts: accounts,
+            applicationSupportDirectory: root,
+            accountObserverFactory: { home in
+                let normalizedHome = home.resolvingSymlinksInPath().standardizedFileURL.path
+                let exactAccount = CodexAuthStore.keychainAccount(forCodexHome: normalizedHome)
+                return DefaultAccountObserver(
+                    environment: FakeEnvironment([:]),
+                    files: FakeFiles(),
+                    keychain: ExactScopedCodexKeychain(
+                        exactAccount: exactAccount,
+                        value: authJSON,
+                        needsPermission: true
+                    ),
+                    homeDirectory: { root }
+                )
+            },
+            effectivePath: { bin.path }
+        )
+        var reloadCount = 0
+        service.onAccountRegistered = { reloadCount += 1 }
+
+        try service.beginLogin()
+        for _ in 0..<50 where !service.canRetryCredentialCheck {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(service.canRetryCredentialCheck)
+        XCTAssertTrue(accounts.registeredHomes.isEmpty)
+
+        await service.retryCredentialCheck()
+        guard case .signedIn = service.state else {
+            XCTFail("expected signed-in state, got \(service.state)")
+            return
+        }
+        XCTAssertEqual(accounts.registeredHomes.count, 1)
+        XCTAssertTrue(accounts.registeredHomes[0].hasPrefix(
+            root.appendingPathComponent("QuotaBar/Codex Accounts", isDirectory: true)
+                .resolvingSymlinksInPath().standardizedFileURL.path
+        ))
+        XCTAssertEqual(reloadCount, 1)
+        XCTAssertFalse(service.canRetryCredentialCheck)
+    }
+
+    func testKeychainOnlyCodexHomeRegistersAndRemainsScoped() async throws {
+        let defaults = makeScratchDefaults()
+        let accounts = CodexAccountRegistrationStore(defaults: defaults)
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("OpenUsageTests-CodexKeychainHome-\(UUID().uuidString)", isDirectory: true)
+        let home = root.appendingPathComponent("account", isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let normalizedHome = home.resolvingSymlinksInPath().standardizedFileURL.path
+        let exactAccount = CodexAuthStore.keychainAccount(forCodexHome: normalizedHome)
+        let keychain = ExactScopedCodexKeychain(
+            exactAccount: exactAccount,
+            value: codexAuth(accountID: "ACCOUNT-KEYCHAIN", accessToken: "token-keychain")
+        )
+        let observer = DefaultAccountObserver(
+            environment: FakeEnvironment([:]),
+            files: FakeFiles(),
+            keychain: keychain,
+            homeDirectory: { root }
+        )
+        let service = CodexAccountRegistrationService(
+            accounts: accounts,
+            accountObserverFactory: { _ in observer }
+        )
+
+        _ = try await service.registerExistingHome(at: home)
+        XCTAssertEqual(accounts.registeredHomes, [normalizedHome])
+
+        let assembly = ProviderAccountAssembly.make(
+            observer: observer,
+            accountsStore: ProviderAccountsStore(defaults: defaults),
+            families: ["codex"],
+            registeredCodexHomes: accounts.registeredHomes
+        )
+        let card = try XCTUnwrap(assembly.codexCards.first)
+        XCTAssertEqual(card.identityKey, "account-keychain")
+        XCTAssertEqual(card.home, normalizedHome)
+        XCTAssertEqual(card.keychainAuthHomes, [normalizedHome])
+        XCTAssertFalse(card.allowsKeychainFallback)
+
+        let wrongHome = root.appendingPathComponent("wrong", isDirectory: true)
+        try FileManager.default.createDirectory(at: wrongHome, withIntermediateDirectories: true)
+        do {
+            _ = try await service.registerExistingHome(at: wrongHome)
+            XCTFail("a different home must not borrow the exact scoped Keychain item")
+        } catch {
+            XCTAssertEqual(error as? CodexAccountRegistrationService.RegistrationError, .existingHomeMissingAuth)
+        }
+        XCTAssertEqual(accounts.registeredHomes, [normalizedHome])
+
+        // A restart must keep the already bound account visible even when its exact credential
+        // temporarily cannot be read. That preserved runtime is what gives the user a safe Retry.
+        let unboundHome = root.appendingPathComponent("unbound", isDirectory: true)
+        try FileManager.default.createDirectory(at: unboundHome, withIntermediateDirectories: true)
+        let normalizedUnboundHome = unboundHome.resolvingSymlinksInPath().standardizedFileURL.path
+        XCTAssertTrue(accounts.register(normalizedAbsoluteHome: normalizedUnboundHome))
+        let deniedKeychain = ExactScopedCodexKeychain(
+            exactAccount: exactAccount,
+            value: keychain.value,
+            needsPermission: true
+        )
+        let deniedObserver = DefaultAccountObserver(
+            environment: FakeEnvironment([:]),
+            files: FakeFiles(),
+            keychain: deniedKeychain,
+            homeDirectory: { root }
+        )
+        let restartedAssembly = ProviderAccountAssembly.make(
+            observer: deniedObserver,
+            accountsStore: ProviderAccountsStore(defaults: defaults),
+            families: ["codex"],
+            registeredCodexHomes: accounts.registeredHomes
+        )
+        XCTAssertEqual(restartedAssembly.codexCards.count, 1)
+        let restartedCard = try XCTUnwrap(restartedAssembly.codexCards.first)
+        XCTAssertEqual(restartedCard.id, card.id)
+        XCTAssertEqual(restartedCard.identityKey, card.identityKey)
+        XCTAssertEqual(restartedCard.home, normalizedHome)
+        XCTAssertEqual(restartedCard.logHomes, [normalizedHome])
+        XCTAssertEqual(restartedCard.keychainAuthHomes, [normalizedHome])
+        XCTAssertFalse(restartedCard.allowsKeychainFallback)
     }
 
     func testProviderCatalogBuildsOneScopedRuntimePerCodexCard() {

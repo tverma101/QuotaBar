@@ -1,6 +1,5 @@
 import AppKit
 import Observation
-import os
 
 /// Single source of truth for the popover's transparency: the persisted "Increase Transparency"
 /// preference, the ephemeral secret-code easter-egg state, and the live macOS accessibility flags that
@@ -37,16 +36,6 @@ final class PopoverTransparencyStore {
     /// derived from occlusion or window key state: a `.canJoinAllSpaces` panel is briefly fully occluded
     /// mid Space-switch while still following the user on-screen, so an occlusion gate would freeze the
     /// animation on the very panel the user is now looking at.
-    /// Process-wide panel visibility for background watchers (ledger FSEvents) that cannot hop
-    /// onto the main actor synchronously. Updated only from `setPopoverShown`. `nonisolated` (not
-    /// `nonisolated(unsafe)`) is enough for a `static let` of Sendable lock type.
-    nonisolated private static let panelOpenLock = OSAllocatedUnfairLock(initialState: false)
-
-    /// Nonisolated read of whether the popover is on-screen. Safe for DispatchSource callbacks.
-    nonisolated static var isPopoverShownUnlocked: Bool {
-        panelOpenLock.withLock { $0 }
-    }
-
     private(set) var popoverShown = false
 
     /// Live system accessibility flags. Read from `NSWorkspace` and refreshed on the change notification.
@@ -113,7 +102,6 @@ final class PopoverTransparencyStore {
     func setPopoverShown(_ shown: Bool) {
         guard shown != popoverShown else { return }
         popoverShown = shown
-        Self.panelOpenLock.withLock { $0 = shown }
     }
 
     /// The resolved level both the panel and the SwiftUI surface render.

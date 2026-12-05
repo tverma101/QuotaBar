@@ -30,6 +30,7 @@ enum ProviderRefreshDeadline {
         from provider: ProviderRuntime,
         timeout: TimeInterval
     ) async -> ProviderSnapshot? {
+        let scope = ProviderRefreshContext.scope
         let work = Task { @MainActor in
             // `force` is handled by the store's cache and in-flight policy. Preserve the caller's
             // TaskLocal scope: a forced `.panelMeters` retry must stay meters-only so a slow local
@@ -71,14 +72,20 @@ enum ProviderRefreshDeadline {
                     // Cancel the deadline the moment the snapshot lands, so a fast refresh doesn't leave
                     // a timer sleeping per provider until it expires.
                     deadline.cancel()
-                    // Between-fold relief: sequential provider folds — the engine batch runs
+                    // Between-fold relief: sequential accounting folds — the engine batch runs
                     // providers back to back through this same chokepoint — have no store-level
                     // unload pass between them, so one provider's freed parse churn would stack
-                    // onto the next provider's fold. The app's own post-refresh hook repeats this
+                    // onto the next provider's fold. Meters-only work skips this except providers
+                    // whose meter path can read a local database (Hermes is flagged; OpenCode can
+                    // use its SQLite fallback). The app's own post-refresh hook repeats this
                     // idempotently (no pending writes, caches already dropped, empty free lists).
-                    await PersistentJSONLScanCaches.unloadAfterHeavyProvider(
-                        providerID: provider.provider.id
-                    )
+                    if !scope.skipsLocalAccounting
+                        || provider.panelMetersRefreshIncludesHistory
+                        || ProviderAccountID.family(of: provider.provider.id) == "opencode" {
+                        await PersistentJSONLScanCaches.unloadAfterHeavyProvider(
+                            providerID: provider.provider.id
+                        )
+                    }
                     guard claim.claimSnapshot() else { return }
                     continuation.resume(returning: snapshot)
                 }

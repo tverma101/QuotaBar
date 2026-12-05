@@ -36,12 +36,14 @@ enum AppendOnlyFileProbe {
     }
 
     static func stamp(at url: URL) -> AppendOnlyFileStamp? {
-        // Resolve first, then lstat the concrete path. `stat` is imported into Swift as both the C
-        // struct and function name; `lstat` avoids that overload ambiguity while resolution keeps
-        // symlink aliases tied to the target file's inode rather than the link object.
-        let resolved = url.resolvingSymlinksInPath()
+        // Follow symlinks in the kernel. Resolving each component in Foundation before asking for
+        // the same file's inode and timestamps multiplied the cost of walking a large session tree.
         var value = stat()
-        guard Darwin.lstat(resolved.path, &value) == 0, value.st_size >= 0 else { return nil }
+        let found = url.withUnsafeFileSystemRepresentation { path in
+            guard let path else { return false }
+            return Darwin.fstatat(AT_FDCWD, path, &value, 0) == 0
+        }
+        guard found, value.st_size >= 0 else { return nil }
         return AppendOnlyFileStamp(
             revision: AppendOnlyFileRevision(
                 device: UInt64(value.st_dev),
@@ -64,10 +66,9 @@ enum AppendOnlyFileProbe {
     /// append-vs-reparse discriminator, not a cryptographic integrity proof against adversarial writes.
     static func anchor(at url: URL, endingAt offset: UInt64, bytes: Int = anchorBytes) -> Data? {
         precondition(bytes > 0)
-        let resolved = url.resolvingSymlinksInPath()
-        guard let revision = revision(at: resolved), revision.size >= offset else { return nil }
+        guard let revision = revision(at: url), revision.size >= offset else { return nil }
         guard offset > 0 else { return Data() }
-        guard let handle = try? FileHandle(forReadingFrom: resolved) else { return nil }
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
 
         do {

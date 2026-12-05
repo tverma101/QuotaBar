@@ -1,4 +1,4 @@
-//! Planner-response timing rows for the Generation Speed dashboard.
+//! Planner-response timing rows for the Token Speed dashboard.
 //!
 //! Ported from Swift `AntigravityConversationReader`, itself derived from the MIT Agent Speed
 //! project (<https://github.com/zoefix/agent-speed>). The scan is strictly local: it reads only

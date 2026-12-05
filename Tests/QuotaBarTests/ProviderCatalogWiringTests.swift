@@ -47,8 +47,11 @@ final class ProviderCatalogWiringTests: XCTestCase {
     func testAntigravityProductionCatalogUsesTheBuildsQuotaBoundary() throws {
         let runtime = try XCTUnwrap(ProviderCatalog.make().first { $0.provider.id == "antigravity" })
         XCTAssertTrue(runtime is RustAntigravityProvider)
-        let hasQuotaMeter = runtime.widgetDescriptors.contains { $0.id == AntigravityMetric.geminiID }
-        XCTAssertEqual(hasQuotaMeter, GoogleTermsPolicy.allowsPrivateGoogleAccess)
+        let quotaMeter = runtime.widgetDescriptors.first { $0.id == AntigravityMetric.geminiID }
+        // Every build offers the Session row: public builds fill it from the user's own
+        // `agy usage --json`, so it hides while `agy` has not reported limits.
+        XCTAssertNotNil(quotaMeter)
+        XCTAssertEqual(quotaMeter?.hidesWhenEmpty, !GoogleTermsPolicy.allowsPrivateGoogleAccess)
     }
 
     func testFreebuffProductionTransportMatchesTheBuild() throws {

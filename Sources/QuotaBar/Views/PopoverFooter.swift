@@ -107,7 +107,7 @@ struct PopoverFooter: View {
     private func updateStatusText(now: Date) -> String {
         if isUpdating { return "Updating…" }
         let base = dataStore.lastQuotaRefreshAt ?? now
-        let remaining = max(0, base.addingTimeInterval(RefreshSetting.quotaInterval).timeIntervalSince(now))
+        let remaining = max(0, base.addingTimeInterval(dataStore.scheduledQuotaInterval).timeIntervalSince(now))
         let totalSeconds = Int(remaining.rounded(.up))
         if totalSeconds >= 60 {
             let minutes = Int((Double(totalSeconds) / 60).rounded(.up))

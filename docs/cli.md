@@ -38,6 +38,25 @@ points to the signed helper inside QuotaBar, so in-place app updates also update
 Exit codes are `0` for success, `2` for invalid arguments or an unknown provider, and `4` when a
 refresh or local read fails.
 
+## Extra Codex Accounts on macOS
+
+Agents and scripts can add Codex accounts without opening Settings. Sign the account in with
+Codex's own login first, then register its home:
+
+```sh
+CODEX_HOME=~/.codex-work codex login
+quotabar accounts add codex ~/.codex-work
+quotabar accounts list
+quotabar accounts remove codex ~/.codex-work
+```
+
+`add` checks that Codex saved a readable sign-in in that folder before registering it. The CLI never
+reads the Keychain; if the home's sign-in lives only in the Keychain, use **Settings → Codex Accounts →
+Use Existing Codex Home…** instead. QuotaBar stores only the folder path. A running QuotaBar reloads its
+Codex cards right away. With two or more accounts they share one dashboard card unless **Combine
+Accounts on Dashboard** is off. `remove` only stops tracking the folder; it never deletes Codex files.
+Output is JSON, and errors exit nonzero.
+
 ## Custom Provider Usage on macOS
 
 Register a provider bundle once per subscription. Use the same provider ID for subscriptions you

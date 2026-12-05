@@ -6,6 +6,31 @@ import XCTest
 /// Renders synthetic values only, for PR review without exposing a user's account data.
 @MainActor
 final class ReviewScreenshotTests: XCTestCase {
+    func testPooledCodexAccountsDisclosureRendersAllThreeAccounts() throws {
+        let accounts = [
+            PooledAccountQuota(id: 1, name: "Work", plan: "Pro", meters: [
+                .progress(label: "Session", used: 40, limit: 100, format: .percent),
+                .progress(label: "Weekly", used: 18, limit: 100, format: .percent)
+            ], notice: nil),
+            PooledAccountQuota(id: 2, name: "Personal", plan: "Plus", meters: [
+                .progress(label: "Weekly", used: 75, limit: 100, format: .percent)
+            ], notice: nil),
+            PooledAccountQuota(id: 3, name: "C3", plan: nil, meters: [],
+                               notice: "C3 needs to sign in again.")
+        ]
+        func render(expanded: Bool) throws -> NSImage {
+            let card = DashboardMetricCard {
+                PooledAccountQuotaView(accounts: accounts, isExpanded: .constant(expanded),
+                                       displayMode: .remaining, resetDisplayMode: .relative)
+            }.frame(width: 292)
+            return try XCTUnwrap(ImageRenderer(content: card).nsImage)
+        }
+        let collapsed = try render(expanded: false)
+        let expanded = try render(expanded: true)
+        XCTAssertEqual(expanded.size.width, collapsed.size.width)
+        XCTAssertGreaterThan(expanded.size.height, collapsed.size.height + 80)
+    }
+
     func testClaudeBillingCurrencyRendersForReview() throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "quotabar.review.\(UUID().uuidString)"))
         let provider = Provider(id: "claude", displayName: "Claude", icon: .providerMark("claude"))

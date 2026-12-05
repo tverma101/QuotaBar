@@ -1,15 +1,18 @@
 //! Antigravity quota and local conversation accounting (`Providers/Antigravity`).
 //!
-//! Public builds read only local conversation history. Every Google-backed live-quota source — the
+//! Public builds read local conversation history plus the limits Google's official, read-only
+//! `agy usage --json` command prints (`cli_usage`). QuotaBar runs the user's own `agy`, which reads its
+//! own sign-in; QuotaBar never touches that login. Every other Google-backed live-quota source — the
 //! language-server probe, the Keychain login, Google OAuth refresh, and Cloud Code — is behind the
 //! `google-private-access` Cargo feature, gated at its call sites below. A build without that
-//! feature has no code path that can reach those sources: `refresh()` returns local history only
-//! and logs the policy once. Private owner builds keep the probe order documented here:
+//! feature has no code path that can reach those sources. Private owner builds keep the probe order documented here:
 //! Antigravity's language server, then `agy`'s, then Google Cloud Code with the Keychain token.
 //! Each source prefers `RetrieveUserQuotaSummary` (merged pools + weekly windows); legacy
 //! per-model endpoints only run when the summary RPC is absent.
 
 mod auth;
+#[cfg_attr(feature = "google-private-access", allow(dead_code))]
+mod cli_usage;
 mod client;
 #[cfg(feature = "google-private-access")]
 mod discovery;
@@ -20,6 +23,7 @@ pub(crate) mod timing;
 mod timing_proto;
 
 use self::auth::AntigravityAuth;
+use self::cli_usage::CliUsage;
 #[cfg(feature = "google-private-access")]
 use self::auth::AuthError;
 use self::client::AntigravityClient;
@@ -53,7 +57,7 @@ const USAGE_SOURCE_NOTE: &str = "From your Antigravity conversations";
 const POLICY_DISABLED_LOG_GATE: &str = "antigravity.live-quota-disabled-by-policy";
 #[cfg(not(feature = "google-private-access"))]
 const POLICY_DISABLED_LOG: &str =
-    "live Antigravity quota is disabled by build policy; only local conversation history is read";
+    "the Antigravity CLI (agy) was not found; showing local conversation history without limits";
 #[cfg(feature = "google-private-access")]
 const SUMMARY_INCOMPLETE_WARNING: &str =
     "Some Antigravity quota limits could not be read. Missing limits may retain older values.";
@@ -65,8 +69,8 @@ const HISTORY_UNREADABLE_WARNING: &str =
 const HISTORY_PARTIAL_WARNING: &str =
     "Some Antigravity history could not be dated or counted. Visible totals are lower bounds.";
 const HISTORY_FAILED_WARNING: &str =
-    "Some Antigravity conversation stores could not be read. Visible totals are lower bounds.";
-const HISTORY_PARTIAL_FAILED_WARNING: &str = "Some Antigravity conversation stores could not be read, and some history could not be dated or counted. Visible totals are lower bounds.";
+    "Some Antigravity conversation stores could not be fully read. Totals may be incomplete or include last-known usage.";
+const HISTORY_PARTIAL_FAILED_WARNING: &str = "Some Antigravity stores could not be fully read, and some history could not be dated or counted. Totals may be incomplete or include last-known usage.";
 
 #[cfg(feature = "google-private-access")]
 const ANTIGRAVITY_SERVER: Options = Options {
@@ -116,6 +120,9 @@ pub struct AntigravityProvider {
     client: AntigravityClient,
     scanner: AntigravityScanner,
     pricing_override: Option<Arc<ModelPricing>>,
+    /// Whether public builds read limits through the user's own `agy usage --json`. Off for
+    /// test fixtures so a developer's installed `agy` never runs under `cargo test`.
+    reads_agy_usage: bool,
 }
 
 impl AntigravityProvider {
@@ -129,6 +136,7 @@ impl AntigravityProvider {
             client: AntigravityClient::live(),
             scanner: AntigravityScanner::live(),
             pricing_override: None,
+            reads_agy_usage: true,
         }
     }
 
@@ -146,6 +154,50 @@ impl AntigravityProvider {
             client,
             scanner,
             pricing_override: None,
+            reads_agy_usage: false,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn reading_agy_usage(mut self) -> Self {
+        self.reads_agy_usage = true;
+        self
+    }
+
+    /// Public live limits: the official `agy usage --json` command, reused for ten minutes (one minute after a manual refresh).
+    #[cfg_attr(feature = "google-private-access", allow(dead_code))]
+    fn agy_usage_quota(&self, ctx: &RefreshContext) -> StrategyResult {
+        let usage = if self.reads_agy_usage {
+            cli_usage::read(ctx)
+        } else {
+            CliUsage::NotInstalled
+        };
+        match usage {
+            CliUsage::Limits(lines) => StrategyResult {
+                lines,
+                replaces_prior_quota_progress: true,
+                ..StrategyResult::empty()
+            },
+            CliUsage::Unavailable {
+                warning,
+                keeps_prior,
+            } => StrategyResult {
+                replaces_prior_quota_progress: !keeps_prior,
+                warning: Some(warning.to_string()),
+                ..StrategyResult::empty()
+            },
+            CliUsage::NotInstalled => {
+                #[cfg(not(feature = "google-private-access"))]
+                if host::log_enabled(host::LogLevel::Info) {
+                    host::diagnostic_gate::log_once(POLICY_DISABLED_LOG_GATE, || {
+                        qlog!(Info, host::plugin_tag(ID), "{POLICY_DISABLED_LOG}");
+                    });
+                }
+                StrategyResult {
+                    replaces_prior_quota_progress: true,
+                    ..StrategyResult::empty()
+                }
+            }
         }
     }
 
@@ -712,8 +764,9 @@ impl ProviderRuntime for AntigravityProvider {
         }
         #[cfg(not(feature = "google-private-access"))]
         {
-            // Public build: a silent, local-only setup probe. No process scan, no Keychain read.
-            self.scanner.has_local_history()
+            // Public build: a silent, local-only setup probe. No process scan, no Keychain read,
+            // and `agy` is only located on disk, never launched.
+            self.scanner.has_local_history() || (self.reads_agy_usage && cli_usage::locate().is_some())
         }
     }
 
@@ -742,17 +795,7 @@ impl ProviderRuntime for AntigravityProvider {
                 }
                 #[cfg(not(feature = "google-private-access"))]
                 {
-                    // Public build: there is no live-quota source to probe. The once-only line makes a
-                    // card without Session/Weekly read as a deliberate policy state, not a failed refresh.
-                    if host::log_enabled(host::LogLevel::Info) {
-                        host::diagnostic_gate::log_once(POLICY_DISABLED_LOG_GATE, || {
-                            qlog!(Info, host::plugin_tag(ID), "{POLICY_DISABLED_LOG}");
-                        });
-                    }
-                    Ok(StrategyResult {
-                        replaces_prior_quota_progress: true,
-                        ..StrategyResult::empty()
-                    })
+                    Ok(self.agy_usage_quota(ctx))
                 }
             };
         if ctx.is_cancelled() {

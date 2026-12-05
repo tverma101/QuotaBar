@@ -453,8 +453,8 @@ fn session_database_entries_use_dated_native_rates() {
     let total_cost: f64 = scan.series.daily.iter().filter_map(|d| d.cost_usd).sum();
     assert_eq!(total_tokens, 6_000_000);
     assert!(
-        (total_cost - 3.05).abs() < 1e-6,
-        "the pre-promo call is free, the post-promo call costs 3.05"
+        (total_cost - 6.10).abs() < 1e-6,
+        "both calls price at the promo card: free windows estimate at the adjacent rates"
     );
     assert!(scan.unknown_models_by_day.is_empty());
     assert!(scan.estimated_cost_days.is_some());

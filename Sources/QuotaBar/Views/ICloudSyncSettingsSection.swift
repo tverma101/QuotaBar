@@ -30,7 +30,7 @@ struct ICloudSyncSettingsSection: View {
                             .accessibilityLabel("Syncing usage history")
                     }
                     Spacer(minLength: 8)
-                    Toggle("", isOn: $sync.enabled)
+                    Toggle("Sync Across Macs", isOn: $sync.enabled)
                         .settingsSwitchStyle()
                 }
                 .padding(.horizontal, 12)

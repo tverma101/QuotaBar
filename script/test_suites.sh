@@ -40,6 +40,13 @@ printf '\n==> Python pricing and CI contract tests\n'
 python3 -m unittest discover -v -s Tests -p '*Tests.py'
 
 printf '\n==> Swift XCTest and Swift Testing suites (jobs=%s)\n' "$jobs"
-swift test -j "$jobs" --disable-index-store
+private_flags=()
+if [ "${QUOTABAR_LOCAL_FREEBUFF:-0}" = "1" ]; then
+    private_flags+=(-Xswiftc -DQUOTABAR_LOCAL_FREEBUFF -Xswiftc -DQUOTABAR_LOCAL_OPENCODE)
+fi
+if [ "${QUOTABAR_LOCAL_FREEBUFF:-0}" = "1" ] || [ "${QUOTABAR_GOOGLE_PRIVATE_ACCESS:-0}" = "1" ]; then
+    private_flags+=(-Xswiftc -DQUOTABAR_GOOGLE_PRIVATE_ACCESS)
+fi
+swift test -j "$jobs" --disable-index-store ${private_flags[@]+"${private_flags[@]}"}
 
 printf '\nAll QuotaBar test suites passed.\n'

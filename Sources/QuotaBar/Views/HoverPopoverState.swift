@@ -14,6 +14,19 @@ final class HoverPopoverState {
     /// the dashboard view tree (and this `@State`) survives the panel's `orderOut`, so `.onDisappear`
     /// alone wouldn't fire and the popover could orphan or re-show on the next open.
     @ObservationIgnored private static let live = NSHashTable<HoverPopoverState>.weakObjects()
+    @ObservationIgnored private static var isScrolling = false
+
+    /// Rows crossing a stationary pointer during momentum are not an intentional hover.
+    static func setScrolling(_ scrolling: Bool) {
+        guard isScrolling != scrolling else { return }
+        isScrolling = scrolling
+        guard scrolling else { return }
+        for state in live.allObjects where !state.isPinned {
+            if state.overInline || state.isPresented || state.showTask != nil || state.hideTask != nil {
+                state.dismiss()
+            }
+        }
+    }
 
     static func dismissAll() {
         for state in live.allObjects { state.dismiss() }
@@ -61,9 +74,10 @@ final class HoverPopoverState {
     }
 
     func inlineHover(_ active: Bool) {
-        // `onContinuousHover` fires every pointer-move frame; only mutate on a real transition so the
-        // now-observed `overInline` doesn't post a change notification on every frame of a hover.
-        if overInline != active { overInline = active }
+        guard (!Self.isScrolling || pinned), overInline != active else { return }
+        // `onContinuousHover` also reports movement within the same target. Only its edges change
+        // the reveal or hide timer.
+        overInline = active
         active ? scheduleShow() : scheduleHide()
     }
 

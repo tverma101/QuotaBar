@@ -15,7 +15,7 @@ final class ZAIProvider: ProviderRuntime {
         ]
     )
 
-    /// ZCode's local database, also read by the Generation Speed dashboard.
+    /// ZCode's local database, also read by the Token Speed dashboard.
     nonisolated static let zcodeSqlitePath = "~/.zcode/cli/db/db.sqlite"
 
     var widgetDescriptors: [WidgetDescriptor] {

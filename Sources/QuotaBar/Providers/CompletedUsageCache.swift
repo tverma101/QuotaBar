@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Stores a completed fold input or result across one-shot workers. Each caller verifies
@@ -6,13 +7,19 @@ import Foundation
 struct CompletedUsageCache<Record: Codable & Sendable>: Sendable {
     private let url: URL
     private let diagnosticKey: String
+    private let validationHeader: Data?
     private let maximumBytes = 16 * 1_024 * 1_024
 
-    init(directory: URL, namespace: String, identity: String) {
+    init(directory: URL, namespace: String, identity: String, validationKey: String? = nil) {
         let name = "\(namespace)-\(JSONLScanCachePaths.stableFingerprint(identity))"
         url = directory.appendingPathComponent("completed-usage", isDirectory: true)
             .appendingPathComponent("\(name).plist")
         diagnosticKey = "completed-usage.\(name)"
+        validationHeader = validationKey.map { key in
+            var header = Data("QBCR1".utf8)
+            header.append(contentsOf: SHA256.hash(data: Data(key.utf8)))
+            return header
+        }
     }
 
     func read() -> Record? {
@@ -21,7 +28,14 @@ struct CompletedUsageCache<Record: Codable & Sendable>: Sendable {
             do {
                 let data = try Data(contentsOf: url, options: .mappedIfSafe)
                 guard data.count <= maximumBytes else { return nil }
-                let record = try PropertyListDecoder().decode(Record.self, from: data)
+                let payload: Data
+                if let validationHeader {
+                    guard data.starts(with: validationHeader) else { return nil }
+                    payload = data.dropFirst(validationHeader.count)
+                } else {
+                    payload = data
+                }
+                let record = try PropertyListDecoder().decode(Record.self, from: payload)
                 DiagnosticGate.clearFailure(diagnosticKey + ".read")
                 return record
             } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
@@ -41,8 +55,15 @@ struct CompletedUsageCache<Record: Codable & Sendable>: Sendable {
             do {
                 let encoder = PropertyListEncoder()
                 encoder.outputFormat = .binary
-                let data = try encoder.encode(record)
-                guard data.count <= maximumBytes, !Task.isCancelled else { return }
+                let payload = try encoder.encode(record)
+                guard payload.count + (validationHeader?.count ?? 0) <= maximumBytes,
+                      !Task.isCancelled else { return }
+                var data = validationHeader ?? Data()
+                if validationHeader == nil {
+                    data = payload
+                } else {
+                    data.append(payload)
+                }
                 try FileManager.default.createDirectory(
                     at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
                     attributes: [.posixPermissions: 0o700]

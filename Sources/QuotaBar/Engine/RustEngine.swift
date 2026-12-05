@@ -349,7 +349,7 @@ enum RustEngine {
         do {
             return try decoder.decode(OkReply<GenerationSpeedReport>.self, from: data).ok
         } catch {
-            throw EngineError.failed("Generation Speed report could not be decoded")
+            throw EngineError.failed("Token Speed report could not be decoded")
         }
     }
 

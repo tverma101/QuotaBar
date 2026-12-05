@@ -6,7 +6,7 @@ import Foundation
 /// The ledger is append-only and large (tens of MB, well over 100k lines). Keeping those lines as
 /// `Event` values blows past the menu-bar RSS budget, the tail cache then evicts itself, and the next
 /// tap parses the whole file again. This index stores only the priced daily aggregate plus the byte
-/// checkpoint (device, inode, size, mtime, ctime, offset, prefix anchor). A panel open whose stat still
+/// checkpoint (device, inode, size, mtime, ctime, offset, prefix anchor). A scan whose stat still
 /// matches reads nothing. Growth reads only the new bytes. A new inode or a shorter file rebuilds.
 final class CodexRouterAggregateIndex: @unchecked Sendable {
     static let shared = CodexRouterAggregateIndex()

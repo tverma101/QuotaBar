@@ -14,6 +14,10 @@ struct DashboardContentView: View {
 
     @Environment(PopoverTransparencyStore.self) private var transparency
     @State private var scrollPosition = ScrollPosition(edge: .top)
+    /// Whether the dashboard is mid-scroll (finger on the trackpad or momentum). Held in an observable
+    /// object read only by `PausesHitTestingWhileScrolling`, so a scroll starting or ending re-renders
+    /// that one modifier instead of re-running this body and every provider card under it.
+    @State private var scrollActivity = DashboardScrollActivity()
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
     @AppStorage(TotalSpendSetting.key) private var showTotalSpend = true
 
@@ -35,10 +39,22 @@ struct DashboardContentView: View {
             .padding(.top, density.contentTopPadding)
             .padding(.bottom, bottomGap)
             .frame(maxWidth: .infinity, alignment: .leading)
+            // Rows slide under a still pointer while scrolling, so SwiftUI re-hit-tests every
+            // hover region (tooltips, hover popovers, row highlights) on each frame — about a fifth of
+            // main-thread time in a profiled scroll. Nothing in the content can be hovered or clicked
+            // intentionally mid-scroll, so take it out of hit testing until the scroll settles.
+            // An active reorder drag keeps its hit testing.
+            .modifier(PausesHitTestingWhileScrolling(activity: scrollActivity, keepsHitTesting: reorderLift != nil))
         }
         .scrollPosition($scrollPosition)
-        .onScrollPhaseChange { _, phase in onScrollingChanged(phase.isScrolling) }
-        .onDisappear { onScrollingChanged(false) }
+        .onScrollPhaseChange { _, phase in
+            if scrollActivity.isScrolling != phase.isScrolling { scrollActivity.isScrolling = phase.isScrolling }
+            onScrollingChanged(phase.isScrolling)
+        }
+        .onDisappear {
+            scrollActivity.isScrolling = false
+            onScrollingChanged(false)
+        }
         .onChange(of: transparency.popoverShown) { _, shown in
             if !shown { scrollPosition.scrollTo(edge: .top) }
         }
@@ -68,5 +84,22 @@ struct DashboardContentView: View {
             )
             .environment(container.enablement)
         }
+    }
+}
+
+@MainActor
+@Observable
+final class DashboardScrollActivity {
+    var isScrolling = false
+}
+
+/// Takes the dashboard content out of hit testing while it scrolls. Only this modifier observes the
+/// scroll state, so toggling it never re-evaluates the content it wraps.
+private struct PausesHitTestingWhileScrolling: ViewModifier {
+    let activity: DashboardScrollActivity
+    let keepsHitTesting: Bool
+
+    func body(content: Content) -> some View {
+        content.allowsHitTesting(!activity.isScrolling || keepsHitTesting)
     }
 }

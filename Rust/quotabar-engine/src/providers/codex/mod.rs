@@ -54,6 +54,7 @@ struct CodexConfig {
     initial_account_identity_key: Option<String>,
     candidate_auth_homes: Vec<String>,
     additional_auth_homes: Vec<String>,
+    keychain_auth_homes: Vec<String>,
     log_homes: Vec<String>,
     peer_homes: Vec<String>,
     allows_keychain_fallback: bool,
@@ -95,6 +96,7 @@ impl CodexConfig {
             initial_account_identity_key: string("initialAccountIdentityKey"),
             candidate_auth_homes: strings("candidateAuthHomes"),
             additional_auth_homes: strings("additionalAuthHomes"),
+            keychain_auth_homes: strings("keychainAuthHomes"),
             log_homes: strings("logHomes"),
             peer_homes: strings("peerHomes"),
             allows_keychain_fallback: flag("allowsKeychainFallback", true),
@@ -191,6 +193,7 @@ impl CodexProvider {
             config.candidate_auth_homes.clone(),
             config.additional_auth_homes.clone(),
         )
+        .with_keychain_auth_homes(&config.keychain_auth_homes)
     }
 
     fn log_homes(&self, config: &CodexConfig) -> Vec<PathBuf> {
@@ -263,9 +266,11 @@ impl CodexProvider {
         let auth = self.auth_store(config);
         let file_candidates = match auth.load_auth_candidates() {
             Ok(candidates) => candidates,
-            Err(CodexAuthError::CredentialsUnreadable | CodexAuthError::InvalidAuthPayload) => {
-                return true
-            }
+            Err(
+                CodexAuthError::CredentialsUnreadable
+                | CodexAuthError::InvalidAuthPayload
+                | CodexAuthError::AccountMismatch,
+            ) => return true,
             Err(_) => return false,
         };
         if file_candidates
@@ -274,15 +279,17 @@ impl CodexProvider {
         {
             return true;
         }
-        if !config.allows_keychain_fallback {
+        if !(config.allows_keychain_fallback || !config.keychain_auth_homes.is_empty()) {
             return false;
         }
-        match auth.load_keychain_auth(None) {
+        match auth.load_allowed_keychain_auth(None, config.allows_keychain_fallback) {
             Ok(Some(state)) => state.has_usable_access_token(),
             Ok(None) => false,
             Err(
                 CodexAuthError::CredentialPermissionRequired
-                | CodexAuthError::CredentialsUnreadable,
+                | CodexAuthError::CredentialsUnreadable
+                | CodexAuthError::InvalidAuthPayload
+                | CodexAuthError::AccountMismatch,
             ) => true,
             Err(_) => false,
         }
@@ -302,19 +309,15 @@ impl CodexProvider {
         }
 
         let auth = self.auth_store(&config);
-        let file_candidates = match auth.load_auth_candidates() {
-            Ok(candidates) => candidates,
-            Err(CodexAuthError::CredentialsUnreadable | CodexAuthError::InvalidAuthPayload) => {
-                return self.local_only_snapshot(
-                    &info,
-                    &config,
-                    ctx,
-                    CodexAuthError::CredentialsUnreadable,
-                )
-            }
-            Err(error) => return self.local_only_snapshot(&info, &config, ctx, error),
+        let (file_candidates, mut last_fallback) = match auth.load_auth_candidates() {
+            Ok(candidates) => (candidates, None),
+            Err(error) => (Vec::new(), Some(error)),
         };
-        let mut last_fallback: Option<CodexAuthError> = None;
+        let allow_default_keychain = config.allows_keychain_fallback
+            && !matches!(
+                last_fallback,
+                Some(CodexAuthError::CredentialsUnreadable | CodexAuthError::InvalidAuthPayload)
+            );
         for candidate in file_candidates {
             if ctx.is_cancelled() {
                 return cancelled_snapshot(&info, ctx);
@@ -330,32 +333,21 @@ impl CodexProvider {
                 }
                 Err(ProbeFailure::Cancelled) => return cancelled_snapshot(&info, ctx),
                 Err(ProbeFailure::Usage(error)) => {
-                    if matches!(error, CodexUsageError::ConnectionFailed) {
-                        return self.local_only_snapshot(
-                            &info,
-                            &config,
-                            ctx,
-                            CodexAuthError::NotLoggedIn,
-                        );
-                    }
-                    return self.local_only_snapshot(
-                        &info,
-                        &config,
-                        ctx,
-                        CodexAuthError::CredentialsUnreadable,
-                    );
+                    return self.usage_failure_snapshot(&info, &config, ctx, error)
                 }
             }
         }
 
-        if config.allows_keychain_fallback {
-            match auth.load_keychain_auth(Some(ctx)) {
+        if allow_default_keychain || !config.keychain_auth_homes.is_empty() {
+            match auth.load_allowed_keychain_auth(Some(ctx), allow_default_keychain) {
                 Ok(Some(candidate)) if auth.matches_expected_account(&candidate.auth) => {
                     match self.probe(ctx, &info, &config, &auth, candidate) {
                         Ok(snapshot) => return snapshot,
                         Err(ProbeFailure::Cancelled) => return cancelled_snapshot(&info, ctx),
                         Err(ProbeFailure::Auth(error)) => last_fallback = Some(error),
-                        Err(ProbeFailure::Usage(_)) => {}
+                        Err(ProbeFailure::Usage(error)) => {
+                            return self.usage_failure_snapshot(&info, &config, ctx, error)
+                        }
                     }
                 }
                 Ok(_) => {}
@@ -732,6 +724,39 @@ impl CodexProvider {
         })
     }
 
+    fn local_history(
+        &self,
+        config: &CodexConfig,
+        ctx: &RefreshContext,
+        info: &ProviderInfo,
+    ) -> Option<ProviderUsageHistory> {
+        if ctx.scope.skips_local_accounting() {
+            return None;
+        }
+        let mut lines = Vec::new();
+        let identity = self.resolved_identity(info, config);
+        self.append_local_usage(info, config, ctx, &mut lines, identity.as_deref())
+    }
+
+    fn usage_failure_snapshot(
+        &self,
+        info: &ProviderInfo,
+        config: &CodexConfig,
+        ctx: &RefreshContext,
+        error: CodexUsageError,
+    ) -> ProviderSnapshot {
+        if ctx.is_cancelled() {
+            return cancelled_snapshot(info, ctx);
+        }
+        let category = match error {
+            CodexUsageError::ConnectionFailed => ErrorCategory::Network,
+            CodexUsageError::InvalidResponse => ErrorCategory::Decoding,
+            CodexUsageError::RequestFailed(status) => ErrorCategory::http(status),
+        };
+        let local = self.local_history(config, ctx, info);
+        ProviderSnapshot::error(info, &error.message(), category, ctx.now).with_usage_history(local)
+    }
+
     fn local_only_snapshot(
         &self,
         info: &ProviderInfo,
@@ -753,6 +778,9 @@ impl CodexProvider {
             "Live Codex limits unavailable: {}",
             error.message()
         ));
+        if error == CodexAuthError::AccountMismatch {
+            snapshot.clears_prior_menu_bar_quota_state = Some(true);
+        }
         snapshot
     }
 }
@@ -798,6 +826,7 @@ enum ProbeFailure {
 
 #[cfg(test)]
 mod tests {
+    use super::auth::keychain_account_for_codex_home;
     use super::*;
     use serde_json::json;
 
@@ -868,6 +897,160 @@ mod tests {
     }
 
     #[test]
+    fn transport_usage_failure_is_network_not_a_login_prompt() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let home = std::env::temp_dir().join(format!(
+            "quotabar-codex-network-{}-{stamp}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(
+            home.join("auth.json"),
+            r#"{"tokens":{"access_token":"token","account_id":"ACCT-NETWORK"}}"#,
+        )
+        .unwrap();
+        let http =
+            http::mock::MockClient::new(vec![Err(http::HttpError::Transport("offline".into()))]);
+        let provider = CodexProvider::new(http.clone(), home.clone());
+        let config = CodexConfig {
+            card_id: Some("codex".into()),
+            display_name: None,
+            expected_identity_key: Some("acct-network".into()),
+            initial_account_identity_key: None,
+            candidate_auth_homes: vec![home.to_string_lossy().into_owned()],
+            additional_auth_homes: vec![],
+            keychain_auth_homes: vec![],
+            log_homes: vec![home.to_string_lossy().into_owned()],
+            peer_homes: vec![],
+            allows_keychain_fallback: false,
+            allows_unattributed_pi_usage: false,
+            shared_attribution: None,
+        };
+        let ctx = RefreshContext::new(crate::context::Scope::PanelMeters);
+        let snapshot = provider.refresh_with_config(&ctx, config);
+
+        assert_eq!(snapshot.error_category, Some(ErrorCategory::Network));
+        assert_eq!(snapshot.warning, None);
+        assert!(
+            !snapshot
+                .lines
+                .iter()
+                .any(|line| format!("{line:?}").contains("Run `codex`")),
+            "network failure must not masquerade as a login warning: {:?}",
+            snapshot.lines
+        );
+        let requests = http.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].url, client::USAGE_URL);
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    struct RecordingKeychainHost {
+        exact_account: String,
+        scoped_value: Option<String>,
+        requests: std::sync::Mutex<Vec<crate::host::SecureAccount>>,
+    }
+
+    impl crate::host::Host for RecordingKeychainHost {
+        fn log(&self, _level: crate::host::LogLevel, _tag: &str, _message: &str) {}
+
+        fn log_level(&self) -> crate::host::LogLevel {
+            crate::host::LogLevel::Error
+        }
+
+        fn secure_read(
+            &self,
+            request: &crate::host::SecureReadRequest,
+        ) -> crate::host::SecureReadOutcome {
+            self.requests.lock().unwrap().push(request.account.clone());
+            match (&request.account, &self.scoped_value) {
+                (crate::host::SecureAccount::Named(account), Some(value))
+                    if account == &self.exact_account =>
+                {
+                    crate::host::SecureReadOutcome::Found {
+                        value: value.clone(),
+                    }
+                }
+                _ => crate::host::SecureReadOutcome::NotFound,
+            }
+        }
+    }
+
+    #[test]
+    fn unscoped_unreadable_or_invalid_file_does_not_switch_to_default_keychain() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let home = std::env::temp_dir().join(format!(
+            "quotabar-codex-invalid-file-{}-{stamp}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("auth.json"), "not-json").unwrap();
+        let canonical_home = std::fs::canonicalize(&home).unwrap();
+        let exact_account = keychain_account_for_codex_home(&canonical_home);
+        let host = Arc::new(RecordingKeychainHost {
+            exact_account: exact_account.clone(),
+            scoped_value: Some(
+                r#"{"tokens":{"access_token":"token","account_id":"ACCT-KEYCHAIN"}}"#.into(),
+            ),
+            requests: std::sync::Mutex::new(vec![]),
+        });
+
+        let make_config = |keychain_homes: Vec<String>| CodexConfig {
+            card_id: Some("codex".into()),
+            display_name: None,
+            expected_identity_key: Some("acct-keychain".into()),
+            initial_account_identity_key: None,
+            candidate_auth_homes: vec![canonical_home.to_string_lossy().into_owned()],
+            additional_auth_homes: vec![],
+            keychain_auth_homes: keychain_homes,
+            log_homes: vec![canonical_home.to_string_lossy().into_owned()],
+            peer_homes: vec![],
+            allows_keychain_fallback: true,
+            allows_unattributed_pi_usage: false,
+            shared_attribution: None,
+        };
+
+        crate::host::with_test_host(host.clone(), || {
+            let http = http::mock::MockClient::new(vec![]);
+            let provider = CodexProvider::new(http, canonical_home.clone());
+            let ctx = RefreshContext::new(crate::context::Scope::PanelMeters);
+            let snapshot = provider.refresh_with_config(&ctx, make_config(vec![]));
+            assert!(
+                snapshot
+                    .warning
+                    .as_deref()
+                    .is_some_and(|warning| warning.contains("unreadable sign-in data")),
+                "invalid explicit file must stay an invalid-credential warning: {:?}",
+                snapshot.warning
+            );
+            assert!(
+                host.requests.lock().unwrap().is_empty(),
+                "broken file evidence must not fall through to the unscoped default Keychain"
+            );
+
+            let http = http::mock::MockClient::new(vec![]);
+            let provider = CodexProvider::new(http, canonical_home.clone());
+            let snapshot = provider.refresh_with_config(
+                &ctx,
+                make_config(vec![canonical_home.to_string_lossy().into_owned()]),
+            );
+            assert_eq!(snapshot.error_category, Some(ErrorCategory::Network));
+            assert_eq!(
+                host.requests.lock().unwrap().as_slice(),
+                &[crate::host::SecureAccount::Named(exact_account.clone())],
+                "the explicitly registered same home may use only its exact scoped item"
+            );
+        });
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    #[test]
     fn local_usage_folds_fcc_proxy_and_router_through_the_provider() {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -927,6 +1110,7 @@ mod tests {
             initial_account_identity_key: None,
             candidate_auth_homes: vec![home.display().to_string()],
             additional_auth_homes: vec![],
+            keychain_auth_homes: vec![],
             log_homes: vec![home.display().to_string()],
             peer_homes: vec![],
             allows_keychain_fallback: false,

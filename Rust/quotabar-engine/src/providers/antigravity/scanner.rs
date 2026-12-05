@@ -2,11 +2,11 @@
 //!
 //! The IDE stores each generation's opaque protobuf in `gen_metadata`. We decode only the token
 //! fields (see [`super::proto`]), attribute each generation to a local day, price it through the
-//! shared engine, and keep a small revision-keyed fold cache so an unchanged database is not
-//! decoded again on every panel-open pass.
+//! shared engine, and keep revision-keyed parse results across worker launches.
 
-#[path = "projection.rs"]
-pub(super) mod projection;
+mod acp;
+mod checkpoint;
+mod projection;
 pub(super) mod roots;
 
 use super::proto::{self, GenerationEvent, StepIdentity};
@@ -15,10 +15,10 @@ use crate::context::CancelToken;
 use crate::host;
 use crate::pricing::{ModelPricing, TokenBreakdown};
 use crate::qlog;
-use crate::scan::discover::Revision;
+use checkpoint::{Checkpoint, DatabaseRevision};
 use chrono::NaiveDate;
 use rusqlite::{params, Connection, OpenFlags};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -31,46 +31,11 @@ const CACHE_BYTES: usize = 8 * 1024 * 1024;
 /// byte budget is the real bound. Keep a high count cap for zero-byte databases only.
 const CACHE_DATABASES: usize = 1_024;
 
-#[derive(Clone, PartialEq, Eq)]
-struct DatabaseRevision {
-    main: Revision,
-    wal: Option<Revision>,
-    #[cfg(not(unix))]
-    path: PathBuf,
-}
-
-impl DatabaseRevision {
-    fn identity(&self) -> DatabaseIdentity {
-        #[cfg(unix)]
-        {
-            DatabaseIdentity::Inode(self.main.dev, self.main.ino)
-        }
-        #[cfg(not(unix))]
-        {
-            DatabaseIdentity::Path(self.path.clone())
-        }
-    }
-
-    fn read(path: &Path) -> Option<Self> {
-        let main = Revision::read(path).ok()?;
-        let mut wal_path = path.as_os_str().to_owned();
-        wal_path.push("-wal");
-        let wal = Revision::read(Path::new(&wal_path)).ok();
-        Some(DatabaseRevision {
-            main,
-            wal,
-            #[cfg(not(unix))]
-            path: fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
-        })
-    }
-}
-
 #[derive(Clone)]
 struct CachedFold {
     revision: DatabaseRevision,
     events: Arc<[GenerationEvent]>,
     bytes: usize,
-    incomplete: bool,
 }
 
 #[derive(Default)]
@@ -80,24 +45,18 @@ struct FoldCache {
 }
 
 impl FoldCache {
-    fn get(&mut self, revision: &DatabaseRevision) -> Option<(Arc<[GenerationEvent]>, bool)> {
+    fn get(&mut self, revision: &DatabaseRevision) -> Option<Arc<[GenerationEvent]>> {
         let index = self
             .entries
             .iter()
             .position(|entry| &entry.revision == revision)?;
         let entry = self.entries.remove(index)?;
         let events = Arc::clone(&entry.events);
-        let incomplete = entry.incomplete;
         self.entries.push_back(entry);
-        Some((events, incomplete))
+        Some(events)
     }
 
-    fn insert(
-        &mut self,
-        revision: DatabaseRevision,
-        events: Arc<[GenerationEvent]>,
-        incomplete: bool,
-    ) {
+    fn insert(&mut self, revision: DatabaseRevision, events: Arc<[GenerationEvent]>) {
         let bytes = std::mem::size_of_val(events.as_ref())
             .saturating_add(events.iter().map(|event| event.model.capacity()).sum());
         if bytes > CACHE_BYTES || self.get(&revision).is_some() {
@@ -114,7 +73,6 @@ impl FoldCache {
             revision,
             events,
             bytes,
-            incomplete,
         });
     }
 
@@ -139,17 +97,27 @@ pub struct AntigravityScanResult {
 
 pub struct AntigravityScanner {
     home: PathBuf,
+    checkpoint_path: Option<PathBuf>,
 }
 
 impl AntigravityScanner {
     pub fn live() -> Self {
         AntigravityScanner {
             home: crate::paths::home(),
+            checkpoint_path: Some(
+                crate::paths::app_data()
+                    .join("usage-accounting")
+                    .join("antigravity.sqlite3"),
+            ),
         }
     }
 
+    #[cfg(test)]
     pub fn with_home(home: PathBuf) -> Self {
-        AntigravityScanner { home }
+        AntigravityScanner {
+            home,
+            checkpoint_path: None,
+        }
     }
 
     pub fn scan(
@@ -162,6 +130,8 @@ impl AntigravityScanner {
         self.scan_in_zone(days_back, now, pricing, cancel, DayZone::Local)
     }
 
+    /// Events are cached and checkpointed zone-free; each scan buckets them into the calendar the
+    /// caller is in, so a time-zone change re-days cached history instead of serving stale keys.
     fn scan_in_zone(
         &self,
         days_back: usize,
@@ -187,10 +157,18 @@ impl AntigravityScanner {
             );
             read_failures = true;
         }
-        let mut paths = Vec::new();
+        let mut paths = std::collections::BTreeMap::new();
         for dir in &discovered.directories {
             match database_files(dir) {
-                Ok(files) => paths.extend(files),
+                Ok(files) => {
+                    let acp = discovered.acp_directories.contains(dir);
+                    for path in files {
+                        paths
+                            .entry(path)
+                            .and_modify(|mode| *mode |= acp)
+                            .or_insert(acp);
+                    }
+                }
                 Err(error) => {
                     qlog!(
                         Warn,
@@ -202,33 +180,74 @@ impl AntigravityScanner {
                 }
             }
         }
-        paths.sort();
-        paths.dedup();
 
+        let discovery_complete = !read_failures;
+        let mut checkpoint = self.checkpoint_path.clone().map(Checkpoint::open);
         let mut accumulator = DailyUsageAccumulator::new();
         let mut day_keys: HashMap<NaiveDate, String> = HashMap::new();
-        let mut seen = HashSet::new();
-        for path in paths {
+        let mut indexes = HashMap::new();
+        let mut sources: Vec<(PathBuf, DatabaseRevision)> = Vec::new();
+        for (path, acp) in paths {
             if cancel.is_cancelled() {
                 return AntigravityScanResult::default();
             }
-            let Some(revision) = DatabaseRevision::read(&path) else {
+            let Ok(revision) = DatabaseRevision::read(&path) else {
                 read_failures = true;
+                if let Some(cache) = checkpoint.as_mut() {
+                    cache.keep_previous(&path);
+                }
                 continue;
             };
-            if !seen.insert(revision.identity()) {
-                continue;
-            }
-            match self.read_fold(&path, revision, cancel) {
-                Some((events, incomplete)) => {
-                    read_failures |= incomplete;
-                    for event in events.iter() {
-                        accumulate(event, since, pricing, &mut accumulator, zone, &mut day_keys);
+            let revision = DatabaseRevision {
+                acp_steps: acp,
+                ..revision
+            };
+            match indexes.entry(database_identity(&path, revision)) {
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(sources.len());
+                    sources.push((path, revision));
+                }
+                std::collections::hash_map::Entry::Occupied(slot) => {
+                    let candidate = &mut sources[*slot.get()];
+                    if acp && !candidate.1.acp_steps {
+                        *candidate = (path, revision);
                     }
                 }
-                None if cancel.is_cancelled() => return AntigravityScanResult::default(),
-                None => read_failures = true,
             }
+        }
+        for (path, revision) in sources {
+            if cancel.is_cancelled() {
+                return AntigravityScanResult::default();
+            }
+            let result = self.read_fold(&path, revision, checkpoint.as_mut(), cancel);
+            if cancel.is_cancelled() {
+                return AntigravityScanResult::default();
+            }
+            let events = match result {
+                Some((events, false)) => Some(events),
+                incomplete => {
+                    read_failures = true;
+                    let last_good = checkpoint.as_mut().and_then(|cache| {
+                        cache.keep_previous(&path);
+                        cache.last_good(&path, revision).map(Arc::from)
+                    });
+                    last_good.or_else(|| incomplete.map(|(events, _)| events))
+                }
+            };
+            if let Some(events) = events {
+                for event in events.iter() {
+                    if cancel.is_cancelled() {
+                        return AntigravityScanResult::default();
+                    }
+                    accumulate(event, since, pricing, &mut accumulator, zone, &mut day_keys);
+                }
+            }
+        }
+        if cancel.is_cancelled() {
+            return AntigravityScanResult::default();
+        }
+        if let Some(checkpoint) = checkpoint.filter(|_| discovery_complete) {
+            checkpoint.commit();
         }
         let scan = accumulator.build();
         AntigravityScanResult {
@@ -241,41 +260,61 @@ impl AntigravityScanner {
         &self,
         path: &Path,
         revision: DatabaseRevision,
+        checkpoint: Option<&mut Checkpoint>,
         cancel: &CancelToken,
     ) -> Option<(Arc<[GenerationEvent]>, bool)> {
-        if let Ok(mut cache) = folds().lock() {
-            if let Some(events) = cache.get(&revision) {
-                return Some(events);
+        let disk_events = checkpoint
+            .as_ref()
+            .and_then(|cache| cache.read(path, revision));
+        let from_checkpoint = disk_events.is_some();
+        let (events, incomplete): (Arc<[GenerationEvent]>, bool) = if let Some(events) = disk_events
+        {
+            (events.into(), false)
+        } else if let Some(events) = cached_events(&revision) {
+            (events, false)
+        } else {
+            if cancel.is_cancelled() {
+                return None;
             }
-        }
-        if cancel.is_cancelled() {
-            return None;
-        }
-        let (events, incomplete) = match read_database(path) {
-            Ok(result) => result,
-            Err(error) => {
+            let (events, oversized) = match read_database(path, revision, cancel) {
+                Ok(result) => result,
+                Err(error) => {
+                    qlog!(
+                        Warn,
+                        host::plugin_tag("antigravity"),
+                        "conversation database read failed: {error}"
+                    );
+                    return None;
+                }
+            };
+            if oversized {
                 qlog!(
                     Warn,
                     host::plugin_tag("antigravity"),
-                    "conversation database read failed: {error}"
+                    "some oversized generation records could not be accounted"
                 );
-                return None;
             }
+            (events.into(), oversized)
         };
-        if incomplete {
-            qlog!(
-                Warn,
-                host::plugin_tag("antigravity"),
-                "some oversized generation records could not be accounted"
-            );
-        }
         // Do not cache a fold whose database changed while it was being read; the next pass retries.
-        if DatabaseRevision::read(path).as_ref() != Some(&revision) {
+        if cancel.is_cancelled()
+            || DatabaseRevision::read(path)
+                .ok()
+                .map(|current| DatabaseRevision {
+                    acp_steps: revision.acp_steps,
+                    ..current
+                })
+                != Some(revision)
+        {
             return None;
         }
-        let events: Arc<[GenerationEvent]> = events.into();
-        if let Ok(mut cache) = folds().lock() {
-            cache.insert(revision, Arc::clone(&events), incomplete);
+        if !incomplete {
+            if let Some(cache) = checkpoint {
+                cache.retain(path, revision, &events, from_checkpoint);
+            }
+            if let Ok(mut cache) = folds().lock() {
+                cache.insert(revision, Arc::clone(&events));
+            }
         }
         Some((events, incomplete))
     }
@@ -299,12 +338,27 @@ impl AntigravityScanner {
     }
 }
 
+fn cached_events(revision: &DatabaseRevision) -> Option<Arc<[GenerationEvent]>> {
+    folds().lock().ok()?.get(revision)
+}
+
 #[derive(Hash, PartialEq, Eq)]
 enum DatabaseIdentity {
     #[cfg(unix)]
     Inode(u64, u64),
     #[cfg(not(unix))]
     Path(PathBuf),
+}
+
+fn database_identity(_path: &Path, _revision: DatabaseRevision) -> DatabaseIdentity {
+    #[cfg(unix)]
+    {
+        DatabaseIdentity::Inode(_revision.main.dev, _revision.main.ino)
+    }
+    #[cfg(not(unix))]
+    {
+        DatabaseIdentity::Path(fs::canonicalize(_path).unwrap_or_else(|_| _path.to_path_buf()))
+    }
 }
 
 fn database_files(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
@@ -324,9 +378,13 @@ fn database_files(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
-pub(super) fn open_readonly(path: &Path) -> Result<(Connection, bool), rusqlite::Error> {
+fn open_readonly(
+    path: &Path,
+    allows_immutable_read: bool,
+) -> Result<(Connection, bool), rusqlite::Error> {
     match Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY) {
         Ok(connection) => Ok((connection, false)),
+        Err(error) if !allows_immutable_read => Err(error),
         Err(error) => {
             let encoded = path
                 .to_string_lossy()
@@ -354,10 +412,15 @@ fn page_sql() -> String {
 struct StepIndex {
     by_identity: HashMap<StepIdentity, Option<i64>>,
     legacy_by_index: HashMap<i64, i64>,
+    acp: Option<acp::AcpSteps>,
 }
 
 impl StepIndex {
-    fn read(connection: &Connection) -> Result<Option<Self>, rusqlite::Error> {
+    fn read(
+        connection: &Connection,
+        include_acp: bool,
+        cancel: &CancelToken,
+    ) -> Result<Option<Self>, rusqlite::Error> {
         let has_steps = connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('steps') WHERE name = 'metadata') \
              AND EXISTS(SELECT 1 FROM pragma_table_info('steps') WHERE name = 'idx' AND pk = 1) \
@@ -371,6 +434,7 @@ impl StepIndex {
         let mut index = StepIndex {
             by_identity: HashMap::new(),
             legacy_by_index: HashMap::new(),
+            acp: include_acp.then(acp::AcpSteps::default),
         };
         let sql = format!(
             "SELECT idx, metadata FROM steps WHERE length(metadata) BETWEEN 1 AND {MAXIMUM_BLOB_BYTES} ORDER BY idx"
@@ -378,6 +442,9 @@ impl StepIndex {
         let mut statement = connection.prepare(&sql)?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
+            if cancel.is_cancelled() {
+                return Ok(None);
+            }
             let idx: i64 = row.get(0)?;
             let blob = row
                 .get_ref(1)?
@@ -386,6 +453,9 @@ impl StepIndex {
             let Some((identity, timestamp)) = proto::step_identity_timestamp(blob) else {
                 continue;
             };
+            if let Some(acp) = index.acp.as_mut() {
+                acp.record(&identity, timestamp, blob)?;
+            }
             if identity.uuid.is_none() && identity.bot_id.is_none() {
                 index.legacy_by_index.insert(idx, timestamp);
             } else {
@@ -414,60 +484,77 @@ impl StepIndex {
     }
 }
 
-fn read_database(path: &Path) -> Result<(Vec<GenerationEvent>, bool), rusqlite::Error> {
-    let (connection, _immutable) = open_readonly(path)?;
+fn read_database(
+    path: &Path,
+    revision: DatabaseRevision,
+    cancel: &CancelToken,
+) -> Result<(Vec<GenerationEvent>, bool), rusqlite::Error> {
+    let (connection, _immutable) = open_readonly(path, revision.allows_immutable_read())?;
     let transaction = connection.unchecked_transaction()?;
-    let steps = StepIndex::read(&transaction)?;
+    let mut steps = StepIndex::read(&transaction, revision.acp_steps, cancel)?;
+    let mut acp = steps.as_mut().and_then(|index| index.acp.take());
     let sql = page_sql();
     let mut statement = transaction.prepare(&sql)?;
     let mut last_index: i64 = -1;
     let mut events = Vec::new();
     let mut oversized = false;
-    loop {
-        let rows = statement.query_map(params![last_index], |row| {
-            let idx: i64 = row.get(0)?;
-            let byte_count: i64 = row.get(1)?;
-            let data: Option<Vec<u8>> = row.get(2)?;
-            Ok((idx, byte_count, data))
-        })?;
-        let batch: Vec<(i64, i64, Option<Vec<u8>>)> = rows.collect::<Result<_, _>>()?;
-        if batch.is_empty() {
-            break;
-        }
-        let count = batch.len();
-        let mut stalled = false;
-        for (idx, byte_count, data) in batch {
-            if idx <= last_index {
-                stalled = true;
+    while !cancel.is_cancelled() {
+        let mut rows = statement.query(params![last_index])?;
+        let mut count = 0;
+        while let Some(row) = rows.next()? {
+            if cancel.is_cancelled() {
                 break;
             }
+            let idx: i64 = row.get(0)?;
+            if idx <= last_index {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
             last_index = idx;
-            let blob = match data {
-                Some(blob) => Some(blob),
-                None if byte_count > MAXIMUM_BLOB_BYTES => {
-                    match projection::read_projection(&transaction, idx, byte_count as usize) {
-                        Ok(projected) => projected,
-                        Err(projection::ProjectionError::Sqlite(error)) => return Err(error),
-                        Err(projection::ProjectionError::Invalid) => None,
+            count += 1;
+            let projected;
+            let blob = match row.get_ref(2)? {
+                rusqlite::types::ValueRef::Blob(blob) => blob,
+                rusqlite::types::ValueRef::Null => {
+                    let byte_count: i64 = row.get(1)?;
+                    if byte_count <= MAXIMUM_BLOB_BYTES {
+                        return Err(rusqlite::Error::InvalidQuery);
+                    }
+                    projected =
+                        match projection::read_projection(&transaction, idx, byte_count as usize) {
+                            Ok(Some(blob)) => blob,
+                            Ok(None) | Err(projection::ProjectionError::Invalid) => {
+                                oversized = true;
+                                continue;
+                            }
+                            Err(projection::ProjectionError::Sqlite(error)) => return Err(error),
+                        };
+                    projected.as_slice()
+                }
+                _ => return Err(rusqlite::Error::InvalidQuery),
+            };
+            if let Some(event) = proto::generation_event_with_timestamp(blob, || {
+                steps.as_ref()?.timestamp(idx, blob)
+            }) {
+                if acp.is_some() {
+                    match proto::generation_identity(blob).and_then(|identity| identity.bot_id) {
+                        Some(bot_id) => acp
+                            .as_mut()
+                            .expect("checked above")
+                            .remove_generation(&bot_id),
+                        // Without a generation identity its step mirror cannot safely be ruled out.
+                        None => acp = None,
                     }
                 }
-                None => {
-                    oversized = true;
-                    None
-                }
-            };
-            let Some(blob) = blob else {
-                oversized = true;
-                continue;
-            };
-            if let Some(event) = proto::generation_event_with_timestamp(&blob, || {
-                steps.as_ref()?.timestamp(idx, &blob)
-            }) {
                 events.push(event);
             }
         }
-        if stalled || count < BATCH_SIZE as usize {
+        if count < BATCH_SIZE {
             break;
+        }
+    }
+    if !oversized && !cancel.is_cancelled() {
+        if let Some(acp) = acp {
+            events.extend(acp.into_events());
         }
     }
     Ok((events, oversized))
@@ -555,6 +642,79 @@ mod tests {
                 )
                 .unwrap();
         }
+    }
+
+    fn measured_oversized_blob(timestamp: u64) -> Vec<u8> {
+        let mut blob = proto::encode_generation_blob("gemini-2.5-flash", 10, 20, 7, 3, timestamp);
+        let padding_len = MAXIMUM_BLOB_BYTES as usize + 1;
+        blob.extend(proto::encode_varint(99 << 3 | 2));
+        blob.extend(proto::encode_varint(padding_len as u64));
+        blob.resize(blob.len() + padding_len, 7);
+        blob
+    }
+
+    fn malformed_oversized_blob() -> Vec<u8> {
+        vec![0xffu8; MAXIMUM_BLOB_BYTES as usize + 1]
+    }
+
+    fn generation_with_bot(bot_id: &str, input: u64, output: u64, timestamp: u64) -> Vec<u8> {
+        let mut usage = Vec::new();
+        usage.extend(proto::encode_varint_field(2, input));
+        usage.extend(proto::encode_varint_field(3, output));
+        usage.extend(proto::encode_bytes_field(7, bot_id.as_bytes()));
+        let wall = proto::encode_varint_field(1, timestamp);
+        let timing = proto::encode_bytes_field(4, &wall);
+        let mut wrapped = Vec::new();
+        wrapped.extend(proto::encode_bytes_field(19, b"gemini-2.5-flash"));
+        wrapped.extend(proto::encode_bytes_field(4, &usage));
+        wrapped.extend(proto::encode_bytes_field(9, &timing));
+        proto::encode_bytes_field(1, &wrapped)
+    }
+
+    fn acp_step(bot_id: &str, uuid: &str, input: u64, output: u64, timestamp: u64) -> Vec<u8> {
+        let mut usage = Vec::new();
+        usage.extend(proto::encode_bytes_field(7, bot_id.as_bytes()));
+        usage.extend(proto::encode_varint_field(2, input));
+        usage.extend(proto::encode_varint_field(3, output));
+        let wall = proto::encode_varint_field(1, timestamp);
+        let mut step = Vec::new();
+        step.extend(proto::encode_bytes_field(1, &wall));
+        step.extend(proto::encode_bytes_field(9, &usage));
+        step.extend(proto::encode_bytes_field(12, uuid.as_bytes()));
+        step
+    }
+
+    fn seed_steps(connection: &Connection, rows: &[(i64, Vec<u8>)]) {
+        connection
+            .execute(
+                "CREATE TABLE steps (idx INTEGER PRIMARY KEY, metadata BLOB)",
+                [],
+            )
+            .unwrap();
+        for (idx, data) in rows {
+            connection
+                .execute(
+                    "INSERT INTO steps (idx, metadata) VALUES (?1, ?2)",
+                    params![idx, data],
+                )
+                .unwrap();
+        }
+    }
+
+    fn seed_acp_shape(path: &Path, timestamp: u64) {
+        seed(
+            path,
+            &[(1, Some(generation_with_bot("bot-1", 10, 5, timestamp)))],
+        );
+        let connection = Connection::open(path).unwrap();
+        seed_steps(
+            &connection,
+            &[
+                (9, acp_step("bot-1", "uuid-1", 10, 5, timestamp)),
+                (10, acp_step("bot-2", "uuid-2", 20, 10, timestamp)),
+                (11, acp_step("bot-2", "uuid-2", 20, 10, timestamp)),
+            ],
+        );
     }
 
     #[test]
@@ -655,47 +815,63 @@ mod tests {
         AntigravityScanner::unload_caches();
     }
 
-    fn oversized_generation_blob() -> Vec<u8> {
-        let encoded =
-            proto::encode_generation_blob("gemini-2.5-flash", 10, 20, 7, 3, 1_800_000_000);
-        assert_eq!(encoded[0], 0x0a);
-        let nested_len = usize::from(encoded[1]);
-        let nested = encoded[2..2 + nested_len].to_vec();
-        let mut blob = vec![0x0a];
-        blob.extend(proto::encode_varint(nested.len() as u64));
-        blob.extend(nested);
-        blob.extend(proto::encode_varint(99 << 3 | 2));
-        let padding = vec![9u8; (MAXIMUM_BLOB_BYTES as usize) + 128];
-        blob.extend(proto::encode_varint(padding.len() as u64));
-        blob.extend(padding);
-        blob
-    }
-
     #[test]
-    fn oversized_generation_records_are_projected_not_dropped() {
-        AntigravityScanner::unload_caches();
+    fn checkpoint_survives_a_worker_restart_and_observes_wal_edits_and_database_removal() {
         let dir = TempDir::new().unwrap();
         let conversations = dir.path().join(".gemini/antigravity/conversations");
         fs::create_dir_all(&conversations).unwrap();
-        let database = conversations.join("oversized.db");
-        seed(&database, &[(1, Some(oversized_generation_blob()))]);
-        assert!(
-            fs::metadata(&database).unwrap().len() > MAXIMUM_BLOB_BYTES as u64,
-            "fixture must exercise the oversized-row path"
-        );
+        let database = conversations.join("session.db");
+        let checkpoint_path = dir.path().join("engine-cache/antigravity.sqlite3");
+        let timestamp = 1_800_000_000u64;
+        let blob =
+            |tokens| proto::encode_generation_blob("gemini-2.5-flash", tokens, 0, 0, 0, timestamp);
+        seed(&database, &[(1, Some(blob(10)))]);
+        let writer = Connection::open(&database).unwrap();
+        writer.pragma_update(None, "journal_mode", "WAL").unwrap();
+        writer
+            .execute(
+                "UPDATE gen_metadata SET data = ?1 WHERE idx = 1",
+                params![blob(20)],
+            )
+            .unwrap();
 
-        let result = AntigravityScanner::with_home(dir.path().to_path_buf()).scan(
-            30,
-            1_800_000_060.0,
-            &pricing(),
-            &CancelToken::new(),
+        let scan = || {
+            AntigravityScanner {
+                home: dir.path().to_path_buf(),
+                checkpoint_path: Some(checkpoint_path.clone()),
+            }
+            .scan(30, timestamp as f64 + 60.0, &pricing(), &CancelToken::new())
+        };
+        let cold = scan().scan.unwrap();
+        let revision = DatabaseRevision::read(&database).unwrap();
+        assert!(!revision.allows_immutable_read());
+        let checkpoint = Checkpoint::open(checkpoint_path.clone());
+        assert_eq!(
+            checkpoint.read(&database, revision).unwrap()[0].input_tokens,
+            20
         );
-
-        assert!(!result.has_read_failures);
-        let scan = result.scan.expect("oversized row should still scan");
-        assert_eq!(scan.series.daily[0].total_tokens, 40);
-        assert!(scan.series.daily[0].cost_usd.unwrap() > 0.0);
         AntigravityScanner::unload_caches();
+        let warm = scan();
+        assert!(!warm.has_read_failures);
+        assert_eq!(warm.scan.unwrap().series, cold.series);
+
+        writer
+            .execute(
+                "UPDATE gen_metadata SET data = ?1 WHERE idx = 1",
+                params![blob(30)],
+            )
+            .unwrap();
+        let edited = DatabaseRevision::read(&database).unwrap();
+        assert_eq!(edited.main, revision.main);
+        assert!(checkpoint.read(&database, edited).is_none());
+        assert_eq!(scan().scan.unwrap().series.daily[0].total_tokens, 30);
+
+        drop(writer);
+        fs::remove_file(&database).unwrap();
+        assert!(scan().scan.is_none());
+        assert!(Checkpoint::open(checkpoint_path)
+            .read(&database, edited)
+            .is_none());
     }
 
     #[test]
@@ -792,14 +968,7 @@ mod tests {
             .join("alias/antigravity-acp");
         fs::create_dir_all(&t3_parent).unwrap();
         #[cfg(unix)]
-        {
-            fs::create_dir_all(t3_parent.join("conversations")).unwrap();
-            fs::hard_link(
-                native.join("session.db"),
-                t3_parent.join("conversations/alias.db"),
-            )
-            .unwrap();
-        }
+        std::os::unix::fs::symlink(&native, t3_parent.join("conversations")).unwrap();
 
         let result = AntigravityScanner::with_home(dir.path().to_path_buf()).scan(
             30,
@@ -811,6 +980,380 @@ mod tests {
         let scan = result.scan.expect("scan");
         assert_eq!(scan.series.daily.len(), 1);
         assert_eq!(scan.series.daily[0].total_tokens, 9_000_000);
+        AntigravityScanner::unload_caches();
+    }
+
+    #[test]
+    fn oversized_generation_projection_is_checkpointed_and_survives_restart() {
+        AntigravityScanner::unload_caches();
+        let dir = TempDir::new().unwrap();
+        let conversations = dir.path().join(".gemini/antigravity/conversations");
+        fs::create_dir_all(&conversations).unwrap();
+        let database = conversations.join("session.db");
+        let checkpoint_path = dir.path().join("usage-accounting/antigravity.sqlite3");
+        let timestamp = 1_800_000_000u64;
+        seed(
+            &database,
+            &[
+                (
+                    1,
+                    Some(proto::encode_generation_blob(
+                        "gemini-2.5-flash",
+                        10,
+                        20,
+                        7,
+                        3,
+                        timestamp,
+                    )),
+                ),
+                (2, Some(measured_oversized_blob(timestamp))),
+            ],
+        );
+        let scan = || {
+            AntigravityScanner {
+                home: dir.path().to_path_buf(),
+                checkpoint_path: Some(checkpoint_path.clone()),
+            }
+            .scan(30, timestamp as f64 + 60.0, &pricing(), &CancelToken::new())
+        };
+
+        let cold_result = scan();
+        assert!(!cold_result.has_read_failures);
+        let cold = cold_result.scan.expect("scan");
+        assert_eq!(
+            cold.series
+                .daily
+                .iter()
+                .map(|day| day.total_tokens)
+                .sum::<i64>(),
+            2 * (10 + 20 + 7 + 3)
+        );
+        let revision = DatabaseRevision::read(&database).unwrap();
+        assert!(revision.allows_immutable_read());
+        let events = Checkpoint::open(checkpoint_path.clone())
+            .read(&database, revision)
+            .expect("checkpoint");
+        assert_eq!(events.len(), 2);
+        assert!(events.iter().all(|event| {
+            event.input_tokens == 10 + 20
+                && event.cache_read_tokens == 3
+                && event.output_tokens == 7
+        }));
+
+        AntigravityScanner::unload_caches();
+        let warm_result = scan();
+        assert!(!warm_result.has_read_failures);
+        assert_eq!(warm_result.scan.expect("warm scan"), cold);
+        AntigravityScanner::unload_caches();
+    }
+
+    #[test]
+    fn changed_unreadable_database_uses_same_file_checkpoint_until_repaired() {
+        AntigravityScanner::unload_caches();
+        let dir = TempDir::new().unwrap();
+        let conversations = dir.path().join(".gemini/antigravity/conversations");
+        fs::create_dir_all(&conversations).unwrap();
+        let database_a = conversations.join("a.db");
+        let database_b = conversations.join("b.db");
+        let checkpoint_path = dir
+            .path()
+            .join("engine-cache/antigravity/conversations.sqlite3");
+        let timestamp = 1_800_000_000u64;
+        let blob =
+            |tokens| proto::encode_generation_blob("gemini-2.5-flash", tokens, 0, 0, 0, timestamp);
+        seed(&database_a, &[(1, Some(blob(10)))]);
+        seed(&database_b, &[(1, Some(blob(20)))]);
+        let writer_a = Connection::open(&database_a).unwrap();
+        writer_a.pragma_update(None, "journal_mode", "WAL").unwrap();
+        writer_a
+            .execute(
+                "UPDATE gen_metadata SET data = ?1 WHERE idx = 1",
+                params![blob(10)],
+            )
+            .unwrap();
+        let scan = || {
+            AntigravityScanner {
+                home: dir.path().to_path_buf(),
+                checkpoint_path: Some(checkpoint_path.clone()),
+            }
+            .scan(30, timestamp as f64 + 60.0, &pricing(), &CancelToken::new())
+        };
+
+        let initial = scan();
+        assert!(!initial.has_read_failures);
+        assert_eq!(initial.scan.unwrap().series.daily[0].total_tokens, 30);
+        let original_a = DatabaseRevision::read(&database_a).unwrap();
+
+        writer_a
+            .execute(
+                "UPDATE gen_metadata SET data = ?1 WHERE idx = 1",
+                params![malformed_oversized_blob()],
+            )
+            .unwrap();
+        Connection::open(&database_b)
+            .unwrap()
+            .execute(
+                "UPDATE gen_metadata SET data = ?1 WHERE idx = 1",
+                params![blob(40)],
+            )
+            .unwrap();
+        let damaged_a = DatabaseRevision::read(&database_a).unwrap();
+        let damaged = scan();
+        assert!(damaged.has_read_failures);
+        assert_eq!(damaged.scan.unwrap().series.daily[0].total_tokens, 50);
+
+        let checkpoint = Checkpoint::open(checkpoint_path.clone());
+        assert_eq!(
+            checkpoint.read(&database_a, original_a).unwrap()[0].input_tokens,
+            10
+        );
+        assert!(checkpoint.read(&database_a, damaged_a).is_none());
+        let current_b = DatabaseRevision::read(&database_b).unwrap();
+        assert_eq!(
+            checkpoint.read(&database_b, current_b).unwrap()[0].input_tokens,
+            40
+        );
+        drop(checkpoint);
+
+        AntigravityScanner::unload_caches();
+        let reread = scan();
+        assert!(reread.has_read_failures);
+        assert_eq!(reread.scan.unwrap().series.daily[0].total_tokens, 50);
+
+        writer_a
+            .execute(
+                "UPDATE gen_metadata SET data = ?1 WHERE idx = 1",
+                params![blob(60)],
+            )
+            .unwrap();
+        let repaired = scan();
+        assert!(!repaired.has_read_failures);
+        assert_eq!(repaired.scan.unwrap().series.daily[0].total_tokens, 100);
+        let repaired_a = DatabaseRevision::read(&database_a).unwrap();
+        assert_eq!(
+            Checkpoint::open(checkpoint_path)
+                .read(&database_a, repaired_a)
+                .unwrap()[0]
+                .input_tokens,
+            60
+        );
+        AntigravityScanner::unload_caches();
+    }
+
+    #[test]
+    fn first_incomplete_scan_keeps_fresh_sibling_without_bad_checkpoint() {
+        AntigravityScanner::unload_caches();
+        let dir = TempDir::new().unwrap();
+        let conversations = dir.path().join(".gemini/antigravity/conversations");
+        fs::create_dir_all(&conversations).unwrap();
+        let bad = conversations.join("bad.db");
+        let good = conversations.join("good.db");
+        let checkpoint_path = dir
+            .path()
+            .join("engine-cache/antigravity/conversations.sqlite3");
+        let timestamp = 1_800_000_000u64;
+        seed(&bad, &[(1, Some(malformed_oversized_blob()))]);
+        seed(
+            &good,
+            &[(
+                1,
+                Some(proto::encode_generation_blob(
+                    "gemini-2.5-flash",
+                    11,
+                    0,
+                    0,
+                    0,
+                    timestamp,
+                )),
+            )],
+        );
+
+        let result = AntigravityScanner {
+            home: dir.path().to_path_buf(),
+            checkpoint_path: Some(checkpoint_path.clone()),
+        }
+        .scan(30, timestamp as f64 + 60.0, &pricing(), &CancelToken::new());
+        assert!(result.has_read_failures);
+        assert_eq!(result.scan.unwrap().series.daily[0].total_tokens, 11);
+        let bad_revision = DatabaseRevision::read(&bad).unwrap();
+        assert!(Checkpoint::open(checkpoint_path)
+            .read(&bad, bad_revision)
+            .is_none());
+        AntigravityScanner::unload_caches();
+    }
+
+    #[test]
+    fn t3_acp_steps_supplement_generation_rows_without_double_counting() {
+        AntigravityScanner::unload_caches();
+        let dir = TempDir::new().unwrap();
+        let native = dir.path().join(".gemini/antigravity/conversations");
+        let t3 = dir
+            .path()
+            .join(roots::T3_PROFILES_ROOT_SUBPATH)
+            .join("instance/antigravity-acp/conversations");
+        fs::create_dir_all(&native).unwrap();
+        fs::create_dir_all(&t3).unwrap();
+        let timestamp = 1_800_000_000u64;
+        let native_db = native.join("session.db");
+        let acp_db = t3.join("session.db");
+        seed_acp_shape(&native_db, timestamp);
+        let checkpoint_path = dir.path().join("usage-accounting/antigravity.sqlite3");
+        let scan = || {
+            AntigravityScanner {
+                home: dir.path().to_path_buf(),
+                checkpoint_path: Some(checkpoint_path.clone()),
+            }
+            .scan(30, timestamp as f64 + 60.0, &pricing(), &CancelToken::new())
+        };
+
+        let native_only = scan().scan.expect("native scan");
+        assert_eq!(native_only.series.daily[0].total_tokens, 15);
+        seed_acp_shape(&acp_db, timestamp);
+        AntigravityScanner::unload_caches();
+        let combined_result = scan();
+        assert!(!combined_result.has_read_failures);
+        let combined = combined_result.scan.expect("combined scan");
+        assert_eq!(combined.series.daily[0].total_tokens, 60);
+        let unknown_tokens: i64 = combined
+            .model_usage
+            .as_ref()
+            .expect("model usage")
+            .daily
+            .iter()
+            .flat_map(|day| day.models.iter())
+            .filter(|model| model.model == GenerationEvent::UNKNOWN_MODEL)
+            .map(|model| model.total_tokens)
+            .sum();
+        assert_eq!(unknown_tokens, 30);
+        let revision = DatabaseRevision {
+            acp_steps: true,
+            ..DatabaseRevision::read(&acp_db).unwrap()
+        };
+        let events = Checkpoint::open(checkpoint_path.clone())
+            .read(&fs::canonicalize(&acp_db).unwrap(), revision)
+            .expect("ACP checkpoint");
+        assert_eq!(events.len(), 2);
+        assert!(events
+            .iter()
+            .any(|event| event.input_tokens == 10 && event.output_tokens == 5));
+        assert!(events.iter().any(|event| {
+            event.input_tokens == 20
+                && event.output_tokens == 10
+                && event.model == GenerationEvent::UNKNOWN_MODEL
+        }));
+        AntigravityScanner::unload_caches();
+        assert_eq!(scan().scan.expect("warm scan"), combined);
+
+        Connection::open(&acp_db)
+            .unwrap()
+            .execute(
+                "INSERT INTO gen_metadata (idx, data) VALUES (2, ?1)",
+                params![generation_with_bot("bot-2", 25, 10, timestamp)],
+            )
+            .unwrap();
+        let authoritative = scan().scan.expect("authoritative scan");
+        assert_eq!(authoritative.series.daily[0].total_tokens, 65);
+        assert!(authoritative.unknown_models_by_day.is_empty());
+        let refreshed_revision = DatabaseRevision {
+            acp_steps: true,
+            ..DatabaseRevision::read(&acp_db).unwrap()
+        };
+        let refreshed = Checkpoint::open(checkpoint_path)
+            .read(&fs::canonicalize(&acp_db).unwrap(), refreshed_revision)
+            .expect("refreshed ACP checkpoint");
+        assert_eq!(refreshed.len(), 2);
+        assert!(refreshed
+            .iter()
+            .any(|event| event.input_tokens == 25 && event.output_tokens == 10));
+        AntigravityScanner::unload_caches();
+    }
+
+    #[test]
+    fn acp_conflicting_or_unresolved_mirrors_do_not_overcount() {
+        AntigravityScanner::unload_caches();
+        let dir = TempDir::new().unwrap();
+        let timestamp = 1_800_000_000u64;
+        let t3_root = dir.path().join(roots::T3_PROFILES_ROOT_SUBPATH);
+
+        let conflict_dir = t3_root.join("conflict/antigravity-acp/conversations");
+        fs::create_dir_all(&conflict_dir).unwrap();
+        let conflict_db = conflict_dir.join("session.db");
+        seed(
+            &conflict_db,
+            &[(1, Some(generation_with_bot("bot-1", 7, 0, timestamp)))],
+        );
+        let conflict = Connection::open(&conflict_db).unwrap();
+        seed_steps(
+            &conflict,
+            &[
+                (10, acp_step("bot-2", "uuid-2", 20, 10, timestamp)),
+                (11, acp_step("bot-2", "uuid-2", 21, 10, timestamp)),
+            ],
+        );
+
+        let unresolved_dir = t3_root.join("unresolved/antigravity-acp/conversations");
+        fs::create_dir_all(&unresolved_dir).unwrap();
+        let unresolved_db = unresolved_dir.join("session.db");
+        seed(
+            &unresolved_db,
+            &[(
+                1,
+                Some(proto::encode_generation_blob(
+                    "gemini-2.5-flash",
+                    0,
+                    5,
+                    0,
+                    0,
+                    timestamp,
+                )),
+            )],
+        );
+        let unresolved = Connection::open(&unresolved_db).unwrap();
+        seed_steps(
+            &unresolved,
+            &[
+                (10, acp_step("bot-4", "uuid-4", 20, 10, timestamp)),
+                (11, acp_step("bot-4", "uuid-4", 20, 10, timestamp)),
+            ],
+        );
+
+        let result = AntigravityScanner::with_home(dir.path().to_path_buf()).scan(
+            30,
+            timestamp as f64 + 60.0,
+            &pricing(),
+            &CancelToken::new(),
+        );
+        assert!(!result.has_read_failures);
+        assert_eq!(result.scan.unwrap().series.daily[0].total_tokens, 12);
+        AntigravityScanner::unload_caches();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn explicit_t3_acp_classification_wins_a_native_hard_link_alias() {
+        AntigravityScanner::unload_caches();
+        let dir = TempDir::new().unwrap();
+        let native = dir.path().join(".gemini/antigravity/conversations");
+        let t3 = dir
+            .path()
+            .join(roots::T3_PROFILES_ROOT_SUBPATH)
+            .join("instance/antigravity-acp/conversations");
+        fs::create_dir_all(&native).unwrap();
+        fs::create_dir_all(&t3).unwrap();
+        let timestamp = 1_800_000_000u64;
+        let acp_db = t3.join("session.db");
+        let native_alias = native.join("alias.db");
+        seed_acp_shape(&acp_db, timestamp);
+        fs::hard_link(&acp_db, &native_alias).unwrap();
+
+        let result = AntigravityScanner::with_home(dir.path().to_path_buf()).scan(
+            30,
+            timestamp as f64 + 60.0,
+            &pricing(),
+            &CancelToken::new(),
+        );
+        assert!(!result.has_read_failures);
+        assert_eq!(result.scan.unwrap().series.daily[0].total_tokens, 45);
         AntigravityScanner::unload_caches();
     }
 

@@ -15,9 +15,9 @@ impl GenerationEvent {
     pub const UNKNOWN_MODEL: &'static str = "Unknown Antigravity Model";
 }
 
-enum WireValue {
+enum WireValue<'a> {
     Varint(u64),
-    Bytes(Vec<u8>),
+    Bytes(&'a [u8]),
 }
 
 #[derive(Debug, PartialEq, Eq, Hash)]
@@ -26,7 +26,7 @@ pub(crate) struct StepIdentity {
     pub(crate) bot_id: Option<String>,
 }
 
-fn unique_field(number: u32, bytes: &[u8]) -> Option<Option<WireValue>> {
+fn unique_field(number: u32, bytes: &[u8]) -> Option<Option<WireValue<'_>>> {
     let mut offset = 0;
     let mut found = None;
     while offset < bytes.len() {
@@ -42,7 +42,7 @@ fn unique_field(number: u32, bytes: &[u8]) -> Option<Option<WireValue>> {
     Some(found)
 }
 
-fn unique_bytes(number: u32, bytes: &[u8]) -> Option<Option<Vec<u8>>> {
+fn unique_bytes(number: u32, bytes: &[u8]) -> Option<Option<&[u8]>> {
     match unique_field(number, bytes)? {
         Some(WireValue::Bytes(value)) => Some(Some(value)),
         Some(WireValue::Varint(_)) => None,
@@ -53,8 +53,8 @@ fn unique_bytes(number: u32, bytes: &[u8]) -> Option<Option<Vec<u8>>> {
 fn identifier(number: u32, bytes: &[u8]) -> Option<Option<String>> {
     match unique_bytes(number, bytes)? {
         Some(raw) => {
-            let value = String::from_utf8(raw).ok()?;
-            (!value.trim().is_empty()).then_some(Some(value))
+            let value = std::str::from_utf8(raw).ok()?;
+            (!value.trim().is_empty()).then(|| Some(value.to_owned()))
         }
         None => Some(None),
     }
@@ -62,20 +62,20 @@ fn identifier(number: u32, bytes: &[u8]) -> Option<Option<String>> {
 
 pub(crate) fn generation_identity(blob: &[u8]) -> Option<StepIdentity> {
     let wrapped = unique_bytes(1, blob)??;
-    let usage = unique_bytes(4, &wrapped)??;
+    let usage = unique_bytes(4, wrapped)??;
     Some(StepIdentity {
         uuid: identifier(4, blob)?,
-        bot_id: identifier(7, &usage)?,
+        bot_id: identifier(7, usage)?,
     })
 }
 
 pub(crate) fn step_identity_timestamp(blob: &[u8]) -> Option<(StepIdentity, i64)> {
     let bot_id = match unique_bytes(9, blob)? {
-        Some(usage) => identifier(7, &usage)?,
+        Some(usage) => identifier(7, usage)?,
         None => None,
     };
     let timestamp = unique_bytes(1, blob)??;
-    let Some(WireValue::Varint(timestamp)) = unique_field(1, &timestamp)? else {
+    let Some(WireValue::Varint(timestamp)) = unique_field(1, timestamp)? else {
         return None;
     };
     let timestamp = i64::try_from(timestamp).ok().filter(|&v| v > 0)?;
@@ -86,6 +86,42 @@ pub(crate) fn step_identity_timestamp(blob: &[u8]) -> Option<(StepIdentity, i64)
         },
         timestamp,
     ))
+}
+
+/// Decode the token lanes of a primary ACP step whose timestamp and identity were already
+/// validated. This source is deliberately stricter than the generation decoder: duplicate or
+/// wrongly typed accounting fields reject the row rather than guessing a partial lane.
+pub(crate) fn primary_acp_step_event(
+    blob: &[u8],
+    timestamp_seconds: i64,
+) -> Option<GenerationEvent> {
+    let usage = unique_bytes(9, blob)??;
+    let count = |field| match unique_field(field, usage)? {
+        Some(WireValue::Varint(value)) => i64::try_from(value).ok(),
+        Some(WireValue::Bytes(_)) => None,
+        None => Some(0),
+    };
+    let input_tokens = count(1)?.checked_add(count(2)?)?;
+    let output_tokens = count(3)?;
+    let cache_read_tokens = count(5)?;
+    let total = input_tokens
+        .checked_add(output_tokens)?
+        .checked_add(cache_read_tokens)?;
+    if !(1..=1_000_000_000_000_000).contains(&total) {
+        return None;
+    }
+    let model = unique_bytes(24, blob)
+        .flatten()
+        .and_then(|details| identifier(12, details).flatten())
+        .map(|name| name.trim().to_owned())
+        .unwrap_or_else(|| GenerationEvent::UNKNOWN_MODEL.to_owned());
+    Some(GenerationEvent {
+        model,
+        input_tokens,
+        output_tokens,
+        cache_read_tokens,
+        timestamp_seconds,
+    })
 }
 
 /// Protobuf unsigned varint. At most 10 bytes; the 10th payload nibble must be 0 or 1.
@@ -112,7 +148,7 @@ pub fn decode_varint(bytes: &[u8], offset: usize) -> Option<(u64, usize)> {
     None
 }
 
-fn field(requested: u32, bytes: &[u8]) -> Option<WireValue> {
+fn field(requested: u32, bytes: &[u8]) -> Option<WireValue<'_>> {
     let mut offset = 0;
     while offset < bytes.len() {
         let (number, value, end) = wire_field(bytes, offset, requested)?;
@@ -128,7 +164,7 @@ fn wire_field(
     bytes: &[u8],
     offset: usize,
     requested: u32,
-) -> Option<(u32, Option<WireValue>, usize)> {
+) -> Option<(u32, Option<WireValue<'_>>, usize)> {
     let (tag, next) = decode_varint(bytes, offset)?;
     let number = u32::try_from(tag >> 3).ok()?;
     if number == 0 {
@@ -151,7 +187,7 @@ fn wire_field(
             let count = usize::try_from(len).ok()?;
             let end = start + count;
             (
-                (number == requested).then(|| WireValue::Bytes(bytes[start..end].to_vec())),
+                (number == requested).then(|| WireValue::Bytes(&bytes[start..end])),
                 end,
             )
         }
@@ -167,7 +203,7 @@ fn wire_field(
     Some((number, value, end))
 }
 
-fn bytes_field(number: u32, bytes: &[u8]) -> Option<Vec<u8>> {
+fn bytes_field(number: u32, bytes: &[u8]) -> Option<&[u8]> {
     match field(number, bytes)? {
         WireValue::Bytes(value) => Some(value),
         WireValue::Varint(_) => None,
@@ -188,26 +224,26 @@ pub(crate) fn generation_event_with_timestamp(
     fallback: impl FnOnce() -> Option<i64>,
 ) -> Option<GenerationEvent> {
     let wrapped = bytes_field(1, blob)?;
-    let decoded_model = bytes_field(19, &wrapped).and_then(|raw| String::from_utf8(raw).ok());
-    let model = decoded_model
-        .map(|s| s.trim().to_string())
+    let model = bytes_field(19, wrapped)
+        .and_then(|raw| std::str::from_utf8(raw).ok())
+        .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| GenerationEvent::UNKNOWN_MODEL.to_string());
+        .unwrap_or(GenerationEvent::UNKNOWN_MODEL);
 
-    let usage = bytes_field(4, &wrapped)?;
-    let system_prompt = i64::try_from(varint_field(1, &usage).unwrap_or(0)).ok()?;
-    let input = i64::try_from(varint_field(2, &usage).unwrap_or(0)).ok()?;
-    let output = i64::try_from(varint_field(3, &usage).unwrap_or(0)).ok()?;
-    let cache_read = i64::try_from(varint_field(5, &usage).unwrap_or(0)).ok()?;
+    let usage = bytes_field(4, wrapped)?;
+    let system_prompt = i64::try_from(varint_field(1, usage).unwrap_or(0)).ok()?;
+    let input = i64::try_from(varint_field(2, usage).unwrap_or(0)).ok()?;
+    let output = i64::try_from(varint_field(3, usage).unwrap_or(0)).ok()?;
+    let cache_read = i64::try_from(varint_field(5, usage).unwrap_or(0)).ok()?;
     let billable_input = system_prompt.checked_add(input)?;
     if billable_input == 0 && output == 0 && cache_read == 0 {
         return None;
     }
 
-    let timestamp_seconds = embedded_timestamp(&wrapped).or_else(fallback)?;
+    let timestamp_seconds = embedded_timestamp(wrapped).or_else(fallback)?;
 
     Some(GenerationEvent {
-        model,
+        model: model.to_owned(),
         input_tokens: billable_input,
         output_tokens: output,
         cache_read_tokens: cache_read,
@@ -217,8 +253,8 @@ pub(crate) fn generation_event_with_timestamp(
 
 fn embedded_timestamp(wrapped: &[u8]) -> Option<i64> {
     let timing = bytes_field(9, wrapped)?;
-    let wall = bytes_field(4, &timing)?;
-    i64::try_from(varint_field(1, &wall)?)
+    let wall = bytes_field(4, timing)?;
+    i64::try_from(varint_field(1, wall)?)
         .ok()
         .filter(|&v| v > 0)
 }

@@ -37,6 +37,22 @@ final class WidgetDataStore {
     @ObservationIgnored private var currencyPrecisions: [String: Int] = [:]
     private let registry: WidgetRegistry
     private let providersByID: [String: ProviderRuntime]
+
+    /// The display name of a registered provider, used by presentation-layer account pooling
+    /// to label sibling cards without re-reading the registry.
+    func displayName(for providerID: String) -> String? {
+        providersByID[providerID]?.provider.displayName
+    }
+
+    func codexReloginHome(for providerID: String) -> String? {
+        (providersByID[providerID] as? CodexProvider)?.reloginHome
+    }
+
+    func codexReloginCredentialScope(for id: String) -> (home: String, expectedIdentity: String?, allowKeychain: Bool)? {
+        guard let provider = providersByID[id] as? CodexProvider, let home = provider.reloginHome else { return nil }
+        let keychainHomes = provider.rawConfig["keychainAuthHomes"] as? [String] ?? []
+        return (home, provider.expectedIdentityKey, provider.allowsKeychainFallback || keychainHomes.contains(home))
+    }
     private let cache: ProviderSnapshotCache
     private let defaults: UserDefaults
     /// Whether a provider is currently enabled. Injected so the store consults the single
@@ -268,6 +284,7 @@ final class WidgetDataStore {
     /// it for its live "Next update in …" countdown. Fold-only and early cache-hit passes do not
     /// advance it, so they cannot make the meter countdown appear fresh while the quota schedule is due.
     var lastQuotaRefreshAt: Date?
+    private(set) var scheduledQuotaInterval = RefreshSetting.quotaInterval
     /// Monotonic time a provider actually attempted a live quota refresh. Early panel/trigger passes
     /// that only hit cache must not move the scheduler's deadline or claim the meters were refreshed.
     @ObservationIgnored private(set) var lastLiveQuotaRefreshUptime: TimeInterval?
@@ -276,6 +293,12 @@ final class WidgetDataStore {
     /// selected provider was skipped/backed off. Early cache-hit passes must not call this.
     func markQuotaRefreshCheckCompleted(at date: Date = Date()) {
         lastQuotaRefreshAt = date
+    }
+
+    func setScheduledQuotaInterval(_ interval: TimeInterval) {
+        if scheduledQuotaInterval != interval {
+            scheduledQuotaInterval = interval
+        }
     }
     /// Latest refresh error per provider (e.g. "Not logged in. Run `codex` to authenticate."). It is
     /// cleared when the work that failed succeeds again. The dashboard renders it as a warning
@@ -362,20 +385,6 @@ final class WidgetDataStore {
         await RustEngine.unloadCaches()
         // Callers relieve the malloc zone at the end of the chain so one free-list walk covers
         // every unload in the cycle.
-    }
-
-    /// Releases Freebuff's derived accounting caches on every refresh cycle, below the memory budget.
-    ///
-    /// An active session rewrites its database receipts continuously, so the desktop scan re-derives
-    /// its turn cache every history pass whether or not the cache was retained — measured at ~18 s
-    /// per cycle both warm and cold. Retaining the derived turns between cycles therefore pays their
-    /// memory (tens of MB) without saving any rescan work; releasing them each cycle returns those
-    /// pages while the cheap-to-rebuild provider caches (Antigravity's ~8 MB index and friends) stay
-    /// warm under the soft budget.
-    func unloadFreebuffAccountingCacheForMemoryPressure() async {
-        if let freebuff = providersByID["freebuff"] as? FreebuffProvider {
-            await freebuff.unloadLocalAccountingCachesForMemoryPressure()
-        }
     }
 
     init(
@@ -580,7 +589,7 @@ final class WidgetDataStore {
     }
 
     /// Log/batch-key label per scope. Distinct keys matter: a `.localAccounting` batch in flight
-    /// must not absorb a panel-open `.full` request (it refreshes only the ledger-consuming
+    /// must not absorb a `.full` request (it refreshes only the ledger-consuming
     /// families), and vice versa a `.full` batch legitimately subsumes a concurrent wake pass.
     /// The two panel phases get their own keys too, so a phase-1 meters batch can never join (or
     /// be joined by) a phase-2 fold batch.
@@ -617,7 +626,7 @@ final class WidgetDataStore {
         // The panel fold phase only needs providers whose snapshot carries local accounting (the
         // history exporters). Pure-API providers such as OpenRouter have no local fold;
         // suppressing their quota fetch would just re-stamp an unchanged snapshot, and running
-        // them here would double every panel-open API call (phase 1 already fetched their meters).
+        // them here would double the API calls phase 1 already made.
         if ProviderRefreshContext.scope == .panelAccounting {
             providerIDs = providerIDs.filter {
                 registry.historyDescriptorsByProvider[$0] != nil
@@ -648,7 +657,7 @@ final class WidgetDataStore {
         // exactly as if batching never ran.
         //
         // Members whose snapshot cache is TTL-fresh are left out of the child entirely — they hit
-        // the cache inside performRefresh as usual, so a panel-open pass within the window pays
+        // the cache inside performRefresh as usual, so a full pass within the window pays
         // nothing. Members the pass forces or bypassed always fold (their cache is ignored anyway).
         var prefetchedFoldSnapshots: [String: ProviderSnapshot] = [:]
         var prefetchedFoldIdentityKeys: [String: String] = [:]
@@ -827,7 +836,7 @@ final class WidgetDataStore {
         let backedOff = outcomes.count { $0 == .backedOff }
         let inFlight = outcomes.count { $0 == .inFlight }
         // Fold-only and cache-hit batches do not advance the quota timer or the popover countdown.
-        // In particular, a panel-open or accepted-trigger meter pass just before TTL expiry must
+        // In particular, a meter pass just before TTL expiry must
         // not buy another full interval without making a live quota attempt.
         if !ProviderRefreshContext.scope.suppressesLiveQuota, attemptedLiveQuota {
             lastQuotaRefreshAt = Date()
@@ -891,7 +900,7 @@ final class WidgetDataStore {
 
     /// Picks the provider IDs a refresh pass should hit. `.full` and `.panelMeters` refresh every
     /// enabled provider (pinned first so the panel paints the strip quickly); `.panelMeters` is
-    /// the panel-open meters phase and must not be narrowed to pinned providers, or the
+    /// the dashboard-wide meters phase and must not be narrowed to pinned providers, or the
     /// dashboard's unpinned cards would wait for phase 2 to show meters. `.menuBar` only refreshes
     /// providers that power pinned strip meters, plus providers with visible bounded metrics when
     /// quota notifications are enabled. `.localAccounting` refreshes only the providers that fold
@@ -1393,7 +1402,7 @@ final class WidgetDataStore {
         guard let provider = providersByID[providerID] else { return .skipped }
         // Skip if an in-flight refresh already owns this provider (e.g. the background timer racing the
         // first popover open), so we never fire duplicate network calls for the same provider.
-        // Forced refreshes (panel open / manual Refresh) must not bail: wait for incompatible in-flight
+        // Forced refreshes must not bail: wait for incompatible in-flight
         // work, then run the caller's requested scope. A forced panel-meter retry is the exception when
         // only fold-only work is active: meters skip local accounting and folds skip live quota, so this
         // uses the same safe overlap as an ordinary due meter pass. Otherwise a menuBar tick in flight at
@@ -1754,13 +1763,6 @@ final class WidgetDataStore {
         }
         AppLog.info(.refresh, "\(providerID) ok (\(durationMs)ms)")
         onRefreshOutcome?(providerID, .refreshed, nil, force)
-        // Local-log providers can allocate large parse arrays. Their bounded warm caches remain in
-        // place below the process budget and are released when that budget is crossed.
-        if Self.isHeavyLocalLogProvider(providerID) {
-            await PersistentJSONLScanCaches.unloadAfterHeavyProvider(providerID: providerID)
-        } else if isOverSoftMemoryLimit() {
-            await PersistentJSONLScanCaches.unloadAfterHeavyProvider(providerID: providerID)
-        }
         return .refreshed
     }
 
@@ -2353,11 +2355,6 @@ final class WidgetDataStore {
         mergedHistoryCacheDayKey = nil
     }
 
-    private static func isHeavyLocalLogProvider(_ providerID: String) -> Bool {
-        let family = ProviderAccountID.family(of: providerID)
-        return heavyLocalLogProviders.contains(family) || heavyLocalLogProviders.contains(providerID)
-    }
-
     /// The provider's latest refresh error, or `nil` when its last refresh succeeded.
     func errorMessage(for providerID: String) -> String? {
         providerErrors[providerID]
@@ -2367,6 +2364,10 @@ final class WidgetDataStore {
     /// provider-specific empty-state presentation; the localized message remains the user-facing copy.
     func errorCategory(for providerID: String) -> ErrorCategory? {
         providerFailureStates[providerID]?.values.max { $0.order < $1.order }?.category
+    }
+
+    func codexLiveQuotaError(for providerID: String) -> String? {
+        providerFailureStates[providerID]?[.liveQuota]?.message
     }
 
     /// A soft, non-blocking notice from the provider's latest *successful* snapshot (e.g. Claude's

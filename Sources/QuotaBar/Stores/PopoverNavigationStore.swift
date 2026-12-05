@@ -10,7 +10,7 @@ enum PopoverScreen: Hashable, Sendable {
     case settings
 
     /// Left-to-right order for the popover's horizontal screen-switch slide: the dashboard is home on
-    /// the left, then the read-only Usage History and Generation Speed reports, then Customize and Settings.
+    /// the left, then the read-only Usage History and Token Speed reports, then Customize and Settings.
     /// The slide reads its direction from these ranks — a higher-ranked target enters from the
     /// trailing edge, a lower one from the leading edge.
     var slideRank: Int {

@@ -7,21 +7,33 @@ Antigravity already keeps on your Mac.
 
 Google's [Antigravity terms](https://antigravity.google/terms/) (section 6) and
 [FAQ](https://antigravity.google/docs/faq/) do not allow third-party apps to use Antigravity's
-Google sign-in, call its internal quota service, or wrap the `agy` CLI. There is no official
-read-only quota API. So public QuotaBar builds — every download and every normal build — read
-**only** local conversation history:
+Google sign-in or call its internal quota service. Since Antigravity CLI 1.5.22 there is an official,
+read-only way to see limits: `agy usage --json`. Public QuotaBar builds — every download and every
+normal build — use only that command and local conversation history:
 
 | Metric | Meaning |
 |---|---|
+| Session / Weekly | The Gemini pool's 5-hour and weekly limits, from `agy usage --json` |
+| Claude / Claude Weekly | The Claude & GPT pool's 5-hour and weekly limits |
 | Usage Trend | Daily token usage from local Antigravity conversations |
 | Today / Yesterday / Last 30 Days | Local token usage and estimated API-equivalent spend |
 
-Public builds never read Antigravity's Keychain login, never refresh Google tokens, never look for
-Antigravity's local language server, and never contact Google. Setup detection only checks whether a
-conversation database exists. If none exists yet you'll see *No Antigravity usage found yet.* For live
-limits, use Antigravity's own usage screen.
+How the limits are read:
 
-The session and weekly limit meters described below exist only in private builds that the owner
+- QuotaBar runs **your own installed `agy`** exactly as you would in Terminal. `agy` reads its own
+  sign-in; QuotaBar never reads, copies, or refreshes it, and never contacts Google itself.
+- `agy` is looked for on your `PATH` and in the usual install folders. If it isn't installed, the card
+  shows local history only and the limit rows stay hidden.
+- Each `agy` launch is heavy, so a result is reused for 10 minutes. A manual refresh can read again
+  after 1 minute. Automatic updates are turned off for these runs.
+- If `agy` isn't signed in, or is older than 1.5.22, the card says so. Other failures keep the last
+  known limits and say they may be out of date.
+
+Public builds never read Antigravity's Keychain login, never refresh Google tokens, never look for
+Antigravity's local language server, and never wrap any other `agy` command. Setup detection only
+checks whether a conversation database or an `agy` executable exists; it never launches `agy`.
+
+The private-build sources described below (language server, Cloud Code) exist only in builds the owner
 compiles for personal use with `QUOTABAR_GOOGLE_PRIVATE_ACCESS=1 ./script/build_and_run.sh`. That
 flag is refused for release builds, so it can never ship.
 
@@ -29,7 +41,7 @@ The Rust engine reads local conversation history in both builds. The public arch
 with the optional Google access feature disabled. Token Speed uses the same local history
 sources and neither requests Google quota nor needs a Google login.
 
-## Limit meters (private builds only)
+## Limit meters
 
 Antigravity has two shared quota pools, and each pool has two windows — a rolling 5-hour window and a weekly window:
 
@@ -104,6 +116,11 @@ QuotaBar matches their UUIDs and bot IDs even when row numbers differ. Repeated 
 when they agree on the local calendar day; conflicting days stay incomplete. Records without either
 ID can still use the legacy row-number match. Undated records never become today's usage on launch.
 If a store supplies neither embedded dates nor usable step dates, its dated totals stay unavailable.
+Native stores use measured generation rows only. Explicit T3 ACP stores can additionally count dated
+primary steps whose token lanes exist only in step metadata, after removing mirrors represented by a
+measured generation row; conflicting or unresolved mirrors stay out rather than being double-counted.
+Durable checkpoints also record whether the source was classified as T3 ACP, so a native alias cannot
+reuse ACP rows and an ACP store cannot reuse generation-only rows.
 
 Today, Yesterday, Last 30 Days, and Usage Trend combine recent local usage. Usage History retains up
 to ten years. Quota meters come from Google's API, so they can show activity even when this Mac has
@@ -111,50 +128,47 @@ no matching local records. A quota request failure still allows local history to
 the error alongside it. Meter-only refreshes keep history's separate freshness stamp and warning;
 opening the panel or Usage History recomputes carried or stale history.
 
-Unchanged stores reuse cached totals. Changed stores verify old generation and step metadata with
-compact SQLite digests, then decode appended rows. Older SQLite builds use bounded verification
-batches. Historical edits, changed date matches, and time-zone changes rebuild the affected totals.
-Step-date indexes share a 64 MB in-memory budget; an index that exceeds the remaining budget evicts
-its whole database cache, and macOS memory pressure clears those database caches together so usage
-rows and their dates are rebuilt as one unit. QuotaBar also keeps private, per-database accounting
-checkpoints on this Mac so a missing source's last measured tokens survive memory pressure and restarts.
-The checkpoints contain model names, token counts, and timestamps, not conversation content.
+The Rust history scanner keeps a bounded in-memory cache of parsed accounting events and durable
+per-database checkpoints in `usage-accounting/antigravity.sqlite3` inside QuotaBar's Application
+Support folder, outside the disposable engine cache. The checkpoints contain measured model names,
+token counters, and timestamps, not conversation content. QuotaBar reuses retained, unchanged
+sources without reopening them, and every scan prices the measured tokens with the current price
+list. Only complete readings are written to memory or durable checkpoints; an incomplete reading
+never replaces a good checkpoint. The older engine-cache format could omit oversized tokens, so
+QuotaBar deliberately leaves that old file untouched and performs a one-time rescan into the new
+format to correct the undercount. After that rescan, saved rows survive memory and disk cache
+eviction.
 
 The transcript logs don't include token accounting, so they aren't used. QuotaBar opens Antigravity
 databases in SQLite read-only mode and never retries with read-write access; SQLite may still use WAL
-sidecars while reading. Each bounded batch accounts for both generation data and step metadata before
-hex expansion. When a client root or database disappears from discovery, its last-good rows remain in the aggregate while
-readable stores continue updating. A completed scan of a readable database with no in-window usage
-clears old history; an empty directory listing alone does not, because it can race database rotation.
-Missing or unpriced models aren't assigned an invented price. Large generation records use SQLite's
-read-only incremental BLOB API to project accounting fields while skipping conversation payloads.
-Reads are capped at 512 KiB and the projected envelope at 64 KiB; ordinary batch limits stay the same.
-Unchanged projections reuse cached totals. Changed sources replay projected rows so same-size edits
-cannot retain stale accounting. Records that exceed these bounds or cannot be projected stay
-incomplete with a warning. When a row has a timestamp, QuotaBar marks its day as a lower bound; when its timestamp or contents cannot be
-trusted, measured rows remain visible as partial lower bounds and the provider shows a warning. If a
-scan finds no measured rows, QuotaBar keeps the last visible history and still surfaces the warning.
-Rows without a trustworthy timestamp are excluded from dated totals and keep an incomplete-history
-warning until the source can be dated. Read failures remain visible alongside that warning. A missing
-source's checkpoint remains a lower bound until the source returns; its events are re-priced using the
-current price list. If the time zone changes while a source with step dates is missing, its checkpoint is
-withheld until the source returns because some date matches may become ambiguous. Sources lost before a
-checkpoint was first saved cannot be recovered from the combined history alone.
-If a checkpoint cannot be read or written, or one source's checkpoint exceeds 64 MiB, QuotaBar keeps
-the previous history and shows a warning until the checkpoint can be updated.
-An unreadable database uses its last-good cached rows when available and marks the combined result
-partial; readable sibling stores continue updating. If no database can be read and there is no cached
-result, the previous visible history is retained. Cached rows from a temporarily unreadable source recover
-when it becomes readable again, and future-dated rows recover once their timestamps become plausible.
-Malformed or oversized records remain partial until corrected or until they age out of the history window.
+sidecars while reading. Large generation records use SQLite's read-only incremental BLOB API to
+project accounting fields while skipping conversation payloads. Reads are capped at 512 KiB and the
+projected envelope at 64 KiB; ordinary batch limits stay the same. Valid projected rows are counted
+normally. Records that exceed these bounds or cannot be projected are skipped, mark that source
+incomplete, and produce a warning rather than a silent undercount.
+
+While the same physical database file is temporarily unreadable or has incomplete oversized records,
+QuotaBar may use that file's last-good checkpointed measurements and marks the combined result as
+potentially incomplete. Readable sibling stores continue updating. This fallback is tied to the
+same observed file identity: it is not carried to a replacement or rotated file, and a complete
+discovery that finds the source removed deletes its checkpoint. Recovery after confirmed deletion
+or rotation is not guaranteed, and sources lost before their first complete checkpoint cannot be
+recovered. If no current or checkpointed result is available, the provider keeps its previous visible
+history as last known where possible. Missing or unpriced models aren't assigned an invented price.
+Rows without a trustworthy timestamp are excluded from dated totals rather than guessed.
 
 ## Troubleshooting
 
 - **"No Antigravity usage found yet"** — public builds count tokens only from local conversation
   history, and none was found. Use Antigravity (the app, IDE, `agy`, or T3 Code) on this Mac, then
   refresh.
-- **Where are the Session and Weekly meters?** — public builds don't show them, because reading them
-  needs Antigravity's Google sign-in, which Google's terms don't allow third-party apps to use.
+- **Where are the Session and Weekly meters?** — public builds read them from `agy usage --json`.
+  Install the Antigravity CLI (1.5.22 or newer), sign in with `agy`, then refresh.
+- **"Sign in to the Antigravity CLI (agy) to see limits."** — run `agy` once and sign in.
+- **"Update the Antigravity CLI (agy) to 1.5.22 or newer to see limits."** — your `agy` predates the
+  `usage` command.
+- **"Antigravity limits could not be read. Last known values are shown."** — `agy` failed or timed out.
+  QuotaBar tries again on the next 10-minute read.
 - **"Start Antigravity or run `agy`…"** — sign in to the Antigravity app (or run `agy`) so a usable token exists, then refresh.
 - **"Couldn't read Antigravity credentials…"** — unlock Keychain or sign in to Antigravity again. QuotaBar will not use its cached access token until the current login can be verified.
 - **"Antigravity needs permission to read its Keychain item"** — use the Antigravity card's **Refresh** action and approve the macOS Keychain prompt. Local history can still refresh without this permission.
@@ -163,8 +177,8 @@ Malformed or oversized records remain partial until corrected or until they age 
 - **"Google rejected QuotaBar's Antigravity OAuth client configuration"** — Google returned `invalid_client` while exchanging the refresh token. This is an app-side client configuration issue, not an expired Antigravity sign-in; update QuotaBar and try again.
 - **The weekly meters show "No data"** — your Antigravity build doesn't expose the quota-summary endpoint yet (only newer builds do). The 5-hour meters still work from the older endpoints; updating Antigravity brings the weekly meters back.
 - **A meter shows "No data"** — that pool/window wasn't in the latest complete response (some tiers only report certain windows). Incomplete responses keep the prior value and mark it stale until a complete response arrives.
-- **Spend or usage history shows "No data"** — none of the discovered Antigravity stores has usable generation records in the current 30-day window. The quota meters can still show usage because they come from Google's API; token counts need local generation records. Open Usage History to see older retained records, or run an Antigravity app, IDE, or `agy` session on this Mac and refresh.
-- **Some usage is missing** — QuotaBar keeps last-good rows from a cached database or client root that disappears from discovery while readable stores continue updating. A root-discovery or unreadable-database failure preserves the last complete history. Check Settings → Copy Log Path for a read warning, restore access, and refresh.
+- **Spend or usage history shows "No data"** — none of the discovered Antigravity stores has usable generation or ACP step records in the current 30-day window. The quota meters can still show usage because they come from Google's API. Open Usage History to see older retained records, or run an Antigravity session on this Mac and refresh.
+- **Some usage is missing** — a store may be temporarily unreadable or contain records that cannot be projected within the bounded reader. QuotaBar can include last-good measurements only for the same database file while readable stores continue updating; it does not recover confirmed deletions or rotations. Check Settings → Copy Log Path for a read warning, restore access or repair the store, and refresh.
 - **Where did the Gemini Pro and Flash meters go?** — merged: both models draw from the one shared Gemini pool, which is now the single Session meter.
 - **Quotas look full after heavy use** — the 5-hour windows reset on a rolling basis and the weekly windows once a week; the reset time is shown on each meter.
 

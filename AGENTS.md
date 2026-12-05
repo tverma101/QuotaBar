@@ -31,10 +31,12 @@ hand with `./script/build_and_run.sh build`.
     needs a QuotaBar-owned EdDSA key and appcast. See `docs/releasing.md`.
 - iCloud Sync is inert: its container must be registered in the owner's Apple Developer team first.
   Do not treat the Settings section as a working feature.
-- **Public builds follow Google's Antigravity and Gemini terms.** They read only local Antigravity
-  conversation history. Never add a public-build path that reads Antigravity/Gemini/`agy` logins,
-  refreshes Google tokens, probes Antigravity's language server, wraps `agy`, reads Google browser
-  cookies, or calls Cloud Code, Google OAuth, or gemini.google.com. Such access belongs only behind
+- **Public builds follow Google's Antigravity and Gemini terms.** They read local Antigravity
+  conversation history, plus limits from one official command: the user's own installed
+  `agy usage --json`, run as-is (no copied credentials, no custom home, at most every 10 minutes in the
+  background). Never add any other public-build path that reads Antigravity/Gemini/`agy` logins,
+  refreshes Google tokens, probes Antigravity's language server, wraps other `agy` commands, reads
+  Google browser cookies, or calls Cloud Code, Google OAuth, or gemini.google.com. Such access belongs only behind
   `QUOTABAR_GOOGLE_PRIVATE_ACCESS` (`GoogleTermsPolicy` / `AntigravityQuotaAccess` on macOS,
   `google_terms.rs` on Windows), which release builds refuse. See `docs/providers/antigravity.md`.
 

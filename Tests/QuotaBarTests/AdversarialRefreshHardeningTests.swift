@@ -89,7 +89,7 @@ final class AdversarialRefreshHardeningTests: XCTestCase {
         XCTAssertEqual(afterFirst.fullParses, 1)
 
         // Routine post-cycle unload must NOT clear router items (that forced full reparse on open).
-        await PersistentJSONLScanCaches.unloadAfterRefreshCycle()
+        await PersistentJSONLScanCaches.unloadAfterRefreshCycle(underMemoryPressure: false)
 
         let handle = try FileHandle(forWritingTo: ledger)
         try handle.seekToEnd()

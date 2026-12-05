@@ -4,7 +4,7 @@ QuotaBar can optionally redeem banked **Codex rate-limit reset credits**, five m
 
 ## Enable
 
-Settings → Usage Display → **Auto-Use Expiring Codex Resets** (off by default). Settings shows how many verified Codex accounts are monitored and whether any need attention.
+Settings → Codex Accounts → **Auto-Use Expiring Resets** (off by default). Settings shows how many verified Codex accounts are monitored and whether any need attention.
 The Codex reset-credit detail also shows whether auto-use is off, checking, monitoring, or needs attention, and the next attempt time when a credit is scheduled. Reset All Settings turns auto-use off without erasing the saved idempotency ledger.
 
 ## Behavior

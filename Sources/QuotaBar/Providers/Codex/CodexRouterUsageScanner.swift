@@ -205,15 +205,10 @@ actor CodexRouterUsageScanner {
         CodexRouterAggregateIndex.shared.clear(path: url.path)
     }
 
-    /// Keep the hot parsed index while the panel is active, then release it when hidden or under
-    /// pressure. The durable cache lets the next scan hydrate rows without parsing JSON again.
+    /// Release the hot parsed index under memory pressure. The durable cache lets the next scan
+    /// hydrate rows without parsing JSON again.
     static func unloadSharedParsedItems() async {
         await sharedScanner.unloadResidentItems()
-    }
-
-    static func resumeSharedParsedItems() async {
-        // The menu-bar path no longer keeps the parsed ledger resident. Hydrating it here put the
-        // whole event index back in RAM on every panel open.
     }
 
     /// Test hook: append-only parse counters for the shared router ledger path.

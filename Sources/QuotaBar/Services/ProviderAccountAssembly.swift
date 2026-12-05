@@ -27,6 +27,7 @@ struct CodexAccountCard: Equatable, Sendable {
     /// that shared home with per-file attribution via `session_meta.creator_account_id`, keeping
     /// this account's own rollouts and (for the default-anchored card) unattributed ones.
     var attributionSharedHome: String? = nil
+    var keychainAuthHomes: [String] = []
 }
 
 struct ProviderAccountDiscovery: Sendable {
@@ -175,6 +176,10 @@ struct ProviderAccountAssembly {
         discoveredRouterHomes: [String]? = nil
     ) -> ProviderAccountDiscovery {
         let homeDirectory = observer.homeDirectory()
+        var seenRegisteredHomes: Set<String> = []
+        let registeredHomes = registeredCodexHomes.compactMap {
+            CodexAccountRegistrationStore.normalizedHome($0, homeDirectory: homeDirectory)
+        }.filter { seenRegisteredHomes.insert($0).inserted }
         let defaultOutcomes: [ProviderAccountDiscovery.FamilyOutcome] = [
             families.contains("claude")
                 ? .init(family: "claude", outcome: observer.observeClaude())
@@ -191,7 +196,7 @@ struct ProviderAccountAssembly {
         let configuredHomes = families.contains("codex")
             ? configuredCodexHomes(
                 environment: observer.environment,
-                registeredHomes: registeredCodexHomes,
+                registeredHomes: registeredHomes,
                 homeDirectory: homeDirectory,
                 discoveredRouterHomes: routerHomes
             )
@@ -205,7 +210,7 @@ struct ProviderAccountAssembly {
             ProviderAccountDiscovery.ConfiguredCodexOutcome(
                 home: home,
                 isOrcaManaged: isOrcaManagedCodexHome(home, environment: observer.environment),
-                outcome: observer.observeCodex(home: home)
+                outcome: observer.observeCodex(home: home, allowScopedKeychain: registeredHomes.contains(home))
             )
         }
 
@@ -248,7 +253,7 @@ struct ProviderAccountAssembly {
         )
         return ProviderAccountDiscovery(
             families: families,
-            registeredCodexHomes: registeredCodexHomes,
+            registeredCodexHomes: registeredHomes,
             configuredCodexHomes: configuredHomes,
             defaultOutcomes: defaultOutcomes,
             configuredCodexOutcomes: configuredOutcomes,
@@ -413,7 +418,22 @@ struct ProviderAccountAssembly {
 
         var codexCards: [CodexAccountCard] = []
         if !configuredCodexHomes.isEmpty {
-            let observedCodex = observations.filter { $0.family == "codex" }
+            var observedCodex = observations.filter { $0.family == "codex" }
+            for item in discovery.configuredCodexOutcomes where discovery.registeredCodexHomes.contains(item.home) {
+                if case .resolved = item.outcome { continue }
+                let matching = records.filter { record in
+                    record.family == "codex" && !record.removedTombstone && record.sources.contains {
+                        $0.kind == .configuredHome && $0.anchor == item.home
+                    }
+                }
+                guard matching.count == 1, let record = matching.first else { continue }
+                let source = ProviderAccountSource(kind: .configuredHome, anchor: item.home, holdsDefaultSource: false)
+                if let index = observedCodex.firstIndex(where: { $0.identityKey == record.identityKey }) {
+                    if !observedCodex[index].sources.contains(source) { observedCodex[index].sources.append(source) }
+                } else {
+                    observedCodex.append(.init(family: "codex", identityKey: record.identityKey, label: record.label, sources: [source]))
+                }
+            }
             let allowsUnattributedPiUsage = records.count {
                 $0.family == "codex" && !$0.removedTombstone
             } == 1
@@ -443,6 +463,7 @@ struct ProviderAccountAssembly {
                 let logHomes = observation.sources.compactMap { entry -> String? in
                     guard let anchor = entry.anchor?.nilIfEmpty else { return nil }
                     return discovery.normalizedCodexHomesByAnchor[anchor]
+                        ?? (discovery.registeredCodexHomes.contains(anchor) ? anchor : nil)
                 }.filter { candidate in
                     // With 2+ router account homes, shared ~/.codex mixes both accounts' rollouts.
                     // The default-anchored card keeps it anyway: the scanner re-filters by
@@ -479,7 +500,8 @@ struct ProviderAccountAssembly {
                     displayName: label.map { "Codex — \($0)" } ?? "Codex — \(record.id == "codex" ? "Account" : String(record.id.suffix(8)))",
                     allowsKeychainFallback: source.holdsDefaultSource,
                     allowsUnattributedPiUsage: allowsUnattributedPiUsage,
-                    attributionSharedHome: attributionSharedHome
+                    attributionSharedHome: attributionSharedHome,
+                    keychainAuthHomes: authHomes.filter { discovery.registeredCodexHomes.contains($0) }
                 ))
             }
             if !codexCards.isEmpty {

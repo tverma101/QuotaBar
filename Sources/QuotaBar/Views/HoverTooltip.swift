@@ -146,14 +146,15 @@ private struct HoverTooltipModifier: ViewModifier {
             .onContinuousHover { phase in
                 switch phase {
                 case .active:
-                    isHovering = true
+                    guard !HoverTooltips.isScrolling else { return }
+                    if !isHovering { isHovering = true }
                     syncPresenter()
                 case .ended:
                     // Always exit, regardless of `resolved`: if the text went nil/empty while hovered,
                     // a guarded-out `.ended` would leave this target in the presenter and its tooltip
                     // would linger.
                     isHovering = false
-                    TooltipPresenter.shared.exit(id: id)
+                    TooltipPresenter.existing?.exit(id: id)
                 }
             }
             // Text can change while the cursor sits still (e.g. a meter tooltip refreshing to a no-tip
@@ -164,18 +165,18 @@ private struct HoverTooltipModifier: ViewModifier {
             // clear our entry here too or the panel could linger.
             .onDisappear {
                 isHovering = false
-                TooltipPresenter.shared.exit(id: id)
+                TooltipPresenter.existing?.exit(id: id)
             }
     }
 
     /// Reflect the current hover state into the presenter: show this target's text while hovered, drop
     /// it when there's no text. A no-op when not hovered (so a text change off-hover does nothing).
     private func syncPresenter() {
-        guard isHovering else { return }
+        guard isHovering, !HoverTooltips.isScrolling else { return }
         if let resolved {
             TooltipPresenter.shared.enter(id: id, text: resolved, depth: depth, anchor: anchor)
         } else {
-            TooltipPresenter.shared.exit(id: id)
+            TooltipPresenter.existing?.exit(id: id)
         }
     }
 }
@@ -212,27 +213,28 @@ private struct DeferredHoverTooltipModifier: ViewModifier {
                 .onContinuousHover { phase in
                     switch phase {
                     case .active:
-                        isHovering = true
+                        guard !HoverTooltips.isScrolling else { return }
+                        if !isHovering { isHovering = true }
                         syncPresenter(resolved)
                     case .ended:
                         isHovering = false
-                        TooltipPresenter.shared.exit(id: id)
+                        TooltipPresenter.existing?.exit(id: id)
                     }
                 }
                 .onChange(of: resolved) { _, new in syncPresenter(new) }
                 .onDisappear {
                     isHovering = false
-                    TooltipPresenter.shared.exit(id: id)
+                    TooltipPresenter.existing?.exit(id: id)
                 }
         }
     }
 
     private func syncPresenter(_ resolved: String?) {
-        guard isHovering else { return }
+        guard isHovering, !HoverTooltips.isScrolling else { return }
         if let resolved {
             TooltipPresenter.shared.enter(id: id, text: resolved, depth: depth, anchor: anchor)
         } else {
-            TooltipPresenter.shared.exit(id: id)
+            TooltipPresenter.existing?.exit(id: id)
         }
     }
 }
@@ -241,7 +243,14 @@ private struct DeferredHoverTooltipModifier: ViewModifier {
 /// every entry point is a SwiftUI hover callback (already on the main actor) and it only touches AppKit.
 @MainActor
 private final class TooltipPresenter {
-    static let shared = TooltipPresenter()
+    private(set) static var existing: TooltipPresenter?
+
+    static var shared: TooltipPresenter {
+        if let existing { return existing }
+        let presenter = TooltipPresenter()
+        existing = presenter
+        return presenter
+    }
 
     private struct Target {
         let text: String
@@ -317,6 +326,8 @@ private final class TooltipPresenter {
     }
 
     func enter(id: UUID, text: String, depth: Int, anchor: TooltipAnchor) {
+        if let existing = active[id], existing.text == text, existing.depth == depth,
+           existing.anchor === anchor { return }
         active[id] = Target(text: text, depth: depth, anchor: anchor)
         refresh()
     }
@@ -473,7 +484,15 @@ private final class TooltipPresenter {
 /// closes — `TooltipPresenter` is private.
 @MainActor
 enum HoverTooltips {
-    static func dismissAll() { TooltipPresenter.shared.dismissAll() }
+    private(set) static var isScrolling = false
+
+    static func dismissAll() { TooltipPresenter.existing?.dismissAll() }
+
+    static func setScrolling(_ scrolling: Bool) {
+        guard isScrolling != scrolling else { return }
+        isScrolling = scrolling
+        if scrolling { dismissAll() }
+    }
 }
 
 /// Never becomes key or main, so showing it can't pull focus and dismiss the transient popover.

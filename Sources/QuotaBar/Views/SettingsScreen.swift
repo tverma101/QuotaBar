@@ -22,7 +22,6 @@ struct SettingsScreen: View {
     @AppStorage(ReduceAnimationsSetting.key) private var reduceAnimations = ReduceAnimationsSetting.fallback
     @AppStorage(LogLevelSetting.key) private var logLevel = LogLevelSetting.fallback
     @AppStorage(AccountNamePrivacySetting.key) private var blurAccountNames = AccountNamePrivacySetting.defaultValue
-    @AppStorage(CodexAutoResetCoordinator.enabledKey) private var autoRedeemCodexResets = false
     /// Surfaced under the Advanced rows when copying the path or revealing the file fails.
     @State private var logActionError: String?
     /// macOS notification authorization for QuotaBar, surfaced in the Notifications section so a
@@ -53,18 +52,20 @@ struct SettingsScreen: View {
     private var content: some View {
         // Same section rhythm as the dashboard and Customize (all read the density setting).
         VStack(alignment: .leading, spacing: density.sectionSpacing) {
+            // Everyday options first, then accounts and data, then tools and troubleshooting.
             generalSection
-            CodexAccountsSettingsSection(
-                accounts: container.codexAccounts,
-                registration: container.codexAccountRegistration
-            )
-            ICloudSyncSettingsSection(sync: container.iCloudSync)
             appearanceSection
             usageDisplaySection
             SpendPeriodSettingsSection()
-            SnoozeSettingsSection(snooze: container.snooze)
             notificationsSection
+            SnoozeSettingsSection(snooze: container.snooze)
+            CodexAccountsSettingsSection(
+                accounts: container.codexAccounts,
+                registration: container.codexAccountRegistration,
+                autoReset: container.codexAutoReset
+            )
             privacySection
+            ICloudSyncSettingsSection(sync: container.iCloudSync)
             commandLineSection
             advancedSection
             // Mirror of the Customize cross-link — the layout controls live on the other screen.
@@ -101,11 +102,11 @@ struct SettingsScreen: View {
             // The dashboard's cross-provider Total Spend card; at least one enabled spend-capable
             // provider must exist, so this toggle can't conjure it up alone.
             row("Show Total Spend") {
-                Toggle("", isOn: $showTotalSpend)
+                Toggle("Show Total Spend", isOn: $showTotalSpend)
                     .settingsSwitchStyle()
             }
             row("Launch at Login") {
-                Toggle("", isOn: Binding(
+                Toggle("Launch at Login", isOn: Binding(
                     get: { launchAtLogin.isEnabled },
                     set: { launchAtLogin.update(to: $0) }
                 ))
@@ -128,30 +129,30 @@ struct SettingsScreen: View {
         @Bindable var transparency = container.transparency
         return section("Appearance") {
             row("Icon Style") {
-                picker($layout.menuBarStyle, options: MenuBarStyle.allCases, label: \.label)
+                picker("Icon Style", $layout.menuBarStyle, options: MenuBarStyle.allCases, label: \.label)
             }
             row("Theme") {
-                picker($appearance, options: AppearanceSetting.allCases, label: \.label)
+                picker("Theme", $appearance, options: AppearanceSetting.allCases, label: \.label)
                     // NSApp-level so the popover panel restyles too (it ignores preferredColorScheme).
                     .onChange(of: appearance) {
                         AppearanceSetting.applyCurrent()
                     }
             }
             row("Density") {
-                picker($density, options: DensitySetting.allCases, label: \.label)
+                picker("Density", $density, options: DensitySetting.allCases, label: \.label)
             }
             row("Reduce Animations") {
-                Toggle("", isOn: $reduceAnimations)
+                Toggle("Reduce Animations", isOn: $reduceAnimations)
                     .settingsSwitchStyle()
             }
             row("Time Format") {
-                picker($timeFormat, options: TimeFormatSetting.allCases, label: \.label)
+                picker("Time Format", $timeFormat, options: TimeFormatSetting.allCases, label: \.label)
             }
             // Translucent popover the proper way (behind-window vibrancy, text stays legible). It
             // yields to the system accessibility settings, and to the party easter egg while that's
             // running (the egg drives the look) — either way, see the paused notice below.
             row("Increase Transparency") {
-                Toggle("", isOn: $transparency.increaseTransparency)
+                Toggle("Increase Transparency", isOn: $transparency.increaseTransparency)
                     .settingsSwitchStyle()
                     // Party mode owns the look while it's active, so disable (dim) the toggle to show
                     // it has no effect right now — its stored value resumes once the egg is exited.
@@ -171,11 +172,11 @@ struct SettingsScreen: View {
             // Party Mode off from there clears Drunk Mode too (4 → base).
             if transparency.secretCodeActive {
                 row("Party Mode") {
-                    Toggle("", isOn: $transparency.partyModeActive)
+                    Toggle("Party Mode", isOn: $transparency.partyModeActive)
                         .settingsSwitchStyle()
                 }
                 row("Drunk Mode") {
-                    Toggle("", isOn: $transparency.drunkMode)
+                    Toggle("Drunk Mode", isOn: $transparency.drunkMode)
                         .settingsSwitchStyle()
                 }
                 // The egg yields to the accessibility flags too: when one is on the panel stays
@@ -191,38 +192,15 @@ struct SettingsScreen: View {
         @Bindable var store = container.dataStore
         return section("Usage Display") {
             row("Show Usage As") {
-                picker($store.meterStyle, options: WidgetDisplayMode.allCases, label: \.label)
+                picker("Show Usage As", $store.meterStyle, options: WidgetDisplayMode.allCases, label: \.label)
             }
             row("Reset Times") {
-                picker($store.resetDisplayMode, options: ResetDisplayMode.allCases, label: \.label)
-            }
-            row("Auto-Use Expiring Codex Resets") {
-                Toggle("", isOn: $autoRedeemCodexResets)
-                    .settingsSwitchStyle()
-                    .onChange(of: autoRedeemCodexResets) { _, _ in
-                        container.codexAutoReset.restart()
-                    }
-            }
-            Text("When enabled, use an available Codex reset 5 minutes before expiry, on each connected account. Requires QuotaBar to be running and the Mac awake.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 12)
-            if autoRedeemCodexResets {
-                Text("Monitoring \(container.codexAutoReset.monitoredAccountCount) verified Codex account(s).")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 12)
-            }
-            if autoRedeemCodexResets && container.codexAutoReset.attentionAccountCount > 0 {
-                Text("Auto-use needs attention on \(container.codexAutoReset.attentionAccountCount) Codex account(s). Open the account's reset-credit detail for its current status.")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                    .padding(.horizontal, 12)
+                picker("Reset Times", $store.resetDisplayMode, options: ResetDisplayMode.allCases, label: \.label)
             }
             // Off (default) leaves pacing on yellow and red only. On also surfaces projection
             // and the even-pace tick on blue rows.
             row("Always Show Pacing") {
-                Toggle("", isOn: $store.alwaysShowPacing)
+                Toggle("Always Show Pacing", isOn: $store.alwaysShowPacing)
                     .settingsSwitchStyle()
                     .hoverTooltip("Show how you're pacing on every metric, not just ones near their limit")
             }
@@ -233,7 +211,7 @@ struct SettingsScreen: View {
         @Bindable var privacy = container.privacy
         return section("Privacy") {
             row("Hide From Screen Share") {
-                Toggle("", isOn: $privacy.hideUsageWhileScreenSharing)
+                Toggle("Hide From Screen Share", isOn: $privacy.hideUsageWhileScreenSharing)
                     .settingsSwitchStyle()
             }
             Text("While your screen is shared or recorded, the menu bar shows “QuotaBar” instead of your usage.")
@@ -243,7 +221,7 @@ struct SettingsScreen: View {
                 .padding(.bottom, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
             row("Blur Account Names") {
-                Toggle("", isOn: $blurAccountNames)
+                Toggle("Blur Account Names", isOn: $blurAccountNames)
                     .settingsSwitchStyle()
             }
             Text("Account names on managed account cards (“Claude — Acme Corp”) stay blurred until you tap them. Turn off to always show account names. Applies to the dashboard, history, share cards, and menus in the popover.")
@@ -256,7 +234,7 @@ struct SettingsScreen: View {
                 Text("Help make QuotaBar better by sharing anonymous usage analytics")
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Toggle("", isOn: Binding(
+                Toggle("Share Anonymous Analytics", isOn: Binding(
                     get: { container.telemetry.isEnabled },
                     set: { container.telemetry.setEnabled($0) }
                 ))
@@ -328,7 +306,7 @@ struct SettingsScreen: View {
                 .foregroundStyle(.secondary)
                 .hoverTooltip(milestone.tooltip)
             Spacer(minLength: 8)
-            Toggle("", isOn: isOn)
+            Toggle(milestone.settingLabel, isOn: isOn)
                 .settingsSwitchStyle()
         }
         .padding(.horizontal, 12)
@@ -416,7 +394,7 @@ struct SettingsScreen: View {
     private var advancedSection: some View {
         section("Advanced") {
             row("Log Level") {
-                picker($logLevel, options: LogLevelSetting.allCases, label: \.label)
+                picker("Log Level", $logLevel, options: LogLevelSetting.allCases, label: \.label)
                     .onChange(of: logLevel) {
                         // Apply the new floor to the file sink immediately, then record the transition.
                         AppLog.reloadLevel()
@@ -527,11 +505,12 @@ struct SettingsScreen: View {
     /// A trailing popup picker that hugs its selection — segmented controls don't fit the 320pt
     /// popover once options have real words in them.
     private func picker<Value: Hashable>(
+        _ title: String,
         _ selection: Binding<Value>,
         options: [Value],
         label: @escaping (Value) -> String
     ) -> some View {
-        Picker("", selection: selection) {
+        Picker(title, selection: selection) {
             ForEach(options, id: \.self) { option in
                 Text(label(option)).tag(option)
             }

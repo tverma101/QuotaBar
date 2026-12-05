@@ -18,14 +18,6 @@ The script builds a signed app bundle under `dist/` and launches it in place —
 own settings and keychain and never disturbs a released QuotaBar. It ships no update feed, so it never
 checks for updates.
 
-By default, `verify` launches a separate development bundle from `dist/` and never replaces anything
-in `/Applications`. The dev bundle uses `com.tverma101.quotabar.dev`, so it keeps its own settings
-and Keychain entries.
-
-Use `./script/build_and_run.sh install` to replace and relaunch `/Applications/QuotaBar.app` with the
-production identity (`com.tverma101.quotabar`). This is a manual local install: it doesn't require a
-release tag or enable automatic updates.
-
 ## Stream logs
 
 To watch the app's logs live while you reproduce an issue:

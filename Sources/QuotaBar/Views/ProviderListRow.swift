@@ -45,7 +45,7 @@ struct ProviderListRow<Handle: View>: View {
             .contentShape(Rectangle())
             .onTapGesture { onOpen() }
 
-            Toggle("", isOn: Binding(get: { isEnabled }, set: { onToggle($0) }))
+            Toggle("Show \(provider.displayName)", isOn: Binding(get: { isEnabled }, set: { onToggle($0) }))
                 .settingsSwitchStyle()
 
             Button(action: onOpen) {

@@ -6,12 +6,11 @@ import Foundation
 ///
 /// Design constraints (efficiency architecture):
 /// - Does **not** reparse the ledger itself — only signals `RefreshWakeSignal`.
-/// - Panel-open turns post immediately (spend tiles refresh within ~1s of a routed turn).
-///   Closed-panel turns post too, but rate-limited to one per `BackgroundRefreshTrigger.minimumPassInterval`
-///   seconds: the loop answers them with a paced `localAccounting` pass (local folds only, no live
-///   quota API re-reads), so a turn storm cannot burn ChatGPT Session/Weekly API calls for icons
-///   nobody is looking at. Events inside the cooldown coalesce into one trailing wake at the next
-///   allowed time, so the final append is caught even if no later event arrives.
+/// - Ledger turns post through one visibility-independent gate (one wake per
+///   `BackgroundRefreshTrigger.minimumPassInterval` seconds): the loop answers them with a paced
+///   `localAccounting` pass (local folds only, no live quota API re-reads), so a turn storm cannot
+///   burn CPU or ChatGPT Session/Weekly API calls. Events inside the cooldown coalesce into one
+///   trailing wake at the next allowed time, so the final append is caught even if no later event arrives.
 /// - Debounces write storms (~1s) so a multi-tool turn does not enqueue a refresh per line.
 /// - Uses `DispatchSource` vnode watches (cheap, no polling). Recreates the source after rename
 ///   rotate so a truncated/replaced ledger is not silently ignored.
@@ -24,19 +23,16 @@ final class CodexRouterLedgerWatcher: @unchecked Sendable {
 
     private let queue = DispatchQueue(label: "QuotaBar.CodexRouterLedgerWatcher")
     private let ledgerPaths: @Sendable () -> [String]
-    private let isPanelOpen: @Sendable () -> Bool
     private let center: NotificationCenter
     private let debounceNanoseconds: UInt64
     /// Mutated only on `queue` (the debounce/tap handlers run there).
-    private var closedPanelWakeGate: BackgroundRefreshGate
-    private var panelOpenWakeGate: BackgroundRefreshGate
+    private var wakeGate: BackgroundRefreshGate
 
     private typealias SourceRecord = (source: DispatchSourceFileSystemObject, descriptor: Int32)
     private var fileSources: [String: SourceRecord] = [:]
     private var directorySources: [String: SourceRecord] = [:]
     private var debounceWorkItem: DispatchWorkItem?
-    private var trailingClosedPanelWakeWorkItem: DispatchWorkItem?
-    private var trailingPanelOpenWakeWorkItem: DispatchWorkItem?
+    private var trailingWakeWorkItem: DispatchWorkItem?
     private var started = false
     /// Standardized ledger path → size when last armed/observed (directory-wake filter).
     private var lastLedgerSizes: [String: UInt64] = [:]
@@ -45,15 +41,9 @@ final class CodexRouterLedgerWatcher: @unchecked Sendable {
 
     init(
         ledgerPaths: (@Sendable () -> [String])? = nil,
-        isPanelOpen: @escaping @Sendable () -> Bool,
         center: NotificationCenter = .default,
         debounceNanoseconds: UInt64 = 1_000_000_000,
-        closedPanelWakeGate: BackgroundRefreshGate = BackgroundRefreshGate(
-            minimumInterval: BackgroundRefreshTrigger.minimumPassInterval
-        ),
-        panelOpenWakeGate: BackgroundRefreshGate = BackgroundRefreshGate(
-            minimumInterval: 10.0
-        )
+        wakeGate: BackgroundRefreshGate = .init()
     ) {
         self.ledgerPaths = ledgerPaths ?? {
             CodexRouterUsageScanner.defaultLedgerPaths(
@@ -61,11 +51,9 @@ final class CodexRouterLedgerWatcher: @unchecked Sendable {
                 homeDirectory: FileManager.default.homeDirectoryForCurrentUser
             )
         }
-        self.isPanelOpen = isPanelOpen
         self.center = center
         self.debounceNanoseconds = debounceNanoseconds
-        self.closedPanelWakeGate = closedPanelWakeGate
-        self.panelOpenWakeGate = panelOpenWakeGate
+        self.wakeGate = wakeGate
     }
 
     func start() {
@@ -94,10 +82,8 @@ final class CodexRouterLedgerWatcher: @unchecked Sendable {
                 self.teardownSources()
                 self.debounceWorkItem?.cancel()
                 self.debounceWorkItem = nil
-                self.trailingClosedPanelWakeWorkItem?.cancel()
-                self.trailingClosedPanelWakeWorkItem = nil
-                self.trailingPanelOpenWakeWorkItem?.cancel()
-                self.trailingPanelOpenWakeWorkItem = nil
+                self.trailingWakeWorkItem?.cancel()
+                self.trailingWakeWorkItem = nil
             }
         }
     }
@@ -109,8 +95,7 @@ final class CodexRouterLedgerWatcher: @unchecked Sendable {
     deinit {
         teardownSources()
         debounceWorkItem?.cancel()
-        trailingClosedPanelWakeWorkItem?.cancel()
-        trailingPanelOpenWakeWorkItem?.cancel()
+        trailingWakeWorkItem?.cancel()
     }
 
     private func installSources() {
@@ -293,53 +278,27 @@ final class CodexRouterLedgerWatcher: @unchecked Sendable {
     }
 
     private func postIfWorthy() {
-        // Panel-open wakes have a 10s cooldown to prevent streaming agents from pinning CPU at 100%.
-        // Closed-panel wakes pass the 15s background gate. In both cases, a rejected event schedules
-        // a trailing wake at the next allowed time, ensuring no final append is lost.
+        // A rejected event schedules one trailing wake at the next allowed time, ensuring no final
+        // append is lost. The gate is deliberately independent of panel visibility.
+        guard started else { return }
         let now = Date()
-        if isPanelOpen() {
-            trailingClosedPanelWakeWorkItem?.cancel()
-            trailingClosedPanelWakeWorkItem = nil
-            guard panelOpenWakeGate.shouldAccept(at: now) else {
-                scheduleTrailingPanelOpenWake(after: panelOpenWakeGate.delayUntilNextAcceptance(at: now))
-                return
-            }
-            trailingPanelOpenWakeWorkItem?.cancel()
-            trailingPanelOpenWakeWorkItem = nil
-            center.post(name: Self.didChangeNotification, object: nil)
+        guard wakeGate.shouldAccept(at: now) else {
+            scheduleTrailingWake(after: wakeGate.delayUntilNextAcceptance(at: now))
             return
         }
-
-        trailingPanelOpenWakeWorkItem?.cancel()
-        trailingPanelOpenWakeWorkItem = nil
-        guard closedPanelWakeGate.shouldAccept(at: now) else {
-            scheduleTrailingClosedPanelWake(after: closedPanelWakeGate.delayUntilNextAcceptance(at: now))
-            return
-        }
-        trailingClosedPanelWakeWorkItem?.cancel()
-        trailingClosedPanelWakeWorkItem = nil
+        trailingWakeWorkItem?.cancel()
+        trailingWakeWorkItem = nil
         center.post(name: Self.didChangeNotification, object: nil)
     }
 
-    private func scheduleTrailingPanelOpenWake(after delay: TimeInterval) {
-        guard trailingPanelOpenWakeWorkItem == nil else { return }
+    private func scheduleTrailingWake(after delay: TimeInterval) {
+        guard trailingWakeWorkItem == nil else { return }
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            self.trailingPanelOpenWakeWorkItem = nil
+            self.trailingWakeWorkItem = nil
             self.postIfWorthy()
         }
-        trailingPanelOpenWakeWorkItem = work
-        queue.asyncAfter(deadline: .now() + max(0, delay), execute: work)
-    }
-
-    private func scheduleTrailingClosedPanelWake(after delay: TimeInterval) {
-        guard trailingClosedPanelWakeWorkItem == nil else { return }
-        let work = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            self.trailingClosedPanelWakeWorkItem = nil
-            self.postIfWorthy()
-        }
-        trailingClosedPanelWakeWorkItem = work
+        trailingWakeWorkItem = work
         queue.asyncAfter(deadline: .now() + max(0, delay), execute: work)
     }
 

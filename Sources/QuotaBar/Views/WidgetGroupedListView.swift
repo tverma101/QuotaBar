@@ -15,12 +15,20 @@ struct WidgetGroupedListView: View {
 
     @State private var frameStore = ReorderFrameStore()
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
+    @AppStorage(CodexAccountPool.settingKey) private var combinesCodexAccounts = true
 
     var body: some View {
+        // Several Codex accounts fold into the first Codex card; the other accounts' cards hide.
+        let codexPool = CodexAccountPool.poolIDs(in: groups.map(\.provider.id), enabled: combinesCodexAccounts)
+        let pooledSiblingIDs = Set(codexPool.dropFirst())
+        let poolNames = codexPool.isEmpty ? [:] : Dictionary(
+            groups.map { ($0.provider.id, $0.provider.displayName) }, uniquingKeysWith: { first, _ in first })
         LazyVStack(alignment: .leading, spacing: density.sectionSpacing) {
-            ForEach(groups) { group in
+            ForEach(groups.filter { !pooledSiblingIDs.contains($0.provider.id) }) { group in
                 ProviderSectionView(
                     group: group,
+                    codexPoolIDs: group.provider.id == codexPool.first ? codexPool : [],
+                    poolDisplayNames: poolNames,
                     reorderSpaceName: reorderSpaceName,
                     reorderLift: $reorderLift,
                     frameStore: frameStore
@@ -38,19 +46,23 @@ struct WidgetGroupedListView: View {
 /// reveals the header's copy button, and the id of the metric row being dragged. When that state
 /// lived on the whole list, every hover crossing re-evaluated every provider's rows; scoped here it
 /// invalidates only this one section.
-private struct ProviderSectionView: View {
+struct ProviderSectionView: View {
     @Environment(ProviderEnablementStore.self) private var enablement
-    @Environment(LayoutStore.self) private var layout
-    @Environment(WidgetDataStore.self) private var dataStore
+    @Environment(LayoutStore.self) var layout
+    @Environment(WidgetDataStore.self) var dataStore
     @Environment(PopoverTransparencyStore.self) private var transparency: PopoverTransparencyStore?
     @Environment(\.colorScheme) private var colorScheme
     let group: ProviderGroup
+    /// Set on the host Codex card when several accounts are pooled (host first); empty otherwise.
+    var codexPoolIDs: [String] = []
+    var poolDisplayNames: [String: String] = [:]
     let reorderSpaceName: String
     @Binding var reorderLift: ReorderLift?
     let frameStore: ReorderFrameStore
 
     @State private var isCardHovered = false
     @State private var activeMetricID: String?
+    @State private var isPoolExpanded = true
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
 
     var body: some View {
@@ -58,11 +70,13 @@ private struct ProviderSectionView: View {
         // the same rows again, so the first visible row could build `WidgetData` three times during
         // the panel's initial mount. One resolution now drives both the visibility decision and the
         // rendered card.
-        let resolved = resolveRows()
+        let pooled = codexPoolIDs.isEmpty ? [] : CodexAccountPool.accounts(
+            poolIDs: codexPoolIDs, displayNames: poolDisplayNames, dataStore: dataStore)
+        let resolved = resolveRows(suppressPooledRows: !pooled.isEmpty)
         let headerInfo = dataStore.providerHeaderInfo[group.provider.id]
             ?? dataStore.headerInfo(for: group.provider.id)
         let showSection = ProviderSectionVisibility.shouldRender(
-            hasVisibleMetric: resolved.hasVisibleRow,
+            hasVisibleMetric: resolved.hasVisibleRow || !pooled.isEmpty,
             hasPlan: headerInfo.plan != nil,
             hasNotice: headerInfo.warningMessage != nil,
             isRefreshing: dataStore.refreshingProviderIDs.contains(group.provider.id),
@@ -70,7 +84,7 @@ private struct ProviderSectionView: View {
         )
         Group {
             if showSection {
-                sectionBody(resolved)
+                sectionBody(resolved, pooled: pooled)
             }
         }
         // A section that hides mid-hover still owns the flag observer — otherwise a panel close
@@ -80,15 +94,16 @@ private struct ProviderSectionView: View {
         }
     }
 
-    private func sectionBody(_ resolved: ResolvedCard) -> some View {
+    private func sectionBody(_ resolved: ResolvedCard, pooled: [PooledAccountQuota]) -> some View {
         VStack(alignment: .leading, spacing: density.headerToCardSpacing) {
             header
-            if resolved.hasVisibleRow {
+            if resolved.hasVisibleRow || !pooled.isEmpty {
                 card(
                     cardRows: resolved.cardRows,
                     condensedIDs: resolved.condensedIDs,
                     providerID: group.provider.id,
-                    isExpanded: layout.isProviderExpanded(group.provider.id)
+                    isExpanded: layout.isProviderExpanded(group.provider.id),
+                    pooled: pooled
                 )
             }
         }
@@ -100,9 +115,13 @@ private struct ProviderSectionView: View {
     private var header: some View {
         let headerInfo = dataStore.providerHeaderInfo[group.provider.id]
             ?? dataStore.headerInfo(for: group.provider.id)
+        // A pooled card speaks for every Codex account, so it reads "Codex" and leaves plans to the legend.
+        let isPooled = !codexPoolIDs.isEmpty
         return ProviderSectionHeader(
-            provider: group.provider,
-            plan: headerInfo.plan,
+            provider: isPooled
+                ? Provider(id: group.provider.id, displayName: "Codex", icon: group.provider.icon, links: group.provider.links)
+                : group.provider,
+            plan: isPooled ? nil : headerInfo.plan,
             warning: headerInfo.warningMessage,
             refreshing: dataStore.refreshingProviderIDs.contains(group.provider.id),
             staleness: headerInfo.stalenessHint,
@@ -207,7 +226,7 @@ private struct ProviderSectionView: View {
         let hasVisibleRow: Bool
     }
 
-    private func resolveRows() -> ResolvedCard {
+    private func resolveRows(suppressPooledRows: Bool) -> ResolvedCard {
         // Resolve each row's descriptor + data exactly once per render, then reuse it for the
         // visibility decision, the neighbor-aware condensing rule, and the row itself.
         let isExpanded = layout.isProviderExpanded(group.provider.id)
@@ -215,7 +234,12 @@ private struct ProviderSectionView: View {
             always: group.alwaysShownWidgets,
             onDemand: group.expandedWidgets,
             isExpanded: isExpanded,
-            resolve: resolvedRow
+            resolve: { (widget: PlacedWidget) -> ResolvedRow? in
+                // The pooled section already shows every account's Session and Weekly limits.
+                if suppressPooledRows, let descriptor = layout.descriptor(for: widget),
+                   CodexAccountPool.isPooledQuotaRow(descriptor) { return nil }
+                return resolvedRow(widget)
+            }
         )
         // The caret separates Always Visible and On Demand rows, so text-row condensing should not
         // bridge across it. Each side tightens only against rows on the same side of the separator.
@@ -241,10 +265,15 @@ private struct ProviderSectionView: View {
         cardRows: [DashboardMetricCardRow],
         condensedIDs: Set<String>,
         providerID: String,
-        isExpanded: Bool
+        isExpanded: Bool,
+        pooled: [PooledAccountQuota]
     ) -> some View {
         // Same card builder the lifted preview uses, so the floating chip can't drift from the live card.
         DashboardMetricCard {
+            if !pooled.isEmpty {
+                PooledAccountQuotaView(accounts: pooled, isExpanded: $isPoolExpanded,
+                                       displayMode: dataStore.meterStyle, resetDisplayMode: dataStore.resetDisplayMode)
+            }
             // One stable list keeps the drag-owning metric row alive when it crosses the caret boundary.
             // Separate always-shown/expanded loops can tear that source view down before `onEnded` fires,
             // leaving the lift overlay visible until another drag forces a reset.
@@ -388,53 +417,6 @@ private struct ProviderSectionView: View {
         }
         Button("Customize…") {
             openCustomize(for: providerID)
-        }
-    }
-
-    /// From the dashboard, jump straight into this provider's Customize metrics (L2), not the provider list.
-    private func openCustomize(for providerID: String) {
-        // Context menus host on the dashboard tree. Leaving for Customize synchronously would tear
-        // that host down while NSMenu is still dismissing — same Menu-host race as Options ▸ Customize.
-        MenuHostSafeNavigation.afterMenuDismiss {
-            withAnimation(Motion.modeSwitch) {
-                layout.customizeProviderID = providerID
-                layout.isEditing = true
-            }
-        }
-    }
-
-    private func refreshProvider(_ providerID: String) {
-        Task {
-            await withManualRefresh {
-                await withThrottledFullAccounting {
-                    await dataStore.refresh(providerID: providerID, force: true)
-                }
-            }
-        }
-    }
-
-    /// A visible error-button retry is aimed at restoring the provider's live status. Publish that
-    /// result as soon as auth/API work finishes, then fold local token history in a separate task so
-    /// the error action isn't held open by accounting work.
-    private func retryProvider(_ providerID: String) {
-        Task {
-            let attempt = await withManualRefresh {
-                let manualActionID = ProviderRefreshContext.manualActionID
-                let interactionGate = ProviderRefreshContext.credentialInteractionGate
-                let outcome = await withThrottledPanelMeters {
-                    await dataStore.refresh(providerID: providerID, force: true)
-                }
-                return (outcome, manualActionID, interactionGate)
-            }
-            guard attempt.0 == .refreshed || attempt.0 == .failed else { return }
-
-            Task { @MainActor in
-                _ = await dataStore.refreshProviderHistoryAfterRetry(
-                    providerID: providerID,
-                    manualActionID: attempt.1,
-                    credentialInteractionGate: attempt.2
-                )
-            }
         }
     }
 

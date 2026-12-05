@@ -11,6 +11,16 @@ struct QuotaBarCLI {
                 try await CustomProviderCommand.parse(Array(commandLine.dropFirst())).run()
                 return
             }
+            if commandLine.first == "accounts" {
+                let command = try AccountsCommand.parse(Array(commandLine.dropFirst()))
+                guard command != .help else { return try await command.run(defaults: .standard) }
+                let app = AppBundleLocator.locate()
+                guard let defaults = UserDefaults(suiteName: app.bundleIdentifier) else {
+                    throw CLIError.appDefaultsUnavailable
+                }
+                try await command.run(defaults: defaults)
+                return
+            }
             let arguments = try CLIArguments.parse(commandLine)
             if arguments.showHelp {
                 print(help)
@@ -70,6 +80,7 @@ struct QuotaBarCLI {
     Usage: quotabar [provider] [--force] [--diagnose]
            quotabar --diagnose-tps [--warm-cache]
            quotabar provider --help
+           quotabar accounts --help
 
     Read limits through QuotaBar's shared five-minute cache and exit. Output is always JSON.
 

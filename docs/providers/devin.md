@@ -31,9 +31,12 @@ Tokens are counted per model call. Reasoning levels for SWE-2, SWE-2 Flash, and 
 one row per model. SWE-2.1 Ultrafast has its own row and rates. These totals sit under the Devin caret.
 
 QuotaBar estimates local Desktop and CLI extra-usage costs from the self-serve rate in effect when
-each call ran, including the documented free and discounted windows. A call with an unpublished
-rate for one of its token buckets still counts toward token totals. The quota API provides meters
-and balances. It does not provide a per-call bill. [Devin model pricing](https://docs.devin.ai/desktop/models)
+each call ran. These are value-of-usage estimates, not a billing statement: the documented free
+promotional windows price at the adjacent discounted rate card rather than zero, so a heavily used
+model never reads as missing or worthless. A call with an unpublished rate for one of its token
+buckets still counts toward token totals. The internal `compactor` lane has no published rate and
+estimates at the SWE-2.1 card. The quota API provides meters and balances. It does not provide a
+per-call bill. [Devin model pricing](https://docs.devin.ai/desktop/models)
 
 The Gemini 4 Neon estimate uses the exact public route `google/gemini-4-neon` for both local
 reasoning variants.

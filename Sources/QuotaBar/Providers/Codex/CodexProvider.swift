@@ -139,10 +139,9 @@ final class CodexSwiftReferenceProvider: ProviderRuntime {
 
     func refresh() async -> ProviderSnapshot {
         guard !Task.isCancelled else { return cancelledRefreshSnapshot(provider: provider) }
-        // Fold-only passes (closed-panel ledger wakes, panel phase 2) fold the router ledger and
+        // Fold-only passes (ledger wakes and accounting phase 2) fold the router ledger and
         // native sessions without re-reading the live quota APIs — per-turn re-reads are exactly
-        // the burn the watcher's closed-panel rate limit exists to prevent, and the panel's
-        // phase 1 fetched the meters seconds ago. The data store's merge recovers the quota
+        // the burn watcher coalescing exists to prevent. The data store's merge recovers the quota
         // meters from the prior snapshot and carries their freshness stamp.
         if ProviderRefreshContext.scope.suppressesLiveQuota {
             return await foldOnlySnapshotInProcess()

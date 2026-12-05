@@ -16,8 +16,10 @@ enum JSONLScanning {
     }
 
     struct GatewayAppendWitness: Equatable, Sendable {
-        let revision: AppendOnlyFileRevision
+        let stamp: AppendOnlyFileStamp
         let prefix: Data
+
+        var revision: AppendOnlyFileRevision { stamp.revision }
     }
 
     /// Start of the day `daysBack` days before `now` — the lower bound of the scan window.
@@ -78,17 +80,26 @@ enum JSONLScanning {
     }
 
     static func fileStillMatches(_ file: DiscoveredFile) -> Bool {
-        let keys: Set<URLResourceKey> = [.fileSizeKey, .contentModificationDateKey, .attributeModificationDateKey]
         guard !Task.isCancelled else { return false }
         let url = URL(fileURLWithPath: file.path)
-        guard let revision = AppendOnlyFileProbe.revision(at: url),
-              file.size >= 0, revision.size == UInt64(file.size),
+        guard let stamp = AppendOnlyFileProbe.stamp(at: url) else { return false }
+        // The discovery witness already paired these exact filesystem timestamps and inode with
+        // the Foundation dates. Each subsequent validation needs only one metadata lookup.
+        if let witness = file.gatewayAppendWitness { return stamp == witness.stamp }
+        return matchesDiscoveredMetadata(file, at: url, stamp: stamp)
+    }
+
+    private static func matchesDiscoveredMetadata(
+        _ file: DiscoveredFile, at url: URL, stamp: AppendOnlyFileStamp
+    ) -> Bool {
+        let keys: Set<URLResourceKey> = [.fileSizeKey, .contentModificationDateKey, .attributeModificationDateKey]
+        guard file.size >= 0, stamp.revision.size == UInt64(file.size),
               let values = try? url.resourceValues(forKeys: keys)
         else { return false }
         return values.fileSize == file.size
             && values.contentModificationDate == file.mtime
             && values.attributeModificationDate == file.attributeMtime
-            && AppendOnlyFileProbe.revision(at: url) == revision
+            && AppendOnlyFileProbe.stamp(at: url) == stamp
     }
 
     // Gateway logs can grow during a fold. Sample the discovered prefix using the same
@@ -108,14 +119,14 @@ enum JSONLScanning {
     private static func gatewayAppendWitness(for file: DiscoveredFile) -> GatewayAppendWitness? {
         let url = URL(fileURLWithPath: file.path)
         guard let stamp = AppendOnlyFileProbe.stamp(at: url),
-              fileStillMatches(file),
+              matchesDiscoveredMetadata(file, at: url, stamp: stamp),
               let prefix = AppendOnlyFileProbe.anchor(at: url, endingAt: stamp.revision.size),
               let after = AppendOnlyFileProbe.stamp(at: url),
               after.revision.device == stamp.revision.device, after.revision.inode == stamp.revision.inode,
               after.revision.size >= stamp.revision.size,
               after.revision.size > stamp.revision.size || after.modificationTimes == stamp.modificationTimes
         else { return nil }
-        return GatewayAppendWitness(revision: stamp.revision, prefix: prefix)
+        return GatewayAppendWitness(stamp: stamp, prefix: prefix)
     }
 
     static func gatewayAppendedPaths(

@@ -110,11 +110,77 @@ struct DefaultAccountObserver: Sendable {
         return observeCodex(homes: homes)
     }
 
-    /// Observe one explicitly configured Codex home. Account-scoped runtimes created for these homes
-    /// do not use the global keychain fallback, so the home's own `auth.json` is authoritative and can
-    /// be resolved without consulting Keychain at all.
-    func observeCodex(home: String) -> Outcome {
-        observeCodex(homes: [home])
+    enum CodexHomeCredential: Sendable, Equatable {
+        case verified(identityKey: String, label: String?)
+        case missing, malformed, unreadable, keychainPermission, wrongAccount
+
+        var recoveryMessage: String? {
+            switch self {
+            case .verified:
+                return nil
+            case .missing:
+                return "Codex did not save a readable sign-in in this home."
+            case .malformed:
+                return "Codex saved sign-in data that QuotaBar could not read. Check this home's Codex configuration and sign in again."
+            case .unreadable:
+                return "QuotaBar couldn't read the Codex sign-in. Check the file permissions or unlock your login Keychain, then retry."
+            case .keychainPermission:
+                return "Allow QuotaBar to read this account's Codex item in Keychain, then retry."
+            case .wrongAccount:
+                return "Codex signed in with a different account. Choose the original ChatGPT account and sign in again."
+            }
+        }
+    }
+
+    /// Inspect one exact Codex home without considering any other profile's credential. File data
+    /// wins when present; Keychain is consulted only for the exact account derived from this home.
+    func inspectCodexHome(_ home: String, expectedIdentity: String? = nil, allowKeychain: Bool) -> CodexHomeCredential {
+        let text: String?
+        do {
+            text = try files.readTextIfPresent(home + "/auth.json")
+        } catch {
+            return .unreadable
+        }
+        if let text {
+            return Self.verifyCodexAuth(text, expectedIdentity: expectedIdentity)
+        }
+        guard allowKeychain, home.hasPrefix("/") else { return .missing }
+        do {
+            guard let value = try keychain.readGenericPasswordForRefresh(
+                service: CodexAuthStore.keychainService,
+                account: CodexAuthStore.keychainAccount(forCodexHome: home)
+            ) else { return .missing }
+            return Self.verifyCodexAuth(value, expectedIdentity: expectedIdentity)
+        } catch KeychainError.interactionNotAllowed {
+            return .keychainPermission
+        } catch {
+            return .unreadable
+        }
+    }
+
+    private static func verifyCodexAuth(_ text: String, expectedIdentity: String?) -> CodexHomeCredential {
+        guard let auth = CodexAuthStore.parseAuth(text),
+              auth.tokens?.accessToken?.nilIfEmpty != nil,
+              let identity = CodexAuthStore.accountIdentity(in: auth)
+        else { return .malformed }
+        if let expectedIdentity, identity.caseInsensitiveCompare(expectedIdentity) != .orderedSame {
+            return .wrongAccount
+        }
+        let payload = auth.tokens?.idToken.flatMap { ProviderParse.jwtPayload($0) }
+        return .verified(identityKey: identity, label: (payload?["email"] as? String)?.nilIfEmpty)
+    }
+
+    /// Observe one explicitly configured Codex home. Registered homes may use their exact scoped
+    /// Keychain item; unregistered homes stay file-only so another profile is never borrowed.
+    func observeCodex(home: String, allowScopedKeychain: Bool = false) -> Outcome {
+        switch inspectCodexHome(home, allowKeychain: allowScopedKeychain) {
+        case .verified(let identity, let label):
+            return .resolved(identityKey: identity, label: label, anchor: home)
+        case .missing:
+            return .absent
+        case let credential:
+            return .unresolved(reason: credential.recoveryMessage ?? "credentials present but no account identity")
+        }
     }
 
     private func observeCodex(homes: [String]) -> Outcome {
@@ -122,22 +188,13 @@ struct DefaultAccountObserver: Sendable {
         for home in homes {
             let anchor = expandTilde(home.trimmingCharacters(in: .whitespacesAndNewlines))
             guard !anchor.isEmpty else { continue }
-            let text: String?
-            do {
-                text = try files.readTextIfPresent(anchor + "/auth.json")
-            } catch {
-                sawFootprint = true
+            switch inspectCodexHome(anchor, allowKeychain: false) {
+            case .verified(let identity, let label):
+                return .resolved(identityKey: identity, label: label, anchor: anchor)
+            case .missing:
                 continue
-            }
-            guard let text else { continue }
-            sawFootprint = true
-            guard let auth = CodexAuthStore.parseAuth(text),
-                  auth.tokens?.accessToken?.nilIfEmpty != nil
-            else { continue }
-            let payload = auth.tokens?.idToken.flatMap { ProviderParse.jwtPayload($0) }
-            let email = (payload?["email"] as? String)?.nilIfEmpty
-            if let identity = CodexAuthStore.accountIdentity(in: auth) {
-                return .resolved(identityKey: identity, label: email, anchor: anchor)
+            case .malformed, .unreadable, .keychainPermission, .wrongAccount:
+                sawFootprint = true
             }
         }
         return sawFootprint

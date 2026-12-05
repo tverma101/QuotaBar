@@ -83,6 +83,7 @@ pub enum CodexAuthError {
     TokenExpired,
     UsageApiKey,
     InvalidAuthPayload,
+    AccountMismatch,
 }
 
 impl CodexAuthError {
@@ -100,7 +101,10 @@ impl CodexAuthError {
             CodexAuthError::TokenRevoked => "Token revoked. Run `codex` to log in again.",
             CodexAuthError::TokenExpired => "Token expired. Run `codex` to log in again.",
             CodexAuthError::UsageApiKey => "Usage not available for API key.",
-            CodexAuthError::InvalidAuthPayload => "Codex auth data is invalid.",
+            CodexAuthError::InvalidAuthPayload => "Codex saved unreadable sign-in data. Check this home's Codex configuration and sign in again.",
+            CodexAuthError::AccountMismatch => {
+                "This Codex home contains a different ChatGPT account. Run `codex` to log in again."
+            }
         }
     }
 
@@ -111,6 +115,7 @@ impl CodexAuthError {
                 | CodexAuthError::TokenConflict
                 | CodexAuthError::TokenRevoked
                 | CodexAuthError::TokenExpired
+                | CodexAuthError::AccountMismatch
         )
     }
 }
@@ -123,6 +128,7 @@ pub struct CodexAuthStore {
     pub expected_identity_key: Option<String>,
     pub candidate_auth_homes: Vec<PathBuf>,
     pub additional_auth_homes: Vec<PathBuf>,
+    pub keychain_auth_homes: Vec<PathBuf>,
 }
 
 impl CodexAuthStore {
@@ -165,7 +171,17 @@ impl CodexAuthStore {
                 .map(absolute)
                 .map(PathBuf::from)
                 .collect(),
+            keychain_auth_homes: Vec::new(),
         }
+    }
+
+    pub fn with_keychain_auth_homes(mut self, homes: &[String]) -> Self {
+        self.keychain_auth_homes = homes
+            .iter()
+            .map(|home| paths::expand_home(home))
+            .filter(|home| home.is_absolute())
+            .collect();
+        self
     }
 
     pub fn codex_home(&self) -> Option<String> {
@@ -241,8 +257,11 @@ impl CodexAuthStore {
             Err(_) => return Err(CodexAuthError::CredentialsUnreadable),
         };
         let auth = parse_auth(&text).ok_or(CodexAuthError::InvalidAuthPayload)?;
-        if !has_token_like_auth(&auth) || !self.matches_expected_account(&auth) {
+        if !has_token_like_auth(&auth) {
             return Ok(None);
+        }
+        if !self.matches_expected_account(&auth) {
+            return Err(CodexAuthError::AccountMismatch);
         }
         Ok(Some(CodexAuthState {
             auth,
@@ -250,26 +269,79 @@ impl CodexAuthStore {
         }))
     }
 
+    pub fn scoped_keychain_account_candidates(&self) -> Vec<String> {
+        self.keychain_auth_homes
+            .iter()
+            .map(|home| keychain_account_for_codex_home(home))
+            .collect()
+    }
+
     pub fn load_keychain_auth(
         &self,
         ctx: Option<&crate::context::RefreshContext>,
     ) -> Result<Option<CodexAuthState>, CodexAuthError> {
+        self.load_keychain_accounts(self.keychain_account_candidates(), ctx)
+    }
+
+    pub fn load_allowed_keychain_auth(
+        &self,
+        ctx: Option<&crate::context::RefreshContext>,
+        allow_default: bool,
+    ) -> Result<Option<CodexAuthState>, CodexAuthError> {
+        let mut seen = std::collections::HashSet::new();
+        let mut accounts = Vec::new();
+        for account in self.scoped_keychain_account_candidates() {
+            if seen.insert(account.clone()) {
+                accounts.push(account);
+            }
+        }
+        if allow_default {
+            for account in self.keychain_account_candidates() {
+                if seen.insert(account.clone()) {
+                    accounts.push(account);
+                }
+            }
+        }
+        self.load_keychain_accounts(accounts, ctx)
+    }
+
+    fn load_keychain_accounts(
+        &self,
+        accounts: impl IntoIterator<Item = String>,
+        ctx: Option<&crate::context::RefreshContext>,
+    ) -> Result<Option<CodexAuthState>, CodexAuthError> {
         let mut permission_required = false;
-        let mut unreadable = false;
-        for account in self.keychain_account_candidates() {
+        let mut unreadable: Option<CodexAuthError> = None;
+        let mut mismatch = false;
+        for account in accounts {
             match self.load_keychain_account(&account, ctx) {
                 Ok(Some(state)) => return Ok(Some(state)),
                 Ok(None) => {}
                 Err(CodexAuthError::CredentialPermissionRequired) => permission_required = true,
-                Err(CodexAuthError::CredentialsUnreadable) => unreadable = true,
-                Err(_) => unreadable = true,
+                Err(
+                    error @ (CodexAuthError::CredentialsUnreadable
+                    | CodexAuthError::InvalidAuthPayload),
+                ) => {
+                    if unreadable.is_none() {
+                        unreadable = Some(error);
+                    }
+                }
+                Err(CodexAuthError::AccountMismatch) => mismatch = true,
+                Err(_) => {
+                    if unreadable.is_none() {
+                        unreadable = Some(CodexAuthError::CredentialsUnreadable);
+                    }
+                }
             }
         }
         if permission_required {
             return Err(CodexAuthError::CredentialPermissionRequired);
         }
-        if unreadable {
-            return Err(CodexAuthError::CredentialsUnreadable);
+        if let Some(error) = unreadable {
+            return Err(error);
+        }
+        if mismatch {
+            return Err(CodexAuthError::AccountMismatch);
         }
         Ok(None)
     }
@@ -304,10 +376,13 @@ impl CodexAuthStore {
             SecureReadOutcome::Failed { .. } => return Err(CodexAuthError::CredentialsUnreadable),
         };
         let Some(auth) = parse_auth(&value) else {
-            return Ok(None);
+            return Err(CodexAuthError::InvalidAuthPayload);
         };
-        if !has_token_like_auth(&auth) || !self.matches_expected_account(&auth) {
+        if !has_token_like_auth(&auth) {
             return Ok(None);
+        }
+        if !self.matches_expected_account(&auth) {
+            return Err(CodexAuthError::AccountMismatch);
         }
         Ok(Some(CodexAuthState {
             auth,
@@ -586,6 +661,140 @@ mod tests {
         auth.tokens.as_mut().unwrap().account_id = Some("acct-a".into());
         assert_eq!(CodexAuthStore::account_identity(&auth), None);
         assert!(!store(Some("acct-b")).matches_expected_account(&auth));
+    }
+
+    enum ScopedReadBehavior {
+        Missing,
+        Permission,
+        Value(&'static str),
+    }
+
+    struct ScopedKeychainHost {
+        exact_account: String,
+        behavior: std::sync::Mutex<ScopedReadBehavior>,
+        requests: std::sync::Mutex<Vec<SecureAccount>>,
+        logs: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl crate::host::Host for ScopedKeychainHost {
+        fn log(&self, _level: crate::host::LogLevel, _tag: &str, message: &str) {
+            self.logs.lock().unwrap().push(message.to_string());
+        }
+
+        fn log_level(&self) -> crate::host::LogLevel {
+            crate::host::LogLevel::Debug
+        }
+
+        fn secure_read(&self, request: &SecureReadRequest) -> SecureReadOutcome {
+            self.requests.lock().unwrap().push(request.account.clone());
+            let SecureAccount::Named(account) = &request.account else {
+                return SecureReadOutcome::Failed {
+                    message: "service-only lookup forbidden".into(),
+                };
+            };
+            if account != &self.exact_account {
+                return SecureReadOutcome::NotFound;
+            }
+            match &*self.behavior.lock().unwrap() {
+                ScopedReadBehavior::Missing => SecureReadOutcome::NotFound,
+                ScopedReadBehavior::Permission => SecureReadOutcome::InteractionRequired,
+                ScopedReadBehavior::Value(value) => SecureReadOutcome::Found {
+                    value: (*value).to_string(),
+                },
+            }
+        }
+
+        fn env_var(&self, name: &str) -> Option<String> {
+            (name == "CODEX_HOME").then(|| "/tmp/unrelated-codex-home".to_string())
+        }
+    }
+
+    fn scoped_store(home: &Path) -> CodexAuthStore {
+        CodexAuthStore::new(
+            PathBuf::from("/tmp/no-default-home"),
+            Arc::new(crate::host::env_var),
+            Some("acct-keychain".into()),
+            vec![],
+            vec![],
+        )
+        .with_keychain_auth_homes(&[home.to_string_lossy().into_owned()])
+    }
+
+    #[test]
+    fn scoped_keychain_uses_only_the_exact_registered_home_account() {
+        let root =
+            std::env::temp_dir().join(format!("quotabar-scoped-keychain-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let home = std::fs::canonicalize(&root).unwrap();
+        let exact = keychain_account_for_codex_home(&home);
+        let host = Arc::new(ScopedKeychainHost {
+            exact_account: exact.clone(),
+            behavior: std::sync::Mutex::new(ScopedReadBehavior::Value(
+                r#"{"tokens":{"access_token":"token","account_id":"ACCT-KEYCHAIN"}}"#,
+            )),
+            requests: std::sync::Mutex::new(vec![]),
+            logs: std::sync::Mutex::new(vec![]),
+        });
+        let store = scoped_store(&home);
+        crate::host::with_test_host(host.clone(), || {
+            let state = store
+                .load_allowed_keychain_auth(None, false)
+                .unwrap()
+                .expect("scoped keychain credential");
+            assert_eq!(state.source, CodexAuthSource::Keychain(exact.clone()));
+        });
+        assert_eq!(
+            host.requests.lock().unwrap().as_slice(),
+            &[SecureAccount::Named(exact)]
+        );
+        assert!(
+            host.logs
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|line| !line.contains("token")),
+            "synthetic credential material must not enter host logs"
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn scoped_keychain_missing_permission_invalid_and_mismatch_are_typed() {
+        let root = std::env::temp_dir().join(format!(
+            "quotabar-scoped-keychain-errors-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let home = std::fs::canonicalize(&root).unwrap();
+        let exact = keychain_account_for_codex_home(&home);
+        let host = Arc::new(ScopedKeychainHost {
+            exact_account: exact.clone(),
+            behavior: std::sync::Mutex::new(ScopedReadBehavior::Missing),
+            requests: std::sync::Mutex::new(vec![]),
+            logs: std::sync::Mutex::new(vec![]),
+        });
+        let store = scoped_store(&home);
+        crate::host::with_test_host(host.clone(), || {
+            assert_eq!(store.load_allowed_keychain_auth(None, false).unwrap(), None);
+            *host.behavior.lock().unwrap() = ScopedReadBehavior::Permission;
+            assert_eq!(
+                store.load_allowed_keychain_auth(None, false),
+                Err(CodexAuthError::CredentialPermissionRequired)
+            );
+            *host.behavior.lock().unwrap() = ScopedReadBehavior::Value("not-json");
+            assert_eq!(
+                store.load_allowed_keychain_auth(None, false),
+                Err(CodexAuthError::InvalidAuthPayload)
+            );
+            *host.behavior.lock().unwrap() = ScopedReadBehavior::Value(
+                r#"{"tokens":{"access_token":"token","account_id":"OTHER-ACCOUNT"}}"#,
+            );
+            assert_eq!(
+                store.load_allowed_keychain_auth(None, false),
+                Err(CodexAuthError::AccountMismatch)
+            );
+        });
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]

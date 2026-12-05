@@ -3,35 +3,13 @@ import XCTest
 @testable import QuotaBar
 
 final class CodexRouterLedgerWatcherTests: XCTestCase {
-    private final class PanelState: @unchecked Sendable {
-        private let lock = NSLock()
-        private var _isOpen = false
-
-        var isOpen: Bool {
-            get {
-                lock.lock()
-                defer { lock.unlock() }
-                return _isOpen
-            }
-            set {
-                lock.lock()
-                _isOpen = newValue
-                lock.unlock()
-            }
-        }
-    }
-
-    func testLedgerAppendPostsWakeWhilePanelOpen() async throws {
+    func testLedgerAppendPostsWake() async throws {
         let (directory, ledger) = try makeLedger()
         defer { try? FileManager.default.removeItem(at: directory) }
 
         let center = NotificationCenter()
-        let name = CodexRouterLedgerWatcher.didChangeNotification
-        let panel = PanelState()
-        panel.isOpen = true
         let watcher = CodexRouterLedgerWatcher(
             ledgerPaths: { [ledger.path] },
-            isPanelOpen: { panel.isOpen },
             center: center,
             debounceNanoseconds: 50_000_000
         )
@@ -42,8 +20,12 @@ final class CodexRouterLedgerWatcherTests: XCTestCase {
             return
         }
 
-        let woke = expectation(description: "panel-open append wakes the refresh loop")
-        let observer = center.addObserver(forName: name, object: nil, queue: nil) { _ in
+        let woke = expectation(description: "ledger append wakes the refresh loop")
+        let observer = center.addObserver(
+            forName: CodexRouterLedgerWatcher.didChangeNotification,
+            object: nil,
+            queue: nil
+        ) { _ in
             woke.fulfill()
         }
         defer { center.removeObserver(observer) }
@@ -52,64 +34,7 @@ final class CodexRouterLedgerWatcherTests: XCTestCase {
         await fulfillment(of: [woke], timeout: 5)
     }
 
-    func testClosedPanelAppendPostsRateLimitedWake() async throws {
-        let (directory, ledger) = try makeLedger()
-        defer { try? FileManager.default.removeItem(at: directory) }
-
-        let center = NotificationCenter()
-        let name = CodexRouterLedgerWatcher.didChangeNotification
-        let panel = PanelState()
-        let watcher = CodexRouterLedgerWatcher(
-            ledgerPaths: { [ledger.path] },
-            isPanelOpen: { panel.isOpen },
-            center: center,
-            debounceNanoseconds: 50_000_000,
-            closedPanelWakeGate: BackgroundRefreshGate(minimumInterval: 60)
-        )
-        watcher.start()
-        defer { watcher.stop() }
-        guard await watcher.waitUntilSourcesArmed() else {
-            XCTFail("Ledger vnode source was not armed")
-            return
-        }
-
-        // First closed-panel append wakes the loop.
-        do {
-            let first = expectation(description: "first closed-panel wake")
-            let observer = center.addObserver(forName: name, object: nil, queue: nil) { _ in
-                first.fulfill()
-            }
-            defer { center.removeObserver(observer) }
-            try append(line: #"{"at":"2026-09-24T12:00:00Z"}"#, to: ledger)
-            await fulfillment(of: [first], timeout: 5)
-        }
-
-        // Another append inside the 60-second gate must not wake it.
-        do {
-            let suppressed = expectation(description: "second closed-panel wake is gated")
-            suppressed.isInverted = true
-            let observer = center.addObserver(forName: name, object: nil, queue: nil) { _ in
-                suppressed.fulfill()
-            }
-            defer { center.removeObserver(observer) }
-            try append(line: #"{"at":"2026-09-24T12:00:01Z"}"#, to: ledger)
-            await fulfillment(of: [suppressed], timeout: 1)
-        }
-
-        // Opening the panel bypasses the closed-panel cooldown.
-        panel.isOpen = true
-        do {
-            let resumed = expectation(description: "open-panel wake bypasses closed-panel gate")
-            let observer = center.addObserver(forName: name, object: nil, queue: nil) { _ in
-                resumed.fulfill()
-            }
-            defer { center.removeObserver(observer) }
-            try append(line: #"{"at":"2026-09-24T12:00:02Z"}"#, to: ledger)
-            await fulfillment(of: [resumed], timeout: 5)
-        }
-    }
-
-    func testPanelOpenAppendHasCooldownGate() async throws {
+    func testLedgerAppendBurstCoalescesAndTrailingWakeArrivesWithoutAnotherAppend() async throws {
         let (directory, ledger) = try makeLedger()
         defer { try? FileManager.default.removeItem(at: directory) }
 
@@ -117,10 +42,9 @@ final class CodexRouterLedgerWatcherTests: XCTestCase {
         let name = CodexRouterLedgerWatcher.didChangeNotification
         let watcher = CodexRouterLedgerWatcher(
             ledgerPaths: { [ledger.path] },
-            isPanelOpen: { true },
             center: center,
             debounceNanoseconds: 50_000_000,
-            panelOpenWakeGate: BackgroundRefreshGate(minimumInterval: 60)
+            wakeGate: BackgroundRefreshGate(minimumInterval: 1.5)
         )
         watcher.start()
         defer { watcher.stop() }
@@ -130,7 +54,7 @@ final class CodexRouterLedgerWatcherTests: XCTestCase {
         }
 
         do {
-            let first = expectation(description: "first panel-open wake")
+            let first = expectation(description: "first ledger wake")
             let observer = center.addObserver(forName: name, object: nil, queue: nil) { _ in
                 first.fulfill()
             }
@@ -139,17 +63,24 @@ final class CodexRouterLedgerWatcherTests: XCTestCase {
             await fulfillment(of: [first], timeout: 5)
         }
 
-        // Streaming append while the panel is open remains in the 60s cooldown.
-        do {
-            let suppressed = expectation(description: "panel-open cooldown suppresses second wake")
-            suppressed.isInverted = true
-            let observer = center.addObserver(forName: name, object: nil, queue: nil) { _ in
-                suppressed.fulfill()
-            }
-            defer { center.removeObserver(observer) }
-            try append(line: #"{"at":"2026-09-24T12:00:01Z"}"#, to: ledger)
-            await fulfillment(of: [suppressed], timeout: 1)
+        let trailing = expectation(description: "one trailing wake arrives after the gate")
+        let trailingObserver = center.addObserver(forName: name, object: nil, queue: nil) { _ in
+            trailing.fulfill()
         }
+        defer { center.removeObserver(trailingObserver) }
+
+        let suppressed = expectation(description: "burst inside the gate posts no immediate wake")
+        suppressed.isInverted = true
+        let suppressionObserver = center.addObserver(forName: name, object: nil, queue: nil) { _ in
+            suppressed.fulfill()
+        }
+        try append(line: #"{"at":"2026-09-24T12:00:01Z"}"#, to: ledger)
+        try append(line: #"{"at":"2026-09-24T12:00:02Z"}"#, to: ledger)
+        try append(line: #"{"at":"2026-09-24T12:00:03Z"}"#, to: ledger)
+        await fulfillment(of: [suppressed], timeout: 0.25)
+        center.removeObserver(suppressionObserver)
+
+        await fulfillment(of: [trailing], timeout: 5)
     }
 
     private func makeLedger() throws -> (directory: URL, ledger: URL) {

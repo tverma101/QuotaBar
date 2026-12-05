@@ -5,8 +5,11 @@ import SwiftUI
 struct CodexAccountsSettingsSection: View {
     let accounts: CodexAccountRegistrationStore
     let registration: CodexAccountRegistrationService
+    let autoReset: CodexAutoResetCoordinator
 
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
+    @AppStorage(CodexAccountPool.settingKey) private var combinesAccounts = true
+    @AppStorage(CodexAutoResetCoordinator.enabledKey) private var autoRedeemResets = false
     @State private var actionError: String?
     @State private var actionNotice: String?
 
@@ -18,7 +21,7 @@ struct CodexAccountsSettingsSection: View {
                 .padding(.horizontal, 8)
 
             VStack(spacing: 0) {
-                Text("QuotaBar uses Codex's own browser sign-in. Each additional account gets its own CODEX_HOME and usage card; QuotaBar never sees or stores your credentials.")
+                Text("QuotaBar uses Codex's own browser sign-in. Each additional account gets its own CODEX_HOME and usage card. QuotaBar reads the saved sign-in, including that exact home's scoped Keychain item when needed, only to load limits; it never stores a copy or logs credential material.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -37,7 +40,7 @@ struct CodexAccountsSettingsSection: View {
                     Button {
                         beginLogin()
                     } label: {
-                        Label("Sign in to Codex…", systemImage: "person.badge.plus")
+                        Label("Add Codex Account…", systemImage: "person.badge.plus")
                             .frame(maxWidth: .infinity)
                     }
                     .glassButtonStyle()
@@ -73,6 +76,18 @@ struct CodexAccountsSettingsSection: View {
                 if let actionError {
                     inlineNotice(actionError, color: Theme.notice)
                 }
+                if registration.canRetryCredentialCheck {
+                    Button("Retry Credential Check") {
+                        Task { await registration.retryCredentialCheck() }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 8)
+                }
+
+                Divider().padding(.horizontal, 12)
+                optionsRows
             }
             .cardSurface()
         }
@@ -85,10 +100,47 @@ struct CodexAccountsSettingsSection: View {
             case .failed(let message):
                 actionNotice = nil
                 actionError = message
-            case .idle, .signingIn:
+            case .idle, .signingIn, .checkingCredentials:
                 break
             }
         }
+    }
+
+    /// Dashboard and reset options that apply to every connected Codex account.
+    @ViewBuilder
+    private var optionsRows: some View {
+        toggleRow("Combine Accounts on Dashboard", isOn: $combinesAccounts)
+        caption("With two or more Codex accounts, show one Codex card with every account's Session and Weekly limits. Turn off to give each account its own card.")
+        toggleRow("Auto-Use Expiring Resets", isOn: $autoRedeemResets)
+            .onChange(of: autoRedeemResets) { _, _ in autoReset.restart() }
+        caption("Use an available Codex reset 5 minutes before it expires, on each connected account. QuotaBar must be running and the Mac awake.")
+        if autoRedeemResets {
+            caption("Monitoring \(autoReset.monitoredAccountCount) verified Codex account(s).")
+        }
+        if autoRedeemResets && autoReset.attentionAccountCount > 0 {
+            inlineNotice("Auto-use needs attention on \(autoReset.attentionAccountCount) Codex account(s). Open the account's reset-credit detail for its current status.", color: Theme.notice)
+        }
+    }
+
+    private func toggleRow(_ title: String, isOn: Binding<Bool>) -> some View {
+        HStack(spacing: 10) {
+            Text(title)
+            Spacer(minLength: 8)
+            Toggle(title, isOn: isOn)
+                .settingsSwitchStyle()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, density.controlRowPadding)
+    }
+
+    private func caption(_ text: String) -> some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 12)
+            .padding(.bottom, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var signingInRow: some View {
@@ -96,19 +148,23 @@ struct CodexAccountsSettingsSection: View {
             ProgressView()
                 .controlSize(.small)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Waiting for Codex sign-in")
+                Text(registration.state == .checkingCredentials ? "Checking Codex Credentials" : "Waiting for Codex sign-in")
                     .font(.callout.weight(.medium))
-                Text("Finish the browser approval. Codex is handling the secure callback.")
+                Text(registration.state == .checkingCredentials
+                     ? "QuotaBar is verifying the saved sign-in without storing a copy or logging credential material."
+                     : "Finish the browser approval. Codex is handling the secure callback.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
-            Button("Cancel") {
-                registration.cancelLogin()
+            if registration.state != .checkingCredentials {
+                Button("Cancel") {
+                    registration.cancelLogin()
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
             }
-            .buttonStyle(.borderless)
-            .foregroundStyle(.secondary)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, density.controlRowPadding)

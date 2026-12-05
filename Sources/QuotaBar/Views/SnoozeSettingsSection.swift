@@ -44,7 +44,7 @@ struct SnoozeSettingsSection: View {
                         }
                     }
                     Spacer(minLength: 8)
-                    Toggle("", isOn: Binding(
+                    Toggle("Snooze \(provider.displayName)", isOn: Binding(
                         get: { snooze.isSubscriptionEnabled(providerID) },
                         set: { snooze.setSubscriptionEnabled(providerID, enabled: $0) }
                     ))
@@ -85,7 +85,7 @@ struct SnoozeControls<SubscriptionRows: View>: View {
                 HStack(spacing: 10) {
                     Text("Snooze Low Usage")
                     Spacer(minLength: 8)
-                    Toggle("", isOn: $snooze.isEnabled)
+                    Toggle("Snooze Low Usage", isOn: $snooze.isEnabled)
                         .settingsSwitchStyle()
                 }
                 .padding(.horizontal, 12)

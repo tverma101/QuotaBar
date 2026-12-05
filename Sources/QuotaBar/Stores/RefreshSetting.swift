@@ -3,9 +3,9 @@ import Foundation
 /// Single source of truth for the refresh cadence.
 ///
 /// `interval` is the full-detail cadence and cache age for local accounting. Quota meters use a
-/// separate one-minute cache/deadline because menu-bar passes skip heavy history folds. While the
-/// panel is closed, the scheduled history fold widens to `backgroundHistoryInterval`. Opening
-/// the panel shows snapshots immediately. The next periodic wake adopts the visible cadence.
+/// separate power-aware one-/two-minute cache/deadline because menu-bar passes skip heavy history
+/// folds. Scheduled history folds always use `backgroundHistoryInterval` unless iCloud Sync keeps
+/// the five-minute cadence. Opening the panel neither enqueues provider work nor shortens a deadline.
 enum RefreshSetting {
     static let defaultMinutes = 5
     static let quotaMinutes = 1
@@ -49,5 +49,11 @@ enum RefreshSetting {
     /// Scheduled history folds while the panel is closed (15 minutes).
     static var backgroundHistoryInterval: TimeInterval {
         TimeInterval(backgroundHistoryMinutes * 60)
+    }
+
+    /// The one scheduled history cadence. Panel visibility never shortens it; iCloud Sync keeps the
+    /// five-minute cadence so peer machines see fresh machine history.
+    static func scheduledHistoryInterval(iCloudSyncEnabled: Bool) -> TimeInterval {
+        iCloudSyncEnabled ? interval : backgroundHistoryInterval
     }
 }

@@ -138,7 +138,7 @@ struct CustomizeProviderDetailView: View {
             },
             trailing: {
                 StarButton(metric: metric)
-                Toggle("", isOn: Binding(
+                Toggle("Show \(metric.title)", isOn: Binding(
                     get: { layout.isMetricEnabled(metric.id) },
                     set: { layout.setMetricEnabled(metric.id, $0) }
                 ))
@@ -251,6 +251,7 @@ private struct StarButton: View {
             }
             .buttonStyle(.plain)
             .foregroundStyle(pinned ? Color.accentColor : Color.secondary)
+            .accessibilityLabel(pinned ? "Unstar \(metric.title)" : "Star \(metric.title) for Menu Bar")
             .denyShake(trigger: shakeTrigger)
             .animation(Motion.spring, value: pinned)
         }

@@ -301,9 +301,15 @@ struct DashboardView: View {
         // Drop the driven height so the next open re-establishes it (un-animated) from the reopened
         // screen's measurement instead of springing from this session's last value. Until then the
         // 0 sentinel keeps `PanelHeightModifier` from pushing, so the controller's opening guess stands.
-        heightCoordinator.setDashboardScrolling(false)
+        setDashboardScrolling(false)
         animatedHeight = 0
         didEstablishHeight = false
+    }
+
+    private func setDashboardScrolling(_ scrolling: Bool) {
+        heightCoordinator.setDashboardScrolling(scrolling)
+        HoverTooltips.setScrolling(scrolling)
+        HoverPopoverState.setScrolling(scrolling)
     }
 
     /// The popover's screens as a horizontal pager. At rest only the current screen is mounted (one
@@ -505,7 +511,7 @@ struct DashboardView: View {
                 reorderSpaceName: Self.reorderSpace,
                 horizontalPadding: Self.outerPadding,
                 bottomGap: Self.contentBottomGap,
-                onScrollingChanged: heightCoordinator.setDashboardScrolling,
+                onScrollingChanged: setDashboardScrolling,
                 reorderLift: $reorderLift
             )
         case .customize:
