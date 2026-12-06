@@ -163,6 +163,9 @@ final class LayoutStore {
         didSet { invalidateDerivedCaches() }
     }
     let isProviderEnabled: @MainActor (String) -> Bool
+    /// The reorder bundle a provider belongs to (nil moves alone). Codex accounts share one while
+    /// Combine Accounts on Dashboard is on; see `ProviderBundles`.
+    let providerBundleKey: (String) -> String?
 
     // MARK: - Derived caches
 
@@ -233,6 +236,7 @@ final class LayoutStore {
         isProviderEnabled: @escaping @MainActor (String) -> Bool = { _ in true }
     ) {
         self.registry = registry
+        self.providerBundleKey = { CodexAccountPoolSetting.bundleKey(for: $0, defaults: defaults) }
         let persistence = LayoutPersistence(defaults: defaults, storageKey: storageKey)
         self.persistence = persistence
         self.defaultMetricIDs = defaultMetricIDs

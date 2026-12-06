@@ -6,7 +6,7 @@ import Foundation
 @MainActor
 enum CodexAccountPool {
     /// Settings toggle ("Combine Accounts on Dashboard"). On by default.
-    static let settingKey = "codexCombineAccountsOnDashboard"
+    static let settingKey = CodexAccountPoolSetting.key
 
     /// The metric rows the pooled section replaces on the host card.
     static func isPooledQuotaRow(_ descriptor: WidgetDescriptor) -> Bool {

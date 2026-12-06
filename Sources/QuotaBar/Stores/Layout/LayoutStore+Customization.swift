@@ -185,14 +185,16 @@ extension LayoutStore {
         }
     }
 
-    /// Reorder whole providers when `dragged`'s header is dropped onto `target`'s. Works on the currently
+    /// Reorder whole providers when `dragged`'s header is dropped onto `target`'s. Bundled providers
+    /// (combined Codex accounts) move together; see `ProviderBundles`. Works on the currently
     /// shown (enabled) provider order; disabled providers keep their relative tail position.
     /// Returns whether the order actually changed — the drag gestures key haptics off it.
     @discardableResult
     func reorderProvider(dragged: String, target: String) -> Bool {
         recordingUndoStep {
             let shown = customizeGroups.map(\.provider.id)
-            guard let next = Self.reordered(shown, dragged: dragged, target: target) else { return false }
+            guard let next = ProviderBundles.reordered(shown, dragged: dragged, target: target,
+                                                       key: providerBundleKey) else { return false }
             let rest = orderedProviderIDs().filter { !next.contains($0) }
             providerOrder = next + rest
             persistProviderOrder()
@@ -205,7 +207,8 @@ extension LayoutStore {
     @discardableResult
     func reorderAnyProvider(dragged: String, target: String) -> Bool {
         recordingUndoStep {
-            guard let next = Self.reordered(orderedProviderIDs(), dragged: dragged, target: target) else { return false }
+            guard let next = ProviderBundles.reordered(orderedProviderIDs(), dragged: dragged, target: target,
+                                                       key: providerBundleKey) else { return false }
             providerOrder = next
             persistProviderOrder()
             syncPlacedOrder()
@@ -374,7 +377,7 @@ extension LayoutStore {
     /// Pure reorder: remove `dragged`, reinsert it adjacent to `target` (after it when moving down, before
     /// it when moving up). Returns nil when either id is missing or they're identical. Mirrors the proven
     /// macOS drag-reorder math from crafcat7/Peakmon (Apache-2.0).
-    static func reordered(_ ids: [String], dragged: String, target: String) -> [String]? {
+    nonisolated static func reordered(_ ids: [String], dragged: String, target: String) -> [String]? {
         guard dragged != target,
               let from = ids.firstIndex(of: dragged),
               let to = ids.firstIndex(of: target) else { return nil }

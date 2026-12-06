@@ -13,6 +13,9 @@ struct CustomizeProviderListView: View {
     let frameStore: ReorderFrameStore
 
     @State private var activeProviderID: String?
+    /// Set once a drag has moved a whole bundle (combined Codex accounts) past another provider. The
+    /// pointer then sits over a fellow member, which must not also swap the accounts in that drag.
+    @State private var draggedBundleMoved = false
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
 
     private var orderedRows: [ProviderRow] { layout.customizeProviderRows }
@@ -109,8 +112,17 @@ struct CustomizeProviderListView: View {
             // Hit-test only enabled providers (the set `reorderProvider` can actually move); disabled
             // rows keep their tail position and aren't reorder targets.
             orderedIDs: { layout.customizeGroups.map(\.provider.id) },
-            reorder: { layout.reorderProvider(dragged: row.id, target: $0) },
-            onEditBegan: { layout.beginCoalescedEdit() },
+            reorder: { target in
+                let isSibling = ProviderBundles.areBundled(row.id, target, key: layout.providerBundleKey)
+                if isSibling && draggedBundleMoved { return false }
+                let moved = layout.reorderProvider(dragged: row.id, target: target)
+                if moved && !isSibling && layout.providerBundleKey(row.id) != nil { draggedBundleMoved = true }
+                return moved
+            },
+            onEditBegan: {
+                draggedBundleMoved = false
+                layout.beginCoalescedEdit()
+            },
             onEditEnded: { layout.endCoalescedEdit() }
         )
     }

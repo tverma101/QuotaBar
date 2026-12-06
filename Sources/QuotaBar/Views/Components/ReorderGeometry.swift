@@ -2,7 +2,7 @@ import SwiftUI
 
 struct ReorderLift {
     enum Payload {
-        case providerOrder(provider: Provider)
+        case providerOrder(provider: Provider, accountCount: Int)
         case dashboardMetric(data: WidgetData)
         case customizeProviderRow(provider: Provider, isEnabled: Bool, metricCount: Int, hasLocalSetup: Bool)
         case customizeMetric(title: String)
@@ -59,8 +59,8 @@ struct ReorderLiftPreview: View {
     @ViewBuilder
     private var preview: some View {
         switch lift.payload {
-        case .providerOrder(let provider):
-            ProviderOrderRow(provider: provider).liftedRowSurface()
+        case .providerOrder(let provider, let accountCount):
+            ProviderOrderRow(provider: provider, accountCount: accountCount).liftedRowSurface()
         case .dashboardMetric(let data):
             dashboardMetricPreview(data)
         case .customizeProviderRow(let provider, let isEnabled, let metricCount, let hasLocalSetup):

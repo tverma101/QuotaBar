@@ -112,7 +112,7 @@ The bar pinned to the bottom of the popover. On the left: the app version, and a
 
 Open Customize from the footer's **Options** menu (or press **Return**). It's a two-level screen: a list of providers, then a provider's detail.
 
-The **provider list** shows every provider with a switch to turn it on or off, a count of its metrics, and a chevron into its detail. Turn a provider off and it stays in the list, greyed — its metrics hide from the dashboard and menu bar but keep their setup for when you turn it back on. Drag enabled providers by their grip to reorder; tap a row to open its detail. A fresh install starts with Claude, Codex, Cursor, Freebuff, and any registered Codex account cards on; this list is where you add the rest.
+The **provider list** shows every provider with a switch to turn it on or off, a count of its metrics, and a chevron into its detail. Turn a provider off and it stays in the list, greyed — its metrics hide from the dashboard and menu bar but keep their setup for when you turn it back on. Drag enabled providers by their grip to reorder; tap a row to open its detail. While Codex accounts are combined, dragging one past another provider moves all of them together, and dragging one onto another Codex account changes their order inside the combined card. A fresh install starts with Claude, Codex, Cursor, Freebuff, and any registered Codex account cards on; this list is where you add the rest.
 
 A provider's **detail** has a back button and provider-specific Reset control in its top bar, followed by two metric sections: **Always Visible** (shown on the dashboard card) and **On Demand** (tucked behind the card's caret). Each metric row has a drag grip, its name, an always-visible star for the menu bar, and an on/off switch. Drag a metric into the other card—or onto one of that card's rows—to move it between Always Visible and On Demand. An empty card shows a dashed **Drag metrics here** target. You can star up to two metrics per provider. OpenRouter and Z.ai also show an **API Key** section here, where you can add, replace, reveal, or clear that provider's key.
 
@@ -142,7 +142,7 @@ Closing the popover returns you to the top of the dashboard on the next open. Pr
 
 ## Reorder Providers
 
-Drag a provider header to open a compact list, then drag names into the order you want. The list includes disabled providers, so you can set their position before turning them on. Choose **Done** to return to the dashboard.
+Drag a provider header to open a compact list, then drag names into the order you want. The list includes disabled providers, so you can set their position before turning them on. Combined Codex accounts appear as one **Codex** row and move together, matching their single dashboard card. Choose **Done** to return to the dashboard.
 
 ## Windows
 
