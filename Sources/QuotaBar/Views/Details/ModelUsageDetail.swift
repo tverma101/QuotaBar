@@ -13,9 +13,15 @@ struct ModelUsageDetail: View {
     var onHoverChange: (Bool) -> Void
 
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
+    @Environment(\.hoverPopoverMaxHeight) private var maxHeight
     @State private var otherExpanded = false
+    /// The popover's height with Other folded, measured before it can be expanded. Every open
+    /// starts folded, so this is known by the time the contributor list needs a height budget.
+    @State private var foldedHeight: CGFloat = 0
 
     private static let width: CGFloat = 280
+    /// Tall enough that a long tail of small models reads as real usage, not a sliver.
+    private static let contributorListMaxHeight: CGFloat = 260
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -27,6 +33,9 @@ struct ModelUsageDetail: View {
         }
         .padding(14)
         .frame(width: Self.width)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+            if !otherExpanded { foldedHeight = height }
+        }
         // Hug the content vertically so collapsing Other shrinks the popover back — NSPopover
         // grows to the largest measured height and never rescales on its own.
         .fixedSize(horizontal: false, vertical: true)
@@ -158,18 +167,12 @@ struct ModelUsageDetail: View {
             .padding(.top, 2)
 
             if otherExpanded && !contributors.isEmpty {
-                Group {
-                    if contributors.count <= 8 {
-                        contributorRows(contributors)
-                    } else {
-                        // Tall enough that a long tail (many small models folded into Other) reads as
-                        // real usage rather than a sliver — ~8 rows visible, the rest scrollable.
-                        ScrollView(.vertical) {
-                            contributorRows(contributors)
-                        }
-                        .frame(height: 260)
-                    }
-                }
+                // Scrolls inside the room left on screen, so expanding a long tail never pushes the
+                // popover past the screen edge; a short list hugs its rows.
+                ModelContributorList(
+                    contributors: contributors,
+                    maxHeight: Self.contributorListHeight(available: maxHeight, foldedHeight: foldedHeight)
+                )
                 .font(.system(size: density.supportingPointSize - 1))
                 .padding(.top, 5)
             }
@@ -177,34 +180,14 @@ struct ModelUsageDetail: View {
         .padding(.vertical, density.textRowPadding)
     }
 
-    private func contributorRows(_ contributors: [ModelUsageVariant]) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            ForEach(contributors, id: \.model) { contributor in
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(contributor.model)
-                        .foregroundStyle(.primary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    HStack(spacing: 6) {
-                        if let cost = contributor.costUSD {
-                            Text(Self.costText(cost, incomplete: contributor.hasIncompleteCost))
-                        } else {
-                            Text("Unpriced")
-                        }
-                        Spacer(minLength: 4)
-                        Text(MetricFormatter.string(for: MetricValue(
-                            number: Double(contributor.totalTokens), kind: .count, label: "tokens",
-                            tokenCountSaturated: contributor.tokenCountSaturated
-                        ), style: .row))
-                    }
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
+    /// The contributor list's height cap: its usual maximum, or what is left on screen beside the
+    /// folded popover when that is less (never below a few rows, so it stays usable).
+    static func contributorListHeight(available: CGFloat?, foldedHeight: CGFloat) -> CGFloat {
+        guard let available, foldedHeight > 0 else { return contributorListMaxHeight }
+        return min(contributorListMaxHeight, max(available - foldedHeight - 8, 96))
     }
 
-    private static func costText(_ cost: Double, incomplete: Bool) -> String {
+    static func costText(_ cost: Double, incomplete: Bool) -> String {
         if cost > 0, cost < 0.005, !incomplete { return "<$0.01" }
         return (incomplete ? "≥" : "") + MetricFormatter.number(cost, kind: .dollars, style: .row)
     }
@@ -289,5 +272,48 @@ struct ModelUsageDetail: View {
             leftover -= 1
         }
         return percents
+    }
+}
+
+/// Other's expanded contributors: hugs short lists and scrolls past `maxHeight`.
+struct ModelContributorList: View {
+    let contributors: [ModelUsageVariant]
+    let maxHeight: CGFloat
+
+    var body: some View {
+        ScrollView(.vertical) {
+            rows
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .softTopScrollEdge()
+        .frame(maxHeight: maxHeight)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var rows: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            ForEach(contributors, id: \.model) { contributor in
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(contributor.model)
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 6) {
+                        if let cost = contributor.costUSD {
+                            Text(ModelUsageDetail.costText(cost, incomplete: contributor.hasIncompleteCost))
+                        } else {
+                            Text("Unpriced")
+                        }
+                        Spacer(minLength: 4)
+                        Text(MetricFormatter.string(for: MetricValue(
+                            number: Double(contributor.totalTokens), kind: .count, label: "tokens",
+                            tokenCountSaturated: contributor.tokenCountSaturated
+                        ), style: .row))
+                    }
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

@@ -20,6 +20,11 @@ extension View {
     }
 }
 
+extension EnvironmentValues {
+    /// The tallest the hover popover's content can be and still fit on screen; nil outside a popover.
+    @Entry var hoverPopoverMaxHeight: CGFloat? = nil
+}
+
 private struct MotionAwareHoverPopoverModifier<PopoverContent: View>: ViewModifier {
     @Binding var isPresented: Bool
     let reduceAnimations: Bool
@@ -154,14 +159,36 @@ final class HoverPopoverController: NSObject, NSPopoverDelegate {
         }
         let (popover, host) = ensurePopover()
         if !popover.isShown { presentationGeneration += 1 }
-        host.rootView = AnyView(content.animationReduction(reduceAnimations).id(presentationGeneration))
+        let maxHeight = availableContentHeight(for: anchor)
+        host.rootView = AnyView(content
+            .environment(\.hoverPopoverMaxHeight, maxHeight)
+            .animationReduction(reduceAnimations)
+            .id(presentationGeneration))
         popover.animates = !reduceAnimations
         host.view.layoutSubtreeIfNeeded()
         let size = host.view.fittingSize
         if size.width > 0, size.height > 0 {
-            popover.contentSize = size
+            popover.contentSize = NSSize(width: size.width, height: min(size.height, maxHeight ?? size.height))
         }
         synchronize(with: anchor)
+    }
+
+    /// The tallest popover content that fits on screen beside the anchor. A tall panel leaves a
+    /// hovered row near the bottom of the screen, and NSPopover neither shrinks nor scrolls content
+    /// that fits on neither side, so it ran off the screen. The popover opens below the row and
+    /// flips above when that side has more room, so the larger side is the budget.
+    private func availableContentHeight(for anchor: NSView) -> CGFloat? {
+        guard let window = anchor.window, let screen = window.screen else { return nil }
+        let anchorRect = window.convertToScreen(anchor.convert(anchor.bounds, to: nil))
+        return Self.availableContentHeight(anchor: anchorRect, visibleFrame: screen.visibleFrame)
+    }
+
+    /// Room for content above or below `anchor`, minus the popover's arrow and edge margin.
+    nonisolated static func availableContentHeight(anchor: CGRect, visibleFrame: CGRect) -> CGFloat {
+        let chrome: CGFloat = 28
+        let below = anchor.minY - visibleFrame.minY
+        let above = visibleFrame.maxY - anchor.maxY
+        return max(max(below, above) - chrome, 120)
     }
 
     /// Closing the panel still dismisses AppKit hover presentations synchronously: even with the
