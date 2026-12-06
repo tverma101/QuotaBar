@@ -94,7 +94,7 @@ time; it also reports unavailable iCloud, loading, write, and malformed-file sta
 | Reveal in Finder | button | Opens a Finder window with the log file selected. |
 | Reset All Settings… | button | Restores every setting to its default, behind a confirmation alert. |
 
-See [Logging](logging.md) for the full behavior: subsystem tags, the file size cap, and the guarantee that secrets are never written.
+See [Logging](development/logging.md) for the full behavior: subsystem tags, the file size cap, and the guarantee that secrets are never written.
 
 **Reset All Settings…** restores every setting on this screen to its default — appearance, usage display, snooze preferences, notifications, privacy, log level, the global shortcut (cleared), Launch at Login (turned off), iCloud sync (turned off) — and also resets all customization, exactly like Customize's Reset All: default layout, order, and menu-bar stars, with Claude, Codex, Cursor, Freebuff, and registered Codex accounts on. Other providers stay off until you enable them in Customize. The reset cannot be undone.
 

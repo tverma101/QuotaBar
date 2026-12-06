@@ -142,7 +142,7 @@ helpers removed from public builds in `client.rs` and `auth.rs`. It is off by de
 `QUOTABAR_GOOGLE_PRIVATE_ACCESS=1` and refuses that combination with `RELEASE=1`. Without the
 feature, `refresh()` reads local conversation history only, `has_local_credentials()` checks local
 conversation folders only, and a once-only log line explains that live quota is disabled by policy.
-See [Antigravity](providers/antigravity.md).
+See [Antigravity](../providers/antigravity.md).
 
 The macOS target uses the system TLS stack (Security.framework) and links Security,
 SystemConfiguration, CoreFoundation, and iconv, as declared in `Package.swift`.

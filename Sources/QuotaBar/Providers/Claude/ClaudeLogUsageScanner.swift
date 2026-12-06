@@ -854,7 +854,7 @@ actor ClaudeLogUsageScanner {
     /// remains the main-model entry; only advisor-message iterations become additional entries,
     /// matching ccusage without recounting the ordinary message iterations that feed that total.
     ///
-    /// The quotabar-core Rust parser (docs/rust-core.md) handles the canonical shapes with the
+    /// The quotabar-core Rust parser (docs/development/rust-core.md) handles the canonical shapes with the
     /// same semantics and far less CPU; it declines the shapes it does not support (null from the
     /// bridge), and this function then falls back to the Swift reference implementation — never
     /// to a different answer.

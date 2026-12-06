@@ -78,7 +78,7 @@ bun run tauri:build --bundles nsis --config $config -- --locked
 
 Publish an unsigned Windows prerelease when the owner approves it. State that the installer is unsigned and Windows may show a SmartScreen or publisher prompt. For a signed build, sign the app and CLI before packaging, then sign the installer. Use `Get-AuthenticodeSignature` to check that the installer and both installed executables report `Valid` and the expected signer.
 
-To repeat the CI smoke test in a disposable user profile, run `./scripts/smoke-installer.ps1 -Installer <setup.exe>` from `windows/`. For Windows 11 x64 desktop QA, check first launch, Settings, tray reopen, and a refresh while the panel is closed. Verify a clean WebView2 setup and an upgrade from the previous beta that retains layout and provider settings. Record which cases ran in the release notes. [Windows local API](../windows/docs/local-http-api.md)
+To repeat the CI smoke test in a disposable user profile, run `./scripts/smoke-installer.ps1 -Installer <setup.exe>` from `windows/`. For Windows 11 x64 desktop QA, check first launch, Settings, tray reopen, and a refresh while the panel is closed. Verify a clean WebView2 setup and an upgrade from the previous beta that retains layout and provider settings. Record which cases ran in the release notes. [Windows local API](../../windows/docs/local-http-api.md)
 
 ## GitHub
 

@@ -109,7 +109,7 @@ distributed notifications; the HTTP API stays read-only.
 - **A provider shows an error.** Reproduce with `logs` running, then check that provider's page in
   `docs/providers/` for what its error states mean and where it reads credentials from.
 - **Nothing updates.** Refresh runs on a timer and respects the cache; see
-  [Refreshing & caching](refreshing.md) for when a network call actually happens. Use the per-provider
+  [Refreshing & caching](../refreshing.md) for when a network call actually happens. Use the per-provider
   "Refresh" in the row's context menu to force one.
 - **Permissions / keychain prompts on every rebuild.** The script signs with a stable Apple Development
   identity so **Always Allow** grants survive rebuilds of the same bundle ID. Development and production

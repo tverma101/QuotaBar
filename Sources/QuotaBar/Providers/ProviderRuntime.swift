@@ -319,7 +319,7 @@ final class CredentialInteractionGate: @unchecked Sendable {
 
 /// One AI provider QuotaBar can track. A conformer reads credentials already on the machine, calls the
 /// provider's API, and normalizes the result into a `ProviderSnapshot` of `MetricLine` values that the UI
-/// renders. See `docs/adding-a-provider.md` for the full walkthrough.
+/// renders. See `docs/development/adding-a-provider.md` for the full walkthrough.
 ///
 /// `refresh()` returns the latest snapshot. Build its `lines` from the app's small metric vocabulary,
 /// choosing the case by the shape of the value:

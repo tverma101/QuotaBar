@@ -2,7 +2,7 @@ import Foundation
 import CQuotabarCore
 
 /// Bridge to the quotabar-core Rust implementation of the Codex rollout line parser
-/// (`CodexLogUsageScanner.FileParser` in Swift, ported in stage 2; see docs/rust-core.md).
+/// (`CodexLogUsageScanner.FileParser` in Swift, ported in stage 2; see docs/development/rust-core.md).
 ///
 /// Unlike the stateless Claude bridge, this parser is stateful across the lines of one file
 /// (running model, fast-tier flags, child-session replay gate). `consume(_:)` returns `false`

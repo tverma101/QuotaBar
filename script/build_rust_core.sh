@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the quotabar-core Rust static library that backs the CQuotabarCore clang target
-# (see Sources/CQuotabarCore/ and docs/rust-core.md).
+# (see Sources/CQuotabarCore/ and docs/development/rust-core.md).
 #
 # By default this builds for the host architecture only, which is all a local SwiftPM build needs.
 # Set QUOTABAR_RUST_UNIVERSAL=1 to build a universal arm64 + x86_64 archive instead (used by

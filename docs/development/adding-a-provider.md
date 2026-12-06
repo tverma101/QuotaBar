@@ -19,7 +19,7 @@ Besides `refresh()`, every provider implements `hasLocalCredentials()` — a loc
 its setup credentials exist, without contacting the provider. Customize uses this probe to mark
 matching setups on the Mac. The probe must stay silent and mirror the credential sources `refresh()`
 reads. Its result is a hint only: optional providers stay off until the user selects them in Customize.
-Run blocking loads via `loadOffMainActor`. See [Which Providers Are On](provider-enablement.md).
+Run blocking loads via `loadOffMainActor`. See [Which Providers Are On](../provider-enablement.md).
 
 ## The metric contract
 

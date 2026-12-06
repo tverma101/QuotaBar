@@ -1573,7 +1573,7 @@ pub fn run() {
                 }
             }
 
-            // Signed updates come from QuotaBar's own GitHub feed (see docs/releasing.md). Only the
+            // Signed updates come from QuotaBar's own GitHub feed (see docs/development/releasing.md). Only the
             // Windows installer is published there, so other platforms skip the network check.
             #[cfg(target_os = "windows")]
             app.handle()

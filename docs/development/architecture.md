@@ -1,7 +1,7 @@
 # Architecture
 
 A high-level map of how QuotaBar is put together, for people working on the code. For what the app
-*does*, start with the [behavior docs](README.md).
+*does*, start with the [behavior docs](../README.md).
 
 ## The shape of the app
 
@@ -12,10 +12,19 @@ The code is grouped by role:
 - `App/` — startup and the AppKit bridge (status item, panel, the app entry point).
 - `Models/` — the small value types the rest of the app speaks in (`MetricLine`, `WidgetData`, descriptors).
 - `Providers/` — one folder per provider (Claude, Codex, Cursor, Devin, Grok, OpenCode, …).
-- `Stores/` — the mutable state the UI observes.
+- `Stores/` — the mutable state the UI observes. `Stores/Settings/` holds each preference's type and
+  storage key; `Stores/Layout/` holds the dashboard layout (order, visibility, stars, undo).
 - `Services/` — shared infrastructure (HTTP, the local API, process running).
 - `Support/` — small shared helpers (formatting, parsing, animations).
-- `Views/` — the SwiftUI screens (dashboard, customize, settings, menu-bar strip).
+- `Views/` — the SwiftUI screens, one folder per area:
+  - `Dashboard/` — the provider cards, metric rows, and Total Spend.
+  - `Accounts/` — the combined card for several accounts of one provider, and its sign-in rows.
+  - `Details/` — the hover and click detail popovers (trends, model usage, reset credits).
+  - `Customize/` — choosing providers and metrics, reordering, API keys.
+  - `Settings/` — one file per Settings section, built from the shared `SettingsComponents`.
+  - `History/`, `ShareCard/` — the history dashboard and the shareable screenshot cards.
+  - `Popover/` — the popover chrome: header, footer, scrolling, and panel sizing.
+  - `Components/` — small reusable pieces (tooltips, pills, blurred account names, drag reordering).
 - `CQuotabarCore/` — C ABI for the [Rust engine](rust-core.md), which handles macOS provider refreshes
   and also exposes local scanning and pricing primitives.
 
@@ -137,4 +146,4 @@ arm64 + x86_64 app and CLI binaries for distribution.
 ## Local HTTP API
 
 A small loopback server exposes the current usage as JSON on `127.0.0.1:6736` for other local tools. See
-[Local HTTP API](local-http-api.md) for the endpoints and the privacy tradeoff.
+[Local HTTP API](../local-http-api.md) for the endpoints and the privacy tradeoff.

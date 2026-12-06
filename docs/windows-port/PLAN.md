@@ -16,7 +16,7 @@ The [gap matrix](GAPS.md) maps the reference inventory to Windows source files, 
 
 ## Stack and feasibility decision
 
-**Extend the existing Tauri 2 + React/TypeScript + Rust app, using WebView2 and targeted Win32 changes.** Reuse the shell in [`src-tauri/`](../../windows/src-tauri), the screens/hooks/stores in [`src/`](../../windows/src), the Windows Rust core and CLI in [`crates/`](../../windows/crates), the JS provider plugins in [`plugins/`](../../windows/plugins), and the [local API](../../windows/src-tauri/src/local_http_api). Keep credential and filesystem work in native/plugin-host paths, not UI storage. The [macOS Rust engine](../rust-core.md) runs through a C ABI. Windows probes currently use QuickJS plugins and native scanner helpers. Use shared fixtures to compare normalized outputs, identity, and failure semantics.
+**Extend the existing Tauri 2 + React/TypeScript + Rust app, using WebView2 and targeted Win32 changes.** Reuse the shell in [`src-tauri/`](../../windows/src-tauri), the screens/hooks/stores in [`src/`](../../windows/src), the Windows Rust core and CLI in [`crates/`](../../windows/crates), the JS provider plugins in [`plugins/`](../../windows/plugins), and the [local API](../../windows/src-tauri/src/local_http_api). Keep credential and filesystem work in native/plugin-host paths, not UI storage. The [macOS Rust engine](../development/rust-core.md) runs through a C ABI. Windows probes currently use QuickJS plugins and native scanner helpers. Use shared fixtures to compare normalized outputs, identity, and failure semantics.
 
 CSS/SVG/canvas let the existing React UI control app-owned geometry and produce deterministic share fixtures. WinUI or native Direct2D would replace working screens without solving Explorer or capture constraints; Windows Swift cannot reuse SwiftUI/AppKit. Use native changes where WebView2 cannot deliver the required focus, DPI, capture/privacy or lifecycle behavior, and verify those at runtime.
 
@@ -24,7 +24,7 @@ CSS/SVG/canvas let the existing React UI control app-owned geometry and produce 
 
 ## Platform API and dependency map
 
-The [cross-platform consolidation proposal](../cross-platform-consolidation.md#phase-2--shared-rust-scanners)
+The [cross-platform consolidation proposal](../development/cross-platform-consolidation.md#phase-2--shared-rust-scanners)
 starts with a Windows adapter to the macOS engine's Hermes SQLite scanner and defines the fixture and
 native performance checks for subsequent provider migrations.
 
@@ -47,7 +47,7 @@ Swift paths below are relative to [`Sources/QuotaBar`](../../Sources/QuotaBar). 
 | Foundation Process/Pipe, login-shell snapshots, `ps`/`lsof` process/port discovery, macOS CLI installer authorization and bundle relaunch, `Services/{ProcessRunner,LoginShellEnvironment,ShellEnvironmentSnapshot,LanguageServerDiscovery,CommandLineToolInstaller,ScanWorkerClient,CodexAccountRegistrationService}`, [CLI](../../Sources/QuotaBarCLI) | `CreateProcessW` (no shell interpolation), stdio and Job Objects, official vendor executable discovery and explicit per-user/process environment, no arbitrary profile execution by default. Use vendor-supported local endpoints; where authorized/required, test same-user process and TCP listener matching via Toolhelp/IP Helper. Installer-managed PATH shim or per-user CLI location; child process launched as current user with contracted pipes/timeouts. |
 | `/usr/bin/sqlite3`, SQLite3, bundled/system zstd dynamic loader, `Services/{SystemClients,ZstdDecompressor}`, provider scanners | Ship pinned native SQLite/zstd, open third-party stores read-only unless an existing documented rotation requires write; preserve WAL/revision behavior and hostile/partial input classifications. |
 | URLSession/Network.framework (`NWListener`, TLS and proxy handling), `Services/{HTTPClient,ProxyConfig,LocalUsageServer}`, `Providers/Antigravity/AntigravityUsageClient` | Rust HTTP client using Windows trust/system proxy policy plus app overrides; bounded localhost-only HTTP server; preserve timeout, routing, JSON/error/loopback rules and local-vs-remote authentication/TLS policy. |
-| `os` logging, signposts/locks, PostHog Apple SDK, App bundle signing, Mac asset compilation/entitlements, `Support/{AppLog,LogFile,LogRedaction}`, `Services/Telemetry`, `Package.swift`, [macOS scripts](../../script) | Rust tracing + bounded redacted local logs/debug telemetry, atomics/mutexes, opt-in configured telemetry sink with stock inert default; signed per-user Windows installer, separate x64/arm64 build decisions, and the signed Tauri updater/feed documented in [Preparing a Release](../releasing.md#automatic-updates). |
+| `os` logging, signposts/locks, PostHog Apple SDK, App bundle signing, Mac asset compilation/entitlements, `Support/{AppLog,LogFile,LogRedaction}`, `Services/Telemetry`, `Package.swift`, [macOS scripts](../../script) | Rust tracing + bounded redacted local logs/debug telemetry, atomics/mutexes, opt-in configured telemetry sink with stock inert default; signed per-user Windows installer, separate x64/arm64 build decisions, and the signed Tauri updater/feed documented in [Preparing a Release](../development/releasing.md#automatic-updates). |
 
 ## Parallel packages
 
@@ -69,7 +69,7 @@ Land W0's references and fixture contracts first. W1–W8 can work in parallel a
 ## Historical development checks on Windows Server 2022
 
 These results are a point-in-time development baseline, not current release evidence. Current Windows
-release behavior, including the signed updater, is documented in [Preparing a Release](../releasing.md#windows).
+release behavior, including the signed updater, is documented in [Preparing a Release](../development/releasing.md#windows).
 Commands ran from `windows/` on this branch. The first frontend attempts could not find `vitest` or `tsc`; one `bun install --frozen-lockfile` installed 190 packages. These results establish a development baseline, not parity.
 
 | Command | Observed result |
