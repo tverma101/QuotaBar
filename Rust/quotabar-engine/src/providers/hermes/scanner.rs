@@ -360,7 +360,7 @@ fn invalid_rows_expr(
 fn non_opencode_billing_predicate(session_alias: Option<&str>) -> String {
     let p = session_alias.map_or_else(String::new, |a| format!("{a}."));
     format!(
-        "COALESCE(LOWER({p}billing_provider), '') NOT LIKE 'opencode%' AND COALESCE(LOWER({p}billing_base_url), '') NOT LIKE '%opencode%'"
+        "COALESCE(LOWER(TRIM({p}billing_provider)), '') NOT LIKE 'opencode%' AND COALESCE(LOWER({p}billing_base_url), '') NOT LIKE '%opencode%'"
     )
 }
 

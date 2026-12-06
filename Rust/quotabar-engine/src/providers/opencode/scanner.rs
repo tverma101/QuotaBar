@@ -17,6 +17,7 @@ use crate::pricing::{ModelPricing, TokenBreakdown};
 use crate::qlog;
 use crate::sqlite;
 use chrono::TimeZone;
+#[cfg(test)]
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -1121,72 +1122,36 @@ fn fold_hermes(
     if !path.exists() {
         return Err(ScanError::Incomplete("Hermes database".into()));
     }
-    let cutoff = state.since;
-    let sql = format!(
-        "SELECT json_group_array(json_array(started_at, input_tokens, output_tokens, cache_read_tokens, \
-         cache_write_tokens, reasoning_tokens, estimated_cost_usd, model, billing_provider, ended_at)) \
-         FROM sessions WHERE started_at >= {cutoff:.3} AND \
-         (COALESCE(LOWER(billing_provider), '') LIKE 'opencode%' OR COALESCE(LOWER(billing_base_url), '') LIKE '%opencode%');"
-    );
-    let Some(text) =
-        sqlite::query_text_within(path, &sql, true, std::time::Duration::from_secs(30))
-            .map_err(|_| ScanError::Incomplete("Hermes query".into()))?
-    else {
-        return Ok(());
-    };
-    let Value::Array(entries) = serde_json::from_str::<serde_json::Value>(&text)
-        .map_err(|_| ScanError::Incomplete("Hermes rows".into()))?
-    else {
-        return Err(ScanError::Incomplete("Hermes rows".into()));
-    };
-    for entry in entries {
-        if cancel.is_cancelled() {
-            return Err(ScanError::Cancelled);
+    crate::providers::hermes::gateway::visit_gateway_usage(
+        path,
+        state.since,
+        state.max_timestamp,
+        std::time::Duration::from_secs(30),
+        || cancel.is_cancelled(),
+        |row| {
+            state.add_gateway(
+                row.timestamp,
+                &row.model,
+                if row.go {
+                    GO_PROVIDER_ID
+                } else {
+                    HOSTED_PROVIDER_IDS[1]
+                },
+                row.tokens,
+                row.recorded_cost,
+                true,
+                false,
+                row.in_progress,
+                false,
+            )
+        },
+    )
+    .map_err(|error| match error {
+        crate::providers::hermes::gateway::GatewayError::Cancelled => ScanError::Cancelled,
+        crate::providers::hermes::gateway::GatewayError::Unreadable => {
+            ScanError::Incomplete("Hermes query".into())
         }
-        let Value::Array(fields) = entry else {
-            return Err(ScanError::Incomplete("Hermes row".into()));
-        };
-        if fields.len() < 10 {
-            return Err(ScanError::Incomplete("Hermes row".into()));
-        }
-        let Some(timestamp) = fields[0].as_f64() else {
-            continue;
-        };
-        let count = |index: usize| fields[index].as_f64().unwrap_or(0.0).max(0.0) as i64;
-        let tokens = TokenBreakdown {
-            input: count(1),
-            output: count(2),
-            cache_read: count(3),
-            cache_write_5m: count(4),
-            cache_write_1h: 0,
-            is_fast: false,
-        };
-        let model = fields[7]
-            .as_str()
-            .map(str::trim)
-            .filter(|m| !m.is_empty())
-            .unwrap_or(ModelUsageEntry::UNATTRIBUTED);
-        let billing = fields[8].as_str().unwrap_or("").to_ascii_lowercase();
-        let provider = if billing.starts_with("opencode") && !billing.contains("go") {
-            HOSTED_PROVIDER_IDS[1]
-        } else {
-            GO_PROVIDER_ID
-        };
-        let ended = fields[9].as_f64().unwrap_or(0.0);
-        let cost = fields[6].as_f64().filter(|value| *value > 0.0);
-        state.add_gateway(
-            timestamp,
-            model,
-            provider,
-            tokens,
-            cost,
-            true,
-            false,
-            ended <= 0.0,
-            false,
-        );
-    }
-    Ok(())
+    })
 }
 
 fn fold_muse(

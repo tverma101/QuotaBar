@@ -1134,12 +1134,6 @@ export async function saveDualUiOnboardingComplete(appVersion: string): Promise<
   await store.save();
 }
 
-/** @deprecated Use saveDualUiOnboardingComplete — kept for direct v1 writes */
-export async function saveOnboardingCompleteV1(done: boolean): Promise<void> {
-  await store.set(ONBOARDING_COMPLETE_V1_KEY, done);
-  await store.save();
-}
-
 const UI_LAYOUTS: UILayout[] = ["classic", "modern"];
 const MODERN_DENSITIES: ModernDensity[] = ["regular", "compact"];
 

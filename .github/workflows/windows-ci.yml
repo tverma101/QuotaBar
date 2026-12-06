@@ -3,10 +3,11 @@ name: Windows CI
 on:
   push:
     branches: [main]
-    paths: ['windows/**', 'Sources/QuotaBar/Resources/pricing_litellm_snapshot.json', 'Sources/QuotaBar/Resources/pricing_models_dev_snapshot.json', '.github/workflows/windows-ci.yml']
+    tags: ['v*']
+    paths: ['windows/**', 'Rust/quotabar-engine/**', 'Sources/QuotaBar/Resources/pricing_litellm_snapshot.json', 'Sources/QuotaBar/Resources/pricing_models_dev_snapshot.json', '.github/workflows/windows-ci.yml', '.github/workflows/update-feed.yml']
   pull_request:
     branches: [main]
-    paths: ['windows/**', 'Sources/QuotaBar/Resources/pricing_litellm_snapshot.json', 'Sources/QuotaBar/Resources/pricing_models_dev_snapshot.json', '.github/workflows/windows-ci.yml']
+    paths: ['windows/**', 'Rust/quotabar-engine/**', 'Sources/QuotaBar/Resources/pricing_litellm_snapshot.json', 'Sources/QuotaBar/Resources/pricing_models_dev_snapshot.json', '.github/workflows/windows-ci.yml', '.github/workflows/update-feed.yml']
   workflow_dispatch:
 
 permissions:

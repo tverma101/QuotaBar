@@ -21,6 +21,7 @@ function Invoke-Silent([string]$Executable) {
     }
 }
 
+$app = $null
 try {
     Invoke-Silent $setup
     $desktop = Join-Path $installDir 'quotabar.exe'
@@ -55,14 +56,58 @@ try {
         throw 'The installed CLI did not reuse the seeded fresh snapshot.'
     }
     Write-Host 'Installed desktop app, provider resources, and CLI; verified fresh cached limits.'
+    $pluginIds = @(Get-ChildItem -LiteralPath (Join-Path $installDir 'resources\bundled_plugins') -Directory | ForEach-Object { $_.Name })
+    @{
+        startHidden = $true
+        onboardingCompleteV1 = $true
+        plugins = @{
+            order = $pluginIds
+            disabled = $pluginIds
+        }
+    } | ConvertTo-Json -Depth 4 | Set-Content -Encoding Ascii (Join-Path $appData 'settings.json')
+
+    $logDir = Join-Path $env:LOCALAPPDATA 'com.tverma101.quotabar\logs'
+    $app = Start-Process -FilePath $desktop -PassThru
+    $startupDeadline = [DateTime]::UtcNow.AddSeconds(45)
+    do {
+        if ($app.HasExited) {
+            throw "Installed QuotaBar exited during startup (exit $($app.ExitCode))."
+        }
+        $listener = Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort 6736 -State Listen -OwningProcess $app.Id -ErrorAction SilentlyContinue
+        $hiddenLaunch = Get-ChildItem -LiteralPath $logDir -Filter '*.log' -File -ErrorAction SilentlyContinue |
+            Select-String -SimpleMatch 'startHidden is set; leaving the main window in the tray' -Quiet
+        if ($listener -and $hiddenLaunch) {
+            break
+        }
+        Start-Sleep -Milliseconds 500
+    } while ([DateTime]::UtcNow -lt $startupDeadline)
+    if (-not $listener -or -not $hiddenLaunch) {
+        throw 'The installed desktop app did not initialize its hidden tray and loopback API.'
+    }
+
+    $runningLimits = Invoke-RestMethod -Uri 'http://127.0.0.1:6736/v1/limits/codex' -TimeoutSec 5 -NoProxy
+    if ($runningLimits.providers.codex.plan -ne 'Installer Smoke Fixture' -or
+        $runningLimits.providers.codex.stale -ne $false) {
+        throw 'The desktop app did not serve the seeded snapshot while hidden.'
+    }
+    Write-Host 'Started the installed desktop app hidden; verified its loopback API and cached limits.'
 } finally {
     try {
-        if (Test-Path -LiteralPath $uninstall -PathType Leaf) {
-            Invoke-Silent $uninstall
+        if ($null -ne $app -and -not $app.HasExited) {
+            Stop-Process -InputObject $app
+            if (-not $app.WaitForExit(5000)) {
+                throw 'Installed app did not exit before uninstall.'
+            }
         }
     } finally {
-        if (Test-Path -LiteralPath $appData) {
-            Remove-Item -LiteralPath $appData -Recurse -Force
+        try {
+            if (Test-Path -LiteralPath $uninstall -PathType Leaf) {
+                Invoke-Silent $uninstall
+            }
+        } finally {
+            if (Test-Path -LiteralPath $appData) {
+                Remove-Item -LiteralPath $appData -Recurse -Force
+            }
         }
     }
 }

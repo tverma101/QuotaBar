@@ -31,6 +31,7 @@ sha1 = "0.11"
 sha2 = "0.11"
 dirs = "6"
 keyring = { version = "3", default-features = false, features = ["apple-native", "windows-native", "sync-secret-service"] }
+quotabar-engine = { path = "../../../Rust/quotabar-engine" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

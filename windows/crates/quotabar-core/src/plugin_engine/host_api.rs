@@ -801,7 +801,8 @@ pub(crate) fn inject_host_api_with_deadline<'js>(
                     .is_some_and(|ids| ids.iter().any(|id| id == "hermes"));
                 has_hermes("order") && !has_hermes("disabled")
             });
-            let hermes = match crate::hermes_gateway::scan(hermes_enabled) {
+            let Some(hermes_timeout) = deadline.clamp_duration(Duration::from_secs(5)) else { return "null".to_string(); };
+            let hermes = match crate::hermes_gateway::scan(hermes_enabled, hermes_timeout, || deadline.has_elapsed()) {
                 Ok(rows) => rows,
                 Err(error) => {
                     log::warn!("Hermes gateway history could not be read: {error}");
