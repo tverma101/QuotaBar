@@ -87,6 +87,26 @@ jobs:
             }
           }
 
+      - name: Verify Windows Runtime Dependencies
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $dumpbin = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
+            -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+          if ($LASTEXITCODE -ne 0 -or -not $dumpbin) {
+            throw 'Could not find dumpbin to check the packaged executables.'
+          }
+          foreach ($exe in @('target\release\quotabar.exe', 'src-tauri\binaries\quotabar-cli-x86_64-pc-windows-msvc.exe')) {
+            $imports = & $dumpbin /NOLOGO /DEPENDENTS $exe 2>&1
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not inspect runtime dependencies of ${exe}: $imports"
+            }
+            $redistributable = $imports -match '^\s*(vcruntime|msvcp|msvcr|concrt)\d+\w*\.dll\s*$'
+            if ($redistributable) {
+              throw "${exe} requires the Visual C++ Redistributable: $($redistributable -join ', ')"
+            }
+          }
+
       # The installer build stages frontendDist, the plugin resources, and the CLI sidecar.
       - name: Test Native Tauri App
         run: cargo test --locked --release -p quotabar --lib
