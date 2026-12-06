@@ -1,13 +1,22 @@
 import SwiftUI
 
-struct SnoozeSettingsSection: View {
+/// Everything about the menu bar item: its icon style and snoozing subscriptions that are out of usage.
+struct MenuBarSettingsSection: View {
     @Bindable var snooze: MenuBarSnoozeStore
     @Environment(AppContainer.self) private var container
     @Environment(LayoutStore.self) private var layout
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
 
     var body: some View {
-        SnoozeControls(snooze: snooze) { subscriptionRows }
+        @Bindable var layout = layout
+        SettingsSection("Menu Bar") {
+            SettingsRow("Icon Style") {
+                SettingsMenuPicker("Icon Style", selection: $layout.menuBarStyle,
+                                   options: MenuBarStyle.allCases, label: \.label)
+            }
+            Divider().opacity(0.4)
+            SnoozeControls(snooze: snooze) { subscriptionRows }
+        }
     }
 
     @ViewBuilder
@@ -68,59 +77,21 @@ struct SnoozeSettingsSection: View {
     }
 }
 
-/// The shared settings card, separated so the controls can be rendered with synthetic data.
+/// The snooze rows, separated so they can be rendered with synthetic data.
 struct SnoozeControls<SubscriptionRows: View>: View {
     @Bindable var snooze: MenuBarSnoozeStore
     @ViewBuilder var subscriptionRows: () -> SubscriptionRows
-    @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
 
     var body: some View {
-        VStack(alignment: .leading, spacing: density.headerToCardSpacing) {
-            Text("Snooze Subscriptions")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 8)
-
-            VStack(spacing: 0) {
-                HStack(spacing: 10) {
-                    Text("Snooze Low Usage")
-                    Spacer(minLength: 8)
-                    Toggle("Snooze Low Usage", isOn: $snooze.isEnabled)
-                        .settingsSwitchStyle()
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, density.controlRowPadding)
-
-                Text("Temporarily hide menu bar icons for subscriptions that are out of usage or below the threshold until they reset.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                if snooze.isEnabled {
-                    Divider().opacity(0.4)
-
-                    HStack(spacing: 10) {
-                        Text("Threshold")
-                        Spacer(minLength: 8)
-                        Picker("", selection: $snooze.threshold) {
-                            ForEach(SnoozeThreshold.allCases, id: \.self) { threshold in
-                                Text(threshold.label).tag(threshold)
-                            }
-                        }
-                        .pickerStyle(.menu)
-                        .labelsHidden()
-                        .fixedSize()
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, density.controlRowPadding)
-
-                    subscriptionRows()
-                }
+        SettingsToggleRow("Snooze Low Usage", isOn: $snooze.isEnabled)
+        SettingsCaption("Temporarily hide menu bar icons for subscriptions that are out of usage or below the threshold until they reset.")
+        if snooze.isEnabled {
+            Divider().opacity(0.4)
+            SettingsRow("Threshold") {
+                SettingsMenuPicker("Threshold", selection: $snooze.threshold,
+                                   options: SnoozeThreshold.allCases, label: \.label)
             }
-            .cardSurface()
+            subscriptionRows()
         }
     }
-
 }

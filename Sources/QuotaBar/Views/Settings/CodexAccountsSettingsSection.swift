@@ -14,82 +14,62 @@ struct CodexAccountsSettingsSection: View {
     @State private var actionNotice: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: density.headerToCardSpacing) {
-            Text("Codex Accounts")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 8)
+        SettingsSection("Codex Accounts") {
+            SettingsCaption("QuotaBar uses Codex's own browser sign-in, and each extra account gets its own Codex home and card. To load limits it reads that home's saved sign-in (and its scoped Keychain item when needed); it never stores a copy or logs credentials.")
+                .padding(.top, 12)
 
-            VStack(spacing: 0) {
-                Text("QuotaBar uses Codex's own browser sign-in. Each additional account gets its own CODEX_HOME and usage card. QuotaBar reads the saved sign-in, including that exact home's scoped Keychain item when needed, only to load limits; it never stores a copy or logs credential material.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 12)
-                    .padding(.top, 12)
-                    .padding(.bottom, 8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            ForEach(accounts.registeredHomes, id: \.self) { home in
+                registeredHomeRow(home)
+            }
 
-                ForEach(accounts.registeredHomes, id: \.self) { home in
-                    registeredHomeRow(home)
-                }
-
-                if registration.state.isSigningIn {
-                    signingInRow
-                } else {
-                    Button {
-                        beginLogin()
-                    } label: {
-                        Label("Add Codex Account…", systemImage: "person.badge.plus")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .glassButtonStyle()
-                    .controlSize(.regular)
-                    .padding(.horizontal, 12)
-                    .padding(.top, 8)
-                    .padding(.bottom, 4)
-                }
-
+            if registration.state.isSigningIn {
+                signingInRow
+            } else {
                 Button {
-                    registerExistingHome()
+                    beginLogin()
                 } label: {
-                    Text("Use Existing Codex Home…")
+                    Label("Add Codex Account…", systemImage: "person.badge.plus")
                         .frame(maxWidth: .infinity)
+                }
+                .glassButtonStyle()
+                .controlSize(.regular)
+                .padding(.horizontal, 12)
+                .padding(.top, 8)
+                .padding(.bottom, 4)
+            }
+
+            Button {
+                registerExistingHome()
+            } label: {
+                Text("Use Existing Codex Home…")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .padding(.horizontal, 12)
+            .padding(.bottom, 8)
+            .disabled(registration.state.isSigningIn)
+
+            SettingsCaption("Removing an account here never deletes its Codex sign-in or history.")
+
+            if let actionNotice {
+                SettingsCaption(actionNotice)
+            }
+            if let actionError {
+                SettingsNotice(actionError)
+            }
+            if registration.canRetryCredentialCheck {
+                Button("Retry Credential Check") {
+                    Task { await registration.retryCredentialCheck() }
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .padding(.horizontal, 12)
                 .padding(.bottom, 8)
-                .disabled(registration.state.isSigningIn)
-
-                Text("Codex opens your default browser and completes OAuth. When it finishes, QuotaBar reloads its account catalog and starts the new usage card automatically. Removing a registration never deletes Codex credentials or history.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                if let actionNotice {
-                    inlineNotice(actionNotice, color: .secondary)
-                }
-                if let actionError {
-                    inlineNotice(actionError, color: Theme.notice)
-                }
-                if registration.canRetryCredentialCheck {
-                    Button("Retry Credential Check") {
-                        Task { await registration.retryCredentialCheck() }
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 8)
-                }
-
-                Divider().padding(.horizontal, 12)
-                optionsRows
             }
-            .cardSurface()
+
+            Divider().padding(.horizontal, 12)
+            optionsRows
         }
         .onChange(of: registration.state) { _, state in
             switch state {
@@ -109,38 +89,17 @@ struct CodexAccountsSettingsSection: View {
     /// Dashboard and reset options that apply to every connected Codex account.
     @ViewBuilder
     private var optionsRows: some View {
-        toggleRow("Combine Accounts on Dashboard", isOn: $combinesAccounts)
-        caption("With two or more Codex accounts, show one Codex card with every account's Session and Weekly limits. Turn off to give each account its own card.")
-        toggleRow("Auto-Use Expiring Resets", isOn: $autoRedeemResets)
+        SettingsToggleRow("Combine Accounts on Dashboard", isOn: $combinesAccounts)
+        SettingsCaption("With two or more Codex accounts, show one Codex card with every account's Session and Weekly limits. Turn off to give each account its own card.")
+        SettingsToggleRow("Auto-Use Expiring Resets", isOn: $autoRedeemResets)
             .onChange(of: autoRedeemResets) { _, _ in autoReset.restart() }
-        caption("Use an available Codex reset 5 minutes before it expires, on each connected account. QuotaBar must be running and the Mac awake.")
+        SettingsCaption("Use an available Codex reset 5 minutes before it expires, on each connected account. QuotaBar must be running and the Mac awake.")
         if autoRedeemResets {
-            caption("Monitoring \(autoReset.monitoredAccountCount) verified Codex account(s).")
+            SettingsCaption("Monitoring \(autoReset.monitoredAccountCount) verified Codex account(s).")
         }
         if autoRedeemResets && autoReset.attentionAccountCount > 0 {
-            inlineNotice("Auto-use needs attention on \(autoReset.attentionAccountCount) Codex account(s). Open the account's reset-credit detail for its current status.", color: Theme.notice)
+            SettingsNotice("Auto-use needs attention on \(autoReset.attentionAccountCount) Codex account(s). Open the account's reset-credit detail for its current status.")
         }
-    }
-
-    private func toggleRow(_ title: String, isOn: Binding<Bool>) -> some View {
-        HStack(spacing: 10) {
-            Text(title)
-            Spacer(minLength: 8)
-            Toggle(title, isOn: isOn)
-                .settingsSwitchStyle()
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, density.controlRowPadding)
-    }
-
-    private func caption(_ text: String) -> some View {
-        Text(text)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 12)
-            .padding(.bottom, 8)
-            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var signingInRow: some View {
@@ -225,15 +184,5 @@ struct CodexAccountsSettingsSection: View {
                 actionError = error.localizedDescription
             }
         }
-    }
-
-    private func inlineNotice<S: ShapeStyle>(_ text: String, color: S) -> some View {
-        Text(text)
-            .font(.caption)
-            .foregroundStyle(color)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 12)
-            .padding(.bottom, 8)
-            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

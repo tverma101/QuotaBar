@@ -5,62 +5,45 @@ struct ICloudSyncSettingsSection: View {
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
 
     var body: some View {
-        VStack(alignment: .leading, spacing: density.headerToCardSpacing) {
-            HStack(spacing: 5) {
-                Text("iCloud Sync")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Image(systemName: "info.circle")
-                    .imageScale(.small)
-                    .foregroundStyle(.secondary)
-                    .hoverTooltip(
-                        "QuotaBar calculates costs and tokens for Claude, Codex, and other providers "
-                            + "from files stored on each Mac. Account limits, credentials, and logs are "
-                            + "never shared."
-                    )
-            }
-            .padding(.horizontal, 8)
-
-            VStack(spacing: 0) {
-                HStack(spacing: 7) {
-                    Text("Sync Across Macs")
-                    if sync.enabled, sync.isSyncing, sync.serviceError == nil {
-                        MotionAwareProgressView(controlSize: .small)
-                            .transition(.scale(scale: 0.8).combined(with: .opacity))
-                            .accessibilityLabel("Syncing usage history")
-                    }
-                    Spacer(minLength: 8)
-                    Toggle("Sync Across Macs", isOn: $sync.enabled)
-                        .settingsSwitchStyle()
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, density.controlRowPadding)
-                .animation(Motion.spring, value: sync.isSyncing)
-                Text("Shares usage history through iCloud, so you can see one combined summary for all your Macs.")
-                .font(.caption)
+        SettingsSection("iCloud Sync") {
+            Image(systemName: "info.circle")
+                .imageScale(.small)
                 .foregroundStyle(.secondary)
-                .padding(.horizontal, 12)
-                .padding(.bottom, 10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                if sync.enabled { enabledContent }
+                .hoverTooltip(
+                    "QuotaBar calculates costs and tokens for Claude, Codex, and other providers "
+                        + "from files stored on each Mac. Account limits, credentials, and logs are "
+                        + "never shared."
+                )
+        } rows: {
+            HStack(spacing: 7) {
+                Text("Sync Across Macs")
+                if sync.enabled, sync.isSyncing, sync.serviceError == nil {
+                    MotionAwareProgressView(controlSize: .small)
+                        .transition(.scale(scale: 0.8).combined(with: .opacity))
+                        .accessibilityLabel("Syncing usage history")
+                }
+                Spacer(minLength: 8)
+                Toggle("Sync Across Macs", isOn: $sync.enabled)
+                    .settingsSwitchStyle()
             }
-            .cardSurface()
+            .padding(.horizontal, 12)
+            .padding(.vertical, density.controlRowPadding)
+            .animation(Motion.spring, value: sync.isSyncing)
+            SettingsCaption("Shares usage history through iCloud, so you can see one combined summary for all your Macs.")
+
+            if sync.enabled { enabledContent }
         }
     }
 
     @ViewBuilder
     private var enabledContent: some View {
         Divider()
-        if let error = sync.serviceError { inlineNotice(error) }
+        if let error = sync.serviceError {
+            SettingsNotice(error).padding(.top, 8)
+        }
 
         if sync.displayedDocuments.isEmpty, !sync.isSyncing, sync.serviceError == nil {
-            Text("Waiting for this Mac’s first iCloud update…")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 12)
-                .padding(.bottom, 10)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            SettingsCaption("Waiting for this Mac’s first iCloud update…")
         } else {
             ForEach(sync.displayedDocuments) { document in
                 deviceRow(document, isThisMac: document.deviceID == sync.deviceID)
@@ -99,16 +82,6 @@ struct ICloudSyncSettingsSection: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, density.controlRowPadding)
-    }
-
-    private func inlineNotice(_ text: String) -> some View {
-        Text(text)
-            .font(.caption)
-            .foregroundStyle(Theme.notice)
-            .padding(.horizontal, 12)
-            .padding(.top, 8)
-            .padding(.bottom, 8)
-            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func relativeAge(_ date: Date, now: Date) -> String {
