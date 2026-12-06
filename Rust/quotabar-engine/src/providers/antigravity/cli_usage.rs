@@ -38,8 +38,10 @@ const MAX_STDOUT_BYTES: usize = 256 * 1024;
 const MAX_STDERR_BYTES: usize = 16 * 1024;
 
 pub const SIGN_IN_WARNING: &str = "Sign in to the Antigravity CLI (agy) to see limits.";
-pub const UPDATE_WARNING: &str = "Update the Antigravity CLI (agy) to 1.5.22 or newer to see limits.";
-pub const FAILED_WARNING: &str = "Antigravity limits could not be read. Last known values are shown.";
+pub const UPDATE_WARNING: &str =
+    "Update the Antigravity CLI (agy) to 1.5.22 or newer to see limits.";
+pub const FAILED_WARNING: &str =
+    "Antigravity limits could not be read. Last known values are shown.";
 
 const BUCKETS: [(&str, &str, i64); 4] = [
     ("gemini-5h", SESSION_LABEL, SESSION_MS),
@@ -55,7 +57,10 @@ pub enum CliUsage {
     Limits(Vec<MetricLine>),
     /// A read that produced no meters. `keeps_prior` is true for transient failures so the store
     /// keeps the last good meters beside the warning.
-    Unavailable { warning: &'static str, keeps_prior: bool },
+    Unavailable {
+        warning: &'static str,
+        keeps_prior: bool,
+    },
 }
 
 struct CachedRead {
@@ -96,7 +101,9 @@ fn is_current(cached: &CachedRead, now: f64, manual: bool, activity: Option<u64>
         return true;
     }
     let ceiling = match cached.usage {
-        CliUsage::Unavailable { keeps_prior: true, .. } => FAILURE_RETRY_SECONDS,
+        CliUsage::Unavailable {
+            keeps_prior: true, ..
+        } => FAILURE_RETRY_SECONDS,
         _ => MAX_IDLE_SECONDS,
     };
     if age >= ceiling {
@@ -116,7 +123,11 @@ fn cache() -> &'static Mutex<Option<CachedRead>> {
 pub fn locate() -> Option<PathBuf> {
     let home = host::env_var("HOME").map(PathBuf::from);
     let mut candidates: Vec<PathBuf> = host::env_var("PATH")
-        .map(|path| std::env::split_paths(&path).map(|dir| dir.join("agy")).collect())
+        .map(|path| {
+            std::env::split_paths(&path)
+                .map(|dir| dir.join("agy"))
+                .collect()
+        })
         .unwrap_or_default();
     if let Some(home) = &home {
         candidates.push(home.join(".local/bin/agy"));
@@ -154,7 +165,9 @@ pub fn read(ctx: &RefreshContext, activity: impl FnOnce() -> Option<u64>) -> Cli
     let activity = activity();
     if let Ok(guard) = cache().lock() {
         if let Some(cached) = guard.as_ref() {
-            if cached.executable == executable && is_current(cached, ctx.now, ctx.is_manual, activity) {
+            if cached.executable == executable
+                && is_current(cached, ctx.now, ctx.is_manual, activity)
+            {
                 return cached.usage.clone();
             }
         }
@@ -193,15 +206,25 @@ fn run(executable: &Path, ctx: &RefreshContext) -> CliUsage {
     let mut child = match spawned {
         Ok(child) => child,
         Err(error) => {
-            qlog!(Warn, host::plugin_tag(super::ID), "agy usage could not start: {error}");
+            qlog!(
+                Warn,
+                host::plugin_tag(super::ID),
+                "agy usage could not start: {error}"
+            );
             return CliUsage::Unavailable {
                 warning: FAILED_WARNING,
                 keeps_prior: true,
             };
         }
     };
-    let stdout = child.stdout.take().map(|pipe| drain(pipe, MAX_STDOUT_BYTES));
-    let stderr = child.stderr.take().map(|pipe| drain(pipe, MAX_STDERR_BYTES));
+    let stdout = child
+        .stdout
+        .take()
+        .map(|pipe| drain(pipe, MAX_STDOUT_BYTES));
+    let stderr = child
+        .stderr
+        .take()
+        .map(|pipe| drain(pipe, MAX_STDERR_BYTES));
     let started = Instant::now();
     let status = loop {
         match child.try_wait() {
@@ -215,8 +238,12 @@ fn run(executable: &Path, ctx: &RefreshContext) -> CliUsage {
             Err(_) => break None,
         }
     };
-    let stdout = stdout.and_then(|handle| handle.join().ok()).unwrap_or_default();
-    let stderr = stderr.and_then(|handle| handle.join().ok()).unwrap_or_default();
+    let stdout = stdout
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
+    let stderr = stderr
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
     match status {
         Some(status) if status.success() => parse(&stdout),
         Some(status) => classify_failure(status.code(), &String::from_utf8_lossy(&stderr)),
@@ -232,10 +259,7 @@ fn run(executable: &Path, ctx: &RefreshContext) -> CliUsage {
     }
 }
 
-fn drain(
-    mut pipe: impl Read + Send + 'static,
-    cap: usize,
-) -> std::thread::JoinHandle<Vec<u8>> {
+fn drain(mut pipe: impl Read + Send + 'static, cap: usize) -> std::thread::JoinHandle<Vec<u8>> {
     std::thread::spawn(move || {
         let mut kept = Vec::new();
         let mut buffer = [0u8; 8192];
@@ -401,7 +425,10 @@ mod tests {
         assert_eq!(mapped[1].0, WEEKLY_LABEL);
         assert!((mapped[1].1 - 60.0).abs() < 1e-9);
         assert_eq!(mapped[2].0, CLAUDE_LABEL);
-        assert_eq!(mapped[2].2, None, "an epoch reset means the window has not started");
+        assert_eq!(
+            mapped[2].2, None,
+            "an epoch reset means the window has not started"
+        );
         assert_eq!(mapped[3].0, CLAUDE_WEEKLY_LABEL);
     }
 
@@ -409,11 +436,17 @@ mod tests {
     fn rejects_unsuccessful_or_empty_output() {
         assert!(matches!(
             parse(br#"{"status":"ERROR"}"#),
-            CliUsage::Unavailable { keeps_prior: true, .. }
+            CliUsage::Unavailable {
+                keeps_prior: true,
+                ..
+            }
         ));
         assert!(matches!(
             parse(br#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[]}}}"#),
-            CliUsage::Unavailable { keeps_prior: true, .. }
+            CliUsage::Unavailable {
+                keeps_prior: true,
+                ..
+            }
         ));
         assert!(matches!(parse(b"not json"), CliUsage::Unavailable { .. }));
     }
@@ -436,7 +469,10 @@ mod tests {
         );
         assert!(matches!(
             classify_failure(Some(3), "boom"),
-            CliUsage::Unavailable { keeps_prior: true, .. }
+            CliUsage::Unavailable {
+                keeps_prior: true,
+                ..
+            }
         ));
     }
 
@@ -458,15 +494,35 @@ mod tests {
     fn idle_reading_is_reused_until_the_ceiling() {
         let read = cached(limits(None), Some(7));
         assert!(is_current(&read, 1_000.0 + 600.0, false, Some(7)));
-        assert!(is_current(&read, 1_000.0 + MAX_IDLE_SECONDS - 1.0, false, Some(7)));
-        assert!(!is_current(&read, 1_000.0 + MAX_IDLE_SECONDS, false, Some(7)));
+        assert!(is_current(
+            &read,
+            1_000.0 + MAX_IDLE_SECONDS - 1.0,
+            false,
+            Some(7)
+        ));
+        assert!(!is_current(
+            &read,
+            1_000.0 + MAX_IDLE_SECONDS,
+            false,
+            Some(7)
+        ));
     }
 
     #[test]
     fn local_activity_rereads_after_the_active_floor() {
         let read = cached(limits(None), Some(7));
-        assert!(is_current(&read, 1_000.0 + MIN_ACTIVE_SECONDS - 1.0, false, Some(8)));
-        assert!(!is_current(&read, 1_000.0 + MIN_ACTIVE_SECONDS, false, Some(8)));
+        assert!(is_current(
+            &read,
+            1_000.0 + MIN_ACTIVE_SECONDS - 1.0,
+            false,
+            Some(8)
+        ));
+        assert!(!is_current(
+            &read,
+            1_000.0 + MIN_ACTIVE_SECONDS,
+            false,
+            Some(8)
+        ));
     }
 
     #[test]
@@ -479,15 +535,41 @@ mod tests {
     #[test]
     fn manual_refresh_and_transient_failures_use_their_own_windows() {
         let read = cached(limits(None), Some(7));
-        assert!(is_current(&read, 1_000.0 + MIN_MANUAL_SECONDS - 1.0, true, Some(7)));
-        assert!(!is_current(&read, 1_000.0 + MIN_MANUAL_SECONDS, true, Some(7)));
+        assert!(is_current(
+            &read,
+            1_000.0 + MIN_MANUAL_SECONDS - 1.0,
+            true,
+            Some(7)
+        ));
+        assert!(!is_current(
+            &read,
+            1_000.0 + MIN_MANUAL_SECONDS,
+            true,
+            Some(7)
+        ));
         let failed = cached(
-            CliUsage::Unavailable { warning: FAILED_WARNING, keeps_prior: true },
+            CliUsage::Unavailable {
+                warning: FAILED_WARNING,
+                keeps_prior: true,
+            },
             Some(7),
         );
-        assert!(is_current(&failed, 1_000.0 + FAILURE_RETRY_SECONDS - 1.0, false, Some(7)));
-        assert!(!is_current(&failed, 1_000.0 + FAILURE_RETRY_SECONDS, false, Some(7)));
-        assert!(!is_current(&read, 900.0, false, Some(7)), "a clock step back rereads");
+        assert!(is_current(
+            &failed,
+            1_000.0 + FAILURE_RETRY_SECONDS - 1.0,
+            false,
+            Some(7)
+        ));
+        assert!(!is_current(
+            &failed,
+            1_000.0 + FAILURE_RETRY_SECONDS,
+            false,
+            Some(7)
+        ));
+        assert!(
+            !is_current(&read, 900.0, false, Some(7)),
+            "a clock step back rereads"
+        );
     }
 
     #[test]

@@ -23,9 +23,9 @@ pub(crate) mod timing;
 mod timing_proto;
 
 use self::auth::AntigravityAuth;
-use self::cli_usage::CliUsage;
 #[cfg(feature = "google-private-access")]
 use self::auth::AuthError;
+use self::cli_usage::CliUsage;
 use self::client::AntigravityClient;
 #[cfg(feature = "google-private-access")]
 use self::client::{CloudCodeBatch, CloudCodeOutcome, TokenRefresh};
@@ -767,7 +767,8 @@ impl ProviderRuntime for AntigravityProvider {
         {
             // Public build: a silent, local-only setup probe. No process scan, no Keychain read,
             // and `agy` is only located on disk, never launched.
-            self.scanner.has_local_history() || (self.reads_agy_usage && cli_usage::locate().is_some())
+            self.scanner.has_local_history()
+                || (self.reads_agy_usage && cli_usage::locate().is_some())
         }
     }
 
