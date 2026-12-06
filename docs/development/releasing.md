@@ -41,6 +41,8 @@ Create the owner-approved version tag from the tested commit on `main`. Pushing 
 
 Download the artifact from that run and verify its archive SHA-256 against the digest reported by GitHub Actions. Extract the matching `QuotaBar_<version>_x64-setup.exe` and its `QuotaBar_<version>_x64-setup.exe.sig`. The build uses MSVC for the public installer. The Windows CI job checks that the desktop app and bundled CLI do not import a Visual C++ Redistributable DLL. Neither executable should require installing that redistributable first.
 
+For an upgrade rehearsal without a tag, run Windows CI manually on the candidate branch with the approved beta version in `qa_version`. That artifact is unsigned for the updater and must not be published. It does not replace the signed build from the eventual release tag.
+
 ### Automatic updates
 
 Installed Windows apps check QuotaBar's own update feed at launch and every 15 minutes. The feed is

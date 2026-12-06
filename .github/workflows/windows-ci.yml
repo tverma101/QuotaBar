@@ -9,6 +9,11 @@ on:
     branches: [main]
     paths: ['windows/**', 'Rust/quotabar-engine/**', 'Sources/QuotaBar/Resources/pricing_litellm_snapshot.json', 'Sources/QuotaBar/Resources/pricing_models_dev_snapshot.json', '.github/workflows/windows-ci.yml', '.github/workflows/update-feed.yml']
   workflow_dispatch:
+    inputs:
+      qa_version:
+        description: 'Optional unsigned QA installer version (for example 0.7.10-beta.5)'
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -64,18 +69,30 @@ jobs:
           # Only tagged release builds sign the installer for the in-app updater (docs/development/releasing.md).
           TAURI_SIGNING_PRIVATE_KEY: ${{ github.ref_type == 'tag' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ github.ref_type == 'tag' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+          QA_VERSION: ${{ inputs.qa_version }}
         run: |
           $buildArgs = @('--bundles', 'nsis')
+          $configData = $null
           if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            if ($env:QA_VERSION) {
+              throw 'A QA version override is only allowed on a branch.'
+            }
             if ($env:GITHUB_REF_NAME -notmatch '^v\d+\.\d+\.\d+(?:-beta\.\d+)?$') {
               throw "The Windows installer requires a valid QuotaBar release tag."
             }
             if (-not $env:TAURI_SIGNING_PRIVATE_KEY) {
               throw "Release builds must sign the update. Add the TAURI_SIGNING_PRIVATE_KEY repository secret."
             }
-            $config = Join-Path $env:RUNNER_TEMP 'quotabar-release.json'
-            @{ version = $env:GITHUB_REF_NAME.Substring(1); bundle = @{ createUpdaterArtifacts = $true } } |
-              ConvertTo-Json -Compress -Depth 4 | Set-Content -Encoding Ascii $config
+            $configData = @{ version = $env:GITHUB_REF_NAME.Substring(1); bundle = @{ createUpdaterArtifacts = $true } }
+          } elseif ($env:QA_VERSION) {
+            if ($env:QA_VERSION -notmatch '^\d+\.\d+\.\d+-beta\.\d+$') {
+              throw 'Expected an unsigned QA beta version such as 0.7.10-beta.5.'
+            }
+            $configData = @{ version = $env:QA_VERSION; bundle = @{ createUpdaterArtifacts = $false } }
+          }
+          if ($configData) {
+            $config = Join-Path $env:RUNNER_TEMP 'quotabar-build.json'
+            $configData | ConvertTo-Json -Compress -Depth 4 | Set-Content -Encoding Ascii $config
             $buildArgs += @('--config', $config)
           }
           bun run tauri:build @buildArgs -- --locked
@@ -118,11 +135,16 @@ jobs:
 
       - name: Smoke-test Installation and Bundled CLI
         shell: pwsh
+        env:
+          QA_VERSION: ${{ inputs.qa_version }}
         run: |
           $installers = @(Get-ChildItem target -Recurse -File -Filter '*-setup.exe' |
             Where-Object { $_.Extension -eq '.exe' -and $_.DirectoryName -match '[\\/]bundle[\\/]nsis$' })
           if ($installers.Count -ne 1) {
             throw "Expected one x64 NSIS installer, found $($installers.Count)."
+          }
+          if ($env:QA_VERSION -and $installers[0].Name -ne "QuotaBar_$($env:QA_VERSION)_x64-setup.exe") {
+            throw 'The build did not apply the requested QA version.'
           }
           ./scripts/smoke-installer.ps1 -Installer $installers[0].FullName
 
