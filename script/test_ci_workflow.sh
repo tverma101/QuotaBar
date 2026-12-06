@@ -3,14 +3,15 @@ set -euo pipefail
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 workflow_path="${1:-$repo_root/.github/workflows/ci.yml}"
-if [[ $# -gt 1 || ! -f "$workflow_path" ]]; then
+windows_workflow_path="${2:-$repo_root/.github/workflows/windows-ci.yml}"
+if [[ $# -gt 2 || ! -f "$workflow_path" || ! -f "$windows_workflow_path" ]]; then
     printf 'QuotaBar CI workflow not found (or too many arguments): %s\n' "$workflow_path" >&2
     exit 1
 fi
 
 # Parse YAML rather than grepping comments or retired OpenUsage paths. Ruby and
 # its bundled YAML parser are present on the supported macOS CI runner.
-ruby - "$workflow_path" <<'RUBY'
+ruby - "$workflow_path" "$windows_workflow_path" <<'RUBY'
 require "yaml"
 
 path = ARGV.fetch(0)
@@ -68,5 +69,16 @@ suite = steps.index { |step| step["run"] == "bash script/test_suites.sh --build"
 ladder = steps.index { |step| step["run"] == "bash script/verify_rust_port.sh --after-public-suite" }
 require_contract(suite && ladder && suite < ladder,
                  "Rust port ladder must reuse the public suite build without running it again")
+
+windows_workflow = YAML.load_file(ARGV.fetch(1))
+windows_events = windows_workflow["on"] || windows_workflow[true]
+require_contract(windows_events.dig("push", "tags")&.include?("v*"), "Windows CI must run on release tag pushes")
+require_contract(windows_events.key?("workflow_dispatch"), "Windows CI must support manual dispatch")
+%w[push pull_request].each do |event|
+  paths = windows_events.dig(event, "paths") || []
+  %w[windows/** Rust/quotabar-engine/** .github/workflows/update-feed.yml Sources/QuotaBar/Resources/pricing_litellm_snapshot.json Sources/QuotaBar/Resources/pricing_models_dev_snapshot.json].each do |pattern|
+    require_contract(paths.include?(pattern), "Windows #{event} must include #{pattern}")
+  end
+end
 puts "QuotaBar CI routing and test-suite contracts passed"
 RUBY

@@ -29,7 +29,7 @@
              MAX(${invalid.join(" OR ")}) AS invalid
       FROM ${source}
       WHERE s.started_at >= ${cutoff}
-        AND COALESCE(LOWER(s.billing_provider),'') NOT LIKE 'opencode%'
+        AND COALESCE(LOWER(TRIM(s.billing_provider)),'') NOT LIKE 'opencode%'
         AND COALESCE(LOWER(s.billing_base_url),'') NOT LIKE '%opencode%'
       GROUP BY day${models ? ", 2" : ""}
       ORDER BY day

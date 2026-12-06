@@ -80,7 +80,7 @@ fn real_db_periods_daily_opencode_exclusion_and_missing_table_fallback() {
             "INSERT INTO sessions (id, model, started_at, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, api_call_count, estimated_cost_usd, billing_provider, billing_base_url) VALUES
                ('recent', 'kimi/kimi-k2.7', {recent}, 1000, 200, 8000, 0, 50, 12, 0.42, 'anthropic', 'https://api.anthropic.com'),
                ('ancient', 'glm/glm-5', {ancient}, 9000, 900, 0, 0, 0, 99, 9.99, NULL, NULL),
-               ('gateway', 'deepseek-v4-flash', {recent}, 500, 60, 0, 0, 0, 1, 0.75, 'opencode-go', 'https://opencode.ai/zen/go/v1');
+               ('gateway', 'deepseek-v4-flash', {recent}, 500, 60, 0, 0, 0, 1, 0.75, '  opencode-go  ', NULL);
              INSERT INTO session_model_usage (session_id, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, estimated_cost_usd) VALUES
                ('recent', 'kimi/kimi-k2.7', 1000, 200, 8000, 0, 50, 0.42),
                ('recent', 'deepseek/deepseek-v4-flash', 300, 100, 0, 0, 10, 0.05),

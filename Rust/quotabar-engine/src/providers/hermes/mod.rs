@@ -1,5 +1,6 @@
 //! Hermes Agent local usage provider (`Providers/Hermes`).
 
+pub mod gateway;
 pub mod mapper;
 pub mod scanner;
 

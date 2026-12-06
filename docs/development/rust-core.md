@@ -13,9 +13,7 @@ Keychain/environment host shim, and telemetry); they are listed below.
   line parsers and compact pricing-catalog codec that Swift still calls directly.
 - `Rust/quotabar-engine/` — the cross-platform backend (`rlib`). It is linked into the macOS archive
   through `quotabar-core`. It contains provider runtimes, the in-process SQLite reader, the
-  incremental JSONL scanner, pricing, and the accounting fold. Windows currently uses its own
-  Rust core and QuickJS provider runtime. See [the consolidation proposal](cross-platform-consolidation.md)
-  for the planned Windows adapter.
+  incremental JSONL scanner, pricing, and the accounting fold. Windows uses the engine directly for OpenCode-billed Hermes history. Its QuickJS provider runtime, standalone Hermes provider, pricing fallback, and account storage stay platform-owned. See [the consolidation proposal](cross-platform-consolidation.md).
 
 `Sources/CQuotabarCore/` is a clang target whose header declares the ABI; the `.c` shim is a link
 probe. `Sources/QuotaBar/Engine/RustEngine.swift` is the Swift client, and

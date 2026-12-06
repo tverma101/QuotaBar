@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import type { ReactNode } from "react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest"
+import type { PluginOutput } from "@/lib/plugin-types"
 
 const state = vi.hoisted(() => ({
   invokeMock: vi.fn(),
@@ -46,12 +47,11 @@ const state = vi.hoisted(() => ({
   },
   trayGetByIdMock: vi.fn(),
   traySetIconMock: vi.fn(),
-  traySetIconAsTemplateMock: vi.fn(),
+  trayImageCloseMock: vi.fn(),
   traySetTitleMock: vi.fn(),
   traySetTooltipMock: vi.fn(),
   resolveResourceMock: vi.fn(),
   resolveOnboardingCompleteMock: vi.fn(),
-  saveOnboardingCompleteV1Mock: vi.fn(),
 }))
 
 const dndState = vi.hoisted(() => ({
@@ -315,7 +315,7 @@ describe("App", () => {
     state.renderTrayBarsIconMock.mockReset()
     state.trayGetByIdMock.mockReset()
     state.traySetIconMock.mockReset()
-    state.traySetIconAsTemplateMock.mockReset()
+    state.trayImageCloseMock.mockReset().mockResolvedValue(undefined)
     state.traySetTitleMock.mockReset()
     state.traySetTooltipMock.mockReset()
     state.resolveResourceMock.mockReset()
@@ -356,7 +356,7 @@ describe("App", () => {
     state.autostartEnableMock.mockResolvedValue(undefined)
     state.autostartDisableMock.mockResolvedValue(undefined)
     state.autostartIsEnabledMock.mockResolvedValue(false)
-    state.renderTrayBarsIconMock.mockResolvedValue({})
+    state.renderTrayBarsIconMock.mockResolvedValue({ close: state.trayImageCloseMock })
     Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
       configurable: true,
       get() {
@@ -366,8 +366,7 @@ describe("App", () => {
     state.currentMonitorMock.mockResolvedValue({ size: { height: 1000 } })
     state.startBatchMock.mockResolvedValue(["a"])
     state.trayGetByIdMock.mockResolvedValue({
-      setIcon: state.traySetIconMock.mockResolvedValue(undefined),
-      setIconAsTemplate: state.traySetIconAsTemplateMock.mockResolvedValue(undefined),
+      setIconWithAsTemplate: state.traySetIconMock.mockResolvedValue(undefined),
       setTitle: state.traySetTitleMock.mockResolvedValue(undefined),
       setTooltip: state.traySetTooltipMock.mockResolvedValue(undefined),
     })
@@ -561,16 +560,13 @@ describe("App", () => {
       await vi.waitFor(() => expect(state.startBatchMock).toHaveBeenCalled())
       await vi.waitFor(() => expect(state.trayGetByIdMock).toHaveBeenCalled())
 
-      const sendResult = async (used: number) => {
-        state.probeHandlers?.onResult({
-          providerId: "a",
-          displayName: "Alpha",
-          iconUrl: "icon-a",
-          lines: [{ type: "progress", label: "Session", used, limit: 100, format: { kind: "percent" } }],
-        })
+      const sendOutput = async (lines: PluginOutput["lines"]) => {
+        state.probeHandlers?.onResult({ providerId: "a", displayName: "Alpha", iconUrl: "icon-a", lines })
         await act(async () => {})
         await vi.advanceTimersByTimeAsync(600)
       }
+      const sendResult = (used: number) =>
+        sendOutput([{ type: "progress", label: "Session", used, limit: 100, format: { kind: "percent" } }])
 
       await sendResult(40)
       await vi.waitFor(() =>
@@ -585,6 +581,14 @@ describe("App", () => {
       expect(state.renderTrayBarsIconMock).not.toHaveBeenCalled()
       expect(state.traySetIconMock).not.toHaveBeenCalled()
 
+      state.traySetTooltipMock.mockClear()
+      state.trayImageCloseMock.mockClear()
+      await sendOutput([{ type: "badge", label: "Error", text: "Offline" }])
+      expect(state.traySetTooltipMock).toHaveBeenCalledWith(expect.stringContaining("Alpha (stale)"))
+      expect(state.renderTrayBarsIconMock).not.toHaveBeenCalled()
+      expect(state.traySetIconMock).not.toHaveBeenCalled()
+      expect(state.trayImageCloseMock).not.toHaveBeenCalled()
+
       await sendResult(55)
       await vi.waitFor(() =>
         expect(state.renderTrayBarsIconMock).toHaveBeenLastCalledWith(
@@ -592,6 +596,22 @@ describe("App", () => {
         )
       )
       await vi.waitFor(() => expect(state.traySetIconMock).toHaveBeenCalledTimes(1))
+      await vi.waitFor(() => expect(state.trayImageCloseMock).toHaveBeenCalledTimes(1))
+
+      state.traySetIconMock.mockRejectedValueOnce(new Error("tray failed"))
+      state.trayImageCloseMock.mockClear()
+      const logError = vi.spyOn(console, "error").mockImplementation(() => {})
+      try {
+        await sendResult(65)
+        expect(state.trayImageCloseMock).toHaveBeenCalledTimes(1)
+        expect(logError).toHaveBeenCalledWith("Failed to update tray icon:", expect.any(Error))
+        state.traySetIconMock.mockClear()
+        await sendResult(65)
+        expect(state.traySetIconMock).toHaveBeenCalledTimes(1)
+        expect(state.trayImageCloseMock).toHaveBeenCalledTimes(2)
+      } finally {
+        logError.mockRestore()
+      }
     } finally {
       vi.useRealTimers()
     }
@@ -784,8 +804,7 @@ describe("App", () => {
 
   it("renders percent text in tray icon when native title is unavailable", async () => {
     state.trayGetByIdMock.mockResolvedValueOnce({
-      setIcon: state.traySetIconMock.mockResolvedValue(undefined),
-      setIconAsTemplate: state.traySetIconAsTemplateMock.mockResolvedValue(undefined),
+      setIconWithAsTemplate: state.traySetIconMock.mockResolvedValue(undefined),
       setTooltip: state.traySetTooltipMock.mockResolvedValue(undefined),
     })
 
@@ -1917,7 +1936,7 @@ describe("App", () => {
       state.loadPluginSettingsMock.mockResolvedValueOnce({ order: ["a"], disabled: [] })
       state.renderTrayBarsIconMock
         .mockReturnValueOnce(firstRender)
-        .mockResolvedValueOnce({})
+        .mockResolvedValueOnce({ close: state.trayImageCloseMock })
 
       render(<App />)
       await vi.waitFor(() => expect(state.startBatchMock).toHaveBeenCalled())
@@ -1941,7 +1960,7 @@ describe("App", () => {
       await vi.advanceTimersByTimeAsync(600)
       expect(state.renderTrayBarsIconMock).toHaveBeenCalledTimes(1)
 
-      resolveFirstRender?.({})
+      resolveFirstRender?.({ close: state.trayImageCloseMock })
       await Promise.resolve()
       await vi.advanceTimersByTimeAsync(1)
       await vi.waitFor(() => expect(state.renderTrayBarsIconMock).toHaveBeenCalledTimes(2))
@@ -1962,8 +1981,7 @@ describe("App", () => {
 
     resolveResourcePath?.("/resource/icons/tray-icon.png")
 
-    await waitFor(() => expect(state.traySetIconMock).toHaveBeenCalledWith({}))
-    expect(state.traySetIconAsTemplateMock).toHaveBeenCalledWith(false)
+    await waitFor(() => expect(state.traySetIconMock).toHaveBeenCalledWith(expect.objectContaining({ close: state.trayImageCloseMock }), false))
     expect(state.traySetTitleMock).toHaveBeenCalledWith(null)
   })
 

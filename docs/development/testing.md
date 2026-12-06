@@ -16,7 +16,7 @@ The default is two Swift build/test jobs, with indexing disabled to lower peak m
 
 ## macOS CI routing
 
-Pull requests whose entire diff is documentation, Markdown, Windows code, or the Windows CI workflow skip the macOS build and test job. Changes to macOS or shared inputs still run the full macOS suite. If CI cannot establish the comparison baseline, it falls back to running macOS rather than skipping it. Manual macOS dispatch and the dedicated benchmark branch remain available; Windows checks also run when either bundled pricing catalog used by that build changes, and cover the native Tauri library alongside the CLI and provider runtime.
+Pull requests whose entire diff is documentation, Markdown, Windows code, or the Windows CI workflow skip the macOS build and test job. Changes to macOS or shared inputs still run the full macOS suite. If CI cannot establish the comparison baseline, it falls back to running macOS rather than skipping it. Manual macOS dispatch and the dedicated benchmark branch remain available; Windows checks also run when either bundled pricing catalog used by that build changes, and cover the native Tauri library alongside the CLI and provider runtime. Windows CI also runs for shared Rust engine or update-feed workflow changes and for release tag pushes.
 
 ## Headless panel tests
 

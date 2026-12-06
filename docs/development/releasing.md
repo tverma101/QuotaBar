@@ -37,9 +37,11 @@ Before publishing, install from that image on a clean Mac user profile with Gate
 
 ## Windows
 
-Create the owner-approved version tag from the tested commit on `main`. Pushing the tag runs **Windows CI** automatically; it can also be run manually on the tag. The workflow uses the tag as the installer version and tests the per-user install, bundled CLI, cached limits, and uninstall before uploading `quotabar-windows-x64-qa`. Tagged builds also sign the installer for the in-app updater with the `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` repository secrets, and fail if those secrets are missing.
+Create the owner-approved version tag from the tested commit on `main`. Pushing the tag runs **Windows CI** automatically; it can also be run manually on the tag. The workflow uses the tag as the installer version and tests the per-user install, hidden desktop launch and loopback API, bundled CLI, cached limits, and uninstall before uploading `quotabar-windows-x64-qa`. Tagged builds also sign the installer for the in-app updater with the `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` repository secrets, and fail if those secrets are missing.
 
-Download the artifact from that run and verify its archive SHA-256 against the digest reported by GitHub Actions. Extract the matching `QuotaBar_<version>_x64-setup.exe` and its `QuotaBar_<version>_x64-setup.exe.sig`. The build uses MSVC for the public installer.
+Download the artifact from that run and verify its archive SHA-256 against the digest reported by GitHub Actions. Extract the matching `QuotaBar_<version>_x64-setup.exe` and its `QuotaBar_<version>_x64-setup.exe.sig`. The build uses MSVC for the public installer. The Windows CI job checks that the desktop app and bundled CLI do not import a Visual C++ Redistributable DLL. Neither executable should require installing that redistributable first.
+
+For an upgrade rehearsal without a tag, run Windows CI manually on the candidate branch with the approved beta version in `qa_version`. That artifact is unsigned for the updater and must not be published. It does not replace the signed build from the eventual release tag.
 
 ### Automatic updates
 

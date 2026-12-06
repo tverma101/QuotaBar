@@ -32,7 +32,7 @@ it("reads calendar periods, excludes gateway billing, and preserves missing esti
   insert.run("today", on(4), on(4) + 1, null, null, "A", 11, 2, 3, 4, 5, 1)
   insert.run("ongoing", on(3), null, null, null, "B", 6, 0, 0, 0, 0, 0)
   insert.run("month", on(1), on(1) + 1, null, null, "C", 10, 0, 0, 0, 0, 2)
-  insert.run("go", on(4), null, "OPENCODE-GO", null, "D", 100, 0, 0, 0, 0, 1)
+  insert.run("go", on(4), null, "  OPENCODE-GO  ", null, "D", 100, 0, 0, 0, 0, 1)
   insert.run("zen", on(4), null, null, "https://opencode.ai/zen", "D", 100, 0, 0, 0, 0, 1)
   const { lines } = probe(ctx)
   expect(lines.map(line => line.label)).toEqual(["Today", "This Week", "This Month", "Usage Trend"])

@@ -15,9 +15,16 @@ async function prepareCliSidecar() {
   const args = ["build", "--locked", "-p", "quotabar-cli", "--bin", "quotabar-cli",
     "--message-format=json-render-diagnostics"];
   if (!dev) args.push("--release");
-  if (target !== host || process.env.CARGO_BUILD_TARGET) args.push("--target", target);
+  const isMsvc = target.endsWith("-pc-windows-msvc");
+  if (isMsvc || target !== host || process.env.CARGO_BUILD_TARGET) args.push("--target", target);
 
-  const cargo = spawn("cargo", args, { cwd: root, stdio: ["ignore", "pipe", "inherit"] });
+  const env = { ...process.env };
+  if (isMsvc) {
+    // The installed sidecar must run without the Visual C++ Redistributable.
+    const flags = env.CARGO_ENCODED_RUSTFLAGS?.split("\x1f") ?? env.RUSTFLAGS?.trim().split(/\s+/) ?? [];
+    env.CARGO_ENCODED_RUSTFLAGS = [...flags.filter(Boolean), "-Ctarget-feature=+crt-static"].join("\x1f");
+  }
+  const cargo = spawn("cargo", args, { cwd: root, env, stdio: ["ignore", "pipe", "inherit"] });
   const completed = new Promise((resolve, reject) => {
     cargo.once("error", reject);
     cargo.once("close", (code) => {

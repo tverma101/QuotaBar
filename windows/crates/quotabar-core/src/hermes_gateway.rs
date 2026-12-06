@@ -1,72 +1,79 @@
 use crate::log_usage_types::{TokenBreakdown, expand_tilde};
 use crate::model_pricing::default_pricing;
-use rusqlite::{Connection, OpenFlags};
+use quotabar_engine::providers::hermes::gateway::{
+    GatewayError, GatewayUsage, visit_gateway_usage,
+};
 use serde_json::{Value, json};
+use std::path::Path;
+use std::time::Duration;
 
-pub fn scan(enabled: bool) -> rusqlite::Result<Vec<Value>> {
+pub fn scan(
+    enabled: bool,
+    timeout: Duration,
+    mut is_cancelled: impl FnMut() -> bool,
+) -> Result<Vec<Value>, GatewayError> {
     if !enabled {
         return Ok(vec![]);
     }
-    let home = std::env::var("HERMES_HOME").ok();
-    let path = expand_tilde(home.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("~/.hermes"))
-        .join("state.db");
-    if !path.exists() {
-        return Ok(vec![]);
+    if is_cancelled() {
+        return Err(GatewayError::Cancelled);
     }
-    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let mut stmt = conn.prepare(
-        "SELECT started_at, model, billing_provider, billing_base_url,
-                COALESCE(input_tokens,0), COALESCE(output_tokens,0), COALESCE(cache_read_tokens,0),
-                COALESCE(cache_write_tokens,0), COALESCE(reasoning_tokens,0)
-         FROM sessions WHERE started_at >= ?1
-           AND (LOWER(billing_provider) LIKE 'opencode%' OR LOWER(billing_base_url) LIKE '%opencode%')",
-    )?;
-    let cutoff = crate::log_usage_types::since_local_midnight(3653).timestamp();
-    let max = chrono::Utc::now().timestamp_millis() + 300_000;
-    let rows = stmt.query_map([cutoff], |row| {
-        let created = row.get::<_, f64>(0)? * 1000.0;
-        let model = row.get::<_, Option<String>>(1)?;
-        let provider = row.get::<_, Option<String>>(2)?;
-        let url = row.get::<_, Option<String>>(3)?;
-        let input = row.get::<_, i64>(4)?;
-        let output = row.get::<_, i64>(5)?;
-        let cache_read = row.get::<_, i64>(6)?;
-        let cache_write = row.get::<_, i64>(7)?;
-        let reasoning = row.get::<_, i64>(8)?;
-        if [input, output, cache_read, cache_write, reasoning].iter().any(|value| !(0..=1_000_000_000_000_000).contains(value)) {
-            return Err(rusqlite::Error::InvalidQuery);
-        }
-        let tokens = input + output + cache_read + cache_write + reasoning;
-        if tokens == 0 {
-            return Ok(None);
-        }
-        if !created.is_finite() || created > max as f64 {
-            return Err(rusqlite::Error::InvalidQuery);
-        }
-        let price = model.and_then(|model| default_pricing().estimated_cost_dollars(&model, &TokenBreakdown {
-            input: i32::try_from(input).ok()?,
-            output: i32::try_from(output + reasoning).ok()?,
-            cache_read: i32::try_from(cache_read).ok()?,
-            cache_write5m: i32::try_from(cache_write).ok()?,
-            ..TokenBreakdown::default()
-        }));
-        Ok(Some(json!({ "createdMs": created, "tokens": tokens, "cost": price,
-            "go": uses_go(provider.as_deref(), url.as_deref()) })))
-    })?;
-    rows.collect::<rusqlite::Result<Vec<_>>>().map(|rows| rows.into_iter().flatten().collect())
+    let path = state_db_path();
+    scan_path(&path, timeout, is_cancelled)
 }
 
-fn uses_go(provider: Option<&str>, url: Option<&str>) -> bool {
-    match provider.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
-        Some("opencode-go") => true,
-        Some("opencode") => false,
-        _ => {
-            let Some(url) = url.map(str::trim) else { return false };
-            let url = if url.contains("://") { url.to_string() } else { format!("https://{url}") };
-            reqwest::Url::parse(&url).is_ok_and(|url|
-                url.host_str() == Some("opencode.ai") && url.path().trim_matches('/').eq_ignore_ascii_case("zen/go/v1"))
-        }
+fn state_db_path() -> std::path::PathBuf {
+    let home = std::env::var("HERMES_HOME").ok();
+    expand_tilde(
+        home.as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("~/.hermes"),
+    )
+    .join("state.db")
+}
+
+fn scan_path(
+    path: &Path,
+    timeout: Duration,
+    mut is_cancelled: impl FnMut() -> bool,
+) -> Result<Vec<Value>, GatewayError> {
+    if !path.try_exists().map_err(|_| GatewayError::Unreadable)? {
+        return Ok(vec![]);
     }
+    let since = crate::log_usage_types::since_local_midnight(3653).timestamp() as f64;
+    let latest = (chrono::Utc::now().timestamp_millis() + 300_000) as f64 / 1000.0;
+    let mut rows = Vec::new();
+    visit_gateway_usage(path, since, latest, timeout, &mut is_cancelled, |row| {
+        rows.push(gateway_row(row));
+    })?;
+    if is_cancelled() {
+        return Err(GatewayError::Cancelled);
+    }
+    Ok(rows)
+}
+
+fn gateway_row(row: GatewayUsage) -> Value {
+    let tokens =
+        row.tokens.input + row.tokens.output + row.tokens.cache_read + row.tokens.cache_write_5m;
+    let cost = row.recorded_cost.or_else(|| {
+        default_pricing().estimated_cost_dollars(
+            &row.model,
+            &TokenBreakdown {
+                input: i32::try_from(row.tokens.input).ok()?,
+                output: i32::try_from(row.tokens.output).ok()?,
+                cache_read: i32::try_from(row.tokens.cache_read).ok()?,
+                cache_write5m: i32::try_from(row.tokens.cache_write_5m).ok()?,
+                ..Default::default()
+            },
+        )
+    });
+    json!({
+        "createdMs": row.timestamp * 1000.0,
+        "tokens": tokens,
+        "cost": cost,
+        "go": row.go,
+    })
 }
 
 #[cfg(test)]
@@ -74,11 +81,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn zen_provider_takes_precedence_over_go_url() {
-        let go = Some("https://opencode.ai/zen/go/v1");
-        assert!(!uses_go(Some("opencode"), go));
-        assert!(uses_go(None, go));
-        assert!(uses_go(Some("OPENCODE-GO"), None));
-        assert!(!uses_go(None, Some("https://opencode.ai.example.org/zen/go/v1")));
+    fn reads_hermes_gateway_rows_and_rejects_a_corrupt_scan() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("Hermes gateway.db");
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE sessions (started_at REAL, input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER, reasoning_tokens INTEGER, estimated_cost_usd REAL, model TEXT, billing_provider TEXT, billing_base_url TEXT, ended_at REAL)").unwrap();
+        let timestamp = chrono::Utc::now().timestamp() - 60;
+        conn.execute("INSERT INTO sessions VALUES (?1, 0, 0, 0, 0, 37, 0.25, 'synthetic-model', 'opencode', 'https://opencode.ai/zen/go/v1', NULL)", [timestamp]).unwrap();
+        let rows = scan_path(&path, Duration::from_secs(5), || false).unwrap();
+        assert_eq!(rows, vec![json!({"createdMs": timestamp as f64 * 1000.0, "tokens": 37, "cost": 0.25, "go": false})]);
+        conn.execute("INSERT INTO sessions VALUES (?1, -1, 0, 0, 0, 0, NULL, 'synthetic-model', 'opencode', NULL, NULL)", [timestamp + 1]).unwrap();
+        assert_eq!(scan_path(&path, Duration::from_secs(5), || false), Err(GatewayError::Unreadable));
     }
 }

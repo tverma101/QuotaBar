@@ -9,6 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "script" / "test_ci_workflow.sh"
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
+WINDOWS_WORKFLOW = ROOT / ".github" / "workflows" / "windows-ci.yml"
 CLASSIFIER = ROOT / "script" / "ci_needs_macos.sh"
 HISTORY = ROOT / "script" / "check_public_history.py"
 
@@ -18,12 +19,17 @@ class CIWorkflowContractTests(unittest.TestCase):
     def setUpClass(cls):
         cls.workflow = WORKFLOW.read_text(encoding="utf-8")
 
-    def run_contract(self, text):
+    def run_contract(self, text, windows_text=None):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "ci.yml"
             path.write_text(text, encoding="utf-8")
+            windows_path = Path(directory) / "windows-ci.yml"
+            windows_path.write_text(
+                WINDOWS_WORKFLOW.read_text(encoding="utf-8") if windows_text is None else windows_text,
+                encoding="utf-8",
+            )
             return subprocess.run(
-                ["bash", str(SCRIPT), str(path)],
+                ["bash", str(SCRIPT), str(path), str(windows_path)],
                 capture_output=True,
                 text=True,
                 check=False,
@@ -97,6 +103,25 @@ class CIWorkflowContractTests(unittest.TestCase):
     def test_rejects_missing_main_branch(self):
         altered = self.substitute("branches: [main]", "branches: [develop]")
         self.assertNotEqual(self.run_contract(altered).returncode, 0)
+
+    def test_rejects_windows_workflow_missing_release_tag_trigger(self):
+        windows_text = WINDOWS_WORKFLOW.read_text(encoding="utf-8")
+        needle = "    tags: ['v*']\n"
+        self.assertIn(needle, windows_text, "fixture no longer matches Windows CI; update this test")
+        result = self.run_contract(self.workflow, windows_text.replace(needle, "", 1))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Windows CI must run on release tag pushes", result.stderr)
+
+    def test_rejects_windows_pull_request_missing_engine_path(self):
+        windows_text = WINDOWS_WORKFLOW.read_text(encoding="utf-8")
+        pull_request = windows_text.split("  pull_request:\n", 1)[1]
+        needle = "'Rust/quotabar-engine/**'"
+        self.assertIn(needle, pull_request, "fixture no longer matches Windows CI; update this test")
+        altered_pr = pull_request.replace(needle + ", ", "", 1)
+        altered = windows_text.split("  pull_request:\n", 1)[0] + "  pull_request:\n" + altered_pr
+        result = self.run_contract(self.workflow, altered)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Windows pull_request must include Rust/quotabar-engine/**", result.stderr)
 
 
 class TemporaryGitRepoMixin:

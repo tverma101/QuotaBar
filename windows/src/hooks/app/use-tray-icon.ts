@@ -55,14 +55,6 @@ const EMPTY_TRAY_SETTINGS_PREVIEW: TraySettingsPreview = {
   providerPercentText: "--%",
 }
 
-/** Linux: tray tooltips are unreliable on AppIndicator; Rust mirrors this text in disabled menu rows. */
-function mirrorTrayUsageSummaryToBackend(summary: string) {
-  if (!isTauri()) return
-  void invoke("update_tray_usage_summary", { summary }).catch(() => {
-    /* ignore: command no-ops off Linux or before tray init */
-  })
-}
-
 function isSameTraySettingsPreview(a: TraySettingsPreview, b: TraySettingsPreview): boolean {
   if (a.providerIconUrl !== b.providerIconUrl) return false
   if (a.providerPercentText !== b.providerPercentText) return false
@@ -111,7 +103,7 @@ export function useTrayIcon({
   const trayUpdateTimerRef = useRef<number | null>(null)
   const trayUpdatePendingRef = useRef(false)
   const trayUpdateQueuedRef = useRef(false)
-  const lastAppliedTrayKeyRef = useRef<string | null>(null)
+  const appliedTray = useRef<{ icon?: string; title?: string | null; tooltip?: string | null; summary?: string }>({})
   const [trayReady, setTrayReady] = useState(false)
   const [traySettingsPreview, setTraySettingsPreview] = useState<TraySettingsPreview>(
     EMPTY_TRAY_SETTINGS_PREVIEW
@@ -213,77 +205,56 @@ export function useTrayIcon({
       }
 
       const ink = getTrayForegroundHex(systemDarkRef.current)
-      /** Dynamic tray icons now use provider brand colors, so keep raster colors as-is. */
-      const rasterUsesTemplate = false
-
-      const maybeSetTitle =
-        (tray as TrayIcon & { setTitle?: (value: string | null) => Promise<void> }).setTitle
-      const setTitleFn =
-        typeof maybeSetTitle === "function"
-          ? (value: string | null) => maybeSetTitle.call(tray, value)
-          : null
-      const setTrayTitle = (title: string | null) => {
-        if (setTitleFn) {
-          return setTitleFn(title)
-        }
-        return Promise.resolve()
-      }
-
-      const maybeSetTooltip = (
-        tray as TrayIcon & { setTooltip?: (value: string | null) => Promise<void> }
-      ).setTooltip
-      const setTooltipFn =
-        typeof maybeSetTooltip === "function"
-          ? (value: string | null) => maybeSetTooltip.call(tray, value)
-          : null
       const isWindows = typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent)
-      const setTrayTooltip = (tooltip: string | null) => {
-        if (setTooltipFn) {
-          const fitted =
-            tooltip !== null && isWindows ? fitTrayTooltipToLimit(tooltip) : tooltip
-          return setTooltipFn(fitted)
-        }
-        return Promise.resolve()
-      }
+      const isLinux = typeof navigator !== "undefined" && /Linux/i.test(navigator.userAgent) && !/Android/i.test(navigator.userAgent)
 
-      // Every provider result and settings change lands here. Rasterizing the icon and the four
-      // tray IPC calls are the costly part, and most results leave the icon and tooltip exactly as
-      // they were, so apply only when that content changed. A failed apply clears the key so the
-      // next update retries.
-      const applyTrayIfChanged = (key: string, apply: () => Promise<void>) => {
-        if (key === lastAppliedTrayKeyRef.current) {
-          finalizeUpdate()
-          return
-        }
-        apply()
-          .then(() => {
-            lastAppliedTrayKeyRef.current = key
-          })
-          .catch((e) => {
-            lastAppliedTrayKeyRef.current = null
-            console.error("Failed to update tray icon:", e)
-          })
-          .finally(() => {
-            finalizeUpdate()
-          })
+      const applyTray = ({
+        iconKey,
+        setIcon,
+        title,
+        tooltip,
+      }: {
+        iconKey?: string
+        setIcon?: () => Promise<void>
+        title?: string | null
+        tooltip: string
+      }) => {
+        const nextTooltip = isWindows ? fitTrayTooltipToLimit(tooltip) : tooltip
+        const applied = appliedTray.current
+        void (async () => {
+          if (iconKey !== undefined && setIcon && applied.icon !== iconKey) {
+            await setIcon()
+            applied.icon = iconKey
+          }
+          if (title !== undefined && applied.title !== title) {
+            if (typeof tray.setTitle === "function" && !isWindows) await tray.setTitle(title)
+            applied.title = title
+          }
+          if (applied.tooltip !== nextTooltip) {
+            if (typeof tray.setTooltip === "function" && !isLinux) await tray.setTooltip(nextTooltip)
+            applied.tooltip = nextTooltip
+          }
+          if (isLinux && isTauri() && applied.summary !== tooltip) {
+            await invoke("update_tray_usage_summary", { summary: tooltip })
+            applied.summary = tooltip
+          }
+        })()
+          .catch((error) => console.error("Failed to update tray icon:", error))
+          .finally(finalizeUpdate)
       }
 
       const restoreGaugeIcon = () => {
         const gaugePath = trayGaugeIconPathRef.current
         if (!gaugePath) {
-          mirrorTrayUsageSummaryToBackend("QuotaBar")
-          lastAppliedTrayKeyRef.current = null
-          finalizeUpdate()
+          appliedTray.current.icon = undefined
+          applyTray({ tooltip: "QuotaBar" })
           return
         }
-        applyTrayIfChanged(JSON.stringify({ gaugePath }), async () => {
-          mirrorTrayUsageSummaryToBackend("QuotaBar")
-          await Promise.all([
-            tray.setIcon(gaugePath),
-            tray.setIconAsTemplate(true),
-            setTrayTitle(""),
-            setTrayTooltip("QuotaBar"),
-          ])
+        applyTray({
+          iconKey: JSON.stringify({ gaugePath }),
+          setIcon: () => tray.setIconWithAsTemplate(gaugePath, true),
+          title: "",
+          tooltip: "QuotaBar",
         })
       }
 
@@ -377,28 +348,29 @@ export function useTrayIcon({
         pluginsMetaRef.current,
         displayModeRef.current
       )
-      const displayPlugins = enabledPluginIds
-        .map((id) => {
-          const meta = getProviderInstanceMeta(id, currentSettings, pluginsMetaRef.current)
-          if (!meta) return null
-          const state =
-            pluginStatesRef.current[id] ?? {
-              data: null,
-              loading: false,
-              error: null,
-              lastManualRefreshAt: null,
-              lastUpdatedAt: null,
-            }
-          return { meta, ...state }
-        })
-        .filter((plugin): plugin is NonNullable<typeof plugin> => Boolean(plugin))
-      const insightLine = showTrayInsightRef.current
-        ? formatTopTrayInsightLine({
-            plugins: displayPlugins,
-            pluginSettings: currentSettings,
-            preferWeeklyLimit: preferMenubarWeeklyLimitRef.current,
+      let insightLine: string | null = null
+      if (showTrayInsightRef.current) {
+        const displayPlugins = enabledPluginIds
+          .map((id) => {
+            const meta = getProviderInstanceMeta(id, currentSettings, pluginsMetaRef.current)
+            if (!meta) return null
+            const state =
+              pluginStatesRef.current[id] ?? {
+                data: null,
+                loading: false,
+                error: null,
+                lastManualRefreshAt: null,
+                lastUpdatedAt: null,
+              }
+            return { meta, ...state }
           })
-        : null
+          .filter((plugin): plugin is NonNullable<typeof plugin> => Boolean(plugin))
+        insightLine = formatTopTrayInsightLine({
+          plugins: displayPlugins,
+          pluginSettings: currentSettings,
+          preferWeeklyLimit: preferMenubarWeeklyLimitRef.current,
+        })
+      }
       const tooltipBody = insightLine ? `${baseTooltip}\n\n${insightLine}` : baseTooltip
       const issuesLine = formatTrayIssuesAppendage({
         pluginsMeta: pluginsMetaRef.current,
@@ -435,13 +407,19 @@ export function useTrayIcon({
               }
       const title = iconArgs.style === "provider" ? null : ""
 
-      applyTrayIfChanged(JSON.stringify({ iconArgs, title, tooltip }), async () => {
-        mirrorTrayUsageSummaryToBackend(tooltip)
-        const img = await renderTrayBarsIcon(iconArgs)
-        await tray.setIcon(img)
-        await tray.setIconAsTemplate(rasterUsesTemplate)
-        await setTrayTitle(title)
-        await setTrayTooltip(tooltip)
+      const iconKey = JSON.stringify(iconArgs)
+      applyTray({
+        iconKey,
+        title,
+        tooltip,
+        setIcon: async () => {
+          const image = await renderTrayBarsIcon(iconArgs)
+          try {
+            await tray.setIconWithAsTemplate(image, false)
+          } finally {
+            await image.close().catch((error) => console.error("Failed to release tray image:", error))
+          }
+        },
       })
     }, delayMs)
   }, [])

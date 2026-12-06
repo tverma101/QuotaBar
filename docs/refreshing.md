@@ -141,6 +141,10 @@ Each parsed log cache keeps up to 32 MiB of estimated retained data, favoring ne
 files and older files beyond the budget still contribute to the scan. Active parsing and the
 WebView2 process have separate memory costs.
 
+Windows keeps the tray icon up to date independently of the panel. If only the tooltip changes,
+QuotaBar updates the tooltip without drawing another icon. Temporary icon images are released after
+the tray takes its copy.
+
 Windows plugin probes reuse the QuickJS runtime belonging to their worker thread, while still creating
 a fresh isolated JavaScript context for every provider and account. A worker runtime is retired after
 a bounded number of probes (or replaced if context creation fails), bounding accumulated runtime state
