@@ -4,7 +4,7 @@ import Foundation
 ///
 /// The status-item strip only shows pinned meters. Quota notifications (when any trigger is on)
 /// additionally need fresh bounded meters for every visible layout row they evaluate. Everything
-/// else can wait for a `.full` pass (panel open / manual refresh).
+/// else can wait for a `.full` pass (a manual refresh, CLI/local-API request, or accepted trigger).
 enum MenuBarRefreshFilter {
     /// Returns the subset of `enabledProviderIDs` that a menu-bar pass should refresh, preserving
     /// the incoming order. An empty result means the pass can no-op (empty pin strip and nothing
@@ -13,8 +13,7 @@ enum MenuBarRefreshFilter {
     /// `hiddenProviderIDs` are providers the user removed from the strip ("Show in menu bar" off).
     /// The strip cannot paint them, so a closed-panel pass has nothing to update on their behalf: a
     /// pin they still carry is invisible, and refreshing them every tick burned network, CPU, and
-    /// Keychain probes for a value nobody sees. Their metrics come back the moment the provider is
-    /// shown again, because a full pass (panel open) refreshes every enabled provider.
+    /// Keychain probes for a value nobody sees. Their metrics come back when the next full or dashboard-wide meter pass refreshes every enabled provider.
     static func providerIDs(
         enabledProviderIDs: [String],
         pinnedMetricIDs: Set<String>,
@@ -47,7 +46,7 @@ enum MenuBarRefreshFilter {
         })
     }
 
-    /// Prefer pinned (and otherwise notification-visible) providers first so a panel-open full
+    /// Prefer pinned (and otherwise notification-visible) providers first so a full
     /// refresh paints the strip / top cards sooner.
     static func prioritize(
         providerIDs: [String],

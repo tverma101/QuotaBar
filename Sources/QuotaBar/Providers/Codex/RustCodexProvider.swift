@@ -25,14 +25,17 @@ final class CodexProvider: ProviderRuntime {
     let expectedIdentityKey: String?
     let allowsKeychainFallback: Bool
     let logHomes: [String]
+    let reloginHome: String?
 
     init(
         provider: Provider = CodexProvider.makeProvider(),
-        engineConfig: [String: Any] = [:]
+        engineConfig: [String: Any] = [:],
+        reloginHome: String? = nil
     ) {
         self.provider = provider
         self.rawConfig = engineConfig
         self.engineConfig = engineConfig.isEmpty ? nil : EngineProviderConfig(engineConfig)
+        self.reloginHome = reloginHome.flatMap { $0.hasPrefix("/") ? $0 : nil }
         self.expectedIdentityKey = (engineConfig["expectedIdentityKey"] as? String)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
             .flatMap { $0.isEmpty ? nil : $0 }

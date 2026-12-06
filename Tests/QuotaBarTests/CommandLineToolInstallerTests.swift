@@ -21,7 +21,7 @@ final class CommandLineToolInstallerTests: XCTestCase {
         XCTAssertFalse(buildScript.contains("-o comm="), "bundle checks need ps's full executable path")
 
         let settings = try String(
-            contentsOf: repositoryRoot.appendingPathComponent("Sources/QuotaBar/Views/SettingsScreen.swift"),
+            contentsOf: repositoryRoot.appendingPathComponent("Sources/QuotaBar/Views/Settings/CommandLineSettingsSection.swift"),
             encoding: .utf8
         )
         XCTAssertTrue(settings.contains("Adds a global `quotabar` command"))

@@ -6,8 +6,8 @@ import Foundation
 /// JSONSerialization churn that interleaves fragmentation into the app's heap — dies with the
 /// process instead of settling into the menu-bar app's footprint.
 ///
-/// The child runs the requested providers' fold-only refresh (`.panelAccounting`: no live quota
-/// APIs, local corpora only), flushes pending cache writes, and emits the refreshed snapshots as
+/// The child runs the requested providers' fold-only refresh in its requested narrow scope (no
+/// live quota APIs, local corpora only), flushes pending cache writes, and emits the refreshed snapshots as
 /// JSON on stdout. `--return-only` skips the child's own snapshot store: the calling store already
 /// owns the refresh order, so only the parent publishes provider snapshots for delegated folds.
 /// Shared scan/parse caches remain safe to write — cross-process safety there is carried by the

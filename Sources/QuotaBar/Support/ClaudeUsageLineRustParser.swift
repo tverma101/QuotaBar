@@ -2,7 +2,7 @@ import Foundation
 import CQuotabarCore
 
 /// Bridge to the quotabar-core Rust implementation of the Claude usage-line parser
-/// (`Rust/quotabar-core`, see docs/rust-core.md).
+/// (`Rust/quotabar-core`, see docs/development/rust-core.md).
 ///
 /// The Rust parser is a faithful port of the reference Swift implementation in
 /// `ClaudeLogUsageScanner`. It declines (returns nil) for the shapes it does not handle — a

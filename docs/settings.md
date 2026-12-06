@@ -1,63 +1,49 @@
 # Settings
 
-Settings lives inside the popover — there is no separate window. Open it from the footer's **Options** menu, with ⌘, while the popover is showing, or by right-clicking the menu bar icon and choosing Settings. The dashboard slides over to the Settings screen, which carries a back button in its top-left corner. Go back with that button, the ⌘, shortcut, or Esc (Esc always backs out to the dashboard first — pressing it again closes the popover).
+Settings lives inside the popover — there is no separate window. Open it from the footer's **Options** menu, with ⌘, while the popover is showing, or by right-clicking the menu bar icon and choosing Settings. The dashboard slides over to the Settings screen, which carries a back button in its top-left corner. Sections run from everyday options (General, Appearance, Menu Bar, Usage & Spend, Notifications) to accounts and data (Codex Accounts, Privacy, iCloud Sync) and then tools (Command Line, Advanced). Go back with that button, the ⌘, shortcut, or Esc (Esc always backs out to the dashboard first — pressing it again closes the popover).
 
 ## General
 
 | Setting | Options | What it does |
 |---|---|---|
-| Show Total Spend | on/off | Whether the cross-provider [Total Spend](dashboard.md#total-spend) card shows at the top of the dashboard. On by default; the card appears whenever at least one enabled provider tracks spend (Claude, Codex, Cursor, Grok, OpenCode). |
 | Launch at Login | on/off | Registers the app as a login item (the system's login-item registry is the source of truth). |
 | Global Shortcut | record a shortcut | Global shortcut that toggles the popover from anywhere. Click the field and press a combo; the ⓧ clears it and disables the shortcut. |
 
 **Upgrading from the legacy (pre-0.7) edition:** the old edition managed start-on-login with its own launcher file, which an in-place update left behind. That leftover could start the app a second time at every login and showed up in System Settings → Login Items under the signing company's name ("SUNSTORY LLC") instead of QuotaBar. The app now removes it automatically on launch — only when the file verifiably points at QuotaBar itself — so login starts exactly one copy, controlled by the Launch at Login toggle above.
 
-## Codex Accounts
-
-The default Codex login is detected automatically. **Sign in to Codex…** creates an isolated `CODEX_HOME` and launches Codex's own `codex login` browser OAuth flow directly; QuotaBar registers the home only after Codex finishes and proves the account identity, then reloads the account catalog so the additional card appears in the same session. **Use Existing Codex Home…** registers a home that was authenticated outside QuotaBar. Removing a registration only stops QuotaBar from tracking that home; it does not delete Codex credentials or session history. The older `OPENUSAGE_CODEX_HOMES` environment configuration remains supported and is deduplicated with app-registered homes.
-
-## iCloud Sync
-
-**Sync Across Macs** is off by default. Turning it on shares normalized QuotaBar history through the
-app's private iCloud container and combines machine-local tokens and spend across Macs signed into the
-same iCloud account. Settings shows the five-minute write cadence and each Mac's relative **Updated**
-time; it also reports unavailable iCloud, loading, write, and malformed-file states. See
-[iCloud Sync](icloud-sync.md) for what is included and which surfaces use the combined values.
-
 ## Appearance
 
 | Setting | Options | What it does |
 |---|---|---|
-| Icon Style | Text / Bars | How starred metrics render in the menu bar. See [Menu bar](menu-bar.md). |
 | Theme | System / Light / Dark | App-wide appearance override for the popover. |
 | Density | Default / Compact | Default breathes; Compact is a real information-dense mode — text steps down one size, rows and provider sections pull together, and Customize / Settings rows tighten with them. In both, consecutive one-line metrics (Today / Yesterday / …) pull together; Compact pulls harder. |
 | Reduce Animations | Off / On | Off by default. On removes transitions, motion effects, and continuous decorative animation throughout the popover. The app also honors the macOS Reduce Motion accessibility setting. |
 | Time Format | Auto / 12-hour / 24-hour | How exact times read (e.g. "Resets today at 6:38 PM" vs "18:38"). Auto follows the system. |
 | Increase Transparency | Off / On | Off (default) keeps the popover a solid panel. On makes it translucent so your desktop shows through, while keeping the numbers and Options control legible with adaptive surfaces. It pauses automatically when you have the macOS **Reduce Transparency** or **Increase Contrast** accessibility setting turned on (a note explains why), so it never works against those preferences. |
 
-## Usage Display
+## Menu Bar
+
+| Setting | Options | What it does |
+|---|---|---|
+| Icon Style | Text / Bars | How starred metrics render in the menu bar. See [Menu bar](menu-bar.md). |
+| Snooze Low Usage | Off / On | Off by default. When on, temporarily hides menu bar icons and pinned metrics for subscriptions that are out of usage or below the threshold until their quota resets. |
+| Threshold | 0% (Out of Usage) / Below 5% / Below 10% / Below 15% / Below 20% | The quota threshold at or below which an eligible subscription's menu bar icon is snoozed. Defaults to 0% (Out of Usage). |
+| Subscriptions list | Per-subscription toggle | Lets you choose which subscriptions are eligible for automatic snoozing. You can also right-click a subscription to snooze it until its next reset or un-snooze it. |
+
+## Usage & Spend
 
 | Setting | Options | What it does |
 |---|---|---|
 | Show Usage As | Used / Left | Whether bounded metrics read "48% used" or "52% left" — same toggle as clicking a headline. |
 | Reset Times | Countdown / Exact time | "Resets in 3h 25m" vs "Resets today at 6:38 PM" — same toggle as clicking a reset label. |
-| Auto-Use Expiring Codex Resets | Off | Redeem eligible Codex credits five minutes before expiry for verified connected accounts. The Mac must be awake and QuotaBar running; see [auto-use behavior](codex-auto-reset.md). |
 | Always Show Pacing | Off / On | Off (default) shows pacing only when a metric is close to or over its limit. On surfaces it on every metric with a reset window: on-track rows gain their projection ("~33% left at reset") and an even-pace tick marking where steady use would put you right now. Metrics without a reset window have no pace to show. |
+| Show Total Spend | On / Off | Whether the cross-provider [Total Spend](dashboard.md#total-spend) card shows at the top of the dashboard. On by default; the card appears whenever at least one enabled provider tracks spend (Claude, Codex, Cursor, Grok, OpenCode). |
+| First / Middle / Last Period | preset or custom days | The three periods shown on provider spend rows and the Total Spend switcher. |
 
-## Spend Periods
-
-Choose the three periods shown on provider spend rows and the Total Spend switcher. The defaults are
+The default periods are
 **Today**, **Last 7 Days**, and **Last 30 Days**. Each slot can use a preset, including **Yesterday**,
 or a custom length from 1 to 3,653 days. Multi-day periods include today and use the saved history
 available for each provider. Changes take effect immediately.
-
-## Snooze Subscriptions
-
-| Setting | Options | What it does |
-|---|---|---|
-| Snooze Low Usage | Off / On | Off by default. When on, temporarily hides menu bar icons and pinned metrics for subscriptions that are out of usage or below the threshold until their quota resets. |
-| Threshold | 0% (Out of Usage) / Below 5% / Below 10% / Below 15% / Below 20% | The quota threshold at or below which an eligible subscription's menu bar icon is snoozed. Defaults to 0% (Out of Usage). |
-| Subscriptions list | Per-subscription toggle | Lets you choose which subscriptions are eligible for automatic snoozing. You can also right-click a subscription to snooze it until its next reset or un-snooze it. |
 
 ## Notifications
 
@@ -73,13 +59,30 @@ Alerts fire on a new crossing or pace worsening, then stay deduplicated while th
 
 All three alerts default off. The first time you turn one on, QuotaBar asks for notification permission; if you decline (or turn notifications off for QuotaBar in System Settings later), a warning mark appears on the Notifications header and an "Open System Settings" button shows under the toggles so you can re-enable them. A notification's title is the alert name, its subtitle names the provider and metric, and its body is the plain-language verdict. Tapping an alert opens the popover on the dashboard.
 
+## Codex Accounts
+
+The default Codex login is detected automatically. **Add Codex Account…** creates an isolated `CODEX_HOME` and launches Codex's own `codex login` browser OAuth flow directly; QuotaBar registers the home only after Codex finishes and proves the account identity, then reloads the account catalog so the additional card appears in the same session. **Use Existing Codex Home…** registers a home that was authenticated outside QuotaBar. Removing a registration only stops QuotaBar from tracking that home; it does not delete Codex credentials or session history. The older `OPENUSAGE_CODEX_HOMES` environment configuration remains supported and is deduplicated with app-registered homes.
+
+| Setting | Options | What it does |
+|---|---|---|
+| Combine Accounts on Dashboard | On / Off | On (default) shows one Codex card when two or more Codex accounts are connected. Its **Accounts** section has one bar per window (Session, Weekly) split into a numbered segment per account, with each account's reading and reset time below. Accounts that need attention get a **Sign In** or **Retry** button. Reordering moves the combined accounts together. Off gives each account its own card that moves on its own. Menu-bar stars, alerts and history stay per account either way. |
+| Auto-Use Expiring Resets | Off | Redeem eligible Codex credits five minutes before expiry for verified connected accounts. The Mac must be awake and QuotaBar running; see [auto-use behavior](codex-auto-reset.md). |
+
 ## Privacy
 
 | Setting | Options | What it does |
 |---|---|---|
 | Hide From Screen Share | On / Off | Off (default). On replaces the menu bar strip with the QuotaBar icon and wordmark while your screen is being shared or recorded, and restores your starred metrics the moment the capture ends. See [Menu bar](menu-bar.md#hiding-usage-while-screen-sharing). |
 | Blur Account Names | On / Off | On (default). Account names on managed account cards (“Claude — Acme Corp”) render blurred in the dashboard, history, the Total Spend legend, share cards, and popover menus; tap a blurred name to reveal or re-hide it. Off always shows account names. |
-| Help make QuotaBar better by sharing anonymous usage analytics | On / Off | On (default) shares extra anonymous usage analytics — provider-refresh summaries and error categories. Off stops that extra sharing. Daily activity is always sent. See [Privacy & Usage Data](privacy.md) for exactly what is and isn't sent. |
+| Share Anonymous Analytics | On / Off | On (default) shares extra anonymous usage analytics — provider-refresh summaries and error categories. Off stops that extra sharing. Daily activity is always sent. See [Privacy & Usage Data](privacy.md) for exactly what is and isn't sent. |
+
+## iCloud Sync
+
+**Sync Across Macs** is off by default. Turning it on shares normalized QuotaBar history through the
+app's private iCloud container and combines machine-local tokens and spend across Macs signed into the
+same iCloud account. Settings shows the five-minute write cadence and each Mac's relative **Updated**
+time; it also reports unavailable iCloud, loading, write, and malformed-file states. See
+[iCloud Sync](icloud-sync.md) for what is included and which surfaces use the combined values.
 
 ## Advanced
 
@@ -90,9 +93,9 @@ All three alerts default off. The first time you turn one on, QuotaBar asks for 
 | Reveal in Finder | button | Opens a Finder window with the log file selected. |
 | Reset All Settings… | button | Restores every setting to its default, behind a confirmation alert. |
 
-See [Logging](logging.md) for the full behavior: subsystem tags, the file size cap, and the guarantee that secrets are never written.
+See [Logging](development/logging.md) for the full behavior: subsystem tags, the file size cap, and the guarantee that secrets are never written.
 
-**Reset All Settings…** restores every setting on this screen to its default — appearance, usage display, snooze preferences, notifications, privacy, log level, the global shortcut (cleared), Launch at Login (turned off), iCloud sync (turned off) — and also resets all customization, exactly like Customize's Reset All: default layout, order, and menu-bar stars, with Claude, Codex, Cursor, Freebuff, and registered Codex accounts on. Other providers stay off until you enable them in Customize. The reset cannot be undone.
+**Reset All Settings…** restores every setting on this screen to its default — appearance, menu bar and snooze preferences, usage and spend display, notifications, privacy, log level, the global shortcut (cleared), Launch at Login (turned off), iCloud sync (turned off) — and also resets all customization, exactly like Customize's Reset All: default layout, order, and menu-bar stars, with Claude, Codex, Cursor, Freebuff, and registered Codex accounts on. Other providers stay off until you enable them in Customize. The reset cannot be undone.
 
 Not touched: provider logins and API keys, registered Codex home paths, cached usage data, and your extra-analytics choice. Registered Codex accounts remain available after the reset; removing one requires its explicit account action, and its Codex credentials and session history are never deleted by QuotaBar. Turning iCloud sync off as part of the reset works exactly like flipping its toggle off: this Mac's synced history is removed from the shared iCloud data, and your other Macs keep their own.
 

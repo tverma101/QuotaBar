@@ -6,7 +6,22 @@ import QuotaBar
 struct QuotaBarCLI {
     static func main() async {
         do {
-            let arguments = try CLIArguments.parse(Array(CommandLine.arguments.dropFirst()))
+            let commandLine = Array(CommandLine.arguments.dropFirst())
+            if commandLine.first == "provider" {
+                try await CustomProviderCommand.parse(Array(commandLine.dropFirst())).run()
+                return
+            }
+            if commandLine.first == "accounts" {
+                let command = try AccountsCommand.parse(Array(commandLine.dropFirst()))
+                guard command != .help else { return try await command.run(defaults: .standard) }
+                let app = AppBundleLocator.locate()
+                guard let defaults = UserDefaults(suiteName: app.bundleIdentifier) else {
+                    throw CLIError.appDefaultsUnavailable
+                }
+                try await command.run(defaults: defaults)
+                return
+            }
+            let arguments = try CLIArguments.parse(commandLine)
             if arguments.showHelp {
                 print(help)
                 return
@@ -21,6 +36,12 @@ struct QuotaBarCLI {
             guard let defaults = UserDefaults(suiteName: app.bundleIdentifier) else {
                 throw CLIError.appDefaultsUnavailable
             }
+            if arguments.diagnoseTPS {
+                let report = try await GenerationSpeedDiagnostics.read(defaults: defaults, warmCache: arguments.warmCache)
+                FileHandle.standardOutput.write(report + Data([10]))
+                return
+            }
+
             let result = try await UsageReader(
                 userDefaults: defaults,
                 settingsDomainName: app.bundleIdentifier
@@ -57,12 +78,17 @@ struct QuotaBarCLI {
 
     private static let help = """
     Usage: quotabar [provider] [--force] [--diagnose]
+           quotabar --diagnose-tps [--warm-cache]
+           quotabar provider --help
+           quotabar accounts --help
 
     Read limits through QuotaBar's shared five-minute cache and exit. Output is always JSON.
 
     Options:
       --force      Refresh even when the shared cache is still fresh
       --diagnose   Headless backend report: metrics, widgets, clocks, freshness, and warnings
+      --diagnose-tps  Local TPS rates, measured sample counts, and source coverage
+      --warm-cache    Run a second TPS scan in the same process to expose cache hits
       -v, --version
       -h, --help
     """

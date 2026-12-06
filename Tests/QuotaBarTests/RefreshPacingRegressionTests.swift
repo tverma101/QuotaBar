@@ -101,65 +101,54 @@ final class RefreshPacingRegressionTests: XCTestCase {
         XCTAssertEqual(observed.2, 0.25, accuracy: 0.0001)
     }
 
-    func testPanelOpenAloneDoesNotStartAnAllProviderMeterPass() {
+    func testMeterPassDoesNotRunBeforeQuotaIsDue() {
         XCTAssertFalse(AppContainer.runsAllMeterRefresh(
-            meterPassPending: false,
-            panelOpen: true,
+            fullScopePassPending: false,
             quotaRefreshDue: false,
             lastAllMeterCheckUptime: nil,
             nowUptime: 100
         ))
     }
 
-    func testOpenPanelMeterDeadlineStillRefreshesAllVisibleCards() {
-        XCTAssertTrue(AppContainer.runsAllMeterRefresh(
-            meterPassPending: false,
-            panelOpen: true,
+    func testOneMinuteQuotaTickDoesNotWidenToAllProviders() {
+        XCTAssertFalse(AppContainer.runsAllMeterRefresh(
+            fullScopePassPending: false,
             quotaRefreshDue: true,
             lastAllMeterCheckUptime: 40,
             nowUptime: 100
         ))
     }
 
-    func testClosedPanelRefreshesUnpinnedMetersAtLaunchAndAtTheBackgroundDeadline() {
+    func testPendingExplicitPassRunsIndependentOfQuotaDeadline() {
+        XCTAssertTrue(AppContainer.runsAllMeterRefresh(
+            fullScopePassPending: true,
+            quotaRefreshDue: false,
+            lastAllMeterCheckUptime: 40,
+            nowUptime: 100
+        ))
+    }
+
+    func testUnpinnedMetersRefreshAtLaunchAndAtTheBackgroundDeadline() {
         let lastAllMeterCheckUptime: TimeInterval = 100
         let deadline = lastAllMeterCheckUptime + RefreshSetting.backgroundAllMeterInterval
 
         XCTAssertTrue(AppContainer.runsAllMeterRefresh(
-            meterPassPending: false,
-            panelOpen: false,
+            fullScopePassPending: false,
             quotaRefreshDue: true,
             lastAllMeterCheckUptime: nil,
             nowUptime: lastAllMeterCheckUptime
         ))
         XCTAssertFalse(AppContainer.runsAllMeterRefresh(
-            meterPassPending: false,
-            panelOpen: false,
+            fullScopePassPending: false,
             quotaRefreshDue: true,
             lastAllMeterCheckUptime: lastAllMeterCheckUptime,
             nowUptime: deadline - 1
         ))
         XCTAssertTrue(AppContainer.runsAllMeterRefresh(
-            meterPassPending: false,
-            panelOpen: false,
+            fullScopePassPending: false,
             quotaRefreshDue: true,
             lastAllMeterCheckUptime: lastAllMeterCheckUptime,
             nowUptime: deadline
-        ))
-    }
-
-    func testIdleWakeDoesNotRunRefreshCycleMaintenance() {
-        XCTAssertFalse(AppContainer.shouldRunRefreshCycleMaintenance(
-            passRan: false,
-            accountingTaskInFlight: false
-        ))
-        XCTAssertTrue(AppContainer.shouldRunRefreshCycleMaintenance(
-            passRan: true,
-            accountingTaskInFlight: false
-        ))
-        XCTAssertFalse(AppContainer.shouldRunRefreshCycleMaintenance(
-            passRan: true,
-            accountingTaskInFlight: true
         ))
     }
 

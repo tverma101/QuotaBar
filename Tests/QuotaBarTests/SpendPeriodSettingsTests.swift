@@ -11,7 +11,8 @@ final class SpendPeriodSettingsTests: XCTestCase {
             registry: .init(providers: [], descriptors: []), providers: [], defaults: defaults
         )
         store.spendPeriods.last = .init(preset: .custom, customDays: 45)
-        let view = SpendPeriodSettingsSection()
+        let view = UsageSettingsSection()
+            .defaultAppStorage(defaults)
             .environment(store)
             .environment(\.colorScheme, .dark)
             .frame(width: 320)

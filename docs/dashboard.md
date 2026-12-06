@@ -28,11 +28,37 @@ The total also counts providers you've turned **off**. Disabling a provider stop
 
 The ring center is always two short lines — a compact number on top and a quiet unit underneath (`$533` / `dollars`, `12.4` / `million`, or `$1.37` / `MTok`) — so Cost/MTok and big totals stay readable in the hole. Cost modes keep the `$` on the number. Hover the center for the exact one-line figure. Each provider keeps a fixed color drawn from its brand (Claude's terracotta, OpenAI's green, and so on), and even a tiny share keeps a visible sliver of the ring. Providers with nothing for the selected metric simply don't appear — they're never counted as zero. (An enabled provider counts even if you've hidden its own spend rows in Customize; other dollar rows, like OpenRouter's API spend, never mix in.) The header's share icon (or right-clicking the card) copies a branded PNG of the ring to your clipboard, just like sharing a provider card. The header also carries a small ⓘ naming the providers that feed the total. A period with nothing to show for the active metric shows a quiet empty state instead of hiding the card. Don't want the card at all? Turn it off with **Show Total Spend** at the top of [Settings](settings.md).
 
-## Generation Speed
+## Token Speed
 
-Open **Options → Generation Speed** to see average output tokens per second by provider and model. Pick **Today**, **Yesterday**, **7 Days**, or **14 Days**; the same period applies to every card. Changing it doesn't reread your logs.
+Choose **Tokens** from the spend card’s metric menu or click its **Tokens** heading to open a
+dedicated view. The back button returns to the dashboard and its token totals. Each provider
+shows its measured output speed. Open a provider to see the rates and sample counts for its
+models. Only one provider expands at a time. Results without a recorded model appear under
+**Unattributed**. [Custom providers](cli.md#custom-provider-usage-on-macos) can bundle several
+subscriptions into one row and receive timing records from a coding agent or proxy.
 
-Only completed ZCode and Antigravity responses with recorded timing are counted. ZCode measures first token to completion; Antigravity measures response creation to the end of generation. Averages use the output tokens divided by the total measured time, not the average of individual speeds. Rates need five timed responses per provider or three per model. A small sample never appears as zero. Nothing is fetched over the network.
+Choose **Today**, **Yesterday**, or **7 Days** by clicking a period or pressing, sliding, and
+releasing. The same gesture works on the dashboard’s spend periods. To customize a spend
+period, hold that segment in place or choose **Edit Period** from its context menu. Pick a
+preset or enter a custom number of days. The setting also applies to the corresponding period
+on provider spend rows.
+
+Rates divide recorded output tokens by the sum of their measured response time. A dash means
+there is no usable measurement for that period. **Partial** means some local timing history
+could not be read.
+
+| Source | Recorded interval | Model label |
+| --- | --- | --- |
+| Claude | API request marker through the last response block, including time to first token | The response’s model |
+| Codex | Reasoning and message timestamps paired with the same response’s token record | The usage record or the matching turn’s requested model, labeled separately |
+| Antigravity | Planner-response creation through end of generation | The response model linked to that planner step |
+| ZCode | First token through completion | The usage row’s model ID |
+
+Codex skips responses containing output items that lack matching spans, including tool calls whose
+argument-generation time is missing. Timing boundaries vary by source. Transcript sampling covers
+the tails of up to 24 recently changed files per CLI. The latest seven calendar days include today.
+Changing periods uses the current snapshot. Opening Token Speed or clicking its refresh button reads
+local files. Token Speed makes no provider requests.
 
 ## Rows
 
@@ -51,7 +77,7 @@ Only completed ZCode and Antigravity responses with recorded timing are counted.
 
 Feature-dependent rows stay hidden when the provider has no matching data; explicitly enabling one in Customize keeps its empty state visible. During upgrades, QuotaBar can recover old manual choices when a row was outside that version's saved defaults. Older layouts cannot distinguish a manual choice from a default row, so those ambiguous rows may need to be enabled again.
 
-For Claude, Codex, Cursor, Grok, Freebuff, and OpenCode spend rows, the value gently highlights when you point at it, signaling it's interactive; hovering it for a moment opens a small model breakdown for that period: a ranked list of models, each showing its name and spend on one line, its share percentage and tokens on the next, and a thin share bar. Cursor groups its per-thinking-effort export slugs (like `claude-opus-4-8-thinking-max`) under the base model. The top three priced models keep their own rows; everything else folds into **Other** — except an unpriced model whose token count is material (a tenth of the leading model's, at least 10M), which keeps its own row so a huge unpriced workload isn't hidden. One small model keeps its own name. A model that accounts for Other's whole price stays on its own row too, including when unpriced usage was folded beside it. Open **Other** to see each remaining model once, ordered by dollars and then tokens. The bars use each model’s share of known dollars when the period has any positive cost. Unpriced usage keeps its tokens and shows a dash for its spend share. Periods without positive dollars use measured token shares. Models without a price stay in the breakdown with their token counts and no dollar amount; the warning triangle names them. Known priced usage remains visible as a partial subtotal when those unknown models explain the incomplete day. Partial dollar subtotals use a `≥` marker. Coverage information stays in the existing details; cards and model rows do not repeat a Partial badge. Token shares are hidden when the count saturates. If the source also reports an unrelated accounting gap, or older synced detail cannot confirm the cause, the uncertain dollar total is hidden. See [Pricing](pricing.md).
+For Claude, Codex, Cursor, Grok, Freebuff, and OpenCode spend rows, the value gently highlights when you point at it, signaling it's interactive; hovering it for a moment opens a small model breakdown for that period: a ranked list of models, each showing its name and spend on one line, its share percentage and tokens on the next, and a thin share bar. Cursor groups its per-thinking-effort export slugs (like `claude-opus-4-8-thinking-max`) under the base model. The top three priced models keep their own rows; everything else folds into **Other** — except an unpriced model whose token count is material (a tenth of the leading model's, at least 10M), which keeps its own row so a huge unpriced workload isn't hidden. One small model keeps its own name. A model that accounts for Other's whole price stays on its own row too, including when unpriced usage was folded beside it. Open **Other** to see each remaining model once, ordered by dollars and then tokens. A long list scrolls, and the breakdown never grows past the screen: when the row sits low on a tall panel, the list shrinks to fit the room left. The bars use each model’s share of known dollars when the period has any positive cost. Unpriced usage keeps its tokens and shows a dash for its spend share. Periods without positive dollars use measured token shares. Models without a price stay in the breakdown with their token counts and no dollar amount; the warning triangle names them. Known priced usage remains visible as a partial subtotal when those unknown models explain the incomplete day. Partial dollar subtotals use a `≥` marker. Coverage information stays in the existing details; cards and model rows do not repeat a Partial badge. Token shares are hidden when the count saturates. If the source also reports an unrelated accounting gap, or older synced detail cannot confirm the cause, the uncertain dollar total is hidden. See [Pricing](pricing.md).
 
 **Usage Trend** (Claude, Codex, Cursor, Grok, and OpenCode) is a small bar chart of the last 30 days of token usage — one bar per day, drawn from the same source as that provider's spend rows (local logs for Claude, Codex, Grok, and OpenCode; Cursor's usage export for Cursor). **Hover it** for the peak day, the date range, and the source. It's on by default; turn it off or reorder it from Customize like any other metric. It can't be starred for the menu bar — the strip shows single values, not a chart.
 
@@ -86,7 +112,7 @@ The bar pinned to the bottom of the popover. On the left: the app version, and a
 
 Open Customize from the footer's **Options** menu (or press **Return**). It's a two-level screen: a list of providers, then a provider's detail.
 
-The **provider list** shows every provider with a switch to turn it on or off, a count of its metrics, and a chevron into its detail. Turn a provider off and it stays in the list, greyed — its metrics hide from the dashboard and menu bar but keep their setup for when you turn it back on. Drag enabled providers by their grip to reorder; tap a row to open its detail. A fresh install starts with Claude, Codex, Cursor, Freebuff, and any registered Codex account cards on; this list is where you add the rest.
+The **provider list** shows every provider with a switch to turn it on or off, a count of its metrics, and a chevron into its detail. Turn a provider off and it stays in the list, greyed — its metrics hide from the dashboard and menu bar but keep their setup for when you turn it back on. Drag enabled providers by their grip to reorder; tap a row to open its detail. While Codex accounts are combined, dragging one past another provider moves all of them together, and dragging one onto another Codex account changes their order inside the combined card. A fresh install starts with Claude, Codex, Cursor, Freebuff, and any registered Codex account cards on; this list is where you add the rest.
 
 A provider's **detail** has a back button and provider-specific Reset control in its top bar, followed by two metric sections: **Always Visible** (shown on the dashboard card) and **On Demand** (tucked behind the card's caret). Each metric row has a drag grip, its name, an always-visible star for the menu bar, and an on/off switch. Drag a metric into the other card—or onto one of that card's rows—to move it between Always Visible and On Demand. An empty card shows a dashed **Drag metrics here** target. You can star up to two metrics per provider. OpenRouter and Z.ai also show an **API Key** section here, where you can add, replace, reveal, or clear that provider's key.
 
@@ -102,21 +128,21 @@ When QuotaBar ships a new default metric, existing layouts get it once. If you t
 
 | Key | Action |
 |---|---|
-| Return | From the dashboard, open Customize; from a provider detail, return to the provider list; from the provider list or Settings, return to the dashboard |
-| Esc | From a provider detail, return to the provider list; from the provider list or Settings, return to the dashboard; from the dashboard, close the popover |
+| Return | Open Customize on the dashboard. In a provider detail, return to the provider list. From other screens, return to the dashboard. |
+| Esc | From a provider detail, return to the provider list. From other screens, return to the dashboard. From the dashboard, close the panel. |
 | ⌘Z | Undo the last customization change (app-wide; repeat to step back) |
-| ⌘R | Refresh now from the dashboard or Settings (skips the cache) |
+| ⌘R | Refresh quota on the dashboard or in Settings. Rescan local files in Token Speed. |
 | ⌘, | Open / close Settings (in the popover) |
 
 A global shortcut (recorded in Settings) toggles the popover from anywhere.
 
 ## Closing
 
-Closing the popover resets navigation state: scroll position returns to the top and Customize / Settings close. Provider cards remember whether their expand caret was open.
+Closing the popover returns you to the top of the dashboard on the next open. Provider cards remember whether their expand caret was open.
 
 ## Reorder Providers
 
-Drag a provider header to open a compact list, then drag names into the order you want. The list includes disabled providers, so you can set their position before turning them on. Choose **Done** to return to the dashboard.
+Drag a provider header to open a compact list, then drag names into the order you want. The list includes disabled providers, so you can set their position before turning them on. Combined Codex accounts appear as one **Codex** row and move together, matching their single dashboard card. Choose **Done** to return to the dashboard.
 
 ## Windows
 

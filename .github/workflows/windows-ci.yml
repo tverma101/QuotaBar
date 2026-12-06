@@ -60,7 +60,7 @@ jobs:
       - name: Build x64 Installer
         shell: pwsh
         env:
-          # Only tagged release builds sign the installer for the in-app updater (docs/releasing.md).
+          # Only tagged release builds sign the installer for the in-app updater (docs/development/releasing.md).
           TAURI_SIGNING_PRIVATE_KEY: ${{ github.ref_type == 'tag' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ github.ref_type == 'tag' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
         run: |

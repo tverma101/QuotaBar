@@ -1,0 +1,528 @@
+//! Bounded local transcript reads for sources with recorded timing markers.
+//! Field semantics were cross-checked with Agent Speed's public measurement specification.
+//! <https://github.com/zoefix/agent-speed/blob/main/spec/METRICS.md>
+
+use super::{model_name, ReadIssue, Reading, Sample, ScanWindow, TranscriptFiles};
+use crate::context::{CancelToken, Cancelled};
+use crate::scan::{discover, Extensions, Revision};
+use crate::time::parse_iso8601;
+use serde::Deserialize;
+use serde_json::value::RawValue;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+const MAX_FILES: usize = 24;
+const MAX_TAIL_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_CACHE_FILES: usize = 48;
+const MAX_CACHE_RESPONSES_PER_FILE: usize = 512;
+
+struct CacheEntry {
+    path: PathBuf,
+    source: Source,
+    revision: Revision,
+    samples: Arc<Vec<TimedResponse>>,
+}
+
+static CACHE: Mutex<VecDeque<CacheEntry>> = Mutex::new(VecDeque::new());
+
+pub(crate) fn clear_cache() {
+    CACHE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clear();
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Source {
+    Claude,
+    Codex,
+}
+
+pub(super) fn scan(
+    roots: &[PathBuf],
+    source: Source,
+    window: ScanWindow,
+    cancel: &CancelToken,
+) -> Result<Reading, Cancelled> {
+    let mut reading = Reading::default();
+    let mut files = Vec::new();
+    let mut visited = HashSet::new();
+    for root in roots {
+        cancel.check()?;
+        match discover(root, Extensions::Jsonl) {
+            Ok(found) => files.extend(found.into_iter().filter(|file| {
+                file.revision.mtime_ns / 1_000_000 >= window.week_ms
+                    && visited.insert(file.path.clone())
+            })),
+            Err(_) => reading.issue = Some(ReadIssue::Unavailable),
+        }
+    }
+    files.sort_unstable_by(|a, b| {
+        b.revision
+            .mtime_ns
+            .cmp(&a.revision.mtime_ns)
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    let mut stats = TranscriptFiles {
+        eligible: files.len(),
+        ..Default::default()
+    };
+    let mut seen = HashSet::new();
+    for file in files.into_iter().take(MAX_FILES) {
+        cancel.check()?;
+        let Some((samples, cache_hit)) = samples_for_file(&file.path, source, cancel)? else {
+            reading.issue = Some(ReadIssue::Unavailable);
+            stats.unreadable += 1;
+            continue;
+        };
+        if cache_hit {
+            stats.cache_hits += 1;
+        } else {
+            stats.parsed += 1;
+        }
+        for (id, sample) in samples.iter() {
+            cancel.check()?;
+            if sample.is_valid(window.week_ms, window.now_ms) && seen.insert(id.clone()) {
+                reading.add(sample, window);
+            }
+        }
+    }
+    reading.files = Some(stats);
+    Ok(reading)
+}
+
+/// Use the full file revision, including ctime and inode, so replacement or a same-size rewrite
+/// cannot reuse stale readings. Cache only parsed numeric samples, even for an empty/unknown shape.
+fn samples_for_file(
+    path: &Path,
+    source: Source,
+    cancel: &CancelToken,
+) -> Result<Option<(Arc<Vec<TimedResponse>>, bool)>, Cancelled> {
+    let Ok(revision) = Revision::read(path) else {
+        return Ok(None);
+    };
+    {
+        let mut cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(index) = cache.iter().position(|entry| {
+            entry.path == path && entry.source == source && entry.revision == revision
+        }) {
+            let entry = cache
+                .remove(index)
+                .expect("cache index came from this queue");
+            let samples = Arc::clone(&entry.samples);
+            cache.push_back(entry);
+            return Ok(Some((samples, true)));
+        }
+    }
+
+    let Ok(mut file) = File::open(path) else {
+        return Ok(None);
+    };
+    let Ok(metadata) = file.metadata() else {
+        return Ok(None);
+    };
+    let before = Revision::of(&metadata);
+    let Ok((data, skip_first)) = tail(&mut file, before.size) else {
+        return Ok(None);
+    };
+    let Ok(after) = Revision::read(path) else {
+        return Ok(None);
+    };
+    // A concurrent append leaves our bounded prefix readable. A replacement, shrink, or
+    // in-place edit leaves it ambiguous and is reported as partial rather than cached.
+    if before != after && (!before.same_file(&after) || after.size <= before.size) {
+        return Ok(None);
+    }
+
+    let mut parser = match source {
+        Source::Claude => Parser::Claude(Claude::default()),
+        Source::Codex => Parser::Codex(Codex::default()),
+    };
+    let mut samples = Vec::new();
+    for line in data
+        .split_inclusive(|&byte| byte == b'\n')
+        .skip(usize::from(skip_first))
+    {
+        cancel.check()?;
+        if line.ends_with(b"\n") {
+            match serde_json::from_slice(line) {
+                Ok(event) => samples.extend(parser.consume(&event)),
+                Err(_) => parser.invalidate(),
+            }
+        }
+    }
+    samples.extend(parser.finish());
+    let samples = Arc::new(samples);
+
+    if before == after && samples.len() <= MAX_CACHE_RESPONSES_PER_FILE {
+        let entry = CacheEntry {
+            path: path.to_path_buf(),
+            source,
+            revision: after,
+            samples: Arc::clone(&samples),
+        };
+        let mut cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
+        cache.retain(|cached| cached.path != path || cached.source != source);
+        if cache.len() >= MAX_CACHE_FILES {
+            cache.pop_front();
+        }
+        cache.push_back(entry);
+    }
+    Ok(Some((samples, false)))
+}
+
+/// A file can grow during reading. Stop at the metadata snapshot and ignore an incomplete line.
+fn tail(file: &mut File, length: u64) -> io::Result<(Vec<u8>, bool)> {
+    let start = length.saturating_sub(MAX_TAIL_BYTES);
+    let mut skip_first = false;
+    if start > 0 {
+        file.seek(SeekFrom::Start(start - 1))?;
+        let mut boundary = [0];
+        file.read_exact(&mut boundary)?;
+        skip_first = boundary[0] != b'\n';
+    }
+    let mut result = Vec::new();
+    file.take(length - start).read_to_end(&mut result)?;
+    Ok((result, skip_first))
+}
+
+type TimedResponse = (String, Sample);
+
+enum Parser {
+    Claude(Claude),
+    Codex(Codex),
+}
+
+impl Parser {
+    fn consume(&mut self, event: &Event<'_>) -> Option<TimedResponse> {
+        match self {
+            Self::Claude(parser) => parser.consume(event),
+            Self::Codex(parser) => parser.consume(event),
+        }
+    }
+
+    fn invalidate(&mut self) {
+        match self {
+            Self::Claude(parser) => {
+                parser.active = None;
+                parser.pending_start = None;
+            }
+            Self::Codex(parser) => parser.reset(false),
+        }
+    }
+
+    fn finish(&mut self) -> Option<TimedResponse> {
+        match self {
+            Self::Claude(parser) => parser.finish(),
+            Self::Codex(_) => None,
+        }
+    }
+}
+
+fn timestamp_ms(event: &Event<'_>) -> Option<i64> {
+    event
+        .timestamp
+        .filter(|timestamp| timestamp.is_ascii())
+        .and_then(parse_iso8601)
+        .map(|seconds| (seconds * 1_000.0).round() as i64)
+}
+
+fn decode<'a, T: Deserialize<'a>>(raw: Option<&'a RawValue>) -> Option<T> {
+    serde_json::from_str(raw?.get()).ok()
+}
+
+fn identifier(value: Option<&str>) -> Option<&str> {
+    value.filter(|value| !value.trim().is_empty() && value.len() <= 256)
+}
+
+#[path = "generation_speed_event.rs"]
+mod envelope;
+use envelope::{ClaudeMessage, CodexPayload, Event};
+
+#[derive(Default)]
+struct Claude {
+    pending_start: Option<i64>,
+    active: Option<ClaudeResponse>,
+    seen_requests: HashSet<String>,
+}
+
+struct ClaudeResponse {
+    id: String,
+    start: i64,
+    end: i64,
+    tokens: i64,
+    completed: bool,
+    model: Option<String>,
+}
+
+impl Claude {
+    fn consume(&mut self, event: &Event<'_>) -> Option<TimedResponse> {
+        match event.kind? {
+            "api-request" => {
+                let previous = self.finish();
+                self.pending_start = timestamp_ms(event);
+                previous
+            }
+            "user" => {
+                self.pending_start = None;
+                self.finish()
+            }
+            "system" if event.subtype == Some("api_error") => {
+                self.pending_start = None;
+                // A failed attempt can emit a partial response before the retry.
+                self.active = None;
+                None
+            }
+            "assistant" => self.assistant(event),
+            _ => None,
+        }
+    }
+
+    fn assistant(&mut self, event: &Event<'_>) -> Option<TimedResponse> {
+        let message: Option<ClaudeMessage<'_>> = decode(event.message);
+        if event.is_api_error == Some(true)
+            || message
+                .as_ref()
+                .and_then(|message| message.model.as_deref())
+                == Some("<synthetic>")
+        {
+            self.pending_start = None;
+            self.active = None;
+            return None;
+        }
+        let (Some(id), Some(end)) = (identifier(event.request_id), timestamp_ms(event)) else {
+            self.pending_start = None;
+            return self.finish();
+        };
+        let completed = matches!(
+            message.as_ref().and_then(|message| message.stop_reason),
+            Some(
+                "end_turn"
+                    | "tool_use"
+                    | "max_tokens"
+                    | "stop_sequence"
+                    | "refusal"
+                    | "model_context_window_exceeded"
+            )
+        );
+        let tokens = message
+            .as_ref()
+            .and_then(|message| message.usage.as_ref())
+            .and_then(|usage| usage.output_tokens)
+            .unwrap_or(0);
+        let model = message
+            .and_then(|message| message.model)
+            .as_deref()
+            .and_then(model_name);
+        if let Some(active) = self.active.as_mut().filter(|response| response.id == id) {
+            if end >= active.end {
+                active.end = end;
+                if tokens > 0 {
+                    active.tokens = tokens;
+                }
+                active.completed |= completed;
+                if model.is_some() {
+                    active.model = model;
+                }
+            }
+            return None;
+        }
+        if !self.seen_requests.insert(id.to_owned()) {
+            return None;
+        }
+
+        let previous = self.finish();
+        if let Some(start) = self.pending_start.take().filter(|&start| end >= start) {
+            self.active = Some(ClaudeResponse {
+                id: id.to_owned(),
+                start,
+                end,
+                tokens,
+                completed,
+                model,
+            });
+        }
+        previous
+    }
+
+    fn finish(&mut self) -> Option<TimedResponse> {
+        let response = self.active.take().filter(|response| response.completed)?;
+        Some((
+            response.id,
+            Sample {
+                finished_ms: response.end,
+                duration_ms: response.end.checked_sub(response.start)?,
+                output_tokens: response.tokens,
+                model: response.model,
+            },
+        ))
+    }
+}
+
+#[derive(Default)]
+struct Codex {
+    after_boundary: bool,
+    has_untimed_output: bool,
+    output_ids: HashSet<String>,
+    spans: HashMap<String, Span>,
+    turn_model: Option<(String, String)>,
+}
+
+struct Span {
+    turn: String,
+    thread: String,
+    start: i64,
+    end: i64,
+}
+
+impl Codex {
+    fn consume(&mut self, event: &Event<'_>) -> Option<TimedResponse> {
+        let kind = event.kind?;
+        if !matches!(
+            kind,
+            "turn_context" | "token_usage_record" | "event_msg" | "response_item"
+        ) {
+            return None;
+        }
+        let Some(payload): Option<CodexPayload<'_>> = decode(event.payload) else {
+            self.reset(false);
+            return None;
+        };
+        match (kind, payload.kind) {
+            ("turn_context", _) => {
+                self.turn_model = identifier(payload.turn_id)
+                    .zip(payload.model.as_deref().and_then(model_name))
+                    .map(|(turn, model)| (turn.to_owned(), model));
+                None
+            }
+            ("token_usage_record", _) => {
+                let sample = self.sample(event, &payload);
+                self.reset(true);
+                sample
+            }
+            ("event_msg", Some("task_started" | "task_complete" | "turn_aborted")) => {
+                self.reset(payload.kind == Some("task_started"));
+                None
+            }
+            ("response_item", Some(kind))
+                if kind.ends_with("_output")
+                    || (kind == "message" && payload.role != Some("assistant")) =>
+            {
+                // A prompt/tool result is a hard boundary. It cannot supply a denominator.
+                self.reset(true);
+                None
+            }
+            ("response_item", Some(kind))
+                if kind == "reasoning"
+                    || (kind == "message" && payload.role == Some("assistant")) =>
+            {
+                if let Some(id) = identifier(payload.id) {
+                    self.output_ids.insert(id.to_owned());
+                } else {
+                    self.has_untimed_output = true;
+                }
+                None
+            }
+            ("response_item", _) => {
+                // Tool arguments, hosted searches and unknown output shapes lack matched spans.
+                self.has_untimed_output = true;
+                None
+            }
+            ("event_msg", Some("item_completed")) => {
+                self.record_span(&payload);
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn reset(&mut self, after_boundary: bool) {
+        self.after_boundary = after_boundary;
+        self.has_untimed_output = false;
+        self.output_ids.clear();
+        self.spans.clear();
+    }
+
+    fn record_span(&mut self, payload: &CodexPayload<'_>) {
+        let Some(item) = payload.item.as_ref() else {
+            return;
+        };
+        if !matches!(item.kind, Some("Reasoning" | "AgentMessage")) {
+            return;
+        }
+        let (Some(id), Some(turn), Some(thread), Some(start), Some(end)) = (
+            identifier(item.id),
+            identifier(payload.turn_id),
+            identifier(payload.thread_id),
+            payload.started_at_ms,
+            payload.completed_at_ms,
+        ) else {
+            self.has_untimed_output = true;
+            return;
+        };
+        if start <= 0 || end <= start || self.spans.contains_key(id) {
+            self.has_untimed_output = true;
+            return;
+        }
+        self.spans.insert(
+            id.to_owned(),
+            Span {
+                turn: turn.into(),
+                thread: thread.into(),
+                start,
+                end,
+            },
+        );
+    }
+
+    fn sample(&self, event: &Event<'_>, payload: &CodexPayload<'_>) -> Option<TimedResponse> {
+        if !self.after_boundary
+            || self.has_untimed_output
+            || self.output_ids.is_empty()
+            || self.output_ids.len() != self.spans.len()
+        {
+            return None;
+        }
+        let turn = identifier(payload.turn_id)?;
+        let thread = identifier(payload.thread_id)?;
+        let completed = timestamp_ms(event)?;
+        let id = identifier(payload.response_id)?;
+        let tokens = payload.usage.as_ref()?.output_tokens?;
+        let model = payload.model.as_deref().and_then(model_name).or_else(|| {
+            self.turn_model
+                .as_ref()
+                .filter(|(id, _)| id == turn)
+                // The recorded turn request is useful, but it does not establish what the
+                // server served. A tab keeps its bucket distinct from every valid model label.
+                .map(|(_, model)| format!("\t{model}"))
+        });
+        let mut spans = Vec::with_capacity(self.output_ids.len());
+        for id in &self.output_ids {
+            let span = self.spans.get(id)?;
+            if span.turn != turn || span.thread != thread || span.end > completed {
+                return None;
+            }
+            spans.push((span.start, span.end));
+        }
+        spans.sort_unstable();
+        // Reasoning and message spans can overlap. Count the recorded time once and omit gaps.
+        let mut covered_until = 0;
+        let mut duration: i64 = 0;
+        for (start, end) in spans {
+            duration = duration.checked_add((end - covered_until.max(start)).max(0))?;
+            covered_until = covered_until.max(end);
+        }
+        Some((
+            id.into(),
+            Sample {
+                finished_ms: completed,
+                duration_ms: duration,
+                output_tokens: tokens,
+                model,
+            },
+        ))
+    }
+}

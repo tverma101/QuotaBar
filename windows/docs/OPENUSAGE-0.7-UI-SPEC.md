@@ -56,4 +56,4 @@ Port of `WidgetRowView.swift`:
 
 ## Releases
 
-Build and test the installer from the owner-approved QuotaBar tag. [Windows release process](../../docs/releasing.md#windows) · [Upstream port history](FORK-UPSTREAM.md)
+Build and test the installer from the owner-approved QuotaBar tag. [Windows release process](../../docs/development/releasing.md#windows) · [Upstream port history](FORK-UPSTREAM.md)

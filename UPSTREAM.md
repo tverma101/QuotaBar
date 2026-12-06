@@ -42,7 +42,7 @@ Local changes that matter when syncing shared code:
    through an upstream-owned, signed update feed. The macOS app has no QuotaBar-owned feed or signed
    DMG yet, so its updater, Settings section, dashboard banner, release workflow and GitHub Pages
    workflows remain removed, and macOS releases are manual. The Windows app has its own signed Tauri
-   updater fed from this repository's `update-feed` branch (see `docs/releasing.md`).
+   updater fed from this repository's `update-feed` branch (see `docs/development/releasing.md`).
 2. **Rebrand to QuotaBar** (`17776c5`). Required by `TRADEMARK.md`. Build identity, user-facing
    strings, on-disk paths and the bundle id all changed. Internal symbols (`OpenUsageISO8601`,
    `Bundle.openUsageResources`) were left alone deliberately, to keep the upstream diff small.
@@ -68,7 +68,7 @@ Local changes that matter when syncing shared code:
    without blocking independent OpenCode history. Completed Router prefixes remain usable through ordinary appends during the wider fold; rewrites and replacements still invalidate them. Preserve these format-compatibility fixes.
 5. **Rust backend (`Rust/quotabar-engine`).** Upstream is Swift-only. QuotaBar's macOS provider
    backends live in a cross-platform Rust engine linked through `quotabar-core` (see
-   `docs/rust-core.md`): Antigravity, Claude, Codex, Copilot, Cursor, Devin, Grok, Hermes,
+   `docs/development/rust-core.md`): Antigravity, Claude, Codex, Copilot, Cursor, Devin, Grok, Hermes,
    OpenCode, OpenRouter, and Z.ai refresh there, alongside local history folds, in-process SQLite
    reads, and `.jsonl.zst` decoding. When syncing an upstream provider fix, check whether that
    provider now lives in the engine. The SQLite read-only open and

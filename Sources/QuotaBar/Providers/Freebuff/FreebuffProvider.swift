@@ -164,7 +164,7 @@ final class FreebuffProvider: ProviderRuntime {
                         result.historyWarning = "Freebuff's hosted token history couldn't be refreshed. Totals may be incomplete."
                     }
                 }
-                var shouldRefreshCatalog = canFetch && scope != .localAccounting && hostedDetailEnabled
+                var shouldRefreshCatalog = usageClient.supportsModelCatalog && scope != .localAccounting && hostedDetailEnabled
                     && !ProviderRefreshContext.skipModelCatalogRefresh
                 if shouldRefreshCatalog, hostedReceipts.isEmpty {
                     shouldRefreshCatalog = try await historyScanner.hasHistory(now: scanNow)

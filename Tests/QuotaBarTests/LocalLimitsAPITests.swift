@@ -254,8 +254,8 @@ final class LocalLimitsAPITests: XCTestCase {
             "claude": ["session", "weekly", "sonnet", "fable", "extraUsage"],
             "codex": ["session", "weekly", "spark", "sparkWeekly", "credits", "creditValue", "rateLimitResets"],
             "cursor": ["totalUsage", "grokBot", "autoUsage", "apiUsage", "onDemand", "requests", "credits"],
-            // Public builds (which tests are) follow Google's terms and export no Antigravity limits.
-            "antigravity": AntigravityQuotaAccess.current.readsLiveQuota
+            // Public builds (which tests are) read limits only through the official `agy usage --json`.
+            "antigravity": AntigravityQuotaAccess.current.showsLimitRows
                 ? ["geminiSession", "geminiWeekly", "argonWeekly", "nonGeminiSession", "nonGeminiWeekly"]
                 : [],
             "copilot": ["premiumCredits", "extraUsage", "orgCredits", "orgSpend", "chat", "completions"],

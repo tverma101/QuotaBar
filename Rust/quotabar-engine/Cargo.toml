@@ -13,7 +13,7 @@ path = "src/lib.rs"
 serde = { version = "1", features = ["derive"] }
 # `float_roundtrip`: correctly rounded float parsing, so feed and cache rates decode to the same
 # doubles Foundation produced (prices are compared field for field across snapshots).
-serde_json = { version = "1", features = ["float_roundtrip"] }
+serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
 # Native, in-process SQLite. Replaces the `/usr/bin/sqlite3` subprocess per query the Swift backend
 # spawned (each with its own 5-30 s timeout); `bundled` pins one SQLite build on every platform.
 rusqlite = { version = "0.32", features = ["bundled", "functions", "hooks", "blob"] }

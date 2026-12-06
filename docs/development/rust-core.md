@@ -1,0 +1,219 @@
+# Rust core
+
+QuotaBar is a SwiftUI menu-bar app with a Rust backend. The Swift layer owns the AppKit bridge,
+SwiftUI views, and the observable stores that drive them. Every provider refresh — authentication,
+HTTP clients, local scanners, accounting, pricing, and mapping — runs in Rust and reaches the app
+over a C ABI. A few platform workflows remain in Swift (launch-time account discovery, the
+Keychain/environment host shim, and telemetry); they are listed below.
+
+## The two crates
+
+- `Rust/quotabar-core/` — the macOS static library (`staticlib` + `rlib`). It exposes the C ABI in
+  `Sources/CQuotabarCore/include/quotabar_core.h` and depends on `quotabar-engine`. It also keeps the
+  line parsers and compact pricing-catalog codec that Swift still calls directly.
+- `Rust/quotabar-engine/` — the cross-platform backend (`rlib`). It is linked into the macOS archive
+  through `quotabar-core`. It contains provider runtimes, the in-process SQLite reader, the
+  incremental JSONL scanner, pricing, and the accounting fold. Windows currently uses its own
+  Rust core and QuickJS provider runtime. See [the consolidation proposal](cross-platform-consolidation.md)
+  for the planned Windows adapter.
+
+`Sources/CQuotabarCore/` is a clang target whose header declares the ABI; the `.c` shim is a link
+probe. `Sources/QuotaBar/Engine/RustEngine.swift` is the Swift client, and
+`Sources/QuotaBar/Engine/RustEngineHost.swift` supplies platform services the engine cannot own:
+Keychain reads/writes, environment values, and log forwarding.
+
+## The boundary
+
+Requests and replies are JSON:
+
+```json
+{"method":"refresh","params":{"providerId":"cursor","scope":"full","requestId":42}}
+{"ok":{"providerID":"cursor","displayName":"Cursor","lines":[...],"refreshedAt":...}}
+```
+
+Asynchronous calls run on an engine-owned thread (`qb_engine_call_async`), so a slow network or disk
+read never blocks Swift concurrency. Cancelling the Swift task cancels the engine request by ID. A
+few synchronous calls remain — credential status and in-process SQLite — and return immediately or
+run on a scanner's background actor; none performs network I/O. The reply's snapshot JSON is
+byte-compatible with the Swift `ProviderSnapshot` / `MetricLine` `Codable` shape, so the UI decodes
+it with the same models it already renders.
+
+The host callbacks let the engine read Keychain items through the app's signed identity (keeping
+"Always Allow" grants and the manual-refresh interaction budget intact) and ask for environment
+values captured from the login shell. The host sends its home and app-data directories before
+the built-in providers are created, so their scanners use the configured locations. A provider never shells out to `security`, `sqlite3`, or `zstd`.
+
+## What runs in Rust
+
+Engine-backed providers — credentials, API calls, mapping, and their local history:
+
+- Antigravity, Claude, Codex, Copilot, Cursor, Devin, Grok, Hermes, OpenCode, OpenRouter,
+  and Z.ai. `ProviderCatalog` constructs these thin Swift wrappers; their former Swift
+  implementations remain only as test oracles.
+- Codex folds native rollout logs, FCC's SQLite proxy ledger, CodexRouter's JSONL ledger, and pi
+  usage in the engine, including account fingerprints, pool aliases, status filtering, cross-source
+  model identity, and the per-day merge. The account-scoped merge prefers Router metering and keeps
+  native logs/proxy rows as gap fillers; the default card keeps logs → FCC → Router ordering.
+- Codex reset-credit reads and claims (credential candidate selection and Keychain fallback, the
+  credit-list GET, the idempotent consume POST, expiry matching, replay, and outcome parsing) run in
+  `providers/codex/reset_claim.rs` behind cancellable `codexResetCredits` / `codexResetClaim`
+  methods. Swift keeps only the popover's orchestration and the state it renders.
+- OpenCode's gateway history folds from the engine's OpenCode, Codex Router, Claude, and Muse scan
+  sources through the batch path; the Swift scanner survives as a test oracle.
+- Muse and pi local scanners are engine modules: pi folds into the Claude and Codex histories, and
+  Muse folds into OpenCode's gateway history. Neither has a standalone provider wrapper.
+- The cancellable `generationSpeedScan` method folds local TPS samples by provider, model, and period.
+  Swift supplies the local-calendar boundaries. Claude and Codex scan up to 24 recent transcript
+  tails of 2 MiB apiece. The engine caches parsed timing samples in memory using file identity,
+  size, modification time, and change time. An unchanged file with no usable timing can hit the
+  same cache. A replacement or edit triggers a fresh check, including for unknown formats. Partial
+  reads stay out of the cache. Antigravity reads planner steps and ZCode queries recorded timings
+  through SQLite, so database reads include changes still in the WAL.
+
+- Token Speed borrows transcript payloads until their timing fields are needed and skips unrelated
+  response content. Antigravity reuses complete scan results while the database, WAL, and journal
+  revisions match. A changed database or an earlier window cutoff triggers another read. Its timing
+  and model records are read in one SQLite transaction. Custom provider receipts share a local
+  SQLite store across app and CLI. Receipts are unique within a provider subscription, and indexed
+  by completion time for the Token Speed scan.
+
+Shared engine infrastructure:
+
+- In-process SQLite with bounded queries and a read-only path for closed WAL databases that
+  leaves the source directory untouched.
+- In-process zstd decoding for compressed Codex archives.
+- Model pricing catalogs, resolution, and spend imputation.
+- Accounting folds, spend tiles, day buckets, and presentation rows.
+- Production local/accounting folds run inside a short-lived scan-worker child. The child uses the
+  same Rust-backed provider runtimes and shared disk caches, while process exit reclaims transient
+  parse memory that a long-lived allocator cannot reliably return. The engine's `refreshBatch` remains
+  the lower-level batched-fold API and test path; if a worker member is missing or the worker cannot
+  run, the store falls back to that provider's ordinary Rust-backed runtime refresh.
+
+Swift owns the UI, account discovery and identity selection, the Keychain/environment host
+callbacks, and iCloud history reconciliation. Freebuff keeps its receipt and model-identity
+handling in Swift and uses the shared read-only Rust SQLite engine and verified accounting cache
+for Desktop scans. Its service boundary is enforced by the installed transport. Total Spend
+selects the local calendar window in Swift and aggregates its numeric daily rows in Rust.
+
+## The parser fallback contract
+
+The Claude and Codex line parsers are also exposed as direct C functions for the retained Swift
+reference scanners. Their bridge may return nil, and the oracle then runs its Swift reference path,
+**never a different answer**:
+
+- a timestamp that is a string but is not one of the canonical UTC shapes this module accepts,
+- a line with more than 64 entries (parent + advisor iterations, Claude only),
+- any internal failure (a panic is caught at the FFI boundary and reported as "fall back").
+
+For Codex the scope is **one whole file, not one line**: the engine is stateful across the file's
+lines, so a line it cannot emulate makes the entire file re-parse with the Swift engine. Lines the
+parser skips as damaged are counted exactly like the Swift parser's `damagedLineCount`.
+
+The Claude parser runs a **borrowed typed fast path** before that fallback: a `TypedLine<'a>`
+deserializes only the fields the parser reads (strings as zero-copy `&'a str`, ambiguous tokens as
+a `RawField` tri-state distinguishing absent from present-null from present-value, `usage` as a
+`Map<String, Value>` small enough to keep exact). Lines with JSON escapes in any watched string, or
+in shapes the typed model cannot express, drop into the `Value` implementation with byte-for-byte
+the pre-typed result. `is_sidechain`/`version`/`requestId`-style literal `null` is treated as an
+error there exactly as the reference does — `Option<Box<RawValue>>` alone would swallow it.
+
+Everything else — invalid JSON, non-object JSON, malformed tokens, advisor iterations, SemVer
+rules, leap-second calendar math — is implemented identically in both paths and pinned by the parity
+suites in `Tests/QuotaBarTests/ClaudeUsageLineRustParserTests.swift` and
+`Tests/QuotaBarTests/CodexRolloutRustParserTests.swift`.
+
+## Building
+
+`script/build_rust_core.sh` builds `quotabar-core` (and therefore `quotabar-engine`) with `--locked`
+and places the public archive in `Rust/quotabar-core/target/release/`. The optional private
+Google archive uses `target/private-google/release/`. The app build script, test script, and CI
+call the Rust build automatically. Create the archive first when running SwiftPM directly.
+
+`QUOTABAR_RUST_UNIVERSAL=1` builds arm64 + x86_64 and lipo-combines them. `QUOTABAR_RUST_TARGET`
+builds a specific triple for cross-compilation checks.
+
+`google-private-access` is an opt-in Cargo feature on `quotabar-engine` (forwarded by
+`quotabar-core`) that compiles in Antigravity's Google-backed live sources: the language-server
+probe, Keychain login, Google OAuth refresh, and Cloud Code. The gate lives at the call sites in
+`Rust/quotabar-engine/src/providers/antigravity/mod.rs`, with the matching network and credential
+helpers removed from public builds in `client.rs` and `auth.rs`. It is off by default;
+`script/build_rust_core.sh` passes `--features google-private-access` only for
+`QUOTABAR_GOOGLE_PRIVATE_ACCESS=1` and refuses that combination with `RELEASE=1`. Without the
+feature, `refresh()` reads local conversation history only, `has_local_credentials()` checks local
+conversation folders only, and a once-only log line explains that live quota is disabled by policy.
+See [Antigravity](../providers/antigravity.md).
+
+The macOS target uses the system TLS stack (Security.framework) and links Security,
+SystemConfiguration, CoreFoundation, and iconv, as declared in `Package.swift`.
+
+## Testing
+
+```sh
+cargo test --release --manifest-path Rust/quotabar-engine/Cargo.toml
+cargo test --release --features google-private-access --manifest-path Rust/quotabar-engine/Cargo.toml
+cargo test --release --manifest-path Rust/quotabar-core/Cargo.toml
+swift test --filter RustEngineBridgeTests
+```
+
+The Rust suites cover provider behavior and the engine's parsers/scanners. The Swift bridge suite
+pins the JSON contract and the C ABI round trip. Where a Swift reference implementation is kept as
+an oracle (for example `ClaudeSwiftReferenceProvider`, `CodexSwiftReferenceProvider`, or the retained
+Antigravity and OpenCode scanner tests), public provider wiring is tested separately through
+`ProviderCatalog`. Freebuff uses the native SQLite reader and its existing Swift receipt fold.
+
+## Measuring
+
+```sh
+script/measure_backend_efficiency.sh
+```
+
+prints the refresh hot path, end to end:
+
+- `BENCH batch_all_providers` — all providers through `refreshBatch`, cold and warm, with total
+  allocations and allocated bytes from a counting allocator. The `localAccounting` line measures the
+  same fold work the scan worker performs one provider at a time in production.
+- `BENCH opencode_scan` — a synthetic 100k-row OpenCode SQLite database, cold (cache cleared) and
+  warm, so the parsed-row cache's effect is visible.
+- `BENCH c_abi_large_reply` — an 8 MiB SQLite reply through the C ABI, plus the extra copy the old
+  boundary paid.
+- `SWIFT_BENCH fold_refresh` — the same fold batch through the Swift bridge on the signed-in
+  profile's own local history: wall time per refresh, snapshot decode and request encode time,
+  main-actor ticks during the call (the engine runs off the main thread), and per-provider wall
+  times.
+
+`QUOTABAR_BENCH_ROWS` and `QUOTABAR_BENCH_ITERATIONS` tune the synthetic scan. The Swift line reads
+local history only; it does not contact provider APIs or the Keychain.
+
+```sh
+QUOTABAR_CLAUDE_PARSE_BENCH=1 swift test --filter testClaudeParseBenchmarkRustVsSwift
+QUOTABAR_CODEX_PARSE_BENCH=1 swift test --filter testCodexParseBenchmarkRustVsSwift
+```
+
+print `CLAUDE_PARSE_BENCH` / `CODEX_PARSE_BENCH` with Rust vs Swift CPU/wall for the synthetic
+corpora in those tests.
+
+### Refresh cost
+
+Engine-backed refreshes run on Rust worker threads. The bridge encodes one request and decodes
+the resulting snapshot. Providers share one Rust pricing catalogue. Revision-keyed scanners reuse
+unchanged input: OpenCode caches parsed rows by source
+signature, and Antigravity caches decoded conversation folds for the whole database set (its byte
+budget, not a small database-count cap, bounds memory). Antigravity reuses file metadata for
+deduplication and lookup, and derives dates from cached timestamps using the current local
+calendar. Devin transcript rows are shared immutable
+vectors and are aggregated file by file, so warm folds do not deep-copy the local corpus. Devin's
+first full session-database fold is
+split into row-id chunks so no statement hits SQLite's per-query interrupt; the one-time build gets
+a longer connection budget, persists its winner map, and every later pass verifies the record. Cache
+entries are dropped on memory-pressure `unloadCaches` and on account changes where the scanner
+exposes that hook.
+
+## Extending it
+
+A provider moves when its auth store, HTTP client, mapper, and local scanners can be expressed in
+the engine and covered by tests. Keep the JSON ABI additive: new methods do not change the C layout.
+Engine failures are returned as typed error snapshots. Provider catalog tests cover the production
+runtime in each build. Keep hosted access explicit when adding provider capabilities. Freebuff's
+public macOS runtime reads saved measurements, and the standalone owner build adds the local
+read-only session adapter.

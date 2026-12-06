@@ -7,8 +7,11 @@ final class AntigravityGoogleTermsTests: XCTestCase {
     func testDefaultBuildIsPublicAndReadsOnlyLocalHistory() {
         // The test target is compiled without QUOTABAR_GOOGLE_PRIVATE_ACCESS, like every public build.
         XCTAssertFalse(GoogleTermsPolicy.allowsPrivateGoogleAccess)
-        XCTAssertEqual(AntigravityQuotaAccess.current, .localHistoryOnly)
-        XCTAssertFalse(AntigravityQuotaAccess.localHistoryOnly.readsLiveQuota)
+        XCTAssertEqual(AntigravityQuotaAccess.current, .publicBuild)
+        XCTAssertFalse(AntigravityQuotaAccess.publicBuild.readsLiveQuota)
+        XCTAssertFalse(AntigravityQuotaAccess.publicBuild.readsLocalLanguageServer)
+        XCTAssertFalse(AntigravityQuotaAccess.publicBuild.usesGoogleCloudCode)
+        XCTAssertTrue(AntigravityQuotaAccess.publicBuild.runsOfficialUsageCommand)
     }
 
     @MainActor

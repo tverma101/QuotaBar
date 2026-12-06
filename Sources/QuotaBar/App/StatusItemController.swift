@@ -147,10 +147,18 @@ final class StatusItemController: NSObject {
         diagnosticControl = DiagnosticDashboardController(
             dataStore: container.dataStore,
             show: { [weak self] in
-                self?.container.layout.presentWithoutSlide(.dashboard)
-                self?.showPopover()
+                self?.peekPanel(on: .dashboard)
             },
-            close: { [weak self] in self?.hidePanel() }
+            close: { [weak self] in self?.hidePanel() },
+            peek: { [weak self] mode in self?.peekPanel(on: mode.screen) },
+            capture: { [weak self] id in
+                guard let self else { throw DiagnosticPanelSnapshot.CaptureError.panelUnavailable }
+                return try DiagnosticPanelSnapshot.capture(
+                    id: id,
+                    panel: self.panel,
+                    screen: self.container.layout.screen
+                )
+            }
         )
 
         AppLog.info(
@@ -420,7 +428,16 @@ final class StatusItemController: NSObject {
         showPanel(below: selectedMenuBarItem)
     }
 
-    private func showPanel(below entry: MenuBarStatusItem? = nil) {
+    private func peekPanel(on screen: PopoverScreen) {
+        if panel.isVisible {
+            container.layout.screen = screen
+        } else {
+            container.layout.presentWithoutSlide(screen)
+            showPanel(below: selectedMenuBarItem, takesFocus: false)
+        }
+    }
+
+    private func showPanel(below entry: MenuBarStatusItem? = nil, takesFocus: Bool = true) {
         let anchor = entry ?? selectedMenuBarItem ?? statusItems.first
         guard let button = anchor?.statusItem.button, let buttonWindow = button.window else {
             AppLog.error(.statusItem, "Cannot show panel: status item has no button")
@@ -466,14 +483,13 @@ final class StatusItemController: NSObject {
         // Lay the content out first so the panel opens at the right size (no first-frame flash).
         hostingController.view.layoutSubtreeIfNeeded()
 
-        // `canBecomeKey` + `.nonactivatingPanel` makes this key without activating the app — no
-        // activation race, so the dashboard receives keys on the first try.
-        panel.makeKeyAndOrderFront(nil)
-        // Becoming key, AppKit auto-focuses the first control in the key-view loop (the first row's
-        // Used/Left toggle) when system Keyboard Navigation is on — so the popover would open with a
-        // stray focus ring nobody asked for. Drop it; keyboard nav still works (it rides a local key
-        // monitor, not first responder), and Tab from here focuses the first control as expected.
-        clearStrayFocus()
+        if takesFocus {
+            panel.makeKeyAndOrderFront(nil)
+            // Start without a stray focus ring even when Full Keyboard Access is enabled.
+            clearStrayFocus()
+        } else {
+            panel.orderFrontRegardless()
+        }
         highlight(anchor)
         outsideClickMonitor.start()
     }

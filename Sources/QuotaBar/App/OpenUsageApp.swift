@@ -10,6 +10,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var singleInstanceLock: SingleInstanceLock.Token?
     private var isReloadingProviderCatalog = false
     private var pendingProviderCatalogReloads = ProviderCatalogReloadQueue()
+    private var codexAccountsCLIObserver: (any NSObjectProtocol)?
 
     public override init() {
         super.init()
@@ -103,6 +104,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         previouslyDiscoveredCodexAccountIDs: Set<String> = [],
         restorePresentationState: StatusItemController.ReplacementPresentationState? = nil
     ) {
+        observeCodexAccountsCLI()
         let rawRegisteredHomes = UserDefaults.standard.stringArray(
             forKey: CodexAccountRegistrationStore.storageKey
         ) ?? []
@@ -349,6 +351,20 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Flush queued telemetry on quit. The SDK's lifecycle autocapture is off (we emit our own daily
     /// rollups), so it won't auto-flush on termination — this explicit flush keeps low-frequency events
     /// from being stranded across a clean quit.
+    /// `quotabar accounts add|remove` changes the registration list from another process; rebuild the
+    /// Codex cards the same way an in-app registration does.
+    private func observeCodexAccountsCLI() {
+        guard codexAccountsCLIObserver == nil else { return }
+        codexAccountsCLIObserver = DistributedNotificationCenter.default().addObserver(
+            forName: CodexAccountsCLI.changedNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                AppLog.info(.lifecycle, "Codex accounts changed from the command line")
+                self?.reloadAfterCodexAccountRegistration()
+            }
+        }
+    }
+
     public func applicationWillTerminate(_ notification: Notification) {
         container?.codexAccountRegistration.cancelLogin()
         container?.telemetry.flush()

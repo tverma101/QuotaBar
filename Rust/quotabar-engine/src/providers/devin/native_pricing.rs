@@ -1,8 +1,11 @@
 //! Devin's own SWE rate card for self-serve Desktop/CLI extra usage (Swift `DevinNativePricing`).
 //!
-//! Rates from <https://docs.devin.ai/desktop/models> are dated: a metered call keeps the price in
-//! effect when it ran. The boundaries below are the same Pacific-midnight (08:00 UTC) instants the
-//! Swift engine uses, so an old transcript folds to the same dollars as the app.
+//! Rates from <https://docs.devin.ai/desktop/models> are dated: a metered call prices at the card
+//! in effect when it ran, except that the documented free promotional windows price at the adjacent
+//! discounted card rather than zero. The breakdown is a value-of-usage estimate, not a billing
+//! statement: zeroed rows read as missing pricing and fold the heaviest models into Other. The
+//! boundaries below are the same Pacific-midnight (08:00 UTC) instants the Swift engine uses, so an
+//! old transcript folds to the same dollars as the app.
 //!
 //! This is deliberately a *native* card, not a shared-catalog alias: the SWE models are not in the
 //! public catalogues, and folding them through a fuzzy match would silently change historical cost.
@@ -12,12 +15,9 @@ use crate::pricing::{ModelRates, TokenBreakdown};
 
 // Pacific-midnight / published UTC boundaries (epoch seconds, with their ISO spelling).
 const SWE2_DOCUMENTED_RATES: f64 = 1_794_211_200.0; // 2026-11-09T08:00:00Z
-const SWE2_PROMO: f64 = 1_796_112_000.0; // 2026-12-01T08:00:00Z
 const SWE2_LIST: f64 = 1_798_790_400.0; // 2027-01-01T08:00:00Z
 const FLASH_LAUNCH: f64 = 1_793_779_200.0; // 2026-11-04T08:00:00Z
-const FLASH_LIST: f64 = 1_796_407_200.0; // 2026-12-04T18:00:00Z (an explicit UTC instant)
 const SWE21_LAUNCH: f64 = 1_795_507_200.0; // 2026-11-24T08:00:00Z
-const SWE21_PROMO: f64 = 1_796_803_200.0; // 2026-12-09T08:00:00Z
 const SWE21_LIST: f64 = 1_801_382_400.0; // 2027-01-31T08:00:00Z
 
 const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
@@ -75,9 +75,6 @@ impl DevinNativePricing {
                 if timestamp < SWE2_DOCUMENTED_RATES {
                     return None;
                 }
-                if timestamp < SWE2_PROMO {
-                    return Some(0.0);
-                }
                 if timestamp < SWE2_LIST {
                     PROMO.estimate(tokens)
                 } else {
@@ -88,17 +85,11 @@ impl DevinNativePricing {
                 if timestamp < FLASH_LAUNCH {
                     return None;
                 }
-                if timestamp < FLASH_LIST {
-                    return Some(0.0);
-                }
                 FLASH_REGULAR.estimate(tokens)
             }
             Self::Swe21 => {
                 if timestamp < SWE21_LAUNCH {
                     return None;
-                }
-                if timestamp < SWE21_PROMO {
-                    return Some(0.0);
                 }
                 if timestamp < SWE21_LIST {
                     PROMO.estimate(tokens)
@@ -114,6 +105,16 @@ impl DevinNativePricing {
             }
         }
     }
+}
+
+/// Devin's internal context-compaction lane reports as `compactor` and has no published rate.
+/// It runs inside the harness rather than on a model the user selects, so its usage estimates at
+/// the SWE-2.1 card — the harness family current sessions run on — and usage predating that card
+/// falls back to the promo rates instead of staying unpriced.
+pub fn compactor_estimate(tokens: &TokenBreakdown, timestamp: f64) -> Option<f64> {
+    DevinNativePricing::Swe21
+        .estimate(tokens, timestamp)
+        .or_else(|| PROMO.estimate(tokens))
 }
 
 #[derive(Clone, Copy)]
@@ -205,7 +206,7 @@ mod tests {
         assert_cost(
             DevinNativePricing::Swe2,
             "2026-12-01T07:59:59Z",
-            0.0,
+            3.05,
             &tokens,
         );
         assert_cost(
@@ -223,7 +224,7 @@ mod tests {
         assert_cost(
             DevinNativePricing::Swe21,
             "2026-12-09T07:59:59Z",
-            0.0,
+            3.05,
             &tokens,
         );
         assert_cost(
@@ -253,13 +254,13 @@ mod tests {
     }
 
     #[test]
-    fn flash_stops_being_free_at_the_published_utc_instant() {
+    fn flash_prices_at_the_regular_card_from_launch() {
         let mut tokens = metered();
         tokens.cache_write_5m = 1_000_000;
         assert_cost(
             DevinNativePricing::Flash,
             "2026-12-04T17:59:59Z",
-            0.0,
+            0.735,
             &tokens,
         );
         assert_cost(
@@ -272,6 +273,27 @@ mod tests {
         assert_eq!(
             DevinNativePricing::Swe21.estimate(&tokens, at("2026-12-09T08:00:00Z")),
             None
+        );
+    }
+
+    #[test]
+    fn compactor_estimates_at_the_swe21_card_across_eras() {
+        let tokens = metered();
+        // Current-era usage prices at the promo card, post-list usage at list rates.
+        assert_eq!(
+            super::compactor_estimate(&tokens, at("2026-12-05T08:00:00Z")),
+            DevinNativePricing::Swe21.estimate(&tokens, at("2026-12-05T08:00:00Z"))
+        );
+        assert_eq!(
+            super::compactor_estimate(&tokens, at("2027-02-01T08:00:00Z")),
+            Some(12.20)
+        );
+        // Usage predating the swe-2.1 card still estimates at the promo card rather than
+        // staying unpriced — the compactor lane is undocumented, so its proxy does not
+        // carve out a launch boundary.
+        assert_eq!(
+            super::compactor_estimate(&tokens, at("2026-11-15T08:00:00Z")),
+            Some(3.05)
         );
     }
 

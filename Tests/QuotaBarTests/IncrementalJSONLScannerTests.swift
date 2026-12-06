@@ -616,6 +616,25 @@ final class IncrementalJSONLScannerTests: XCTestCase {
         XCTAssertTrue(complete)
     }
 
+    func testGatewayDiscoveryStampRejectsRewriteWithRestoredModificationDate() throws {
+        let directory = try makeDirectory("Gateway-Rewrite")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let original = try makeFile(named: "usage.jsonl", contents: "1\n", in: directory, mtime: Date())
+        let files = try XCTUnwrap(JSONLScanning.jsonlFilesIfComplete(
+            under: directory, gatewayAppendWitnessesSince: .distantPast
+        ))
+        let file = try XCTUnwrap(files.first)
+        XCTAssertNotNil(file.gatewayAppendWitness)
+        XCTAssertTrue(JSONLScanning.fileStillMatches(file))
+
+        let writer = try FileHandle(forWritingTo: URL(fileURLWithPath: original.path))
+        try writer.write(contentsOf: Data("2\n".utf8))
+        try writer.close()
+        try FileManager.default.setAttributes([.modificationDate: file.mtime], ofItemAtPath: file.path)
+
+        XCTAssertFalse(JSONLScanning.fileStillMatches(file))
+    }
+
     private func makeDirectory(_ suffix: String) throws -> URL {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("OpenUsageScanner\(suffix)-\(UUID().uuidString)", isDirectory: true)

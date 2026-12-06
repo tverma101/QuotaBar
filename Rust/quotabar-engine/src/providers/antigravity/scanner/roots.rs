@@ -20,12 +20,14 @@ pub const XDG_CONVERSATIONS_SUBPATH: &str = ".config/antigravity/conversations";
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ConversationRoots {
     pub directories: Vec<PathBuf>,
+    pub acp_directories: BTreeSet<PathBuf>,
     pub failures: BTreeMap<PathBuf, String>,
 }
 
 impl ConversationRoots {
     pub fn discover(home: &Path) -> Self {
         let mut directories = BTreeSet::new();
+        let mut acp_directories = BTreeSet::new();
         let mut failures = BTreeMap::new();
 
         // The native client roots. A missing ~/.gemini is the normal first-run case; a root whose
@@ -81,8 +83,10 @@ impl ConversationRoots {
                         if !is_directory(&conversations) {
                             continue;
                         }
-                        directories
-                            .insert(fs::canonicalize(&conversations).unwrap_or(conversations));
+                        let conversations =
+                            fs::canonicalize(&conversations).unwrap_or(conversations);
+                        acp_directories.insert(conversations.clone());
+                        directories.insert(conversations);
                     }
                 }
                 Err(error) => {
@@ -93,6 +97,7 @@ impl ConversationRoots {
 
         ConversationRoots {
             directories: directories.into_iter().collect(),
+            acp_directories,
             failures,
         }
     }

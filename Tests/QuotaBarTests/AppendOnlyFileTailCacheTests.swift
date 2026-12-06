@@ -35,6 +35,21 @@ final class AppendOnlyFileTailCacheTests: XCTestCase {
         XCTAssertNotEqual(AppendOnlyFileProbe.anchor(at: url, endingAt: 6), initialAnchor)
     }
 
+    func testStampAndAnchorFollowASymbolicLink() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("QuotaBar-SymlinkProbe-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let target = directory.appendingPathComponent("usage.jsonl")
+        let link = directory.appendingPathComponent("alias.jsonl")
+        let data = Data("usage".utf8)
+        try data.write(to: target)
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: target.lastPathComponent)
+
+        XCTAssertEqual(try XCTUnwrap(AppendOnlyFileProbe.stamp(at: link)), AppendOnlyFileProbe.stamp(at: target))
+        XCTAssertEqual(AppendOnlyFileProbe.anchor(at: link, endingAt: UInt64(data.count)), data)
+    }
+
     func testSparsePrefixSignatureDetectsRewriteFarFromOldEOF() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("OpenUsage-SparseProbe-\(UUID().uuidString)", isDirectory: true)

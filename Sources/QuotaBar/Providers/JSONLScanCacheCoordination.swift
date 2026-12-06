@@ -291,29 +291,15 @@ enum PersistentJSONLScanCaches {
         await PiUsageScanner.flushPersistentCacheWrites()
     }
 
-    /// Flush pending disk upserts after a full provider refresh settles. Keep the small, capped Codex
-    /// session tail warm across cycles; repeatedly unloading it makes the next append reparse history.
-    /// Keep the larger CodexRouter parsed index warm only while the panel is open, when ledger appends
-    /// can trigger immediate refreshes and repeated plist hydration would otherwise cost CPU.
-    ///
-    /// The Codex session tail retains at most 8,000 events. The larger Router cache is already capped
-    /// too, but is only kept warm while the panel is open. Memory-budget and OS-pressure paths still
-    /// release both caches.
-    static func unloadAfterRefreshCycle(keepRouterItemsResident: Bool = false) async {
+    /// Flush pending disk upserts after a full provider refresh settles. The capped parse caches stay
+    /// warm across routine cycles so unchanged corpora cost no event bytes; memory-budget and OS-pressure
+    /// paths still release them when they are actually too big.
+    static func unloadAfterRefreshCycle(underMemoryPressure: Bool) async {
         await flushPendingWrites()
-        // The parsed Router index and session tails are expensive caches in the same class as the
-        // provider databases — a flat soft-limit unload every pass forced each ledger append to
-        // re-decode them. They ride the same hysteresis ceiling so a hover near the soft limit
-        // keeps them resident instead of thrashing.
-        if ProcessMemoryBudget.isOverSoftUnloadCeiling {
+        if underMemoryPressure {
             ProcessMemoryBudget.noteSoftLimitUnload()
             CodexLogUsageScanner.unloadSharedTailCacheItems()
             ClaudeSessionAppendCache.shared.unloadRetainedItems()
-            CodexRouterUsageScanner.unloadSharedTailCacheItems()
-            await CodexRouterUsageScanner.unloadSharedParsedItems()
-        } else if keepRouterItemsResident {
-            await CodexRouterUsageScanner.resumeSharedParsedItems()
-        } else {
             CodexRouterUsageScanner.unloadSharedTailCacheItems()
             await CodexRouterUsageScanner.unloadSharedParsedItems()
         }

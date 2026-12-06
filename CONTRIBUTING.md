@@ -48,12 +48,12 @@ By submitting a pull request, you agree that your contribution is licensed under
 3. Fork the repo
 4. Create a branch (`feat/my-change`, `fix/some-bug`, etc.)
 5. Make only the approved change
-6. Run `bash script/test_suites.sh` for the macOS changes. For Windows changes, follow the test and build commands in [QuotaBar for Windows](windows/README.md#build-from-source). See [testing](docs/testing.md) for focused macOS checks.
+6. Run `bash script/test_suites.sh` for the macOS changes. For Windows changes, follow the test and build commands in [QuotaBar for Windows](windows/README.md#build-from-source). See [testing](docs/development/testing.md) for focused macOS checks.
 7. Open a PR against `main` and link your assigned, approved issue with `Fixes #<issue>`
 
 ### Add a provider
 
-On macOS, each provider is a Swift module under `Sources/QuotaBar/Providers/<Name>/` that conforms to `ProviderRuntime`. An auth store reads credentials already on the user's machine, a usage client calls the provider's API, and a mapper normalizes the response into metric lines. See [Adding a Provider](docs/adding-a-provider.md) for the Swift walkthrough and [Windows plugin API](windows/docs/plugins/api.md) for the Tauri port.
+On macOS, each provider is a Swift module under `Sources/QuotaBar/Providers/<Name>/` that conforms to `ProviderRuntime`. An auth store reads credentials already on the user's machine, a usage client calls the provider's API, and a mapper normalizes the response into metric lines. See [Adding a Provider](docs/development/adding-a-provider.md) for the Swift walkthrough and [Windows plugin API](windows/docs/plugins/api.md) for the Tauri port.
 
 1. Open or comment on an issue and wait for a maintainer to approve it (`approved` label) and assign it to you — include why the provider fits and how its usage data is accessible
 2. Create `Sources/QuotaBar/Providers/<Name>/` and implement `ProviderRuntime` for a macOS provider

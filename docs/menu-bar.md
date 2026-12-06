@@ -26,10 +26,11 @@ The dashboard footer's **Options** menu → **Usage History** opens a read-only 
 - A **daily token trend** across the 30-day window, with one bar for every calendar day including idle days.
 - One section per enabled provider with **per-model rows** for the window: tokens plus cost (or a dash for models no catalogue prices yet — those backfill automatically once discovery finds a rate; see [Pricing](pricing.md)). Provider totals show **Est.** when their dollars include token-based estimates.
 
-## Generation Speed
+## Token Speed
 
-Open **Options → Generation Speed** to see output tokens per second by provider and model
-for ZCode and Antigravity.
+Click **Tokens** in the dashboard’s spend card or choose **Options → Token Speed** to see recorded
+output speed by provider and model. [Token Speed](dashboard.md#token-speed) explains what each
+source measures.
 
 ## Starring
 

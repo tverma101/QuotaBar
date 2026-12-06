@@ -58,10 +58,14 @@ enum ProviderCatalog {
 
         let codexProviders: [ProviderRuntime]
         if codexCards.isEmpty {
+            let reloginHome = CodexAccountRegistrationStore.normalizedHome(
+                codexDefaultHome ?? openUsageEnvironment.value(for: "CODEX_HOME") ?? "~/.codex"
+            )
             codexProviders = [CodexProvider(
                 engineConfig: [
                     "initialAccountIdentityKey": codexDefaultIdentityKey ?? ""
-                ]
+                ],
+                reloginHome: reloginHome
             )]
         } else {
             codexProviders = codexCards.map { card in
@@ -135,8 +139,10 @@ enum ProviderCatalog {
                         "sharedAttributionIdentity": sharedAttribution?.identity ?? "",
                         "sharedAttributionKeepsUnattributed": sharedAttribution?.keepsUnattributed ?? false,
                         "allowsKeychainFallback": card.allowsKeychainFallback,
-                        "allowsUnattributedPiUsage": card.allowsUnattributedPiUsage
-                    ]
+                        "allowsUnattributedPiUsage": card.allowsUnattributedPiUsage,
+                        "keychainAuthHomes": card.keychainAuthHomes
+                    ],
+                    reloginHome: card.home
                 )
             }
         }

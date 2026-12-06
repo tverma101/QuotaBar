@@ -6,6 +6,31 @@ import XCTest
 /// Renders synthetic values only, for PR review without exposing a user's account data.
 @MainActor
 final class ReviewScreenshotTests: XCTestCase {
+    func testPooledCodexAccountsDisclosureRendersAllThreeAccounts() throws {
+        let accounts = [
+            PooledAccountQuota(id: 1, name: "Work", plan: "Pro", meters: [
+                .progress(label: "Session", used: 40, limit: 100, format: .percent),
+                .progress(label: "Weekly", used: 18, limit: 100, format: .percent)
+            ], notice: nil),
+            PooledAccountQuota(id: 2, name: "Personal", plan: "Plus", meters: [
+                .progress(label: "Weekly", used: 75, limit: 100, format: .percent)
+            ], notice: nil),
+            PooledAccountQuota(id: 3, name: "C3", plan: nil, meters: [],
+                               notice: "C3 needs to sign in again.")
+        ]
+        func render(expanded: Bool) throws -> NSImage {
+            let card = DashboardMetricCard {
+                PooledAccountQuotaView(accounts: accounts, isExpanded: .constant(expanded),
+                                       displayMode: .remaining, resetDisplayMode: .relative)
+            }.frame(width: 292)
+            return try XCTUnwrap(ImageRenderer(content: card).nsImage)
+        }
+        let collapsed = try render(expanded: false)
+        let expanded = try render(expanded: true)
+        XCTAssertEqual(expanded.size.width, collapsed.size.width)
+        XCTAssertGreaterThan(expanded.size.height, collapsed.size.height + 80)
+    }
+
     func testClaudeBillingCurrencyRendersForReview() throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "quotabar.review.\(UUID().uuidString)"))
         let provider = Provider(id: "claude", displayName: "Claude", icon: .providerMark("claude"))
@@ -110,38 +135,116 @@ extension ReviewScreenshotTests {
 
     func testGenerationSpeedCardsRenderForReview() throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "quotabar.review.\(UUID().uuidString)"))
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
-        let now = Date(timeIntervalSince1970: 1_795_262_400)
-        var zcode: [GenerationSpeedSample] = []
-        var antigravity: [GenerationSpeedSample] = []
-        for _ in 0..<2 {
-            zcode.append(.init(finishedAt: now, seconds: 2, outputTokens: 60, model: "glm-flash"))
-        }
-        for _ in 0..<4 {
-            zcode.append(.init(finishedAt: now, seconds: 5, outputTokens: 250, model: "glm-standard"))
-        }
-        for _ in 0..<6 {
-            antigravity.append(.init(finishedAt: now, seconds: 5, outputTokens: 200, model: "gemini-pro"))
-        }
-        let report = try RustEngine.generationSpeedAggregate(
-            zcodeSamples: zcode,
-            antigravitySamples: antigravity,
-            now: now,
-            calendar: GenerationSpeedEngineCalendar.make(now: now, calendar: calendar)
+        let report = GenerationSpeedReport(
+            claude: GenerationSpeedReading(
+                today: .init(tokens: 628, seconds: 20, samples: 6),
+                models: .init(today: [
+                    "claude-opus-4-8": .init(tokens: 400, seconds: 12, samples: 4),
+                    "claude-sonnet-4-6": .init(tokens: 228, seconds: 8, samples: 2)
+                ])
+            ),
+            codex: GenerationSpeedReading(
+                today: .init(tokens: 1_040, seconds: 20, samples: 8),
+                models: .init(today: ["gpt-5.5": .init(tokens: 1_040, seconds: 20, samples: 8)])
+            ),
+            antigravity: GenerationSpeedReading(today: .init(tokens: 400, seconds: 10, samples: 1), issue: .unavailable),
+            zcode: GenerationSpeedReading()
         )
-
-        let cards = GenerationSpeedResults(report: report, window: .today)
-            .frame(width: 292).padding(14).background(Theme.traySurface)
-            .defaultAppStorage(defaults)
+        let registry = WidgetRegistry(providers: [], descriptors: [])
+        let layout = LayoutStore(registry: registry, defaults: defaults, storageKey: "review.tokenSpeed")
+        layout.screen = .generationSpeed
+        let cards = VStack(spacing: 10) {
+            PopoverTopBar(
+                layout: layout,
+                height: 44,
+                horizontalPadding: 0,
+                onResetAll: {},
+                isPresentingResetAllConfirm: .constant(false)
+            )
+            PeriodSegmentedControl(periods: GenerationSpeedPeriod.allCases, selection: .constant(.today)) {
+                $0.rawValue
+            }
+            GenerationSpeedResults(report: report, period: .today)
+        }
+        .frame(width: 292).padding(14).background(Theme.traySurface)
+        .defaultAppStorage(defaults)
         for (name, scheme) in [("generation-speed-light.png", ColorScheme.light),
                                ("generation-speed-dark.png", ColorScheme.dark)] {
-            let image = try XCTUnwrap(ImageRenderer(content: cards.environment(\.colorScheme, scheme)).nsImage)
-            XCTAssertGreaterThan(image.size.height, 100)
-            if let dir = ProcessInfo.processInfo.environment["QUOTABAR_REVIEW_IMAGE_DIR"] {
-                let png = try XCTUnwrap(ShareCardRenderer.pngData(from: image))
-                try png.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name))
-            }
+            let host = NSHostingView(rootView: cards.environment(\.colorScheme, scheme))
+            host.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+            try capture(host, named: name, minimumHeight: 100)
+        }
+    }
+
+    func testTokensHeadlineOpensTheDedicatedSpeedScreen() async throws {
+        _ = NSApplication.shared
+        try XCTSkipIf(NSScreen.screens.isEmpty, "The click requires a WindowServer session.")
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "quotabar.review.\(UUID().uuidString)"))
+        defaults.set(TotalSpendMetric.tokens.rawValue, forKey: TotalSpendSetting.metricKey)
+        let registry = WidgetRegistry(providers: [], descriptors: [])
+        let layout = LayoutStore(registry: registry, defaults: defaults, storageKey: "review.tokens")
+        let store = WidgetDataStore(registry: registry, providers: [], defaults: defaults)
+        let host = NSHostingView(rootView: TotalSpendCard()
+            .environment(layout)
+            .environment(store)
+            .defaultAppStorage(defaults)
+            .frame(width: 292)
+            .padding(14))
+        let size = host.fittingSize
+        let panel = NSPanel(
+            contentRect: .init(origin: CGPoint(x: -10_000, y: -10_000), size: size),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.contentView = host
+        panel.alphaValue = 0
+        panel.orderFrontRegardless()
+        defer { panel.orderOut(nil) }
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertEqual(layout.screen, .dashboard)
+
+        for type: NSEvent.EventType in [.leftMouseDown, .leftMouseUp] {
+            let click = try XCTUnwrap(NSEvent.mouseEvent(
+                with: type,
+                location: CGPoint(x: 32, y: size.height - 24),
+                modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: panel.windowNumber,
+                context: nil,
+                eventNumber: 0,
+                clickCount: 1,
+                pressure: type == .leftMouseDown ? 1 : 0
+            ))
+            panel.sendEvent(click)
+        }
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertEqual(layout.screen, .generationSpeed)
+    }
+
+    func testPeriodEditorRendersForReview() throws {
+        let editor = PeriodPresetPopover(selection: .constant(.init(preset: .yesterday)))
+            .background(Theme.traySurface)
+            .environment(\.colorScheme, .dark)
+        let host = NSHostingView(rootView: editor)
+        host.appearance = NSAppearance(named: .darkAqua)
+        try capture(host, named: "period-editor.png", minimumHeight: 120)
+    }
+
+    private func capture<Content: View>(
+        _ host: NSHostingView<Content>,
+        named name: String,
+        minimumHeight: CGFloat
+    ) throws {
+        host.setFrameSize(host.fittingSize)
+        host.layoutSubtreeIfNeeded()
+        let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        XCTAssertGreaterThan(host.bounds.height, minimumHeight)
+        if let directory = ProcessInfo.processInfo.environment["QUOTABAR_REVIEW_IMAGE_DIR"] {
+            let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+            try png.write(to: URL(fileURLWithPath: directory).appendingPathComponent(name))
         }
     }
 }

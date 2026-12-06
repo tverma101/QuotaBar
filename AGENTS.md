@@ -28,13 +28,15 @@ hand with `./script/build_and_run.sh build`.
   - The updater verifies installers against the public key in `windows/src-tauri/tauri.conf.json`. Do
     not change that key: installed apps would stop updating.
   - The macOS app has no auto-update path. No signed DMG is published yet. A future Sparkle updater
-    needs a QuotaBar-owned EdDSA key and appcast. See `docs/releasing.md`.
+    needs a QuotaBar-owned EdDSA key and appcast. See `docs/development/releasing.md`.
 - iCloud Sync is inert: its container must be registered in the owner's Apple Developer team first.
   Do not treat the Settings section as a working feature.
-- **Public builds follow Google's Antigravity and Gemini terms.** They read only local Antigravity
-  conversation history. Never add a public-build path that reads Antigravity/Gemini/`agy` logins,
-  refreshes Google tokens, probes Antigravity's language server, wraps `agy`, reads Google browser
-  cookies, or calls Cloud Code, Google OAuth, or gemini.google.com. Such access belongs only behind
+- **Public builds follow Google's Antigravity and Gemini terms.** They read local Antigravity
+  conversation history, plus limits from one official command: the user's own installed
+  `agy usage --json`, run as-is (no copied credentials, no custom home, launched only when local
+  Antigravity activity, a passed reset, or a 30-minute idle ceiling says limits could have moved). Never add any other public-build path that reads Antigravity/Gemini/`agy` logins,
+  refreshes Google tokens, probes Antigravity's language server, wraps other `agy` commands, reads
+  Google browser cookies, or calls Cloud Code, Google OAuth, or gemini.google.com. Such access belongs only behind
   `QUOTABAR_GOOGLE_PRIVATE_ACCESS` (`GoogleTermsPolicy` / `AntigravityQuotaAccess` on macOS,
   `google_terms.rs` on Windows), which release builds refuse. See `docs/providers/antigravity.md`.
 
@@ -51,7 +53,7 @@ hand with `./script/build_and_run.sh build`.
 
 Conventions for the per-provider modules under `Sources/QuotaBar/Providers/<Name>/`.
 
-- **Structure:** one folder per provider with an auth store (reads credentials already on the user's machine), a usage client (calls the provider API), and a mapper (normalizes to `MetricLine`), conforming to `ProviderRuntime` — `refresh()` plus `hasLocalCredentials()`, a silent local-only setup probe that must never change provider enablement. Opening Customize may check these probes and mark matching setups; provider activation remains manual except the owner-selected defaults (Claude, Codex, Cursor, and Freebuff). Mirror the same local credential sources and usability filters that `refresh()` starts with, reusing the auth-store loaders instead of adding a second credential-reading path. See `docs/adding-a-provider.md` and `docs/provider-enablement.md`.
+- **Structure:** one folder per provider with an auth store (reads credentials already on the user's machine), a usage client (calls the provider API), and a mapper (normalizes to `MetricLine`), conforming to `ProviderRuntime` — `refresh()` plus `hasLocalCredentials()`, a silent local-only setup probe that must never change provider enablement. Opening Customize may check these probes and mark matching setups; provider activation remains manual except the owner-selected defaults (Claude, Codex, Cursor, and Freebuff). Mirror the same local credential sources and usability filters that `refresh()` starts with, reusing the auth-store loaders instead of adding a second credential-reading path. See `docs/development/adding-a-provider.md` and `docs/provider-enablement.md`.
 - **Model pricing:** all spend imputation (Claude, Codex, Cursor, Grok) uses the shared engine in `Sources/QuotaBar/Pricing/` (see `docs/pricing.md`). OpenRouter supplies automatically discovered exact-route estimate rates across providers after curated supplement entries; prices are estimates, not provider billing. Keep the supplement for provider aliases, Cursor-native models, verified overrides/cache rates, and models public catalogues cannot price. QuotaBar reads that supplement from **upstream's** public URL. The bundled LiteLLM/models.dev snapshots regenerate with `script/update_pricing_snapshots.sh`.
 - **Default order:** Claude, Codex, Cursor first (the established providers, in that order), then every other provider alphabetically by display name (Antigravity, Devin, Grok, …). The order is the array order in `AppContainer`, which seeds `LayoutStore`'s default provider order (and `resetToDefault`). A new provider slots into the alphabetical tail.
 - **Metric placement defaults:** when adding or changing a metric, confirm its four defaults with the owner before choosing — never pick silently:
@@ -63,7 +65,7 @@ Conventions for the per-provider modules under `Sources/QuotaBar/Providers/<Name
 ## Building
 
 `swift build` and `swift test` are the normal commands. The package links a small Rust static
-library (`Rust/quotabar-core`, see `docs/rust-core.md`) into the `CQuotabarCore` clang target, so
+library (`Rust/quotabar-core`, see `docs/development/rust-core.md`) into the `CQuotabarCore` clang target, so
 **run `bash script/build_rust_core.sh` once after cloning** (it is also run automatically by
 `script/build_and_run.sh`, `script/test_suites.sh` and CI). A plain `swift build` without the
 archive fails at link time.
@@ -118,6 +120,14 @@ Every PR description must follow this structure so reviewers can skim it quickly
 
 - Add a regression test when fixing a bug, where it fits.
 - Keep files under ~500 LOC; split or refactor as needed.
+- Put new files in the folder for their area: views under the matching `Sources/QuotaBar/Views/<Area>/`
+  folder (Dashboard, Accounts, Details, Customize, Settings, History, ShareCard, Popover, Components),
+  preference types in `Stores/Settings/`, and layout state in `Stores/Layout/`. See
+  `docs/development/architecture.md`.
+- Each Settings section is its own view in `Views/Settings/`, built from `SettingsComponents`
+  (`SettingsSection`, `SettingsRow`, `SettingsToggleRow`, `SettingsCaption`, …) rather than hand-rolled
+  padding and fonts. Give every control a real title so VoiceOver reads it.
+- User docs live in `docs/` (providers in `docs/providers/`); developer docs live in `docs/development/`.
 - No new dependencies without justification.
 - When adding a provider, follow the conventions in "## Providers".
 

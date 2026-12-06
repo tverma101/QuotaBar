@@ -256,6 +256,29 @@ final class ModelUsageHoverTests: XCTestCase {
         XCTAssertFalse(state.isPresented, "a quick pass over the row never opens the popover")
     }
 
+    func testMomentumCancelsHoverRevealsButLeavesPinnedPopoverOpen() async {
+        let pinned = HoverPopoverState()
+        pinned.presentForTap()
+        pinned.setPinned(true)
+
+        let hovered = HoverPopoverState(revealDelay: .milliseconds(1))
+        hovered.inlineHover(true)
+        XCTAssertTrue(hovered.overInline)
+
+        HoverPopoverState.setScrolling(true)
+        defer { HoverPopoverState.setScrolling(false) }
+        XCTAssertFalse(hovered.overInline)
+        for _ in 0..<96 { hovered.inlineHover(true) }
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertFalse(hovered.overInline)
+        XCTAssertFalse(hovered.isPresented)
+        XCTAssertTrue(pinned.isPresented)
+
+        HoverPopoverState.setScrolling(false)
+        hovered.inlineHover(true)
+        await waitUntil({ hovered.isPresented }, timeout: .seconds(1), "hover resumes when scrolling ends")
+    }
+
     func testHoverPopoverStateDismissForcesClosed() async {
         let state = HoverPopoverState(revealDelay: .milliseconds(1), hideGrace: .milliseconds(1))
         state.inlineHover(true)

@@ -437,10 +437,10 @@ final class ClaudeSwiftReferenceProvider: ProviderRuntime {
         switch authStore.liveUsageAvailability(state) {
         case .available:
             if ProviderRefreshContext.scope.suppressesLiveQuota {
-                // Fold-only pass (panel phase 2): the meters-only phase answered the usage
-                // endpoint moments ago; re-fetching per fold would double every panel-open API
-                // call and pull Anthropic's aggressive rate limits onto a routine open. The
-                // store's merge recovers the meters and carries their freshness stamp.
+                // Fold-only pass: the paired meters phase answered the usage endpoint moments
+                // ago; re-fetching per fold would duplicate that API call and pull Anthropic's
+                // aggressive rate limits onto routine accounting. The store's merge recovers
+                // the meters and carries their freshness stamp.
                 break
             }
             mapped = try await fetchLiveUsage(

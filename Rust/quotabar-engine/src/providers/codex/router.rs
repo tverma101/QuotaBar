@@ -144,6 +144,13 @@ impl crate::scan::Record for RouterEvent {
         for value in &mut values {
             *value = r.i64()?;
         }
+        let valid_status = r.bool()?;
+        let valid_timestamp = r.bool()?;
+        let valid_model = r.bool()?;
+        let valid_numbers = r.bool()?;
+        let valid_provider = r.bool()?;
+        let valid_service_tier = r.bool()?;
+        let token_count_saturated = r.bool()?;
         let has_total = r.bool()?;
         let total = if has_total { Some(r.i64()?) } else { None };
         let has_estimated = r.bool()?;
@@ -157,13 +164,13 @@ impl crate::scan::Record for RouterEvent {
             cached: values[1],
             output: values[2],
             reasoning: values[3],
-            valid_status: r.bool()?,
-            valid_timestamp: r.bool()?,
-            valid_model: r.bool()?,
-            valid_numbers: r.bool()?,
-            valid_provider: r.bool()?,
-            valid_service_tier: r.bool()?,
-            token_count_saturated: r.bool()?,
+            valid_status,
+            valid_timestamp,
+            valid_model,
+            valid_numbers,
+            valid_provider,
+            valid_service_tier,
+            token_count_saturated,
             total,
             estimated_input,
             account_id: r.opt_str()?,
@@ -183,7 +190,7 @@ struct RouterParser {
 impl LineParser for RouterParser {
     type Item = RouterEvent;
     type State = ();
-    const LAYOUT: u32 = 3;
+    const LAYOUT: u32 = 4;
 
     fn wants(&self, line: &[u8]) -> bool {
         line.iter()
@@ -360,10 +367,22 @@ fn parse_iso(value: &str) -> Option<f64> {
         })
 }
 
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct FoldKey {
+    identity: Option<String>,
+    allows_unscoped_events: bool,
+    days: usize,
+}
+
 #[derive(Clone, Debug)]
 struct CachedFold {
-    window: usize,
+    files: Vec<DiscoveredFile>,
+    aliases: HashMap<String, String>,
     pricing_token: String,
+    zone: String,
+    observed_at: f64,
+    oldest_in_window: Option<f64>,
+    next_future: Option<f64>,
     result: Option<LogUsageScan>,
 }
 
@@ -372,7 +391,9 @@ pub struct CodexRouterScanner {
     ledger_paths: Option<Vec<PathBuf>>,
     pool_paths: Option<Vec<PathBuf>>,
     optional_default_ledger: Option<PathBuf>,
-    cache: Mutex<HashMap<String, CachedFold>>,
+    cache: Mutex<HashMap<FoldKey, CachedFold>>,
+    #[cfg(test)]
+    test_scanner: Option<Arc<IncrementalScanner<RouterParser>>>,
 }
 
 impl CodexRouterScanner {
@@ -388,6 +409,8 @@ impl CodexRouterScanner {
             pool_paths: None,
             optional_default_ledger: Some(home.join(".codex/codex-router/usage-events.jsonl")),
             cache: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            test_scanner: None,
         }
     }
 
@@ -398,6 +421,8 @@ impl CodexRouterScanner {
             pool_paths: Some(pool_paths),
             optional_default_ledger: None,
             cache: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            test_scanner: None,
         }
     }
 
@@ -415,6 +440,18 @@ impl CodexRouterScanner {
         }
     }
 
+    fn incremental_scanner(
+        &self,
+        ledgers: &[PathBuf],
+        retention_days: usize,
+    ) -> Arc<IncrementalScanner<RouterParser>> {
+        #[cfg(test)]
+        if let Some(scanner) = &self.test_scanner {
+            return scanner.clone();
+        }
+        shared_scanner(ledgers, retention_days)
+    }
+
     /// Successful routed turns served by an OpenCode-hosted provider. The native Codex card skips
     /// these; the OpenCode card folds them so they are counted exactly once. `None` means a ledger
     /// was incomplete or a row was implausibly future-dated.
@@ -424,14 +461,14 @@ impl CodexRouterScanner {
         now: f64,
         cancel: &CancelToken,
     ) -> Option<Vec<RouterEvent>> {
-        let Some(files) =
-            discover_ledgers(&self.ledgers(), self.optional_default_ledger.as_deref())
+        let ledgers = self.ledgers();
+        let Some(files) = discover_ledgers(&ledgers, self.optional_default_ledger.as_deref())
         else {
             return None;
         };
         let days = days_back.max(1);
         let retention_days = days.max(35);
-        let scanner = shared_scanner(&self.ledgers(), retention_days);
+        let scanner = self.incremental_scanner(&ledgers, retention_days);
         let parsed = scanner.scan(&files, None, cancel).ok()?;
         if cancel.is_cancelled() {
             return None;
@@ -440,6 +477,9 @@ impl CodexRouterScanner {
         let mut events = Vec::new();
         for file in &parsed {
             for event in file.iter() {
+                if cancel.is_cancelled() {
+                    return None;
+                }
                 if event.is_malformed() {
                     return None;
                 }
@@ -469,40 +509,48 @@ impl CodexRouterScanner {
         pricing: &ModelPricing,
         cancel: &CancelToken,
     ) -> CodexRouterScanResult {
+        if cancel.is_cancelled() || !now.is_finite() {
+            return CodexRouterScanResult::Incomplete;
+        }
         let days = days_back.max(1);
         let pricing_token = pricing.aggregate_cache_token().to_string();
         let identity = account_identity_key
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(str::to_lowercase);
-        let cache_key = format!(
-            "{}|{}|{}|{}",
-            identity.as_deref().unwrap_or("-"),
+        let key = FoldKey {
+            identity,
             allows_unscoped_events,
             days,
-            self.ledgers()
-                .iter()
-                .map(|p| p.display().to_string())
-                .collect::<Vec<_>>()
-                .join(",")
-        );
+        };
+        let ledgers = self.ledgers();
+        let Some(files) = discover_ledgers(&ledgers, self.optional_default_ledger.as_deref())
+        else {
+            return CodexRouterScanResult::Incomplete;
+        };
+        let window_since = now - (days.saturating_sub(1)) as f64 * 86_400.0;
+        let zone = crate::providers::claude::util::zone_signature(window_since, now);
+        let aliases = load_pool_aliases(&self.pools());
         {
             let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(cached) = cache.get(&cache_key) {
-                if cached.window == days && cached.pricing_token == pricing_token {
+            if let Some(cached) = cache.get(&key) {
+                if cached.files == files
+                    && cached.aliases == aliases
+                    && cached.pricing_token == pricing_token
+                    && cached.zone == zone
+                    && now >= cached.observed_at
+                    && cached
+                        .oldest_in_window
+                        .map_or(true, |oldest| oldest >= window_since)
+                    && cached.next_future.map_or(true, |next| now < next)
+                {
                     return CodexRouterScanResult::Complete(cached.result.clone());
                 }
             }
         }
 
-        let Some(files) =
-            discover_ledgers(&self.ledgers(), self.optional_default_ledger.as_deref())
-        else {
-            return CodexRouterScanResult::Incomplete;
-        };
         let retention_days = days.max(35);
-        let since = now - (retention_days.saturating_sub(1)) as f64 * 86_400.0;
-        let scanner = shared_scanner(&self.ledgers(), retention_days);
+        let scanner = self.incremental_scanner(&ledgers, retention_days);
         let parsed = match scanner.scan(&files, None, cancel) {
             Ok(parsed) => parsed,
             Err(_) => return CodexRouterScanResult::Incomplete,
@@ -510,13 +558,13 @@ impl CodexRouterScanner {
         if cancel.is_cancelled() {
             return CodexRouterScanResult::Incomplete;
         }
-        let aliases = load_pool_aliases(&self.pools());
         let expected_fingerprint =
-            super::proxy::CodexProxyScanner::account_fingerprint(identity.as_deref());
-        let expected_account_id = identity.as_deref();
-        let window_since = now - (days.saturating_sub(1)) as f64 * 86_400.0;
+            super::proxy::CodexProxyScanner::account_fingerprint(key.identity.as_deref());
+        let expected_account_id = key.identity.as_deref();
         let mut accumulator = DailyUsageAccumulator::new();
         let mut saw_rows = false;
+        let mut oldest_in_window: Option<f64> = None;
+        let mut next_future: Option<f64> = None;
         for file in &parsed {
             for event in file.iter() {
                 if cancel.is_cancelled() {
@@ -550,8 +598,15 @@ impl CodexRouterScanner {
                     continue;
                 }
                 if event.timestamp > now {
+                    next_future = Some(
+                        next_future.map_or(event.timestamp, |next: f64| next.min(event.timestamp)),
+                    );
                     continue;
                 }
+                oldest_in_window = Some(
+                    oldest_in_window
+                        .map_or(event.timestamp, |oldest: f64| oldest.min(event.timestamp)),
+                );
                 if is_opencode_served(event) {
                     continue;
                 }
@@ -667,15 +722,23 @@ impl CodexRouterScanner {
         } else {
             None
         };
-        self.cache.lock().unwrap_or_else(|e| e.into_inner()).insert(
-            cache_key,
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() >= 16 && !cache.contains_key(&key) {
+            cache.clear();
+        }
+        cache.insert(
+            key,
             CachedFold {
-                window: days,
+                files,
+                aliases,
                 pricing_token,
+                zone,
+                observed_at: now,
+                oldest_in_window,
+                next_future,
                 result: result.clone(),
             },
         );
-        let _ = since;
         CodexRouterScanResult::Complete(result)
     }
 }
@@ -844,7 +907,7 @@ fn discover_ledgers(
         }
         match std::fs::metadata(&canonical) {
             Ok(meta) if meta.is_file() => {
-                let revision = Revision::read(&canonical).ok()?;
+                let revision = Revision::of(&meta);
                 files.push(DiscoveredFile {
                     path: canonical,
                     revision,
@@ -1093,6 +1156,196 @@ mod tests {
             "inputTokens": 1, "outputTokens": 1
         }));
         assert!(!event.is_success());
+    }
+
+    fn total_tokens(scan: &CodexRouterScanResult) -> i64 {
+        match scan {
+            CodexRouterScanResult::Complete(Some(scan)) => {
+                scan.series.daily.iter().map(|day| day.total_tokens).sum()
+            }
+            CodexRouterScanResult::Complete(None) => 0,
+            CodexRouterScanResult::Incomplete => -1,
+        }
+    }
+
+    fn router_jsonl(at: f64, input: i64, output: i64) -> String {
+        let date = chrono::DateTime::from_timestamp(at as i64, 0).expect("valid test timestamp");
+        let mut line = serde_json::to_string(&json!({
+            "at": date.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            "model": "fixture-model",
+            "provider": "openai",
+            "status": 200,
+            "inputTokens": input,
+            "outputTokens": output,
+            "totalTokens": input + output
+        }))
+        .unwrap();
+        line.push('\n');
+        line
+    }
+
+    #[test]
+    fn router_event_codec_round_trips_optional_and_boolean_fields() {
+        let with_total = parse_line(json!({
+            "at": "2026-11-24T10:00:00Z",
+            "model": "gpt-6-luna",
+            "provider": "openai",
+            "status": 200,
+            "inputTokens": 100,
+            "cachedInputTokens": 20,
+            "outputTokens": 30,
+            "reasoningTokens": 5,
+            "totalTokens": 130,
+            "estimatedInputTokens": 0,
+            "accountId": "account-a",
+            "accountFingerprint": "acct_abc",
+            "serviceTier": "priority"
+        }));
+        let without_total = parse_line(json!({
+            "at": "2026-11-24T10:00:01Z",
+            "model": "gpt-6-luna",
+            "provider": "openai",
+            "status": 200,
+            "inputTokens": 100,
+            "cachedInputTokens": 20,
+            "outputTokens": 30,
+            "reasoningTokens": 5,
+            "estimatedInputTokens": 75,
+            "accountId": "account-b",
+            "serviceTier": "not-a-real-tier"
+        }));
+        assert!(with_total.valid_service_tier);
+        assert!(!without_total.valid_service_tier);
+        assert!(without_total.total.is_none());
+        assert_eq!(without_total.estimated_input, Some(75));
+        let rows = vec![with_total, without_total];
+        assert_eq!(
+            crate::scan::codec::seq_from_bytes::<RouterEvent>(&crate::scan::codec::seq_to_bytes(
+                &rows
+            ))
+            .as_deref(),
+            Some(rows.as_slice())
+        );
+    }
+
+    #[test]
+    fn persisted_router_checkpoint_reuses_unchanged_files_and_reads_only_appends() {
+        let logs = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let store: &'static ScanStore =
+            Box::leak(Box::new(ScanStore::at(cache.path().join("scan.sqlite3"))));
+        let path = logs.path().join("usage-events.jsonl");
+        let line = router_jsonl(1_800_000_000.0, 1_000, 2_000);
+        let prefix = line.repeat(80);
+        std::fs::write(&path, prefix.as_bytes()).unwrap();
+        let partition = format!("router-test-{}", cache.path().display());
+        let cancel = CancelToken::new();
+        let discover_one = || {
+            vec![DiscoveredFile {
+                path: path.clone(),
+                revision: Revision::read(&path).unwrap(),
+            }]
+        };
+
+        let cold =
+            IncrementalScanner::new(RouterParser { since: 0.0 }, partition.clone(), Some(store));
+        let cold_rows = cold.scan(&discover_one(), None, &cancel).unwrap();
+        assert_eq!(cold.last_stats().full, 1);
+        assert_eq!(cold_rows[0].len(), 80);
+        drop(cold);
+
+        let unchanged =
+            IncrementalScanner::new(RouterParser { since: 0.0 }, partition.clone(), Some(store));
+        let unchanged_rows = unchanged.scan(&discover_one(), None, &cancel).unwrap();
+        assert_eq!(unchanged.last_stats().reused, 1);
+        assert_eq!(unchanged.last_stats().bytes_read, 0);
+        assert_eq!(unchanged_rows[0].len(), 80);
+        drop(unchanged);
+
+        let before_len = std::fs::metadata(&path).unwrap().len();
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        std::io::Write::write_all(&mut file, line.as_bytes()).unwrap();
+        drop(file);
+        let appended = IncrementalScanner::new(RouterParser { since: 0.0 }, partition, Some(store));
+        let rows = appended.scan(&discover_one(), None, &cancel).unwrap();
+        assert_eq!(appended.last_stats().appended, 1);
+        assert!(appended.last_stats().bytes_read < before_len + line.len() as u64);
+        assert_eq!(rows[0].len(), 81);
+        let old_rows: Vec<RouterEvent> = rows[0].items.iter().take(80).cloned().collect();
+        let original_rows: Vec<RouterEvent> = unchanged_rows[0].items.iter().cloned().collect();
+        assert_eq!(old_rows, original_rows);
+    }
+
+    #[test]
+    fn priced_fold_cache_tracks_appends_future_entries_window_expiry_and_cancel() {
+        let fixture = tempfile::tempdir().unwrap();
+        let ledger = fixture.path().join("usage-events.jsonl");
+        std::fs::write(&ledger, "").unwrap();
+        let mut scanner = CodexRouterScanner::new(
+            fixture.path().to_path_buf(),
+            vec![ledger.clone()],
+            vec![fixture.path().join("absent-pool.json")],
+        );
+        scanner.test_scanner = Some(Arc::new(IncrementalScanner::new(
+            RouterParser { since: 0.0 },
+            "test-priced-router",
+            None,
+        )));
+        let pricing = ModelPricing::default();
+        let cancel = CancelToken::new();
+        let start = Utc::now().timestamp() as f64;
+        let scan_at = |now: f64| scanner.scan_result(None, true, 2, now, &pricing, &cancel);
+        assert_eq!(total_tokens(&scan_at(start)), 0);
+
+        let old_event = router_jsonl(start - 10.0, 60, 40);
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&ledger)
+            .unwrap();
+        std::io::Write::write_all(&mut file, old_event.as_bytes()).unwrap();
+        drop(file);
+        assert_eq!(total_tokens(&scan_at(start)), 100);
+
+        let future_event = router_jsonl(start + 10.0, 30, 20);
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&ledger)
+            .unwrap();
+        std::io::Write::write_all(&mut file, future_event.as_bytes()).unwrap();
+        drop(file);
+        assert_eq!(
+            total_tokens(&scan_at(start)),
+            100,
+            "the future event stays excluded at the original observation time"
+        );
+        assert_eq!(
+            total_tokens(&scan_at(start + 10.0)),
+            150,
+            "the unchanged file must be re-folded exactly when the future row enters"
+        );
+        assert_eq!(
+            total_tokens(&scan_at(start + 86_400.0)),
+            50,
+            "the unchanged file must be re-folded when the older row leaves the window"
+        );
+
+        let cancelled = CancelToken::new();
+        cancelled.cancel();
+        assert_eq!(
+            scanner.scan_result(None, true, 2, start, &pricing, &cancelled),
+            CodexRouterScanResult::Incomplete
+        );
+
+        assert_eq!(
+            total_tokens(&scan_at(start)),
+            100,
+            "clock rollback must not reuse a forward result"
+        );
+        std::fs::write(&ledger, router_jsonl(start - 5.0, 90, 20)).unwrap();
+        assert_eq!(total_tokens(&scan_at(start)), 110);
     }
 
     #[test]

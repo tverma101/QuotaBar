@@ -1,0 +1,124 @@
+import Darwin
+import Foundation
+import QuotaBar
+
+enum CustomProviderCommand: Equatable {
+    case add(provider: String, subscription: String, name: String?)
+    case list
+    case receive(provider: String, subscription: String)
+    case help
+
+    static func parse(_ arguments: [String]) throws -> Self {
+        switch arguments.first {
+        case nil, "help", "--help", "-h":
+            return .help
+        case "list" where arguments.count == 1:
+            return .list
+        case "add" where arguments.count == 3:
+            return .add(provider: arguments[1], subscription: arguments[2], name: nil)
+        case "add" where arguments.count == 5 && arguments[3] == "--name":
+            return .add(provider: arguments[1], subscription: arguments[2], name: arguments[4])
+        case "receive" where arguments.count == 3:
+            return .receive(provider: arguments[1], subscription: arguments[2])
+        default:
+            throw CLIError.usage("Use 'quotabar provider --help' for custom provider commands.")
+        }
+    }
+
+    func run() async throws {
+        let data: Data
+        switch self {
+        case .help:
+            print(Self.usage)
+            return
+        case .list:
+            data = try await CustomProviderUsage.list()
+        case let .add(provider, subscription, name):
+            data = try await CustomProviderUsage.add(provider: provider, subscription: subscription, name: name)
+        case let .receive(provider, subscription):
+            data = try await Self.receive(provider: provider, subscription: subscription)
+        }
+        FileHandle.standardOutput.write(data + Data([10]))
+    }
+
+    private struct Counts: Codable {
+        var recorded = 0
+        var duplicates = 0
+    }
+
+    /// Read from the pipe in bounded blocks. Commit every complete block so a long-running proxy
+    /// can leave stdin open and still see its latest records in the dashboard.
+    static func receive(
+        provider: String,
+        subscription: String,
+        input: FileHandle = .standardInput,
+        writeBatch: (String, String, [[String: Any]]) async throws -> Data = CustomProviderUsage.receive
+    ) async throws -> Data {
+        var line = Data()
+        var lineNumber = 1
+        var totals = Counts()
+        var pending = [[String: Any]]()
+        let blockSize = 16_384
+        var buffer = [UInt8](repeating: 0, count: blockSize)
+
+        func finishLine() throws {
+            defer {
+                line.removeAll(keepingCapacity: true)
+                lineNumber += 1
+            }
+            guard !line.allSatisfy({ $0 == 9 || $0 == 13 || $0 == 32 }) else { return }
+            guard let record = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else {
+                throw CLIError.usage("Invalid JSON receipt on line \(lineNumber).")
+            }
+            pending.append(record)
+        }
+
+        func flush() async throws {
+            guard !pending.isEmpty else { return }
+            let data = try await writeBatch(provider, subscription, pending)
+            let reply = try JSONDecoder().decode(Counts.self, from: data)
+            totals.recorded += reply.recorded
+            totals.duplicates += reply.duplicates
+            pending.removeAll(keepingCapacity: true)
+        }
+
+        // POSIX read returns available bytes from a live pipe without waiting for a full block.
+        while true {
+            let count = buffer.withUnsafeMutableBytes { Darwin.read(input.fileDescriptor, $0.baseAddress, blockSize) }
+            if count < 0 {
+                if errno == EINTR { continue }
+                throw CocoaError(.fileReadUnknown)
+            }
+            if count == 0 { break }
+            for byte in buffer.prefix(count) {
+                if byte == 10 {
+                    try finishLine()
+                    if pending.count == 64 { try await flush() }
+                } else {
+                    guard line.count < 8192 else {
+                        throw CLIError.usage("Receipt on line \(lineNumber) exceeds 8192 bytes.")
+                    }
+                    line.append(byte)
+                }
+            }
+            try await flush()
+        }
+        if !line.isEmpty { try finishLine() }
+        try await flush()
+
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return try encoder.encode(totals)
+    }
+
+    private static let usage = """
+    Usage: quotabar provider add <provider-id> <subscription-id> [--name <display-name>]
+           quotabar provider list
+           quotabar provider receive <provider-id> <subscription-id>
+
+    Repeat add with the same provider ID to bundle subscriptions in Token Speed.
+    receive reads completed usage receipts as JSON Lines from stdin. Each receipt
+    contains responseId, firstOutputMs, finishedMs, outputTokens, and optional model.
+    Timestamps are Unix milliseconds. Replaying identical receipts is safe.
+    """
+}

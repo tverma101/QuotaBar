@@ -1,0 +1,38 @@
+import AppKit
+import SwiftUI
+
+/// Installs the `quotabar` terminal helper that agents and scripts use to read limits.
+struct CommandLineSettingsSection: View {
+    @Environment(LayoutStore.self) private var layout
+    @State private var commandLineTool = CommandLineToolInstaller()
+
+    var body: some View {
+        SettingsSection("Command Line") {
+            SettingsRow("Terminal Helper") {
+                switch commandLineTool.status {
+                case .installed:
+                    Button("Uninstall") { commandLineTool.uninstall() }
+                case .notInstalled:
+                    Button("Install…") { commandLineTool.install() }
+                case .conflict:
+                    Text("Unavailable")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            SettingsCaption("Adds a global `quotabar` command agents can use to monitor limits and manage extra Codex accounts.")
+            if commandLineTool.status == .conflict {
+                SettingsNotice("\(commandLineTool.destinationPath) already exists and wasn't installed by QuotaBar.")
+            } else if let errorMessage = commandLineTool.errorMessage {
+                SettingsNotice(errorMessage)
+            }
+        }
+        // Settings stays mounted between visits, so re-check the install whenever it is shown again.
+        .onChange(of: layout.screen) { _, screen in
+            if screen == .settings { commandLineTool.refreshStatus() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            guard layout.screen == .settings else { return }
+            commandLineTool.refreshStatus()
+        }
+    }
+}

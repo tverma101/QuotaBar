@@ -39,7 +39,7 @@ git checkout v0.7.2-beta.2
 CODESIGN_IDENTITY=- ALLOW_ADHOC_SIGNING=1 ./script/build_and_run.sh verify
 ```
 
-The development build runs from `dist/`. Use an Apple Development signing identity if you need macOS permissions to persist across builds. See [Testing](docs/testing.md) for the test suites.
+The development build runs from `dist/`. Use an Apple Development signing identity if you need macOS permissions to persist across builds. See [Testing](docs/development/testing.md) for the test suites.
 
 On Windows, follow the [Windows build and setup guide](windows/README.md).
 
@@ -79,15 +79,15 @@ These are the core product features. Some shell behavior is platform-specific; t
 
 Behavior docs live in [docs/](docs/README.md): the [dashboard](docs/dashboard.md), [menu bar pins](docs/menu-bar.md), [settings](docs/settings.md), [refresh & caching](docs/refreshing.md), the [CLI](docs/cli.md), the [local HTTP API](docs/local-http-api.md), the [proxy](docs/proxy.md), and one page per provider.
 
-For working on the code, see the developer docs: [architecture](docs/architecture.md), [adding a provider](docs/adding-a-provider.md), and [debugging & capturing logs](docs/debugging.md).
+For working on the code, see the developer docs: [architecture](docs/development/architecture.md), [adding a provider](docs/development/adding-a-provider.md), and [debugging & capturing logs](docs/development/debugging.md).
 
 ## Architecture
 
-The macOS app is a SwiftPM package with SwiftUI content hosted in an AppKit-owned `NSStatusItem` + custom key-capable `NSPanel`, using Swift 6 strict concurrency. The macOS app and CLI share one module: providers implement a small `ProviderRuntime` protocol (auth store → usage client → mapper → `ProviderSnapshot`), and both surfaces read the same normalized data. The Windows app uses Tauri, React, a Rust backend/core, and bundled JavaScript provider plugins under `windows/`. See the [architecture overview](docs/architecture.md), [Windows README](windows/README.md), and [AGENTS.md](AGENTS.md) for engineering conventions.
+The macOS app is a SwiftPM package with SwiftUI content hosted in an AppKit-owned `NSStatusItem` + custom key-capable `NSPanel`, using Swift 6 strict concurrency. The macOS app and CLI share one module: providers implement a small `ProviderRuntime` protocol (auth store → usage client → mapper → `ProviderSnapshot`), and both surfaces read the same normalized data. The Windows app uses Tauri, React, a Rust backend/core, and bundled JavaScript provider plugins under `windows/`. See the [architecture overview](docs/development/architecture.md), [Windows README](windows/README.md), and [AGENTS.md](AGENTS.md) for engineering conventions.
 
 ## Releasing
 
-See [Preparing a Release](docs/releasing.md) for platform builds, smoke tests, and GitHub publishing.
+See [Preparing a Release](docs/development/releasing.md) for platform builds, smoke tests, and GitHub publishing.
 
 ### iCloud Sync
 

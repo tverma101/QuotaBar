@@ -11,10 +11,12 @@ struct FreebuffUsageClient: Sendable {
     private let transport: Transport?
     var hasTransport: Bool { transport != nil }
     let supportsHostedDetail: Bool
+    let supportsModelCatalog: Bool
 
-    init(transport: Transport? = nil, supportsHostedDetail: Bool = true) {
+    init(transport: Transport? = nil, supportsHostedDetail: Bool = true, supportsModelCatalog: Bool = true) {
         self.transport = transport
         self.supportsHostedDetail = transport != nil && supportsHostedDetail
+        self.supportsModelCatalog = self.supportsHostedDetail && supportsModelCatalog
     }
 
     func fetchSession(auth: FreebuffAuth) async throws -> HTTPResponse {
@@ -22,7 +24,7 @@ struct FreebuffUsageClient: Sendable {
     }
 
     func fetchModelCatalog(auth: FreebuffAuth) async throws -> HTTPResponse {
-        guard supportsHostedDetail else { throw FreebuffUsageError.liveAccessUnavailable }
+        guard supportsModelCatalog else { throw FreebuffUsageError.liveAccessUnavailable }
         return try await fetch(.modelCatalog, auth: auth)
     }
 

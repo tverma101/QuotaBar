@@ -158,9 +158,7 @@ final class AppContainer {
             vmBoxHistoryDirectory: VMBoxUsageHistory.defaultDirectory
         )
         let iCloudSync = ICloudUsageSyncStore(dataStore: dataStore)
-        let ledgerWatcher = CodexRouterLedgerWatcher(
-            isPanelOpen: { PopoverTransparencyStore.isPopoverShownUnlocked }
-        )
+        let ledgerWatcher = CodexRouterLedgerWatcher()
         // Re-enabling a provider should fetch it promptly, so clear any leftover failure backoff before
         // the enablement wake refreshes. `weak` breaks the cycle (dataStore already captures enablement).
         enablement.onProviderEnabled = { [weak dataStore] id in dataStore?.clearFailureBackoff(for: id) }
@@ -459,8 +457,9 @@ final class AppContainer {
     /// wakes can run between quota passes, but do not restart that deadline.
     ///
     /// Between passes the loop waits via `RefreshWakeSignal` for only the remaining time until the next
-    /// quota deadline. It also wakes early for provider enablement, panel visibility, ledger, and external
-    /// refresh notifications. The signal subscribes BEFORE the first pass and buffers, so a change that
+    /// quota deadline. It also wakes early for provider enablement, ledger, and external refresh
+    /// notifications. Panel presentation never advances a deadline or starts provider work. The signal
+    /// subscribes BEFORE the first pass and buffers, so a change that
     /// lands during a pass (a provider toggle, registry bookkeeping, or Customize's "Reset All" reseed)
     /// is never lost. Early passes still honor the cache and per-provider failure
     /// backoff.
@@ -538,7 +537,7 @@ final class AppContainer {
             let backgroundTrigger = BackgroundRefreshTrigger()
             backgroundTrigger.start()
             // Arm vnode watch on the CodexRouter ledger so routed-turn spend updates within ~1s
-            // (incremental tail parse). Open and closed panel turns run the same narrow
+            // (incremental tail parse). Ledger wakes are visibility-independent and run the same narrow
             // `localAccounting` scope—Codex/OpenCode folds only, without quota API re-reads.
             ledgerWatcher.setEnabled(dataStore.hasEnabledProviderFamily("codex"))
             defer {
@@ -546,17 +545,17 @@ final class AppContainer {
                 ledgerWatcher.stop()
             }
             var isFirstPass = true
-            /// `.localAccounting` wakes do not reset this deadline. The closed-panel ledger watcher
+            /// `.localAccounting` wakes do not reset this deadline. The ledger watcher
             /// can wake faster than its local folds finish; measuring the next wait from every fold
             /// let a buffered ledger wake keep postponing menu-bar quota refreshes indefinitely.
             var lastQuotaRefreshUptime: TimeInterval?
             // Pinned-only ticks cannot postpone checks for the other providers.
             var lastAllMeterCheckUptime: TimeInterval?
-            /// Detect manual/panel meter attempts made outside this loop so their already-fresh cache
+            /// Detect manual meter attempts made outside this loop so their already-fresh cache
             /// does not make the next due tick postpone the real fetch by another full interval.
             var lastObservedLiveQuotaRefreshUptime = dataStore.lastLiveQuotaRefreshUptime
-            /// Full history folds have a separate cadence from live meters. While the panel remains
-            /// open, quota meters can update every minute without re-folding every local corpus too.
+            /// Full history folds have a separate cadence from live meters, so a local corpus does not
+            /// re-fold on every quota tick.
             var lastHistoryRefreshUptime: TimeInterval?
             /// Latched by an external trigger; all enabled meters refresh first, followed by a fold.
             var pendingFullScopePass = false
@@ -566,7 +565,7 @@ final class AppContainer {
             /// resume instead folds only the deferred provider set, keeping its own bypass flags.
             var pendingNarrowResumes: [ProviderRefreshContext.Scope:
                 (providerIDs: Set<String>, bypassSnapshotCache: Bool, bypassFailureBackoff: Bool)] = [:]
-            /// Latched by a closed-panel ledger wake and consumed by the next pass, which then runs
+            /// Latched by a ledger wake and consumed by the next pass, which then runs
             /// `.localAccounting` scope: the codex/opencode local folds recompute without re-reading
             /// live quota APIs, so Today tracks routed turns even while the panel is closed.
             var pendingLocalAccountingPass = false
@@ -596,18 +595,15 @@ final class AppContainer {
                 dataStore.cancelProviderRefreshes(scopes: [.localAccounting, .panelAccounting])
             }
             while !Task.isCancelled {
-                let panelOpen = transparency.popoverShown
-                let quotaRefreshInterval = panelOpen
-                    ? RefreshSetting.quotaInterval
-                    : RefreshSetting.backgroundInterval
-                // Closed-panel history folds widen to the idle deadline (15 min): the background
-                // spend parse is the app's largest recurring CPU consumer, and a spend dashboard
-                // nobody is looking at does not need a five-minute rebuild. iCloud Sync
-                // (when provisioned and enabled) keeps the
-                // five-minute cadence so peer machines see fresh machine history.
-                let historyRefreshInterval = panelOpen || isICloudSyncEnabled()
-                    ? RefreshSetting.interval
-                    : RefreshSetting.backgroundHistoryInterval
+                let quotaRefreshInterval = RefreshSetting.backgroundInterval
+                dataStore.setScheduledQuotaInterval(quotaRefreshInterval)
+                // Scheduled history folds use the idle deadline (15 min): the background spend parse is
+                // the app's largest recurring CPU consumer, and panel presentation never advances it.
+                // iCloud Sync (when provisioned and enabled) keeps the five-minute cadence so peer
+                // machines see fresh machine history.
+                let historyRefreshInterval = RefreshSetting.scheduledHistoryInterval(
+                    iCloudSyncEnabled: isICloudSyncEnabled()
+                )
                 let nowUptime = ProcessInfo.processInfo.systemUptime
                 let quotaRefreshDue = lastQuotaRefreshUptime.map {
                     nowUptime - $0 >= quotaRefreshInterval
@@ -617,7 +613,7 @@ final class AppContainer {
                 } ?? true
                 let newlyDueHistoryPass = historyRefreshDue && !pendingHistoryAccountingPass
                 if historyRefreshDue {
-                    // Latch the cache bypass even when another panel/full pass already queued the
+                    // Latch the cache bypass even when another full or history pass already queued the
                     // accounting work. That queued fold may not begin until after the deadline, and
                     // must then still perform a fresh scan instead of hitting its recent cache.
                     pendingForcedHistoryAccountingPass = true
@@ -661,7 +657,7 @@ final class AppContainer {
                         dropNextRefreshPass = false
                         AppLog.info(
                             .refresh,
-                            "background trigger pass skipped; servicing due quota or panel refresh"
+                            "background trigger pass skipped; servicing due quota or accounting refresh"
                         )
                     }
                     // The first accounting pass can cold-load local indexes. Serialize those folds so
@@ -680,16 +676,11 @@ final class AppContainer {
                             AppLog.info(.refresh, "local day rolled over; scheduling full accounting pass")
                         }
                     }
-                    if panelOpen && !ProcessMemoryBudget.isOverSoftLimit {
-                        await CodexRouterUsageScanner.resumeSharedParsedItems()
-                    }
-                    // All-enabled meter work runs before history folds, whether caused by a panel open,
-                    // external refresh, daily rollover, or the background all-meter cadence. Other
-                    // closed-panel minute ticks stay pinned-only. Every fold then runs asynchronously so a
-                    // slow local corpus cannot hold later subscription meter deadlines.
+                    // All-enabled meter work runs every few minutes on the same background quota cadence.
+                    // History folds run separately so a slow local corpus cannot hold the next subscription
+                    // meter deadline.
                     let runAllMeters = Self.runsAllMeterRefresh(
-                        meterPassPending: pendingFullScopePass,
-                        panelOpen: panelOpen,
+                        fullScopePassPending: pendingFullScopePass,
                         quotaRefreshDue: quotaRefreshDue,
                         lastAllMeterCheckUptime: lastAllMeterCheckUptime,
                         nowUptime: nowUptime
@@ -738,7 +729,7 @@ final class AppContainer {
                             }
                         }
                         // Only a live provider attempt can move an early pass's deadline. A cache-hit
-                        // panel open at 49s must not move the 60s tick to 109s. A due pass still
+                        // early pass at 49s must not move the 60s tick to 109s. A due pass still
                         // advances when every provider is disabled, backed off, or otherwise skipped,
                         // preventing an immediate no-work loop.
                         if let liveRefreshUptime = dataStore.lastLiveQuotaRefreshUptime,
@@ -794,11 +785,9 @@ final class AppContainer {
                                     (scope, $0.providerIDs, $0.bypassSnapshotCache, $0.bypassFailureBackoff)
                                 }
                             }
-                        // Closed-panel accounting is background bookkeeping: pace the engine batch
-                        // members (the paced flag caps each at a fraction of a core) and cap concurrency
-                        // so the periodic history sweep cannot stack one 100%-core fold per provider.
-                        // Panel-open passes stay unpaced for responsiveness.
-                        let panelClosed = !panelOpen
+                        // Scheduled accounting is background bookkeeping: pace the engine batch members
+                        // (the paced flag caps each at a fraction of a core) and cap concurrency so the
+                        // periodic history sweep cannot stack one 100%-core fold per provider.
                         passRan = true
                         accountingTask = Task { @MainActor in
                             // Rust provider runtimes own pricing in-process, including due catalog
@@ -810,16 +799,12 @@ final class AppContainer {
                                     await ProviderRefreshContext.$skipModelCatalogRefresh.withValue(
                                         scheduledScope == .localAccounting
                                     ) {
-                                        await ProviderRefreshContext.$accountingCPUThrottleEnabled.withValue(
-                                            scheduledScope == .localAccounting || panelClosed
-                                        ) {
+                                        await ProviderRefreshContext.$accountingCPUThrottleEnabled.withValue(true) {
                                             await dataStore.refreshAll(
                                                 bypassSnapshotCache: bypassSnapshotCache,
                                                 bypassFailureBackoff: bypassFailureBackoff,
                                                 maxConcurrentProviders: scheduledScope == .panelAccounting
-                                                    ? (serializeAccountingProviders
-                                                        ? 1
-                                                        : (panelClosed ? 2 : nil))
+                                                    ? (serializeAccountingProviders ? 1 : 2)
                                                     : (overSoftMemoryLimit ? 1 : nil)
                                             )
                                         }
@@ -831,16 +816,12 @@ final class AppContainer {
                                     await ProviderRefreshContext.$skipModelCatalogRefresh.withValue(
                                         resume.scope == .localAccounting
                                     ) {
-                                        await ProviderRefreshContext.$accountingCPUThrottleEnabled.withValue(
-                                            resume.scope == .localAccounting || panelClosed
-                                        ) {
+                                        await ProviderRefreshContext.$accountingCPUThrottleEnabled.withValue(true) {
                                             await dataStore.refreshAll(
                                                 bypassSnapshotCache: resume.bypassSnapshotCache,
                                                 bypassFailureBackoff: resume.bypassFailureBackoff,
                                                 maxConcurrentProviders: resume.scope == .panelAccounting
-                                                    ? (serializeAccountingProviders
-                                                        ? 1
-                                                        : (panelClosed ? 2 : nil))
+                                                    ? (serializeAccountingProviders ? 1 : 2)
                                                     : (overSoftMemoryLimit ? 1 : nil),
                                                 onlyProviderIDs: resume.providerIDs
                                             )
@@ -848,68 +829,20 @@ final class AppContainer {
                                     }
                                 }
                             }
-                            accountingTask = nil
-                            // The ceiling branch above handles "too big"; holding the index warm in
-                            // the [soft, ceiling) band is the hysteresis point, so the keep-warm
-                            // decision keys off panel visibility alone.
-                            let keepWarm = transparency.popoverShown
-                            await PersistentJSONLScanCaches.unloadAfterRefreshCycle(keepRouterItemsResident: keepWarm)
-                            await dataStore.unloadFreebuffAccountingCacheForMemoryPressure()
-                            if !transparency.popoverShown, ProcessMemoryBudget.isOverSoftUnloadCeiling {
-                                ProcessMemoryBudget.noteSoftLimitUnload()
-                                await dataStore.unloadProviderCachesForMemoryPressure()
-                                await ModelPricingStore.shared.clearCaches()
-                            } else if ProcessMemoryBudget.isOverSoftUnloadCeiling {
-                                // Hysteresis gate: record the trigger footprint before unloading so
-                                // the ceiling is measured against the pre-unload peak.
-                                ProcessMemoryBudget.noteSoftLimitUnload()
+                            let shouldUnloadCaches = ProcessMemoryBudget.isOverSoftUnloadCeiling
+                            await PersistentJSONLScanCaches.unloadAfterRefreshCycle(
+                                underMemoryPressure: shouldUnloadCaches
+                            )
+                            if shouldUnloadCaches {
                                 await dataStore.unloadProviderCachesForMemoryPressure()
                                 await ModelPricingStore.shared.clearCaches()
                             }
-                            URLCache.shared.removeAllCachedResponses()
                             ProcessMemoryBudget.releaseAllocatorFreePages()
+                            accountingTask = nil
                             wakeSignal.signalWorkCompletion()
                         }
                     }
                     isFirstPass = false
-                }
-                // Keep the larger CodexRouter index warm while the panel is open so append-triggered
-                // refreshes do not decode its parsed-event cache from disk each time. The smaller
-                // Codex session tail remains warm between cycles under its own row cap; memory pressure
-                // releases both, while the durable indexes remain available for the next scan.
-                let keepRouterIndexWarm = transparency.popoverShown
-                if Self.shouldRunRefreshCycleMaintenance(
-                    passRan: passRan,
-                    accountingTaskInFlight: accountingTask != nil
-                ) {
-                    await PersistentJSONLScanCaches.unloadAfterRefreshCycle(
-                        keepRouterItemsResident: keepRouterIndexWarm
-                    )
-                    // Release the provider database caches only over the unload ceiling. Unloading them
-                    // every pass forced each accounting cycle to cold-rebuild Antigravity
-                    // (~25 s), Freebuff (~20 s), and Cursor (~9 s) from their local databases — both a
-                    // large recurring CPU sink and, via the rebuilds' parse churn interleaving with
-                    // the live heap, the dominant settled-footprint fragmentation. Warm caches are the
-                    // cheaper state; the hysteresis ceiling and OS pressure still release them when
-                    // they are actually too big.
-                    if !transparency.popoverShown, ProcessMemoryBudget.isOverSoftUnloadCeiling {
-                        ProcessMemoryBudget.noteSoftLimitUnload()
-                        await dataStore.unloadProviderCachesForMemoryPressure()
-                        await ModelPricingStore.shared.clearCaches()
-                    } else if ProcessMemoryBudget.isOverSoftUnloadCeiling {
-                        // Hysteresis gate: record the trigger footprint before unloading so the
-                        // ceiling is measured against the pre-unload peak.
-                        ProcessMemoryBudget.noteSoftLimitUnload()
-                        await dataStore.unloadProviderCachesForMemoryPressure()
-                        await ModelPricingStore.shared.clearCaches()
-                    } else {
-                        // Freebuff's scan re-derives its turn cache every history pass regardless of
-                        // retention (an active session rewrites its receipts continuously), so its
-                        // derived caches cost memory without saving work; release them each cycle.
-                        await dataStore.unloadFreebuffAccountingCacheForMemoryPressure()
-                    }
-                    URLCache.shared.removeAllCachedResponses()
-                    ProcessMemoryBudget.releaseAllocatorFreePages()
                 }
                 // Re-evaluate quota pace milestones every pass — after the refresh so it sees fresh
                 // data — and otherwise at a bounded cadence, so pace worsening from elapsed time
@@ -925,14 +858,9 @@ final class AppContainer {
                     // daily-active signal.
                     telemetry.tick()
                 }
-                // Live quota meters and full history folds have separate cadences while the panel is
-                // open. Closed-panel quota cadence still follows the power source.
-                let sleepInterval = transparency.popoverShown
-                    ? RefreshSetting.quotaInterval
-                    : RefreshSetting.backgroundInterval
                 let waitNow = ProcessInfo.processInfo.systemUptime
                 let quotaElapsed = lastQuotaRefreshUptime.map { waitNow - $0 } ?? 0
-                let quotaWaitRemaining = max(0, sleepInterval - quotaElapsed)
+                let quotaWaitRemaining = max(0, quotaRefreshInterval - quotaElapsed)
                 let historyElapsed = lastHistoryRefreshUptime.map { waitNow - $0 } ?? 0
                 let historyWaitRemaining = max(0, historyRefreshInterval - historyElapsed)
                 let hasRunnableAccounting = accountingTask == nil
@@ -1025,13 +953,12 @@ final class AppContainer {
         }
     }
 
-    /// Drops resident accounting parse caches and trims memory when the panel closes.
-    /// The user is not looking at the popover, so keeping multi-megabyte raw parse trees resident
-    /// serves no purpose; any subsequent background refresh or reopen will re-hydrate incrementally.
+    /// Trims presentation-side memory when the panel closes. Capped accounting parse caches stay
+    /// warm (they are released only under memory pressure), so closing the panel never forces the
+    /// next ledger wake to re-decode unchanged history.
     func purgeClosedPanelCaches() {
         Task { @MainActor [weak self] in
             guard let self else { return }
-            await PersistentJSONLScanCaches.unloadAfterRefreshCycle(keepRouterItemsResident: false)
             await dataStore.unloadProviderCachesForMemoryPressure()
             await ModelPricingStore.shared.clearCaches()
             URLCache.shared.removeAllCachedResponses()
@@ -1039,29 +966,21 @@ final class AppContainer {
         }
     }
 
+    /// The first quota tick and subsequent background meter deadlines cover every enabled
+    /// provider. In between, ticks cover the menu bar. Opening the panel stays snapshot-only and
+    /// never widens a routine tick.
     nonisolated static func runsAllMeterRefresh(
-        meterPassPending: Bool,
-        panelOpen: Bool,
+        fullScopePassPending: Bool,
         quotaRefreshDue: Bool,
         lastAllMeterCheckUptime: TimeInterval?,
         nowUptime: TimeInterval
     ) -> Bool {
-        if meterPassPending { return true }
+        if fullScopePassPending { return true }
         guard quotaRefreshDue else { return false }
         let backgroundAllMetersDue = lastAllMeterCheckUptime.map {
             nowUptime - $0 >= RefreshSetting.backgroundAllMeterInterval
         } ?? true
-        return panelOpen || backgroundAllMetersDue
-    }
-
-    /// Post-pass cache maintenance is worthwhile only after a pass allocated or fetched something.
-    /// Running it on a no-work wake repeatedly evicts Freebuff's derived cache, clears URLCache, and
-    /// walks the allocator free list without any new memory to reclaim.
-    nonisolated static func shouldRunRefreshCycleMaintenance(
-        passRan: Bool,
-        accountingTaskInFlight: Bool
-    ) -> Bool {
-        passRan && !accountingTaskInFlight
+        return backgroundAllMetersDue
     }
 
     nonisolated static func hasPriorityRefreshPass(

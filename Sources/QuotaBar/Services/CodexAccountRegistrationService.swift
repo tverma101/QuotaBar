@@ -4,8 +4,7 @@ import Observation
 
 private struct CodexHomeInspection: Sendable {
     let home: URL
-    let hasAuthFile: Bool
-    let outcome: DefaultAccountObserver.Outcome
+    let credential: DefaultAccountObserver.CodexHomeCredential
 }
 
 /// Runs the official Codex browser-login flow for an additional account.
@@ -20,12 +19,15 @@ final class CodexAccountRegistrationService {
     enum State: Equatable {
         case idle
         case signingIn
+        case checkingCredentials
         case signedIn(label: String?)
         case failed(String)
 
         var isSigningIn: Bool {
-            if case .signingIn = self { return true }
-            return false
+            switch self {
+            case .signingIn, .checkingCredentials: return true
+            case .idle, .signedIn, .failed: return false
+            }
         }
     }
 
@@ -44,6 +46,8 @@ final class CodexAccountRegistrationService {
         case existingHomeNoAccount
         case loginFailed
         case loginProducedNoAccount
+        case credentialUnreadable
+        case keychainPermission
 
         var errorDescription: String? {
             switch self {
@@ -56,13 +60,17 @@ final class CodexAccountRegistrationService {
             case .couldNotStartCodex:
                 return "QuotaBar couldn't start the Codex CLI. Install Codex or make the `codex` command available, then try again."
             case .existingHomeMissingAuth:
-                return "That folder has no auth.json. Sign in with CODEX_HOME set to this folder, then add it again."
+                return "Codex did not save a readable sign-in in this home. Sign in with CODEX_HOME set to this folder, then add it again."
             case .existingHomeNoAccount:
                 return "That Codex home is not authenticated with an identifiable account. Sign in with Codex, then add it again."
             case .loginFailed:
                 return "Codex sign-in did not complete. No account was added."
             case .loginProducedNoAccount:
                 return "Codex sign-in finished, but Codex did not provide an identifiable ChatGPT account. No account was added."
+            case .credentialUnreadable:
+                return "QuotaBar couldn't read the Codex sign-in. Check the file permissions or unlock your login Keychain, then retry."
+            case .keychainPermission:
+                return "Allow QuotaBar to read this account's Codex item in Keychain, then retry."
             }
         }
     }
@@ -78,17 +86,20 @@ final class CodexAccountRegistrationService {
     private let fileManager: FileManager
     private let applicationSupportDirectory: URL
     private let accountObserverFactory: @Sendable (URL) -> DefaultAccountObserver
+    private let effectivePathProvider: @MainActor () -> String
     private(set) var state: State = .idle
 
     private var loginProcess: Process?
     private var pendingHome: URL?
     private var outputCapture: LoginOutputCapture?
+    private(set) var canRetryCredentialCheck = false
 
     init(
         accounts: CodexAccountRegistrationStore,
         fileManager: FileManager = .default,
         applicationSupportDirectory: URL? = nil,
-        accountObserverFactory: (@Sendable (URL) -> DefaultAccountObserver)? = nil
+        accountObserverFactory: (@Sendable (URL) -> DefaultAccountObserver)? = nil,
+        effectivePath: @escaping @MainActor () -> String = CodexAccountRegistrationService.effectivePath
     ) {
         self.accounts = accounts
         self.fileManager = fileManager
@@ -97,6 +108,7 @@ final class CodexAccountRegistrationService {
             ?? fileManager.homeDirectoryForCurrentUser.appendingPathComponent(
                 "Library/Application Support", isDirectory: true
             )
+        self.effectivePathProvider = effectivePath
         self.accountObserverFactory = accountObserverFactory ?? { home in
             DefaultAccountObserver(
                 environment: OverrideEnvironmentReader(["CODEX_HOME": home.path]),
@@ -112,12 +124,14 @@ final class CodexAccountRegistrationService {
     /// failed attempt leaves the exact home on disk but does not register it, so a later
     /// retry cannot accidentally reuse or overwrite a prior account.
     func beginLogin() throws {
-        guard loginProcess == nil else { throw RegistrationError.alreadyRunning }
+        guard loginProcess == nil, !state.isSigningIn else { throw RegistrationError.alreadyRunning }
+        pendingHome = nil
+        canRetryCredentialCheck = false
 
         let home = try makeUnusedHome()
         let spec = Self.loginLaunchSpec(
             homePath: home.path,
-            path: Self.effectivePath()
+            path: effectivePathProvider()
         )
         let process = Process()
         process.executableURL = URL(fileURLWithPath: spec.executable)
@@ -181,22 +195,26 @@ final class CodexAccountRegistrationService {
     /// This keeps the manual-import path subject to the same attribution rule as browser sign-in.
     func registerExistingHome(at home: URL) async throws -> String? {
         let observer = accountObserver(for: home)
-        let inspection = await loadOffMainActor {
-            Self.inspectCodexHome(home, observer: observer)
+        let inspection = await withManualRefresh {
+            await loadOffMainActor {
+                Self.inspectCodexHome(home, observer: observer)
+            }
         }
-        guard inspection.hasAuthFile else {
-            throw RegistrationError.existingHomeMissingAuth
-        }
-
-        switch inspection.outcome {
-        case .resolved(_, let label, _):
+        switch inspection.credential {
+        case .verified(_, let label):
             guard accounts.register(normalizedAbsoluteHome: inspection.home.path) else {
                 throw RegistrationError.alreadyRegistered
             }
             onAccountRegistered?()
             return label
-        case .unresolved, .absent:
+        case .missing:
+            throw RegistrationError.existingHomeMissingAuth
+        case .malformed, .wrongAccount:
             throw RegistrationError.existingHomeNoAccount
+        case .unreadable:
+            throw RegistrationError.credentialUnreadable
+        case .keychainPermission:
+            throw RegistrationError.keychainPermission
         }
     }
 
@@ -220,23 +238,38 @@ final class CodexAccountRegistrationService {
             state = .failed(RegistrationError.loginFailed.localizedDescription)
             return
         }
-
-        let observer = accountObserver(for: home)
-        let inspection = await loadOffMainActor {
-            Self.inspectCodexHome(home, observer: observer)
-        }
-        // Keep the login slot occupied while disk identity is checked. A second login must not
-        // replace this completion's home during the off-main read.
-        guard pendingHome == home else { return }
         loginProcess = nil
-        pendingHome = nil
         outputCapture = nil
+        state = .checkingCredentials
+        await finishLogin(home: home, exitCode: exitCode, allowInteraction: false)
+    }
 
-        // Trust Codex's own exit status only when its resulting auth file also proves which account
-        // was signed in. Conversely, a valid auth file wins over a wrapper's non-zero exit so an
-        // interrupted UI teardown cannot make a completed browser sign-in unusable.
-        switch inspection.outcome {
-        case .resolved(_, let label, _):
+    func retryCredentialCheck() async {
+        guard let home = pendingHome, canRetryCredentialCheck, loginProcess == nil else { return }
+        canRetryCredentialCheck = false
+        state = .checkingCredentials
+        await finishLogin(home: home, exitCode: 0, allowInteraction: true)
+    }
+
+    private func finishLogin(home: URL, exitCode: Int32, allowInteraction: Bool) async {
+        guard pendingHome == home else { return }
+        let observer = accountObserver(for: home)
+        let inspection: CodexHomeInspection
+        if allowInteraction {
+            inspection = await withManualRefresh {
+                await loadOffMainActor { Self.inspectCodexHome(home, observer: observer) }
+            }
+        } else {
+            inspection = await loadOffMainActor { Self.inspectCodexHome(home, observer: observer) }
+        }
+        // Keep the login slot occupied while disk/Keychain identity is checked. A second login
+        // must not replace this completion's home during the off-main read.
+        guard pendingHome == home else { return }
+
+        switch inspection.credential {
+        case .verified(_, let label):
+            pendingHome = nil
+            canRetryCredentialCheck = false
             guard accounts.register(normalizedAbsoluteHome: inspection.home.path) else {
                 state = .failed(RegistrationError.alreadyRegistered.localizedDescription)
                 return
@@ -244,16 +277,35 @@ final class CodexAccountRegistrationService {
             state = .signedIn(label: label)
             AppLog.info(.config, "official Codex browser sign-in completed (exit \(exitCode))")
             onAccountRegistered?()
-        case .unresolved:
+        case .missing:
+            if exitCode == 0 {
+                canRetryCredentialCheck = true
+                state = .failed(DefaultAccountObserver.CodexHomeCredential.missing.recoveryMessage ?? RegistrationError.loginFailed.localizedDescription)
+            } else {
+                pendingHome = nil
+                state = .failed(
+                    exitCode == 127
+                        ? RegistrationError.couldNotStartCodex("codex command not found").localizedDescription
+                        : RegistrationError.loginFailed.localizedDescription
+                )
+            }
+            AppLog.warn(.config, "Codex login exited \(exitCode) without readable credentials")
+        case .malformed, .wrongAccount:
+            pendingHome = nil
+            canRetryCredentialCheck = false
             state = .failed(RegistrationError.loginProducedNoAccount.localizedDescription)
             AppLog.warn(.config, "Codex login exited \(exitCode) without identifiable account metadata")
-        case .absent:
-            state = .failed(
-                exitCode == 127
-                    ? RegistrationError.couldNotStartCodex("codex command not found").localizedDescription
-                    : RegistrationError.loginFailed.localizedDescription
-            )
-            AppLog.warn(.config, "Codex login exited \(exitCode) without an auth file")
+        case .unreadable, .keychainPermission:
+            if exitCode == 0 {
+                canRetryCredentialCheck = true
+            } else {
+                pendingHome = nil
+            }
+            let message = inspection.credential == .unreadable
+                ? RegistrationError.credentialUnreadable.localizedDescription
+                : RegistrationError.keychainPermission.localizedDescription
+            state = .failed(message)
+            AppLog.warn(.config, "Codex login exited \(exitCode); credential verification could not complete")
         }
     }
 
@@ -266,12 +318,8 @@ final class CodexAccountRegistrationService {
         observer: DefaultAccountObserver
     ) -> CodexHomeInspection {
         let normalizedHome = home.resolvingSymlinksInPath().standardizedFileURL
-        let authPath = normalizedHome.appendingPathComponent("auth.json").path
-        let hasAuthFile = observer.files.exists(authPath)
-        let outcome = hasAuthFile
-            ? observer.observeCodex(home: normalizedHome.path)
-            : .absent
-        return CodexHomeInspection(home: normalizedHome, hasAuthFile: hasAuthFile, outcome: outcome)
+        let credential = observer.inspectCodexHome(normalizedHome.path, allowKeychain: true)
+        return CodexHomeInspection(home: normalizedHome, credential: credential)
     }
 
     private func makeUnusedHome() throws -> URL {
@@ -310,7 +358,9 @@ final class CodexAccountRegistrationService {
         "\(managedHomePrefix)\(id.uuidString)"
     }
 
-    private static func effectivePath() -> String {
+    /// The login shell's PATH plus common install locations — the same `codex` the user's terminal
+    /// runs. The GUI-inherited PATH can resolve a stale copy (or none at all when launched from Finder).
+    static func effectivePath() -> String {
         let inherited = ProcessInfo.processInfo.environment["PATH"] ?? ""
         let shellPath = LoginShellEnvironment.shared.value(for: "PATH") ?? inherited
         let common = [

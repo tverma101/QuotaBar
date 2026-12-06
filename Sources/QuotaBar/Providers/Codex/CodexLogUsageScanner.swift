@@ -1554,7 +1554,6 @@ actor CodexLogUsageScanner {
     }
 
     static func fileIdentity(at url: URL) -> FileIdentity? {
-        // Reuse AppendOnlyFileProbe's resolve+lstat path so hardlinks share identity with the probe.
         guard let revision = AppendOnlyFileProbe.revision(at: url) else { return nil }
         return FileIdentity(device: revision.device, inode: revision.inode)
     }

@@ -319,29 +319,25 @@ enum RustEngine {
         }
     }
 
-    /// Full local Generation Speed scan and report. The engine scans ZCode and Antigravity,
-    /// cancels cooperatively, and performs all aggregation; `calendar` carries Foundation's exact
-    /// local-day/DST boundaries.
+    /// Local TPS report from recorded intervals. Cancel when the panel leaves TPS mode.
     static func generationSpeedScan(
         zcodePath: String,
-        antigravityHome: URL,
-        now: Date,
-        calendar: GenerationSpeedEngineCalendar
+        home: URL?,
+        codexHomes: [String],
+        window: GenerationSpeedScanWindow
     ) async throws -> GenerationSpeedReport {
         prepare()
         let requestID = requestCounter.next()
-        let calendarObject = try jsonObject(calendar)
+        var parameters: [String: Any] = [
+            "zcodePath": expandHome(zcodePath),
+            "codexHomes": codexHomes,
+            "window": try jsonObject(window),
+            "requestId": requestID,
+        ]
+        if let home { parameters["home"] = home.path }
+        let request: [String: Any] = ["method": "generationSpeedScan", "params": parameters]
         let reply = await withTaskCancellationHandler {
-            await call([
-                "method": "generationSpeedScan",
-                "params": [
-                    "zcodePath": expandHome(zcodePath),
-                    "antigravityHome": antigravityHome.path,
-                    "nowMs": Int64(now.timeIntervalSince1970 * 1000),
-                    "calendar": calendarObject,
-                    "requestId": requestID,
-                ],
-            ])
+            await call(request)
         } onCancel: {
             _ = qb_engine_cancel(requestID)
         }
@@ -353,44 +349,8 @@ enum RustEngine {
         do {
             return try decoder.decode(OkReply<GenerationSpeedReport>.self, from: data).ok
         } catch {
-            throw EngineError.failed("Generation Speed report could not be decoded")
+            throw EngineError.failed("Token Speed report could not be decoded")
         }
-    }
-
-    /// Pure report aggregation used by regression tests; performs no file, network, or credential I/O.
-    static func generationSpeedAggregate(
-        zcodeSamples: [GenerationSpeedSample],
-        antigravitySamples: [GenerationSpeedSample],
-        now: Date,
-        calendar input: GenerationSpeedEngineCalendar,
-        unavailable: [GenerationSpeedSource] = [],
-        unsupported: [GenerationSpeedSource] = []
-    ) throws -> GenerationSpeedReport {
-        prepare()
-        func rows(_ samples: [GenerationSpeedSample]) -> [[String: Any]] {
-            samples.map { sample in
-                var row: [String: Any] = [
-                    "finishedMs": Int64(sample.finishedAt.timeIntervalSince1970 * 1000),
-                    // JSON has no NaN/±Infinity spelling. Every non-finite duration is outside the
-                    // accepted 0.2...300s interval, so send an out-of-range finite placeholder.
-                    "seconds": sample.seconds.isFinite ? sample.seconds : 301.0,
-                    "outputTokens": sample.outputTokens,
-                ]
-                if let model = sample.model { row["model"] = model }
-                return row
-            }
-        }
-        return try callSync([
-            "method": "generationSpeedAggregate",
-            "params": [
-                "zcodeSamples": rows(zcodeSamples),
-                "antigravitySamples": rows(antigravitySamples),
-                "nowMs": Int64(now.timeIntervalSince1970 * 1000),
-                "calendar": jsonObject(input),
-                "unavailable": unavailable.map(\.rawValue),
-                "unsupported": unsupported.map(\.rawValue),
-            ],
-        ], as: GenerationSpeedReport.self)
     }
 
     private static func jsonObject<Value: Encodable>(_ value: Value) throws -> Any {

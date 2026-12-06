@@ -2,7 +2,7 @@
 
 Most behavior pages cover the macOS menu-bar app. For the Windows installer, tray dashboard, and local data locations, start with [QuotaBar for Windows](../windows/README.md). For shipped changes and downloads, see the [changelog](../CHANGELOG.md) and [GitHub Releases](https://github.com/tverma101/QuotaBar/releases).
 
-## The app
+## Using QuotaBar
 
 - [Dashboard](dashboard.md) — the popover: rows, toggles, reordering, keyboard shortcuts
 - [Menu bar](menu-bar.md) — pinning metrics into the menu bar
@@ -36,16 +36,17 @@ What each provider tracks, where its credentials come from, and what to do when 
 - [OpenRouter](providers/openrouter.md)
 - [Z.ai](providers/zai.md)
 
-## For developers
+## Development
 
-- [Preparing a Release](releasing.md)
+How the app is built and how to extend it. Start with [Contributing](../CONTRIBUTING.md) for the
+pull-request workflow.
 
-How the app is built and how to extend it.
-
-- [Testing](testing.md) — run all CI suites locally, or a focused efficiency subset
-- [Rust core](rust-core.md) — the macOS provider engine, C ABI, and platform services
-- [Cross-platform consolidation](cross-platform-consolidation.md) — proposed macOS/Windows compatibility architecture
-- [Architecture](architecture.md) — composition root, stores, the provider pipeline, the AppKit bridge
-- [Adding a provider](adding-a-provider.md) — the metric contract and the register/test/document steps
-- [Debugging & capturing logs](debugging.md) — running a local build and streaming logs
-- [Logging](logging.md) — the file log, log levels, subsystem tags, and what is never logged
+- [Architecture](development/architecture.md) — how the code is organized, the provider pipeline, the AppKit bridge
+- [Adding a provider](development/adding-a-provider.md) — the metric contract and the register/test/document steps
+- [Testing](development/testing.md) — run all CI suites locally, or a focused efficiency subset
+- [Debugging & capturing logs](development/debugging.md) — running a local build and streaming logs
+- [Logging](development/logging.md) — the file log, log levels, subsystem tags, and what is never logged
+- [Rust core](development/rust-core.md) — the macOS provider engine, C ABI, and platform services
+- [Verify the Rust port](development/rust-port-verification.md) — one script that checks formatting, tests both feature sets, and links the app
+- [Cross-platform consolidation](development/cross-platform-consolidation.md) — proposed macOS/Windows compatibility architecture
+- [Preparing a release](development/releasing.md) — building, signing, and the Windows update feed

@@ -20,4 +20,12 @@ final class CLIArgumentsTests: XCTestCase {
         XCTAssertTrue(parsed.force)
         XCTAssertFalse(try CLIArguments.parse([]).diagnostic)
     }
+
+    func testTimingDiagnosticIsAStandaloneReadOnlyCommand() throws {
+        XCTAssertTrue(try CLIArguments.parse(["--diagnose-tps"]).diagnoseTPS)
+        XCTAssertTrue(try CLIArguments.parse(["--diagnose-tps", "--warm-cache"]).warmCache)
+        XCTAssertThrowsError(try CLIArguments.parse(["--warm-cache"]))
+        XCTAssertThrowsError(try CLIArguments.parse(["--diagnose-tps", "--force"]))
+        XCTAssertThrowsError(try CLIArguments.parse(["--diagnose-tps", "codex"]))
+    }
 }

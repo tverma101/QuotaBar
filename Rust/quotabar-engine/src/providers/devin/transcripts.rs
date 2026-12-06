@@ -390,6 +390,11 @@ fn accumulate<'a>(
             (model.clone(), model, estimate)
         } else {
             match entry.model.to_ascii_lowercase().as_str() {
+                "compactor" => {
+                    let estimate =
+                        super::native_pricing::compactor_estimate(&entry.tokens, entry.timestamp);
+                    (entry.model.clone(), "compactor".to_string(), estimate)
+                }
                 "gemini-4-neon" | "gemini-4-neon-xhigh" => {
                     let route = "google/gemini-4-neon";
                     let rates = pricing.open_router.find_exact(route).map(|(_, r)| r);

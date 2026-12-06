@@ -6,25 +6,24 @@ enum ProviderRefreshContext {
     /// - `menuBar`: auth + quota/rate-limit meters the status-item strip needs; skip expensive
     ///   local JSONL / CSV / history scans where cleanly separable (Codex, Claude, Cursor,
     ///   Antigravity, Grok). `WidgetDataStore.refreshAll` also limits the pass to pinned
-    ///   providers (plus notification-relevant ones when quota alerts are on). Default for
-    ///   background ticks while the popover is closed.
-    /// - `panelMeters`: the panel-open pass's fast first phase — the same meters-only work as
+    ///   providers (plus notification-relevant ones when quota alerts are on). Default for background ticks.
+    /// - `panelMeters`: the dashboard-wide meter phase — the same meters-only work as
     ///   `menuBar`, but for every enabled provider so the whole dashboard's meters land in
     ///   seconds instead of trailing the slowest local fold. `WidgetDataStore.refreshAll` does
     ///   not narrow the provider set.
     /// - `full`: complete snapshot including token/spend/history (manual refresh, CLI,
     ///   background triggers).
-    /// - `localAccounting`: local usage files changed (CodexRouter ledger appends), with the panel
-    ///   either open or closed. Refreshes enabled Codex cards and the enabled OpenCode card when a
-    ///   Codex source is enabled, folding them WITHOUT re-reading live quota APIs — re-reading those
-    ///   on every routed turn is the burn the old panel-open-only watcher suppression existed to prevent.
-    ///   Paced like `menuBar` and skips catalogue discovery. Remote-only providers never run.
-    /// - `panelAccounting`: the panel-open full-history phase — local folds every enabled
-    ///   history-exporting provider needs, without re-reading live quota APIs. Runs on panel open,
-    ///   full refresh requests, visible retry follow-up, and the separate five-minute history deadline,
-    ///   not on every meter tick.
-    ///   The store's merge recovers the meters onto the fresh history. Scheduler-owned panel accounting
-    ///   runs unpaced; a visible manual retry opts into the interactive CPU pacer.
+    /// - `localAccounting`: local usage files changed (CodexRouter ledger appends). Refreshes
+    ///   enabled Codex cards and the enabled OpenCode card when a Codex source is enabled, folding
+    ///   them WITHOUT re-reading live quota APIs — re-reading those on every routed turn is the burn
+    ///   watcher coalescing exists to prevent. Paced like `menuBar` and skips catalogue discovery.
+    ///   Remote-only providers never run.
+    /// - `panelAccounting`: the dashboard full-history phase — local folds every enabled
+    ///   history-exporting provider needs, without re-reading live quota APIs. Runs for
+    ///   full refresh requests, visible retry follow-up, and the separate fifteen-minute history
+    ///   deadline (five minutes with iCloud Sync), not on meter ticks or panel presentation.
+    ///   The store's merge recovers the meters onto the fresh history. Scheduled and narrow accounting
+    ///   passes run paced; a visible manual retry opts into the interactive CPU budget separately.
     enum Scope: Sendable, Equatable, Hashable {
         case menuBar
         case panelMeters
@@ -320,7 +319,7 @@ final class CredentialInteractionGate: @unchecked Sendable {
 
 /// One AI provider QuotaBar can track. A conformer reads credentials already on the machine, calls the
 /// provider's API, and normalizes the result into a `ProviderSnapshot` of `MetricLine` values that the UI
-/// renders. See `docs/adding-a-provider.md` for the full walkthrough.
+/// renders. See `docs/development/adding-a-provider.md` for the full walkthrough.
 ///
 /// `refresh()` returns the latest snapshot. Build its `lines` from the app's small metric vocabulary,
 /// choosing the case by the shape of the value:

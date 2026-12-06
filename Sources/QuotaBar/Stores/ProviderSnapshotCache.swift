@@ -333,7 +333,7 @@ struct ProviderSnapshotCache {
         // (`.localAccounting` / `.panelAccounting`) write a fresh `refreshedAt` while carrying
         // meters recovered from the previous snapshot; gating on `refreshedAt` alone let a
         // closed-panel ledger wake (one per routed turn) keep a snapshot whose meters the live
-        // API had not answered in hours TTL-fresh forever, so panel-open passes cache-hit and
+        // API had not answered in hours TTL-fresh forever, so full passes cache-hit and
         // the subscription usage meters never updated. `quotaRefreshedAt` is nil on legacy
         // payloads and falls back to `refreshedAt` (today's behavior).
         let meterStamp = snapshot.quotaRefreshedAt ?? snapshot.refreshedAt
