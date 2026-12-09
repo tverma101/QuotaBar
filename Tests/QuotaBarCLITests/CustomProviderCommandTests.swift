@@ -18,6 +18,14 @@ final class CustomProviderCommandTests: XCTestCase {
         XCTAssertThrowsError(try CustomProviderCommand.parse(["list", "--force"]))
         XCTAssertThrowsError(try CustomProviderCommand.parse(["add", "lab", "team", "--name"]))
     }
+    func testLiveQuotaCommandsAreIndependentOfTokenSpeed() throws {
+        XCTAssertEqual(try CustomProviderCommand.parse(["quota", "set", "freebuff", "/example/quota.json"]),
+                       .setQuota(provider: "freebuff", configuration: "/example/quota.json"))
+        XCTAssertEqual(try CustomProviderCommand.parse(["quota", "list"]), .listQuotas)
+        XCTAssertEqual(try CustomProviderCommand.parse(["quota", "remove", "freebuff"]), .removeQuota(provider: "freebuff"))
+        XCTAssertThrowsError(try CustomProviderCommand.parse(["quota", "set", "freebuff"]))
+    }
+
     func testReceiverBatchesJSONLinesAndAcceptsCRLFAndUnterminatedLastLine() async throws {
         let lines = (0...129).map { #"{"responseId":"\#($0)"}"# }
         try await withInput(lines.joined(separator: "\r\n")) { handle in

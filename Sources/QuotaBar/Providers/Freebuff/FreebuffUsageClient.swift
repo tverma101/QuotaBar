@@ -69,7 +69,7 @@ enum FreebuffUsageError: Error, LocalizedError, Equatable {
         case .localHistoryUnreadable:
             return "QuotaBar couldn't read Freebuff Desktop's measured token history. Refresh again after the current turn finishes."
         case .liveAccessUnavailable:
-            return "Live Freebuff quotas and session timers are unavailable. QuotaBar shows saved measurements only."
+            return "Set up Freebuff live quotas with quotabar provider quota. QuotaBar shows saved measurements until then."
         }
     }
 }
