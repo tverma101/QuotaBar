@@ -101,6 +101,56 @@ pub fn database_files(data_directory: &Path) -> Result<Vec<PathBuf>, AuthError> 
     Ok(files)
 }
 
+/// Keep one entry per database even if multiple profile directories link to it.
+pub(super) fn history_databases(
+    primary: &Path,
+    additional: &[PathBuf],
+) -> Result<Vec<PathBuf>, AuthError> {
+    if additional.is_empty() {
+        return database_files(primary);
+    }
+    if additional.iter().any(|path| !path.is_absolute()) {
+        return Err(AuthError::CredentialsUnreadable(
+            "OpenCode history directories must be absolute paths".into(),
+        ));
+    }
+    let unreadable = |error: std::io::Error| AuthError::CredentialsUnreadable(error.to_string());
+    let mut files: Vec<PathBuf> = Vec::new();
+    let mut indexes: std::collections::HashMap<_, usize> = std::collections::HashMap::new();
+    for dir in std::iter::once(primary).chain(additional.iter().map(PathBuf::as_path)) {
+        for candidate in database_files(dir)? {
+            let path = candidate.canonicalize().map_err(unreadable)?;
+            let metadata = path.metadata().map_err(unreadable)?;
+            if !metadata.is_file() {
+                continue;
+            }
+            #[cfg(unix)]
+            let key = {
+                use std::os::unix::fs::MetadataExt;
+                (metadata.dev(), metadata.ino())
+            };
+            #[cfg(not(unix))]
+            let key = path.clone();
+            if let Some(&index) = indexes.get(&key) {
+                // SQLite discovers its WAL by filename. Prefer the name with the live sidecar.
+                if has_nonempty_wal(&path) && !has_nonempty_wal(files[index].as_path()) {
+                    files[index] = path;
+                }
+            } else {
+                indexes.insert(key, files.len());
+                files.push(path);
+            }
+        }
+    }
+    Ok(files)
+}
+
+fn has_nonempty_wal(path: &Path) -> bool {
+    let mut sidecar = path.as_os_str().to_os_string();
+    sidecar.push("-wal");
+    std::fs::metadata(sidecar).is_ok_and(|metadata| metadata.len() > 0)
+}
+
 /// Read only the `opencode-go` API entries from `auth.json`. An absent file is `Ok(Vec::new())`; a
 /// present but malformed file is unreadable, never "not logged in".
 pub fn load_auth_file_keys(data_directory: &Path) -> Result<Vec<GoKey>, AuthError> {

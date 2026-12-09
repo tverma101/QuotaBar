@@ -71,6 +71,16 @@ final class ProviderCatalogWiringTests: XCTestCase {
         )
     }
 
+    func testTheOpenCodeEngineReceivesExtraHistoryDirectoriesSeparatelyFromTheLoginDirectory() throws {
+        let runtime = try XCTUnwrap(ProviderCatalog.make(openUsageEnvironment: FakeEnvironment([
+            "OPENCODE_DATA_DIR": "/fixtures/primary",
+            "QUOTABAR_OPENCODE_HISTORY_DIRS": "/fixtures/first, /fixtures/second"
+        ])).first { $0.provider.id == "opencode" })
+        let config = try XCTUnwrap(runtime.engineConfig?.values)
+        XCTAssertEqual(config["dataDirectory"] as? String, "/fixtures/primary")
+        XCTAssertEqual(config["additionalHistoryDirectories"] as? [String], ["/fixtures/first", "/fixtures/second"])
+    }
+
     func testOpenCodeEngineConfigCarriesCodexIdentityReconciliationInputs() throws {
         let home = "/synthetic/codex-home"
         let config = try XCTUnwrap(

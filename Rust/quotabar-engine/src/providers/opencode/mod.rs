@@ -40,6 +40,7 @@ const SOURCE_NOTE: &str = "From your OpenCode logs";
 #[derive(Clone, Default)]
 struct Config {
     data_directory: Option<PathBuf>,
+    additional_history_directories: Vec<PathBuf>,
     active_key_id: Option<String>,
     gateway_claude: bool,
     gateway_codex: bool,
@@ -113,6 +114,8 @@ impl Config {
         };
         Config {
             data_directory: string("dataDirectory").map(PathBuf::from),
+            additional_history_directories: paths("additionalHistoryDirectories")
+                .unwrap_or_default(),
             active_key_id: string("activeKeyID"),
             gateway_claude: bool_value("gatewayClaude", true),
             gateway_codex: bool_value("gatewayCodex", true),
@@ -370,7 +373,8 @@ impl OpenCodeProvider {
     ) -> Result<Option<OpenCodeScan>, ScanError> {
         let data_directory = self.data_directory(config);
         let databases =
-            auth::database_files(&data_directory).map_err(|_| ScanError::DatabaseUnreadable)?;
+            auth::history_databases(&data_directory, &config.additional_history_directories)
+                .map_err(|_| ScanError::DatabaseUnreadable)?;
         let sources = FoldSources {
             claude_roots: config
                 .claude_roots
@@ -484,7 +488,7 @@ impl ProviderRuntime for OpenCodeProvider {
             {
                 return true;
             }
-            return auth::database_files(&data)
+            return auth::history_databases(&data, &config.additional_history_directories)
                 .map(|files| files.iter().any(|path| database_has_hosted_usage(path)))
                 .unwrap_or(true);
         }
