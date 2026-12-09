@@ -323,18 +323,12 @@ enum ProviderCatalog {
             preloadedAccountInventory: openCodeGoAccountInventory,
             accountInventoryDiscoveryDeferred: openCodeAccountInventoryDeferred
         )
-        #if QUOTABAR_LOCAL_FREEBUFF
-        let freebuffUsageClient = FreebuffLocalSessionTransport.client()
-        #else
-        let freebuffUsageClient = FreebuffUsageClient()
-        #endif
         providers += [
             CursorProvider(),
             RustAntigravityProvider(),
             CopilotProvider(),
             DevinProvider(),
-            FreebuffProvider(authStore: FreebuffAuthStore(environment: openUsageEnvironment),
-                             usageClient: freebuffUsageClient, defaults: defaults),
+            FreebuffProvider(authStore: FreebuffAuthStore(environment: openUsageEnvironment), defaults: defaults),
             GrokProvider(),
             HermesProvider(),
             openCode,

@@ -19,7 +19,6 @@ set -euo pipefail
 #                           with the production app identity; install preserves the destination identity
 #        ICLOUD_PROVISIONING_PROFILE  optional override for the development provisioning profile;
 #                         otherwise the newest matching installed profile is selected automatically
-#        QUOTABAR_LOCAL_FREEBUFF  "1" includes the owner-supplied Freebuff source in a local build
 #        QUOTABAR_GOOGLE_PRIVATE_ACCESS  "1" builds a private owner binary that reads Antigravity's
 #                         live limits (local language server, Keychain login, Google Cloud Code).
 #                         Google's terms prohibit that for third-party apps, so it is off by default
@@ -47,19 +46,7 @@ ICLOUD_CONTAINER_ID="${ICLOUD_CONTAINER_ID:-iCloud.$BUNDLE_ID}"
 MIN_SYSTEM_VERSION="15.0"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 QUOTABAR_GOOGLE_PRIVATE_ACCESS="${QUOTABAR_GOOGLE_PRIVATE_ACCESS:-0}"
-LOCAL_FREEBUFF="${QUOTABAR_LOCAL_FREEBUFF:-0}"
 SWIFT_BUILD_FLAGS=()
-if [ "$LOCAL_FREEBUFF" = "1" ]; then
-  if [ "$RELEASE" = "1" ]; then
-    echo "QUOTABAR_LOCAL_FREEBUFF=1 cannot be combined with RELEASE=1" >&2
-    exit 1
-  fi
-  if [ ! -f "$ROOT_DIR/Sources/QuotaBar/LocalOverrides/FreebuffLocalSessionTransport.swift" ]; then
-    echo "Missing local Freebuff source at Sources/QuotaBar/LocalOverrides/FreebuffLocalSessionTransport.swift" >&2
-    exit 1
-  fi
-  SWIFT_BUILD_FLAGS+=(--scratch-path "$ROOT_DIR/.build/local-freebuff")
-fi
 if [ "$QUOTABAR_GOOGLE_PRIVATE_ACCESS" = "1" ]; then
   if [ "$RELEASE" = "1" ]; then
     echo "QUOTABAR_GOOGLE_PRIVATE_ACCESS=1 cannot be combined with RELEASE=1: public builds must follow Google's terms" >&2
@@ -84,9 +71,6 @@ else
 fi
 
 DIST_DIR="$ROOT_DIR/dist"
-if [ "$LOCAL_FREEBUFF" = "1" ]; then
-  DIST_DIR="$DIST_DIR/local-freebuff"
-fi
 if [ "$QUOTABAR_GOOGLE_PRIVATE_ACCESS" = "1" ]; then
   DIST_DIR="$DIST_DIR/local-google"
 fi

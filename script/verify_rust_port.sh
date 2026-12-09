@@ -17,7 +17,7 @@ passed=0
 failed=0
 
 # Configuration is chosen here so a caller's shell flags cannot change which target a stage verifies.
-unset QUOTABAR_GOOGLE_PRIVATE_ACCESS QUOTABAR_LOCAL_FREEBUFF RELEASE QUOTABAR_RUST_UNIVERSAL QUOTABAR_RUST_TARGET
+unset QUOTABAR_GOOGLE_PRIVATE_ACCESS RELEASE QUOTABAR_RUST_UNIVERSAL QUOTABAR_RUST_TARGET
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
 host_triple="$(rustc -vV | awk '/^host:/ {print $2}')" || exit 1
 

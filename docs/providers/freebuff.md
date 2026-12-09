@@ -4,9 +4,6 @@ On macOS, public QuotaBar builds show measured Freebuff Desktop token usage and 
 saved receipts. Freebuff is enabled by default and can be hidden in Customize. Live quotas
 and session timers are unavailable in the public macOS build.
 
-If you maintain your own Freebuff transport, you can add it to a
-[local macOS source build](../development/local-builds.md).
-
 ## Saved History
 
 Desktop token counts come from local assistant-message metrics and separate mission-manager

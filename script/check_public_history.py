@@ -22,12 +22,6 @@ PRIVATE_SESSION = re.compile(
     re.IGNORECASE,
 )
 WIP = re.compile(r"^WIP:\s*(?:freebuff|codebuff)/", re.IGNORECASE)
-LOCAL_OVERRIDE_PATHS = (
-    "Sources/QuotaBar/LocalOverrides",
-    "Tests/QuotaBarTests/LocalOverrides",
-    ":(exclude)Sources/QuotaBar/LocalOverrides/.gitignore",
-    ":(exclude)Tests/QuotaBarTests/LocalOverrides/.gitignore",
-)
 
 
 def main():
@@ -46,19 +40,12 @@ def main():
         raw = subprocess.check_output(
             ["git", "log", "-z", "--format=%h%x00%an%x00%ae%x00%s%x00%b", revisions, "--"]
         ).decode("utf-8", errors="replace")
-        local_commits = subprocess.check_output(
-            ["git", "log", "--full-history", "--diff-merges=first-parent", "--format=%h", revisions,
-             "--", *LOCAL_OVERRIDE_PATHS],
-            text=True,
-        ).splitlines()
     except subprocess.CalledProcessError:
         print("Could not inspect the requested commit range.", file=sys.stderr)
         return 2
 
     fields = iter(raw.split("\0")[:-1])
-    failed = bool(local_commits)
-    for oid in local_commits:
-        print(f"{oid}: local-only override path in public history", file=sys.stderr)
+    failed = False
     for oid, author, email, subject, body in zip(fields, fields, fields, fields, fields):
         labels = []
         if WIP.search(subject) or AGENT_IDENTITY.search(author + " " + email):

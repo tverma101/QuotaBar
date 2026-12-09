@@ -25,17 +25,9 @@ if [[ ! "$jobs" =~ ^[1-9][0-9]*$ ]]; then
     exit 2
 fi
 
-swift_flags=()
-if [ "${QUOTABAR_LOCAL_FREEBUFF:-0}" = "1" ]; then
-    swift_flags+=(--scratch-path .build/local-freebuff)
-fi
-if [ "${QUOTABAR_GOOGLE_PRIVATE_ACCESS:-0}" = "1" ]; then
-    swift_flags+=(-Xswiftc -DQUOTABAR_GOOGLE_PRIVATE_ACCESS)
-fi
-
 if [[ ${1:-} == --build ]]; then
     printf '\n==> Swift package build (jobs=%s)\n' "$jobs"
-    swift build -j "$jobs" --disable-index-store ${swift_flags[@]+"${swift_flags[@]}"}
+    swift build -j "$jobs" --disable-index-store
 fi
 
 printf '\n==> CI workflow and coverage contracts\n'
@@ -48,6 +40,13 @@ printf '\n==> Python pricing and CI contract tests\n'
 python3 -m unittest discover -v -s Tests -p '*Tests.py'
 
 printf '\n==> Swift XCTest and Swift Testing suites (jobs=%s)\n' "$jobs"
-swift test -j "$jobs" --disable-index-store ${swift_flags[@]+"${swift_flags[@]}"}
+private_flags=()
+if [ "${QUOTABAR_LOCAL_FREEBUFF:-0}" = "1" ]; then
+    private_flags+=(-Xswiftc -DQUOTABAR_LOCAL_FREEBUFF -Xswiftc -DQUOTABAR_LOCAL_OPENCODE)
+fi
+if [ "${QUOTABAR_LOCAL_FREEBUFF:-0}" = "1" ] || [ "${QUOTABAR_GOOGLE_PRIVATE_ACCESS:-0}" = "1" ]; then
+    private_flags+=(-Xswiftc -DQUOTABAR_GOOGLE_PRIVATE_ACCESS)
+fi
+swift test -j "$jobs" --disable-index-store ${private_flags[@]+"${private_flags[@]}"}
 
 printf '\nAll QuotaBar test suites passed.\n'
