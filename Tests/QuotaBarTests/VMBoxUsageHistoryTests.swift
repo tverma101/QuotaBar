@@ -59,6 +59,32 @@ final class VMBoxUsageHistoryTests: XCTestCase {
         XCTAssertNotNil(document.providers["codex@aabbccdd"])
     }
 
+    func testOpenCodeCanKeepVMBoxUsageOutOfItsLocalHistory() throws {
+        try write(providers: ["opencode", "zai"], age: 600)
+        let providers = ["opencode", "zai"].map { Provider(id: $0, displayName: $0, icon: .providerMark($0)) }
+        let descriptors = providers.map {
+            WidgetDescriptor.usageTrend(provider: $0)
+                .exportingHistory(scope: .machineLocal, estimatedCost: false, sourceNote: "accounting")
+        }
+        let suite = "vmbox-tests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let cache = ProviderSnapshotCache(userDefaults: defaults, storageKey: "snapshots")
+        let day = DailyUsageAccumulator.dayKey(from: now)
+        cache.store(ProviderSnapshot(providerID: "opencode", displayName: "OpenCode", lines: [],
+            usageHistory: ProviderUsageHistory(series: .init(daily: [.init(date: day, totalTokens: 20, costUSD: nil)]))))
+        let store = WidgetDataStore(registry: .init(providers: providers, descriptors: descriptors), providers: [],
+            cache: cache, defaults: defaults, now: { self.now }, vmBoxHistoryDirectory: directory)
+        XCTAssertEqual(store.snapshots["opencode"]?.usageHistory?.series.daily.first?.totalTokens, 50)
+
+        defaults.set(false, forKey: VMBoxUsageHistory.includeOpenCodePreference)
+        try Data("{invalid".utf8).write(to: directory.appendingPathComponent("vmbox-fixture.json"), options: .atomic)
+        store.setPeerHistoryDocuments([], ownDeviceID: "this-mac")
+        XCTAssertEqual(store.snapshots["opencode"]?.usageHistory?.series.daily.first?.totalTokens, 20)
+        XCTAssertNil(store.snapshots["opencode"]?.historyWarning)
+        XCTAssertEqual(store.snapshots["zai"]?.usageHistory?.series.daily.first?.totalTokens, 30)
+    }
+
     func testMissingAccountIdentityDoesNotMixUsage() throws {
         try write(providers: ["codex", "claude"])
         let result = VMBoxUsageHistory(directory: directory).load(identityKeys: ["codex": "personal"],
