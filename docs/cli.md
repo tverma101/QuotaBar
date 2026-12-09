@@ -106,7 +106,7 @@ quotabar provider quota remove freebuff
 
 The CLI stores a validated copy in `~/.quotabar/provider-quotas/`, where it survives app
 updates. The app and CLI use it on their next refresh. Run `quotabar freebuff --force` to
-refresh immediately.
+refresh immediately and read the available quota and balance values.
 
 A version 1 recipe provides a session path and optional request headers. For hosted
 history, add an optional `history` object with the same fields. QuotaBar appends the

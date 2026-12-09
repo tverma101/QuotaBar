@@ -55,37 +55,46 @@ final class FreebuffProvider: ProviderRuntime {
         [
             .boundedCount(id: "freebuff.session", provider: provider, title: "Session Pool",
                           metricLabel: "Session Pool", limit: 1, suffix: "sessions")
+                .exportingLimit("sessionPool", unit: "sessions")
                 .hidingWhenEmpty(),
             .boundedCount(id: "freebuff.daily", provider: provider, title: "Daily",
                           metricLabel: "Daily", limit: 1, suffix: "sessions",
                           periodDurationMs: MetricPeriod.dayMs)
+                .exportingLimit("daily", unit: "sessions")
                 .hidingWhenEmpty(),
             .boundedCount(id: "freebuff.weekly", provider: provider, title: "Weekly",
                           metricLabel: "Weekly", limit: 1, suffix: "sessions",
                           periodDurationMs: MetricPeriod.weekMs)
+                .exportingLimit("weekly", unit: "sessions")
                 .hidingWhenEmpty(),
             .boundedCount(id: "freebuff.fiveDay", provider: provider, title: "5-Day",
                           metricLabel: "5-Day", limit: 1, suffix: "sessions",
                           periodDurationMs: FreebuffUsageMapper.fiveDayPeriodMs)
+                .exportingLimit("fiveDay", unit: "sessions")
                 .hidingWhenEmpty(),
             .boundedCount(id: "freebuff.monthly", provider: provider, title: "Monthly",
                           metricLabel: "Monthly", limit: 1, suffix: "sessions")
+                .exportingLimit("monthly", unit: "sessions")
                 .hidingWhenEmpty(),
             .boundedCount(id: "freebuff.premiumSessions", provider: provider, title: "Premium Sessions",
                           metricLabel: "Premium Sessions", limit: 1, suffix: "sessions",
                           periodDurationMs: MetricPeriod.dayMs)
+                .exportingLimit("premiumSessions", unit: "sessions")
                 .hidingWhenEmpty(),
             .boundedCount(id: "freebuff.freePremiumSessions", provider: provider, title: "Free Premium Sessions",
                           metricLabel: "Free Premium Sessions", limit: 1, suffix: "sessions",
                           periodDurationMs: MetricPeriod.dayMs)
+                .exportingLimit("freePremiumSessions", unit: "sessions")
                 .hidingWhenEmpty(),
             .boundedCount(id: "freebuff.freebucksDaily", provider: provider, title: "Daily Hours",
                           metricLabel: "Daily Hours", limit: 1, suffix: "hours",
                           periodDurationMs: MetricPeriod.dayMs)
+                .exportingLimit("dailyHours", unit: "hours")
                 .hidingWhenEmpty()
                 .showingSessionTimersInMenuBar(metricLabel: "Active Sessions"),
             .values(id: "freebuff.freebucksBalance", provider: provider, title: "Hours Balance",
                     metricLabel: "Hours Balance", selection: .kind(.count))
+                .exportingLimit("hoursBalance", kind: .balance, unit: "hours", source: .value(kind: .count))
                 .hidingWhenEmpty()
                 .exportingHistory(scope: .accountWide, estimatedCost: true,
                                   sourceNote: Self.historySourceNote),

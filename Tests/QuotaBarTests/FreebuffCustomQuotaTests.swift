@@ -25,7 +25,8 @@ final class FreebuffCustomQuotaTests: XCTestCase {
         let directory = root.appendingPathComponent("installed")
         let writer = CustomProviderQuotas(directory: directory)
         let reader = CustomProviderQuotas(directory: directory)
-        let http = FakeHTTPClient(response: HTTPResponse(statusCode: 404, headers: [:], body: Data()))
+        let body = Data(#"{"status":"active","expiresAt":"2030-10-14T08:00:00Z","freebucks":{"daily":{"spent":25,"limit":100},"wallet":{"balance":50}}}"#.utf8)
+        let http = FakeHTTPClient(response: HTTPResponse(statusCode: 200, headers: [:], body: body))
         let transport = FreebuffCustomQuotaTransport(store: reader, http: http, timeZone: { "UTC" })
         let provider = FreebuffProvider(
             historyScanner: FreebuffDesktopUsageScanner(databasePaths: { [] }),
@@ -46,7 +47,17 @@ final class FreebuffCustomQuotaTests: XCTestCase {
         XCTAssertTrue(provider.permitsCachedQuota)
         let refresh = await provider.refresh()
         XCTAssertEqual(refresh.providerID, "freebuff")
-        XCTAssertNotNil(refresh.line(label: "Status"))
+        XCTAssertEqual(refresh.activeSessions?.count, 1)
+        let limitsData = LocalLimitsAPI.encode(providerIDs: ["freebuff"], state: LocalUsageAPI.State(
+            enabledOrderedIDs: ["freebuff"], knownIDs: ["freebuff"], snapshots: ["freebuff": refresh],
+            limitDescriptors: ["freebuff": provider.widgetDescriptors], generatedAt: Date()
+        ))
+        let result = try XCTUnwrap(JSONSerialization.jsonObject(with: limitsData) as? [String: Any])
+        let providers = try XCTUnwrap(result["providers"] as? [String: [String: Any]])
+        let resources = try XCTUnwrap(providers["freebuff"]?["resources"] as? [String: [String: Any]])
+        XCTAssertEqual(resources["dailyHours"]?["used"] as? Double, 5)
+        XCTAssertEqual(resources["dailyHours"]?["limit"] as? Double, 20)
+        XCTAssertEqual(resources["hoursBalance"]?["available"] as? Double, 10)
         XCTAssertEqual(http.requests.first?.url.absoluteString, "https://www.codebuff.com/fixture/session")
         XCTAssertEqual(http.requests.first?.headers["Authorization"], "Bearer fixture-auth")
         XCTAssertEqual(http.requests.first?.headers["X-Quota-Format"], "v2")
