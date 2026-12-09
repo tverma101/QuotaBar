@@ -65,6 +65,11 @@ keys. Routine startup inventories those Go keys only while the OpenCode provider
 **OpenCode Go Keys** in Customize or making a CLI request for OpenCode also reads them for that action.
 The keys are used only in the request to OpenCode's usage endpoint and are never persisted in logs.
 
+On macOS, set `QUOTABAR_OPENCODE_HISTORY_DIRS` to a comma-separated list of absolute
+data directories to include additional local OpenCode profiles in history. QuotaBar
+counts linked copies of the same database once. The primary data directory and saved
+QuotaBar keys still determine the Go account meters.
+
 ## The meters and spend tiles
 
 The account meters show ONLY the official subscription numbers: the percentages are OpenCode's own

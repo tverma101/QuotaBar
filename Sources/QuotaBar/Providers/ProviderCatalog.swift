@@ -247,6 +247,9 @@ enum ProviderCatalog {
                         environment: openUsageEnvironment,
                         homeDirectory: FileManager.default.homeDirectoryForCurrentUser
                     ),
+                    "additionalHistoryDirectories": OpenCodePaths.additionalHistoryDirectories(
+                        environment: openUsageEnvironment
+                    ),
                     "gatewayClaude": enabled.contains(.claude),
                     "gatewayCodex": enabled.contains(.codex),
                     "gatewayHermes": enabled.contains(.hermes),

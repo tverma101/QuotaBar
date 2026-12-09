@@ -20,6 +20,16 @@ enum OpenCodePaths {
         dataDirectory.trimmingTrailingSlashes + "/auth.json"
     }
 
+    /// Additional directories contribute local SQLite history only. The primary directory still
+    /// owns the provider sign-in.
+    static func additionalHistoryDirectories(environment: EnvironmentReading) -> [String] {
+        guard let raw = environment.value(for: "QUOTABAR_OPENCODE_HISTORY_DIRS") else { return [] }
+        return raw.split(whereSeparator: { $0 == "," || $0 == "\n" })
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .map { expandHome($0) }
+    }
+
     /// Every `opencode*.db` file in the data dir. OpenCode partitions its database by release channel —
     /// `opencode.db` for stable (latest/beta/prod) and `opencode-<channel>.db` for others (e.g.
     /// `opencode-next.db` for the `next`/preview line). Globbing all of them (rather than hardcoding

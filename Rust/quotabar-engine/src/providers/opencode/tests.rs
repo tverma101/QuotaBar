@@ -51,6 +51,46 @@ fn context(data_directory: &Path) -> RefreshContext {
 }
 
 #[test]
+fn additional_profile_databases_contribute_usage_without_reading_their_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let primary = dir.path().join("primary");
+    let profile = dir.path().join("profile");
+    std::fs::create_dir(&primary).unwrap();
+    std::fs::create_dir(&profile).unwrap();
+    std::fs::write(profile.join(auth::AUTH_FILE), "invalid JSON").unwrap();
+    let profile_db = profile.join("opencode.db");
+    create_v2_database(&profile_db);
+    rusqlite::Connection::open(&profile_db)
+        .unwrap()
+        .execute("UPDATE session_message SET id = 'profile-' || id", [])
+        .unwrap();
+    #[cfg(unix)]
+    std::fs::hard_link(&profile_db, profile.join("opencode-alias.db")).unwrap();
+
+    let provider = OpenCodeProvider::with_parts(
+        dir.path().to_path_buf(),
+        dir.path().to_path_buf(),
+        Arc::new(FakeHttp {
+            status: 500,
+            body: "",
+        }),
+    );
+    let mut config = context(&primary);
+    config.config.as_mut().unwrap()["additionalHistoryDirectories"] = serde_json::json!([profile]);
+    assert!(provider.has_local_credentials_with_config(config.config.as_ref()));
+
+    create_v2_database(&primary.join("opencode.db"));
+    let snapshot = provider.refresh(&config);
+    assert_eq!(snapshot.error_category, None);
+    assert!(
+        snapshot.plan.is_none(),
+        "extra history does not activate a Go plan"
+    );
+    let history = snapshot.usage_history.unwrap();
+    assert_eq!(history.series.daily[0].total_tokens, 3_000);
+}
+
+#[test]
 fn provider_uses_local_database_and_go_account_api() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("opencode");
