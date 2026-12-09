@@ -4,6 +4,8 @@ import Foundation
 /// The existing peer-history merger combines each VM once, without replacing local quota state.
 @MainActor
 final class VMBoxUsageHistory {
+    static let includeOpenCodePreference = "quotabar.vmBoxIncludeOpenCode"
+
     static var defaultDirectory: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".local/share/vmbox/usage", isDirectory: true)
@@ -84,7 +86,8 @@ final class VMBoxUsageHistory {
                 // erase a previously imported receipt. Retain it and make the failure visible.
                 AppLog.warn(.config, "VM Box accounting file was invalid; retaining last known history")
                 if let cached = cache[file] {
-                    for provider in cached.document.providers.keys {
+                    for provider in cached.document.providers.keys
+                    where provider != "opencode" || providerIDs.contains(provider) {
                         result.warnings[provider] = "VM Box Usage Could Not Be Read; Last Known Totals Retained"
                     }
                 }

@@ -283,3 +283,16 @@ cached-input, output, reasoning, and total fields in one structural walk; OpenCo
 provider-stamped, successful rows it owns. Lines for other providers cost almost nothing because they are
 rejected before token accounting. A line the writer had not finished is carried to the next read rather
 than parsed, and a truncated line is skipped rather than turned into a short row.
+
+## Keeping VM Box History Separate
+
+QuotaBar includes VM Box's OpenCode receipts by default. If you account for those receipts
+separately, save this preference in the production macOS app's settings domain:
+
+```sh
+defaults write com.tverma101.quotabar quotabar.vmBoxIncludeOpenCode -bool false
+```
+
+On the next refresh, OpenCode keeps its local and synced history while excluding VM Box receipts.
+Other providers still receive their VM Box history. Set the preference to `true` to include those
+OpenCode receipts again.

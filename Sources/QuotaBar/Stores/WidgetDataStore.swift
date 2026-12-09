@@ -2142,9 +2142,13 @@ final class WidgetDataStore {
     @discardableResult
     private func refreshVMBoxIfChanged(now: Date) -> Bool {
         guard let vmBoxHistory else { return false }
+        var providerIDs = Set(registry.providers.map(\.id))
+        if defaults.object(forKey: VMBoxUsageHistory.includeOpenCodePreference) as? Bool == false {
+            providerIDs.remove("opencode")
+        }
         let vmBox = vmBoxHistory.load(
             identityKeys: providerIdentityKeys,
-            providerIDs: Set(registry.providers.map(\.id)),
+            providerIDs: providerIDs,
             now: now
         )
         guard vmBox != lastVMBoxHistory else { return false }
