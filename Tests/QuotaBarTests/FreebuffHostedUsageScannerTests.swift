@@ -139,8 +139,8 @@ final class FreebuffHostedUsageScannerTests: XCTestCase {
 
     func testHistoricalMissingReceiptRetriesDaily() async throws {
         var historicalRun = run(status: "completed")
-        historicalRun["createdAt"] = "2026-10-28T10:00:00Z"
-        historicalRun["finishedAt"] = "2026-10-28T10:10:00Z"
+        historicalRun["createdAt"] = "2026-09-01T10:00:00Z"
+        historicalRun["finishedAt"] = "2026-09-01T10:10:00Z"
         try await assertMissingReceiptRetries(for: historicalRun, beforeRetry: 5 * 60, retryAt: 24 * 60 * 60)
     }
 

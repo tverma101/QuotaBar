@@ -238,13 +238,14 @@ actor FreebuffHostedUsageScanner {
 
     private static func fetch(auth: FreebuffAuth, client: FreebuffUsageClient, now: Date, initial: Cache) async throws -> Cache {
         var result = initial
-        // Previous versions chose the window by start time and may have skipped a long run that
-        // finished recently. Recheck run lists once, retaining already measured event receipts.
-        if result.windowVersion != 1 {
+        // Recheck chat lists once so the wider history window can discover older measured receipts.
+        if result.windowVersion != 2 {
             result.chats = [:]
-            result.windowVersion = 1
+            result.windowVersion = 2
         }
-        let cutoff = Calendar.current.date(byAdding: .day, value: -30, to: Calendar.current.startOfDay(for: now))!
+        let calendar = Calendar.current
+        let lifetimeDays = UsageHistoryWindow.lifetimeDays(through: now, calendar: calendar)
+        let cutoff = calendar.date(byAdding: .day, value: 1 - lifetimeDays, to: calendar.startOfDay(for: now))!
         result.runs = result.runs.filter {
             $0.value.run.isActive || OpenUsageISO8601.date(from: $0.value.run.finishedAt ?? $0.value.run.createdAt).map { $0 >= cutoff } ?? false
         }
