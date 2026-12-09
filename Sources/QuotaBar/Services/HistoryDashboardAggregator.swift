@@ -1,6 +1,11 @@
 import Foundation
 import os
 
+enum HistoryDateRange: String, CaseIterable, Sendable {
+    case recent = "Recent"
+    case allTime = "All Time"
+}
+
 /// One provider-independent piece of the Usage History report: a single calendar day's measured
 /// tokens, the known plan-priced subtotal, and the public-API-rate comparison computed at fold time.
 /// Cost is nil when the day's rows were all unpriced (dash), never a fabricated zero. Incomplete
@@ -18,7 +23,7 @@ struct HistoryDayPoint: Identifiable, Equatable, Sendable {
     var id: String { date }
 }
 
-/// One model's 30-day totals inside a provider section. `slug` is the display spelling the provider's
+/// One model's selected-range totals inside a provider section. `slug` is the display spelling the provider's
 /// logs use. A row the pricing layer cannot price yet shows tokens with a dashed cost: the automatic
 /// discovery path (unknown-slug → public-catalogue revalidation) prices it on a later fold, and the
 /// cost backfills with no user action.
@@ -35,7 +40,7 @@ struct HistoryModelRow: Identifiable, Equatable, Sendable {
     var id: String { "\(providerID)|\(slug.lowercased())" }
 }
 
-/// One provider's 30-day totals plus its per-model rows (cost desc). Sections appear in the
+/// One provider's selected-range totals plus its per-model rows (cost desc). Sections appear in the
 /// caller's enabled-provider order and only for providers that actually have history.
 struct HistoryProviderSection: Identifiable, Equatable, Sendable {
     let providerID: String
@@ -68,6 +73,7 @@ struct HistoryPeriodTotal: Equatable, Sendable {
 /// per-provider sections. Built entirely from provider snapshots' `usageHistory` — the same data the
 /// spend tiles render — so the report can never disagree with the cards above it.
 struct HistoryReport: Equatable, Sendable {
+    let range: HistoryDateRange
     let days: [HistoryDayPoint]
     let today: HistoryPeriodTotal
     let last7: HistoryPeriodTotal
@@ -134,21 +140,27 @@ enum HistoryDashboardAggregator {
     }
 
     @concurrent
-    static func prepareReport(_ input: Input, now: Date, calendar: Calendar) async -> HistoryReport? {
-        buildReport(input, now: now, calendar: calendar, shouldCancel: { Task.isCancelled })
+    static func prepareReport(
+        _ input: Input, now: Date, calendar: Calendar, range: HistoryDateRange = .recent
+    ) async -> HistoryReport? {
+        buildReport(input, now: now, calendar: calendar, range: range, shouldCancel: { Task.isCancelled })
     }
 
     /// Folds the window's histories. `now` anchors the 30-day window and the Today/7-day buckets;
     /// `calendar` decides local day keys, exactly like the scanners.
-    static func report(_ input: Input, now: Date = Date(), calendar: Calendar = .current) -> HistoryReport {
-        buildReport(input, now: now, calendar: calendar, shouldCancel: { false })!
+    static func report(
+        _ input: Input, now: Date = Date(), calendar: Calendar = .current, range: HistoryDateRange = .recent
+    ) -> HistoryReport {
+        buildReport(input, now: now, calendar: calendar, range: range, shouldCancel: { false })!
     }
 
     private static func buildReport(
-        _ input: Input, now: Date, calendar: Calendar, shouldCancel: () -> Bool
+        _ input: Input, now: Date, calendar: Calendar, range: HistoryDateRange, shouldCancel: () -> Bool
     ) -> HistoryReport? {
         guard !shouldCancel() else { return nil }
         let windowKeys = UsageHistoryWindow.dayKeys(through: now, calendar: calendar)
+        let sectionKeys = range == .allTime
+            ? UsageHistoryWindow.lifetimeDayKeys(through: now, calendar: calendar) : windowKeys
         let todayKey = DailyUsageAccumulator.dayKey(from: now, calendar: calendar)
         // The 7-day bucket is today back through today-6. `windowKeys` is a Set — unordered — so
         // `.suffix(7)` on it would pick an arbitrary subset of days; derive the range from dates.
@@ -277,7 +289,9 @@ enum HistoryDashboardAggregator {
                 }
             }
 
-            for day in history.series.daily where windowKeys.contains(day.date) {
+            for day in history.series.daily where sectionKeys.contains(day.date) {
+                guard !shouldCancel() else { return nil }
+                if range == .allTime && day.totalTokens == 0 && day.costUSD == nil { continue }
                 var bucket = daysByDate[day.date]
                     ?? (0, nil, false, nil, false, false, false, false, false, false)
                 if day.totalTokens > 0 && bucket.tokens > Int.max - day.totalTokens {
@@ -327,8 +341,7 @@ enum HistoryDashboardAggregator {
                 }
                 daysByDate[day.date] = bucket
 
-                // The section's totals cover the whole labeled 30-day window — not just today and
-                // the 7-day slice, or a provider whose usage sits 8-30 days back would read idle.
+                // Provider totals and models use the same selected range.
                 if day.totalTokens > 0 && tokens > Int.max - day.totalTokens {
                     sectionTokenCountSaturated = true
                 }
@@ -360,7 +373,7 @@ enum HistoryDashboardAggregator {
                 }
             }
 
-            for day in history.modelUsage?.daily ?? [] where windowKeys.contains(day.date) {
+            for day in history.modelUsage?.daily ?? [] where sectionKeys.contains(day.date) {
                 guard !shouldCancel() else { return nil }
                 for model in day.models {
                     let key = model.model.lowercased()
@@ -424,7 +437,8 @@ enum HistoryDashboardAggregator {
             ))
         }
 
-        let days = earliestDayKey == nil ? [] : windowKeys.sorted(by: >).map { date -> HistoryDayPoint in
+        let displayDates = range == .allTime ? Set(daysByDate.keys) : windowKeys
+        let days = earliestDayKey == nil ? [] : displayDates.sorted(by: >).map { date -> HistoryDayPoint in
             let bucket = daysByDate[date]
                 ?? (0, nil, false, nil, false, false, false, false, false, false)
             let day = parseDay(date, calendar: calendar)
@@ -479,7 +493,7 @@ enum HistoryDashboardAggregator {
         var monthEstimateSeen = false
         var monthEstimateIncomplete = false
         var monthEstimateOverflowed = false
-        for (date, bucket) in daysByDate {
+        for (date, bucket) in daysByDate where windowKeys.contains(date) {
             if sevenDayKeys.contains(date) {
                 if bucket.tokens > 0 && weekTokens > Int.max - bucket.tokens {
                     weekTokenCountSaturated = true
@@ -548,6 +562,7 @@ enum HistoryDashboardAggregator {
 
         guard !shouldCancel() else { return nil }
         return HistoryReport(
+            range: range,
             days: days,
             today: HistoryPeriodTotal(
                 tokens: todayTokens,

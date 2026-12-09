@@ -106,6 +106,36 @@ final class HistoryDashboardViewSnapshotTests: XCTestCase {
         XCTAssertGreaterThan(png.count, 20_000, "a real history screen renders far more than a blank bitmap")
     }
 
+    @MainActor
+    func testAllTimeHistoryRendersTheActivityCalendarAndOlderModelRows() throws {
+        let now = TestLocalInstant.date(2026, 10, 5, 12)
+        let history = Self.history(
+            daily: [(0, 96_700_000, 3.05), (-40, 578_100_000, 25.15)],
+            models: [(0, "recent-model", 96_700_000, 3.05), (-40, "older-model", 578_100_000, 25.15)],
+            estimates: []
+        )
+        let report = HistoryDashboardAggregator.report(.init(
+            enabledProviderIDs: ["claude"],
+            displayNameByProviderID: ["claude": "Claude"],
+            historyByProviderID: ["claude": history]
+        ), now: now, range: .allTime)
+        XCTAssertEqual(report.days.count, 2)
+        XCTAssertTrue(report.sections.first?.rows.contains(where: { $0.slug == "older-model" }) == true)
+        let view = HistoryDashboardContent(report: report)
+            .environment(\.colorScheme, .dark)
+            .frame(width: 320)
+            .background(Color(red: 0.09, green: 0.09, blue: 0.11))
+        let hosting = NSHostingView(rootView: view)
+        hosting.setFrameSize(hosting.fittingSize)
+        let rep = try XCTUnwrap(hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds))
+        hosting.cacheDisplay(in: hosting.bounds, to: rep)
+        let png = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+        XCTAssertGreaterThan(png.count, 12_000)
+        if let folder = ProcessInfo.processInfo.environment["QUOTABAR_REVIEW_IMAGE_DIR"] {
+            try png.write(to: URL(fileURLWithPath: folder).appendingPathComponent("usage-history-all-time.png"))
+        }
+    }
+
     /// The user-screenshot bug: the same lifetime dollars shown twice — hero plus the
     /// "At Public API Rates (Est.)" what-if card — when the fold is the estimate. When every
     /// contributing provider's fold cost is the public-rate estimate, the card must disappear

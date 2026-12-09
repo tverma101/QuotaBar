@@ -446,8 +446,7 @@ final class WidgetDataStore {
         // machine-local. Account changes clear plan/progress but keep local history.
         let retentionDate = now()
         let lifetimeDayKeys = UsageHistoryWindow.lifetimeDayKeys(through: retentionDate)
-        let detailDayKeys = UsageHistoryWindow.dayKeys(through: retentionDate)
-        cache.compactHistories(lifetimeDayKeys: lifetimeDayKeys, detailDayKeys: detailDayKeys)
+        cache.compactHistories(lifetimeDayKeys: lifetimeDayKeys)
         var loaded = cache.loadSnapshots(providerIDs: registry.providers.map(\.id))
         for cardID in Array(loaded.keys) where cache.hasStaleAccountStamp(
             providerID: cardID,
@@ -2119,14 +2118,10 @@ final class WidgetDataStore {
             ProviderAccountID.family(of: $0.id) == "claude"
         } > 1
         let lifetimeDayKeys = UsageHistoryWindow.lifetimeDayKeys(through: updatedAt)
-        let detailDayKeys = UsageHistoryWindow.dayKeys(through: updatedAt)
         for (providerID, descriptor) in registry.historyDescriptorsByProvider
         where descriptor.scope == .machineLocal && isProviderEnabled(providerID) {
             if let history = localSnapshots[providerID]?.usageHistory {
-                let exportHistory = history.retainingHistory(
-                    lifetimeDayKeys: lifetimeDayKeys,
-                    detailDayKeys: detailDayKeys
-                )
+                let exportHistory = history.retainingHistory(lifetimeDayKeys: lifetimeDayKeys)
                 if ProviderAccountID.family(of: providerID) == "claude" {
                     if let identity = providerIdentityKeys[providerID] {
                         identities[providerID] = identity.lowercased()

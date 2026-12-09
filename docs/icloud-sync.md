@@ -7,10 +7,9 @@ existing file after app preferences are reset or the app is reinstalled. There i
 pairing code, or separate account. QuotaBar resolves that ID only when sync is enabled, and reads it
 silently; while sync is off, it does not access the iCloud sync Keychain item.
 
-The file contains up to 10 years of daily tokens, spend, and public-rate estimates, plus 30 days of
-model totals and unknown-model names for sources that are local to one Mac: Claude, Codex, Grok, and
-OpenCode. Older per-model detail is omitted because the spend tiles and provider breakdowns show only
-the 30-day window. The file also includes Claude account and
+The file contains up to 10 years of daily tokens, spend, public-rate estimates, and model detail
+for sources that are local to one Mac: Claude, Codex, Grok, and OpenCode.
+The file also includes Claude account and
 organization identities when available, but never credentials, account limits, raw logs, or provider
 responses. Cursor's history is already account-wide, so it stays local and is never added across Macs.
 Disabling a provider immediately removes its peer contributions from the combined view and omits it from

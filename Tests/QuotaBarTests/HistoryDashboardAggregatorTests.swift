@@ -50,7 +50,8 @@ final class HistoryDashboardAggregatorTests: XCTestCase {
     private func makeReport(
         providers: [(id: String, name: String?, history: ProviderUsageHistory?)],
         now: Date? = nil,
-        estimatedCosts: [String: Bool] = [:]
+        estimatedCosts: [String: Bool] = [:],
+        range: HistoryDateRange = .recent
     ) -> HistoryReport {
         HistoryDashboardAggregator.report(
             .init(
@@ -66,7 +67,8 @@ final class HistoryDashboardAggregatorTests: XCTestCase {
                 estimatedCostByProviderID: estimatedCosts
             ),
             now: now ?? self.now,
-            calendar: calendar
+            calendar: calendar,
+            range: range
         )
     }
 
@@ -226,7 +228,7 @@ final class HistoryDashboardAggregatorTests: XCTestCase {
                       "a lifetime total with an older imputed day still needs the estimate marker")
     }
 
-    func testLifetimeCoverageSurvivesPruningOfThirtyDayModelDetails() {
+    func testAllTimeIncludesOlderModelDetailsWithoutChangingRecentTotals() {
         let oldDay = dayKey(offsetFromToday: -31)
         let history = ProviderUsageHistory(
             series: DailyUsageSeries(daily: [
@@ -244,10 +246,10 @@ final class HistoryDashboardAggregatorTests: XCTestCase {
             estimatedCostDays: [oldDay]
         )
         let retained = history.retainingHistory(through: now, calendar: calendar)
-        XCTAssertNil(retained.modelUsage?.daily.first(where: { $0.date == oldDay }))
-        XCTAssertNil(retained.unknownModelsByDay[oldDay])
-        XCTAssertEqual(retained.partialDays, [oldDay], "lifetime partial status must survive after 30-day detail expires")
-        XCTAssertEqual(retained.estimatedCostDays, [oldDay], "estimate provenance survives after 30-day detail expires")
+        XCTAssertNotNil(retained.modelUsage?.daily.first(where: { $0.date == oldDay }))
+        XCTAssertEqual(retained.unknownModelsByDay[oldDay], ["mystery-model"])
+        XCTAssertEqual(retained.partialDays, [oldDay])
+        XCTAssertEqual(retained.estimatedCostDays, [oldDay])
         XCTAssertEqual(retained.series.daily.first(where: { $0.date == oldDay })?.hasUnexplainedIncompleteCost, false)
         let report = makeReport(providers: [("claude", "Claude", retained)])
 
@@ -256,6 +258,12 @@ final class HistoryDashboardAggregatorTests: XCTestCase {
         XCTAssertEqual(report.lifetime.tokens, 300)
         XCTAssertEqual(report.lifetime.cost, 3, "lifetime keeps the known subtotal from incomplete days")
         XCTAssertTrue(report.lifetimeHasIncompleteCost)
+        let lifetime = makeReport(providers: [("claude", "Claude", retained)], range: .allTime)
+        XCTAssertEqual(lifetime.sections.first?.tokens, 300)
+        XCTAssertEqual(lifetime.sections.first?.rows.map(\.slug), ["known-model", "mystery-model"])
+        XCTAssertEqual(lifetime.last30, report.last30)
+        XCTAssertEqual(lifetime.last7, report.last7)
+        XCTAssertEqual(lifetime.days.map(\.date), [dayKey(offsetFromToday: 0), oldDay])
     }
 
     func testLifetimeAPIEstimateRemainsIncompleteAfterUnknownNamesAgeOut() {

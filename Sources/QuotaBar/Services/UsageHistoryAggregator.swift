@@ -39,7 +39,6 @@ enum UsageHistoryAggregator {
             }
         }
         let includedDays = UsageHistoryWindow.lifetimeDayKeys(through: now)
-        let detailedDays = UsageHistoryWindow.dayKeys(through: now)
         var result: [String: ProviderUsageHistory] = [:]
         for (providerID, histories) in inputs {
             let normalizedHistories = histories.map {
@@ -47,8 +46,7 @@ enum UsageHistoryAggregator {
             }
             result[providerID] = merge(
                 normalizedHistories,
-                includedDays: includedDays,
-                detailedDays: detailedDays
+                includedDays: includedDays
             )
         }
         return result
@@ -96,8 +94,7 @@ enum UsageHistoryAggregator {
 
     private static func merge(
         _ histories: [ProviderUsageHistory],
-        includedDays: Set<String>,
-        detailedDays: Set<String>
+        includedDays: Set<String>
     ) -> ProviderUsageHistory {
         var days: [String: (
             tokens: Int,
@@ -186,13 +183,13 @@ enum UsageHistoryAggregator {
             )
             estimatedCostDays.formUnion((history.estimatedCostDays ?? []).filter(includedDays.contains))
             partialDays.formUnion((history.partialDays ?? []).filter(includedDays.contains))
-            for day in history.modelUsage?.daily ?? [] where detailedDays.contains(day.date) {
+            for day in history.modelUsage?.daily ?? [] where includedDays.contains(day.date) {
                 for model in day.models {
                     models[day.date, default: [:]][model.model.lowercased(), default: ModelAccumulator()]
                         .add(model)
                 }
             }
-            for (day, names) in history.unknownModelsByDay where detailedDays.contains(day) {
+            for (day, names) in history.unknownModelsByDay where includedDays.contains(day) {
                 unknown[day, default: []].formUnion(names)
             }
         }

@@ -246,9 +246,9 @@ struct ProviderSnapshotCache {
     }
 
     /// Trim persisted usage history without treating the old provider values as freshly fetched.
-    /// Startup uses one bulk rewrite so years of stale model detail do not remain in the shared
+    /// Startup uses one bulk rewrite so detail older than the lifetime window does not remain in the shared
     /// UserDefaults blob or get re-decoded on every later launch.
-    func compactHistories(lifetimeDayKeys: Set<String>, detailDayKeys: Set<String>) {
+    func compactHistories(lifetimeDayKeys: Set<String>) {
         withPersistentStoreLock {
             // The app and CLI share one UserDefaults blob. Re-read it while holding the process lock
             // so compaction cannot erase a provider another process stored after our last read.
@@ -258,10 +258,7 @@ struct ProviderSnapshotCache {
                 guard var snapshot = payload.snapshots[providerID],
                       let history = snapshot.usageHistory
                 else { continue }
-                let compacted = history.retainingHistory(
-                    lifetimeDayKeys: lifetimeDayKeys,
-                    detailDayKeys: detailDayKeys
-                )
+                let compacted = history.retainingHistory(lifetimeDayKeys: lifetimeDayKeys)
                 guard compacted != history else { continue }
                 snapshot.usageHistory = compacted
                 payload.snapshots[providerID] = snapshot
