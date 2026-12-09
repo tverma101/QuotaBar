@@ -16,18 +16,13 @@ bash script/build_rust_core.sh
     cd Rust/quotabar-core
     printf '\n==> Rust unit tests\n'
     host_triple="$(rustc -vV | awk '/^host:/ {print $2}')"
-    cargo test --release --locked --target "$host_triple"
+    cargo test --release --locked --target-dir target --target "$host_triple"
 )
 
 jobs="${QUOTABAR_TEST_JOBS:-2}"
 if [[ ! "$jobs" =~ ^[1-9][0-9]*$ ]]; then
     printf 'QUOTABAR_TEST_JOBS must be a positive integer.\n' >&2
     exit 2
-fi
-
-if [[ ${1:-} == --build ]]; then
-    printf '\n==> Swift package build (jobs=%s)\n' "$jobs"
-    swift build -j "$jobs" --disable-index-store
 fi
 
 printf '\n==> CI workflow and coverage contracts\n'
@@ -40,13 +35,27 @@ printf '\n==> Python pricing and CI contract tests\n'
 python3 -m unittest discover -v -s Tests -p '*Tests.py'
 
 printf '\n==> Swift XCTest and Swift Testing suites (jobs=%s)\n' "$jobs"
-private_flags=()
+swift_flags=()
+if [[ ${QUOTABAR_CI_SWIFT_LINE_TABLES:-0} == 1 ]]; then
+    swift_flags+=(-Xswiftc -gline-tables-only)
+fi
 if [ "${QUOTABAR_LOCAL_FREEBUFF:-0}" = "1" ]; then
-    private_flags+=(-Xswiftc -DQUOTABAR_LOCAL_FREEBUFF -Xswiftc -DQUOTABAR_LOCAL_OPENCODE)
+    swift_flags+=(-Xswiftc -DQUOTABAR_LOCAL_FREEBUFF -Xswiftc -DQUOTABAR_LOCAL_OPENCODE)
 fi
 if [ "${QUOTABAR_LOCAL_FREEBUFF:-0}" = "1" ] || [ "${QUOTABAR_GOOGLE_PRIVATE_ACCESS:-0}" = "1" ]; then
-    private_flags+=(-Xswiftc -DQUOTABAR_GOOGLE_PRIVATE_ACCESS)
+    swift_flags+=(-Xswiftc -DQUOTABAR_GOOGLE_PRIVATE_ACCESS)
 fi
-swift test -j "$jobs" --disable-index-store ${private_flags[@]+"${private_flags[@]}"}
+swift test -j "$jobs" --disable-index-store ${swift_flags[@]+"${swift_flags[@]}"}
+
+if [[ ${1:-} == --build ]]; then
+    # SwiftPM builds both executable products as part of its test build graph.
+    bin_dir="$(swift build --show-bin-path)"
+    for product in QuotaBar quotabar-cli; do
+        if [[ ! -x "$bin_dir/$product" ]]; then
+            printf 'Swift test build did not produce %s.\n' "$product" >&2
+            exit 1
+        fi
+    done
+fi
 
 printf '\nAll QuotaBar test suites passed.\n'

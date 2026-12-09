@@ -10,13 +10,17 @@ From the repository root on macOS 15 or later:
 bash script/test_suites.sh --build
 ```
 
-`test_suites.sh` builds and tests the Rust core, checks the CI workflow, exercises the shell measurement driver using a fake `swift` executable, runs every `*Tests.py` unittest file, then runs the complete SwiftPM test set. Use `--build` to verify the app and CLI build before the tests. The Rust library and its tests use the same Cargo build directory. All tests run without provider credentials unless they are explicitly opted into live validation.
+`test_suites.sh` builds and tests the Rust core, checks the CI workflow, exercises the shell measurement driver using a fake `swift` executable, runs every `*Tests.py` unittest file, then runs the complete SwiftPM test set. Use `--build` to check that the SwiftPM test build produced both the app and CLI. The Rust library and its tests use the same Cargo build directory. All tests run without provider credentials unless they are explicitly opted into live validation.
 
 The default is two Swift build/test jobs, with indexing disabled to lower peak memory use on smaller Macs. Override concurrency with `QUOTABAR_TEST_JOBS=1 bash script/test_suites.sh` if needed. Lower concurrency reduces memory pressure; it does not fix a real compiler or assertion failure.
 
 ## macOS CI routing
 
 Pull requests whose entire diff is documentation, Markdown, Windows code, or the Windows CI workflow skip the macOS build and test job. Changes to macOS or shared inputs still run the full macOS suite. If CI cannot establish the comparison baseline, it falls back to running macOS rather than skipping it. Manual macOS dispatch and the dedicated benchmark branch remain available; Windows checks also run when either bundled pricing catalog used by that build changes, and cover the native Tauri library alongside the CLI and provider runtime. Windows CI also runs for shared Rust engine or update-feed workflow changes and for release tag pushes.
+
+macOS CI reuses compiled Rust dependencies from successful `main` runs. The Rust core and engine share one workspace lockfile, and CI builds each public and private configuration in its own directory. Standard CI keeps Rust optimization enabled with a faster link profile and generates Swift line tables for crash locations. Select **performance** on a manual CI run to measure synthetic accounting with the production Rust profile. The existing benchmark branch uses the same profile.
+
+`bun run test` in `windows/` runs both test projects. App tests use jsdom, and provider and script tests use Node without browser setup. Both projects contribute to `bun run test:coverage`. Windows CI builds and smoke-tests the installer on pull requests with the faster optimized Rust profile. Release tags and manual installer runs use the distribution profile.
 
 ## Headless panel tests
 

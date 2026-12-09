@@ -54,9 +54,25 @@ export default defineConfig(async () => ({
       VITE_UPDATER_IN_DEV: "true",
     },
     testTimeout: 15_000,
-    environment: "jsdom",
-    setupFiles: ["./src/test/setup.ts"],
-    include: ["src/**/*.test.{ts,tsx}", "plugins/**/*.test.js", "scripts/**/*.test.mjs"],
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: "app",
+          environment: "jsdom",
+          setupFiles: ["./src/test/setup.ts"],
+          include: ["src/**/*.test.{ts,tsx}"],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: "providers-and-scripts",
+          environment: "node",
+          include: ["plugins/**/*.test.js", "scripts/**/*.test.mjs"],
+        },
+      },
+    ],
     exclude: ["**/node_modules/**", "**/src-tauri/target/**", "**/target/**"],
     clearMocks: true,
     mockReset: true,

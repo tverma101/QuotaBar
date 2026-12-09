@@ -20,6 +20,10 @@ failed=0
 unset QUOTABAR_GOOGLE_PRIVATE_ACCESS RELEASE QUOTABAR_RUST_UNIVERSAL QUOTABAR_RUST_TARGET
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
 host_triple="$(rustc -vV | awk '/^host:/ {print $2}')" || exit 1
+swift_flags=(-Xswiftc -DQUOTABAR_GOOGLE_PRIVATE_ACCESS)
+if [[ ${QUOTABAR_CI_SWIFT_LINE_TABLES:-0} == 1 ]]; then
+    swift_flags+=(-Xswiftc -gline-tables-only)
+fi
 
 stage() {
     local label="$1"
@@ -64,7 +68,7 @@ stage "Core formatting" cargo fmt --manifest-path Rust/quotabar-core/Cargo.toml 
 stage "Public engine tests" cargo test --release --locked --manifest-path "$engine" --target-dir "$public_target" --target "$host_triple"
 stage "Private Google engine tests" cargo test --release --locked --manifest-path "$engine" --target-dir "$private_target" --target "$host_triple" --features google-private-access
 stage "Private Google archive" env QUOTABAR_GOOGLE_PRIVATE_ACCESS=1 bash script/build_rust_core.sh
-stage "Private Google Swift products" env QUOTABAR_GOOGLE_PRIVATE_ACCESS=1 swift build -j "$jobs" --disable-index-store --scratch-path .build/private-google -Xswiftc -DQUOTABAR_GOOGLE_PRIVATE_ACCESS
+stage "Private Google Swift products" env QUOTABAR_GOOGLE_PRIVATE_ACCESS=1 swift build -j "$jobs" --disable-index-store --scratch-path .build/private-google "${swift_flags[@]}"
 if [[ $# -eq 0 ]]; then
     stage "Public archive, C ABI, Swift products and test suites" bash script/test_suites.sh --build
 fi

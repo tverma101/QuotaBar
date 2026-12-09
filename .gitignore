@@ -35,5 +35,6 @@ appcast.xml
 .cursor/
 Rust/quotabar-core/target/
 Rust/quotabar-engine/target/
+Rust/target/
 __pycache__/
 .zcode/
