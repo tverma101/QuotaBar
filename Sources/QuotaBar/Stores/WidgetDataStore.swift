@@ -255,7 +255,8 @@ final class WidgetDataStore {
         let category: ErrorCategory?
     }
 
-    private var activeBatches: [RefreshBatchKey: Task<Void, Never>] = [:]
+    private var activeBatches: [RefreshBatchKey: Task<[String: RefreshOutcome], Never>] = [:]
+    @ObservationIgnored var schedulesHistorySeparately = false
     /// Publication ownership is per provider. The Keychain gate retains a global action identity for
     /// prompt safety, but a targeted refresh must not invalidate unrelated cards in an older full pass.
     @ObservationIgnored private var providerRequestGenerations: [String: UInt64] = [:]
@@ -480,6 +481,19 @@ final class WidgetDataStore {
         vmBoxHistoryTask?.cancel()
     }
 
+    /// The first launch with accounting admission control can infer a recent pass from local
+    /// cached history. Peer history and meter-only refreshes do not seed the budget.
+    var latestLocalHistoryRefreshAt: Date? {
+        localSnapshots.values.compactMap { snapshot in
+            guard snapshot.usageHistory != nil, isProviderEnabled(snapshot.providerID) else { return nil }
+            return snapshot.historyRefreshedAt ?? snapshot.refreshedAt
+        }.max()
+    }
+
+    var enabledHistoryScanProviderIDs: Set<String> {
+        Set(registry.historyDescriptorsByProvider.keys.filter(isProviderEnabled))
+    }
+
     /// An external background refresh can append or replace local usage data for any provider with
     /// a history descriptor. Drop those providers' session freshness so the next ordinary refresh
     /// recomputes their local history while unrelated cards continue to use their cache.
@@ -532,7 +546,6 @@ final class WidgetDataStore {
     /// flight. A caller arriving while an identical batch runs now joins it, which yields the same
     /// result because the batch refreshes the same provider set.
     ///
-    ///
     /// A caller with a *different* force/cache/scope tuple is deliberately not joined: a forced caller
     /// must not be handed a menu-bar-scoped pass, and a scheduled history fold must not join a batch
     /// that is allowed to reuse its cached snapshot.
@@ -543,6 +556,22 @@ final class WidgetDataStore {
         maxConcurrentProviders: Int? = nil,
         onlyProviderIDs: Set<String>? = nil
     ) async {
+        _ = await refreshAllWithOutcomes(
+            force: force,
+            bypassSnapshotCache: bypassSnapshotCache,
+            bypassFailureBackoff: bypassFailureBackoff,
+            maxConcurrentProviders: maxConcurrentProviders,
+            onlyProviderIDs: onlyProviderIDs
+        )
+    }
+
+    func refreshAllWithOutcomes(
+        force: Bool = false,
+        bypassSnapshotCache: Bool = false,
+        bypassFailureBackoff: Bool = false,
+        maxConcurrentProviders: Int? = nil,
+        onlyProviderIDs: Set<String>? = nil
+    ) async -> [String: RefreshOutcome] {
         let scope = ProviderRefreshContext.scope
         let batchKey = RefreshBatchKey(
             force: force,
@@ -557,13 +586,12 @@ final class WidgetDataStore {
             AppLog.debug(.refresh, "batch join (force=\(force), bypassCache=\(bypassSnapshotCache) already in flight)")
             // A joiner owns only its wait. Canceling it must not cancel the shared batch that the
             // original caller and other joiners still rely on.
-            await active.value
-            return
+            return await active.value
         }
         let batchID = UUID()
-        let task = Task { [weak self] in
-            guard let self else { return }
-            await self.runBatch(
+        let task = Task { [weak self] () -> [String: RefreshOutcome] in
+            guard let self else { return [:] }
+            return await self.runBatch(
                 batchID: batchID,
                 force: force,
                 bypassSnapshotCache: bypassSnapshotCache,
@@ -573,7 +601,7 @@ final class WidgetDataStore {
             )
         }
         activeBatches[batchKey] = task
-        await withTaskCancellationHandler {
+        let outcomes = await withTaskCancellationHandler {
             await task.value
         } onCancel: { [weak self] in
             task.cancel()
@@ -586,6 +614,7 @@ final class WidgetDataStore {
         // would have joined instead of starting a second. Removing a *different* key's entry here is
         // exactly the bug this map replaced, so the key is all that is needed.
         activeBatches[batchKey] = nil
+        return outcomes
     }
 
     /// Log/batch-key label per scope. Distinct keys matter: a `.localAccounting` batch in flight
@@ -610,7 +639,7 @@ final class WidgetDataStore {
         bypassFailureBackoff: Bool,
         maxConcurrentProviders: Int?,
         onlyProviderIDs: Set<String>? = nil
-    ) async {
+    ) async -> [String: RefreshOutcome] {
         // `Task {}` from MainActor context inherits the isolation (a task-group child can't capture
         // the non-Sendable store), so fire one task per provider in bounded groups, then await them all.
         let enabledIDs = registry.providers.map(\.id).filter { isProviderEnabled($0) }
@@ -627,18 +656,23 @@ final class WidgetDataStore {
         // history exporters). Pure-API providers such as OpenRouter have no local fold;
         // suppressing their quota fetch would just re-stamp an unchanged snapshot, and running
         // them here would double the API calls phase 1 already made.
+        let separatesScheduledHistory = schedulesHistorySeparately && ProviderRefreshContext.manualActionID == nil
         if ProviderRefreshContext.scope == .panelAccounting {
             providerIDs = providerIDs.filter {
                 registry.historyDescriptorsByProvider[$0] != nil
-                    && providersByID[$0]?.panelMetersRefreshIncludesHistory != true
+                    && (onlyProviderIDs != nil || separatesScheduledHistory
+                        || providersByID[$0]?.panelMetersRefreshIncludesHistory != true)
             }
+        }
+        if ProviderRefreshContext.scope.skipsLocalAccounting, !force, separatesScheduledHistory {
+            providerIDs.removeAll { providersByID[$0]?.panelMetersRefreshIncludesHistory == true }
         }
         if let onlyProviderIDs {
             providerIDs = providerIDs.filter { onlyProviderIDs.contains($0) }
         }
         if providerIDs.isEmpty {
             AppLog.info(.refresh, "batch skip (0 providers for scope=\(Self.batchScopeLabel(ProviderRefreshContext.scope)), force=\(force))")
-            return
+            return [:]
         }
         // Capture request ownership before starting any provider task. A newer manual request can then
         // invalidate only the cards it actually covers, even while it waits for their current pass.
@@ -742,7 +776,7 @@ final class WidgetDataStore {
         }
         let startingHistoryRevision = localHistoryRevision
         var concurrency = max(1, maxConcurrentProviders ?? providerIDs.count)
-        var outcomes: [RefreshOutcome] = []
+        var outcomes: [String: RefreshOutcome] = [:]
         outcomes.reserveCapacity(providerIDs.count)
         var attemptedLiveQuota = false
         var pendingProviderIDs = providerIDs
@@ -816,7 +850,7 @@ final class WidgetDataStore {
             }
             for (providerID, taskID, task) in tasks {
                 let outcome = await task.value
-                outcomes.append(outcome)
+                outcomes[providerID] = outcome
                 if !ProviderRefreshContext.scope.suppressesLiveQuota,
                    providersByID[providerID]?.panelMetersRefreshIncludesHistory != true,
                    outcome == .refreshed || outcome == .failed
@@ -830,11 +864,11 @@ final class WidgetDataStore {
         let durationMs = durationMilliseconds(since: start)
         // Count THIS batch's actual outcomes, not the long-lived `providerErrors` map (which persists
         // across passes, so reading it would miscount cache hits and stale earlier failures).
-        let refreshed = outcomes.count { $0 == .refreshed }
-        let failed = outcomes.count { $0 == .failed }
-        let cached = outcomes.count { $0 == .cacheHit }
-        let backedOff = outcomes.count { $0 == .backedOff }
-        let inFlight = outcomes.count { $0 == .inFlight }
+        let refreshed = outcomes.values.count { $0 == .refreshed }
+        let failed = outcomes.values.count { $0 == .failed }
+        let cached = outcomes.values.count { $0 == .cacheHit }
+        let backedOff = outcomes.values.count { $0 == .backedOff }
+        let inFlight = outcomes.values.count { $0 == .inFlight }
         // Fold-only and cache-hit batches do not advance the quota timer or the popover countdown.
         // In particular, a meter pass just before TTL expiry must
         // not buy another full interval without making a live quota attempt.
@@ -844,6 +878,7 @@ final class WidgetDataStore {
         }
         if localHistoryRevision != startingHistoryRevision { onLocalHistoryChanged?() }
         AppLog.info(.refresh, "batch end (\(durationMs)ms, \(refreshed) ok / \(failed) failed / \(cached) cached / \(backedOff) backed off / \(inFlight) deferred)")
+        return outcomes
     }
 
     /// Evaluate every visible, enabled metric for a quota pace milestone and post a notification for any
@@ -1422,15 +1457,17 @@ final class WidgetDataStore {
                 AppLog.debug(.refresh, "overlapping independent quota and accounting work for \(providerID)")
             } else if !force {
                 AppLog.debug(.refresh, "cache skip \(providerID) (already in flight)")
-                deferredRefreshRequests[providerID, default: []].insert(DeferredRefreshRequest(
-                    providerID: providerID,
-                    scope: ProviderRefreshContext.scope,
-                    bypassSnapshotCache: bypassSnapshotCache,
-                    bypassFailureBackoff: bypassFailureBackoff,
-                    requestGeneration: requestGeneration,
-                    manualActionID: ProviderRefreshContext.manualActionID,
-                    credentialInteractionGate: ProviderRefreshContext.credentialInteractionGate
-                ))
+                if !ProviderRefreshContext.handlesAccountingRetryExternally {
+                    deferredRefreshRequests[providerID, default: []].insert(DeferredRefreshRequest(
+                        providerID: providerID,
+                        scope: ProviderRefreshContext.scope,
+                        bypassSnapshotCache: bypassSnapshotCache,
+                        bypassFailureBackoff: bypassFailureBackoff,
+                        requestGeneration: requestGeneration,
+                        manualActionID: ProviderRefreshContext.manualActionID,
+                        credentialInteractionGate: ProviderRefreshContext.credentialInteractionGate
+                    ))
+                }
                 return .inFlight
             } else {
                 AppLog.debug(.refresh, "force wait \(providerID) (already in flight)")
@@ -1525,7 +1562,8 @@ final class WidgetDataStore {
             let currentIdentityKey = providerIdentityKeys[providerID]
             if requestOrder < lastIdentityOrder, currentIdentityKey != identityKey {
                 AppLog.debug(.cache, "discarding stale account result for \(providerID)")
-                if !ProviderRefreshContext.scope.skipsLocalAccounting,
+                if !ProviderRefreshContext.handlesAccountingRetryExternally,
+                   !ProviderRefreshContext.scope.skipsLocalAccounting,
                    registry.historyDescriptorsByProvider[providerID] != nil
                 {
                     deferredRefreshRequests[providerID, default: []].insert(DeferredRefreshRequest(
@@ -2575,9 +2613,11 @@ final class WidgetDataStore {
         snapshot: ProviderSnapshot?
     ) -> MetricLine? {
         guard let snapshot else { return nil }
-        if let label = selection.legacyLineLabel { return snapshot.line(label: label) }
+        guard let window = spendHistoryWindow(selection: selection, snapshot: snapshot) else {
+            return selection.legacyLineLabel.flatMap { snapshot.line(label: $0) }
+        }
         guard let history = snapshot.usageHistory else { return nil }
-        let days = selection.dayKeys(through: now())
+        let days = selection.dayKeys(through: window.day, calendar: window.calendar)
         if let cached = spendWindowCache[descriptor.id], cached.days == days, cached.history == history {
             return cached.line
         }
@@ -2597,6 +2637,17 @@ final class WidgetDataStore {
         )
         spendWindowCache[descriptor.id] = SpendWindowCacheEntry(history: history, days: days, line: line)
         return line
+    }
+
+    private func spendHistoryWindow(
+        selection: SpendPeriodSettings.Selection, snapshot: ProviderSnapshot?
+    ) -> (day: Date, calendar: Calendar)? {
+        guard let snapshot, snapshot.usageHistory != nil else { return nil }
+        let calendar = Calendar.current
+        let window = (day: calendar.startOfDay(for: now()), calendar: calendar)
+        let stamp = snapshot.historyRefreshedAt ?? snapshot.refreshedAt
+        return selection.legacyLineLabel == nil || !window.calendar.isDate(stamp, inSameDayAs: window.day)
+            ? window : nil
     }
 
     /// The retained local history of providers the user has turned off, keyed by provider ID — the
@@ -2645,18 +2696,26 @@ final class WidgetDataStore {
     /// carried history, and a fresh history fold must not make carried quota appear current.
     func stalenessHint(for providerID: String) -> StalenessHint? {
         guard let snapshot = snapshots[providerID] else { return nil }
-        var stamps = [snapshot.refreshedAt]
+        let quotaThreshold = renderedStalenessThreshold ?? Self.stalenessThreshold
+        var domains: [(stamp: Date, threshold: TimeInterval)] = []
         if Self.hasQuotaProgress(snapshot.lines) {
-            stamps.append(snapshot.quotaRefreshedAt ?? snapshot.refreshedAt)
+            domains.append((snapshot.quotaRefreshedAt ?? snapshot.refreshedAt, quotaThreshold))
         }
         if snapshot.usageHistory != nil {
-            stamps.append(snapshot.historyRefreshedAt ?? snapshot.refreshedAt)
+            // Allow a normal maintenance fold time to complete before flagging its history.
+            let threshold = RefreshSetting.backgroundHistoryInterval + RefreshSetting.interval
+            domains.append((snapshot.historyRefreshedAt ?? snapshot.refreshedAt, threshold))
         }
-        let age = now().timeIntervalSince(stamps.min() ?? snapshot.refreshedAt)
-        guard age >= (renderedStalenessThreshold ?? Self.stalenessThreshold),
-              let duration = Formatters.compactDuration(age) else {
-            return nil
+        if domains.isEmpty {
+            domains.append((snapshot.refreshedAt, quotaThreshold))
         }
+        let currentTime = now()
+        let oldestOverdueAge = domains.lazy
+            .map { (age: currentTime.timeIntervalSince($0.stamp), threshold: $0.threshold) }
+            .filter { $0.age >= $0.threshold }
+            .map { $0.age }
+            .max()
+        guard let oldestOverdueAge, let duration = Formatters.compactDuration(oldestOverdueAge) else { return nil }
         return StalenessHint(label: "Outdated", tooltip: "Last updated \(duration) ago")
     }
 

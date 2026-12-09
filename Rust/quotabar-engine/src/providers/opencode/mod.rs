@@ -7,6 +7,7 @@
 pub mod auth;
 pub mod client;
 pub mod mapper;
+mod native_fold;
 pub mod scanner;
 
 #[cfg(test)]

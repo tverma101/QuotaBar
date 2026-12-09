@@ -29,6 +29,31 @@ card, so existing usage keeps working unchanged as multi-account support arrives
 contains every matched provider; an ID that names nothing exits with an error. There is no aliasing
 or account-picking logic.
 
+## History scan mode and queue
+
+```sh
+quotabar scan mode                     # print the current mode
+quotabar scan mode on-demand           # scan history only when requested
+quotabar scan mode automatic           # restore scheduled history scans
+quotabar scan enqueue                  # scan all enabled providers with history
+quotabar scan enqueue codex            # scan enabled Codex accounts
+quotabar scan status                   # inspect queued jobs, retry times, and unreadable entries
+quotabar scan retry <request-id>        # make a failed request eligible again
+```
+
+Mode and queue changes persist across relaunches. On-demand mode keeps live quota checks running
+and pauses recurring history, including the local history scans used for iCloud. The signed menu-bar
+app runs the queued scans in the background, one request at a time. The CLI can queue a scan while
+the app is closed. For an immediate one-shot refresh, use `quotabar <provider> --force`.
+
+A provider or account ID that isn't available yet stays queued until QuotaBar knows and enables it.
+One damaged or newer-format request file does not prevent the rest of the queue from running.
+`scan status` reports those files and QuotaBar leaves their contents intact. An interrupted claim
+becomes eligible five minutes after it started. If a request only partially succeeds, subsequent
+attempts only scan the remaining providers. Failures retry after 15 minutes and then after one hour.
+After three failures the job stays queued for an explicit retry. A successful request leaves the
+queue. Worker errors preserve each affected provider's last good history.
+
 ## Install on `PATH`
 
 In QuotaBar, open **Settings → Command Line** and click **Install…**. After the standard macOS

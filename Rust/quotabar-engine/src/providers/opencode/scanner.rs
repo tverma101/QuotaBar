@@ -7,6 +7,7 @@
 //! the same account usage the provider card does.
 
 use super::mapper::{compute_windows, GoWindows};
+use super::native_fold::{database_revision, DatabaseRevision, FoldCheckpoint, NativeFold};
 use crate::accounting::{
     day_key, DailyUsageAccumulator, LogUsageScan, RowOptions, UsageHistoryWindow,
 };
@@ -15,6 +16,7 @@ use crate::host;
 use crate::model::ModelUsageEntry;
 use crate::pricing::{ModelPricing, TokenBreakdown};
 use crate::qlog;
+use crate::scan::ScanStore;
 use crate::sqlite;
 use chrono::TimeZone;
 #[cfg(test)]
@@ -218,120 +220,39 @@ pub fn scan(
         return Err(ScanError::Cancelled);
     }
     let since = since_date(days_back, now);
-    let cutoff_ms = (since * 1000.0).floor() as i64;
     let maximum_timestamp = now + MAX_FUTURE_SECS;
-    let mut row_sets: Vec<Arc<Vec<Row>>> = Vec::new();
-    let mut anchor_ms: Option<f64> = None;
-    let mut failures = Vec::new();
-    for path in database_paths {
-        if cancel.is_cancelled() {
-            return Err(ScanError::Cancelled);
-        }
-        let signature = crate::sqlite::source_signature(path);
-        let cached = database_cache()
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .get(path)
-            .filter(|entry| entry.cutoff_ms == cutoff_ms && entry.signature == signature)
-            .map(|entry| (entry.rows.clone(), entry.anchor_ms));
-        if let Some((rows, cached_anchor)) = cached {
-            if let Some(value) = cached_anchor.filter(|value| value.is_finite()) {
-                anchor_ms = Some(anchor_ms.map_or(value, |existing| existing.min(value)));
-            }
-            row_sets.push(rows);
-            continue;
-        }
-        let schema = match detect_schema(path) {
-            Ok(schema) => schema,
-            Err(error) => {
-                failures.push(format!("{}: {error}", path.display()));
-                continue;
-            }
-        };
-        let parsed = match query_rows(path, schema, since) {
-            Ok(parsed) => parsed,
-            Err(error) => {
-                failures.push(format!("{}: {error}", path.display()));
-                continue;
-            }
-        };
-        if cancel.is_cancelled() {
-            return Err(ScanError::Cancelled);
-        }
-        let anchor = query_anchor(path, schema);
-        let cacheable = anchor.is_ok();
-        let anchor = anchor.unwrap_or_else(|error| {
-            let gate = format!("opencode.anchor.{}", path.display());
-            host::diagnostic_gate::log_once(&gate, || {
-                qlog!(
-                    Warn,
-                    host::plugin_tag("opencode"),
-                    "anchor query failed for {}: {error} — monthly window falls back to calendar month",
-                    path.display()
-                );
-            });
-            None
-        });
-        if let Some(value) = anchor.filter(|value| value.is_finite()) {
-            anchor_ms = Some(anchor_ms.map_or(value, |existing| existing.min(value)));
-        }
-        let rows = Arc::new(parsed);
-        if cacheable {
-            let mut cache = database_cache()
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            if cache.len() >= 8 && !cache.contains_key(path) {
-                cache.clear();
-            }
-            cache.insert(
-                path.clone(),
-                CachedDatabase {
-                    signature,
-                    cutoff_ms,
-                    rows: rows.clone(),
-                    anchor_ms: anchor,
-                },
-            );
-        }
-        row_sets.push(rows);
-    }
-    if !failures.is_empty() {
-        for failure in &failures {
-            qlog!(
-                Warn,
-                host::plugin_tag("opencode"),
-                "usage query failed: {failure}"
-            );
-        }
-        return Err(ScanError::DatabaseUnreadable);
-    }
-    if cancel.is_cancelled() {
-        return Err(ScanError::Cancelled);
-    }
     let tile_since = since_date(UsageHistoryWindow::PREVIOUS_DAYS, now);
-    let rates = effective_rates(row_sets.iter().flat_map(|rows| rows.iter()), tile_since);
-    let mut accumulator = DailyUsageAccumulator::new();
-    let mut go_costs = Vec::new();
-    for row in row_sets.iter().flat_map(|rows| rows.iter()) {
-        if row.ms / 1000.0 < since {
-            continue;
-        }
-        accumulator.add_with(
-            &row.day,
-            row.tokens,
-            row.cost,
-            &row.model,
-            RowOptions {
-                token_count_saturated: row.saturated,
-                ..RowOptions::default()
-            },
-        );
-        if row.provider.as_ref() == GO_PROVIDER_ID {
-            if let Some(cost) = row.cost {
-                go_costs.push((row.ms, cost));
+    let checkpoint = (!database_paths.is_empty())
+        .then(|| FoldCheckpoint::new(database_paths, since, tile_since, now))
+        .flatten();
+    let store = (!cfg!(test) && checkpoint.is_some()).then(ScanStore::shared);
+    let cached = checkpoint
+        .as_ref()
+        .zip(store.as_ref())
+        .and_then(|(checkpoint, store)| checkpoint.load(store));
+    let native = match cached {
+        Some(native) => native,
+        None => {
+            let (fold, cacheable) = fold_native(database_paths, since, tile_since, cancel)?;
+            if let Some((checkpoint, store)) = checkpoint
+                .zip(store)
+                .filter(|_| cacheable && !cancel.is_cancelled())
+            {
+                checkpoint.save_if_current(
+                    FoldCheckpoint::new(database_paths, since, tile_since, now),
+                    &fold,
+                    &store,
+                );
             }
+            fold
         }
-    }
+    };
+    let NativeFold {
+        accumulator,
+        rates,
+        go_costs,
+        anchor_ms,
+    } = native;
     let mut state = FoldState {
         since,
         max_timestamp: maximum_timestamp,
@@ -375,6 +296,139 @@ pub fn scan(
         includes_estimated_cost: state.estimated,
         partial_days: state.partial_days,
     }))
+}
+
+fn fold_native(
+    database_paths: &[PathBuf],
+    since: f64,
+    tile_since: f64,
+    cancel: &CancelToken,
+) -> Result<(NativeFold, bool), ScanError> {
+    let cutoff_ms = (since * 1000.0).floor() as i64;
+    let mut row_sets: Vec<Arc<Vec<Row>>> = Vec::new();
+    let mut anchor_ms: Option<f64> = None;
+    let mut failures = Vec::new();
+    let mut all_anchors_verified = true;
+    for path in database_paths {
+        if cancel.is_cancelled() {
+            return Err(ScanError::Cancelled);
+        }
+        let signature = database_revision(path);
+        let cached = database_cache()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(path)
+            .filter(|entry| entry.cutoff_ms == cutoff_ms && Some(entry.signature) == signature)
+            .map(|entry| (entry.rows.clone(), entry.anchor_ms));
+        if let Some((rows, cached_anchor)) = cached {
+            if let Some(value) = cached_anchor.filter(|value| value.is_finite()) {
+                anchor_ms = Some(anchor_ms.map_or(value, |existing| existing.min(value)));
+            }
+            row_sets.push(rows);
+            continue;
+        }
+        let schema = match detect_schema(path) {
+            Ok(schema) => schema,
+            Err(error) => {
+                failures.push(format!("{}: {error}", path.display()));
+                continue;
+            }
+        };
+        let parsed = match query_rows(path, schema, since) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                failures.push(format!("{}: {error}", path.display()));
+                continue;
+            }
+        };
+        if cancel.is_cancelled() {
+            return Err(ScanError::Cancelled);
+        }
+        let anchor = query_anchor(path, schema);
+        let cacheable = anchor.is_ok();
+        all_anchors_verified &= cacheable;
+        let anchor = anchor.unwrap_or_else(|error| {
+            let gate = format!("opencode.anchor.{}", path.display());
+            host::diagnostic_gate::log_once(&gate, || {
+                qlog!(
+                    Warn,
+                    host::plugin_tag("opencode"),
+                    "anchor query failed for {}: {error} — monthly window falls back to calendar month",
+                    path.display()
+                );
+            });
+            None
+        });
+        if let Some(value) = anchor.filter(|value| value.is_finite()) {
+            anchor_ms = Some(anchor_ms.map_or(value, |existing| existing.min(value)));
+        }
+        let rows = Arc::new(parsed);
+        if let Some(signature) =
+            signature.filter(|signature| cacheable && Some(*signature) == database_revision(path))
+        {
+            let mut cache = database_cache()
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if cache.len() >= 8 && !cache.contains_key(path) {
+                cache.clear();
+            }
+            cache.insert(
+                path.clone(),
+                CachedDatabase {
+                    signature,
+                    cutoff_ms,
+                    rows: rows.clone(),
+                    anchor_ms: anchor,
+                },
+            );
+        }
+        row_sets.push(rows);
+    }
+    if !failures.is_empty() {
+        for failure in &failures {
+            qlog!(
+                Warn,
+                host::plugin_tag("opencode"),
+                "usage query failed: {failure}"
+            );
+        }
+        return Err(ScanError::DatabaseUnreadable);
+    }
+    if cancel.is_cancelled() {
+        return Err(ScanError::Cancelled);
+    }
+    let rates = effective_rates(row_sets.iter().flat_map(|rows| rows.iter()), tile_since);
+    let mut accumulator = DailyUsageAccumulator::new();
+    let mut go_costs = Vec::new();
+    for row in row_sets.iter().flat_map(|rows| rows.iter()) {
+        if row.ms / 1000.0 < since {
+            continue;
+        }
+        accumulator.add_with(
+            &row.day,
+            row.tokens,
+            row.cost,
+            &row.model,
+            RowOptions {
+                token_count_saturated: row.saturated,
+                ..RowOptions::default()
+            },
+        );
+        if row.provider.as_ref() == GO_PROVIDER_ID {
+            if let Some(cost) = row.cost {
+                go_costs.push((row.ms, cost));
+            }
+        }
+    }
+    Ok((
+        NativeFold {
+            accumulator,
+            rates,
+            go_costs,
+            anchor_ms,
+        },
+        all_anchors_verified,
+    ))
 }
 
 fn since_date(days_back: usize, now: f64) -> f64 {
@@ -485,7 +539,7 @@ fn detect_schema(path: &Path) -> Result<Schema, String> {
 }
 
 struct CachedDatabase {
-    signature: crate::sqlite::SourceSignature,
+    signature: DatabaseRevision,
     cutoff_ms: i64,
     rows: Arc<Vec<Row>>,
     anchor_ms: Option<f64>,

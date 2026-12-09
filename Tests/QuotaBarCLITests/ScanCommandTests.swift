@@ -1,0 +1,23 @@
+import Foundation
+import XCTest
+@testable import QuotaBarCLI
+
+final class ScanCommandTests: XCTestCase {
+    func testModesAndStatus() throws {
+        XCTAssertEqual(try ScanCommand.parse(["mode"]), .mode(nil))
+        XCTAssertEqual(try ScanCommand.parse(["mode", "automatic"]), .mode(.automatic))
+        XCTAssertEqual(try ScanCommand.parse(["mode", "on-demand"]), .mode(.onDemand))
+        XCTAssertEqual(try ScanCommand.parse(["status"]), .status)
+        XCTAssertThrowsError(try ScanCommand.parse(["mode", "every-minute"]))
+    }
+
+    func testFutureProviderIDsAndRetryIDs() throws {
+        let id = UUID()
+        XCTAssertEqual(try ScanCommand.parse(["enqueue"]), .enqueue(nil))
+        XCTAssertEqual(try ScanCommand.parse(["enqueue", "Future-account"]), .enqueue("future-account"))
+        XCTAssertEqual(try ScanCommand.parse(["retry", id.uuidString]), .retry(id))
+        for input in [["enqueue", "--force"], ["enqueue", "two providers"], ["retry", "unparseable"]] {
+            XCTAssertThrowsError(try ScanCommand.parse(input))
+        }
+    }
+}

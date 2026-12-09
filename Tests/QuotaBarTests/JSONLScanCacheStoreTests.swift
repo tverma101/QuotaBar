@@ -165,6 +165,25 @@ final class JSONLScanCacheStoreTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: identityDirectory.path))
     }
 
+    func testIdleMaintenanceDoesNotEnumerateAndPruneAgainUntilNextDay() async throws {
+        let persistence = makePersistence()
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let firstWriter = JSONLScanCacheWriter()
+        await firstWriter.pruneStaleIdentitiesIfDue(persistence: persistence, now: now)
+
+        let stale = JSONLScanCachePaths.identityDirectory(persistence: persistence, identity: "old")
+        try FileManager.default.createDirectory(at: stale, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes(
+            [.modificationDate: now.addingTimeInterval(-JSONLScanCachePaths.staleIdentityRetention - 60)],
+            ofItemAtPath: stale.path
+        )
+        let nextWriter = JSONLScanCacheWriter()
+        await nextWriter.pruneStaleIdentitiesIfDue(persistence: persistence, now: now.addingTimeInterval(300))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stale.path))
+        await nextWriter.pruneStaleIdentitiesIfDue(persistence: persistence, now: now.addingTimeInterval(86_400))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stale.path))
+    }
+
     func testFreshScannerCanPersistAfterAnotherScannerHasWrittenRepeatedly() async throws {
         let sourceURL = base.appendingPathComponent("usage.jsonl")
         let persistence = makePersistence(writeDebounce: .milliseconds(1))

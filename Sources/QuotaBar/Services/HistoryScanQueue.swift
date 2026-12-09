@@ -1,0 +1,238 @@
+import Darwin
+import Foundation
+
+/// One atomic file per request. Unknown or damaged entries stay on disk and cannot prevent
+/// other jobs from running. App and CLI transactions take the same cross-process file lock.
+public struct HistoryScanQueue: Sendable {
+    public enum Mode: String, Codable, Sendable {
+        case automatic
+        case onDemand = "on-demand"
+    }
+
+    public struct Job: Codable, Sendable {
+        var version = 1
+        public var id = UUID()
+        public let providerID: String?
+        public let requestedAt: Date
+        var attempt: UUID?
+        var remainingIDs: Set<String>?
+        public var failures = 0
+        public var nextAttemptAt: Date?
+    }
+
+    public struct Status: Encodable, Sendable {
+        public let mode: Mode
+        public let jobs: [Job]
+        public let unreadableEntries: [String]
+    }
+
+    struct Claim: Sendable {
+        let id: UUID
+        let attempt: UUID
+        let providerIDs: Set<String>
+    }
+
+    static let localChange = Notification.Name("QuotaBar.HistoryScanQueueChanged")
+    private static let distributedChange = Notification.Name("com.quotabar.history-scan-queue-changed")
+    private static let retryLimit = 3
+    private static let interruptedDelay: TimeInterval = 5 * 60
+
+    private let directory: URL
+
+    public init() {
+        self.init(directory: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("QuotaBar/history-scan-queue", isDirectory: true))
+    }
+
+    init(directory: URL) {
+        self.directory = directory
+    }
+
+    public func mode() throws -> Mode {
+        let url = directory.appendingPathComponent("mode")
+        do {
+            guard let mode = Mode(rawValue: try String(contentsOf: url, encoding: .utf8)) else {
+                throw QueueError.unsupportedMode
+            }
+            return mode
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return .automatic
+        }
+    }
+
+    public func setMode(_ mode: Mode) throws {
+        try transaction { try Data(mode.rawValue.utf8).write(to: directory.appendingPathComponent("mode"), options: .atomic) }
+        Self.signal()
+    }
+
+    public func status() throws -> Status {
+        let entries = try readEntries()
+        return Status(mode: try mode(), jobs: entries.jobs, unreadableEntries: entries.unreadable)
+    }
+
+    public func enqueue(providerID: String?, now: Date = Date()) throws -> Job {
+        let job = try transaction {
+            let jobs = try readEntries().jobs
+            if let pending = jobs.first(where: {
+                $0.providerID == providerID && $0.attempt == nil
+                    && $0.remainingIDs == nil && $0.failures == 0
+            }) {
+                return pending
+            }
+            let job = Job(providerID: providerID, requestedAt: now)
+            try write(job)
+            return job
+        }
+        Self.signal()
+        return job
+    }
+
+    public func retry(id: UUID) throws -> Job {
+        let job = try transaction {
+            var job = try readJob(at: url(for: id))
+            guard job.attempt == nil else { throw QueueError.alreadyRunning }
+            job.failures = 0
+            job.nextAttemptAt = nil
+            try write(job)
+            return job
+        }
+        Self.signal()
+        return job
+    }
+
+    /// The menu-bar scheduler is the sole queue consumer. Restarted or replaced schedulers
+    /// clear interrupted claims but keep the retry deadline set before launching a worker.
+    func recoverInterrupted() throws {
+        guard FileManager.default.fileExists(atPath: directory.path) else { return }
+        try transaction {
+            for var job in try readEntries().jobs where job.attempt != nil {
+                job.attempt = nil
+                try write(job)
+            }
+        }
+    }
+
+    func claim(availableIDs: Set<String>, now: Date) throws -> Claim? {
+        guard !availableIDs.isEmpty, FileManager.default.fileExists(atPath: directory.path) else { return nil }
+        // Read without locking on the normal empty-queue path. Recheck the selected entry in
+        // the transaction because a CLI command may edit it concurrently.
+        guard let candidate = try readEntries().jobs.first(where: {
+            $0.attempt == nil && $0.failures < Self.retryLimit
+                && ($0.nextAttemptAt.map { $0 <= now } ?? true)
+                && !Self.eligibleIDs(for: $0, available: availableIDs).isEmpty
+        }) else { return nil }
+        return try transaction { () -> Claim? in
+            var job = try readJob(at: url(for: candidate.id))
+            guard job.attempt == nil, job.failures < Self.retryLimit,
+                  job.nextAttemptAt.map({ $0 <= now }) ?? true else { return nil }
+            let eligibleIDs = Self.eligibleIDs(for: job, available: availableIDs)
+            guard !eligibleIDs.isEmpty else { return nil }
+            let attempt = UUID()
+            job.attempt = attempt
+            job.remainingIDs = job.remainingIDs ?? eligibleIDs
+            job.nextAttemptAt = now.addingTimeInterval(Self.interruptedDelay)
+            try write(job)
+            return Claim(id: job.id, attempt: attempt, providerIDs: eligibleIDs)
+        }
+    }
+
+    func finish(_ claim: Claim, successfulIDs: Set<String>, now: Date) throws {
+        try transaction {
+            var job = try readJob(at: url(for: claim.id))
+            guard job.attempt == claim.attempt else { return }
+            let remaining = (job.remainingIDs ?? claim.providerIDs).subtracting(successfulIDs)
+            guard !remaining.isEmpty else {
+                try FileManager.default.removeItem(at: url(for: job.id))
+                return
+            }
+            job.remainingIDs = remaining
+            job.attempt = nil
+            if !claim.providerIDs.isSubset(of: successfulIDs) {
+                job.failures += 1
+                let delay: TimeInterval = job.failures == 1 ? 15 * 60 : 60 * 60
+                job.nextAttemptAt = now.addingTimeInterval(delay)
+            } else {
+                job.nextAttemptAt = nil
+            }
+            try write(job)
+        }
+    }
+
+    private static func eligibleIDs(for job: Job, available: Set<String>) -> Set<String> {
+        if let remaining = job.remainingIDs { return remaining.intersection(available) }
+        guard let providerID = job.providerID else { return available }
+        return available.filter { $0 == providerID || ProviderAccountID.family(of: $0) == providerID }
+    }
+
+    static func observeChanges() -> any NSObjectProtocol {
+        DistributedNotificationCenter.default().addObserver(
+            forName: distributedChange, object: nil, queue: nil
+        ) { _ in NotificationCenter.default.post(name: localChange, object: nil) }
+    }
+
+    private static func signal() {
+        DistributedNotificationCenter.default().postNotificationName(
+            distributedChange, object: nil, deliverImmediately: true
+        )
+    }
+
+    private func readEntries() throws -> (jobs: [Job], unreadable: [String]) {
+        let entries: [URL]
+        do {
+            entries = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return ([], [])
+        }
+        var jobs: [Job] = []
+        var unreadable: [String] = []
+        for entry in entries where entry.pathExtension == "json" {
+            do { jobs.append(try readJob(at: entry)) }
+            catch { unreadable.append(entry.lastPathComponent) }
+        }
+        return (jobs.sorted { ($0.requestedAt, $0.id.uuidString) < ($1.requestedAt, $1.id.uuidString) },
+                unreadable.sorted())
+    }
+
+    private func url(for id: UUID) -> URL {
+        directory.appendingPathComponent(id.uuidString + ".json")
+    }
+
+    private func readJob(at url: URL) throws -> Job {
+        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        guard values.isRegularFile == true, let size = values.fileSize, size <= 64 * 1_024
+        else { throw QueueError.unsupportedRequest }
+        let job = try JSONDecoder().decode(Job.self, from: Data(contentsOf: url))
+        guard job.version == 1, job.id.uuidString + ".json" == url.lastPathComponent
+        else { throw QueueError.unsupportedRequest }
+        return job
+    }
+
+    private func write(_ job: Job) throws {
+        try JSONEncoder().encode(job).write(to: url(for: job.id), options: .atomic)
+    }
+
+    private func transaction<T>(_ body: () throws -> T) throws -> T {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        let lockPath = directory.appendingPathComponent(".lock").path
+        let fd = open(lockPath, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, S_IRUSR | S_IWUSR)
+        guard fd >= 0 else { throw QueueError.lockUnavailable }
+        defer { close(fd) }
+        guard flock(fd, LOCK_EX) == 0 else { throw QueueError.lockUnavailable }
+        defer { flock(fd, LOCK_UN) }
+        return try body()
+    }
+
+    private enum QueueError: LocalizedError {
+        case unsupportedMode, unsupportedRequest, lockUnavailable, alreadyRunning
+
+        var errorDescription: String? {
+            switch self {
+            case .unsupportedMode: "The stored history scan mode is unsupported."
+            case .unsupportedRequest: "The scan request uses an unsupported or unreadable format."
+            case .lockUnavailable: "Could not lock the history scan queue."
+            case .alreadyRunning: "This history scan is already running."
+            }
+        }
+    }
+}

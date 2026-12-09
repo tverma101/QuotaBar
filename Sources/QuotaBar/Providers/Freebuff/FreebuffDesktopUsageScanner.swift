@@ -171,21 +171,35 @@ actor FreebuffDesktopUsageScanner {
             return previousFold.result
         }
 
-        var records: [TurnRecord] = []
-        records.reserveCapacity(sources.count)
-        for source in sources {
-            try Task.checkCancellation()
-            records.append(try readTurns(for: source))
-        }
-        let projections = records.map(\.projection)
-        if let previousFold, previousFold.projections == projections,
-           paths == previousFold.sources.map(\.path), previousFold.applies(to: inputs, now: now) {
-            var replacement = previousFold
-            replacement.sources = sources
-            try saveFold(replacement, diskEligible: diskEligible, records: records)
-            return replacement.result
+        var changedRecords: [String: TurnRecord] = [:]
+        if let previousFold, previousFold.applies(to: inputs, now: now),
+           paths == previousFold.sources.map(\.path), sources.count == previousFold.projections.count {
+            // Title edits and WAL checkpoints can change one revision without changing accounting.
+            // The completed fold already proves the projection for every unchanged project.
+            var projectionsMatch = true
+            for index in sources.indices where sources[index] != previousFold.sources[index] {
+                try Task.checkCancellation()
+                let source = sources[index]
+                let record = try readTurns(for: source)
+                changedRecords[source.path] = record
+                if record.revision != source.revisions || record.projection != previousFold.projections[index] {
+                    projectionsMatch = false
+                    break
+                }
+            }
+            if projectionsMatch {
+                var replacement = previousFold
+                replacement.sources = sources
+                if try saveFold(replacement, diskEligible: diskEligible, revisionsMatch: true) {
+                    return replacement.result
+                }
+            }
         }
 
+        let records = try sources.map { source in
+            try Task.checkCancellation()
+            return try changedRecords[source.path] ?? readTurns(for: source)
+        }
         // The catalogue token changes only when prices or aliases change.
         if routePricingToken != pricingToken || routeCatalog != modelCatalog {
             modelIdentity = FreebuffModelIdentity(entries: modelCatalog, pricing: pricing)
@@ -198,10 +212,11 @@ actor FreebuffDesktopUsageScanner {
             now: now, calendar: calendar, pricing: pricing, modelIdentity: &modelIdentity
         )
         let fold = AccountingCache.Fold(
-            sources: sources, projections: projections, inputs: inputs, computedAt: now,
+            sources: sources, projections: records.map(\.projection), inputs: inputs, computedAt: now,
             nextFutureTimestamp: nextFutureTimestamp, result: result
         )
-        try saveFold(fold, diskEligible: diskEligible, records: records)
+        let revisionsMatch = zip(sources, records).allSatisfy { $0.revisions == $1.revision }
+        try saveFold(fold, diskEligible: diskEligible, revisionsMatch: revisionsMatch)
         return result
     }
 
@@ -210,18 +225,19 @@ actor FreebuffDesktopUsageScanner {
         return true
     }
 
+    @discardableResult
     private func saveFold(
-        _ fold: AccountingCache.Fold, diskEligible: Bool, records: [TurnRecord]
-    ) throws {
+        _ fold: AccountingCache.Fold, diskEligible: Bool, revisionsMatch: Bool
+    ) throws -> Bool {
         try Task.checkCancellation()
-        guard zip(fold.sources, records).allSatisfy({ $0.revisions == $1.revision }),
-              Self.fitsCachedScanBudget(fold.result), try sourcesAreCurrent(fold.sources)
+        guard revisionsMatch, Self.fitsCachedScanBudget(fold.result), try sourcesAreCurrent(fold.sources)
         else {
             cachedScan = nil
-            return
+            return false
         }
         cachedScan = fold
         if diskEligible { foldCache?.write(fold) }
+        return true
     }
 
     private func readTurns(for source: AccountingCache.Source) throws -> TurnRecord {

@@ -76,6 +76,34 @@ final class ProviderSnapshotCachePersistenceTests: XCTestCase {
         XCTAssertEqual(cache.loadSnapshots(providerIDs: ["alpha", "beta", "gamma"]).count, 3)
     }
 
+    func testMeterWritesOnlyEncodeChangedProviderEntriesAndKeepTheLegacyObjectFormat() throws {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let metrics = ProviderSnapshotCacheMetrics()
+        let cache = ProviderSnapshotCache(userDefaults: defaults, storageKey: "k", metrics: metrics)
+        let providers = ["codex", "claude", "a\"b", "opencode"]
+        for provider in providers { cache.store(snapshot(provider, used: 10, now: now)) }
+        XCTAssertEqual(metrics.snapshotEncodes, 4)
+
+        let updated = snapshot("codex", used: 45, now: now.addingTimeInterval(60))
+        cache.store(updated, producedByIdentityKey: "known-account", refreshOrder: 7)
+        XCTAssertEqual(metrics.snapshotEncodes, 5)
+        cache.store(updated, producedByIdentityKey: "known-account", refreshOrder: 8)
+        XCTAssertEqual(metrics.snapshotEncodes, 5, "an order-only commit reuses snapshot bytes")
+
+        let bytes = try XCTUnwrap(defaults.data(forKey: "k"))
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        let entries = try XCTUnwrap(object["snapshots"] as? [String: Any])
+        XCTAssertEqual(Set(entries.keys), Set(providers))
+        XCTAssertEqual((object["storedQuotaOrders"] as? [String: Int])?["codex"], 8)
+        let reopened = ProviderSnapshotCache(userDefaults: defaults, storageKey: "k")
+        let loaded = reopened.loadSnapshots(providerIDs: providers)
+        XCTAssertEqual(loaded["codex"], updated)
+        XCTAssertEqual(loaded["a\"b"], snapshot("a\"b", used: 10, now: now))
+        XCTAssertFalse(reopened.hasStaleAccountStamp(providerID: "codex", currentIdentityKey: "known-account"))
+    }
+
     /// The mirror is only trusted while the blob's bytes are unchanged: the other process writes the
     /// same key, so the next read has to decode the new blob instead of trusting the stale mirror.
     func testExternalWriteInvalidatesTheMirrorExactlyOnce() {

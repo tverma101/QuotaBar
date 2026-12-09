@@ -558,19 +558,48 @@ actor JSONLScanCacheWriter {
         return (files, invalid)
     }
 
+    /// A quota pass can lazily construct a scanner without scanning history. Share the
+    /// maintenance deadline across app launches and CLI processes so scanner construction
+    /// rarely enumerates the cache directory.
+    func pruneStaleIdentitiesIfDue(persistence: JSONLScanCachePersistence, now: Date = Date()) {
+        let stamp = persistence.directory.appendingPathComponent(".\(persistence.namespace).pruned")
+        let lock = stamp.appendingPathExtension("lock")
+        let diagnosticKey = "jsonl.cache.prune.\(persistence.namespace)"
+        do {
+            try Self.withExclusiveLock(at: lock, nonblocking: true) {
+                let last = (try? String(contentsOf: stamp, encoding: .utf8)).flatMap(TimeInterval.init)
+                let time = now.timeIntervalSince1970
+                if let last, (0..<86_400).contains(time - last) { return }
+                guard pruneStaleIdentities(
+                    persistence: persistence,
+                    before: now.addingTimeInterval(-JSONLScanCachePaths.staleIdentityRetention)
+                ) else { return }
+                try Self.writePrivate(Data(String(time).utf8), to: stamp)
+            }
+            DiagnosticGate.clearFailure(diagnosticKey)
+        } catch let error as POSIXError where error.code == .EWOULDBLOCK {
+            return
+        } catch {
+            DiagnosticGate.logOnce(for: diagnosticKey) {
+                AppLog.warn(.cache, "could not schedule \(persistence.namespace) log parse cache pruning: \(error.localizedDescription)")
+            }
+        }
+    }
+
     /// Removes identity directories that have not been read or written for longer than the retained scan
     /// window. The tiny lock files contain no usage data and intentionally remain: unlinking a lock
     /// file while another process holds its inode would undermine cross-process exclusion.
+    @discardableResult
     func pruneStaleIdentities(
         persistence: JSONLScanCachePersistence,
         before cutoff: Date
-    ) {
+    ) -> Bool {
         let prefix = "\(persistence.namespace)-"
         guard let contents = try? FileManager.default.contentsOfDirectory(
             at: persistence.directory,
             includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey],
             options: [.skipsHiddenFiles]
-        ) else { return }
+        ) else { return false }
 
         for directory in contents where directory.lastPathComponent.hasPrefix(prefix) {
             guard let values = try? directory.resourceValues(
@@ -602,6 +631,7 @@ actor JSONLScanCacheWriter {
                 )
             }
         }
+        return true
     }
 
     private static func readManifest(at url: URL) -> JSONLScanCacheManifest? {

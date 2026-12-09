@@ -11,10 +11,10 @@ enum RefreshSetting {
     static let quotaMinutes = 1
     /// Menu-bar cadence while unplugged or in Low Power Mode; this scope avoids full history scans.
     static let onBatteryBackgroundMinutes = 2
-    /// Scheduled history folds while the panel is closed. Background spend parsing is the
-    /// app's largest recurring CPU consumer, and a spend dashboard nobody is looking at does not
-    /// need a five-minute rebuild. Ledger wakes still trigger narrow folds.
-    static let backgroundHistoryMinutes = 15
+    /// Background history is the app's largest recurring CPU consumer.
+    static let backgroundHistoryMinutes = 4 * 60
+    static let automaticAccountingCooldown: TimeInterval = 60 * 60
+    static let ledgerCollectionInterval: TimeInterval = 60
 
     /// Cache TTL / full-refresh wait while the panel is open. Fixed at 5 minutes so tests and
     /// snapshot freshness stay stable regardless of power source.
@@ -46,7 +46,7 @@ enum RefreshSetting {
     /// The next regular quota tick at or after this interval also checks unpinned providers.
     static let backgroundAllMeterInterval: TimeInterval = 5 * 60
 
-    /// Scheduled history folds while the panel is closed (15 minutes).
+    /// Maintenance history folds use this deadline whether the panel is open or closed.
     static var backgroundHistoryInterval: TimeInterval {
         TimeInterval(backgroundHistoryMinutes * 60)
     }

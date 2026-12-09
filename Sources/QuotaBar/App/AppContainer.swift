@@ -162,10 +162,9 @@ final class AppContainer {
         // Re-enabling a provider should fetch it promptly, so clear any leftover failure backoff before
         // the enablement wake refreshes. `weak` breaks the cycle (dataStore already captures enablement).
         enablement.onProviderEnabled = { [weak dataStore] id in dataStore?.clearFailureBackoff(for: id) }
-        enablement.onChange = { [weak dataStore, weak iCloudSync, weak ledgerWatcher, weak enablement] changedProviderIDs in
+        enablement.onChange = { [weak dataStore, weak iCloudSync, weak enablement] changedProviderIDs in
             dataStore?.providerEnablementDidChange(changedProviderIDs: changedProviderIDs)
             iCloudSync?.scheduleWrite()
-            ledgerWatcher?.setEnabled(dataStore?.hasEnabledProviderFamily("codex") ?? false)
             if !hasPreloadedOpenCodeAccountInventory,
                changedProviderIDs.contains("opencode"),
                enablement?.isEnabled("opencode") == true
@@ -524,7 +523,27 @@ final class AppContainer {
                 ProviderEnablementStore.didChangeNotification,
                 CodexRouterLedgerWatcher.didChangeNotification,
                 BackgroundRefreshTrigger.didChangeNotification,
+                HistoryScanQueue.localChange,
             ])
+            let scanQueue = HistoryScanQueue()
+            let queueObserver = HistoryScanQueue.observeChanges()
+            defer { DistributedNotificationCenter.default().removeObserver(queueObserver) }
+            do { try scanQueue.recoverInterrupted() }
+            catch { AppLog.error(.refresh, "Could not recover the history scan queue: \(error.localizedDescription)") }
+            func currentScanMode() -> HistoryScanQueue.Mode {
+                do {
+                    let mode = try scanQueue.mode()
+                    DiagnosticGate.clearFailure("automatic-history.mode")
+                    return mode
+                } catch {
+                    DiagnosticGate.logOnce(for: "automatic-history.mode") {
+                        AppLog.error(.refresh, "Could not read history scan mode: \(error.localizedDescription)")
+                    }
+                    return .onDemand
+                }
+            }
+            var automaticHistoryEnabled = currentScanMode() == .automatic
+            dataStore.schedulesHistorySeparately = true
             dataStore.onDeferredRefreshReady = { [weak wakeSignal] request in
                 wakeSignal?.signalDeferredRefreshReady(request)
             }
@@ -536,10 +555,8 @@ final class AppContainer {
             // pass rather than being lost.
             let backgroundTrigger = BackgroundRefreshTrigger()
             backgroundTrigger.start()
-            // Arm vnode watch on the CodexRouter ledger so routed-turn spend updates within ~1s
-            // (incremental tail parse). Ledger wakes are visibility-independent and run the same narrow
-            // `localAccounting` scope—Codex/OpenCode folds only, without quota API re-reads.
-            ledgerWatcher.setEnabled(dataStore.hasEnabledProviderFamily("codex"))
+            // Watch the router ledger and coalesce visible spend updates into an admitted narrow fold.
+            ledgerWatcher.setEnabled(automaticHistoryEnabled && dataStore.hasEnabledProviderFamily("codex"))
             defer {
                 backgroundTrigger.stop()
                 ledgerWatcher.stop()
@@ -554,21 +571,25 @@ final class AppContainer {
             /// Detect manual meter attempts made outside this loop so their already-fresh cache
             /// does not make the next due tick postpone the real fetch by another full interval.
             var lastObservedLiveQuotaRefreshUptime = dataStore.lastLiveQuotaRefreshUptime
-            /// Full history folds have a separate cadence from live meters, so a local corpus does not
-            /// re-fold on every quota tick.
-            var lastHistoryRefreshUptime: TimeInterval?
+            var automaticAccounting = AutomaticAccountingSchedule(
+                defaults: .standard,
+                cachedHistoryAt: dataStore.latestLocalHistoryRefreshAt,
+                now: Date(),
+                uptime: ProcessInfo.processInfo.systemUptime
+            )
+            @MainActor func ledgerUsageIsVisible() -> Bool {
+                automaticHistoryEnabled && dataStore.hasEnabledProviderFamily("codex")
+                    && (transparency.popoverShown || dataStore.closedPanelLedgerWakeAffectsVisibleMetrics())
+            }
             /// Latched by an external trigger; all enabled meters refresh first, followed by a fold.
             var pendingFullScopePass = false
+            var explicitHistoryRequested = false
             /// Deferred-request resumes grouped by scope. A skipped provider refresh used to latch
             /// its scope's whole scheduled pass — so one deferred Freebuff fold re-folded all nine
             /// providers, re-deferred the members still busy, and chained the next full pass. Each
             /// resume instead folds only the deferred provider set, keeping its own bypass flags.
             var pendingNarrowResumes: [ProviderRefreshContext.Scope:
                 (providerIDs: Set<String>, bypassSnapshotCache: Bool, bypassFailureBackoff: Bool)] = [:]
-            /// Latched by a ledger wake and consumed by the next pass, which then runs
-            /// `.localAccounting` scope: the codex/opencode local folds recompute without re-reading
-            /// live quota APIs, so Today tracks routed turns even while the panel is closed.
-            var pendingLocalAccountingPass = false
             /// Accounting folds run in a tracked task so they cannot block the next meter deadline.
             var pendingHistoryAccountingPass = false
             /// A scheduled history deadline must perform a new fold even when its cached snapshot has
@@ -576,19 +597,15 @@ final class AppContainer {
             var pendingForcedHistoryAccountingPass = false
 
             var accountingTask: Task<Void, Never>?
+            var accountingTaskIsAutomatic = false
+            var lastQueuedScanUptime: TimeInterval?
+            var queuedScanCompletion: (claim: HistoryScanQueue.Claim, providerIDs: Set<String>, date: Date)?
+            var retryQueueWriteAfter: TimeInterval = 0
             /// Rate limit for trigger-caused passes, and whether a pass must be dropped because the
             /// previous one has not cleared the cooldown yet.
             var triggerGate = BackgroundRefreshGate()
             var dropNextRefreshPass = false
-            // Local day the last pass ran in. Crossing midnight while the app runs must widen the
-            // next pass to full scope: menuBar passes skip local accounting and re-stamp yesterday's
-            // "Today" tile with a fresh timestamp, so without this trigger the menu bar kept showing
-            // yesterday's spend until the user opened the panel (or an external trigger landed).
-            var lastRefreshDay = DailyUsageAccumulator.dayKey(from: Date())
-            /// Last uptime (seconds) at which notifications/telemetry ran. The periodic loop wakes
-            /// as often as once per second while a fold is in flight (to collect deferred work);
-            /// re-resolving every bounded metric that often is waste the fold's CPU budget does
-            /// not need. Re-evaluate on every pass and otherwise at a bounded cadence.
+            /// Bound the cost of recomputing notifications when several wakes coalesce.
             var lastPulseUptime: TimeInterval = -1_000_000
             defer {
                 accountingTask?.cancel()
@@ -597,31 +614,84 @@ final class AppContainer {
             while !Task.isCancelled {
                 let quotaRefreshInterval = RefreshSetting.backgroundInterval
                 dataStore.setScheduledQuotaInterval(quotaRefreshInterval)
-                // Scheduled history folds use the idle deadline (15 min): the background spend parse is
-                // the app's largest recurring CPU consumer, and panel presentation never advances it.
-                // iCloud Sync (when provisioned and enabled) keeps the five-minute cadence so peer
-                // machines see fresh machine history.
-                let historyRefreshInterval = RefreshSetting.scheduledHistoryInterval(
-                    iCloudSyncEnabled: isICloudSyncEnabled()
-                )
+                let syncEnabled = isICloudSyncEnabled()
                 let nowUptime = ProcessInfo.processInfo.systemUptime
+                let nextModeIsAutomatic = currentScanMode() == .automatic
+                if nextModeIsAutomatic != automaticHistoryEnabled {
+                    automaticHistoryEnabled = nextModeIsAutomatic
+                    ledgerWatcher.setEnabled(nextModeIsAutomatic && dataStore.hasEnabledProviderFamily("codex"))
+                    if !nextModeIsAutomatic {
+                        if accountingTaskIsAutomatic { accountingTask?.cancel() }
+                        automaticAccounting.dropLedger()
+                        pendingHistoryAccountingPass = explicitHistoryRequested
+                        pendingForcedHistoryAccountingPass = false
+                        pendingNarrowResumes[.localAccounting] = nil
+                        pendingNarrowResumes[.panelAccounting] = nil
+                    }
+                }
+                if let completion = queuedScanCompletion, nowUptime >= retryQueueWriteAfter {
+                    do {
+                        try scanQueue.finish(completion.claim, successfulIDs: completion.providerIDs, now: completion.date)
+                        queuedScanCompletion = nil
+                        DiagnosticGate.clearFailure("history-scan-queue.finish")
+                    } catch {
+                        retryQueueWriteAfter = nowUptime + RefreshSetting.ledgerCollectionInterval
+                        DiagnosticGate.logOnce(for: "history-scan-queue.finish") {
+                            AppLog.error(.refresh, "Could not finish the queued history scan: \(error.localizedDescription)")
+                        }
+                    }
+                }
+                if accountingTask == nil, queuedScanCompletion == nil,
+                   nowUptime - (lastQueuedScanUptime ?? -.infinity) >= RefreshSetting.ledgerCollectionInterval {
+                    do {
+                        let claim = try scanQueue.claim(
+                            availableIDs: dataStore.enabledHistoryScanProviderIDs, now: Date()
+                        )
+                        DiagnosticGate.clearFailure("history-scan-queue.claim")
+                        if let claim {
+                            lastQueuedScanUptime = nowUptime
+                            accountingTaskIsAutomatic = false
+                            accountingTask = Task { @MainActor in
+                                let outcomes = await ProviderRefreshContext.$scope.withValue(.panelAccounting) {
+                                    await ProviderRefreshContext.$accountingCPUThrottleEnabled.withValue(true) {
+                                        await ProviderRefreshContext.$handlesAccountingRetryExternally.withValue(true) {
+                                            await dataStore.refreshAllWithOutcomes(
+                                                bypassSnapshotCache: true, bypassFailureBackoff: true,
+                                                maxConcurrentProviders: 1, onlyProviderIDs: claim.providerIDs
+                                            )
+                                        }
+                                    }
+                                }
+                                let complete = Set(outcomes.compactMap { id, outcome in
+                                    outcome == .refreshed ? id : nil
+                                })
+                                if !Task.isCancelled {
+                                    queuedScanCompletion = (claim, complete, Date())
+                                    retryQueueWriteAfter = 0
+                                }
+                                accountingTask = nil
+                                wakeSignal.signalWorkCompletion()
+                            }
+                        }
+                    } catch {
+                        DiagnosticGate.logOnce(for: "history-scan-queue.claim") {
+                            AppLog.error(.refresh, "Could not claim a queued history scan: \(error.localizedDescription)")
+                        }
+                    }
+                }
                 let quotaRefreshDue = lastQuotaRefreshUptime.map {
                     nowUptime - $0 >= quotaRefreshInterval
                 } ?? true
-                let historyRefreshDue = lastHistoryRefreshUptime.map {
-                    nowUptime - $0 >= historyRefreshInterval
-                } ?? true
-                let newlyDueHistoryPass = historyRefreshDue && !pendingHistoryAccountingPass
-                if historyRefreshDue {
-                    // Latch the cache bypass even when another full or history pass already queued the
-                    // accounting work. That queued fold may not begin until after the deadline, and
-                    // must then still perform a fresh scan instead of hitting its recent cache.
+                if automaticHistoryEnabled, accountingTask == nil,
+                   automaticAccounting.maintenanceWait(at: nowUptime, iCloudSyncEnabled: syncEnabled) == 0 {
+                    pendingHistoryAccountingPass = true
                     pendingForcedHistoryAccountingPass = true
-                    if newlyDueHistoryPass {
-                        pendingHistoryAccountingPass = true
-                        // Anchor when requested: a long or queued fold must not keep retriggering itself.
-                        lastHistoryRefreshUptime = nowUptime
-                    }
+                }
+                let ledgerDue = automaticHistoryEnabled && accountingTask == nil
+                    && automaticAccounting.ledgerWait(at: nowUptime, iCloudSyncEnabled: syncEnabled) == 0
+                let pendingLocalAccountingPass = ledgerDue && ledgerUsageIsVisible()
+                if ledgerDue && !pendingLocalAccountingPass {
+                    automaticAccounting.dropLedger()
                 }
                 // Set inside whichever pass block actually launches work (meters or accounting), so the
                 // pulse below runs right after fresh data lands — not on post-consumed flag values and
@@ -667,15 +737,6 @@ final class AppContainer {
                     // meters in line. Stale snapshots are already painted by the store.
                     let overSoftMemoryLimit = ProcessMemoryBudget.isOverSoftLimit
                     let serializeAccountingProviders = isFirstPass || overSoftMemoryLimit
-                    let currentDay = DailyUsageAccumulator.dayKey(from: Date())
-                    if currentDay != lastRefreshDay {
-                        lastRefreshDay = currentDay
-                        if !isFirstPass {
-                            pendingFullScopePass = true
-                            dataStore.invalidateLocalAccountingFreshness()
-                            AppLog.info(.refresh, "local day rolled over; scheduling full accounting pass")
-                        }
-                    }
                     // All-enabled meter work runs every few minutes on the same background quota cadence.
                     // History folds run separately so a slow local corpus cannot hold the next subscription
                     // meter deadline.
@@ -689,7 +750,7 @@ final class AppContainer {
                         || pendingNarrowResumes[.panelMeters] != nil
                     if runAllMeters || quotaRefreshDue || hasNarrowMeterResume {
                         passRan = true
-                        let requestsHistoryFold = pendingFullScopePass || newlyDueHistoryPass
+                        let requestsHistoryFold = pendingFullScopePass && explicitHistoryRequested
                         if runAllMeters || quotaRefreshDue {
                             let meterScope: ProviderRefreshContext.Scope = runAllMeters ? .panelMeters : .menuBar
                             // A scheduled pass already refreshes every provider its scope selects, so it
@@ -745,7 +806,6 @@ final class AppContainer {
                             pendingFullScopePass = false
                             if requestsHistoryFold {
                                 pendingHistoryAccountingPass = true
-                                pendingLocalAccountingPass = false
                             }
                         }
                     }
@@ -757,14 +817,20 @@ final class AppContainer {
                         let scheduledScope: ProviderRefreshContext.Scope? = pendingHistoryAccountingPass
                             ? .panelAccounting
                             : (pendingLocalAccountingPass ? .localAccounting : nil)
-                        var bypassSnapshotCache = scheduledScope == .panelAccounting
-                            && pendingForcedHistoryAccountingPass
+                        var bypassSnapshotCache = scheduledScope == .localAccounting
+                            || (scheduledScope == .panelAccounting && pendingForcedHistoryAccountingPass)
                         var bypassFailureBackoff = false
+                        let isAutomaticAccounting = !explicitHistoryRequested
+                        accountingTaskIsAutomatic = isAutomaticAccounting
+                        if scheduledScope == .panelAccounting { explicitHistoryRequested = false }
                         pendingHistoryAccountingPass = false
-                        pendingLocalAccountingPass = false
                         pendingForcedHistoryAccountingPass = false
-                        if scheduledScope == .panelAccounting {
-                            lastHistoryRefreshUptime = ProcessInfo.processInfo.systemUptime
+                        if let scheduledScope {
+                            automaticAccounting.recordStart(
+                                full: scheduledScope == .panelAccounting,
+                                now: Date(),
+                                uptime: ProcessInfo.processInfo.systemUptime
+                            )
                         }
                         // A scheduled pass folds every provider its scope selects, so it already covers
                         // those scopes' deferred resumes (panelAccounting covers the localAccounting
@@ -800,13 +866,15 @@ final class AppContainer {
                                         scheduledScope == .localAccounting
                                     ) {
                                         await ProviderRefreshContext.$accountingCPUThrottleEnabled.withValue(true) {
-                                            await dataStore.refreshAll(
-                                                bypassSnapshotCache: bypassSnapshotCache,
-                                                bypassFailureBackoff: bypassFailureBackoff,
-                                                maxConcurrentProviders: scheduledScope == .panelAccounting
-                                                    ? (serializeAccountingProviders ? 1 : 2)
-                                                    : (overSoftMemoryLimit ? 1 : nil)
-                                            )
+                                            await ProviderRefreshContext.$handlesAccountingRetryExternally.withValue(isAutomaticAccounting) {
+                                                await dataStore.refreshAll(
+                                                    bypassSnapshotCache: bypassSnapshotCache,
+                                                    bypassFailureBackoff: bypassFailureBackoff,
+                                                    maxConcurrentProviders: scheduledScope == .panelAccounting
+                                                        ? (serializeAccountingProviders ? 1 : 2)
+                                                        : (overSoftMemoryLimit ? 1 : nil)
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -839,15 +907,14 @@ final class AppContainer {
                             }
                             ProcessMemoryBudget.releaseAllocatorFreePages()
                             accountingTask = nil
+                            accountingTaskIsAutomatic = false
                             wakeSignal.signalWorkCompletion()
                         }
                     }
                     isFirstPass = false
                 }
-                // Re-evaluate quota pace milestones every pass — after the refresh so it sees fresh
-                // data — and otherwise at a bounded cadence, so pace worsening from elapsed time
-                // alone still alerts. Not on every wake: the loop polls once per second while a
-                // fold is in flight, and re-resolving every metric per second is needless churn.
+                // Check quota pace after a refresh or at a bounded cadence so elapsed time
+                // alone can still trigger an alert.
                 let pulseNow = ProcessInfo.processInfo.systemUptime
                 if passRan || pulseNow - lastPulseUptime >= 30 {
                     lastPulseUptime = pulseNow
@@ -861,57 +928,44 @@ final class AppContainer {
                 let waitNow = ProcessInfo.processInfo.systemUptime
                 let quotaElapsed = lastQuotaRefreshUptime.map { waitNow - $0 } ?? 0
                 let quotaWaitRemaining = max(0, quotaRefreshInterval - quotaElapsed)
-                let historyElapsed = lastHistoryRefreshUptime.map { waitNow - $0 } ?? 0
-                let historyWaitRemaining = max(0, historyRefreshInterval - historyElapsed)
                 let hasRunnableAccounting = accountingTask == nil
-                    && (pendingHistoryAccountingPass || pendingLocalAccountingPass
+                    && (pendingHistoryAccountingPass
                         || pendingNarrowResumes[.localAccounting] != nil
                         || pendingNarrowResumes[.panelAccounting] != nil)
                 let hasRunnableMeters = pendingFullScopePass
                     || pendingNarrowResumes[.menuBar] != nil
                     || pendingNarrowResumes[.panelMeters] != nil
-                // A fold outliving its history interval used to make `deadlineWait` zero and the loop
-                // spin on an immediate timeout until the fold ended, burning a core. Nothing is
-                // runnable while the fold runs, and the fold's completion yields a wake of its own
-                // (`signalWorkCompletion`), so the poll does not need to run at 1 Hz at all — a
-                // coarse 5 s floor covers rounding and any wake that raced a deadline mutation.
-                let deadlineWait = min(quotaWaitRemaining, historyWaitRemaining)
+                // Account work signals completion. While a worker is in flight, sleep until a
+                // quota deadline or a real wake instead of polling an expired history deadline.
+                let deadlineWait = !automaticHistoryEnabled || accountingTask != nil ? quotaWaitRemaining : min(
+                    quotaWaitRemaining,
+                    automaticAccounting.maintenanceWait(at: waitNow, iCloudSyncEnabled: syncEnabled),
+                    automaticAccounting.ledgerWait(at: waitNow, iCloudSyncEnabled: syncEnabled) ?? .infinity
+                )
                 let wakeTimeout = hasRunnableAccounting || hasRunnableMeters
-                    ? 0
-                    : accountingTask == nil ? deadlineWait : max(deadlineWait, 5)
+                    ? 0 : deadlineWait
                 _ = await wakeSignal.waitForWake(timeout: wakeTimeout)
-                // Ledger appends invalidate only the enabled Codex/OpenCode accounting snapshots and
-                // schedule their narrow local fold. Meter snapshots and unrelated history providers
-                // keep their cache state; this wake never re-reads live quota APIs.
+                // Ledger changes queue one demand. The admitted fold bypasses its own history cache
+                // without invalidating the meter cache for every unrelated provider on every write.
                 for name in wakeSignal.takePendingNotifications() {
                     switch name {
                     case CodexRouterLedgerWatcher.didChangeNotification:
-                        if dataStore.hasEnabledProviderFamily("codex") {
-                            let affectsVisible = transparency.popoverShown
-                                || dataStore.closedPanelLedgerWakeAffectsVisibleMetrics()
-                            if affectsVisible {
-                                pendingLocalAccountingPass = true
-                                dataStore.invalidateLocalAccountingFreshness()
-                                if transparency.popoverShown {
-                                    AppLog.info(.refresh, "panel ledger wake; scheduling Codex/OpenCode local accounting")
-                                } else {
-                                    AppLog.info(.refresh, "closed-panel ledger wake; scheduling local accounting pass")
-                                }
-                            } else {
-                                AppLog.debug(.refresh, "ignoring closed-panel ledger wake (no pinned spend or OpenCode metrics)")
-                            }
-                        } else {
-                            AppLog.debug(.refresh, "ignoring CodexRouter ledger wake (no enabled Codex cards)")
+                        if ledgerUsageIsVisible() {
+                            automaticAccounting.queueLedger(
+                                now: Date(), uptime: ProcessInfo.processInfo.systemUptime
+                            )
                         }
                     case ProviderEnablementStore.didChangeNotification:
-                        // A full pass covers the newly-enabled provider and runs alongside any distinct
-                        // ledger wake retained by RefreshWakeSignal. Its cache keeps unrelated providers cheap.
+                        // A meter pass covers the changed provider list immediately.
                         // Only keep the CodexRouter vnode sources armed while a Codex card is enabled.
-                        ledgerWatcher.setEnabled(dataStore.hasEnabledProviderFamily("codex"))
+                        let codexEnabled = dataStore.hasEnabledProviderFamily("codex")
+                        ledgerWatcher.setEnabled(automaticHistoryEnabled && codexEnabled)
+                        if !codexEnabled { automaticAccounting.dropLedger() }
                         pendingFullScopePass = true
                     case BackgroundRefreshTrigger.didChangeNotification:
                         if triggerGate.shouldAccept(at: Date()) {
                             pendingFullScopePass = true
+                            explicitHistoryRequested = true
                             dataStore.invalidateLocalAccountingFreshness()
                         } else {
                             dropNextRefreshPass = true
@@ -932,7 +986,9 @@ final class AppContainer {
                         }
                     case .full:
                         pendingFullScopePass = true
+                        explicitHistoryRequested = true
                     case .menuBar, .panelMeters, .localAccounting, .panelAccounting:
+                        if request.scope.suppressesLiveQuota && !automaticHistoryEnabled { continue }
                         // Resume only the deferred provider in its original scope. Latching the
                         // scope's scheduled pass here re-folded every enabled provider for one
                         // deferred member — the dominant source of redundant accounting batches.

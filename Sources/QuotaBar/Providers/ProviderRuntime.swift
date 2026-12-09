@@ -20,7 +20,7 @@ enum ProviderRefreshContext {
     ///   Remote-only providers never run.
     /// - `panelAccounting`: the dashboard full-history phase — local folds every enabled
     ///   history-exporting provider needs, without re-reading live quota APIs. Runs for
-    ///   full refresh requests, visible retry follow-up, and the separate fifteen-minute history
+    ///   full refresh requests, visible retry follow-up, and the separate maintenance history
     ///   deadline (five minutes with iCloud Sync), not on meter ticks or panel presentation.
     ///   The store's merge recovers the meters onto the fresh history. Scheduled and narrow accounting
     ///   passes run paced; a visible manual retry opts into the interactive CPU budget separately.
@@ -104,6 +104,8 @@ enum ProviderRefreshContext {
     /// Lightweight background menu-bar scope keeps existing catalogues on disk; missing catalogues
     /// may still download. Full accounting refreshes perform due catalogue discovery.
     @TaskLocal static var skipModelCatalogRefresh = false
+    /// Durable queue requests own their retry state. Avoid creating a second in-memory resume.
+    @TaskLocal static var handlesAccountingRetryExternally = false
 
     /// Create app-lifetime/background tasks without inheriting a caller's manual-refresh permission.
     /// Catalog reloads can be requested from inside ⌘R; Swift unstructured tasks inherit TaskLocal

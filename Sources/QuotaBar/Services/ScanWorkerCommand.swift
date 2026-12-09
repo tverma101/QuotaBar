@@ -50,9 +50,11 @@ public enum ScanWorkerCommand {
                 case "--providers":
                     index += 1
                     guard index < arguments.count else { throw InvalidArguments() }
-                    let ids = arguments[index].split(separator: ",").map { $0.lowercased() }
-                    guard !ids.isEmpty else { throw InvalidArguments() }
-                    options.providerIDs = ids
+                    let ids = arguments[index].split(separator: ",", omittingEmptySubsequences: false)
+                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                    guard !ids.isEmpty, ids.allSatisfy({ !$0.isEmpty }) else { throw InvalidArguments() }
+                    var seen: Set<String> = []
+                    options.providerIDs = ids.filter { seen.insert($0).inserted }
                 case "--scope":
                     index += 1
                     guard index < arguments.count else { throw InvalidArguments() }
@@ -74,16 +76,68 @@ public enum ScanWorkerCommand {
     /// The one-shot result for the requested providers. Snapshot payloads are the same Codable
     /// format the snapshot cache persists, so no boundary type needs a second encoding.
     struct Response: Codable, Sendable {
+        private enum CodingKeys: String, CodingKey { case schema, snapshots, errors, identityKeys }
+        private struct ProviderKey: CodingKey {
+            let stringValue: String
+            var intValue: Int? { nil }
+            init?(intValue: Int) { return nil }
+            init(stringValue: String) { self.stringValue = stringValue }
+        }
+
         var schema: String
         var snapshots: [String: ProviderSnapshot]
         var errors: [String: String]
         var identityKeys: [String: String]
+
+        init(schema: String, snapshots: [String: ProviderSnapshot], errors: [String: String], identityKeys: [String: String]) {
+            self.schema = schema
+            self.snapshots = snapshots
+            self.errors = errors
+            self.identityKeys = identityKeys
+        }
+
+        init(from decoder: Decoder) throws {
+            let envelope = try decoder.container(keyedBy: CodingKeys.self)
+            schema = try envelope.decode(String.self, forKey: .schema)
+            let members = try envelope.nestedContainer(keyedBy: ProviderKey.self, forKey: .snapshots)
+            let failures = try envelope.nestedContainer(keyedBy: ProviderKey.self, forKey: .errors)
+            let identities = try envelope.nestedContainer(keyedBy: ProviderKey.self, forKey: .identityKeys)
+            snapshots = [:]
+            errors = [:]
+            identityKeys = [:]
+            for key in members.allKeys {
+                if let snapshot = try? members.decode(ProviderSnapshot.self, forKey: key),
+                   snapshot.providerID == key.stringValue {
+                    snapshots[key.stringValue] = snapshot
+                } else {
+                    errors[key.stringValue] = "The scan worker returned an unreadable or unsupported provider snapshot."
+                }
+            }
+            for key in identities.allKeys {
+                if let identity = try? identities.decode(String.self, forKey: key) {
+                    identityKeys[key.stringValue] = identity
+                } else {
+                    errors[key.stringValue] = "The scan worker could not verify the provider account."
+                }
+            }
+            for key in failures.allKeys {
+                if let message = try? failures.decode(String.self, forKey: key) {
+                    errors[key.stringValue] = message
+                } else {
+                    errors[key.stringValue] = "The scan worker reported an unsupported provider error."
+                    identityKeys[key.stringValue] = nil
+                }
+            }
+            for key in members.allKeys where snapshots[key.stringValue] == nil {
+                identityKeys[key.stringValue] = nil
+            }
+        }
     }
 
     @MainActor
     public static func run(arguments: [String], defaultsDomain: String) async -> Int32 {
         do {
-            let options = try Options.parse(arguments)
+            var options = try Options.parse(arguments)
             let batchDeadline: ContinuousClock.Instant? = options.returnOnly && options.providerIDs.count > 1
                 ? .now + batchCollectionBudget
                 : nil
@@ -99,11 +153,9 @@ public enum ScanWorkerCommand {
                 identityKeyProviderIDs: Set(options.providerIDs)
             )
             let knownIDs = Set(assembly.registry.providers.map(\.id))
-            for providerID in options.providerIDs where !knownIDs.contains(providerID) {
-                FileHandle.standardError.write(Data("quotabar: unknown provider: \(providerID)\n".utf8))
-                return 2
-            }
-            let response: Response
+            let unavailableIDs = options.providerIDs.filter { !knownIDs.contains($0) }
+            options.providerIDs.removeAll { !knownIDs.contains($0) }
+            var response: Response
             if options.returnOnly {
                 response = await Self.collectUnpublishedSnapshots(
                     options: options,
@@ -174,6 +226,9 @@ public enum ScanWorkerCommand {
                         if let key = providerIdentityKeys[id] { partial[id] = key }
                     }
                 )
+            }
+            for providerID in unavailableIDs {
+                response.errors[providerID] = "Unknown provider: \(providerID)"
             }
             // A one-shot process has no run loop to outlive the scan caches' debounced writes;
             // drain them before the results (and their cache inputs) are reported.

@@ -16,10 +16,8 @@ import os
 /// distinct notification kind while the loop is busy. Repeats coalesce, but a provider toggle cannot
 /// overwrite a ledger append or panel transition.
 ///
-/// Additional names (e.g. CodexRouter ledger appends while the panel is open) share the same signal so
-/// spend tiles refresh within about a second of a routed turn without shortening the idle cadence.
-/// `waitForWake` reports whether the resume came from a named notification or the sleep timer so the
-/// loop can invalidate Codex spend caches on ledger wakes (snapshot TTL would otherwise no-op them).
+/// Ledger and queue notifications wake the same loop. The scheduler decides whether work is
+/// immediately eligible or needs to wait for its history budget.
 @MainActor
 final class RefreshWakeSignal {
     enum WakeReason: Equatable, Sendable {

@@ -9,7 +9,7 @@ import Foundation
 /// lookup — the day-key contract is one function, not five copies (drift here is the class of bug behind
 /// the ccusage false-zero fix). Unpriced rows are added token-only (nil cost) and flagged for the
 /// reveal system, so token totals stay complete while dollar subtotals retain priced usage.
-struct DailyUsageAccumulator {
+struct DailyUsageAccumulator: Codable, Sendable {
     private var tokensByDay: [String: Int] = [:]
     private var costByDay: [String: Double] = [:]
     private var reportedCosts = ReportedUsageCostAccumulator()
@@ -575,7 +575,16 @@ struct DailyUsageAccumulator {
         )
     }
 
-    private struct ModelAccumulator {
+    private struct ModelAccumulator: Codable, Sendable {
+        private struct Spelling: Codable, Sendable {
+            var spelling: String
+            var tokens = 0
+            var costUSD: Double?
+            var costIsComplete = true
+            var tokenCountSaturated = false
+            var costOverflowed = false
+        }
+
         var tokens = 0
         var tokenCountSaturated = false
         var costUSD: Double?
@@ -583,14 +592,7 @@ struct DailyUsageAccumulator {
         var costOverflowed = false
         /// The exact slugs this row absorbed, keyed case-folded. These are what the hover panel lists, so a
         /// gateway-tagged spelling is still visible — just no longer as a row of its own.
-        private var spellings: [String: (
-            tokens: Int,
-            costUSD: Double?,
-            spelling: String,
-            costIsComplete: Bool,
-            tokenCountSaturated: Bool,
-            costOverflowed: Bool
-        )] = [:]
+        private var spellings: [String: Spelling] = [:]
 
         mutating func add(
             tokens: Int,
@@ -616,9 +618,7 @@ struct DailyUsageAccumulator {
             }
             if !costIsComplete { self.costIsComplete = false }
             let key = spelling.lowercased()
-            var existing = spellings[key] ?? (tokens: 0, costUSD: nil, spelling: spelling,
-                                               costIsComplete: true, tokenCountSaturated: false,
-                                               costOverflowed: false)
+            var existing = spellings[key] ?? Spelling(spelling: spelling)
             if tokens > 0 && existing.tokens > Int.max - tokens { existing.tokenCountSaturated = true }
             existing.tokens = ProviderParse.addingSaturating(existing.tokens, tokens)
             existing.tokenCountSaturated = existing.tokenCountSaturated || sourceTokenCountSaturated
