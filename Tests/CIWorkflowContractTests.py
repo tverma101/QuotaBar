@@ -60,6 +60,20 @@ class CIWorkflowContractTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("must reuse the public suite build", result.stderr)
 
+    def test_rejects_performance_dispatch_enabled_by_default(self):
+        altered = self.substitute("        default: false", "        default: true")
+        result = self.run_contract(altered)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("must be opt-in on manual dispatch", result.stderr)
+
+    def test_rejects_fast_profile_for_windows_release(self):
+        windows_text = WINDOWS_WORKFLOW.read_text(encoding="utf-8")
+        needle = "&& 'thin' || 'off'"
+        self.assertIn(needle, windows_text)
+        result = self.run_contract(self.workflow, windows_text.replace(needle, "&& 'off' || 'off'", 1))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("must use the distribution Rust profile", result.stderr)
+
     def test_rejects_comment_only_pretend_suite(self):
         altered = self.substitute(
             "run: bash script/test_suites.sh", "run: |\n          # bash script/test_suites.sh\n          echo no tests"

@@ -129,6 +129,9 @@ suites in `Tests/QuotaBarTests/ClaudeUsageLineRustParserTests.swift` and
 
 ## Building
 
+The macOS core and engine share `Rust/Cargo.lock` and the release profile in `Rust/Cargo.toml`.
+The Windows workspace has its own lockfile for its installer and CLI.
+
 `script/build_rust_core.sh` builds `quotabar-core` (and therefore `quotabar-engine`) with `--locked`
 and places the public archive in `Rust/quotabar-core/target/release/`. The optional private
 Google archive uses `target/private-google/release/`. The app build script, test script, and CI

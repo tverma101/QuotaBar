@@ -22,7 +22,3 @@ tempfile = "3"
 # Forwarded to the engine by script/build_rust_core.sh only for the owner's private build
 # (QUOTABAR_GOOGLE_PRIVATE_ACCESS=1). Never enabled for a release archive.
 google-private-access = ["quotabar-engine/google-private-access"]
-
-[profile.release]
-lto = true
-codegen-units = 1

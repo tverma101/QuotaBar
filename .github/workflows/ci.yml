@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      performance:
+        description: Run the synthetic token accounting benchmarks with production optimization
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -55,7 +60,13 @@ jobs:
     # against the newest SDK, and a stock macos-15 runner ships Swift 6.1 without the macOS 26 SDK, so
     # it cannot build this package. Runtime verification on Sequoia is a manual smoke pass.
     runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: ${{ (inputs.performance || github.ref == 'refs/heads/codex/token-accounting-cpu-benchmark') && 45 || 30 }}
+    env:
+      # Ordinary CI keeps opt-level 3 but avoids expensive whole-program Rust optimization.
+      # Benchmarks use the same LTO and code generation settings as release builds.
+      CARGO_PROFILE_RELEASE_LTO: ${{ (inputs.performance || github.ref == 'refs/heads/codex/token-accounting-cpu-benchmark') && 'true' || 'off' }}
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ (inputs.performance || github.ref == 'refs/heads/codex/token-accounting-cpu-benchmark') && '1' || '16' }}
+      QUOTABAR_CI_SWIFT_LINE_TABLES: '1'
     steps:
       - uses: actions/checkout@v7
         with:
@@ -64,6 +75,14 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Cache macOS Rust Dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          # The private Cargo target is a subdirectory of this target.
+          workspaces: Rust -> quotabar-core/target
+          cache-bin: false
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+
       - name: Build and run test suites
         run: bash script/test_suites.sh --build
 
@@ -71,13 +90,12 @@ jobs:
       - name: Verify Rust port ladder
         run: bash script/verify_rust_port.sh --after-public-suite
 
-      # This dedicated public branch runs the deterministic synthetic-ledger benchmark on GitHub's
-      # isolated macOS runner. It never copies or uploads a user's local usage ledger.
+      # Manual dispatch and the dedicated branch benchmark a deterministic synthetic ledger.
       # Benchmarks use XCTest only; the full suite above still runs both testing libraries.
       - name: Measure Production Aggregate Reuse
-        if: github.ref == 'refs/heads/codex/token-accounting-cpu-benchmark'
+        if: inputs.performance || github.ref == 'refs/heads/codex/token-accounting-cpu-benchmark'
         run: QUOTABAR_PRODUCTION_ACCOUNTING_BENCH=1 swift test -c release -j 2 --disable-index-store --disable-swift-testing --filter ProductionTokenAccountingEfficiencyTests
 
       - name: Measure token accounting CPU
-        if: github.ref == 'refs/heads/codex/token-accounting-cpu-benchmark'
+        if: inputs.performance || github.ref == 'refs/heads/codex/token-accounting-cpu-benchmark'
         run: script/measure_token_accounting.sh

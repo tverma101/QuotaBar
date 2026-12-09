@@ -39,6 +39,9 @@ end
 require_contract(events.dig("push", "branches").include?("codex/token-accounting-cpu-benchmark"),
                  "push must preserve the benchmark branch")
 require_contract(events.key?("workflow_dispatch"), "manual workflow_dispatch trigger")
+performance_input = events.dig("workflow_dispatch", "inputs", "performance")
+require_contract(performance_input && performance_input["type"] == "boolean" && performance_input["default"] == false,
+                 "performance benchmarks must be opt-in on manual dispatch")
 require_contract(workflow.dig("permissions", "contents") == "read", "read-only contents permission")
 
 require_contract(workflow.dig("jobs", "route", "outputs", "macos") == "${{ steps.changes.outputs.macos }}",
@@ -69,11 +72,27 @@ suite = steps.index { |step| step["run"] == "bash script/test_suites.sh --build"
 ladder = steps.index { |step| step["run"] == "bash script/verify_rust_port.sh --after-public-suite" }
 require_contract(suite && ladder && suite < ladder,
                  "Rust port ladder must reuse the public suite build without running it again")
+benchmark_condition = "inputs.performance || github.ref == 'refs/heads/codex/token-accounting-cpu-benchmark'"
+%w[CARGO_PROFILE_RELEASE_LTO CARGO_PROFILE_RELEASE_CODEGEN_UNITS].zip(%w[true 1], %w[off 16]).each do |variable, release, ci|
+  require_contract(job.dig("env", variable) == "${{ (#{benchmark_condition}) && '#{release}' || '#{ci}' }}",
+                   "performance benchmarks must use the production Rust profile")
+end
+%w[QUOTABAR_PRODUCTION_ACCOUNTING_BENCH=1 script/measure_token_accounting.sh].each do |driver|
+  benchmark = steps.find { |step| step["run"].to_s.start_with?(driver) }
+  require_contract(benchmark && benchmark["if"] == benchmark_condition,
+                   "#{driver} must run only when benchmarking is enabled")
+end
 
 windows_workflow = YAML.load_file(ARGV.fetch(1))
 windows_events = windows_workflow["on"] || windows_workflow[true]
 require_contract(windows_events.dig("push", "tags")&.include?("v*"), "Windows CI must run on release tag pushes")
 require_contract(windows_events.key?("workflow_dispatch"), "Windows CI must support manual dispatch")
+windows_distribution = "github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'"
+%w[CARGO_PROFILE_RELEASE_LTO CARGO_PROFILE_RELEASE_CODEGEN_UNITS].zip(%w[thin 1], %w[off 16]).each do |variable, release, ci|
+  value = windows_workflow.dig("jobs", "installer", "env", variable)
+  require_contract(value == "${{ (#{windows_distribution}) && '#{release}' || '#{ci}' }}",
+                   "Windows release tags and manual installers must use the distribution Rust profile")
+end
 %w[push pull_request].each do |event|
   paths = windows_events.dig(event, "paths") || []
   %w[windows/** Rust/quotabar-engine/** .github/workflows/update-feed.yml Sources/QuotaBar/Resources/pricing_litellm_snapshot.json Sources/QuotaBar/Resources/pricing_models_dev_snapshot.json].each do |pattern|
