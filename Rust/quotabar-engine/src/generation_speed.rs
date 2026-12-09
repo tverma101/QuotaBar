@@ -6,6 +6,15 @@ mod transcripts;
 #[path = "generation_speed_custom.rs"]
 mod custom;
 
+#[path = "generation_speed_freebuff.rs"]
+mod freebuff;
+
+#[path = "generation_speed_streaming.rs"]
+mod streaming;
+
+#[path = "generation_speed_opencode.rs"]
+mod opencode;
+
 pub(crate) fn custom_usage(params: serde_json::Value) -> Result<serde_json::Value, String> {
     let command = serde_json::from_value(params)
         .map_err(|_| "Invalid custom provider command or receipt fields.")?;
@@ -16,7 +25,7 @@ use crate::context::{CancelToken, Cancelled};
 use crate::{paths, sqlite};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 pub(crate) fn clear_cache() {
@@ -34,6 +43,10 @@ pub struct ScanRequest {
     pub window: ScanWindow,
     #[serde(default)]
     pub request_id: Option<u64>,
+    /// Per-response points cost most of the reply; only a screen that draws them asks for them.
+    /// Without it they serialize as empty arrays, so the reply keeps one shape.
+    #[serde(default)]
+    pub include_points: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -45,6 +58,7 @@ pub struct ScanWindow {
     week_ms: i64,
 }
 
+#[derive(Clone)]
 struct Sample {
     finished_ms: i64,
     duration_ms: i64,
@@ -99,6 +113,16 @@ struct Reading {
     files: Option<TranscriptFiles>,
     databases: Option<DatabaseFiles>,
     models: ModelPeriods,
+    /// Every timed response in the 7-day window as `[finished_ms, duration_ms, output_tokens,
+    /// model index]`, so the panel can draw trends and rate spreads without a second scan.
+    points: Vec<[i64; 4]>,
+    /// Model names indexed by `points`; empty is unattributed timing, as in `models`.
+    point_models: Vec<String>,
+    #[serde(skip)]
+    point_model_index: HashMap<String, usize>,
+    /// Estimated writing speed per period, for sources whose timing includes prompt reading.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    streaming: Option<streaming::Periods>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -131,6 +155,21 @@ impl Reading {
         }
         // Empty is a wire key for unattributed timing. Validated model names are always non-empty.
         let model = sample.model.as_deref().unwrap_or_default();
+        let index = match self.point_model_index.get(model) {
+            Some(&index) => index,
+            None => {
+                self.point_models.push(model.to_owned());
+                self.point_model_index
+                    .insert(model.to_owned(), self.point_models.len() - 1);
+                self.point_models.len() - 1
+            }
+        };
+        self.points.push([
+            sample.finished_ms,
+            sample.duration_ms,
+            sample.output_tokens,
+            index as i64,
+        ]);
         self.week.add(sample);
         self.models
             .week
@@ -161,6 +200,9 @@ pub struct GenerationSpeedReport {
     claude: Reading,
     codex: Reading,
     antigravity: Reading,
+    freebuff: Reading,
+    opencode: Reading,
+    pi: Reading,
     zcode: Reading,
     custom_providers: Vec<custom::ProviderReading>,
     custom_unavailable: bool,
@@ -206,8 +248,6 @@ pub fn scan_report(
             })
             .collect()
     };
-    let claude = transcripts::scan(&claude_roots, transcripts::Source::Claude, window, cancel)?;
-
     let mut codex_homes = configured_roots(environment("CODEX_HOME"));
     codex_homes.push(home.join(".codex"));
     codex_homes.extend(
@@ -220,10 +260,110 @@ pub fn scan_report(
         .iter()
         .flat_map(|root| [root.join("sessions"), root.join("archived_sessions")])
         .collect::<Vec<_>>();
-    let codex = transcripts::scan(&codex_roots, transcripts::Source::Codex, window, cancel)?;
+    let pi_root = crate::providers::pi::sessions_directory(&home, &environment);
+    let opencode_databases = opencode::databases(&home, &environment);
 
+    // Sources are independent stores, so they are read side by side: the screen waits for the
+    // slowest one rather than the sum of all of them.
+    let (claude, codex, antigravity, freebuff, opencode, pi, zcode, custom) =
+        std::thread::scope(|scope| {
+            let claude = scope.spawn(|| {
+                transcripts::scan(&claude_roots, transcripts::Source::Claude, window, cancel)
+            });
+            let codex = scope.spawn(|| {
+                transcripts::scan(&codex_roots, transcripts::Source::Codex, window, cancel)
+            });
+            let antigravity = scope.spawn(|| scan_antigravity(&home, window, cancel));
+            let freebuff = scope.spawn(|| freebuff::scan(&home, window, cancel));
+            let opencode = scope.spawn(|| opencode::scan(&opencode_databases, window, cancel));
+            let pi = scope
+                .spawn(|| transcripts::scan(&[pi_root], transcripts::Source::Pi, window, cancel));
+            let zcode = scope.spawn(|| scan_zcode(Path::new(&request.zcode_path), window, cancel));
+            let custom = custom::scan(&custom::location(&home), window, cancel);
+            let join = |handle: std::thread::ScopedJoinHandle<'_, _>| {
+                handle
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            };
+            (
+                join(claude),
+                join(codex),
+                join(antigravity),
+                join(freebuff),
+                join(opencode),
+                join(pi),
+                join(zcode),
+                custom,
+            )
+        });
+    let (claude, codex, antigravity, freebuff, opencode, pi, zcode) = (
+        claude?,
+        codex?,
+        antigravity?,
+        freebuff?,
+        opencode?,
+        pi?,
+        zcode?,
+    );
+    let (custom_providers, custom_unavailable) = match custom? {
+        Ok(providers) => (providers, false),
+        Err(error) => {
+            crate::qlog!(Error, "tps", "{error}");
+            (Vec::new(), true)
+        }
+    };
+
+    cancel.check()?;
+    let mut report = GenerationSpeedReport {
+        claude,
+        codex,
+        antigravity,
+        freebuff,
+        opencode,
+        pi,
+        zcode,
+        custom_providers,
+        custom_unavailable,
+    };
+    if !request.include_points {
+        report.drop_points();
+    }
+    Ok(report)
+}
+
+impl Reading {
+    fn drop_points(&mut self) {
+        self.points = Vec::new();
+        self.point_models = Vec::new();
+    }
+}
+
+impl GenerationSpeedReport {
+    fn drop_points(&mut self) {
+        for reading in [
+            &mut self.claude,
+            &mut self.codex,
+            &mut self.antigravity,
+            &mut self.freebuff,
+            &mut self.opencode,
+            &mut self.pi,
+            &mut self.zcode,
+        ] {
+            reading.drop_points();
+        }
+        for provider in &mut self.custom_providers {
+            provider.drop_points();
+        }
+    }
+}
+
+fn scan_antigravity(
+    home: &Path,
+    window: ScanWindow,
+    cancel: &CancelToken,
+) -> Result<Reading, Cancelled> {
     let responses = crate::providers::antigravity::timing::scan_responses(
-        &home,
+        home,
         window.week_ms,
         window.now_ms,
         cancel,
@@ -249,25 +389,7 @@ pub fn scan_report(
             window,
         );
     }
-    let zcode = scan_zcode(Path::new(&request.zcode_path), window, cancel)?;
-    let (custom_providers, custom_unavailable) =
-        match custom::scan(&custom::location(&home), window, cancel)? {
-            Ok(providers) => (providers, false),
-            Err(error) => {
-                crate::qlog!(Error, "tps", "{error}");
-                (Vec::new(), true)
-            }
-        };
-
-    cancel.check()?;
-    Ok(GenerationSpeedReport {
-        claude,
-        codex,
-        antigravity,
-        zcode,
-        custom_providers,
-        custom_unavailable,
-    })
+    Ok(antigravity)
 }
 
 fn configured_roots(raw: Option<String>) -> Vec<PathBuf> {

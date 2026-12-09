@@ -52,13 +52,26 @@ could not be read.
 | Claude | API request marker through the last response block, including time to first token | The response’s model |
 | Codex | Reasoning and message timestamps paired with the same response’s token record | The usage record or the matching turn’s requested model, labeled separately |
 | Antigravity | Planner-response creation through end of generation | The response model linked to that planner step |
+| Freebuff | Start through finish of each auto-run manager call, including reading its prompt | The call’s model, named from the saved Freebuff model list |
+| OpenCode | First token through end of the stream, counting reasoning tokens | The call’s model ID |
+| Pi | Request start through the finished reply | The reply’s model |
 | ZCode | First token through completion | The usage row’s model ID |
 
+Freebuff Desktop records timing only for its auto-run manager calls; chat turns keep token counts
+without timing, so they are not measured. Because each manager call’s time includes reading its
+prompt, Freebuff also shows an estimated writing speed once it has enough calls. The estimate
+separates start-up and prompt reading from writing time across many calls. OpenCode calls from
+versions that do not record a first-token time are left out.
+
 Codex skips responses containing output items that lack matching spans, including tool calls whose
-argument-generation time is missing. Timing boundaries vary by source. Transcript sampling covers
-the tails of up to 24 recently changed files per CLI. The latest seven calendar days include today.
-Changing periods uses the current snapshot. Opening Token Speed or clicking its refresh button reads
-local files. Token Speed makes no provider requests.
+argument-generation time is missing. Timing boundaries vary by source, so compare rates within one
+source. Transcript sampling covers up to 128 recently changed files per CLI. The latest seven
+calendar days include today. Changing periods uses the current snapshot.
+
+Opening Token Speed or clicking its refresh button reads local files. A result from the last 20
+seconds is shown again without rereading. After you first use Token Speed, opening the popover also
+reads it in the background so the screen is ready when you switch to it. Token Speed makes no
+provider requests.
 
 ## Rows
 

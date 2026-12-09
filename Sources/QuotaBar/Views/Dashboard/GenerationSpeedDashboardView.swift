@@ -4,10 +4,16 @@ struct GenerationSpeedDashboardView: View {
     @Environment(AppContainer.self) private var container
     @Environment(LayoutStore.self) private var layout
     @AppStorage("quotabar.tps.period") private var period = GenerationSpeedPeriod.today
-    @State private var report: GenerationSpeedReport?
+    @AppStorage(GenerationSpeedStore.visitedKey) private var visited = false
     @State private var scanID = 0
-    @State private var isLoading = true
-    @State private var didFail = false
+    /// The refresh request already answered; a newer `scanID` forces a scan past the kept report.
+    @State private var answeredScanID = 0
+    private let store = GenerationSpeedStore.shared
+
+    private var report: GenerationSpeedReport? { store.report }
+    private var didFail: Bool { store.didFail }
+    /// Before the first report arrives, an empty screen is still loading.
+    private var isLoading: Bool { store.isLoading || (store.report == nil && !store.didFail) }
 
     var body: some View {
         PopoverScrollView {
@@ -51,35 +57,28 @@ struct GenerationSpeedDashboardView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .task(id: ScanTrigger(isActive: layout.screen == .generationSpeed, id: scanID)) {
-            if layout.screen == .generationSpeed { await reload() }
+            guard layout.screen == .generationSpeed else { return }
+            visited = true
+            let homes = container.codexAccounts.registeredHomes
+            let force = scanID != answeredScanID
+            answeredScanID = scanID
+            await store.load(force: force) {
+                try await GenerationSpeedScanner(codexHomes: homes).scan()
+            }
+        }
+    }
+
+    /// Reads Token Speed in the background when the popover opens, for people who have used it, so
+    /// switching to the screen shows a ready report. The store skips this while its report is fresh.
+    static func readAhead(codexHomes: [String]) {
+        GenerationSpeedStore.shared.readAhead {
+            try await GenerationSpeedScanner(codexHomes: codexHomes).scan()
         }
     }
 
     private struct ScanTrigger: Hashable {
         var isActive: Bool
         var id: Int
-    }
-
-    private func reload() async {
-        isLoading = true
-        defer {
-            if !Task.isCancelled { isLoading = false }
-        }
-        do {
-            let updated = try await GenerationSpeedScanner(codexHomes: container.codexAccounts.registeredHomes).scan()
-            try Task.checkCancellation()
-            for source in GenerationSpeedSource.allCases where updated[source].issue == .unavailable {
-                AppLog.error(.refresh, "\(source.rawValue) TPS timing could not be read completely")
-            }
-            report = updated
-            didFail = false
-        } catch is CancellationError {
-            return
-        } catch {
-            guard !Task.isCancelled else { return }
-            AppLog.error(.refresh, "Could not read local TPS: \(error)")
-            didFail = true
-        }
     }
 }
 
@@ -149,6 +148,12 @@ struct GenerationSpeedResults: View {
                 Text(status(reading, samples: totals?.samples ?? 0))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+                if let streaming = reading?.streaming(for: period) {
+                    // Freebuff times whole calls, prompt reading included; this separates it out.
+                    Text("Writing ≈\(Int(streaming.tokensPerSecond.rounded())) tok/s (Est.)")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
             }
             Spacer(minLength: 8)
             rateValue(totals?.rate, headline: true)
@@ -160,7 +165,8 @@ struct GenerationSpeedResults: View {
                 .accessibilityHidden(true)
         }
         .padding(.horizontal, 13)
-        .frame(height: 46)
+        .padding(.vertical, 6)
+        .frame(minHeight: 46)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
 
@@ -231,7 +237,7 @@ struct GenerationSpeedResults: View {
     @ViewBuilder
     private func providerIcon(_ id: GenerationSpeedReport.Section.ID) -> some View {
         switch id {
-        case .standard(.zcode), .custom:
+        case .standard(.zcode), .standard(.pi), .custom:
             Image(systemName: "terminal")
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(Theme.iconGray)

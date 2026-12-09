@@ -23,14 +23,21 @@ struct GenerationSpeedScanner: Sendable {
     var zcodePath: String = ZAIProvider.zcodeSqlitePath
     var home: URL?
     var codexHomes: [String] = []
+    var freebuffCatalogURL: URL? = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/QuotaBar/freebuff-model-identities.json")
 
     func scan(now: Date = Date(), calendar: Calendar = .current) async throws -> GenerationSpeedReport {
-        try await RustEngine.generationSpeedScan(
+        var report = try await RustEngine.generationSpeedScan(
             zcodePath: zcodePath,
             home: home,
             codexHomes: codexHomes,
             window: GenerationSpeedScanWindow(now: now, calendar: calendar)
         )
+        report.scannedAt = now
+        // Freebuff records opaque model keys; the saved model catalogue names them. No request is made.
+        let names = await FreebuffModelCatalog(cacheURL: freebuffCatalogURL).current()
+        report.freebuff = report.freebuff.renamingModels { names[$0]?.displayName }
+        return report
     }
 }
 
@@ -103,6 +110,7 @@ public enum GenerationSpeedDiagnostics {
         let models: ModelReadings
         let transcriptFiles: GenerationSpeedReading.TranscriptFiles?
         let databaseFiles: GenerationSpeedReading.DatabaseFiles?
+        let streamingEstimate: GenerationSpeedReading.StreamingPeriods?
 
         init(_ reading: GenerationSpeedReading) {
             today = Measurement(reading.today)
@@ -112,6 +120,7 @@ public enum GenerationSpeedDiagnostics {
             models = ModelReadings(reading)
             transcriptFiles = reading.files
             databaseFiles = reading.databases
+            streamingEstimate = reading.streaming
         }
     }
 

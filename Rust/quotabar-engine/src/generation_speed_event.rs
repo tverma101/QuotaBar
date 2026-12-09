@@ -57,3 +57,21 @@ pub(super) struct Item<'a> {
 pub(super) struct Usage {
     pub(super) output_tokens: Option<i64>,
 }
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct PiMessage<'a> {
+    pub(super) role: Option<&'a str>,
+    #[serde(borrow)]
+    pub(super) model: Option<Cow<'a, str>>,
+    pub(super) stop_reason: Option<&'a str>,
+    pub(super) timestamp: Option<f64>,
+    pub(super) duration_ms: Option<f64>,
+    pub(super) response_id: Option<&'a str>,
+    pub(super) usage: Option<PiUsage>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct PiUsage {
+    pub(super) output: Option<i64>,
+}

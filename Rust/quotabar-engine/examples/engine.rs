@@ -4,6 +4,7 @@
 //! cargo run --release --example engine -- refresh devin          # one provider, pretty JSON
 //! cargo run --release --example engine -- probe devin            # hasLocalCredentials
 //! cargo run --release --example engine -- providers
+//! cargo run --release --example engine -- tps                    # Token Speed scan, cold then warm
 //! QUOTABAR_LOG=debug cargo run --example engine -- refresh devin  # engine log lines on stderr
 //! QUOTABAR_APP_DATA=/tmp/x cargo run --example engine -- refresh claude panelAccounting  # isolated engine caches
 //! ```
@@ -36,15 +37,35 @@ fn main() {
         Some("probe") if args.len() == 2 => {
             json!({ "method": "hasLocalCredentials", "params": { "providerId": args[1] } })
         }
+        Some("tps") => {
+            // Rolling windows are close enough for a terminal check; the app uses local midnights.
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock is after 1970")
+                .as_millis() as i64;
+            let day = 86_400_000;
+            json!({ "method": "generationSpeedScan", "params": {
+                "zcodePath": paths::home().join(".zcode/cli/db/db.sqlite"),
+                "window": { "nowMs": now, "todayMs": now - day, "yesterdayMs": now - 2 * day, "weekMs": now - 7 * day }
+            }})
+        }
         Some("refresh") if args.len() >= 2 => json!({
             "method": "refresh",
             "params": { "providerId": args[1], "scope": args.get(2).map(String::as_str).unwrap_or("full") }
         }),
         _ => {
-            eprintln!("usage: engine providers | probe <provider> | refresh <provider> [scope]");
+            eprintln!(
+                "usage: engine providers | tps | probe <provider> | refresh <provider> [scope]"
+            );
             std::process::exit(2);
         }
     };
+    if args.first().map(String::as_str) == Some("tps") {
+        // The first scan is cold; the second shows what a reopened screen pays.
+        let started = Instant::now();
+        Engine::global().call(&request.to_string());
+        eprintln!("(cold {} ms)", started.elapsed().as_millis());
+    }
     let started = Instant::now();
     let reply: Value = serde_json::from_str(&Engine::global().call(&request.to_string()))
         .expect("engine reply is JSON");

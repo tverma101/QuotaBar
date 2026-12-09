@@ -148,6 +148,11 @@ extension ReviewScreenshotTests {
                 models: .init(today: ["gpt-5.5": .init(tokens: 1_040, seconds: 20, samples: 8)])
             ),
             antigravity: GenerationSpeedReading(today: .init(tokens: 400, seconds: 10, samples: 1), issue: .unavailable),
+            freebuff: GenerationSpeedReading(
+                today: .init(tokens: 7_590, seconds: 100, samples: 128),
+                streaming: .init(today: .init(tokensPerSecond: 93.7, startSeconds: 1.4, calls: 128))
+            ),
+            opencode: GenerationSpeedReading(today: .init(tokens: 5_700, seconds: 100, samples: 42)),
             zcode: GenerationSpeedReading()
         )
         let registry = WidgetRegistry(providers: [], descriptors: [])

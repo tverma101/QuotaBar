@@ -36,6 +36,7 @@ fn request(home: &TempDir) -> ScanRequest {
         codex_homes: Vec::new(),
         window: window(),
         request_id: None,
+        include_points: true,
     }
 }
 
@@ -181,8 +182,20 @@ fn codex_pairs_every_output_item_with_the_same_turn_and_counts_overlaps_once() {
         usage("skip-turn", 1_000, None),
         completed("r3", "Reasoning", 500, 2_500, "turn"),
         reason("r3"),
+        json!({"type":"response_item","payload":{"type":"web_search"}}),
+        usage("skip-unknown-item", 1_000, None),
+        completed("r-tool", "Reasoning", 1_000, 3_000, "turn"),
+        reason("r-tool"),
         json!({"type":"response_item","payload":{"type":"function_call"}}),
-        usage("skip-unmeasured-arguments", 1_000, None),
+        json!({
+            "type": "token_usage_record", "timestamp": timestamp(base + 8_000),
+            "payload": { "thread_id": "thread", "turn_id": "turn", "response_id": "tool-tail",
+                         "model": "codex-tool", "usage": {"output_tokens": 100}}
+        }),
+        json!({"type":"response_item","payload":{"type":"custom_tool_call"}}),
+        completed("r-early-tool", "Reasoning", 500, 2_500, "turn"),
+        reason("r-early-tool"),
+        usage("skip-tool-before-span", 1_000, None),
     ];
     let root = home.path().join(".codex/sessions");
     write_events(&root.join("rollout.jsonl"), &events);
@@ -192,16 +205,82 @@ fn codex_pairs_every_output_item_with_the_same_turn_and_counts_overlaps_once() {
     assert_eq!(
         report.codex.today,
         Totals {
-            tokens: 400.0,
-            seconds: 7.0,
-            samples: 3
+            tokens: 500.0,
+            seconds: 14.0,
+            samples: 4
         }
     );
     assert_eq!(report.codex.models.today["\tcodex-context"].tokens, 300.0);
     assert_eq!(report.codex.models.today["codex-reported"].tokens, 40.0);
     assert_eq!(report.codex.models.today[""].tokens, 60.0);
+    assert_eq!(report.codex.models.today["codex-tool"].tokens, 100.0);
+    assert_eq!(report.codex.models.today["codex-tool"].seconds, 7.0);
     assert!(!report.codex.models.today.contains_key("codex-unrelated"));
     assert_eq!(report.claude.today, Totals::default());
+}
+
+#[test]
+fn codex_append_keeps_samples_that_sit_before_the_resumed_tail() {
+    use std::io::Write;
+
+    let home = TempDir::new().unwrap();
+    let path = home.path().join(".codex/sessions/rollout.jsonl");
+    let base = NOW - 60_000;
+    let response = |id: &str, tokens: i64, finished_offset: i64| {
+        vec![
+            json!({"type":"event_msg","payload":{"type":"task_started"}}),
+            json!({
+                "type": "event_msg",
+                "payload": {
+                    "type": "item_completed", "thread_id": "thread", "turn_id": "turn",
+                    "started_at_ms": base, "completed_at_ms": base + 2_000,
+                    "item": { "type": "Reasoning", "id": id }
+                }
+            }),
+            json!({"type":"response_item","payload":{"type":"reasoning","id":id}}),
+            json!({
+                "type": "token_usage_record", "timestamp": timestamp(base + finished_offset),
+                "payload": {
+                    "thread_id": "thread", "turn_id": "turn", "response_id": id,
+                    "usage": {"output_tokens": tokens}
+                }
+            }),
+        ]
+    };
+    write_events(&path, &response("first", 100, 2_000));
+    let mut padding = String::from("{\"type\":\"session_meta\",\"pad\":\"");
+    padding.push_str(&"x".repeat(1_200_000));
+    padding.push_str("\"}\n");
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(padding.as_bytes())
+        .unwrap();
+
+    let req = request(&home);
+    let cancel = CancelToken::new();
+    let scan = || scan_report(&req, &cancel).unwrap().codex;
+    assert_eq!(scan().today.tokens, 100.0);
+
+    let mut writer = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
+    for event in response("second", 40, 4_000) {
+        writeln!(writer, "{event}").unwrap();
+    }
+    let grown = scan();
+    assert_eq!(
+        grown.today,
+        Totals {
+            tokens: 140.0,
+            seconds: 4.0,
+            samples: 2
+        }
+    );
+    assert_eq!(scan().files.unwrap().cache_hits, 1);
+    assert_eq!(scan().today.tokens, 140.0);
 }
 
 #[test]
@@ -297,4 +376,268 @@ fn zcode_missing_timing_columns_are_unsupported() {
     let scan = scan_zcode(&path, window(), &CancelToken::new()).unwrap();
     assert_eq!(scan.issue, Some(ReadIssue::Unsupported));
     assert_eq!(scan.today, Totals::default());
+}
+
+#[test]
+fn readings_keep_each_timed_response_as_a_point_with_its_model() {
+    let window = window();
+    let mut reading = Reading::default();
+    for (finished_ms, model) in [
+        (window.today_ms + 10, Some("a")),
+        (window.yesterday_ms + 10, None),
+        (window.today_ms + 20, Some("a")),
+        (window.week_ms - 1, Some("old")),
+    ] {
+        reading.add(
+            &Sample {
+                finished_ms,
+                duration_ms: 2_000,
+                output_tokens: 100,
+                model: model.map(str::to_owned),
+            },
+            window,
+        );
+    }
+    assert_eq!(reading.point_models, vec!["a".to_owned(), String::new()]);
+    assert_eq!(
+        reading.points,
+        vec![
+            [window.today_ms + 10, 2_000, 100, 0],
+            [window.yesterday_ms + 10, 2_000, 100, 1],
+            [window.today_ms + 20, 2_000, 100, 0],
+        ]
+    );
+    let encoded = serde_json::to_value(&reading).unwrap();
+    assert_eq!(encoded["pointModels"], json!(["a", ""]));
+    assert!(encoded.get("pointModelIndex").is_none());
+}
+
+#[test]
+fn pi_uses_recorded_durations_and_skips_failed_attempts() {
+    let home = TempDir::new().unwrap();
+    let message = |id: &str, stop: &str, start: i64, duration: i64, output: i64| {
+        json!({
+            "type": "message",
+            "timestamp": timestamp(start + duration),
+            "message": {
+                "role": "assistant", "model": "glm-5", "usage": {"output": output},
+                "stopReason": stop, "timestamp": start, "durationMs": duration, "responseId": id
+            }
+        })
+    };
+    let start = window().today_ms + 60_000;
+    write_events(
+        &home.path().join(".pi/agent/sessions/project/session.jsonl"),
+        &[
+            json!({"type": "message", "message": {"role": "user", "timestamp": start}}),
+            message("ok", "stop", start, 4_000, 200),
+            message("tool", "toolUse", start + 10_000, 1_000, 50),
+            message("failed", "error", start + 20_000, 1_000, 50),
+            message("aborted", "aborted", start + 30_000, 1_000, 50),
+            message("empty", "stop", start + 40_000, 1_000, 0),
+            // A resumed session repeats the same response; it counts once.
+            message("ok", "stop", start, 4_000, 200),
+        ],
+    );
+    let report = scan_report(&request(&home), &CancelToken::new()).unwrap();
+    assert_eq!(
+        report.pi.today,
+        Totals {
+            tokens: 250.0,
+            seconds: 5.0,
+            samples: 2
+        }
+    );
+    assert_eq!(report.pi.points[0], [start + 4_000, 4_000, 200, 0]);
+    assert_eq!(report.pi.point_models, vec!["glm-5".to_owned()]);
+}
+
+#[test]
+fn freebuff_reads_only_timed_complete_manager_calls() {
+    let home = TempDir::new().unwrap();
+    let project = home.path().join(".config/freebuff-desktop/projects/p");
+    fs::create_dir_all(&project).unwrap();
+    let connection = Connection::open(project.join("desktop-v2.db")).unwrap();
+    connection
+        .execute_batch(
+            "CREATE TABLE threads(id TEXT, harness_id TEXT);
+             CREATE TABLE auto_run_decision_receipts(id INTEGER, thread_id TEXT, manager_json TEXT,
+                                                     updated_at INTEGER);
+             INSERT INTO threads VALUES ('t', 'codebuff'), ('other', 'claude');",
+        )
+        .unwrap();
+    let finished = window().today_ms + 60_000;
+    let receipt_updated = |id: i64, thread: &str, json: Value, updated: i64| {
+        connection
+            .execute(
+                "INSERT INTO auto_run_decision_receipts VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![id, thread, json.to_string(), updated],
+            )
+            .unwrap();
+    };
+    let receipt =
+        |id: i64, thread: &str, json: Value| receipt_updated(id, thread, json, finished + 1_000);
+    let manager = |duration: i64, output: Value, incomplete: bool| {
+        json!({"harnessId": "codebuff", "model": "m-096e75164d", "startedAt": finished - duration,
+               "finishedAt": finished, "durationMs": duration, "usageIncomplete": incomplete,
+               "usage": {"outputTokens": output}})
+    };
+    receipt(1, "t", manager(10_000, json!(800), false));
+    receipt(2, "t", manager(2_000, json!(null), true));
+    receipt(3, "other", manager(1_000, json!(500), false));
+    receipt(
+        4,
+        "t",
+        json!({"harnessId": "codebuff", "finishedAt": finished, "usage": {"outputTokens": 9}}),
+    );
+    // A receipt last written before the window is skipped on its column, before any JSON is read.
+    receipt_updated(
+        5,
+        "t",
+        manager(4_000, json!(4_000), false),
+        window().week_ms - 1,
+    );
+    drop(connection);
+    // An older store without manager receipts is not an error.
+    let older = home.path().join(".config/freebuff-desktop/projects/old");
+    fs::create_dir_all(&older).unwrap();
+    Connection::open(older.join("desktop-v2.db"))
+        .unwrap()
+        .execute_batch("CREATE TABLE threads(id TEXT, harness_id TEXT);")
+        .unwrap();
+
+    let report = scan_report(&request(&home), &CancelToken::new()).unwrap();
+    assert_eq!(report.freebuff.issue, None);
+    assert_eq!(
+        report.freebuff.today,
+        Totals {
+            tokens: 800.0,
+            seconds: 10.0,
+            samples: 1
+        }
+    );
+    assert_eq!(
+        report.freebuff.point_models,
+        vec!["m-096e75164d".to_owned()]
+    );
+}
+
+#[test]
+fn opencode_times_first_token_to_stream_end_for_output_and_reasoning() {
+    let home = TempDir::new().unwrap();
+    let data = home.path().join(".local/share/opencode");
+    fs::create_dir_all(&data).unwrap();
+    let connection = Connection::open(data.join("opencode.db")).unwrap();
+    connection
+        .execute_batch(
+            "CREATE TABLE session_v2(id TEXT PRIMARY KEY, time_created INTEGER);
+             CREATE TABLE session_message(id TEXT PRIMARY KEY, session_id TEXT, type TEXT,
+                                          seq INTEGER, time_created INTEGER, time_updated INTEGER,
+                                          data TEXT);",
+        )
+        .unwrap();
+    let base = window().today_ms + 60_000;
+    connection
+        .execute(
+            "INSERT INTO session_v2 VALUES ('s', ?1), ('fork', ?2)",
+            rusqlite::params![base - 10_000, base],
+        )
+        .unwrap();
+    let message = |id: &str, session: &str, kind: &str, data: Value| {
+        let created = data["time"]["created"].as_i64().unwrap_or(base);
+        connection
+            .execute(
+                "INSERT INTO session_message VALUES (?1, ?2, ?3, 0, ?4, ?4, ?5)",
+                rusqlite::params![id, session, kind, created, data.to_string()],
+            )
+            .unwrap();
+    };
+    let call = |created: i64, first: Option<i64>, streamed: i64, output: i64, reasoning: i64| {
+        let mut time =
+            json!({"created": created, "streamed": streamed, "completed": streamed + 50});
+        if let Some(first) = first {
+            time["firstToken"] = json!(first);
+        }
+        json!({"time": time, "model": {"id": "fast-model", "providerID": "opencode"},
+               "tokens": {"input": 9_000, "output": output, "reasoning": reasoning,
+                          "cache": {"read": 0, "write": 0}}})
+    };
+    // 300 output + 100 reasoning tokens written over 2 s once the first token arrived.
+    message(
+        "a",
+        "s",
+        "assistant",
+        call(base, Some(base + 3_000), base + 5_000, 300, 100),
+    );
+    // No first-token time (older OpenCode): not mixed in with an end-to-end interval.
+    message(
+        "b",
+        "s",
+        "assistant",
+        call(base, None, base + 5_000, 300, 0),
+    );
+    // A fork copy keeps its original, older creation time and is skipped.
+    message(
+        "c",
+        "fork",
+        "assistant",
+        call(base - 5_000, Some(base - 4_000), base - 3_000, 999, 0),
+    );
+    // A failed call and a user row never count.
+    let mut failed = call(base, Some(base + 1_000), base + 2_000, 50, 0);
+    failed["error"] = json!({"name": "APIError"});
+    message("d", "s", "assistant", failed);
+    message(
+        "e",
+        "s",
+        "user",
+        call(base, Some(base + 1_000), base + 2_000, 50, 0),
+    );
+    drop(connection);
+
+    let report = scan_report(&request(&home), &CancelToken::new()).unwrap();
+    assert_eq!(report.opencode.issue, None);
+    assert_eq!(
+        report.opencode.today,
+        Totals {
+            tokens: 400.0,
+            seconds: 2.0,
+            samples: 1
+        }
+    );
+    assert_eq!(report.opencode.models.today["fast-model"].samples, 1);
+}
+
+#[test]
+fn opencode_legacy_store_without_v2_tables_is_unsupported() {
+    let home = TempDir::new().unwrap();
+    let data = home.path().join(".local/share/opencode");
+    fs::create_dir_all(&data).unwrap();
+    Connection::open(data.join("opencode.db"))
+        .unwrap()
+        .execute_batch("CREATE TABLE message(id TEXT, data TEXT);")
+        .unwrap();
+    let report = scan_report(&request(&home), &CancelToken::new()).unwrap();
+    assert_eq!(report.opencode.issue, Some(ReadIssue::Unsupported));
+}
+
+#[test]
+fn points_are_left_out_unless_requested() {
+    let home = TempDir::new().unwrap();
+    let path = home.path().join(".pi/agent/sessions/s.jsonl");
+    let start = window().today_ms + 1_000;
+    write_events(
+        &path,
+        &[
+            json!({"type": "message", "message": {"role": "assistant", "timestamp": start,
+                 "durationMs": 4_000, "responseId": "r", "usage": {"output": 200}}}),
+        ],
+    );
+    let mut request = request(&home);
+    request.include_points = false;
+    let report = scan_report(&request, &CancelToken::new()).unwrap();
+    assert_eq!(report.pi.today.samples, 1);
+    let value = serde_json::to_value(&report).unwrap();
+    assert_eq!(value["pi"]["points"], json!([]));
+    assert_eq!(value["pi"]["pointModels"], json!([]));
 }

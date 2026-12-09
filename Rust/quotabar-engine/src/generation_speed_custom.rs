@@ -34,6 +34,15 @@ pub(super) struct ProviderReading {
     subscription_readings: BTreeMap<String, Reading>,
 }
 
+impl ProviderReading {
+    pub(super) fn drop_points(&mut self) {
+        self.reading.drop_points();
+        self.subscription_readings
+            .values_mut()
+            .for_each(Reading::drop_points);
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(
     tag = "action",
