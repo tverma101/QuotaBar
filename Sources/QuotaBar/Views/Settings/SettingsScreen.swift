@@ -44,6 +44,7 @@ struct SettingsScreen: View {
             PrivacySettingsSection()
             ICloudSyncSettingsSection(sync: container.iCloudSync)
             CommandLineSettingsSection()
+            ProviderHealthSettingsSection()
             AdvancedSettingsSection {
                 launchAtLogin.update(to: false)
                 shortcutFieldGeneration += 1

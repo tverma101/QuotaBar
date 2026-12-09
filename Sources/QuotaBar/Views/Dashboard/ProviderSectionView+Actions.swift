@@ -28,24 +28,6 @@ extension ProviderSectionView {
     /// result as soon as auth/API work finishes, then fold local token history in a separate task so
     /// the error action isn't held open by accounting work.
     func retryProvider(_ providerID: String) {
-        Task {
-            let attempt = await withManualRefresh {
-                let manualActionID = ProviderRefreshContext.manualActionID
-                let interactionGate = ProviderRefreshContext.credentialInteractionGate
-                let outcome = await withThrottledPanelMeters {
-                    await dataStore.refresh(providerID: providerID, force: true)
-                }
-                return (outcome, manualActionID, interactionGate)
-            }
-            guard attempt.0 == .refreshed || attempt.0 == .failed else { return }
-
-            Task { @MainActor in
-                _ = await dataStore.refreshProviderHistoryAfterRetry(
-                    providerID: providerID,
-                    manualActionID: attempt.1,
-                    credentialInteractionGate: attempt.2
-                )
-            }
-        }
+        Task { await dataStore.retryLiveStatus(for: providerID) }
     }
 }

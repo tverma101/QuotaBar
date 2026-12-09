@@ -1044,6 +1044,22 @@ final class WidgetDataStore {
         }
     }
 
+    /// Publish the live-status retry before starting the history fold.
+    func retryLiveStatus(for providerID: String) async {
+        let (outcome, manualActionID, interactionGate) = await withManualRefresh {
+            let manualActionID = ProviderRefreshContext.manualActionID
+            let interactionGate = ProviderRefreshContext.credentialInteractionGate
+            let outcome = await withThrottledPanelMeters {
+                await refresh(providerID: providerID, force: true)
+            }
+            return (outcome, manualActionID, interactionGate)
+        }
+        guard outcome == .refreshed || outcome == .failed else { return }
+        _ = await refreshProviderHistoryAfterRetry(
+            providerID: providerID, manualActionID: manualActionID, credentialInteractionGate: interactionGate
+        )
+    }
+
     /// Refresh just the provider's local usage history after a visible quota retry.
     /// The panel accounting phase is only meaningful for history exporters; running it against a
     /// pure API provider would repeat its live requests. Keep the retry's action identity so a newer
