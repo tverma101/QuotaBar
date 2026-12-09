@@ -66,6 +66,10 @@ login for live limits. In those builds the short-lived refreshed-token cache is 
 Keychain login using a one-way fingerprint; the refresh credential itself is not copied. The cache is
 never used after logout, an account change, or while Keychain access is unavailable.
 
+Freebuff's optional [custom quota configuration](cli.md#custom-provider-quotas-on-macos) is stored
+on this Mac. QuotaBar sends the existing Freebuff login only to Freebuff's HTTPS origin with
+redirects disabled. A quota configuration contains request paths and optional non-secret headers.
+
 Claude Desktop access is strictly read-only. QuotaBar may ask macOS for permission to use the
 `Claude Safe Storage` Keychain item so it can decrypt Desktop's current access token. It never uses
 Desktop's rotating refresh token and never modifies Desktop's config, cookies, or Keychain data.

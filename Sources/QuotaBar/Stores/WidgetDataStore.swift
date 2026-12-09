@@ -2217,7 +2217,7 @@ final class WidgetDataStore {
             visible["antigravity"] = Self.snapshotByClearingQuotaState(antigravity)
         }
         if let runtime = providersByID["freebuff"] as? FreebuffProvider,
-           !runtime.usageClient.hasTransport, let freebuff = visible["freebuff"] {
+           !runtime.permitsCachedQuota, let freebuff = visible["freebuff"] {
             var local = Self.snapshotByClearingQuotaState(freebuff)
             local.lines.removeAll { ["Hours Balance", "Monthly Spend", "Active Sessions"].contains($0.label) }
             local.activeSessions = []

@@ -1,8 +1,11 @@
 # Freebuff
 
 On macOS, public QuotaBar builds show measured Freebuff Desktop token usage and previously
-saved receipts. Freebuff is enabled by default and can be hidden in Customize. Live quotas
-and session timers are unavailable in the public macOS build.
+saved receipts. Freebuff is enabled by default and can be hidden in Customize. Without a
+local quota recipe, the card displays saved measurements. To enable live quotas and session
+timers, add a [custom provider quota recipe](../cli.md#custom-provider-quotas-on-macos).
+QuotaBar uses the existing Freebuff sign-in. Hosted history also needs the existing
+`quotabar.freebuffHostedDetail` preference, which defaults to off.
 
 ## Saved History
 

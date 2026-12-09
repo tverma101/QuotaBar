@@ -7,6 +7,7 @@ enum ProviderCatalog {
     static func make(
         defaults: UserDefaults = .standard,
         openUsageEnvironment: EnvironmentReading = QuotaBarEnvironmentReader(),
+        customProviderQuotas: CustomProviderQuotas = CustomProviderQuotas(),
         claudeCards: [ClaudeAccountCard] = [],
         codexCards: [CodexAccountCard] = [],
         claudeIdentityKeys: [String: String] = [:],
@@ -331,7 +332,9 @@ enum ProviderCatalog {
             RustAntigravityProvider(),
             CopilotProvider(),
             DevinProvider(),
-            FreebuffProvider(authStore: FreebuffAuthStore(environment: openUsageEnvironment), defaults: defaults),
+            FreebuffProvider(authStore: FreebuffAuthStore(environment: openUsageEnvironment),
+                             customQuotaTransport: FreebuffCustomQuotaTransport(store: customProviderQuotas),
+                             defaults: defaults),
             GrokProvider(),
             HermesProvider(),
             openCode,

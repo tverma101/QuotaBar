@@ -54,12 +54,14 @@ final class ProviderCatalogWiringTests: XCTestCase {
         XCTAssertEqual(quotaMeter?.hidesWhenEmpty, !GoogleTermsPolicy.allowsPrivateGoogleAccess)
     }
 
-    func testFreebuffProductionTransportMatchesTheBuild() throws {
+    func testFreebuffProductionCatalogRequiresALocalRecipe() throws {
+        let absent = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let freebuff = try XCTUnwrap(
-            ProviderCatalog.make().compactMap { $0 as? FreebuffProvider }.first
+            ProviderCatalog.make(customProviderQuotas: CustomProviderQuotas(directory: absent))
+                .compactMap { $0 as? FreebuffProvider }.first
         )
-        XCTAssertFalse(freebuff.usageClient.hasTransport)
-        XCTAssertFalse(freebuff.usageClient.supportsHostedDetail)
+        XCTAssertFalse(freebuff.permitsCachedQuota)
+        XCTAssertFalse(try XCTUnwrap(freebuff.customQuotaTransport).client().hasTransport)
     }
 
     func testTheProductionEngineIsToldAboutTheRouterLedger() throws {

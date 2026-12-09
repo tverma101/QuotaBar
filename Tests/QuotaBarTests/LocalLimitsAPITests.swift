@@ -262,7 +262,8 @@ final class LocalLimitsAPITests: XCTestCase {
             "devin": ["daily", "weekly", "extraUsageBalance"],
             "grok": ["weekly"],
             "hermes": [],
-            "freebuff": [],
+            "freebuff": ["sessionPool", "daily", "weekly", "fiveDay", "monthly",
+                         "premiumSessions", "freePremiumSessions", "dailyHours", "hoursBalance"],
             "opencode": ["session", "weekly", "monthly"],
             "openrouter": ["credits", "balance", "keyLimit"],
             "zai": ["session", "weekly", "webSearches"]

@@ -118,6 +118,40 @@ rates for each subscription. The receiver stores timing, model, and output count
 `~/.quotabar/provider-usage.sqlite3`. The agent or proxy continues to call its own endpoint.
 Receipts carry neither prompts nor API credentials.
 
+## Custom Provider Quotas on macOS
+
+Freebuff supports a local quota recipe on its existing card. The Token Speed subscriptions
+above are managed separately.
+
+```sh
+quotabar provider quota set freebuff ~/freebuff-quota.json
+quotabar provider quota list
+quotabar provider quota remove freebuff
+```
+
+The CLI stores a validated copy in `~/.quotabar/provider-quotas/`, where it survives app
+updates. The app and CLI use it on their next refresh. Run `quotabar freebuff --force` to
+refresh immediately and read the available quota and balance values.
+
+A version 1 recipe provides a session path and optional request headers. For hosted
+history, add an optional `history` object with the same fields. QuotaBar appends the
+history resource and pagination to that path.
+
+```json
+{
+  "version": 1,
+  "session": {
+    "path": "/example/session",
+    "headers": { "X-Example-Format": "v2" },
+    "timeZoneHeader": "X-Example-Timezone"
+  }
+}
+```
+
+Keep credentials out of the recipe. QuotaBar uses the existing Freebuff sign-in, sends
+read-only requests to Freebuff's origin, and disallows redirects. Removing the recipe
+returns the card to saved measurements on the next refresh.
+
 ## Windows
 
 The per-user installer includes `quotabar-cli.exe`. It does not change `PATH`.

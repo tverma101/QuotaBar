@@ -6,9 +6,23 @@ enum CustomProviderCommand: Equatable {
     case add(provider: String, subscription: String, name: String?)
     case list
     case receive(provider: String, subscription: String)
+    case setQuota(provider: String, configuration: String)
+    case listQuotas
+    case removeQuota(provider: String)
     case help
 
     static func parse(_ arguments: [String]) throws -> Self {
+        if arguments.first == "quota" {
+            switch Array(arguments.dropFirst()) {
+            case ["list"]: return .listQuotas
+            case let args where args.count == 3 && args[0] == "set":
+                return .setQuota(provider: args[1], configuration: args[2])
+            case let args where args.count == 2 && args[0] == "remove":
+                return .removeQuota(provider: args[1])
+            default:
+                throw CLIError.usage("Use 'quotabar provider --help' for custom quota commands.")
+            }
+        }
         switch arguments.first {
         case nil, "help", "--help", "-h":
             return .help
@@ -37,6 +51,16 @@ enum CustomProviderCommand: Equatable {
             data = try await CustomProviderUsage.add(provider: provider, subscription: subscription, name: name)
         case let .receive(provider, subscription):
             data = try await Self.receive(provider: provider, subscription: subscription)
+        case .listQuotas:
+            data = try JSONEncoder().encode(CustomProviderQuotas().list())
+        case let .setQuota(provider, configuration):
+            let store = CustomProviderQuotas()
+            try store.set(provider: provider, source: URL(fileURLWithPath: (configuration as NSString).expandingTildeInPath))
+            data = try JSONEncoder().encode(store.list())
+        case let .removeQuota(provider):
+            let store = CustomProviderQuotas()
+            try store.remove(provider: provider)
+            data = try JSONEncoder().encode(store.list())
         }
         FileHandle.standardOutput.write(data + Data([10]))
     }
@@ -115,10 +139,16 @@ enum CustomProviderCommand: Equatable {
     Usage: quotabar provider add <provider-id> <subscription-id> [--name <display-name>]
            quotabar provider list
            quotabar provider receive <provider-id> <subscription-id>
+           quotabar provider quota set <provider-id> <configuration.json>
+           quotabar provider quota list
+           quotabar provider quota remove <provider-id>
 
     Repeat add with the same provider ID to bundle subscriptions in Token Speed.
     receive reads completed usage receipts as JSON Lines from stdin. Each receipt
     contains responseId, firstOutputMs, finishedMs, outputTokens, and optional model.
     Timestamps are Unix milliseconds. Replaying identical receipts is safe.
+
+    quota manages local live quota configuration independently of Token Speed.
+    Freebuff supports a custom quota recipe with the existing Freebuff sign-in.
     """
 }

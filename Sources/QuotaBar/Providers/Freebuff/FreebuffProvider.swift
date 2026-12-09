@@ -15,6 +15,7 @@ final class FreebuffProvider: ProviderRuntime {
 
     let authStore: FreebuffAuthStore
     let usageClient: FreebuffUsageClient
+    let customQuotaTransport: FreebuffCustomQuotaTransport?
     let historyScanner: FreebuffDesktopUsageScanner
     let hostedScanner: FreebuffHostedUsageScanner
     let modelCatalog: FreebuffModelCatalog
@@ -33,6 +34,7 @@ final class FreebuffProvider: ProviderRuntime {
         hostedScanner: FreebuffHostedUsageScanner = FreebuffHostedUsageScanner(),
         authStore: FreebuffAuthStore = FreebuffAuthStore(),
         usageClient: FreebuffUsageClient = FreebuffUsageClient(),
+        customQuotaTransport: FreebuffCustomQuotaTransport? = nil,
         now: @escaping @Sendable () -> Date = Date.init,
         modelCatalog: FreebuffModelCatalog = FreebuffModelCatalog(),
         defaults: UserDefaults = .standard,
@@ -42,6 +44,7 @@ final class FreebuffProvider: ProviderRuntime {
         self.historyScanner = historyScanner
         self.hostedScanner = hostedScanner
         self.usageClient = usageClient
+        self.customQuotaTransport = customQuotaTransport
         self.now = now
         self.modelCatalog = modelCatalog
         self.defaults = defaults
@@ -52,37 +55,46 @@ final class FreebuffProvider: ProviderRuntime {
         [
             .boundedCount(id: "freebuff.session", provider: provider, title: "Session Pool",
                           metricLabel: "Session Pool", limit: 1, suffix: "sessions")
+                .exportingLimit("sessionPool", unit: "sessions")
                 .hidingWhenEmpty(),
             .boundedCount(id: "freebuff.daily", provider: provider, title: "Daily",
                           metricLabel: "Daily", limit: 1, suffix: "sessions",
                           periodDurationMs: MetricPeriod.dayMs)
+                .exportingLimit("daily", unit: "sessions")
                 .hidingWhenEmpty(),
             .boundedCount(id: "freebuff.weekly", provider: provider, title: "Weekly",
                           metricLabel: "Weekly", limit: 1, suffix: "sessions",
                           periodDurationMs: MetricPeriod.weekMs)
+                .exportingLimit("weekly", unit: "sessions")
                 .hidingWhenEmpty(),
             .boundedCount(id: "freebuff.fiveDay", provider: provider, title: "5-Day",
                           metricLabel: "5-Day", limit: 1, suffix: "sessions",
                           periodDurationMs: FreebuffUsageMapper.fiveDayPeriodMs)
+                .exportingLimit("fiveDay", unit: "sessions")
                 .hidingWhenEmpty(),
             .boundedCount(id: "freebuff.monthly", provider: provider, title: "Monthly",
                           metricLabel: "Monthly", limit: 1, suffix: "sessions")
+                .exportingLimit("monthly", unit: "sessions")
                 .hidingWhenEmpty(),
             .boundedCount(id: "freebuff.premiumSessions", provider: provider, title: "Premium Sessions",
                           metricLabel: "Premium Sessions", limit: 1, suffix: "sessions",
                           periodDurationMs: MetricPeriod.dayMs)
+                .exportingLimit("premiumSessions", unit: "sessions")
                 .hidingWhenEmpty(),
             .boundedCount(id: "freebuff.freePremiumSessions", provider: provider, title: "Free Premium Sessions",
                           metricLabel: "Free Premium Sessions", limit: 1, suffix: "sessions",
                           periodDurationMs: MetricPeriod.dayMs)
+                .exportingLimit("freePremiumSessions", unit: "sessions")
                 .hidingWhenEmpty(),
             .boundedCount(id: "freebuff.freebucksDaily", provider: provider, title: "Daily Hours",
                           metricLabel: "Daily Hours", limit: 1, suffix: "hours",
                           periodDurationMs: MetricPeriod.dayMs)
+                .exportingLimit("dailyHours", unit: "hours")
                 .hidingWhenEmpty()
                 .showingSessionTimersInMenuBar(metricLabel: "Active Sessions"),
             .values(id: "freebuff.freebucksBalance", provider: provider, title: "Hours Balance",
                     metricLabel: "Hours Balance", selection: .kind(.count))
+                .exportingLimit("hoursBalance", kind: .balance, unit: "hours", source: .value(kind: .count))
                 .hidingWhenEmpty()
                 .exportingHistory(scope: .accountWide, estimatedCost: true,
                                   sourceNote: Self.historySourceNote),
@@ -95,6 +107,10 @@ final class FreebuffProvider: ProviderRuntime {
 
     func hasLocalCredentials() async -> Bool {
         await loadOffMainActor { [authStore] in authStore.hasLocalCredentials() }
+    }
+
+    var permitsCachedQuota: Bool {
+        customQuotaTransport?.hasRecipe ?? usageClient.hasTransport
     }
 
     func refresh() async -> ProviderSnapshot {
@@ -110,7 +126,24 @@ final class FreebuffProvider: ProviderRuntime {
     private func refreshInProcess() async -> ProviderSnapshot {
         guard !Task.isCancelled else { return cancelledRefreshSnapshot(provider: provider) }
         let scope = ProviderRefreshContext.scope
+        let usageClient: FreebuffUsageClient
+        let configurationWarning: String?
+        do {
+            usageClient = try await loadOffMainActor { [customQuotaTransport, fallback = self.usageClient] in
+                try customQuotaTransport?.client() ?? fallback
+            }
+            configurationWarning = nil
+            DiagnosticGate.clearFailure("auth.freebuff.quota-configuration")
+        } catch {
+            if ProviderCancellation.isCancellation(error) { return cancelledRefreshSnapshot(provider: provider) }
+            DiagnosticGate.logOnce(for: "auth.freebuff.quota-configuration") {
+                AppLog.error(LogTag.auth("freebuff"), "Custom quota configuration could not be loaded")
+            }
+            usageClient = FreebuffUsageClient()
+            configurationWarning = "Check your Freebuff custom quota configuration with quotabar provider quota list."
+        }
         let canFetch = usageClient.hasTransport
+        let hostedDetailEnabled = usageClient.supportsHostedDetail && defaults.bool(forKey: Self.hostedDetailDefaultsKey)
         var auth: FreebuffAuth?
         var authError: (any Error)?
         if canFetch || !scope.skipsLocalAccounting {
@@ -130,12 +163,12 @@ final class FreebuffProvider: ProviderRuntime {
                 .values(label: "Hours Balance", values: []),
                 .values(label: "Monthly Spend", values: []),
                 .values(label: "Active Sessions", values: [], expiriesAt: [])
-            ], refreshedAt: now(), warning: FreebuffUsageError.liveAccessUnavailable.localizedDescription,
+            ], refreshedAt: now(), warning: configurationWarning ?? FreebuffUsageError.liveAccessUnavailable.localizedDescription,
                              clearsPriorMenuBarQuotaState: true, activeSessions: [])
         } else if scope.suppressesLiveQuota {
             snapshot = .make(provider: provider, plan: nil, lines: [], refreshedAt: now())
         } else if let auth {
-            snapshot = await refreshQuota(auth: auth)
+            snapshot = await refreshQuota(client: usageClient, auth: auth)
         } else {
             snapshot = .error(provider: provider, error: authError ?? FreebuffAuthError.notLoggedIn)
         }
@@ -234,11 +267,11 @@ final class FreebuffProvider: ProviderRuntime {
         return result
     }
 
-    private func refreshQuota(auth: FreebuffAuth) async -> ProviderSnapshot {
+    private func refreshQuota(client: FreebuffUsageClient, auth: FreebuffAuth) async -> ProviderSnapshot {
         quotaObservation = nil
         guard !Task.isCancelled else { return cancelledRefreshSnapshot(provider: provider) }
         do {
-            let response = try await usageClient.fetchSession(auth: auth)
+            let response = try await client.fetchSession(auth: auth)
             if Task.isCancelled { return cancelledRefreshSnapshot(provider: provider) }
             DiagnosticGate.clearFailure(Self.usageFailureDiagnosticKey(FreebuffUsageError.connectionFailed))
             if response.statusCode == 401 {
@@ -271,10 +304,6 @@ final class FreebuffProvider: ProviderRuntime {
 
     /// A transport must explicitly support hosted detail before the preference can enable it.
     static let hostedDetailDefaultsKey = "quotabar.freebuffHostedDetail"
-    var hostedDetailEnabled: Bool {
-        usageClient.supportsHostedDetail && defaults.bool(forKey: Self.hostedDetailDefaultsKey)
-    }
-
     private static func usageFailureDiagnosticKey(_ error: Error) -> String {
         usageFailureDiagnosticPrefix + String(reflecting: type(of: error))
     }
