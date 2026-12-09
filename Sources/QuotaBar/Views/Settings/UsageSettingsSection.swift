@@ -5,7 +5,6 @@ import SwiftUI
 struct UsageSettingsSection: View {
     @Environment(WidgetDataStore.self) private var dataStore
     @AppStorage(TotalSpendSetting.key) private var showTotalSpend = true
-    @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
 
     var body: some View {
         @Bindable var store = dataStore
@@ -25,7 +24,7 @@ struct UsageSettingsSection: View {
                     .settingsSwitchStyle()
                     .hoverTooltip("Show how you're pacing on every metric, not just ones near their limit")
             }
-            Divider().opacity(0.4)
+            SettingsDivider()
             // The dashboard's cross-provider Total Spend card; at least one enabled spend-capable
             // provider must exist, so this toggle can't conjure it up alone.
             SettingsToggleRow("Show Total Spend", isOn: $showTotalSpend)
@@ -37,12 +36,8 @@ struct UsageSettingsSection: View {
     }
 
     private func periodRow(_ title: String, selection: Binding<SpendPeriodSettings.Selection>) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(title)
-            Spacer(minLength: 8)
-            VStack(alignment: .trailing, spacing: 4) {
-                SettingsMenuPicker(title, selection: selection.preset,
-                                   options: SpendPeriodSettings.Preset.allCases, label: \.rawValue)
+        SettingsRow(title) {
+            HStack(spacing: 6) {
                 if selection.wrappedValue.preset == .custom {
                     TextField(
                         "\(title) Days",
@@ -53,12 +48,14 @@ struct UsageSettingsSection: View {
                         format: .number.grouping(.never)
                     )
                     .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
                     .multilineTextAlignment(.trailing)
-                    .frame(width: 68)
+                    .monospacedDigit()
+                    .frame(width: 52)
                 }
+                SettingsMenuPicker(title, selection: selection.preset,
+                                   options: SpendPeriodSettings.Preset.allCases, label: \.displayTitle)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, density.controlRowPadding)
     }
 }

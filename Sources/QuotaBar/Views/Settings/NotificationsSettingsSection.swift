@@ -34,7 +34,7 @@ struct NotificationsSettingsSection: View {
             triggerRow(.healthyToClose, isOn: $notifications.healthyToClose)
             triggerRow(.closeToRunningOut, isOn: $notifications.closeToRunningOut)
             if needsAttention {
-                Divider()
+                SettingsDivider()
                 Button {
                     if auth == .denied {
                         AppNotifications.shared.openSystemNotificationsSettings()

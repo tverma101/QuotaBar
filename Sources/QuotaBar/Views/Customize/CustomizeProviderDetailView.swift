@@ -15,6 +15,7 @@ import SwiftUI
 /// section stack, so the drag survives the cross — no force-drop, no stuck overlay. Each row's grip
 /// publishes its own frame so the container gesture can tell which row a drag started on.
 struct CustomizeProviderDetailView: View {
+    @AppStorage(PanelStyleSetting.key) private var panelStyle = PanelStyleSetting.fallback
     @Environment(LayoutStore.self) private var layout
     @Environment(AppContainer.self) private var container
     let providerID: String
@@ -51,7 +52,7 @@ struct CustomizeProviderDetailView: View {
             Text("Menu Bar")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
-                .padding(.horizontal, 8)
+                .groupHeaderInset()
             VStack(spacing: 0) {
                 Toggle("Show in Menu Bar", isOn: Binding(
                     get: { layout.isMenuBarProviderVisible(for: providerID) },
@@ -61,7 +62,7 @@ struct CustomizeProviderDetailView: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, density.controlRowPadding)
 
-                Divider().opacity(0.4)
+                SettingsDivider()
 
                 Toggle("Snooze When Out of Usage", isOn: Binding(
                     get: { container.snooze.isSubscriptionEnabled(providerID) },
@@ -75,7 +76,7 @@ struct CustomizeProviderDetailView: View {
             Text("Shows this provider or account’s icon and pinned usage values.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .padding(.horizontal, 8)
+                .groupHeaderInset()
         }
     }
 
@@ -93,7 +94,7 @@ struct CustomizeProviderDetailView: View {
             Text(title)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
-                .padding(.horizontal, 8)
+                .groupHeaderInset()
             VStack(spacing: 0) {
                 if metrics.isEmpty {
                     emptyDropZone(providerID: providerID)
@@ -112,7 +113,7 @@ struct CustomizeProviderDetailView: View {
     /// this section via `applyMetricDividerOrder` (the sentinel sits at the empty section's edge).
     private func emptyDropZone(providerID: String) -> some View {
         let yOutset = max(0, (density.estimatedMetricRowHeight - 30) / 2)
-        return RoundedRectangle(cornerRadius: 8, style: .continuous)
+        return panelStyle.shape(cornerRadius: 8)
             .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
             .foregroundStyle(.tertiary)
             .frame(height: 30)

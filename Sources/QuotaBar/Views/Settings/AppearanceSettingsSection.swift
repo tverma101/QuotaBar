@@ -1,11 +1,13 @@
 import SwiftUI
 
-/// How the popover looks: theme, density, motion, time format, and transparency.
+/// How the popover looks: theme, panel style, density, motion, time format, and transparency.
 struct AppearanceSettingsSection: View {
     @Environment(AppContainer.self) private var container
     @AppStorage(AppearanceSetting.key) private var appearance = AppearanceSetting.system
     @AppStorage(TimeFormatSetting.key) private var timeFormat = TimeFormatSetting.auto
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
+    @AppStorage(PanelStyleSetting.key) private var panelStyle = PanelStyleSetting.fallback
+    @AppStorage(OffsetShadowColorSetting.key) private var shadowColor = OffsetShadowColorSetting.fallback
     @AppStorage(ReduceAnimationsSetting.key) private var reduceAnimations = ReduceAnimationsSetting.fallback
 
     var body: some View {
@@ -18,6 +20,16 @@ struct AppearanceSettingsSection: View {
                     .onChange(of: appearance) {
                         AppearanceSetting.applyCurrent()
                     }
+            }
+            SettingsRow("Panel Style") {
+                SettingsMenuPicker("Panel Style", selection: $panelStyle,
+                                   options: PanelStyleSetting.allCases, label: \.label)
+            }
+            if panelStyle == .offset {
+                SettingsRow("Shadow Color") {
+                    SettingsMenuPicker("Shadow Color", selection: $shadowColor,
+                                       options: OffsetShadowColorSetting.allCases, label: \.label)
+                }
             }
             SettingsRow("Density") {
                 SettingsMenuPicker("Density", selection: $density,

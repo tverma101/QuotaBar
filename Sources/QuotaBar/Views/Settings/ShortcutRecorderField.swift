@@ -12,6 +12,7 @@ import SwiftUI
 /// so it works wherever the popover does. Storage and the global hotkey stay with the
 /// KeyboardShortcuts library (`setShortcut` persists and re-registers automatically).
 struct ShortcutRecorderField: View {
+    @AppStorage(PanelStyleSetting.key) private var panelStyle = PanelStyleSetting.fallback
     let name: KeyboardShortcuts.Name
     /// Settings can remain mounted offscreen, so visibility changes must end an active recording even
     /// when SwiftUI doesn't remove this field from the view hierarchy.
@@ -37,11 +38,11 @@ struct ShortcutRecorderField: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
                     .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        panelStyle.shape(cornerRadius: 6)
                             .fill(.quinary)
                     )
                     .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        panelStyle.shape(cornerRadius: 6)
                             .strokeBorder(
                                 isRecording ? AnyShapeStyle(.tint) : AnyShapeStyle(.separator),
                                 lineWidth: isRecording ? 1.5 : 1

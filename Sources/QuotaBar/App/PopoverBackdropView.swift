@@ -2,7 +2,7 @@ import AppKit
 
 /// The popover panel's backdrop: two full-frame layers built once and switched by visibility.
 ///
-/// `.opaque` shows a solid `NSBox` (the `Theme.trayNSColor` tray) so the data region never reveals the
+/// `.opaque` shows a solid `NSBox` (the selected style’s tray) so the data region never reveals the
 /// desktop — the app's default look. `.translucent` shows a behind-window `NSVisualEffectView` that
 /// samples the desktop with vibrancy, which is the HIG-correct way to "increase transparency" (SwiftUI
 /// `glassEffect`/`Material` only sample in-app content, so they can't show the desktop).
@@ -19,6 +19,7 @@ final class PopoverBackdropView: NSView {
     private let opaqueBox = NSBox()
     private let vibrancy = NSVisualEffectView()
     private var currentMode: Mode = .opaque
+    private var panelStyle = PanelStyleSetting.current()
 
     init(cornerRadius: CGFloat) {
         super.init(frame: .zero)
@@ -29,7 +30,7 @@ final class PopoverBackdropView: NSView {
         opaqueBox.borderWidth = 0
         opaqueBox.cornerRadius = cornerRadius
         opaqueBox.contentViewMargins = .zero
-        opaqueBox.fillColor = Theme.trayNSColor
+        opaqueBox.fillColor = panelStyle.trayNSColor
         opaqueBox.wantsLayer = true                 // layer-backed so alphaValue animates
         opaqueBox.translatesAutoresizingMaskIntoConstraints = false
 
@@ -55,6 +56,20 @@ final class PopoverBackdropView: NSView {
             opaqueBox.topAnchor.constraint(equalTo: topAnchor),
             opaqueBox.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
+        // The tray color follows the saved panel style; redraw the box when Settings changes it.
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(defaultsDidChange), name: UserDefaults.didChangeNotification, object: nil
+        )
+    }
+
+    @objc nonisolated private func defaultsDidChange() {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let style = PanelStyleSetting.current()
+            guard style != panelStyle else { return }
+            panelStyle = style
+            opaqueBox.fillColor = style.trayNSColor
+        }
     }
 
     @available(*, unavailable)

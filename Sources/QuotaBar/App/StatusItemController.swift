@@ -239,7 +239,7 @@ final class StatusItemController: NSObject {
         // `PopoverBackdropView` also holds a behind-window vibrancy layer that the transparency style
         // swaps in for Increase Transparency / the secret-code egg. It fills the whole window, so a
         // screen-switch resize can't reveal a transparent strip, and any region SwiftUI leaves unpainted
-        // shows the backdrop, not a raw hole. Its opaque tray is `Theme.trayNSColor` (tracks light/dark
+        // shows the backdrop, not a raw hole. Its opaque tray is style-aware (tracks light/dark
         // and the forced appearance override) matching the SwiftUI tray (`DashboardView.PopoverSurface`),
         // rounded via `cornerRadius`. `panel.appearance` (tracked by `appearanceObserver`) pins the mode.
         let host = hostingController.view

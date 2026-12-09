@@ -31,7 +31,7 @@ struct CodexAccountsSettingsSection: View {
                     Label("Add Codex Account…", systemImage: "person.badge.plus")
                         .frame(maxWidth: .infinity)
                 }
-                .glassButtonStyle()
+                .panelButtonStyle()
                 .controlSize(.regular)
                 .padding(.horizontal, 12)
                 .padding(.top, 8)
@@ -68,7 +68,7 @@ struct CodexAccountsSettingsSection: View {
                 .padding(.bottom, 8)
             }
 
-            Divider().padding(.horizontal, 12)
+            SettingsDivider()
             optionsRows
         }
         .onChange(of: registration.state) { _, state in

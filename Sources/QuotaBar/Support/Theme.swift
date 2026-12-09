@@ -1,16 +1,7 @@
 import SwiftUI
 import AppKit
 
-/// Central palette + surface styles. Surfaces stay adaptive (light/dark).
-///
-/// By default the popover is a solid, opaque panel; the opt-in Increase Transparency mode (and the
-/// secret-code egg) make it translucent. Either way, Liquid Glass is reserved for the footer/top-bar
-/// chrome — the controls/navigation layer — and never the data cards: Apple's guidance is to keep
-/// Liquid Glass out of the content layer and back content with standard materials instead. The data
-/// region mirrors the macOS System Settings grouped look: a page "tray" with borderless grouped cards
-/// lifted off it by the system's own `.fill.quaternary` (no hand-tuned values), so it adapts to
-/// light/dark like every other Mac app. Under the translucent treatment the cards swap their opaque
-/// base for a frosted standard material so text stays legible (see `cardSurface`).
+/// Shared adaptive colors and panel surfaces.
 enum Theme {
     /// Hierarchical secondary tint for the provider marks.
     static let iconGray = AnyShapeStyle(.secondary)
@@ -38,54 +29,25 @@ enum Theme {
     /// full strength, the positive counterpart to `notice`'s orange.
     static let positive = AnyShapeStyle(Color(nsColor: .systemGreen))
 
-    // MARK: - Surfaces
-
-    /// The popover's opaque backdrop ("tray") behind the grouped cards — `textBackgroundColor`, the
-    /// bright page surface document/Notes views use (white in light, near-black in dark; it does not
-    /// pick up desktop wallpaper tint). Exposed as an `NSColor` so the panel's AppKit backdrop
-    /// (`StatusItemController`) and the SwiftUI surface (`DashboardView.PopoverSurface`) are one color.
-    /// The footer's frosted glass bar samples this opaque tray (in-window), so it reads as glass chrome
-    /// over solid content, never a hole to the desktop. The grouped cards sit on it (see `cardSurface`).
-    static let trayNSColor: NSColor = .textBackgroundColor
-    static var traySurface: Color { Color(nsColor: trayNSColor) }
-
-    /// The semantic fill that lifts a grouped card off the `traySurface` page — `.fill.quaternary`, the
-    /// system's own subtle grouped fill (≈ the macOS System Settings grouped box: `#F9F9F9` over white
-    /// in light, a step lighter than the page in dark). No hand-tuned values; it tracks light/dark and
-    /// Increase Contrast. Composited over the opaque page in `cardSurface`, so the card is opaque (a
-    /// lifted drag preview stays solid while it floats).
-    static let cardFill = AnyShapeStyle(.fill.quaternary)
-
-    /// The single corner radius for every metric/settings card surface and its lifted twin, so the
-    /// floating drag preview always matches the live card's shape.
+    static let hairline = Color.primary.opacity(0.16)
+    static let insetFill = Color.primary.opacity(0.06)
     static let cardCornerRadius: CGFloat = 12
-
-    /// The rounded rectangle shared by every card surface (live and lifted), so the shape is defined once.
-    static var cardShape: RoundedRectangle {
-        RoundedRectangle(cornerRadius: cardCornerRadius, style: .continuous)
-    }
+    static let flatGroupOutdent: CGFloat = 12
 }
 
 extension View {
-    /// The grouped-card surface used for provider/settings cards, in the shared rounded shape: the
-    /// bright page base lifted by the system's `.fill.quaternary` (the System Settings grouped-box
-    /// look), borderless — the subtle fill carries the grouping the way Settings does, in both light
-    /// and dark. Drawing the opaque page base first keeps a lifted drag preview solid while it floats;
-    /// the preview's depth comes from `ReorderLiftPreview`'s shadow, not a different card surface.
-    func cardSurface() -> some View {
-        modifier(CardSurfaceModifier())
+    func cardSurface(clipsContent: Bool = false) -> some View {
+        modifier(CardSurfaceModifier(isLifted: false, clipsContent: clipsContent))
     }
 
-    /// A single-row lifted preview surface: the card surface plus a thin separator hairline that fences
-    /// a free-floating one-row chip off from the rows beneath it (the multi-row provider previews don't
-    /// take the hairline — their shadow alone reads as detached).
     func liftedRowSurface() -> some View {
-        cardSurface()
-            .overlay { Theme.cardShape.strokeBorder(.separator, lineWidth: 0.5) }
+        modifier(CardSurfaceModifier(isLifted: true, clipsContent: false))
     }
 
-    /// The trailing on/off switch styling shared by every settings + Customize row toggle: no inline
-    /// label (the row's leading text is the label), the native switch style, small control size.
+    func groupHeaderInset() -> some View {
+        modifier(GroupHeaderInsetModifier())
+    }
+
     func settingsSwitchStyle() -> some View {
         labelsHidden()
             .toggleStyle(.switch)
@@ -93,32 +55,58 @@ extension View {
     }
 }
 
-/// Backs `cardSurface`. The grouped card surface: the opaque page base (`traySurface`) with the
-/// system's `.fill.quaternary` composited on top — borderless, matching the macOS System Settings
-/// grouped box in both light and dark. The opaque base means a lifted drag preview stays solid while
-/// it floats; the page base under a live card is the same color as the tray behind it, so it's
-/// invisible there. Live cards and drag previews share the same surface.
-///
-/// Under the translucent surface treatment (Increase Transparency / the secret-code egg) the opaque page base
-/// is dropped so the behind-window vibrancy backdrop shows through, while the system grouped fill stays
-/// so cards still read as grouped boxes over the desktop.
 private struct CardSurfaceModifier: ViewModifier {
+    let isLifted: Bool
+    let clipsContent: Bool
     @Environment(\.popoverSurfaceTreatment) private var treatment
+    @AppStorage(PanelStyleSetting.key) private var style = PanelStyleSetting.fallback
 
     func body(content: Content) -> some View {
-        content.background {
-            switch treatment {
-            case .opaque:
-                Theme.cardShape
-                    .fill(Theme.traySurface)
-                    .overlay { Theme.cardShape.fill(Theme.cardFill) }
-            case .translucent:
-                // The AppKit backdrop already applies the system blur. A stable translucent surface here
-                // keeps text legible without stacking another live material pass under every card.
-                Theme.cardShape
-                    .fill(Theme.traySurface.opacity(0.55))
-                    .overlay { Theme.cardShape.fill(Theme.cardFill) }
+        if treatment == .opaque, !isLifted {
+            if clipsContent, !style.isOpen {
+                content
+                    .clipShape(style.shape(cornerRadius: Theme.cardCornerRadius))
+                    .modifier(PanelStyleSurface(style: style))
+            } else {
+                content.modifier(PanelStyleSurface(style: style))
             }
+        } else {
+            let shape = RoundedRectangle(cornerRadius: Theme.cardCornerRadius, style: .continuous)
+            content
+                .clipShape(shape)
+                .background {
+                    shape.fill(style.trayColor.opacity(isLifted ? 1 : 0.55))
+                        .overlay { shape.fill(.fill.quaternary) }
+                }
+                .overlay {
+                    if isLifted {
+                        shape.strokeBorder(.separator, lineWidth: 0.5)
+                    }
+                }
+        }
+    }
+}
+
+private struct GroupHeaderInsetModifier: ViewModifier {
+    @Environment(\.popoverSurfaceTreatment) private var treatment
+    @AppStorage(PanelStyleSetting.key) private var style = PanelStyleSetting.fallback
+
+    func body(content: Content) -> some View {
+        content.padding(.horizontal, treatment == .opaque && style.isOpen ? 0 : 8)
+    }
+}
+
+extension NSColor {
+    static func adaptive(light: UInt32, dark: UInt32) -> NSColor {
+        NSColor(name: nil) { appearance in
+            let scheme = appearance.bestMatch(from: [.aqua, .darkAqua])
+            let hex = scheme == .darkAqua ? dark : light
+            return NSColor(
+                srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,
+                green: CGFloat((hex >> 8) & 0xFF) / 255,
+                blue: CGFloat(hex & 0xFF) / 255,
+                alpha: 1
+            )
         }
     }
 }

@@ -14,7 +14,7 @@ struct MenuBarSettingsSection: View {
                 SettingsMenuPicker("Icon Style", selection: $layout.menuBarStyle,
                                    options: MenuBarStyle.allCases, label: \.label)
             }
-            Divider().opacity(0.4)
+            SettingsDivider()
             SnoozeControls(snooze: snooze) { subscriptionRows }
         }
     }
@@ -24,7 +24,7 @@ struct MenuBarSettingsSection: View {
         let enabledProviderIDs = layout.orderedProviderIDs().filter { layout.isProviderEnabled($0) }
         ForEach(enabledProviderIDs, id: \.self) { providerID in
             if let provider = layout.provider(id: providerID) {
-                Divider().opacity(0.4)
+                SettingsDivider()
 
                 let pinned = layout.pinnedMetrics(for: providerID)
                 let status = snooze.statusText(
@@ -86,7 +86,7 @@ struct SnoozeControls<SubscriptionRows: View>: View {
         SettingsToggleRow("Snooze Low Usage", isOn: $snooze.isEnabled)
         SettingsCaption("Temporarily hide menu bar icons for subscriptions that are out of usage or below the threshold until they reset.")
         if snooze.isEnabled {
-            Divider().opacity(0.4)
+            SettingsDivider()
             SettingsRow("Threshold") {
                 SettingsMenuPicker("Threshold", selection: $snooze.threshold,
                                    options: SnoozeThreshold.allCases, label: \.label)

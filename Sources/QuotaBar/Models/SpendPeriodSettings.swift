@@ -9,6 +9,14 @@ struct SpendPeriodSettings: Codable, Equatable {
         case custom = "Custom"
 
         var id: Self { self }
+
+        var displayTitle: String {
+            switch self {
+            case .week: "7 Days"
+            case .month: "30 Days"
+            default: rawValue
+            }
+        }
     }
 
     struct Selection: Codable, Equatable {
@@ -34,14 +42,12 @@ struct SpendPeriodSettings: Codable, Equatable {
         }
 
         var title: String {
-            if let legacyLineLabel { return legacyLineLabel }
-            return "Last \(days) Days"
-        }
-
-        var shortTitle: String {
-            if days == 1 { return title }
+            if preset == .yesterday { return "Yesterday" }
+            if days == 1 { return "Today" }
             return "\(days) Days"
         }
+
+        var shortTitle: String { title }
 
         func dayKeys(through now: Date, calendar: Calendar = .current) -> Set<String> {
             let end = preset == .yesterday ? calendar.date(byAdding: .day, value: -1, to: now) : now

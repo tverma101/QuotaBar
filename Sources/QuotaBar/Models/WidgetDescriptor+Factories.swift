@@ -105,7 +105,8 @@ extension WidgetDescriptor {
         let descriptors: [WidgetDescriptor] = [
             .combined(id: "\(provider.id).today", provider: provider, title: "Today", isUsagePeriod: true),
             .combined(id: "\(provider.id).yesterday", provider: provider, title: "Yesterday", isUsagePeriod: true),
-            .combined(id: "\(provider.id).last30", provider: provider, title: "Last 30 Days", isUsagePeriod: true)
+            .combined(id: "\(provider.id).last30", provider: provider, title: "30 Days",
+                      metricLabel: "Last 30 Days", isUsagePeriod: true)
         ]
         // Mark the whole set as the local spend tiles — the Total Spend card's capability and
         // contribution signal.

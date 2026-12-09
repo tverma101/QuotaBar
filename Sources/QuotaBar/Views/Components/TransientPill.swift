@@ -5,6 +5,7 @@ import SwiftUI
 /// `.id` change replays the scale+fade transition even when the text is unchanged). Shared so the
 /// capsule styling lives in one place.
 struct TransientPill: View {
+    @AppStorage(PanelStyleSetting.key) private var panelStyle = PanelStyleSetting.fallback
     let systemImage: String
     let text: String
     let tint: AnyShapeStyle
@@ -24,8 +25,8 @@ struct TransientPill: View {
         .foregroundStyle(tint)
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
-        .background(.regularMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(.separator, lineWidth: 0.5))
+        .background(.regularMaterial, in: panelStyle.shape(cornerRadius: 999))
+        .overlay(panelStyle.shape(cornerRadius: 999).strokeBorder(.separator, lineWidth: 0.5))
         .shadow(color: .black.opacity(showsShadow ? 0.12 : 0), radius: 6, y: 2)
         .id(trigger)
         .transition(.scale(scale: 0.85).combined(with: .opacity))

@@ -80,6 +80,7 @@ struct HistoryDashboardView: View {
 }
 
 struct HistoryDashboardContent: View {
+    @AppStorage(PanelStyleSetting.key) private var panelStyle = PanelStyleSetting.fallback
     let report: HistoryReport
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
 
@@ -262,7 +263,7 @@ struct HistoryDashboardContent: View {
                         tokenCountSaturated: day.tokenCountSaturated
                     ), style: .row)
                     let partialNote = day.hasIncompleteCost ? ", partial" : ""
-                    Capsule()
+                    panelStyle.shape(cornerRadius: 999)
                         .fill(day.tokens > 0 ? AnyShapeStyle(Theme.meterFill(.normal)) : AnyShapeStyle(.quaternary))
                         .frame(height: Self.barHeight(tokens: day.tokens, peak: peak))
                         .frame(maxWidth: .infinity)

@@ -17,7 +17,7 @@ final class SpendPeriodSettingsTests: XCTestCase {
             .environment(\.colorScheme, .dark)
             .frame(width: 320)
             .padding(14)
-            .background(Theme.traySurface)
+            .background(PanelStyleSetting.fallback.trayColor)
         let host = NSHostingView(rootView: view)
         host.setFrameSize(host.fittingSize)
         let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
@@ -54,7 +54,7 @@ final class SpendPeriodSettingsTests: XCTestCase {
         let first = try XCTUnwrap(registry.descriptor(id: "devin.today"))
         let last = try XCTUnwrap(registry.descriptor(id: "devin.last30"))
 
-        XCTAssertEqual(store.data(for: middle).title, "Last 7 Days")
+        XCTAssertEqual(store.data(for: middle).title, "7 Days")
         XCTAssertEqual(tokenCount(store.data(for: middle)), 60)
         let total = TotalSpendAggregator.total(
             for: .yesterday, providers: [provider], snapshots: store.snapshots, now: now,
@@ -68,7 +68,7 @@ final class SpendPeriodSettingsTests: XCTestCase {
         XCTAssertEqual(tokenCount(store.data(for: middle)), 20)
         store.spendPeriods.first = .init(preset: .custom, customDays: 2)
         store.spendPeriods.last = .init(preset: .custom, customDays: 8)
-        XCTAssertEqual(store.data(for: first).title, "Last 2 Days")
+        XCTAssertEqual(store.data(for: first).title, "2 Days")
         XCTAssertEqual(tokenCount(store.data(for: first)), 30)
         XCTAssertEqual(tokenCount(store.data(for: last)), 100)
 
@@ -87,7 +87,7 @@ final class SpendPeriodSettingsTests: XCTestCase {
             lines: [.values(label: "Yesterday", values: [.init(number: 50, kind: .count)])]
         )]
         let middle = try XCTUnwrap(registry.descriptor(id: "devin.yesterday"))
-        XCTAssertEqual(store.data(for: middle).title, "Last 7 Days")
+        XCTAssertEqual(store.data(for: middle).title, "7 Days")
         XCTAssertFalse(store.data(for: middle).hasData)
         store.spendPeriods.middle.preset = .yesterday
         XCTAssertEqual(tokenCount(store.data(for: middle)), 50)

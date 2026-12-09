@@ -28,20 +28,19 @@ struct OpenCodeGoKeysSection: View {
             Text("OpenCode Go Keys")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
-                .padding(.horizontal, 8)
+                .groupHeaderInset()
             VStack(spacing: 0) {
                 headerRow
                 if isOpen {
-                    Divider()
+                    SettingsDivider()
                     addBlock
                 }
                 if !entries.isEmpty {
-                    Divider()
+                    SettingsDivider()
                     keyRows
                 }
             }
-            .cardSurface()
-            .clipShape(Theme.cardShape)
+            .cardSurface(clipsContent: true)
         }
         .task {
             await refreshEntries()
@@ -82,7 +81,7 @@ struct OpenCodeGoKeysSection: View {
                 )
             }
             ForEach(entries) { entry in
-                Divider()
+                SettingsDivider()
                 selectionRow(
                     id: entry.id,
                     label: entry.label,

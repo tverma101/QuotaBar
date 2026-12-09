@@ -42,7 +42,7 @@ final class ReviewScreenshotTests: XCTestCase {
         let card = VStack(alignment: .leading, spacing: 6) {
             ProviderSectionHeader(provider: provider, cardIsHovered: false, onCopyScreenshot: { true })
             DashboardMetricCard { WidgetRowView(data: row) }
-        }.frame(width: 320).padding(14).background(Theme.traySurface).defaultAppStorage(defaults)
+        }.frame(width: 320).padding(14).background(PanelStyleSetting.fallback.trayColor).defaultAppStorage(defaults)
         let image = try XCTUnwrap(ImageRenderer(content: card).nsImage)
         XCTAssertGreaterThan(image.size.height, 20)
         if let dir = ProcessInfo.processInfo.environment["QUOTABAR_REVIEW_IMAGE_DIR"] {
@@ -57,7 +57,7 @@ final class ReviewScreenshotTests: XCTestCase {
         snooze.isEnabled = true
         snooze.threshold = .tenPercent
         let snoozeView = SnoozeControls(snooze: snooze) { EmptyView() }
-            .frame(width: 320).padding(14).background(Theme.traySurface).defaultAppStorage(defaults)
+            .frame(width: 320).padding(14).background(PanelStyleSetting.fallback.trayColor).defaultAppStorage(defaults)
         let snoozeImage = try XCTUnwrap(ImageRenderer(content: snoozeView).nsImage)
         XCTAssertGreaterThan(snoozeImage.size.height, 20)
         let provider = Provider(id: "zai", displayName: "Z.ai", icon: .providerMark("zai"))
@@ -66,7 +66,7 @@ final class ReviewScreenshotTests: XCTestCase {
             ProviderSectionHeader(provider: provider, cardIsHovered: true, onCopyScreenshot: { true })
             DashboardMetricCard { WidgetRowView(data: row) }
         }
-        .frame(width: 320).padding(14).background(Theme.traySurface).defaultAppStorage(defaults)
+        .frame(width: 320).padding(14).background(PanelStyleSetting.fallback.trayColor).defaultAppStorage(defaults)
         let cardImage = try XCTUnwrap(ImageRenderer(content: card).nsImage)
         XCTAssertGreaterThan(cardImage.size.height, 20)
         let sampleProviders = ["Claude", "Codex", "Cursor", "Freebuff", "Z.ai"].map {
@@ -76,7 +76,7 @@ final class ReviewScreenshotTests: XCTestCase {
         let layout = LayoutStore(registry: registry, defaults: defaults, storageKey: "review.layout")
         let providerList = ProviderReorderListView(reorderSpaceName: "review", reorderLift: .constant(nil),
                                                   frameStore: ReorderFrameStore())
-            .frame(width: 320).padding(14).background(Theme.traySurface).environment(layout)
+            .frame(width: 320).padding(14).background(PanelStyleSetting.fallback.trayColor).environment(layout)
             .coordinateSpace(name: "review").defaultAppStorage(defaults)
         let orderImage = try XCTUnwrap(ImageRenderer(content: providerList).nsImage)
         XCTAssertGreaterThan(orderImage.size.height, 100)
@@ -115,7 +115,7 @@ extension ReviewScreenshotTests {
                 ProviderSectionHeader(provider: provider, cardIsHovered: false, onCopyScreenshot: { true })
                 DashboardMetricCard { WidgetRowView(data: row) }
             }
-            .frame(width: 320).padding(14).background(Theme.traySurface)
+            .frame(width: 320).padding(14).background(PanelStyleSetting.fallback.trayColor)
             .defaultAppStorage(defaults)
             return try XCTUnwrap(ImageRenderer(content: card).nsImage)
         }
@@ -166,7 +166,7 @@ extension ReviewScreenshotTests {
             }
             GenerationSpeedResults(report: report, period: .today)
         }
-        .frame(width: 292).padding(14).background(Theme.traySurface)
+        .frame(width: 292).padding(14).background(PanelStyleSetting.fallback.trayColor)
         .defaultAppStorage(defaults)
         for (name, scheme) in [("generation-speed-light.png", ColorScheme.light),
                                ("generation-speed-dark.png", ColorScheme.dark)] {
@@ -225,7 +225,7 @@ extension ReviewScreenshotTests {
 
     func testPeriodEditorRendersForReview() throws {
         let editor = PeriodPresetPopover(selection: .constant(.init(preset: .yesterday)))
-            .background(Theme.traySurface)
+            .background(PanelStyleSetting.fallback.trayColor)
             .environment(\.colorScheme, .dark)
         let host = NSHostingView(rootView: editor)
         host.appearance = NSAppearance(named: .darkAqua)

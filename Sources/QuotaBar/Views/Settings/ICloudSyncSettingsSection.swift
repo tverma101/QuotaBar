@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ICloudSyncSettingsSection: View {
+    @AppStorage(PanelStyleSetting.key) private var panelStyle = PanelStyleSetting.fallback
     @Bindable var sync: ICloudUsageSyncStore
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
 
@@ -37,7 +38,7 @@ struct ICloudSyncSettingsSection: View {
 
     @ViewBuilder
     private var enabledContent: some View {
-        Divider()
+        SettingsDivider()
         if let error = sync.serviceError {
             SettingsNotice(error).padding(.top, 8)
         }
@@ -67,7 +68,7 @@ struct ICloudSyncSettingsSection: View {
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
-                            .background(.secondary.opacity(0.12), in: Capsule())
+                            .background(.secondary.opacity(0.12), in: panelStyle.shape(cornerRadius: 999))
                             .fixedSize()
                     }
                 }
