@@ -6,6 +6,25 @@ import XCTest
 /// Renders synthetic values only, for PR review without exposing a user's account data.
 @MainActor
 final class ReviewScreenshotTests: XCTestCase {
+    func testProviderHealthRendersAWarningAndARetry() throws {
+        let provider = Provider(id: "codex", displayName: "Codex", icon: .providerMark("codex"))
+        let view = SettingsSection("Provider Health") {
+            ProviderHealthSettingsSection.row(
+                provider: provider, message: "Your session has expired. Sign in again.",
+                canRetry: true, refreshing: false, density: .regular, retry: {}
+            )
+        }
+        .frame(width: 292)
+        .padding(14)
+        .background(Color(nsColor: .windowBackgroundColor))
+        let image = try XCTUnwrap(ImageRenderer(content: view).nsImage)
+        let png = try XCTUnwrap(ShareCardRenderer.pngData(from: image))
+        XCTAssertGreaterThan(png.count, 2_000)
+        if let dir = ProcessInfo.processInfo.environment["QUOTABAR_REVIEW_IMAGE_DIR"] {
+            try png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("provider-health.png"))
+        }
+    }
+
     func testPooledCodexAccountsDisclosureRendersAllThreeAccounts() throws {
         let accounts = [
             PooledAccountQuota(id: 1, name: "Work", plan: "Pro", meters: [

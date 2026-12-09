@@ -1,0 +1,57 @@
+import SwiftUI
+
+struct ProviderHealthSettingsSection: View {
+    @Environment(LayoutStore.self) private var layout
+    @Environment(WidgetDataStore.self) private var dataStore
+    @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
+
+    var body: some View {
+        let providers = layout.orderedProviderIDs().compactMap { id -> Provider? in
+            guard layout.isProviderEnabled(id), dataStore.headerNotice(for: id) != nil else { return nil }
+            return layout.provider(id: id)
+        }
+        SettingsSection("Provider Health") {
+            if providers.isEmpty {
+                SettingsCaption("No provider warnings.")
+            }
+            ForEach(providers) { provider in
+                if provider.id != providers.first?.id { Divider() }
+                if let message = dataStore.headerNotice(for: provider.id) {
+                    Self.row(provider: provider, message: message,
+                             canRetry: dataStore.errorMessage(for: provider.id) != nil,
+                             refreshing: dataStore.refreshingProviderIDs.contains(provider.id),
+                             density: density) {
+                        Task { await dataStore.retryLiveStatus(for: provider.id) }
+                    }
+                }
+            }
+        }
+    }
+
+    static func row(
+        provider: Provider, message: String, canRetry: Bool, refreshing: Bool,
+        density: DensitySetting, retry: @escaping () -> Void
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                AccountNameText(text: provider.displayName)
+                Spacer(minLength: 8)
+                if refreshing {
+                    MotionAwareProgressView(controlSize: .mini)
+                        .accessibilityLabel("Refreshing")
+                }
+                if canRetry {
+                    Button("Retry", action: retry)
+                        .controlSize(.small)
+                        .disabled(refreshing)
+                }
+            }
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, density.controlRowPadding)
+    }
+}
