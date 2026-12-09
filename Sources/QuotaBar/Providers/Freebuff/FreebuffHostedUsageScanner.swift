@@ -104,6 +104,7 @@ actor FreebuffHostedUsageScanner {
 
     private static let metricsVersion = 3
     static let incompleteReceiptRetryInterval: TimeInterval = 300
+    private static let historicalReceiptRetryInterval: TimeInterval = 24 * 60 * 60
     static let maximumRuns = 10_000
     static let maximumCacheBytes = 8 * 1_024 * 1_024
     private let cacheURL: URL?
@@ -320,8 +321,10 @@ actor FreebuffHostedUsageScanner {
                 result.receipt?.model = run.model
                 result.metricsVersion = metricsVersion
                 let metrics = try JSONDecoder().decode(Metrics.self, from: Data(result.receipt!.metricsJSON.utf8))
+                let retryInterval = !run.isActive && now.timeIntervalSince(date) >= historicalReceiptRetryInterval
+                    ? historicalReceiptRetryInterval : incompleteReceiptRetryInterval
                 result.retryAfter = metrics.usage == nil || metrics.usageIncomplete == true
-                    ? now.addingTimeInterval(incompleteReceiptRetryInterval) : nil
+                    ? now.addingTimeInterval(retryInterval) : nil
                 return result
             }
             guard seen.insert(next).inserted else { throw FreebuffUsageError.invalidResponse }
