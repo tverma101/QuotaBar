@@ -55,7 +55,7 @@ final class GenerationSpeedTests: XCTestCase {
         ].joined(separator: "\n"))
         let emptyHome = directory.appendingPathComponent("empty-home", isDirectory: true)
         try FileManager.default.createDirectory(at: emptyHome, withIntermediateDirectories: true)
-        let scan = try await GenerationSpeedScanner(zcodePath: path, home: emptyHome)
+        let scan = try await GenerationSpeedScanner(zcodePath: path, home: emptyHome, includePoints: true)
             .scan(now: Date(timeIntervalSince1970: 1_795_262_400), calendar: calendar)
         XCTAssertEqual(scan.zcode.today.samples, 1)
         XCTAssertEqual(scan.zcode.today.tokens, 100)
@@ -64,8 +64,34 @@ final class GenerationSpeedTests: XCTestCase {
         let models = scan.zcode.models(for: .today)
         XCTAssertEqual(models.map(\.name), ["m|name"])
         XCTAssertEqual(models.first?.totals.rate, 50)
+        XCTAssertEqual(scan.zcode.points?.first?.totals.rate, 50)
+        XCTAssertEqual(scan.zcode.pointModels, ["m|name"])
         XCTAssertNil(scan.zcode.yesterday.rate)
         XCTAssertNil(scan.antigravity.week.rate)
+    }
+
+    func testSpeedDetailsCalculateTrendPercentilesAndPreviousPeriod() throws {
+        let today = Int64(calendar.startOfDay(for: now).timeIntervalSince1970 * 1000)
+        let pastPoints = (1...3).map {
+            GenerationSpeedReading.Point(finishedMs: today - Int64($0) * 1_000, durationMs: 1_000, outputTokens: 20, model: 0)
+        }
+        let recentPoints = (1...5).map {
+            GenerationSpeedReading.Point(finishedMs: today + Int64($0) * 1_000, durationMs: 1_000,
+                                         outputTokens: Int64(20 * $0), model: 0)
+        }
+        let reading = GenerationSpeedReading(
+            today: .init(tokens: 300, seconds: 5, samples: 5), yesterday: .init(tokens: 60, seconds: 3, samples: 3),
+            models: .init(today: ["model": .init(tokens: 300, seconds: 5, samples: 5)]),
+            points: pastPoints + recentPoints, pointModels: ["model"]
+        )
+        let analytics = GenerationSpeedAnalytics(reading: reading, period: .today, now: now, calendar: calendar)
+        let distribution = try XCTUnwrap(analytics.distribution)
+        XCTAssertEqual(distribution.median, 60)
+        XCTAssertEqual(distribution.p90, 92, accuracy: 0.001)
+        XCTAssertEqual(analytics.models.first?.distribution?.median, 60)
+        XCTAssertEqual(analytics.previousRate, 20)
+        XCTAssertEqual(analytics.change, 2)
+        XCTAssertEqual(analytics.trend.filter { $0.rate != nil }.map(\.rate), [60])
     }
 
     func testAntigravityRequiresExplicitTimingAndDeduplicatesCopies() async throws {

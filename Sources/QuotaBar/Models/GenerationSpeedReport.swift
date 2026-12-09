@@ -81,6 +81,34 @@ struct GenerationSpeedReading: Sendable, Decodable {
         var week: StreamingEstimate?
     }
 
+    /// One timed response, compactly encoded as [finish, duration, output tokens, model index].
+    struct Point: Sendable, Decodable, Equatable {
+        let finishedMs: Int64
+        let durationMs: Int64
+        let outputTokens: Int64
+        let model: Int
+
+        init(finishedMs: Int64, durationMs: Int64, outputTokens: Int64, model: Int) {
+            self.finishedMs = finishedMs
+            self.durationMs = durationMs
+            self.outputTokens = outputTokens
+            self.model = model
+        }
+
+        init(from decoder: any Decoder) throws {
+            var fields = try decoder.unkeyedContainer()
+            finishedMs = try fields.decode(Int64.self)
+            durationMs = try fields.decode(Int64.self)
+            outputTokens = try fields.decode(Int64.self)
+            model = try fields.decode(Int.self)
+        }
+
+        var finishedAt: Date { Date(timeIntervalSince1970: Double(finishedMs) / 1000) }
+        var totals: GenerationSpeedTotals {
+            .init(tokens: Double(outputTokens), seconds: Double(durationMs) / 1000, samples: 1)
+        }
+    }
+
     struct ModelPeriods: Sendable, Decodable {
         var today: [String: GenerationSpeedTotals] = [:]
         var yesterday: [String: GenerationSpeedTotals] = [:]
@@ -95,6 +123,8 @@ struct GenerationSpeedReading: Sendable, Decodable {
     var databases: DatabaseFiles?
     var models = ModelPeriods()
     var streaming: StreamingPeriods?
+    var points: [Point]?
+    var pointModels: [String]?
 
     func streaming(for period: GenerationSpeedPeriod) -> StreamingEstimate? {
         switch period {
@@ -144,6 +174,7 @@ struct GenerationSpeedReading: Sendable, Decodable {
         }
         var copy = self
         copy.models = ModelPeriods(today: merged(models.today), yesterday: merged(models.yesterday), week: merged(models.week))
+        copy.pointModels = pointModels?.map(renamed)
         return copy
     }
 

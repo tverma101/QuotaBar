@@ -63,7 +63,7 @@ struct GenerationSpeedDashboardView: View {
             let force = scanID != answeredScanID
             answeredScanID = scanID
             await store.load(force: force) {
-                try await GenerationSpeedScanner(codexHomes: homes).scan()
+                try await GenerationSpeedScanner(codexHomes: homes, includePoints: true).scan()
             }
         }
     }
@@ -72,7 +72,7 @@ struct GenerationSpeedDashboardView: View {
     /// switching to the screen shows a ready report. The store skips this while its report is fresh.
     static func readAhead(codexHomes: [String]) {
         GenerationSpeedStore.shared.readAhead {
-            try await GenerationSpeedScanner(codexHomes: codexHomes).scan()
+            try await GenerationSpeedScanner(codexHomes: codexHomes, includePoints: true).scan()
         }
     }
 
@@ -105,11 +105,14 @@ struct GenerationSpeedResults: View {
                 }
 
                 let reading = section.reading
-                let hasModels = reading?.hasModels(for: period) == true
-                let isExpanded = expanded == section.id && hasModels
-                providerRow(section, hasModels: hasModels, isExpanded: isExpanded)
+                let hasDetails = reading?.hasModels(for: period) == true ||
+                    (reading?.points?.isEmpty == false && (reading?.totals(for: period).samples ?? 0) > 0)
+                let isExpanded = expanded == section.id && hasDetails
+                providerRow(section, hasDetails: hasDetails, isExpanded: isExpanded)
                 if isExpanded, let reading {
-                    modelRows(reading.models(for: period))
+                    let analytics = GenerationSpeedAnalytics(reading: reading, period: period, now: report?.scannedAt ?? Date())
+                    speedDetails(analytics)
+                    modelRows(analytics.models)
                         .transition(.opacity)
                 }
             }
@@ -133,7 +136,7 @@ struct GenerationSpeedResults: View {
     @ViewBuilder
     private func providerRow(
         _ section: GenerationSpeedReport.Section,
-        hasModels: Bool,
+        hasDetails: Bool,
         isExpanded: Bool
     ) -> some View {
         let reading = section.reading
@@ -161,7 +164,7 @@ struct GenerationSpeedResults: View {
                 .font(.system(size: 8, weight: .semibold))
                 .foregroundStyle(.secondary)
                 .frame(width: 8)
-                .opacity(hasModels ? 1 : 0)
+                .opacity(hasDetails ? 1 : 0)
                 .accessibilityHidden(true)
         }
         .padding(.horizontal, 13)
@@ -170,7 +173,7 @@ struct GenerationSpeedResults: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
 
-        if hasModels {
+        if hasDetails {
             Button {
                 withAnimation(.easeInOut(duration: 0.2)) {
                     expansion = isExpanded ? .collapsed : .provider(section.id)
@@ -179,13 +182,48 @@ struct GenerationSpeedResults: View {
                 content
             }
             .buttonStyle(.plain)
-            .accessibilityHint(isExpanded ? "Hides model speeds" : "Shows model speeds")
+            .accessibilityHint(isExpanded ? "Hides speed details" : "Shows speed details")
         } else {
             content
         }
     }
 
-    private func modelRows(_ models: [GenerationSpeedReading.Model]) -> some View {
+    private func speedDetails(_ analytics: GenerationSpeedAnalytics) -> some View {
+        let maxRate = analytics.trend.compactMap(\.rate).max() ?? 0
+        return VStack(alignment: .leading, spacing: 5) {
+            if let distribution = analytics.distribution {
+                let median = distribution.median.formatted(.number.precision(.fractionLength(1)))
+                let p90 = distribution.p90.formatted(.number.precision(.fractionLength(1)))
+                Text("Median \(median) · P90 \(p90) tok/s")
+                    .accessibilityLabel("Median \(median) tokens per second, 90th percentile \(p90) tokens per second")
+            }
+            if let change = analytics.change {
+                Text("\(change, format: .percent.precision(.fractionLength(0))) From Prior Period")
+            }
+            if maxRate > 0 {
+                HStack(alignment: .bottom, spacing: 2) {
+                    ForEach(analytics.trend) { slot in
+                        RoundedRectangle(cornerRadius: 1)
+                            .fill(slot.rate == nil ? Color.secondary.opacity(0.2) : Color.accentColor)
+                            .frame(height: max(2, CGFloat((slot.rate ?? 0) / maxRate) * 19))
+                            .frame(maxWidth: .infinity)
+                            .accessibilityLabel(slot.id.formatted())
+                            .accessibilityValue(slot.rate.map { "\($0.formatted(.number.precision(.fractionLength(1)))) tok/s" } ?? "No Timed Responses")
+                    }
+                }
+                .frame(height: 20, alignment: .bottom)
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Response Speed Trend")
+            }
+        }
+        .font(.caption2)
+        .foregroundStyle(.secondary)
+        .padding(.leading, 40)
+        .padding(.trailing, 29)
+        .padding(.bottom, 5)
+    }
+
+    private func modelRows(_ models: [GenerationSpeedAnalytics.Model]) -> some View {
         VStack(spacing: 0) {
             ForEach(models) { model in
                 Divider().opacity(0.5)
@@ -200,9 +238,14 @@ struct GenerationSpeedResults: View {
                              : responseCount(model.totals.samples))
                             .font(.caption2)
                             .foregroundStyle(.secondary)
+                        if let distribution = model.distribution {
+                            Text("Median \(distribution.median, format: .number.precision(.fractionLength(1))) tok/s")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     Spacer(minLength: 2)
-                    rateValue(model.totals.rate, headline: false)
+                    rateValue(model.rate, headline: false)
                 }
                 .padding(.vertical, 7)
                 .accessibilityElement(children: .combine)

@@ -23,6 +23,7 @@ struct GenerationSpeedScanner: Sendable {
     var zcodePath: String = ZAIProvider.zcodeSqlitePath
     var home: URL?
     var codexHomes: [String] = []
+    var includePoints = false
     var freebuffCatalogURL: URL? = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/QuotaBar/freebuff-model-identities.json")
 
@@ -31,7 +32,8 @@ struct GenerationSpeedScanner: Sendable {
             zcodePath: zcodePath,
             home: home,
             codexHomes: codexHomes,
-            window: GenerationSpeedScanWindow(now: now, calendar: calendar)
+            window: GenerationSpeedScanWindow(now: now, calendar: calendar),
+            includePoints: includePoints
         )
         report.scannedAt = now
         // Freebuff records opaque model keys; the saved model catalogue names them. No request is made.

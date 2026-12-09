@@ -324,7 +324,8 @@ enum RustEngine {
         zcodePath: String,
         home: URL?,
         codexHomes: [String],
-        window: GenerationSpeedScanWindow
+        window: GenerationSpeedScanWindow,
+        includePoints: Bool
     ) async throws -> GenerationSpeedReport {
         prepare()
         let requestID = requestCounter.next()
@@ -332,6 +333,7 @@ enum RustEngine {
             "zcodePath": expandHome(zcodePath),
             "codexHomes": codexHomes,
             "window": try jsonObject(window),
+            "includePoints": includePoints,
             "requestId": requestID,
         ]
         if let home { parameters["home"] = home.path }

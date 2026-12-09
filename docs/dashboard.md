@@ -32,8 +32,9 @@ The ring center is always two short lines — a compact number on top and a quie
 
 Choose **Tokens** from the spend card’s metric menu or click its **Tokens** heading to open a
 dedicated view. The back button returns to the dashboard and its token totals. Each provider
-shows its measured output speed. Open a provider to see the rates and sample counts for its
-models. Only one provider expands at a time. Results without a recorded model appear under
+shows its measured output speed. Open a provider to see model rates and sample counts, plus a
+speed trend. QuotaBar shows median and 90th-percentile speeds and changes from the prior period
+when enough responses were recorded. Only one provider expands at a time. Results without a recorded model appear under
 **Unattributed**. [Custom providers](cli.md#custom-provider-usage-on-macos) can bundle several
 subscriptions into one row and receive timing records from a coding agent or proxy.
 
