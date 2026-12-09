@@ -135,20 +135,33 @@ extension ReviewScreenshotTests {
 
     func testGenerationSpeedCardsRenderForReview() throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "quotabar.review.\(UUID().uuidString)"))
+        let now = TestLocalInstant.date(2026, 10, 5, 12)
+        let start = Int64(Calendar.current.startOfDay(for: now).timeIntervalSince1970 * 1_000)
+        let points = [48, 65, 85, 112, 140, 178].enumerated().map { index, tokens in
+            GenerationSpeedReading.Point(finishedMs: start + Int64(index + 5) * 3_600_000,
+                                         durationMs: 3_300, outputTokens: Int64(tokens), model: index < 4 ? 0 : 1)
+        }
         let report = GenerationSpeedReport(
             claude: GenerationSpeedReading(
                 today: .init(tokens: 628, seconds: 20, samples: 6),
                 models: .init(today: [
                     "claude-opus-4-8": .init(tokens: 400, seconds: 12, samples: 4),
                     "claude-sonnet-4-6": .init(tokens: 228, seconds: 8, samples: 2)
-                ])
+                ]),
+                points: points, pointModels: ["claude-opus-4-8", "claude-sonnet-4-6"]
             ),
             codex: GenerationSpeedReading(
                 today: .init(tokens: 1_040, seconds: 20, samples: 8),
                 models: .init(today: ["gpt-5.5": .init(tokens: 1_040, seconds: 20, samples: 8)])
             ),
             antigravity: GenerationSpeedReading(today: .init(tokens: 400, seconds: 10, samples: 1), issue: .unavailable),
-            zcode: GenerationSpeedReading()
+            freebuff: GenerationSpeedReading(
+                today: .init(tokens: 7_590, seconds: 100, samples: 128),
+                streaming: .init(today: .init(tokensPerSecond: 93.7, startSeconds: 1.4, calls: 128))
+            ),
+            opencode: GenerationSpeedReading(today: .init(tokens: 5_700, seconds: 100, samples: 42)),
+            zcode: GenerationSpeedReading(),
+            scannedAt: now
         )
         let registry = WidgetRegistry(providers: [], descriptors: [])
         let layout = LayoutStore(registry: registry, defaults: defaults, storageKey: "review.tokenSpeed")

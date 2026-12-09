@@ -55,7 +55,7 @@ final class GenerationSpeedTests: XCTestCase {
         ].joined(separator: "\n"))
         let emptyHome = directory.appendingPathComponent("empty-home", isDirectory: true)
         try FileManager.default.createDirectory(at: emptyHome, withIntermediateDirectories: true)
-        let scan = try await GenerationSpeedScanner(zcodePath: path, home: emptyHome)
+        let scan = try await GenerationSpeedScanner(zcodePath: path, home: emptyHome, includePoints: true)
             .scan(now: Date(timeIntervalSince1970: 1_795_262_400), calendar: calendar)
         XCTAssertEqual(scan.zcode.today.samples, 1)
         XCTAssertEqual(scan.zcode.today.tokens, 100)
@@ -64,8 +64,34 @@ final class GenerationSpeedTests: XCTestCase {
         let models = scan.zcode.models(for: .today)
         XCTAssertEqual(models.map(\.name), ["m|name"])
         XCTAssertEqual(models.first?.totals.rate, 50)
+        XCTAssertEqual(scan.zcode.points?.first?.totals.rate, 50)
+        XCTAssertEqual(scan.zcode.pointModels, ["m|name"])
         XCTAssertNil(scan.zcode.yesterday.rate)
         XCTAssertNil(scan.antigravity.week.rate)
+    }
+
+    func testSpeedDetailsCalculateTrendPercentilesAndPreviousPeriod() throws {
+        let today = Int64(calendar.startOfDay(for: now).timeIntervalSince1970 * 1000)
+        let pastPoints = (1...3).map {
+            GenerationSpeedReading.Point(finishedMs: today - Int64($0) * 1_000, durationMs: 1_000, outputTokens: 20, model: 0)
+        }
+        let recentPoints = (1...5).map {
+            GenerationSpeedReading.Point(finishedMs: today + Int64($0) * 1_000, durationMs: 1_000,
+                                         outputTokens: Int64(20 * $0), model: 0)
+        }
+        let reading = GenerationSpeedReading(
+            today: .init(tokens: 300, seconds: 5, samples: 5), yesterday: .init(tokens: 60, seconds: 3, samples: 3),
+            models: .init(today: ["model": .init(tokens: 300, seconds: 5, samples: 5)]),
+            points: pastPoints + recentPoints, pointModels: ["model"]
+        )
+        let analytics = GenerationSpeedAnalytics(reading: reading, period: .today, now: now, calendar: calendar)
+        let distribution = try XCTUnwrap(analytics.distribution)
+        XCTAssertEqual(distribution.median, 60)
+        XCTAssertEqual(distribution.p90, 92, accuracy: 0.001)
+        XCTAssertEqual(analytics.models.first?.distribution?.median, 60)
+        XCTAssertEqual(analytics.previousRate, 20)
+        XCTAssertEqual(analytics.change, 2)
+        XCTAssertEqual(analytics.trend.filter { $0.rate != nil }.map(\.rate), [60])
     }
 
     func testAntigravityRequiresExplicitTimingAndDeduplicatesCopies() async throws {
@@ -126,6 +152,12 @@ final class GenerationSpeedTests: XCTestCase {
                 "model": model, "usage": ["output_tokens": 80]
             ]]
         ], to: home.appendingPathComponent(".codex/sessions/codex.jsonl"))
+        try writeEvents([
+            ["type": "message", "timestamp": completed, "message": [
+                "role": "assistant", "model": model, "usage": ["output": 140], "stopReason": "stop",
+                "timestamp": start, "durationMs": 2_000, "responseId": "pi-reply"
+            ]]
+        ], to: home.appendingPathComponent(".pi/agent/sessions/project/pi.jsonl"))
 
         let conversations = home.appendingPathComponent(".gemini/antigravity/conversations")
         try FileManager.default.createDirectory(at: conversations, withIntermediateDirectories: true)
@@ -139,6 +171,26 @@ final class GenerationSpeedTests: XCTestCase {
             INSERT INTO gen_metadata (idx, data, size) VALUES (1, x'\(SpeedProto.hex(generation))', \(generation.count));
             """)
 
+        let freebuffProject = home.appendingPathComponent(".config/freebuff-desktop/projects/p")
+        try FileManager.default.createDirectory(at: freebuffProject, withIntermediateDirectories: true)
+        try sqlite(freebuffProject.appendingPathComponent("desktop-v2.db").path, """
+            CREATE TABLE threads(id TEXT, harness_id TEXT);
+            CREATE TABLE auto_run_decision_receipts(id INTEGER, thread_id TEXT, manager_json TEXT, updated_at INTEGER);
+            INSERT INTO threads VALUES ('t', 'codebuff');
+            INSERT INTO auto_run_decision_receipts VALUES (1, 't', '{"harnessId":"codebuff","model":"\(model)","finishedAt":\(finish),"durationMs":2000,"usage":{"outputTokens":160}}', \(finish));
+            """)
+
+        let opencodeData = home.appendingPathComponent(".local/share/opencode")
+        try FileManager.default.createDirectory(at: opencodeData, withIntermediateDirectories: true)
+        try sqlite(opencodeData.appendingPathComponent("opencode.db").path, """
+            CREATE TABLE session_v2(id TEXT PRIMARY KEY, time_created INTEGER);
+            CREATE TABLE session_message(id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER,
+                                         time_created INTEGER, time_updated INTEGER, data TEXT);
+            INSERT INTO session_v2 VALUES ('s', \(start - 10_000));
+            INSERT INTO session_message VALUES ('m', 's', 'assistant', 1, \(start - 1_000), \(finish),
+              '{"time":{"created":\(start - 1_000),"firstToken":\(start),"streamed":\(finish)},"model":{"id":"\(model)"},"tokens":{"output":150,"reasoning":30}}');
+            """)
+
         let zcode = home.appendingPathComponent("zcode.sqlite").path
         try sqlite(zcode, """
             CREATE TABLE model_usage(status TEXT, completed_at, first_token_at, model_id, output_tokens);
@@ -146,11 +198,13 @@ final class GenerationSpeedTests: XCTestCase {
             INSERT INTO model_usage VALUES ('completed', \(finish - 86_400_000), \(start - 86_400_000), 'yesterday-only', 180);
             """)
 
-        let scanner = GenerationSpeedScanner(zcodePath: zcode, home: home)
+        let scanner = GenerationSpeedScanner(zcodePath: zcode, home: home, freebuffCatalogURL: nil)
         let report = try await scanner.scan(now: now, calendar: calendar)
         let warm = try await scanner.scan(now: now, calendar: calendar)
         XCTAssertEqual(warm.antigravity.databases?.cacheHits, 1)
-        let expected: [GenerationSpeedSource: Double] = [.claude: 30, .codex: 40, .antigravity: 50, .zcode: 60]
+        let expected: [GenerationSpeedSource: Double] = [
+            .claude: 30, .codex: 40, .antigravity: 50, .freebuff: 80, .opencode: 90, .pi: 70, .zcode: 60,
+        ]
         for source in GenerationSpeedSource.allCases {
             let reading = report[source]
             XCTAssertTrue(reading.hasAttributedModels(for: .today))

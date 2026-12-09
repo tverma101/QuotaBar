@@ -14,10 +14,15 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-const MAX_FILES: usize = 24;
+const MAX_FILES: usize = 128;
 const MAX_TAIL_BYTES: u64 = 2 * 1024 * 1024;
-const MAX_CACHE_FILES: usize = 48;
-const MAX_CACHE_RESPONSES_PER_FILE: usize = 512;
+/// Codex sessions keep a week of turns in one file. Read that window once, then only the append.
+const MAX_CODEX_READ_BYTES: u64 = 32 * 1024 * 1024;
+/// Spans for a usage record sit a few dozen kilobytes before it. Re-read this much of the previous
+/// end so a turn split by the last scan still pairs.
+const CODEX_RESUME_OVERLAP: u64 = 1024 * 1024;
+const MAX_CACHE_FILES: usize = 128;
+const MAX_CACHE_RESPONSES_PER_FILE: usize = 4_096;
 
 struct CacheEntry {
     path: PathBuf,
@@ -39,6 +44,7 @@ pub(crate) fn clear_cache() {
 pub(super) enum Source {
     Claude,
     Codex,
+    Pi,
 }
 
 pub(super) fn scan(
@@ -70,9 +76,15 @@ pub(super) fn scan(
         eligible: files.len(),
         ..Default::default()
     };
+    if files.len() > MAX_FILES {
+        reading.issue = Some(ReadIssue::Unavailable);
+    }
     let mut seen = HashSet::new();
     for file in files.into_iter().take(MAX_FILES) {
         cancel.check()?;
+        if source == Source::Codex && file.revision.size > MAX_CODEX_READ_BYTES {
+            reading.issue = Some(ReadIssue::Unavailable);
+        }
         let Some((samples, cache_hit)) = samples_for_file(&file.path, source, cancel)? else {
             reading.issue = Some(ReadIssue::Unavailable);
             stats.unreadable += 1;
@@ -100,10 +112,11 @@ fn samples_for_file(
     path: &Path,
     source: Source,
     cancel: &CancelToken,
-) -> Result<Option<(Arc<Vec<TimedResponse>>, bool)>, Cancelled> {
+) -> Result<Option<FileSamples>, Cancelled> {
     let Ok(revision) = Revision::read(path) else {
         return Ok(None);
     };
+    let mut resume: Option<(u64, Arc<Vec<TimedResponse>>)> = None;
     {
         let mut cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
         if let Some(index) = cache.iter().position(|entry| {
@@ -116,6 +129,20 @@ fn samples_for_file(
             cache.push_back(entry);
             return Ok(Some((samples, true)));
         }
+        // Same Codex session, grown by an append: keep samples from the part we already read.
+        if source == Source::Codex {
+            if let Some(index) = cache.iter().position(|entry| {
+                entry.path == path
+                    && entry.source == source
+                    && entry.revision.same_file(&revision)
+                    && revision.size > entry.revision.size
+            }) {
+                resume = Some((
+                    cache[index].revision.size,
+                    Arc::clone(&cache[index].samples),
+                ));
+            }
+        }
     }
 
     let Ok(mut file) = File::open(path) else {
@@ -125,7 +152,14 @@ fn samples_for_file(
         return Ok(None);
     };
     let before = Revision::of(&metadata);
-    let Ok((data, skip_first)) = tail(&mut file, before.size) else {
+    let start = resume.as_ref().map_or_else(
+        || match source {
+            Source::Codex => before.size.saturating_sub(MAX_CODEX_READ_BYTES),
+            Source::Claude | Source::Pi => before.size.saturating_sub(MAX_TAIL_BYTES),
+        },
+        |(cached_size, _)| cached_size.saturating_sub(CODEX_RESUME_OVERLAP),
+    );
+    let Ok((data, skip_first)) = read_range(&mut file, start, before.size) else {
         return Ok(None);
     };
     let Ok(after) = Revision::read(path) else {
@@ -137,24 +171,10 @@ fn samples_for_file(
         return Ok(None);
     }
 
-    let mut parser = match source {
-        Source::Claude => Parser::Claude(Claude::default()),
-        Source::Codex => Parser::Codex(Codex::default()),
-    };
-    let mut samples = Vec::new();
-    for line in data
-        .split_inclusive(|&byte| byte == b'\n')
-        .skip(usize::from(skip_first))
-    {
-        cancel.check()?;
-        if line.ends_with(b"\n") {
-            match serde_json::from_slice(line) {
-                Ok(event) => samples.extend(parser.consume(&event)),
-                Err(_) => parser.invalidate(),
-            }
-        }
+    let mut samples = parse_transcript(&data, skip_first, source, cancel)?;
+    if let Some((_, previous)) = resume {
+        samples = merge_samples(&previous, samples);
     }
-    samples.extend(parser.finish());
     let samples = Arc::new(samples);
 
     if before == after && samples.len() <= MAX_CACHE_RESPONSES_PER_FILE {
@@ -174,9 +194,50 @@ fn samples_for_file(
     Ok(Some((samples, false)))
 }
 
-/// A file can grow during reading. Stop at the metadata snapshot and ignore an incomplete line.
-fn tail(file: &mut File, length: u64) -> io::Result<(Vec<u8>, bool)> {
-    let start = length.saturating_sub(MAX_TAIL_BYTES);
+fn merge_samples(
+    previous: &[TimedResponse],
+    new_samples: Vec<TimedResponse>,
+) -> Vec<TimedResponse> {
+    let mut merged = Vec::with_capacity(previous.len() + new_samples.len());
+    let mut seen = HashSet::with_capacity(previous.len() + new_samples.len());
+    for sample in previous.iter().cloned().chain(new_samples) {
+        if seen.insert(sample.0.clone()) {
+            merged.push(sample);
+        }
+    }
+    merged
+}
+
+fn parse_transcript(
+    data: &[u8],
+    skip_first: bool,
+    source: Source,
+    cancel: &CancelToken,
+) -> Result<Vec<TimedResponse>, Cancelled> {
+    let mut parser = match source {
+        Source::Claude => Parser::Claude(Claude::default()),
+        Source::Codex => Parser::Codex(Codex::default()),
+        Source::Pi => Parser::Pi,
+    };
+    let mut samples = Vec::new();
+    for line in data
+        .split_inclusive(|&byte| byte == b'\n')
+        .skip(usize::from(skip_first))
+    {
+        cancel.check()?;
+        if line.ends_with(b"\n") {
+            match serde_json::from_slice(line) {
+                Ok(event) => samples.extend(parser.consume(&event)),
+                Err(_) => parser.invalidate(),
+            }
+        }
+    }
+    samples.extend(parser.finish());
+    Ok(samples)
+}
+
+/// Stop at the metadata snapshot and ignore a line cut in half by `start`.
+fn read_range(file: &mut File, start: u64, end: u64) -> io::Result<(Vec<u8>, bool)> {
     let mut skip_first = false;
     if start > 0 {
         file.seek(SeekFrom::Start(start - 1))?;
@@ -185,15 +246,19 @@ fn tail(file: &mut File, length: u64) -> io::Result<(Vec<u8>, bool)> {
         skip_first = boundary[0] != b'\n';
     }
     let mut result = Vec::new();
-    file.take(length - start).read_to_end(&mut result)?;
+    file.take(end.saturating_sub(start))
+        .read_to_end(&mut result)?;
     Ok((result, skip_first))
 }
 
 type TimedResponse = (String, Sample);
+/// A file's timed responses and whether they came from the cache.
+type FileSamples = (Arc<Vec<TimedResponse>>, bool);
 
 enum Parser {
     Claude(Claude),
     Codex(Codex),
+    Pi,
 }
 
 impl Parser {
@@ -201,6 +266,7 @@ impl Parser {
         match self {
             Self::Claude(parser) => parser.consume(event),
             Self::Codex(parser) => parser.consume(event),
+            Self::Pi => pi_response(event),
         }
     }
 
@@ -211,13 +277,14 @@ impl Parser {
                 parser.pending_start = None;
             }
             Self::Codex(parser) => parser.reset(false),
+            Self::Pi => {}
         }
     }
 
     fn finish(&mut self) -> Option<TimedResponse> {
         match self {
             Self::Claude(parser) => parser.finish(),
-            Self::Codex(_) => None,
+            Self::Codex(_) | Self::Pi => None,
         }
     }
 }
@@ -240,7 +307,7 @@ fn identifier(value: Option<&str>) -> Option<&str> {
 
 #[path = "generation_speed_event.rs"]
 mod envelope;
-use envelope::{ClaudeMessage, CodexPayload, Event};
+use envelope::{ClaudeMessage, CodexPayload, Event, PiMessage};
 
 #[derive(Default)]
 struct Claude {
@@ -366,6 +433,10 @@ impl Claude {
 struct Codex {
     after_boundary: bool,
     has_untimed_output: bool,
+    /// A tool call has no span of its own. Its argument time runs from the last span to the usage record.
+    saw_tool_call: bool,
+    /// A tool call before a later span leaves a hole in the middle of the response.
+    tool_before_span: bool,
     output_ids: HashSet<String>,
     spans: HashMap<String, Span>,
     turn_model: Option<(String, String)>,
@@ -426,8 +497,14 @@ impl Codex {
                 }
                 None
             }
+            ("response_item", Some("custom_tool_call" | "function_call")) => {
+                // The call's arguments are written after the last spanned item. Command runtime
+                // is logged after the usage record and is not part of this interval.
+                self.saw_tool_call = true;
+                None
+            }
             ("response_item", _) => {
-                // Tool arguments, hosted searches and unknown output shapes lack matched spans.
+                // Hosted searches and unknown output shapes lack a matched span and a closing timestamp.
                 self.has_untimed_output = true;
                 None
             }
@@ -442,6 +519,8 @@ impl Codex {
     fn reset(&mut self, after_boundary: bool) {
         self.after_boundary = after_boundary;
         self.has_untimed_output = false;
+        self.saw_tool_call = false;
+        self.tool_before_span = false;
         self.output_ids.clear();
         self.spans.clear();
     }
@@ -467,6 +546,9 @@ impl Codex {
             self.has_untimed_output = true;
             return;
         }
+        if self.saw_tool_call {
+            self.tool_before_span = true;
+        }
         self.spans.insert(
             id.to_owned(),
             Span {
@@ -481,6 +563,7 @@ impl Codex {
     fn sample(&self, event: &Event<'_>, payload: &CodexPayload<'_>) -> Option<TimedResponse> {
         if !self.after_boundary
             || self.has_untimed_output
+            || self.tool_before_span
             || self.output_ids.is_empty()
             || self.output_ids.len() != self.spans.len()
         {
@@ -515,6 +598,10 @@ impl Codex {
             duration = duration.checked_add((end - covered_until.max(start)).max(0))?;
             covered_until = covered_until.max(end);
         }
+        if self.saw_tool_call {
+            // The usage timestamp is when the model finished the tool arguments.
+            duration = duration.checked_add(completed.checked_sub(covered_until)?)?;
+        }
         Some((
             id.into(),
             Sample {
@@ -525,4 +612,38 @@ impl Codex {
             },
         ))
     }
+}
+
+/// Pi records each assistant message's request start and total duration, so one line is one
+/// complete timed response. Failed and aborted attempts are not generation.
+fn pi_response(event: &Event<'_>) -> Option<TimedResponse> {
+    if event.kind != Some("message") {
+        return None;
+    }
+    let message: PiMessage<'_> = decode(event.message)?;
+    if message.role != Some("assistant") || matches!(message.stop_reason, Some("error" | "aborted"))
+    {
+        return None;
+    }
+    let start_ms = message
+        .timestamp
+        .filter(|value| value.is_finite() && *value > 0.0)?
+        .round() as i64;
+    let duration_ms = message
+        .duration_ms
+        .filter(|value| value.is_finite() && *value > 0.0)?
+        .round() as i64;
+    let tokens = message.usage?.output.filter(|&tokens| tokens > 0)?;
+    let id = identifier(message.response_id)
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("{start_ms}-{tokens}"));
+    Some((
+        id,
+        Sample {
+            finished_ms: start_ms.checked_add(duration_ms)?,
+            duration_ms,
+            output_tokens: tokens,
+            model: message.model.as_deref().and_then(model_name),
+        },
+    ))
 }

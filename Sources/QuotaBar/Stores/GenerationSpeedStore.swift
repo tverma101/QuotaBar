@@ -1,0 +1,96 @@
+import Foundation
+import Observation
+
+/// Keeps the latest Token Speed report across visits, so reopening the screen shows the last result
+/// at once. The screen's own scans run inside its task, so leaving the screen cancels them. Once
+/// Token Speed has been used, opening the popover also reads it ahead in the background, so
+/// switching to the screen finds the report ready instead of waiting for a cold scan.
+@MainActor
+@Observable
+final class GenerationSpeedStore {
+    static let shared = GenerationSpeedStore()
+
+    /// A report younger than this is shown without a new scan when the screen reopens.
+    static let freshness: TimeInterval = 20
+    /// Set on the first visit; popover opens read ahead only for people who use Token Speed.
+    static let visitedKey = "quotabar.tokenSpeed.visited"
+
+    private(set) var report: GenerationSpeedReport?
+    private(set) var isLoading = false
+    private(set) var didFail = false
+
+    private var generation = 0
+    private var prefetchTask: Task<Void, Never>?
+    private var prefetchID = 0
+
+    /// Reads Token Speed in the background for people who have used it. Skipped while the kept
+    /// report is fresh or a read is already running.
+    func readAhead(defaults: UserDefaults = .standard, scan: @escaping @MainActor () async throws -> GenerationSpeedReport) {
+        guard defaults.bool(forKey: Self.visitedKey) else { return }
+        prefetch(scan: scan)
+    }
+
+    private func isFresh(_ now: Date) -> Bool {
+        guard !didFail, let report else { return false }
+        return now.timeIntervalSince(report.scannedAt) < Self.freshness
+    }
+
+    /// Starts a background scan when the report is stale and none is already running. The screen's
+    /// next `load` waits for it rather than starting a second scan.
+    func prefetch(now: Date = Date(), scan: @escaping @MainActor () async throws -> GenerationSpeedReport) {
+        guard prefetchTask == nil, !isLoading, !isFresh(now) else { return }
+        prefetchID += 1
+        let id = prefetchID
+        prefetchTask = Task { [weak self] in
+            await self?.run(scan: scan)
+            // A cancelled read must not clear a newer one started after it.
+            if self?.prefetchID == id { self?.prefetchTask = nil }
+        }
+    }
+
+    /// Stops a background read the popover no longer needs (it closed before the scan finished).
+    func cancelPrefetch() {
+        prefetchTask?.cancel()
+        prefetchTask = nil
+        prefetchID += 1
+    }
+
+    func load(
+        force: Bool,
+        now: Date = Date(),
+        scan: @MainActor () async throws -> GenerationSpeedReport
+    ) async {
+        if !force, let prefetchTask {
+            await prefetchTask.value
+            if isFresh(now) || Task.isCancelled { return }
+        }
+        if !force, isFresh(now) { return }
+        await run(scan: scan)
+    }
+
+    private func run(scan: @MainActor () async throws -> GenerationSpeedReport) async {
+        generation += 1
+        let current = generation
+        isLoading = true
+        defer {
+            if generation == current { isLoading = false }
+        }
+        do {
+            let updated = try await scan()
+            try Task.checkCancellation()
+            // A newer scan (⌘R during a background read) owns the result.
+            guard generation == current else { return }
+            for source in GenerationSpeedSource.allCases where updated[source].issue == .unavailable {
+                AppLog.error(.refresh, "\(source.rawValue) TPS timing could not be read completely")
+            }
+            report = updated
+            didFail = false
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled, generation == current else { return }
+            AppLog.error(.refresh, "Could not read local TPS: \(error)")
+            didFail = true
+        }
+    }
+}

@@ -4,6 +4,9 @@ enum GenerationSpeedSource: String, CaseIterable, Identifiable, Sendable {
     case claude = "Claude"
     case codex = "Codex"
     case antigravity = "Antigravity"
+    case freebuff = "Freebuff"
+    case opencode = "OpenCode"
+    case pi = "Pi"
     case zcode = "ZCode"
 
     var id: Self { self }
@@ -24,6 +27,12 @@ struct GenerationSpeedTotals: Equatable, Sendable, Decodable {
         guard samples > 0, tokens > 0, seconds > 0 else { return nil }
         let rate = tokens / seconds
         return rate.isFinite ? rate : nil
+    }
+
+    mutating func add(_ other: Self) {
+        tokens += other.tokens
+        seconds += other.seconds
+        samples += other.samples
     }
 }
 
@@ -58,6 +67,48 @@ struct GenerationSpeedReading: Sendable, Decodable {
         var name: String { reportedName ?? "Unattributed" }
     }
 
+    /// Estimated writing speed with start-up and prompt reading separated out, for sources that
+    /// only time whole calls (Freebuff). See `generation_speed_streaming.rs`.
+    struct StreamingEstimate: Sendable, Codable, Equatable {
+        let tokensPerSecond: Double
+        let startSeconds: Double
+        let calls: Int
+    }
+
+    struct StreamingPeriods: Sendable, Codable, Equatable {
+        var today: StreamingEstimate?
+        var yesterday: StreamingEstimate?
+        var week: StreamingEstimate?
+    }
+
+    /// One timed response, compactly encoded as [finish, duration, output tokens, model index].
+    struct Point: Sendable, Decodable, Equatable {
+        let finishedMs: Int64
+        let durationMs: Int64
+        let outputTokens: Int64
+        let model: Int
+
+        init(finishedMs: Int64, durationMs: Int64, outputTokens: Int64, model: Int) {
+            self.finishedMs = finishedMs
+            self.durationMs = durationMs
+            self.outputTokens = outputTokens
+            self.model = model
+        }
+
+        init(from decoder: any Decoder) throws {
+            var fields = try decoder.unkeyedContainer()
+            finishedMs = try fields.decode(Int64.self)
+            durationMs = try fields.decode(Int64.self)
+            outputTokens = try fields.decode(Int64.self)
+            model = try fields.decode(Int.self)
+        }
+
+        var finishedAt: Date { Date(timeIntervalSince1970: Double(finishedMs) / 1000) }
+        var totals: GenerationSpeedTotals {
+            .init(tokens: Double(outputTokens), seconds: Double(durationMs) / 1000, samples: 1)
+        }
+    }
+
     struct ModelPeriods: Sendable, Decodable {
         var today: [String: GenerationSpeedTotals] = [:]
         var yesterday: [String: GenerationSpeedTotals] = [:]
@@ -71,6 +122,17 @@ struct GenerationSpeedReading: Sendable, Decodable {
     var files: TranscriptFiles?
     var databases: DatabaseFiles?
     var models = ModelPeriods()
+    var streaming: StreamingPeriods?
+    var points: [Point]?
+    var pointModels: [String]?
+
+    func streaming(for period: GenerationSpeedPeriod) -> StreamingEstimate? {
+        switch period {
+        case .today: streaming?.today
+        case .yesterday: streaming?.yesterday
+        case .week: streaming?.week
+        }
+    }
 
     func totals(for period: GenerationSpeedPeriod) -> GenerationSpeedTotals {
         switch period {
@@ -95,6 +157,25 @@ struct GenerationSpeedReading: Sendable, Decodable {
     func hasAttributedModels(for period: GenerationSpeedPeriod) -> Bool {
         let totals = modelTotals(for: period)
         return totals.count > (totals[""] == nil ? 0 : 1)
+    }
+
+    /// Replaces model keys with display names, merging keys that share one name. The empty
+    /// (unattributed) key and tab-prefixed requested models keep their markers.
+    func renamingModels(_ name: (String) -> String?) -> Self {
+        func renamed(_ key: String) -> String {
+            guard !key.isEmpty else { return key }
+            let requested = key.hasPrefix("\t")
+            let raw = requested ? String(key.dropFirst()) : key
+            guard let display = name(raw), !display.isEmpty else { return key }
+            return requested ? "\t" + display : display
+        }
+        func merged(_ totals: [String: GenerationSpeedTotals]) -> [String: GenerationSpeedTotals] {
+            totals.reduce(into: [:]) { result, entry in result[renamed(entry.key), default: .init()].add(entry.value) }
+        }
+        var copy = self
+        copy.models = ModelPeriods(today: merged(models.today), yesterday: merged(models.yesterday), week: merged(models.week))
+        copy.pointModels = pointModels?.map(renamed)
+        return copy
     }
 
     func models(for period: GenerationSpeedPeriod) -> [Model] {
@@ -130,13 +211,22 @@ struct GenerationSpeedReport: Sendable, Decodable {
         let reading: GenerationSpeedReading?
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case customProviders, customUnavailable, claude, codex, antigravity, freebuff, opencode, pi, zcode
+    }
+
     var customProviders: [CustomProvider] = []
     var customUnavailable = false
 
     var claude = GenerationSpeedReading()
     var codex = GenerationSpeedReading()
     var antigravity = GenerationSpeedReading()
+    var freebuff = GenerationSpeedReading()
+    var opencode = GenerationSpeedReading()
+    var pi = GenerationSpeedReading()
     var zcode = GenerationSpeedReading()
+    /// When the scan ran, so a reopened screen can tell whether the kept report is still fresh.
+    var scannedAt = Date()
 
     static func sections(for report: Self?) -> [Section] {
         let standard = GenerationSpeedSource.allCases.map {
@@ -153,6 +243,9 @@ struct GenerationSpeedReport: Sendable, Decodable {
         case .claude: claude
         case .codex: codex
         case .antigravity: antigravity
+        case .freebuff: freebuff
+        case .opencode: opencode
+        case .pi: pi
         case .zcode: zcode
         }
     }

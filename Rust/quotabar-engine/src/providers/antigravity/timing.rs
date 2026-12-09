@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 #[path = "timing_cache.rs"]
@@ -49,35 +50,60 @@ pub fn scan_responses(
     now_ms: i64,
     cancel: &CancelToken,
 ) -> Result<GenerationResponseScan, Cancelled> {
+    let paths = conversation_databases(home);
+    // Each database is independent, so a cold scan reads them on a few threads. Results keep path
+    // order so deduplication below picks the same copy of a response as a sequential read.
+    let next = AtomicUsize::new(0);
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |count| count.get())
+        .clamp(1, MAX_READ_THREADS)
+        .min(paths.len().max(1));
+    let mut outcomes: Vec<Option<Outcome>> = (0..paths.len()).map(|_| None).collect();
+    let read = || -> Result<Vec<(usize, Outcome)>, Cancelled> {
+        let mut done = Vec::new();
+        loop {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            let Some(path) = paths.get(index) else {
+                return Ok(done);
+            };
+            cancel.check()?;
+            done.push((index, read_one(path, since_ms, cancel)?));
+        }
+    };
+    let batches = std::thread::scope(|scope| {
+        let handles: Vec<_> = (1..workers).map(|_| scope.spawn(read)).collect();
+        let mut batches = vec![read()];
+        batches.extend(handles.into_iter().map(|handle| {
+            handle
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        }));
+        batches
+    });
+    for batch in batches {
+        for (index, outcome) in batch? {
+            outcomes[index] = Some(outcome);
+        }
+    }
+
     let mut seen = HashSet::new();
     let mut result = GenerationResponseScan::default();
-    for path in conversation_databases(home) {
-        cancel.check()?;
-        let stamp = match DatabaseStamp::read(&path) {
-            Ok(stamp) if stamp.updated_since(since_ms) => stamp,
-            Ok(_) => continue,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(_) => {
+    for outcome in outcomes.into_iter().flatten() {
+        let rows = match outcome {
+            Outcome::Skipped => continue,
+            Outcome::Failed => {
                 result.has_read_failures = true;
                 continue;
             }
-        };
-        let rows = if let Some(rows) = timing_cache::read(&path, stamp, since_ms) {
-            result.database_cache_hits += 1;
-            rows
-        } else {
-            let Some((rows, models_read)) = read_database(&path, since_ms, cancel)? else {
-                result.has_read_failures = true;
-                continue;
-            };
-            result.databases_parsed += 1;
-            let rows: Arc<[AntigravityResponse]> = rows.into();
-            if !models_read {
-                result.has_read_failures = true;
-            } else if DatabaseStamp::read(&path).ok() == Some(stamp) {
-                timing_cache::store(&path, stamp, since_ms, Arc::clone(&rows));
+            Outcome::Cached(rows) => {
+                result.database_cache_hits += 1;
+                rows
             }
-            rows
+            Outcome::Parsed { rows, complete } => {
+                result.databases_parsed += 1;
+                result.has_read_failures |= !complete;
+                rows
+            }
         };
         for row in rows.iter() {
             let start = row.start_ms;
@@ -95,6 +121,42 @@ pub fn scan_responses(
         }
     }
     Ok(result)
+}
+
+/// Enough threads to overlap SQLite reads and protobuf decoding without crowding the app.
+const MAX_READ_THREADS: usize = 6;
+
+enum Outcome {
+    Skipped,
+    Failed,
+    Cached(Arc<[AntigravityResponse]>),
+    Parsed {
+        rows: Arc<[AntigravityResponse]>,
+        complete: bool,
+    },
+}
+
+fn read_one(path: &Path, since_ms: i64, cancel: &CancelToken) -> Result<Outcome, Cancelled> {
+    let stamp = match DatabaseStamp::read(path) {
+        Ok(stamp) if stamp.updated_since(since_ms) => stamp,
+        Ok(_) => return Ok(Outcome::Skipped),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Outcome::Skipped),
+        Err(_) => return Ok(Outcome::Failed),
+    };
+    if let Some(rows) = timing_cache::read(path, stamp, since_ms) {
+        return Ok(Outcome::Cached(rows));
+    }
+    let Some((rows, models_read)) = read_database(path, since_ms, cancel)? else {
+        return Ok(Outcome::Failed);
+    };
+    let rows: Arc<[AntigravityResponse]> = rows.into();
+    if models_read && DatabaseStamp::read(path).ok() == Some(stamp) {
+        timing_cache::store(path, stamp, since_ms, Arc::clone(&rows));
+    }
+    Ok(Outcome::Parsed {
+        rows,
+        complete: models_read,
+    })
 }
 
 /// Every conversation database under the local stores, in path order (stable for dedup), skipping

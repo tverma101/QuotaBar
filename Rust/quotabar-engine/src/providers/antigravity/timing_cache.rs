@@ -35,10 +35,13 @@ impl DatabaseStamp {
         })
     }
 
+    /// Whether any write could have landed since `since_ms`. An empty sidecar holds no frames, so
+    /// its timestamp says nothing about content: Antigravity resets every conversation's WAL on
+    /// launch, which would otherwise make the whole history look fresh and force a full re-read.
     pub(super) fn updated_since(self, since_ms: i64) -> bool {
-        [Some(self.main), self.wal, self.journal]
-            .into_iter()
-            .flatten()
+        let sidecars = [self.wal, self.journal].into_iter().flatten();
+        std::iter::once(self.main)
+            .chain(sidecars.filter(|revision| revision.size > 0))
             .any(|revision| revision.mtime_ns / 1_000_000 >= since_ms)
     }
 }
@@ -115,4 +118,37 @@ pub(super) fn store(
 
 pub(super) fn clear() {
     *cache().lock().unwrap_or_else(|error| error.into_inner()) = Cache::default();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DatabaseStamp;
+    use std::fs::{self, File};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    fn write(path: &std::path::Path, bytes: &[u8], age: Duration) {
+        fs::write(path, bytes).unwrap();
+        File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(SystemTime::now() - age)
+            .unwrap();
+    }
+
+    #[test]
+    fn an_empty_wal_touched_this_week_does_not_make_an_old_database_fresh() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = dir.path().join("a.db");
+        let wal = dir.path().join("a.db-wal");
+        let week_ago = SystemTime::now() - Duration::from_secs(7 * 86_400);
+        let since_ms = week_ago.duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
+        write(&db, b"main", Duration::from_secs(30 * 86_400));
+        write(&wal, b"", Duration::from_secs(3_600));
+        assert!(!DatabaseStamp::read(&db).unwrap().updated_since(since_ms));
+
+        // A WAL with frames written this week does mean new content.
+        write(&wal, b"frames", Duration::from_secs(3_600));
+        assert!(DatabaseStamp::read(&db).unwrap().updated_since(since_ms));
+    }
 }

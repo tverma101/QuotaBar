@@ -61,19 +61,25 @@ Engine-backed providers — credentials, API calls, mapping, and their local his
 - Muse and pi local scanners are engine modules: pi folds into the Claude and Codex histories, and
   Muse folds into OpenCode's gateway history. Neither has a standalone provider wrapper.
 - The cancellable `generationSpeedScan` method folds local TPS samples by provider, model, and period.
-  Swift supplies the local-calendar boundaries. Claude and Codex scan up to 24 recent transcript
-  tails of 2 MiB apiece. The engine caches parsed timing samples in memory using file identity,
-  size, modification time, and change time. An unchanged file with no usable timing can hit the
+  Swift supplies the local-calendar boundaries. Sources are read on parallel threads, and
+  Antigravity's conversation databases are read on up to six worker threads, so a cold scan waits
+  for the slowest store rather than the sum. Claude and Pi scan up to 128 recent transcript tails of
+  2 MiB apiece. Codex reads up to 32 MiB of a session once, then only its appended tail. Per-response
+  `points` stay empty unless the request sets `includePoints`; they are most of the reply size.
+  The engine caches parsed timing samples in memory using file identity, size, modification time,
+  and change time. An unchanged file with no usable timing can hit the
   same cache. A replacement or edit triggers a fresh check, including for unknown formats. Partial
-  reads stay out of the cache. Antigravity reads planner steps and ZCode queries recorded timings
-  through SQLite, so database reads include changes still in the WAL.
+  reads stay out of the cache. Antigravity reads planner steps; Freebuff reads auto-run manager
+  receipts; OpenCode reads `session_message` first-token and stream-end times; ZCode queries
+  recorded timings. Each goes through read-only SQLite, so reads include changes still in the WAL.
 
 - Token Speed borrows transcript payloads until their timing fields are needed and skips unrelated
   response content. Antigravity reuses complete scan results while the database, WAL, and journal
-  revisions match. A changed database or an earlier window cutoff triggers another read. Its timing
-  and model records are read in one SQLite transaction. Custom provider receipts share a local
-  SQLite store across app and CLI. Receipts are unique within a provider subscription, and indexed
-  by completion time for the Token Speed scan.
+  revisions match. A non-empty WAL or journal counts as a change; Antigravity empties every WAL on
+  launch, so an empty one does not. A changed database or an earlier window cutoff triggers another
+  read. Its timing and model records are read in one SQLite transaction. Custom provider receipts
+  share a local SQLite store across app and CLI. Receipts are unique within a provider
+  subscription, and indexed by completion time for the Token Speed scan.
 
 Shared engine infrastructure:
 
