@@ -134,20 +134,34 @@ final class FreebuffHostedUsageScannerTests: XCTestCase {
     }
 
     func testMissingCompletedReceiptIsRetriedWithoutChatOrRunMetadataChanging() async throws {
+        try await assertMissingReceiptRetries(for: run(status: "completed"), beforeRetry: 60, retryAt: 5 * 60)
+    }
+
+    func testHistoricalMissingReceiptRetriesDaily() async throws {
+        var historicalRun = run(status: "completed")
+        historicalRun["createdAt"] = "2026-09-01T10:00:00Z"
+        historicalRun["finishedAt"] = "2026-09-01T10:10:00Z"
+        try await assertMissingReceiptRetries(for: historicalRun, beforeRetry: 5 * 60, retryAt: 24 * 60 * 60)
+    }
+
+    private func assertMissingReceiptRetries(
+        for run: [String: Any], beforeRetry: TimeInterval, retryAt: TimeInterval
+    ) async throws {
         let http = HostedHTTP([
-            prefix + "chats": [try chats(run())],
-            prefix + "chats/chat-1/runs": [try page([run()])],
+            prefix + "chats": [try chats(run)],
+            prefix + "chats/chat-1/runs": [try page([run])],
             prefix + "runs/run-1/events": [try page([], end: "1")],
             prefix + "runs/run-1/events?cursor=1": [try page([metric(100)], end: "2")]
         ])
         let scanner = FreebuffHostedUsageScanner(cacheURL: nil)
         let client = FreebuffUsageClient(http: http)
         _ = try await scanner.scan(auth: auth, client: client, now: now)
-        _ = try await scanner.scan(auth: auth, client: client, now: now.addingTimeInterval(60))
-        let beforeRetry = await http.requests.filter { $0.url.path.hasSuffix("/events") }.count
-        XCTAssertEqual(beforeRetry, 1, "missing receipts do not trigger a tight retry loop")
-        let receipts = try await scanner.scan(auth: auth, client: client,
-                                              now: now.addingTimeInterval(FreebuffHostedUsageScanner.incompleteReceiptRetryInterval))
+        _ = try await scanner.scan(auth: auth, client: client, now: now.addingTimeInterval(beforeRetry))
+        let eventsBeforeRetry = await http.requests.filter { $0.url.path.hasSuffix("/events") }.count
+        XCTAssertEqual(eventsBeforeRetry, 1, "missing receipts should wait for the scheduled retry")
+        let receipts = try await scanner.scan(auth: auth, client: client, now: now.addingTimeInterval(retryAt))
+        let eventsAfterRetry = await http.requests.filter { $0.url.path.hasSuffix("/events") }.count
+        XCTAssertEqual(eventsAfterRetry, 2, "the scheduled retry should fetch the missing receipt")
         let totals = try await FreebuffDesktopUsageScanner(databasePaths: { [] }).scan(now: now, hostedReceipts: receipts)
         XCTAssertEqual(totals?.usage.series.daily.first?.totalTokens, 150)
         XCTAssertTrue(totals?.partialDays.isEmpty == true, "an actually measured receipt resolves the unknown coverage")

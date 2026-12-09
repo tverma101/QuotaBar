@@ -104,6 +104,7 @@ actor FreebuffHostedUsageScanner {
 
     private static let metricsVersion = 3
     static let incompleteReceiptRetryInterval: TimeInterval = 300
+    private static let historicalReceiptRetryInterval: TimeInterval = 24 * 60 * 60
     static let maximumRuns = 10_000
     static let maximumCacheBytes = 8 * 1_024 * 1_024
     private let cacheURL: URL?
@@ -237,13 +238,14 @@ actor FreebuffHostedUsageScanner {
 
     private static func fetch(auth: FreebuffAuth, client: FreebuffUsageClient, now: Date, initial: Cache) async throws -> Cache {
         var result = initial
-        // Previous versions chose the window by start time and may have skipped a long run that
-        // finished recently. Recheck run lists once, retaining already measured event receipts.
-        if result.windowVersion != 1 {
+        // Recheck chat lists once so the wider history window can discover older measured receipts.
+        if result.windowVersion != 2 {
             result.chats = [:]
-            result.windowVersion = 1
+            result.windowVersion = 2
         }
-        let cutoff = Calendar.current.date(byAdding: .day, value: -30, to: Calendar.current.startOfDay(for: now))!
+        let calendar = Calendar.current
+        let lifetimeDays = UsageHistoryWindow.lifetimeDays(through: now, calendar: calendar)
+        let cutoff = calendar.date(byAdding: .day, value: 1 - lifetimeDays, to: calendar.startOfDay(for: now))!
         result.runs = result.runs.filter {
             $0.value.run.isActive || OpenUsageISO8601.date(from: $0.value.run.finishedAt ?? $0.value.run.createdAt).map { $0 >= cutoff } ?? false
         }
@@ -320,8 +322,10 @@ actor FreebuffHostedUsageScanner {
                 result.receipt?.model = run.model
                 result.metricsVersion = metricsVersion
                 let metrics = try JSONDecoder().decode(Metrics.self, from: Data(result.receipt!.metricsJSON.utf8))
+                let retryInterval = !run.isActive && now.timeIntervalSince(date) >= historicalReceiptRetryInterval
+                    ? historicalReceiptRetryInterval : incompleteReceiptRetryInterval
                 result.retryAfter = metrics.usage == nil || metrics.usageIncomplete == true
-                    ? now.addingTimeInterval(incompleteReceiptRetryInterval) : nil
+                    ? now.addingTimeInterval(retryInterval) : nil
                 return result
             }
             guard seen.insert(next).inserted else { throw FreebuffUsageError.invalidResponse }

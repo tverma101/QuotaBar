@@ -16,6 +16,10 @@ login. QuotaBar checks that match locally. A missing login or incomplete receipt
 displayed usage a lower bound. Usage estimates apply public API prices to measured tokens;
 Freebuff's actual allowance and charges use Freebucks.
 
+Opted-in hosted history shares the local history window of up to ten years and is subject
+to the receipt cache limits. Incomplete receipts for recent runs are retried after five minutes.
+Inactive runs at least a day old are rechecked daily.
+
 ## Windows
 
 The Windows Freebuff provider has its own plugin and settings. Active Sessions counts
