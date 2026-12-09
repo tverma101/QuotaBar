@@ -23,7 +23,7 @@ final class RefreshSettingTests: XCTestCase {
             "backgroundInterval must be 1m (AC) or 2m (battery/LPM), got \(RefreshSetting.backgroundInterval)"
         )
         XCTAssertEqual(RefreshSetting.interval, 300, "full/cache interval must stay fixed at 5 minutes")
-        XCTAssertEqual(RefreshSetting.scheduledHistoryInterval(iCloudSyncEnabled: false), 900)
+        XCTAssertEqual(RefreshSetting.scheduledHistoryInterval(iCloudSyncEnabled: false), 14_400)
         XCTAssertEqual(RefreshSetting.scheduledHistoryInterval(iCloudSyncEnabled: true), 300)
     }
 

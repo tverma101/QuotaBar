@@ -81,7 +81,7 @@ struct ReportedUsageCost: Hashable, Sendable, Codable {
     var coveredTokens: Int
 }
 
-struct ReportedUsageCostAccumulator {
+struct ReportedUsageCostAccumulator: Codable, Sendable {
     private(set) var byDay: [String: ReportedUsageCost] = [:]
     private var overflowedDays: Set<String> = []
 

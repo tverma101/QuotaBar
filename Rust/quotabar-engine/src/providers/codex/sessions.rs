@@ -11,7 +11,8 @@ use crate::model::ModelUsageEntry;
 use crate::pricing::{ModelPricing, ModelRates, TokenBreakdown};
 use crate::providers::claude::gateway::is_hosted_gateway_model;
 use crate::scan::{
-    discover_all, first_future_dated, DiscoveredFile, Extensions, IncrementalScanner, ScanStore,
+    codec, discover_all, first_future_dated, DiscoveredFile, Extensions, IncrementalScanner,
+    Reader, Record, ScanStore, Writer, FUTURE_TOLERANCE_SECONDS,
 };
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -40,6 +41,7 @@ pub struct CodexSessionScanner {
     default_home: PathBuf,
     shared_attribution: Option<SharedAttribution>,
     scanner: Arc<IncrementalScanner<CodexLineParser>>,
+    gateway_cache_key: String,
 }
 
 impl CodexSessionScanner {
@@ -58,6 +60,7 @@ impl CodexSessionScanner {
             default_home,
             shared_attribution,
             scanner,
+            gateway_cache_key: format!("codex-gateway-v1:{partition}"),
         }
     }
 
@@ -105,25 +108,73 @@ impl CodexSessionScanner {
         now: f64,
         cancel: &CancelToken,
     ) -> Option<Vec<Event>> {
-        let files = self.session_files(cancel).ok()?;
         let since = now - days_back as f64 * 86_400.0;
+        let files = self.session_files(cancel).ok()?;
         if cancel.is_cancelled() {
             return None;
         }
+        let files: Vec<_> = files
+            .into_iter()
+            .filter(|file| file.revision.mtime() >= since)
+            .collect();
         if files.is_empty() {
             return Some(Vec::new());
         }
-        let parsed = self.scanner.scan(&files, Some(since), cancel).ok()?;
-        if first_future_dated(&parsed, now).is_some() {
+        let fingerprint = gateway_file_fingerprint(&files);
+        let store = ScanStore::shared();
+        let cached = store
+            .load_result(&self.gateway_cache_key, &fingerprint)
+            .and_then(|bytes| codec::from_bytes::<GatewayProjection>(&bytes));
+        let projection = match cached {
+            Some(projection) => projection,
+            None => {
+                // The existing scanner retains parser state across restarts and reads only
+                // appended source bytes. Persist a compact projection of its completed result so
+                // later OpenCode-only passes never hydrate every native Codex turn.
+                let parsed = self.scanner.scan(&files, None, cancel).ok()?;
+                let projection = GatewayProjection {
+                    latest: parsed
+                        .iter()
+                        .filter_map(|file| file.latest_timestamp)
+                        .reduce(f64::max),
+                    events: parsed
+                        .iter()
+                        .flat_map(|file| file.items.iter())
+                        .filter(|event| {
+                            event.has_token_usage() && is_hosted_gateway_model(event.model.trim())
+                        })
+                        .cloned()
+                        .collect(),
+                };
+                if cancel.is_cancelled() {
+                    return None;
+                }
+                // An append accepted by the scanner leaves its discovery revision intact.
+                // Only checkpoint the projection if all files still match that revision.
+                if files
+                    .iter()
+                    .all(|file| crate::scan::Revision::read(&file.path).ok() == Some(file.revision))
+                {
+                    store.store_result(
+                        &self.gateway_cache_key,
+                        &fingerprint,
+                        &codec::to_bytes(&projection),
+                    );
+                }
+                projection
+            }
+        };
+        if cancel.is_cancelled()
+            || projection
+                .latest
+                .is_some_and(|latest| latest > now + FUTURE_TOLERANCE_SECONDS)
+        {
             return None;
         }
         let mut seen: HashSet<EventKey> = HashSet::new();
         let mut events = Vec::new();
-        for event in parsed.iter().flat_map(|file| file.items.iter()) {
-            if event.timestamp < since
-                || !event.has_token_usage()
-                || !is_hosted_gateway_model(event.model.trim())
-            {
+        for event in projection.events {
+            if event.timestamp < since {
                 continue;
             }
             let key = EventKey {
@@ -140,7 +191,7 @@ impl CodexSessionScanner {
                 service_tier: event.service_tier.clone(),
             };
             if seen.insert(key) {
-                events.push(event.clone());
+                events.push(event);
             }
         }
         Some(events)
@@ -261,6 +312,41 @@ fn peek_creator_account_id(path: &Path) -> Option<String> {
         return None;
     }
     String::from_utf8(head[start..end].to_vec()).ok()
+}
+
+struct GatewayProjection {
+    latest: Option<f64>,
+    events: Vec<Event>,
+}
+
+impl Record for GatewayProjection {
+    fn encode(&self, writer: &mut Writer) {
+        writer.opt_f64(self.latest);
+        writer.seq(&self.events);
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Option<Self> {
+        Some(Self {
+            latest: reader.opt_f64()?,
+            events: reader.seq()?,
+        })
+    }
+}
+
+fn gateway_file_fingerprint(files: &[DiscoveredFile]) -> [u8; 32] {
+    let mut fingerprint = Sha256::new();
+    for file in files {
+        let path = file.path.as_os_str().as_encoded_bytes();
+        fingerprint.update(path.len().to_le_bytes());
+        fingerprint.update(path);
+        let revision = file.revision;
+        fingerprint.update(revision.size.to_le_bytes());
+        fingerprint.update(revision.mtime_ns.to_le_bytes());
+        fingerprint.update(revision.ctime_ns.to_le_bytes());
+        fingerprint.update(revision.dev.to_le_bytes());
+        fingerprint.update(revision.ino.to_le_bytes());
+    }
+    fingerprint.finalize().into()
 }
 
 fn shared_scanner(partition: &str) -> Arc<IncrementalScanner<CodexLineParser>> {
@@ -668,6 +754,35 @@ mod tests {
         ];
         let scan = aggregate(&events, 0.0, &ModelPricing::default());
         assert_eq!(scan.series.daily[0].total_tokens, 12);
+    }
+
+    #[test]
+    fn gateway_projection_retains_the_future_guard_and_invalidates_on_append() {
+        use crate::scan::Revision;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rollout.jsonl");
+        std::fs::write(&path, b"old").unwrap();
+        let file = DiscoveredFile {
+            path: path.clone(),
+            revision: Revision::read(&path).unwrap(),
+        };
+        let before = gateway_file_fingerprint(std::slice::from_ref(&file));
+        let native_timestamp = 1_800_000_500.0;
+        let turn = event("anthropic/opencode_go/gpt-5", 10, 0, 2);
+        let projection = GatewayProjection {
+            latest: Some(native_timestamp),
+            events: vec![turn.clone()],
+        };
+        let cached = codec::from_bytes::<GatewayProjection>(&codec::to_bytes(&projection)).unwrap();
+        assert_eq!(cached.latest, Some(native_timestamp));
+        assert_eq!(cached.events, vec![turn]);
+
+        std::fs::write(&path, b"old plus append").unwrap();
+        let changed = DiscoveredFile {
+            path: path.clone(),
+            revision: Revision::read(&path).unwrap(),
+        };
+        assert_ne!(before, gateway_file_fingerprint(&[changed]));
     }
 
     #[test]

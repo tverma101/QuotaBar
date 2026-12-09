@@ -73,7 +73,7 @@ The default Codex login is detected automatically. **Add Codex Account…** crea
 | Setting | Options | What it does |
 |---|---|---|
 | Hide From Screen Share | On / Off | Off (default). On replaces the menu bar strip with the QuotaBar icon and wordmark while your screen is being shared or recorded, and restores your starred metrics the moment the capture ends. See [Menu bar](menu-bar.md#hiding-usage-while-screen-sharing). |
-| Blur Account Names | On / Off | On (default). Account names on managed account cards (“Claude — Acme Corp”) render blurred in the dashboard, history, the Total Spend legend, share cards, and popover menus; tap a blurred name to reveal or re-hide it. Off always shows account names. |
+| Hide Account Names | On / Off | On (default). Masks account names across the dashboard, history, Total Spend legend, shared screenshots, and popover menus. Click an interactive mask to reveal or re-hide a name for this view. |
 | Share Anonymous Analytics | On / Off | On (default) shares extra anonymous usage analytics — provider-refresh summaries and error categories. Off stops that extra sharing. Daily activity is always sent. See [Privacy & Usage Data](privacy.md) for exactly what is and isn't sent. |
 
 ## iCloud Sync

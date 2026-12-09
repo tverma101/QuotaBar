@@ -39,7 +39,7 @@ a token is configured at all.
 
 ## Account names on screen
 
-Account-scoped provider cards (“Claude — Acme Corp”) render their account suffix **blurred by default** — in the dashboard, history, the Total Spend legend, share cards, and popover menus — so a glimpse at your screen does not leak which accounts you use. Tap a blurred suffix to reveal it; tap again to hide it. **Blur Account Names** in Settings → Privacy turns the behavior off. The reveal state is never persisted; only the setting survives a restart. This is a screen concern, not a data-flow one: nothing about the blur changes what leaves this Mac.
+QuotaBar masks account names by default in the dashboard, history, Total Spend legend, shared screenshots, and popover menus. Click an interactive mask to reveal the name temporarily, and click again to hide it. **Hide Account Names** in Settings → Privacy controls the default across launches.
 
 ## Credentials stored on this Mac
 

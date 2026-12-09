@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 /// metadata-change time: it moves on an in-place rewrite even when a writer restores the content
 /// modification time and length. Fields a platform cannot report stay zero on both sides of a
 /// comparison.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct Revision {
     pub size: u64,
     pub mtime_ns: i64,

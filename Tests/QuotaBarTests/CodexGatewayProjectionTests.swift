@@ -67,6 +67,43 @@ final class CodexGatewayProjectionTests: XCTestCase {
         let after = try XCTUnwrap(CodexLogUsageScanner.incrementalReadStatisticsForTesting(path: fixture.source.path))
         XCTAssertGreaterThan(after.fullParses, before.fullParses)
     }
+
+    func testRelaunchedGatewayFoldResumesAnAppendedRollout() async throws {
+        let fixture = try await GatewayProjectionFixture(rowCount: 1)
+        defer {
+            CodexLogUsageScanner.clearSharedTailCacheForTesting(path: fixture.source.path, gatewayOnly: true)
+            fixture.cleanup()
+        }
+        let stamp = OpenUsageISO8601.string(from: fixture.now.addingTimeInterval(-5))
+        let model = "anthropic/opencode_go/resumed-model"
+        let padding = "{\"type\":\"response_item\",\"payload\":\"" + String(repeating: "x", count: 512) + "\"}\n"
+        let initial = CodexLogFixture.turnContext(timestamp: stamp, model: model) + "\n"
+            + CodexLogFixture.tokenCount(timestamp: stamp, totals: CodexLogFixture.usage(input: 100, output: 20)) + "\n"
+            + String(repeating: padding, count: 2_048)
+        try initial.write(to: fixture.source, atomically: true, encoding: .utf8)
+        let before = await fixture.fold(using: fixture.gatewayScanner())
+        XCTAssertEqual(before.map(\.input), [100])
+        CodexLogUsageScanner.clearSharedTailCacheForTesting(path: fixture.source.path, gatewayOnly: true)
+
+        let nextStamp = OpenUsageISO8601.string(from: fixture.now.addingTimeInterval(-1))
+        let appended = CodexLogFixture.tokenCount(
+            timestamp: nextStamp, totals: CodexLogFixture.usage(input: 135, output: 25)
+        ) + "\n"
+        let file = try FileHandle(forWritingTo: fixture.source)
+        try file.seekToEnd()
+        try file.write(contentsOf: Data(appended.utf8))
+        try file.close()
+
+        let after = await fixture.fold(using: fixture.gatewayScanner())
+        XCTAssertEqual(after.map(\.input), [100, 35])
+        XCTAssertEqual(after.map(\.model), [model, model])
+        let stats = try XCTUnwrap(CodexLogUsageScanner.incrementalReadStatisticsForTesting(
+            path: fixture.source.path, gatewayOnly: true
+        ))
+        XCTAssertEqual(stats.fullParses, 0)
+        XCTAssertEqual(stats.tailParses, 1)
+        XCTAssertEqual(stats.bytesRead, appended.utf8.count)
+    }
 }
 
 /// Synthetic native records in a private temp directory; reusable by the hosted production benchmark.

@@ -8,6 +8,7 @@ final class ProviderSnapshotCacheMetrics: @unchecked Sendable {
         var reads = 0
         var decodes = 0
         var writes = 0
+        var snapshotEncodes = 0
     }
 
     private let state = OSAllocatedUnfairLock(initialState: Counters())
@@ -18,16 +19,19 @@ final class ProviderSnapshotCacheMetrics: @unchecked Sendable {
     var decodes: Int { state.withLock { $0.decodes } }
     /// Whole-payload writes performed.
     var writes: Int { state.withLock { $0.writes } }
+    /// Provider entries JSON-encoded across those writes.
+    var snapshotEncodes: Int { state.withLock { $0.snapshotEncodes } }
 
     func recordRead() { state.withLock { $0.reads += 1 } }
     func recordDecode() { state.withLock { $0.decodes += 1 } }
     func recordWrite() { state.withLock { $0.writes += 1 } }
+    func recordSnapshotEncode() { state.withLock { $0.snapshotEncodes += 1 } }
 }
 
 struct ProviderSnapshotCache {
     private static let processStoreLock = NSLock()
 
-    private struct Payload: Codable {
+    private struct Payload: Decodable {
         var snapshots: [String: ProviderSnapshot]
         /// Card id → the account identity key that produced the stored snapshot. A sidecar map rather
         /// than a field on `ProviderSnapshot` because that model is serialized verbatim to the local
@@ -47,6 +51,26 @@ struct ProviderSnapshotCache {
         /// a build without the marker) still holds T3/agy-sourced Antigravity rows, so decoding it
         /// drops that provider's snapshot and stamp rather than rendering foreign-source data.
         var antigravityUsesNativeSources = true
+
+        struct Sidecars: Encodable {
+            let producedByIdentityKeys: [String: String]
+            let issuedRefreshOrders: [String: UInt64]
+            let storedRefreshOrders: [String: UInt64]
+            let storedQuotaOrders: [String: UInt64]
+            let storedHistoryOrders: [String: UInt64]
+            let antigravityUsesNativeSources: Bool
+        }
+
+        var sidecars: Sidecars {
+            Sidecars(
+                producedByIdentityKeys: producedByIdentityKeys,
+                issuedRefreshOrders: issuedRefreshOrders,
+                storedRefreshOrders: storedRefreshOrders,
+                storedQuotaOrders: storedQuotaOrders,
+                storedHistoryOrders: storedHistoryOrders,
+                antigravityUsesNativeSources: antigravityUsesNativeSources
+            )
+        }
 
         private enum CodingKeys: String, CodingKey {
             case snapshots
@@ -161,6 +185,7 @@ struct ProviderSnapshotCache {
     private let allowsPersistedFreshness: Bool
     private let now: () -> Date
     private let encoder: JSONEncoder
+    private let snapshotJSON = ProviderSnapshotJSON()
     private let decoder: JSONDecoder
 
     init(
@@ -863,7 +888,13 @@ struct ProviderSnapshotCache {
     @discardableResult
     private func save(_ payload: Payload) -> Bool {
         do {
-            let data = try encoder.encode(payload)
+            let sidecars = try encoder.encode(payload.sidecars)
+            let data = try snapshotJSON.encode(
+                snapshots: payload.snapshots,
+                sidecars: sidecars,
+                using: encoder,
+                metrics: metrics
+            )
             metrics?.recordWrite()
             userDefaults.set(data, forKey: storageKey)
             memo.withLock { $0 = payload }

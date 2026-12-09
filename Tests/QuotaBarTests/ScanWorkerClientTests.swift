@@ -382,16 +382,26 @@ final class ScanWorkerBatchTests: XCTestCase {
         XCTAssertNil(result.snapshots[claude.id], "cancelled member is omitted so the caller re-folds it in-process")
     }
 
-    func testBatchChildFailureFallsBackInProcess() async {
+    func testBatchSpawnFailureAllowsInProcessFallback() async {
+        let client = makeClient(runner: CannedScanWorkerRunner(outcome: .spawnFailure))
+        let result = await ProviderRefreshContext.$scope.withValue(.panelAccounting) {
+            await client.fetchFoldSnapshots(providers: [codex.id: codex, claude.id: claude], paced: false)
+        }
+        XCTAssertTrue(result.snapshots.isEmpty)
+        XCTAssertTrue(result.identityKeys.isEmpty)
+    }
+
+    func testBatchWorkerExitOrEmptyOutputSurfacesErrorsWithoutRepeatingTheScan() async {
         for outcome in [
-            CannedScanWorkerRunner.Outcome.exit(exitCode: 4, stderr: "quotabar: boom"),
-            CannedScanWorkerRunner.Outcome.spawnFailure,
+            CannedScanWorkerRunner.Outcome.exit(exitCode: 4, stderr: "quotabar: worker failed"),
+            CannedScanWorkerRunner.Outcome.success(stdout: "")
         ] {
             let client = makeClient(runner: CannedScanWorkerRunner(outcome: outcome))
             let result = await ProviderRefreshContext.$scope.withValue(.panelAccounting) {
                 await client.fetchFoldSnapshots(providers: [codex.id: codex, claude.id: claude], paced: false)
             }
-            XCTAssertTrue(result.snapshots.isEmpty, "spawn/exit failures leave every member to the in-process fold")
+            XCTAssertNotNil(result.snapshots[codex.id]?.errorCategory)
+            XCTAssertNotNil(result.snapshots[claude.id]?.errorCategory)
             XCTAssertTrue(result.identityKeys.isEmpty)
         }
     }
@@ -430,6 +440,40 @@ final class ScanWorkerBatchTests: XCTestCase {
         XCTAssertNil(result.snapshots["evil"], "unrequested provider IDs in the child response must be ignored")
         XCTAssertNil(result.snapshots[claude.id], "a snapshot embedded under the wrong provider key must be ignored")
         XCTAssertEqual(result.identityKeys, [codex.id: "codex-identity"])
+    }
+
+    func testUnreadableMemberKeepsOtherProvidersAndDoesNotPublishItsIdentity() async throws {
+        let payload = try encode(ScanWorkerCommand.Response(
+            schema: ScanWorkerCommand.schemaName,
+            snapshots: [codex.id: snapshot(for: codex)],
+            errors: [:],
+            identityKeys: [codex.id: "known-codex", claude.id: "unverified"]
+        ))
+        var envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any])
+        var snapshots = try XCTUnwrap(envelope["snapshots"] as? [String: Any])
+        snapshots[claude.id] = ["futureRecordType": ["encoded": true]]
+        envelope["snapshots"] = snapshots
+        let response = String(decoding: try JSONSerialization.data(withJSONObject: envelope), as: UTF8.self)
+        let client = makeClient(runner: CannedScanWorkerRunner(outcome: .success(stdout: response)))
+
+        let result = await ProviderRefreshContext.$scope.withValue(.panelAccounting) {
+            await client.fetchFoldSnapshots(providers: [codex.id: codex, claude.id: claude], paced: false)
+        }
+        XCTAssertNil(result.snapshots[codex.id]?.errorCategory)
+        XCTAssertNotNil(result.snapshots[claude.id]?.errorCategory)
+        XCTAssertEqual(result.identityKeys, [codex.id: "known-codex"])
+    }
+
+    func testUnknownEnvelopeVersionReportsErrorsWithoutInvitingInProcessScan() async throws {
+        let payload = try encode(ScanWorkerCommand.Response(
+            schema: "quotabar.scan-worker.v9000", snapshots: [:], errors: [:], identityKeys: [:]
+        ))
+        let client = makeClient(runner: CannedScanWorkerRunner(outcome: .success(stdout: payload)))
+        let result = await ProviderRefreshContext.$scope.withValue(.panelAccounting) {
+            await client.fetchFoldSnapshots(providers: [codex.id: codex, claude.id: claude], paced: false)
+        }
+        XCTAssertNotNil(result.snapshots[codex.id]?.errorCategory)
+        XCTAssertNotNil(result.snapshots[claude.id]?.errorCategory)
     }
 
     func testBatchFoldNotAvailableInMeterScopes() async {

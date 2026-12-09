@@ -53,11 +53,11 @@ final class StalenessLabelTests: XCTestCase {
             refreshedAt: now,
             usageHistory: history
         )
-        value.historyRefreshedAt = now.addingTimeInterval(-3 * 60 * 60)
+        value.historyRefreshedAt = now.addingTimeInterval(-5 * 60 * 60)
         value.quotaRefreshedAt = now
         store.snapshots["devin"] = value
 
-        XCTAssertEqual(store.stalenessHint(for: "devin")?.tooltip, "Last updated 3h ago")
+        XCTAssertEqual(store.stalenessHint(for: "devin")?.tooltip, "Last updated 5h ago")
     }
 
     func testFreshHistoryDoesNotHideStaleQuota() {

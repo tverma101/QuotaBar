@@ -3,13 +3,13 @@ import Foundation
 
 /// Cheap identity/revision facts for proving that an append checkpoint still points at the same file.
 /// Size is intentionally separate from identity: an append changes size while device+inode stay stable.
-struct AppendOnlyFileRevision: Equatable, Sendable {
+struct AppendOnlyFileRevision: Codable, Equatable, Sendable {
     var device: UInt64
     var inode: UInt64
     var size: UInt64
 }
 
-struct AppendOnlyFileModificationTimes: Equatable, Sendable {
+struct AppendOnlyFileModificationTimes: Codable, Equatable, Sendable {
     var mtimeSeconds: Int64
     var mtimeNanoseconds: Int64
     var ctimeSeconds: Int64

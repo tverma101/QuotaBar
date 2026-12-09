@@ -6,22 +6,22 @@ struct ScanWorkerFoldError: LocalizedError {
 }
 
 private struct ScanWorkerSchemaError: LocalizedError {
-    var errorDescription: String? { "scan worker response schema mismatch" }
+    let reason: String
+    var errorDescription: String? { reason }
 }
 
 /// Spawns the app's own executable as a short-lived scan-worker child (see `ScanWorkerCommand`)
 /// for a provider's fold-only refresh, so the JSONL parse churn settles into the child's heap —
 /// which dies with the process — instead of the menu-bar app's.
 ///
-/// An unavailable worker, spawn error, or invalid payload falls back to the caller's fold. The
-/// child's own provider errors and process deadlines produce error snapshots for the store.
+/// A worker that cannot spawn can fall back to the in-process scan. Unsupported responses
+/// and worker timeouts surface as provider errors, keeping the last good history without
+/// repeating an expensive scan. A batched fold pays account discovery and startup once.
 /// `QUOTABAR_DISABLE_SCAN_WORKER=1` turns the worker off entirely.
 /// Manual credential-interactive folds stay in-process because their one-dialog Keychain
 /// allowance belongs to the process that handles the manual action.
 ///
-/// The accounting pass folds several providers through `runBatch`: `fetchFoldSnapshots` delegates
-/// the whole set to one child, sharing discovery and startup costs. The child stops collecting
-/// before the process deadline so completed providers can still publish.
+/// The child stops collecting before its deadline so completed providers can publish.
 @MainActor
 final class ScanWorkerClient {
     static let shared = ScanWorkerClient()
@@ -129,7 +129,6 @@ final class ScanWorkerClient {
                 )
             }
             if let snapshot = response.snapshots[provider.id] {
-                guard snapshot.providerID == provider.id else { throw ScanWorkerSchemaError() }
                 if snapshot.errorCategory == .cancelled {
                     // The child asked to skip (e.g. an account inventory it cannot resolve). The
                     // in-process path re-checks the same conditions, so a rare divergence costs one
@@ -148,6 +147,9 @@ final class ScanWorkerClient {
                 error: ScanWorkerFoldError(message: "Refresh timed out after \(Int(timeout))s"),
                 clearsPriorMenuBarQuotaState: false
             )
+        } catch let error as ScanWorkerSchemaError {
+            AppLog.warn(.refresh, "Unreadable scan worker response for \(provider.id): \(error.localizedDescription)")
+            return Self.badResponse(for: provider)
         } catch {
             guard !Task.isCancelled else { return await inProcessFallback() }
             logSpawnFailureOnce(providerID: provider.id, message: error.localizedDescription)
@@ -166,8 +168,8 @@ final class ScanWorkerClient {
 
     /// Fold every requested provider in ONE child process. Used by the accounting pass so account
     /// discovery, the login shell, Keychain metadata queries, and process startup are paid once
-    /// per pass instead of once per provider. Spawn/decode failures return an empty result
-    /// (callers fold in-process); a batched timeout returns per-member timeout error snapshots.
+    /// per pass instead of once per provider. Spawn failures fall back in-process; timeouts and
+    /// unreadable response envelopes return per-provider errors.
     func fetchFoldSnapshots(
         providers: [String: Provider],
         paced: Bool
@@ -205,10 +207,11 @@ final class ScanWorkerClient {
                 )
             }
             guard runResult.succeeded, !runResult.stdout.isEmpty else {
-                let message = runResult.stderr.split(separator: "\n").last
-                    .map(String.init) ?? "scan worker exited with status \(runResult.exitCode)"
-                AppLog.warn(.refresh, "batched scan worker failed for \(providerIDs.joined(separator: ",")): \(message) — folding in-process")
-                return FoldBatchResult()
+                let message = runResult.stderr.split(separator: "\n").last.map(String.init)
+                    ?? (runResult.succeeded ? "The scan worker returned no response."
+                        : "The scan worker exited with status \(runResult.exitCode).")
+                AppLog.warn(.refresh, "batched scan worker failed for \(providerIDs.joined(separator: ",")): \(message)")
+                return FoldBatchResult(snapshots: providers.mapValues { Self.failedSnapshot(for: $0, message: message) })
             }
             let response = try await loadOffMainActor { try Self.decodeResponse(runResult.stdout) }
             try Task.checkCancellation()
@@ -244,16 +247,10 @@ final class ScanWorkerClient {
                 .refresh,
                 "batched scan worker timed out after \(Int(ScanWorkerCommand.batchProcessTimeout))s for \(providerIDs.joined(separator: ","))"
             )
-            // Match the single-provider timeout contract: an error snapshot per member, never an
-            // in-process rescan — the batch exists to keep the parse churn out of the app.
-            for (providerID, provider) in providers {
-                result.snapshots[providerID] = ProviderSnapshot.error(
-                    provider: provider,
-                    error: ScanWorkerFoldError(message: message),
-                    clearsPriorMenuBarQuotaState: false
-                )
-            }
-            return result
+            return FoldBatchResult(snapshots: providers.mapValues { Self.failedSnapshot(for: $0, message: message) })
+        } catch let error as ScanWorkerSchemaError {
+            AppLog.warn(.refresh, "Unreadable batched scan worker response: \(error.localizedDescription)")
+            return FoldBatchResult(snapshots: providers.mapValues { Self.badResponse(for: $0) })
         } catch {
             guard !Task.isCancelled else { return FoldBatchResult() }
             logSpawnFailureOnce(providerID: providerIDs.first ?? "?", message: error.localizedDescription)
@@ -261,14 +258,31 @@ final class ScanWorkerClient {
         }
     }
 
-    private nonisolated static func decodeResponse(_ stdout: String) throws -> ScanWorkerCommand.Response {
+    private nonisolated static func decodeResponse(_ payload: String) throws -> ScanWorkerCommand.Response {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        let response = try decoder.decode(ScanWorkerCommand.Response.self, from: Data(stdout.utf8))
+        let response: ScanWorkerCommand.Response
+        do {
+            response = try decoder.decode(ScanWorkerCommand.Response.self, from: Data(payload.utf8))
+        } catch {
+            throw ScanWorkerSchemaError(reason: error.localizedDescription)
+        }
         guard response.schema == ScanWorkerCommand.schemaName else {
-            throw ScanWorkerSchemaError()
+            throw ScanWorkerSchemaError(reason: "unsupported response version")
         }
         return response
+    }
+
+    private static func badResponse(for provider: Provider) -> ProviderSnapshot {
+        failedSnapshot(for: provider, message: "The scan worker returned an unsupported response.")
+    }
+
+    private static func failedSnapshot(for provider: Provider, message: String) -> ProviderSnapshot {
+        ProviderSnapshot.error(
+            provider: provider,
+            error: ScanWorkerFoldError(message: message),
+            clearsPriorMenuBarQuotaState: false
+        )
     }
 
     /// Spawn failures are environmental (missing binary, exec failure); log them once per session

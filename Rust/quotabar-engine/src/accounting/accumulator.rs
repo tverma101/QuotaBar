@@ -34,7 +34,7 @@ impl Default for RowOptions<'_> {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct DailyUsageAccumulator {
     pub(super) tokens_by_day: BTreeMap<String, i64>,
     pub(super) cost_by_day: BTreeMap<String, f64>,
@@ -344,7 +344,7 @@ impl DailyUsageAccumulator {
 }
 
 /// Running totals shared by a model row and each raw spelling inside it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Totals {
     tokens: i64,
     token_count_saturated: bool,
@@ -397,7 +397,7 @@ impl Totals {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Spelling {
     totals: Totals,
     /// The first spelling seen for this case-folded key.
@@ -406,7 +406,7 @@ struct Spelling {
 
 /// One model row for one day, plus the exact slugs it absorbed (keyed case-folded) — what the hover
 /// panel lists, so a gateway-tagged spelling stays visible without being a row of its own.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct ModelAccumulator {
     totals: Totals,
     spellings: BTreeMap<String, Spelling>,

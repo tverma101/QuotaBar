@@ -11,7 +11,7 @@ final class FreebuffDesktopUsageScannerTests: XCTestCase {
             calls += 1
             XCTAssertTrue(sql.contains("m.role = 'assistant'"))
             XCTAssertFalse(sql.contains("parts_json"), "never read transcript content for accounting")
-            return String(decoding: try JSONSerialization.data(withJSONObject: rowsByPath[path] ?? rows), as: UTF8.self)
+            return String(decoding: try JSONSerialization.data(withJSONObject: rowsByPath[path] ?? rows, options: .sortedKeys), as: UTF8.self)
         }
         func execute(path: String, sql: String) throws { XCTFail("history reads must never write") }
     }
@@ -319,6 +319,39 @@ final class FreebuffDesktopUsageScannerTests: XCTestCase {
         XCTAssertEqual(sqlite.calls, 3, "a single active project must not reread every other database")
         XCTAssertEqual(result?.usage.series.daily.first?.totalTokens, 400,
                        "an updated cumulative turn replaces its earlier value instead of adding it again")
+    }
+
+    func testUnrelatedWALWriteDoesNotReloadUnchangedProjectsInFreshWorker() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.trashItem(at: directory, resultingItemURL: nil) }
+        let active = directory.appendingPathComponent("active.db")
+        let inactive = directory.appendingPathComponent("inactive.db")
+        try Data().write(to: active)
+        try Data().write(to: inactive)
+        let sqlite = SQLite()
+        sqlite.rowsByPath = [active.path: [try row("turn:1")], inactive.path: [try row("turn:2")]]
+        func makeScanner() -> FreebuffDesktopUsageScanner {
+            FreebuffDesktopUsageScanner(sqlite: sqlite, databasePaths: { [active.path, inactive.path] },
+                                       accountingCacheDirectory: directory)
+        }
+
+        let initial = try await makeScanner().scan(now: now)
+        XCTAssertEqual(initial?.usage.series.daily.first?.totalTokens, 300)
+        let unusedTurnFile = FreebuffDesktopTurnPersistence.fileURL(path: inactive.path, directory: directory)
+        try Data("invalid cache".utf8).write(to: unusedTurnFile, options: .atomic)
+        let wal = URL(fileURLWithPath: active.path + "-wal")
+        try Data("title edit".utf8).write(to: wal)
+        let moved = try await makeScanner().scan(now: now.addingTimeInterval(1))
+        XCTAssertEqual(moved, initial)
+        XCTAssertEqual(sqlite.calls, 3, "only the changed database should be queried")
+        XCTAssertEqual(try Data(contentsOf: unusedTurnFile), Data("invalid cache".utf8))
+
+        sqlite.rowsByPath[active.path] = [try row("turn:1"), try row("turn:3")]
+        try Data("usage added".utf8).write(to: wal)
+        let changed = try await makeScanner().scan(now: now.addingTimeInterval(2))
+        XCTAssertEqual(changed?.usage.series.daily.first?.totalTokens, 450)
+        XCTAssertEqual(sqlite.calls, 5, "a changed projection must rebuild totals using both projects")
     }
 
     private final class SessionChatsSQLite: SQLiteAccessing, @unchecked Sendable {

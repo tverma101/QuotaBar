@@ -1,5 +1,6 @@
 import Foundation
 import CoreFoundation
+import CryptoKit
 import os
 #if canImport(Darwin)
 import Darwin
@@ -53,7 +54,7 @@ actor CodexLogUsageScanner {
 
     /// Token fields of a `token_count` usage object, tolerating the older field spellings ccusage
     /// accepts (`prompt_tokens`, `completion_tokens`, `cache_read_input_tokens`, …).
-    struct RawUsage: Sendable {
+    struct RawUsage: Codable, Sendable {
         var input: Int
         var cached: Int
         var output: Int
@@ -198,7 +199,7 @@ actor CodexLogUsageScanner {
         }
     }
 
-    private enum ChildReplayGate: Sendable {
+    private enum ChildReplayGate: Codable, Sendable {
         case untilStartedAt(TimeInterval)
         case untilSelfTimedTaskStarted
 
@@ -215,7 +216,7 @@ actor CodexLogUsageScanner {
         }
     }
 
-    private struct ParserCheckpoint: Sendable {
+    private struct ParserCheckpoint: Codable, Sendable {
         var previousTotals: RawUsage?
         var currentModel: String?
         var currentTierIsFast: Bool
@@ -232,6 +233,27 @@ actor CodexLogUsageScanner {
         var fullParses: Int
         var tailParses: Int
         var bytesRead: Int
+    }
+
+    private struct GatewayTail: Codable, Sendable {
+        var path: String
+        var since: Date
+        var revision: AppendOnlyFileRevision
+        var modificationTimes: AppendOnlyFileModificationTimes?
+        var offset: UInt64
+        var anchorDigest: Data
+        var parserState: ParserCheckpoint
+        var events: [Event]
+
+        func validatedEntry(at url: URL, since emitSince: Date) -> AppendOnlyFileTailCache<Event, ParserCheckpoint>.Entry? {
+            guard path == url.path, since <= emitSince,
+                  let anchor = AppendOnlyFileProbe.anchor(at: url, endingAt: offset),
+                  Data(SHA256.hash(data: anchor)) == anchorDigest
+            else { return nil }
+            return .init(revision: revision, modificationTimes: modificationTimes, offset: offset,
+                         anchor: anchor, partialLine: Data(), isDiscardingOversizedLine: false,
+                         parserState: parserState, items: events)
+        }
     }
 
     private static let minimumCacheRetentionDays = 35
@@ -1051,13 +1073,19 @@ actor CodexLogUsageScanner {
             persistence: nativeCachePersistence ?? Self.parsedEventCachePersistence,
             identity: context.identity, files: files
         )
+        let cacheDirectory = nativeCachePersistence?.directory ?? JSONLScanCachePaths.defaultDirectory
+        let tailSlots = Self.gatewayTailSlots(
+            files: files, directory: cacheDirectory, identity: context.homesIdentity, now: now
+        )
         let bucket = FutureTimestampFoldBucket<Event>()
         let complete = await (gatewayScanner ?? Self.hostedGatewayScanner).foldItems(
             from: files, since: context.cacheSince, cacheIdentity: context.identity,
             parseFile: { url in
                 if let projected = projection.read(at: url) { return projected }
-                return Self.parseFileIncrementally(at: url, emitSince: context.cacheSince,
-                    retentionDays: context.retentionDays).events?.filter {
+                return Self.parseFileIncrementally(
+                    at: url, emitSince: context.cacheSince, retentionDays: context.retentionDays,
+                    gatewayTail: tailSlots[url.path]
+                ).events?.filter {
                     OpenCodeUsageScanner.isHostedGatewayModel($0.model)
                 }
             },
@@ -1102,7 +1130,8 @@ actor CodexLogUsageScanner {
         var requestedSince: Date
         var cacheSince: Date
         var retentionDays: Int
-        var identity: String
+        var homesIdentity: String
+        var identity: String { "\(homesIdentity)\nretention-days=\(retentionDays)" }
     }
 
     private static func scanContext(homes: [URL], daysBack: Int, now: Date) -> ScanContext {
@@ -1116,7 +1145,7 @@ actor CodexLogUsageScanner {
             requestedSince: requestedSince,
             cacheSince: cacheSince,
             retentionDays: retentionDays,
-            identity: "\(roots)\nretention-days=\(retentionDays)"
+            homesIdentity: roots
         )
     }
 
@@ -1124,11 +1153,27 @@ actor CodexLogUsageScanner {
         "\(url.resolvingSymlinksInPath().standardizedFileURL.path)\nretention-days=\(retentionDays)"
     }
 
+    // A scan worker dies after each fold. Keep a few large active rollouts resumable without
+    // retaining native events on disk or creating a new permanent cache file for every rollout.
+    private static func gatewayTailSlots(
+        files: [JSONLScanning.DiscoveredFile], directory: URL, identity: String, now: Date
+    ) -> [String: CompletedUsageCache<GatewayTail>] {
+        let files = files.filter {
+            $0.size >= 1_048_576 && $0.mtime >= now.addingTimeInterval(-3_600) && $0.path.hasSuffix(".jsonl")
+        }.sorted { $0.path < $1.path }.suffix(4)
+        return Dictionary(uniqueKeysWithValues: files.enumerated().map { index, file in
+            (file.path, CompletedUsageCache(directory: directory, namespace: "codex-gateway-tail-v1",
+                                             identity: "\(identity)\n\(index)"))
+        })
+    }
+
     static func incrementalReadStatisticsForTesting(
         path: String,
-        retentionDays: Int = minimumCacheRetentionDays
+        retentionDays: Int = minimumCacheRetentionDays,
+        gatewayOnly: Bool = false
     ) -> IncrementalReadStatistics? {
         let key = tailKey(for: URL(fileURLWithPath: path), retentionDays: retentionDays)
+            + (gatewayOnly ? "\ngateway" : "")
         guard let stats = sharedTailCache.statistics(for: key) else { return nil }
         return IncrementalReadStatistics(
             fullParses: stats.fullParses,
@@ -1141,8 +1186,9 @@ actor CodexLogUsageScanner {
         sharedTailCache.entryCountForTesting()
     }
 
-    static func clearSharedTailCacheForTesting(path: String) {
-        sharedTailCache.remove(tailKey(for: URL(fileURLWithPath: path), retentionDays: minimumCacheRetentionDays))
+    static func clearSharedTailCacheForTesting(path: String, gatewayOnly: Bool = false) {
+        let key = tailKey(for: URL(fileURLWithPath: path), retentionDays: minimumCacheRetentionDays)
+        sharedTailCache.remove(key + (gatewayOnly ? "\ngateway" : ""))
     }
 
     /// Exposes the scanner's resolved CODEX_HOME list for multi-account wiring tests.
@@ -1666,7 +1712,8 @@ actor CodexLogUsageScanner {
     nonisolated private static func parseFileIncrementally(
         at url: URL,
         emitSince: Date,
-        retentionDays: Int
+        retentionDays: Int,
+        gatewayTail: CompletedUsageCache<GatewayTail>? = nil
     ) -> (events: [Event]?, damagedLines: Int) {
         // `.jsonl.zst` archives are finished rollouts — read-once, never appended. They bypass the
         // append-only checkpoint machinery entirely and go through the decompressor with a
@@ -1674,11 +1721,28 @@ actor CodexLogUsageScanner {
         if url.pathExtension == "zst" || url.lastPathComponent.hasSuffix(".jsonl.zst") {
             return parseCompressedRollout(at: url, emitSince: emitSince)
         }
-        let key = tailKey(for: url, retentionDays: retentionDays)
+        let key = tailKey(for: url, retentionDays: retentionDays) + (gatewayTail == nil ? "" : "\ngateway")
         let currentStamp = AppendOnlyFileProbe.stamp(at: url)
+        let diskTail = gatewayTail?.read()
+        let cached = sharedTailCache.entry(for: key) ?? diskTail?.validatedEntry(at: url, since: emitSince)
+        defer {
+            // Save only at record boundaries, and save a digest instead of sampled transcript bytes.
+            if let gatewayTail, let next = sharedTailCache.entry(for: key), next.itemsAvailable,
+               next.partialLine.isEmpty, !next.isDiscardingOversizedLine,
+               diskTail?.path != url.path || diskTail?.revision != next.revision || diskTail?.offset != next.offset
+                   || diskTail?.modificationTimes != next.modificationTimes {
+                gatewayTail.write(GatewayTail(
+                    path: url.path, since: emitSince, revision: next.revision,
+                    modificationTimes: next.modificationTimes, offset: next.offset,
+                    anchorDigest: Data(SHA256.hash(data: next.anchor)),
+                    parserState: next.parserState,
+                    events: next.items.filter { OpenCodeUsageScanner.isHostedGatewayModel($0.model) }
+                ))
+            }
+        }
 
         if let currentStamp,
-           let cached = sharedTailCache.entry(for: key),
+           let cached,
            cached.modificationTimes == currentStamp.modificationTimes,
            currentStamp.revision.device == cached.revision.device,
            currentStamp.revision.inode == cached.revision.inode,
@@ -1695,7 +1759,7 @@ actor CodexLogUsageScanner {
         }
 
         if let currentStamp,
-           let cached = sharedTailCache.entry(for: key),
+           let cached,
            cached.itemsAvailable,
            currentStamp.revision.device == cached.revision.device,
            currentStamp.revision.inode == cached.revision.inode,

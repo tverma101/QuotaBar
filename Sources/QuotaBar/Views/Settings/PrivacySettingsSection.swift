@@ -10,8 +10,8 @@ struct PrivacySettingsSection: View {
         SettingsSection("Privacy") {
             SettingsToggleRow("Hide From Screen Share", isOn: $privacy.hideUsageWhileScreenSharing)
             SettingsCaption("While your screen is shared or recorded, the menu bar shows “QuotaBar” instead of your usage.")
-            SettingsToggleRow("Blur Account Names", isOn: $blurAccountNames)
-            SettingsCaption("Account names on managed account cards (“Claude — Acme Corp”) stay blurred until you tap them. Turn off to always show account names. Applies to the dashboard, history, share cards, and menus in the popover.")
+            SettingsToggleRow("Hide Account Names", isOn: $blurAccountNames)
+            SettingsCaption("Tap a masked account name to reveal it. Also applies to history, share cards, and popover menus.")
             SettingsToggleRow("Share Anonymous Analytics", isOn: Binding(
                 get: { container.telemetry.isEnabled },
                 set: { container.telemetry.setEnabled($0) }

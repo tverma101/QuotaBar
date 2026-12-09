@@ -1,14 +1,14 @@
 import SwiftUI
 
-/// Renders a provider display name with its account-identifying suffix blurred by default.
+/// Renders a provider display name with its account-identifying suffix masked by default.
 ///
 /// Managed multi-account cards build names as `"Family — Account"` (see `ProviderAccountAssembly`),
 /// so the suffix after the first `" — "` is the account. With the setting on (the default), the
-/// account suffix renders blurred and tap-to-reveal; everything else renders plain. With the setting
+/// account suffix is masked and tap-to-reveal. With the setting
 /// off, the name renders exactly as before. The name split is centralized here so every display
-/// surface (dashboard, Customize, reorder previews, history, share card, menus) blurs identically.
+/// surface (dashboard, Customize, reorder previews, history, share card, menus) masks identically.
 /// Menu surfaces (NSMenu-backed) cannot deliver taps to their items, so they pass
-/// `interactiveReveal: false` — they stay blur-only and carry no button semantics.
+/// `interactiveReveal: false` so they stay masked and carry no button semantics.
 struct AccountNameText: View {
     let text: String
     var font: Font = .system(size: 13, weight: .semibold)
@@ -18,13 +18,13 @@ struct AccountNameText: View {
     /// Tap-to-reveal on the suffix. False inside menu labels, where the gesture can never fire.
     var interactiveReveal: Bool = true
 
-    @AppStorage(AccountNamePrivacySetting.key) private var blurEnabled = AccountNamePrivacySetting.defaultValue
+    @AppStorage(AccountNamePrivacySetting.key) private var maskEnabled = AccountNamePrivacySetting.defaultValue
     @State private var revealed = false
 
-    /// Splits `"Family — Account"` into the prefix to keep visible and the account suffix to blur.
+    /// Splits `"Family — Account"` into the prefix to keep visible and the account suffix to mask.
     /// Returns nil when the name carries no account suffix (ordinary single-account cards).
     /// Splits at the *first* `" — "` so an account label containing its own dashes stays intact
-    /// in the blurred part.
+    /// in the masked part.
     nonisolated static func splitAccountSuffix(_ text: String) -> (family: String, account: String)? {
         guard let range = text.range(of: " — ") else { return nil }
         let account = String(text[range.upperBound...])
@@ -33,7 +33,7 @@ struct AccountNameText: View {
     }
 
     private var split: (family: String, account: String)? {
-        guard blurEnabled else { return nil }
+        guard maskEnabled else { return nil }
         return Self.splitAccountSuffix(text)
     }
 
@@ -67,23 +67,26 @@ struct AccountNameText: View {
             : "Double tap to reveal the account name"
     }
 
-    @ViewBuilder
     private func suffixText(_ account: String) -> some View {
-        let label = account
-        if interactiveReveal {
-            Text(label)
-                .font(font)
-                .foregroundStyle(foregroundStyle)
-                .lineLimit(lineLimit)
-                .blur(radius: revealed ? 0 : 10)
-                .contentShape(Rectangle())
-                .onTapGesture { withAnimation(.easeInOut(duration: 0.15)) { revealed.toggle() } }
-        } else {
-            Text(label)
-                .font(font)
-                .foregroundStyle(foregroundStyle)
-                .lineLimit(lineLimit)
-                .blur(radius: 10)
+        let label = Text(account)
+            .font(font)
+            .foregroundStyle(foregroundStyle)
+            .lineLimit(lineLimit)
+        return Group {
+            if interactiveReveal && revealed {
+                label
+            } else {
+                // Keep the reveal target at the text's natural size without a software blur
+                // on each redraw of the scrolling dashboard.
+                label.hidden()
+                    .overlay {
+                        Capsule()
+                            .fill(Color.secondary.opacity(0.45))
+                            .frame(height: 6)
+                    }
+            }
         }
+        .contentShape(Rectangle())
+        .gesture(TapGesture().onEnded { revealed.toggle() }, including: interactiveReveal ? .all : .none)
     }
 }
