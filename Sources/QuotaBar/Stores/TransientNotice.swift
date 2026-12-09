@@ -19,15 +19,23 @@ final class TransientNotice<Value> {
     // `let`s are never observation-tracked; only the mutable task needs the annotation.
     private let clearedValue: Value
     private let timeout: Duration
+    private let sleep: @Sendable (Duration) async throws -> Void
     @ObservationIgnored private var clearTask: Task<Void, Never>?
 
     /// - Parameters:
     ///   - clearedValue: the resting value shown when nothing is presented (e.g. `nil` / `false`).
     ///   - timeout: how long a presented value stays before it auto-clears.
-    init(clearedValue: Value, timeout: Duration) {
+    ///   - sleep: how the auto-clear wait is performed. Production uses `Task.sleep`; tests inject a
+    ///     manual clock so the timer semantics are pinned without spending real milliseconds.
+    init(
+        clearedValue: Value,
+        timeout: Duration,
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) {
         self.value = clearedValue
         self.clearedValue = clearedValue
         self.timeout = timeout
+        self.sleep = sleep
     }
 
     func present(_ newValue: Value) {
@@ -35,8 +43,9 @@ final class TransientNotice<Value> {
         trigger += 1
         clearTask?.cancel()
         let timeout = self.timeout
+        let sleep = self.sleep
         clearTask = Task { [weak self] in
-            try? await Task.sleep(for: timeout)
+            try? await sleep(timeout)
             guard let self, !Task.isCancelled else { return }
             value = clearedValue
         }

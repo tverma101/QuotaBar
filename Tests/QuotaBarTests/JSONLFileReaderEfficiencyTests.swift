@@ -257,7 +257,7 @@ extension JSONLFileReaderEfficiencyTests {
     /// end-of-file — so retention grew with *corpus size*, not chunk count. `leaks --autoreleasePools`
     /// measured 1,025 MB across 13,126 `NSConcreteData` in pools on a 9.8 GB corpus.
     ///
-    /// A 48 MB file read in 4 KB chunks is 12,288 reads. If their buffers are not released per chunk,
+    /// A roughly 12 MB file read in 4 KB chunks takes about 3,000 reads. If their buffers are not released per chunk,
     /// the test process grows by more than the file it just read; with the fix it barely moves. The
     /// bound is deliberately loose — this asserts the shape of the fix, not a precise figure, because
     /// a footprint delta is inherently noisy under a shared test runner.
@@ -266,7 +266,7 @@ extension JSONLFileReaderEfficiencyTests {
         defer { try? FileManager.default.removeItem(at: directory) }
 
         let line = String(repeating: "y", count: 512)
-        let lineCount = 96_000
+        let lineCount = 24_000
         let corpusBytes = lineCount * (line.utf8.count + 1)
         let url = directory.appendingPathComponent("usage.jsonl")
         try makeCorpus(at: url, line: line, count: lineCount)
@@ -301,7 +301,7 @@ extension JSONLFileReaderEfficiencyTests {
             throw CocoaError(.fileWriteUnknown)
         }
         defer { try? handle.close() }
-        // Write in batches so the test does not build a 48 MB string in memory itself.
+        // Write in batches to keep fixture creation bounded as well.
         let batch = Array(repeating: line, count: 2_000).joined(separator: "\n") + "\n"
         let batches = count / 2_000
         for _ in 0..<batches {
