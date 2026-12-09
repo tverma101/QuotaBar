@@ -8,6 +8,7 @@ import SwiftUI
 struct ShareCardChrome<Content: View>: View {
     let appearance: ColorScheme
     @ViewBuilder var content: Content
+    @AppStorage(PanelStyleSetting.key) private var style = PanelStyleSetting.fallback
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -16,7 +17,7 @@ struct ShareCardChrome<Content: View>: View {
         }
         .padding(16)
         .frame(width: ShareCardView.width, alignment: .topLeading)
-        .background(Theme.traySurface)
+        .background(style.trayColor)
         .environment(\.colorScheme, appearance)
         .environment(\.hoverTooltipsDisabled, true)
     }

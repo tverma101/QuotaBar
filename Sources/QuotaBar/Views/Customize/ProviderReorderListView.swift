@@ -12,7 +12,7 @@ struct ProviderReorderListView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Drag a provider to change its position.")
-                .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 8)
+                .font(.caption).foregroundStyle(.secondary).groupHeaderInset()
             VStack(spacing: 0) {
                 ForEach(rows) { row in
                     ProviderOrderRow(provider: row.provider, accountCount: row.accountCount)

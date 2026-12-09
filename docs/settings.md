@@ -16,6 +16,8 @@ Settings lives inside the popover — there is no separate window. Open it from 
 | Setting | Options | What it does |
 |---|---|---|
 | Theme | System / Light / Dark | App-wide appearance override for the popover. |
+| Panel Style | Offset / Outlined / Ruled / Flat / Soft | Selects the style of the dashboard, Customize, Settings, History, and Token Speed. Defaults to Offset. The translucent appearance takes precedence while Increase Transparency is on. |
+| Shadow Color | Lime / Mono / Cobalt / Violet / Mint / Amber | Changes the Offset shadow color. **Mono** uses black in light mode and white in dark mode. |
 | Density | Default / Compact | Default breathes; Compact is a real information-dense mode — text steps down one size, rows and provider sections pull together, and Customize / Settings rows tighten with them. In both, consecutive one-line metrics (Today / Yesterday / …) pull together; Compact pulls harder. |
 | Reduce Animations | Off / On | Off by default. On removes transitions, motion effects, and continuous decorative animation throughout the popover. The app also honors the macOS Reduce Motion accessibility setting. |
 | Time Format | Auto / 12-hour / 24-hour | How exact times read (e.g. "Resets today at 6:38 PM" vs "18:38"). Auto follows the system. |
@@ -65,7 +67,7 @@ The default Codex login is detected automatically. **Add Codex Account…** crea
 
 | Setting | Options | What it does |
 |---|---|---|
-| Combine Accounts on Dashboard | On / Off | On (default) shows one Codex card when two or more Codex accounts are connected. Its **Accounts** section has one bar per window (Session, Weekly) split into a numbered segment per account, with each account's reading and reset time below. Accounts that need attention get a **Sign In** or **Retry** button. Reordering moves the combined accounts together. Off gives each account its own card that moves on its own. Menu-bar stars, alerts and history stay per account either way. |
+| Combine Accounts on Dashboard | On / Off | On (default) shows one Codex card when two or more Codex accounts are connected. Its **Accounts** section has one bar per window (Session, Weekly) split into a colored segment per account, with a numbered row per account below showing its reading and, underneath, its reset time. Accounts that need attention get a **Sign In** or **Retry** button. Reordering moves the combined accounts together. Off gives each account its own card that moves on its own. Menu-bar stars, alerts and history stay per account either way. |
 | Auto-Use Expiring Resets | Off | Redeem eligible Codex credits five minutes before expiry for verified connected accounts. The Mac must be awake and QuotaBar running; see [auto-use behavior](codex-auto-reset.md). |
 
 ## Privacy

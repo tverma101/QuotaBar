@@ -11,6 +11,7 @@ import SwiftUI
 ///   descriptive line ("1,503 left") and an optional secondary line ("on-device estimate").
 /// Rows size to their own content (variable height). Same `WidgetData` the menu bar uses — only layout differs.
 struct WidgetRowView: View {
+    @AppStorage(PanelStyleSetting.key) private var panelStyle = PanelStyleSetting.fallback
     let data: WidgetData
     var providerID: String? = nil
     /// Flips the global relative/absolute reset display. Supplied where the row has the data store
@@ -259,7 +260,7 @@ struct WidgetRowView: View {
         .padding(.horizontal, 4)
         .padding(.vertical, 1)
         .background {
-            RoundedRectangle(cornerRadius: 4, style: .continuous)
+            panelStyle.shape(cornerRadius: 4)
                 .fill(.quaternary)
                 .opacity(showActiveSessionsHighlight ? 1 : 0)
         }
@@ -413,7 +414,7 @@ struct WidgetRowView: View {
             // rhythm that clusters Today / Yesterday / Last 30 Days must not shift), and a quick
             // opacity fade in/out matches macOS hover states.
             .background {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                panelStyle.shape(cornerRadius: 6)
                     .fill(.quaternary)
                     .padding(.horizontal, -7)
                     .padding(.vertical, -4)

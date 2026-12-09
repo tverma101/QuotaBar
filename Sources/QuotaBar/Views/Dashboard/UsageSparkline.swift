@@ -5,6 +5,7 @@ import SwiftUI
 /// peak, the date range, the source note, and per-bar highlight. The bars render already-priced per-day
 /// numbers (`MetricChartPoint`); this view never computes usage, only draws it.
 struct UsageSparkline: View {
+    @AppStorage(PanelStyleSetting.key) private var panelStyle = PanelStyleSetting.fallback
     let data: WidgetData
     /// The row's per-day points (the producer already validated and capped them); held directly so the
     /// bars, the popover, and the accessibility label all read one list.
@@ -39,7 +40,7 @@ struct UsageSparkline: View {
                 // arrives, then hold the highlight while its detail popover is open so the chart still
                 // reads as the popover's source. `hover.dismiss()` clears both flags on panel close.
                 .background {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    panelStyle.shape(cornerRadius: 6)
                         .fill(.quaternary)
                         .padding(.horizontal, -7)
                         .padding(.vertical, -4)

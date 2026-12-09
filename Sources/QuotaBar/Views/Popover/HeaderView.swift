@@ -1,27 +1,9 @@
 import AppKit
 import SwiftUI
 
-/// The dashboard footer's trailing control: a single **Options ⌄** menu button in Liquid Glass. The
-/// earlier split button ("Customize" + separate chevron) confused people — two tap targets in one
-/// capsule read as one — so everything now lives in one obvious menu: Customize / Settings / Share
-/// Screenshot / About / Quit. Customize leads the menu because it's the screen
-/// users reach for most; Settings stays one click away (and always via ⌘,).
-///
-/// The capsule is a `.buttonStyle(.plain)` `Menu` with one `interactiveGlass(in: Capsule())` treatment
-/// behind it — the system `.buttonStyle(.glass)` renders flat on a `Menu` (its own button chrome wins),
-/// so the treatment goes on the container. Increase Transparency adds an adaptive frosted base beneath
-/// the glass for contrast; macOS 15 uses that frosted capsule as its fallback. The menu renders in its
-/// own `NSMenu`-backed window, which the panel's outside-click policy keeps the popover open for.
-///
-/// Only the dashboard shows this; the Customize and Settings screens carry their own top-leading back
-/// button (`PopoverTopBar`) to return home — the macOS-native place for it — so the footer control
-/// simply drops away there.
-///
-/// Shortcuts survive: ⌘, (Settings), ⏎ (Customize) and Esc are handled by the always-on
-/// `PopoverKeyReader` monitor, so they fire from every screen (including Settings, whose footer shows
-/// only the identity line — no actions). The menu items only carry their ⌘ key-equivalents as labels
-/// and fire while the menu is open, so the monitor and the items never double-fire. ⌘Q (Quit) is
-/// unowned elsewhere, so it rides its menu item directly.
+/// The dashboard footer’s Options menu. Its face follows the panel style and uses system
+/// glass when the translucent treatment is active. The menu’s window stays within the popover’s
+/// outside-click policy while it is open.
 struct HeaderView: View {
     @Environment(LayoutStore.self) private var layout
     @Environment(WidgetDataStore.self) private var dataStore
@@ -31,20 +13,20 @@ struct HeaderView: View {
     /// per-page), so this control shows only when that's `.dashboard` and swaps in place on a switch.
     let screen: PopoverScreen
 
-    /// Control height, so the capsule matches the footer's other chrome.
+    /// Control height, so it matches the footer's other chrome.
     private static let controlHeight: CGFloat = 28
 
     var body: some View {
         leadingControl
     }
 
-    /// On the dashboard, the Options menu button on one glass capsule.
+    /// On the dashboard, the Options menu uses the active panel treatment.
     @ViewBuilder
     private var leadingControl: some View {
         if screen == .dashboard {
             optionsButton
                 .fixedSize()
-                .interactiveGlass(
+                .panelControlSurface(
                     in: Capsule(),
                     reinforced: transparency.effectiveStyle.needsChromeLegibilityBacking
                 )
@@ -52,7 +34,7 @@ struct HeaderView: View {
     }
 
     /// The Options pull-down: label plus its own chevron glyph. `.menuStyle(.button)` +
-    /// `.buttonStyle(.plain)` strip the menu chrome so `interactiveGlass` owns the surface;
+    /// `.buttonStyle(.plain)` strip the menu chrome so `panelControlSurface` owns the surface;
     /// `.menuIndicator(.hidden)` drops the built-in arrow in favor of our styled chevron.
     private var optionsButton: some View {
         Menu {

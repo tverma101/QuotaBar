@@ -531,19 +531,17 @@ struct DashboardView: View {
 }
 
 /// The popover's opaque backdrop tray, painted behind all content so the popover reads as one solid
-/// panel — the data region never shows the desktop through it. Matches the AppKit panel backdrop
-/// (`PopoverBackdropView`'s `NSBox`): SwiftUI uses `Theme.traySurface` here while AppKit uses the
-/// matching `Theme.trayNSColor`. The footer draws its own frosted glass bar on top of this (in-window),
-/// so glass stays chrome over solid content. Never hit-tests, so it can't steal clicks from the content
-/// above it.
+/// panel. Uses the same color as the AppKit backdrop.
 private struct PopoverSurface: View {
     @Environment(\.popoverSurfaceTreatment) private var treatment
+    /// Observed so the tray repaints when the panel style (which picks the tray color) changes.
+    @AppStorage(PanelStyleSetting.key) private var panelStyle = PanelStyleSetting.fallback
 
     var body: some View {
         Group {
             switch treatment {
             case .opaque:
-                Theme.traySurface
+                panelStyle.trayColor
             case .translucent:
                 // Clear so what's behind the page shows through: the behind-window vibrancy backdrop —
                 // the blurred desktop for increased/drunk, and the same desktop tinted by the party

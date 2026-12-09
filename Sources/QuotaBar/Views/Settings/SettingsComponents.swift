@@ -27,8 +27,7 @@ struct SettingsSection<Accessory: View, Rows: View>: View {
                     .accessibilityAddTraits(.isHeader)
                 accessory
             }
-            // Inset so the header lines up with the rows' content, as Customize does.
-            .padding(.horizontal, 8)
+            .groupHeaderInset()
             VStack(spacing: 0) {
                 rows
             }
@@ -98,15 +97,45 @@ struct SettingsMenuPicker<Value: Hashable>: View {
         self.label = label
     }
 
+    @Environment(\.popoverSurfaceTreatment) private var treatment
+
     var body: some View {
+        if treatment == .opaque {
+            Menu {
+                picker.pickerStyle(.inline)
+            } label: {
+                HStack(spacing: 6) {
+                    Text(label(selection))
+                        .font(.system(size: 12, weight: .medium))
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .panelControlSurface(in: Capsule())
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .accessibilityLabel(title)
+            .accessibilityValue(label(selection))
+        } else {
+            picker
+                .pickerStyle(.menu)
+                .fixedSize()
+        }
+    }
+
+    private var picker: some View {
         Picker(title, selection: $selection) {
             ForEach(options, id: \.self) { option in
                 Text(label(option)).tag(option)
             }
         }
-        .pickerStyle(.menu)
         .labelsHidden()
-        .fixedSize()
     }
 }
 
@@ -148,7 +177,7 @@ struct SettingsNotice: View {
     }
 }
 
-/// A full-width button row. Glass on macOS 26+, bordered on macOS 15.
+/// A full-width button row using the active panel treatment.
 struct SettingsActionButton: View {
     let title: String
     var isDestructive = false
@@ -172,9 +201,21 @@ struct SettingsActionButton: View {
             }
             .frame(maxWidth: .infinity)
         }
-        .glassButtonStyle()
+        .panelButtonStyle()
         .controlSize(.regular)
         .padding(.horizontal, 12)
         .padding(.vertical, density.controlRowPadding)
+    }
+}
+
+/// The hairline between rows of a settings or Customize group, inset to the rows' text so it never
+/// runs past the content margin (the flat groups have no card edge to stop it).
+struct SettingsDivider: View {
+    var body: some View {
+        Rectangle()
+            .fill(Theme.hairline)
+            .frame(height: 1)
+            .padding(.horizontal, 12)
+            .accessibilityHidden(true)
     }
 }

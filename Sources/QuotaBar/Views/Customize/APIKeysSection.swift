@@ -35,18 +35,15 @@ struct APIKeysSection: View {
             Text("API Key")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
-                .padding(.horizontal, 8)
+                .groupHeaderInset()
             VStack(spacing: 0) {
                 providerRow
                 if isOpen {
-                    Divider()
+                    SettingsDivider()
                     editorBlock
                 }
             }
-            .cardSurface()
-            // Clip the recessed editor block to the card's rounded corners so its flush rectangle
-            // background can't poke out of the card's rounded bottom.
-            .clipShape(Theme.cardShape)
+            .cardSurface(clipsContent: true)
         }
         .onAppear { status = provider.apiKeyStatus }
     }

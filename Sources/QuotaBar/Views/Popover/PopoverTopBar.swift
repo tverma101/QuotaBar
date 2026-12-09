@@ -20,7 +20,7 @@ struct PopoverTopBar: View {
         case .customize:
             if layout.isProviderReorderMode {
                 navigationBar(title: "Reorder Providers", back: customizeBack) {
-                    Button("Done") { customizeBack() }.buttonStyle(.plain)
+                    Button("Done") { customizeBack() }.panelButtonStyle().controlSize(.small)
                 }
             } else if let providerID = layout.customizeProviderID {
                 navigationBar(title: customizeTitle, back: customizeBack) {
@@ -94,7 +94,7 @@ struct PopoverTopBar: View {
         .padding(.horizontal, horizontalPadding)
         .frame(height: height)
         .frame(maxWidth: .infinity)
-        .barGlass()
+        .panelBar(edge: .top)
     }
 
     private func backButton(action: @escaping () -> Void) -> some View {
@@ -103,7 +103,7 @@ struct PopoverTopBar: View {
                 .labelStyle(.iconOnly)
                 .frame(width: 16, height: 16)
         }
-        .glassButtonStyle()
+        .panelButtonStyle()
         .buttonBorderShape(.circle)
         .controlSize(.large)
         .hoverTooltip("Back")
@@ -119,7 +119,7 @@ struct PopoverTopBar: View {
                 .frame(width: 16, height: 16)
                 .contentShape(Rectangle())
         }
-        .glassButtonStyle()
+        .panelButtonStyle()
         .buttonBorderShape(.circle)
         .controlSize(.large)
         .hoverTooltip("Reset \(AccountNamePrivacySetting.displayName(for: layout.provider(id: providerID)?.displayName ?? providerID))")
@@ -135,7 +135,7 @@ struct PopoverTopBar: View {
                 .frame(width: 16, height: 16)
                 .contentShape(Rectangle())
         }
-        .glassButtonStyle()
+        .panelButtonStyle()
         .buttonBorderShape(.circle)
         .controlSize(.large)
         .hoverTooltip("Reset All Customization")

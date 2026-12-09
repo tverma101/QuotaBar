@@ -8,7 +8,7 @@ import SwiftUI
 /// The layout is intentionally not a fixed canvas: the card height grows with its rows, so a collapsed
 /// provider exports a short card and an expanded one a tall one, with little wasted whitespace. The view
 /// takes already-resolved `[WidgetData]` (not a store), so it has no environment dependency and renders
-/// the same way in the app and in tests. It paints an opaque `Theme.traySurface` background (an
+/// the same way in the app and in tests. It paints an opaque panel background (an
 /// `ImageRenderer` has no window backdrop) and forces the appearance via `.environment(\.colorScheme, …)`
 /// so a Light-mode user gets a light card even when the OS is in dark mode.
 struct ShareCardView: View {

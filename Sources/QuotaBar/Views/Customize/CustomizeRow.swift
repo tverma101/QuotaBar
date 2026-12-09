@@ -41,8 +41,9 @@ extension CustomizeMetricRow where Handle == AnyView {
 /// `Toggle` — a quaternary capsule the size of a small switch, so the floating chip reads like the
 /// row without carrying a live control.
 struct CustomizeSwitchPlaceholder: View {
+    @AppStorage(PanelStyleSetting.key) private var panelStyle = PanelStyleSetting.fallback
     var body: some View {
-        Capsule()
+        panelStyle.shape(cornerRadius: 999)
             .fill(.quaternary)
             .frame(width: 28, height: 16)
     }

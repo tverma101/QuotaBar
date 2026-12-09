@@ -13,7 +13,7 @@ struct PeriodPresetPopover: View {
                     dismiss()
                 } label: {
                     HStack {
-                        Text(preset.rawValue)
+                        Text(preset.displayTitle)
                         Spacer()
                         if selection.preset == preset {
                             Image(systemName: "checkmark")

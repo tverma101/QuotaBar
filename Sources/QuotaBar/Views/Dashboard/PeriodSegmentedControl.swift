@@ -3,11 +3,13 @@ import SwiftUI
 /// Tracks the pointer while held and commits the selection once, on release. Buttons keep the
 /// same choices available to keyboard navigation and VoiceOver.
 struct PeriodSegmentedControl<Period: Hashable>: View {
+    @AppStorage(PanelStyleSetting.key) private var panelStyle = PanelStyleSetting.fallback
     let periods: [Period]
     @Binding var selection: Period
     var onHold: ((Period) -> Void)? = nil
     let title: (Period) -> String
 
+    @Environment(\.popoverSurfaceTreatment) private var treatment
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.reduceAnimations) private var reduceAnimations
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
@@ -34,9 +36,21 @@ struct PeriodSegmentedControl<Period: Hashable>: View {
             let center = followsPointer ? pointerCenter ?? selectedCenter : previewCenter
 
             ZStack(alignment: .topLeading) {
-                Capsule().fill(.quinary)
-                Capsule()
+                let style = treatment == .opaque ? panelStyle : .flat
+                let track = style.shape(cornerRadius: height / 2)
+                track.fill(.quinary)
+                    .overlay {
+                        if style.isSquare {
+                            track.strokeBorder(style.controlLine, lineWidth: 1)
+                        }
+                    }
+                style.shape(cornerRadius: (height - 2 * inset) / 2)
                     .fill(.background)
+                    .overlay {
+                        if style.isSquare {
+                            style.shape(cornerRadius: 0).strokeBorder(style.controlLine, lineWidth: 1)
+                        }
+                    }
                     .shadow(color: .black.opacity(0.14), radius: 1.5, y: 1)
                     .frame(width: max(0, slot), height: height - 2 * inset)
                     .position(
