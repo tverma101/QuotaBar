@@ -14,8 +14,8 @@ struct DailyUsageEntry: Hashable, Sendable, Codable {
     var date: String
     var totalTokens: Int
     var costUSD: Double?
-    /// False when some usage for this day has no reliable price. Kept beyond the 30-day model-detail
-    /// window so lifetime totals never mistake a priced subtotal for the full cost.
+    /// False when some usage for this day has no reliable price. Kept for the lifetime window so
+    /// lifetime totals never mistake a priced subtotal for the full cost.
     var costIsComplete: Bool
     /// True when some incompleteness is unrelated to a named unknown model (for example, a known
     /// model's reported token breakdown failed reconciliation). A separate unknown-model warning
@@ -254,8 +254,8 @@ struct ProviderUsageHistory: Hashable, Sendable, Codable {
     /// Per-day public-API-rate estimate (see `LogUsageScan.apiEstimateByDay`). Additive optional so
     /// snapshots persisted before the field decode with nil and backfill on the next full pass.
     var apiEstimateByDay: [String: Double]? = nil
-    /// Days whose public-rate estimate is partial. Kept for the full lifetime window even though
-    /// model names are retained only for the 30-day spend detail. Optional for older snapshots.
+    /// Days whose public-rate estimate is partial. Kept for the full lifetime window, including
+    /// days whose model names were pruned by older builds.
     var apiEstimateIncompleteDays: Set<String>? = nil
     /// Days with a still-running local session. Spend rows and trends mark their current token counts
     /// partial until the source session ends. Optional for older snapshots.
@@ -400,26 +400,21 @@ struct ProviderUsageHistory: Hashable, Sendable, Codable {
 }
 
 extension ProviderUsageHistory {
-    /// Model rows and unknown-model names are only consumed by the 30-day spend details. Keep daily
-    /// totals and API estimates for the ten-year lifetime report while dropping older array entries.
+    /// Both daily totals and model detail are retained for the lifetime report.
     func retainingHistory(through now: Date, calendar: Calendar = .current) -> ProviderUsageHistory {
-        retainingHistory(
-            lifetimeDayKeys: UsageHistoryWindow.lifetimeDayKeys(through: now, calendar: calendar),
-            detailDayKeys: UsageHistoryWindow.dayKeys(through: now, calendar: calendar)
-        )
+        retainingHistory(lifetimeDayKeys: UsageHistoryWindow.lifetimeDayKeys(through: now, calendar: calendar))
     }
 
     func retainingHistory(
-        lifetimeDayKeys: Set<String>,
-        detailDayKeys: Set<String>
+        lifetimeDayKeys: Set<String>
     ) -> ProviderUsageHistory {
-        let modelDays = modelUsage?.daily.filter { detailDayKeys.contains($0.date) } ?? []
+        let modelDays = modelUsage?.daily.filter { lifetimeDayKeys.contains($0.date) } ?? []
         let apiEstimates = apiEstimateByDay?.filter { lifetimeDayKeys.contains($0.key) }
         let incompleteEstimateDays = apiEstimateIncompleteDays ?? Set(unknownModelsByDay.keys)
         return ProviderUsageHistory(
             series: DailyUsageSeries(daily: series.daily.filter { lifetimeDayKeys.contains($0.date) }),
             modelUsage: modelDays.isEmpty ? nil : ModelUsageSeries(daily: modelDays),
-            unknownModelsByDay: unknownModelsByDay.filter { detailDayKeys.contains($0.key) },
+            unknownModelsByDay: unknownModelsByDay.filter { lifetimeDayKeys.contains($0.key) },
             apiEstimateByDay: apiEstimates?.isEmpty == false ? apiEstimates : nil,
             apiEstimateIncompleteDays: Set(incompleteEstimateDays.filter { lifetimeDayKeys.contains($0) }),
             // Partial markers qualify lifetime totals too. Keep them for the full lifetime window;

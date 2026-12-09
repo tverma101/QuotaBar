@@ -1042,7 +1042,7 @@ final class WidgetDataStoreTests: XCTestCase {
         XCTAssertEqual(notificationCount, 1, "the quota row changes, but the history payload does not")
     }
 
-    func testLoadedHistoryBoundsTotalsToTenYearsAndDetailsToThirtyDays() {
+    func testLoadedHistoryBoundsTotalsAndModelDetailsToTenYears() {
         let provider = Provider(id: "claude", displayName: "Claude", icon: .providerMark("claude"))
         var calendar = Calendar.current
         calendar.timeZone = TimeZone(identifier: "America/New_York")!
@@ -1057,6 +1057,7 @@ final class WidgetDataStoreTests: XCTestCase {
                 DailyUsageEntry(date: recentDay, totalTokens: 3, costUSD: 0.03)
             ]),
             modelUsage: ModelUsageSeries(daily: [
+                DailyModelUsageEntry(date: ancientDay, models: [ModelUsageEntry(model: "ancient", totalTokens: 1)]),
                 DailyModelUsageEntry(date: olderDetailDay, models: [ModelUsageEntry(model: "old", totalTokens: 2)]),
                 DailyModelUsageEntry(date: recentDay, models: [ModelUsageEntry(model: "new", totalTokens: 3)])
             ]),
@@ -1094,8 +1095,8 @@ final class WidgetDataStoreTests: XCTestCase {
 
         let retained = store.localSnapshots[provider.id]?.usageHistory
         XCTAssertEqual(retained?.series.daily.map(\.date), [olderDetailDay, recentDay])
-        XCTAssertEqual(retained?.modelUsage?.daily.map(\.date), [recentDay])
-        XCTAssertEqual(retained?.unknownModelsByDay, [recentDay: ["new"]])
+        XCTAssertEqual(retained?.modelUsage?.daily.map(\.date), [olderDetailDay, recentDay])
+        XCTAssertEqual(retained?.unknownModelsByDay, [olderDetailDay: ["old"], recentDay: ["new"]])
         XCTAssertEqual(retained?.apiEstimateByDay, [olderDetailDay: 2, recentDay: 3])
         let persisted = cache.loadSnapshots(providerIDs: [provider.id])[provider.id]?.usageHistory
         XCTAssertEqual(persisted, retained, "startup compaction also rewrites the persisted snapshot blob")

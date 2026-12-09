@@ -7,6 +7,7 @@ struct HistoryDashboardView: View {
 
     @State private var scrollPosition = ScrollPosition(edge: .top)
     @State private var prepared: (request: Request, report: HistoryReport)?
+    @State private var range = HistoryDateRange.recent
 
     var body: some View {
         TimelineView(.everyMinute) { context in
@@ -29,12 +30,21 @@ struct HistoryDashboardView: View {
             )
         }
         let request = Request(
-            scope: .init(providers: providers, calendar: calendar, day: calendar.startOfDay(for: now)),
+            scope: .init(providers: providers, calendar: calendar, day: calendar.startOfDay(for: now), range: range),
             revision: dataStore.historyPresentationRevision
         )
         return PopoverScrollView {
+            Picker("Usage History Range", selection: $range) {
+                ForEach(HistoryDateRange.allCases, id: \.self) { range in
+                    Text(range.rawValue).tag(range)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 14)
+            .padding(.top, 12)
             if let prepared, prepared.request.scope == request.scope {
-                HistoryDashboardContent(report: prepared.report)
+                HistoryDashboardContent(report: prepared.report, calendar: calendar)
             } else {
                 ProgressView()
                     .controlSize(.small)
@@ -54,7 +64,9 @@ struct HistoryDashboardView: View {
                 }),
                 estimatedCostByProviderID: Dictionary(uniqueKeysWithValues: providers.map { ($0.id, $0.estimatedCost) })
             )
-            guard let report = await HistoryDashboardAggregator.prepareReport(input, now: now, calendar: request.scope.calendar),
+            guard let report = await HistoryDashboardAggregator.prepareReport(
+                input, now: now, calendar: request.scope.calendar, range: request.scope.range
+            ),
                   !Task.isCancelled else { return }
             prepared = (request, report)
         }
@@ -72,6 +84,7 @@ struct HistoryDashboardView: View {
             let providers: [ProviderSelection]
             let calendar: Calendar
             let day: Date
+            let range: HistoryDateRange
         }
 
         let scope: Scope
@@ -81,6 +94,7 @@ struct HistoryDashboardView: View {
 
 struct HistoryDashboardContent: View {
     let report: HistoryReport
+    var calendar: Calendar = .current
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
 
     var body: some View {
@@ -93,7 +107,11 @@ struct HistoryDashboardContent: View {
                     estimateCard(report)
                 }
                 periodCard(report)
-                trendCard(report)
+                if report.range == .allTime {
+                    HistoryActivityAtlas(days: report.days, density: density, calendar: calendar)
+                } else {
+                    trendCard(report)
+                }
                 ForEach(report.sections) { section in
                     providerSection(section)
                 }
@@ -108,7 +126,7 @@ struct HistoryDashboardContent: View {
             Image(systemName: "clock.arrow.circlepath")
                 .font(.system(size: 20, weight: .medium))
                 .foregroundStyle(.tertiary)
-            Text("No Local Usage In The Last 30 Days")
+            Text("No Local Usage")
                 .font(.system(size: density.headerPointSize, weight: .semibold))
                 .foregroundStyle(.primary)
             Text("Usage appears after your tools log activity while QuotaBar is running.")

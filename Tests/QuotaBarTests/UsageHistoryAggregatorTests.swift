@@ -263,11 +263,10 @@ final class UsageHistoryAggregatorTests: XCTestCase {
         let claude = try XCTUnwrap(merged["claude"])
         XCTAssertEqual(claude.series.daily.map(\.date), ["2026-07-13", includedKey])
         XCTAssertEqual(claude.series.daily.reduce(0) { $0 + $1.totalTokens }, 30)
-        XCTAssertEqual(claude.modelUsage?.daily.flatMap(\.models).map(\.model), ["Current"])
-        XCTAssertEqual(claude.unknownModelsByDay, ["2026-07-13": ["current-unknown"]])
+        XCTAssertEqual(claude.modelUsage?.daily.flatMap(\.models).map(\.model), ["Current", "Older detail"])
+        XCTAssertEqual(claude.unknownModelsByDay, ["2026-07-13": ["current-unknown"], includedKey: ["older-unknown"]])
         XCTAssertEqual(claude.apiEstimateByDay, ["2026-07-13": 1, includedKey: 2])
-        XCTAssertEqual(claude.apiEstimateIncompleteDays, Set(["2026-07-13", includedKey]),
-                       "full-retention estimate completeness survives model-name pruning")
+        XCTAssertEqual(claude.apiEstimateIncompleteDays, Set(["2026-07-13", includedKey]))
     }
 
     func testAggregationSaturatesCombinedTokenTotals() throws {
@@ -475,7 +474,7 @@ final class UsageHistoryAggregatorTests: XCTestCase {
     }
 
     @MainActor
-    func testCloudExportKeepsLifetimeTotalsButBoundsModelDetailsToThirtyDays() throws {
+    func testCloudExportKeepsLifetimeTotalsAndModelDetails() throws {
         let suiteName = "UsageHistoryAggregatorTests.ExportWindow.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -523,8 +522,8 @@ final class UsageHistoryAggregatorTests: XCTestCase {
         ).providers["claude"])
 
         XCTAssertEqual(exported.series.daily.map(\.date), ["2026-07-13", oldKey])
-        XCTAssertEqual(exported.modelUsage?.daily.map(\.date), ["2026-07-13"])
-        XCTAssertEqual(exported.unknownModelsByDay, ["2026-07-13": ["current-unknown"]])
+        XCTAssertEqual(exported.modelUsage?.daily.map(\.date), ["2026-07-13", oldKey])
+        XCTAssertEqual(exported.unknownModelsByDay, ["2026-07-13": ["current-unknown"], oldKey: ["old-unknown"]])
         XCTAssertEqual(exported.apiEstimateByDay, ["2026-07-13": 1, oldKey: 2])
     }
 
