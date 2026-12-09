@@ -16,7 +16,7 @@ final class ReviewScreenshotTests: XCTestCase {
         }
         .frame(width: 292)
         .padding(14)
-        .background(Theme.traySurface)
+        .background(Color(nsColor: .windowBackgroundColor))
         let image = try XCTUnwrap(ImageRenderer(content: view).nsImage)
         let png = try XCTUnwrap(ShareCardRenderer.pngData(from: image))
         XCTAssertGreaterThan(png.count, 2_000)
