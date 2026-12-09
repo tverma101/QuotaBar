@@ -359,6 +359,30 @@ class PublicHistoryCheckTests(TemporaryGitRepoMixin, unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             self.assertIn("Could not inspect the requested commit range.", result.stderr)
 
+    def test_local_override_cannot_leak_in_an_earlier_commit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            self.initialize_repo(repo)
+            base = self.short_oid(repo)
+            overrides = ("Sources/QuotaBar/LocalOverrides", "Tests/QuotaBarTests/LocalOverrides")
+            keepers = [f"{path}/.gitignore" for path in overrides]
+            for path in keepers:
+                self.write_file(repo, path, "*\n!.gitignore\n")
+            self.commit_paths(repo, keepers, "Keep empty override directories")
+            self.assertEqual(self.history_result(repo, base).returncode, 0)
+
+            for directory in overrides:
+                path = f"{directory}/Owner.swift"
+                self.write_file(repo, path, "// local source fixture\n")
+                self.run_git(repo, "add", "-f", "--", path)
+                self.commit_paths(repo, [], "Accidentally include owner source")
+                leaked = self.short_oid(repo)
+                self.run_git(repo, "rm", "--", path)
+                self.commit_paths(repo, [], "Remove owner source")
+                result = self.history_result(repo, base)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(f"{leaked}: local-only override path in public history", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
