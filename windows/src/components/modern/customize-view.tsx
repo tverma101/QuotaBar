@@ -15,10 +15,13 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable"
 import { CSS } from "@dnd-kit/utilities"
-import { ChevronRight, Settings } from "lucide-react"
+import { ChevronRight, Settings, Star } from "lucide-react"
+import { useEffect } from "react"
+import { useShallow } from "zustand/react/shallow"
 import { GripLines, GroupCard, MacSwitch, ProviderGlyph, SectionHeader } from "@/components/modern/mac-ui"
 import { displayMetricLabel } from "@/lib/metric-display"
 import { cn } from "@/lib/utils"
+import { useModernLayoutStore } from "@/stores/modern-layout-store"
 
 export type CustomizeProvider = {
   id: string
@@ -33,6 +36,7 @@ export type CustomizeMetric = {
   lineLabel: string
   placed: boolean
   onDemand: boolean
+  pinnable: boolean
 }
 
 function useListSensors() {
@@ -179,12 +183,16 @@ function SortableMetricRow({
   compact,
   roundTop,
   roundBottom,
+  pinned,
+  onTogglePin,
   onTogglePlaced,
 }: {
   metric: CustomizeMetric
   compact?: boolean
   roundTop: boolean
   roundBottom: boolean
+  pinned: boolean
+  onTogglePin: () => void
   onTogglePlaced: (placed: boolean) => void
 }) {
   const label = displayMetricLabel(metric.lineLabel)
@@ -213,6 +221,20 @@ function SortableMetricRow({
       <span className={cn("min-w-0 flex-1 truncate", compact ? "text-[13px]" : "text-[14px]", !metric.placed && "text-muted-foreground")}>
         {label}
       </span>
+      {metric.pinnable || pinned ? (
+        <button
+          type="button"
+          aria-label={`Pin ${label} to tray`}
+          aria-pressed={pinned}
+          onClick={onTogglePin}
+          className={cn(
+            "grid size-7 shrink-0 place-items-center rounded-[6px] hover:bg-control-hover focus-visible:outline-2 focus-visible:outline-ring",
+            pinned ? "text-primary" : "text-muted-foreground",
+          )}
+        >
+          <Star className={cn("size-4", pinned && "fill-current")} aria-hidden />
+        </button>
+      ) : null}
       <MacSwitch checked={metric.placed} onCheckedChange={onTogglePlaced} label={`Show ${label}`} compact={compact} />
     </li>
   )
@@ -244,6 +266,15 @@ export function CustomizeProviderDetail({
   onArrange: (order: string[], onDemandIds: string[]) => void
 }) {
   const sensors = useListSensors()
+  const { pinnedMetricIds, pinLimitNotice, togglePin, clearPinNotice } = useModernLayoutStore(
+    useShallow((state) => ({
+      pinnedMetricIds: state.pinnedMetricIds,
+      pinLimitNotice: state.pinLimitNotice,
+      togglePin: state.togglePin,
+      clearPinNotice: state.clearPinNotice,
+    })),
+  )
+  useEffect(() => () => clearPinNotice(), [clearPinNotice])
   const always = metrics.filter((m) => !m.onDemand)
   const onDemand = metrics.filter((m) => m.onDemand)
   const ids = [...always.map((m) => m.id), DIVIDER_ID, ...onDemand.map((m) => m.id)]
@@ -284,6 +315,8 @@ export function CustomizeProviderDetail({
                 compact={compact}
                 roundTop={i === 0}
                 roundBottom={i === always.length - 1}
+                pinned={pinnedMetricIds.includes(metric.id)}
+                onTogglePin={() => togglePin(metric.id)}
                 onTogglePlaced={(placed) => onTogglePlaced(metric.id, placed)}
               />
             ))}
@@ -300,12 +333,15 @@ export function CustomizeProviderDetail({
                 compact={compact}
                 roundTop={i === 0}
                 roundBottom={i === onDemand.length - 1}
+                pinned={pinnedMetricIds.includes(metric.id)}
+                onTogglePin={() => togglePin(metric.id)}
                 onTogglePlaced={(placed) => onTogglePlaced(metric.id, placed)}
               />
             ))}
           </ul>
         </SortableContext>
       </DndContext>
+      <p role="status" className="px-2 pt-2 text-[12px] text-foreground empty:p-0">{pinLimitNotice}</p>
       <p className="px-2 pt-2 text-[11px] leading-[1.35] text-muted-foreground">
         On Demand metrics sit behind the provider’s arrow on the dashboard. Drag a metric between the sections to move
         it.

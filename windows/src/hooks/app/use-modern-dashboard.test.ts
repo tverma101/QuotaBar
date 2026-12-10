@@ -3,9 +3,11 @@ import { afterEach, expect, it, vi } from "vitest"
 import type { DisplayPluginState } from "@/hooks/app/use-app-plugin-views"
 import { useModernDashboard } from "@/hooks/app/use-modern-dashboard"
 import { metricId } from "@/lib/metric-id"
+import { EMPTY_MODERN_LAYOUT } from "@/lib/modern-layout"
 import type { PluginMeta } from "@/lib/plugin-types"
 import * as widgetData from "@/lib/widget-data"
 import { useAppPluginStore } from "@/stores/app-plugin-store"
+import { useModernLayoutStore } from "@/stores/modern-layout-store"
 
 const meta: PluginMeta = {
   id: "fixture",
@@ -34,7 +36,27 @@ function plugins(used: number): DisplayPluginState[] {
 
 afterEach(() => {
   useAppPluginStore.getState().resetState()
+  useModernLayoutStore.setState({ ...EMPTY_MODERN_LAYOUT, hydrated: false })
   vi.restoreAllMocks()
+})
+
+it("does not reseed pins from Classic tray lines after the user removes all pins", () => {
+  const id = metricId(meta.id, "Weekly")
+  useAppPluginStore.setState({
+    pluginsMeta: [meta],
+    pluginSettings: { order: [meta.id], disabled: [], trayLines: { [meta.id]: ["Weekly"] } },
+  })
+  useModernLayoutStore.setState({
+    ...EMPTY_MODERN_LAYOUT,
+    hydrated: true,
+    initialized: true,
+    metricOrderByProvider: { [meta.id]: [id] },
+  })
+  const { rerender } = renderHook(({ used }) => useModernDashboard(plugins(used), null), {
+    initialProps: { used: 25 },
+  })
+  rerender({ used: 75 })
+  expect(useModernLayoutStore.getState().pinnedMetricIds).toEqual([])
 })
 
 it("keeps Customize descriptors current and formats rows only on the dashboard", () => {
