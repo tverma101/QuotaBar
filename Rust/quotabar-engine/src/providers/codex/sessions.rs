@@ -3,6 +3,7 @@
 //! The line parser and parser state already live in `rollout_parse` / `rollout_state`; this module
 //! adds the shared incremental scanner, home/peer attribution, deduplication and the priced fold.
 
+use super::archive_owners::retain_account_files;
 use super::event::Event;
 use super::rollout_parse::CodexLineParser;
 use crate::accounting::{day_key, DailyUsageAccumulator, LogUsageScan, RowOptions};
@@ -270,48 +271,10 @@ impl CodexSessionScanner {
             }
         }
         if let Some(attribution) = &self.shared_attribution {
-            let prefix = format!("{}/", canonical(&attribution.home).display());
-            files.retain(|file| {
-                let path = canonical(&file.path);
-                if !path.to_string_lossy().starts_with(&prefix) {
-                    return true;
-                }
-                match peek_creator_account_id(&file.path) {
-                    Some(creator) => creator.eq_ignore_ascii_case(&attribution.identity),
-                    None => attribution.keeps_unattributed,
-                }
-            });
+            files = retain_account_files(files, attribution, cancel, ScanStore::shared())?;
         }
         Ok(files)
     }
-}
-
-fn peek_creator_account_id(path: &Path) -> Option<String> {
-    const LIMIT: usize = 16 * 1024;
-    let mut head = Vec::new();
-    if path.extension().is_some_and(|extension| extension == "zst") {
-        let _ = crate::scan::reader::read_zstd_chunks(path, |chunk| {
-            let remaining = LIMIT.saturating_sub(head.len());
-            head.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
-            Ok(head.len() < LIMIT)
-        });
-    } else {
-        use std::io::Read;
-        let mut file = std::fs::File::open(path).ok()?;
-        let mut buffer = vec![0u8; LIMIT];
-        let read = file.read(&mut buffer).ok()?;
-        head.extend_from_slice(&buffer[..read]);
-    }
-    let marker = b"\"creator_account_id\":\"";
-    let start = head
-        .windows(marker.len())
-        .position(|window| window == marker)?
-        + marker.len();
-    let end = head[start..].iter().position(|byte| *byte == b'"')? + start;
-    if end == start {
-        return None;
-    }
-    String::from_utf8(head[start..end].to_vec()).ok()
 }
 
 struct GatewayProjection {
@@ -713,27 +676,6 @@ mod tests {
     use super::*;
     use crate::pricing::ModelPricing;
     use std::sync::Arc;
-
-    #[test]
-    fn creator_probe_reads_past_a_short_first_zstd_frame() {
-        use ruzstd::encoding::{compress_to_vec, CompressionLevel};
-
-        let temp = tempfile::tempdir().unwrap();
-        let file = temp.path().join("session.jsonl.zst");
-        let mut frames = compress_to_vec(&b"{}\n"[..], CompressionLevel::Uncompressed);
-        let metadata =
-            br#"{"type":"session_meta","payload":{"creator_account_id":"test-account"}}"#;
-        frames.extend(compress_to_vec(
-            &metadata[..],
-            CompressionLevel::Uncompressed,
-        ));
-        std::fs::write(&file, frames).unwrap();
-
-        assert_eq!(
-            peek_creator_account_id(&file).as_deref(),
-            Some("test-account")
-        );
-    }
 
     fn event(model: &str, input: i64, cached: i64, output: i64) -> Event {
         Event {
