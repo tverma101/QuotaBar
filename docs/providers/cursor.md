@@ -1,6 +1,6 @@
-# Cursor
+# Grok Build (Formerly Cursor)
 
-Tracks your Cursor plan usage using the login from the Cursor app.
+Tracks your Grok Build plan usage using the desktop app login. QuotaBar keeps the `cursor` provider ID so existing layouts, history, and integrations still work. The separate [Grok](grok.md) card reads CLI billing and local sessions.
 
 ## What it tracks
 

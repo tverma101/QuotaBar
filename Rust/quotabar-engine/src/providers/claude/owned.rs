@@ -26,6 +26,11 @@ impl ClaudeLogScanner {
         cancel: &CancelToken,
     ) -> Option<Vec<DiscoveredFile>> {
         let cowork_prefix = cowork_base(&resolve_path(&self.home));
+        let configured_projects: Vec<_> = self
+            .additional_history_directories
+            .iter()
+            .filter_map(|root| std::fs::canonicalize(root.join("projects")).ok())
+            .collect();
         let files_by_path: HashMap<&Path, &DiscoveredFile> = files
             .iter()
             .rev()
@@ -106,7 +111,13 @@ impl ClaudeLogScanner {
                 OwnershipLookup::Readable {
                     organization_id: None,
                     ..
-                } if self.allows_unattributed_sessions => owned.push(file.clone()),
+                } if self.allows_unattributed_sessions
+                    || configured_projects
+                        .iter()
+                        .any(|root| canonical.starts_with(root)) =>
+                {
+                    owned.push(file.clone())
+                }
                 OwnershipLookup::Readable {
                     organization_id: None,
                     ..

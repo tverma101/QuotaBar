@@ -235,7 +235,7 @@ final class CursorSpendRangeTests: XCTestCase {
         }
         XCTAssertEqual(label, "Usage Trend")
         // Cursor's tokens come from its server export, so the note names that source, not local logs.
-        XCTAssertEqual(note, "From your Cursor usage export")
+        XCTAssertEqual(note, "From your Grok Build usage export")
         XCTAssertEqual(
             points.count,
             UsageHistoryWindow.totalDays,
@@ -324,7 +324,7 @@ final class CursorSpendRangeTests: XCTestCase {
         ])
         XCTAssertEqual(unknown(lines, "Today"), ["unpriced-cursor-model"])
         let breakdown = try XCTUnwrap(modelBreakdown(lines, "Today"))
-        XCTAssertEqual(breakdown.sourceNote, "From your Cursor usage export")
+        XCTAssertEqual(breakdown.sourceNote, "From your Grok Build usage export")
         XCTAssertEqual(breakdown.totalCostUSD, subtotal, "the breakdown header keeps the known dollar subtotal")
         XCTAssertEqual(breakdown.models.map(\.model), ["gpt-5.5", "composer-1", "unpriced-cursor-model"])
         XCTAssertEqual(breakdown.models.map(\.totalTokens), [200, 100, 300])

@@ -18,7 +18,7 @@ use std::collections::{BTreeSet, HashMap};
 pub const BILLING_PERIOD_MS: i64 = 30 * DAY_MS;
 const MAXIMUM_BILLING_EPOCH_MS: f64 = 4_102_444_800_000.0;
 const MAXIMUM_BILLING_PERIOD_MS: f64 = 366.0 * 24.0 * 60.0 * 60.0 * 1000.0;
-pub const CURSOR_EXPORT_SOURCE_NOTE: &str = "From your Cursor usage export";
+pub const CURSOR_EXPORT_SOURCE_NOTE: &str = "From your Grok Build usage export";
 pub const UNKNOWN_USAGE_UNAVAILABLE: &str =
     "Cursor request-based usage data unavailable. Try again later.";
 

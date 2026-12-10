@@ -1,4 +1,4 @@
-# Cursor
+# Grok Build (Formerly Cursor)
 
 > Reverse-engineered, undocumented API. May change without notice.
 
@@ -169,7 +169,7 @@ Path (stable): `~/Library/Application Support/Cursor/User/globalStorage/state.vs
 
 Path (Nightly, Linux): `~/.config/Cursor Nightly/User/globalStorage/state.vscdb`
 
-QuotaBar ships **two sidebar providers**: **Cursor** (stable) and **Cursor Nightly**. Each reads only its own `state.vscdb` — they are not merged. Enable **Cursor Nightly** in Settings if you use the nightly app. Override a single install: `CURSOR_STATE_DB=/path/to/state.vscdb`.
+QuotaBar shows **Grok Build** and **Grok Build Nightly** in the sidebar. Each reads its own `state.vscdb`. Enable **Grok Build Nightly** in Settings if you use the nightly app. The existing `cursor` and `cursor-nightly` provider IDs and `CURSOR_STATE_DB` override still work.
 
 ```bash
 sqlite3 ~/Library/Application\ Support/Cursor/User/globalStorage/state.vscdb \

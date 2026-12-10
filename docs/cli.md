@@ -39,6 +39,8 @@ quotabar scan enqueue                  # scan all enabled providers with history
 quotabar scan enqueue codex            # scan enabled Codex accounts
 quotabar scan status                   # inspect queued jobs, retry times, and unreadable entries
 quotabar scan retry <request-id>        # make a failed request eligible again
+quotabar scan claude-folders            # list additional Claude history folders
+quotabar scan claude-folders set <folder> ...
 ```
 
 Mode and queue changes persist across relaunches. On-demand mode keeps live quota checks running
@@ -53,6 +55,13 @@ becomes eligible five minutes after it started. If a request only partially succ
 attempts only scan the remaining providers. Failures retry after 15 minutes and then after one hour.
 After three failures the job stays queued for an explicit retry. A successful request leaves the
 queue. Worker errors preserve each affected provider's last good history.
+
+Pass a Claude configuration folder or its `projects` directory to add history. QuotaBar uses
+`.claude.json` to match the folder to its account and organization. If that account has no existing
+live card, QuotaBar opens a history-only account card. The folder list lives in
+`~/.quotabar/claude-history.json` and survives app updates. Set an empty list with
+`quotabar scan claude-folders set`. Restart QuotaBar to discover newly configured accounts.
+Run `quotabar scan enqueue claude` to request a fold.
 
 ## Install on `PATH`
 

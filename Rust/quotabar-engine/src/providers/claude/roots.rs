@@ -97,6 +97,9 @@ impl ClaudeLogScanner {
     /// `.claude` sandboxes are always appended: they live under the desktop app's own container, so
     /// `CLAUDE_CONFIG_DIR` (a terminal-CLI override) doesn't speak for them.
     pub(super) fn claude_roots(&self) -> Vec<PathBuf> {
+        if self.history_only {
+            return self.additional_history_directories.clone();
+        }
         fn add_if_valid(roots: &mut Vec<PathBuf>, dir: PathBuf) {
             if dir.join("projects").exists() && !roots.contains(&dir) {
                 roots.push(dir);
@@ -142,6 +145,9 @@ impl ClaudeLogScanner {
                 add_if_valid(&mut roots, self.home.join(".claude"));
             }
         }
+        for directory in &self.additional_history_directories {
+            add_if_valid(&mut roots, directory.clone());
+        }
         for sandbox in cowork_claude_dirs(
             &self.home,
             self.organization_id.as_deref(),
@@ -160,6 +166,20 @@ impl ClaudeLogScanner {
         roots: &[PathBuf],
         cancel: &CancelToken,
     ) -> Option<Vec<DiscoveredFile>> {
+        for directory in &self.additional_history_directories {
+            let key = format!(
+                "claude.custom-history.unavailable.{}",
+                stable_fingerprint(&directory.to_string_lossy())
+            );
+            if !directory.join("projects").is_dir() {
+                diagnostic_gate::log_once(&key, || {
+                    qlog!(Warn, host::plugin_tag("claude"),
+                        "a configured Claude history folder is unavailable; preserving last-good history");
+                });
+                return None;
+            }
+            diagnostic_gate::clear(&key);
+        }
         let mut files = usage_files_if_complete(roots, cancel)?;
         if let Some(organization_id) = &self.organization_id {
             files = self.owned_usage_files(&files, organization_id, cancel)?;
@@ -290,4 +310,62 @@ pub fn usage_files_if_complete(
     files.sort_by_cached_key(|file| file.path.to_string_lossy().into_owned());
     files.dedup_by(|a, b| a.path == b.path);
     Some(files)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pricing::ModelPricing;
+    use crate::providers::claude::{
+        ClaudeIncrementalScanner, ClaudeLineParser, ClaudeLogConfig, ClaudeScanResult,
+    };
+    use serde_json::json;
+    use std::sync::Arc;
+
+    #[test]
+    fn additional_projects_extend_history_without_replacing_default_projects() {
+        let home = tempfile::tempdir().unwrap();
+        let default = home.path().join(".claude/projects");
+        let extra_root = home.path().join("extra");
+        let extra = extra_root.join("projects");
+        for (directory, id, input) in [(&default, "default", 10), (&extra, "extra", 20)] {
+            std::fs::create_dir_all(directory).unwrap();
+            let record = json!({
+                "type": "assistant",
+                "timestamp": "2026-12-09T21:00:00Z",
+                "message": {"id": id, "model": "claude-sonnet-4", "usage": {"input_tokens": input, "output_tokens": 1}}
+            });
+            std::fs::write(directory.join("log.jsonl"), format!("{record}\n")).unwrap();
+        }
+        let mut config = ClaudeLogConfig::new(home.path().into());
+        config.env = Arc::new(|_| None);
+        config.additional_history_directories = vec![extra_root.clone(), extra_root];
+        config.incremental = Some(Arc::new(ClaudeIncrementalScanner::new(
+            ClaudeLineParser::default(),
+            "additional-claude-projects",
+            None,
+        )));
+        let scanner = ClaudeLogScanner::new(config);
+        let pricing = ModelPricing::default();
+        let cancel = CancelToken::new();
+        let now = 1_796_854_800.0;
+        let result = scanner.scan_result(2, now, &pricing, &cancel);
+        let ClaudeScanResult::Complete(Some(scan)) = result else {
+            panic!("expected complete usage from both directories");
+        };
+        assert_eq!(
+            scan.series
+                .daily
+                .iter()
+                .map(|entry| entry.total_tokens)
+                .sum::<i64>(),
+            32
+        );
+
+        std::fs::remove_dir_all(extra).unwrap();
+        assert_eq!(
+            scanner.scan_result(2, now, &pricing, &cancel),
+            ClaudeScanResult::Incomplete
+        );
+    }
 }

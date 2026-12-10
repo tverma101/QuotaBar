@@ -34,6 +34,7 @@ use serde_json::{Map, Value};
 use std::sync::{Arc, Mutex};
 
 pub const ID: &str = "cursor";
+const DISPLAY_NAME: &str = "Grok Build";
 
 #[derive(Clone, Default)]
 struct SpendCache {
@@ -54,7 +55,7 @@ impl CursorProvider {
         CursorProvider {
             info: ProviderInfo {
                 id: ID.into(),
-                display_name: "Cursor".into(),
+                display_name: DISPLAY_NAME.into(),
             },
             auth: CursorAuthStore::live(),
             http: http::shared(),
@@ -68,7 +69,7 @@ impl CursorProvider {
         CursorProvider {
             info: ProviderInfo {
                 id: ID.into(),
-                display_name: "Cursor".into(),
+                display_name: DISPLAY_NAME.into(),
             },
             auth,
             http,

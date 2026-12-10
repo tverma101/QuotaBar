@@ -135,6 +135,8 @@ impl ClaudeProvider {
         log_config.account_uuid = config.account_uuid.clone();
         log_config.organization_uuid = config.organization_uuid.clone();
         log_config.allows_unattributed_sessions = config.allows_unattributed_sessions;
+        log_config.additional_history_directories = config.additional_history_directories.clone();
+        log_config.history_only = config.history_only;
         log_config.cache_identity_override = config.card_id.clone();
         ClaudeLogScanner::new(log_config)
     }
@@ -175,7 +177,7 @@ impl ClaudeProvider {
         config: ClaudeProviderConfig,
         info: ProviderInfo,
     ) -> ProviderSnapshot {
-        if ctx.scope.suppresses_live_quota() {
+        if config.history_only || ctx.scope.suppresses_live_quota() {
             let mut mapped = ClaudeMappedUsage::default();
             return self.snapshot_with_local_usage(&info, &config, ctx, &mut mapped, None);
         }
@@ -850,7 +852,8 @@ impl ProviderRuntime for ClaudeProvider {
     }
 
     fn has_local_credentials_with_config(&self, config: Option<&serde_json::Value>) -> bool {
-        self.has_credentials(&ClaudeProviderConfig::from_value(config))
+        let config = ClaudeProviderConfig::from_value(config);
+        config.history_only || self.has_credentials(&config)
     }
 
     fn refresh(&self, ctx: &RefreshContext) -> ProviderSnapshot {

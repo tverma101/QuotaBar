@@ -7,7 +7,7 @@ import Foundation
 final class CursorProvider: ProviderRuntime {
     let provider = Provider(
         id: "cursor",
-        displayName: "Cursor",
+        displayName: "Grok Build",
         icon: .providerMark("cursor"),
         links: [
             .init(label: "Status", url: "https://status.cursor.com/"),
@@ -41,7 +41,7 @@ final class CursorProvider: ProviderRuntime {
                 .exportingHistory(
                     scope: .accountWide,
                     estimatedCost: true,
-                    sourceNote: "From your Cursor usage export"
+                    sourceNote: "From your Grok Build usage export"
                 )
         ] + WidgetDescriptor.spendTiles(
             provider: provider,

@@ -6,6 +6,42 @@ import XCTest
 /// implementations remain available as test oracles, but they must never be the object the app uses.
 @MainActor
 final class ProviderCatalogWiringTests: XCTestCase {
+    func testGrokBuildKeepsTheCursorProviderID() throws {
+        let providers = ProviderCatalog.make()
+        let build = try XCTUnwrap(providers.first { $0.provider.id == "cursor" })
+        let grok = try XCTUnwrap(providers.first { $0.provider.id == "grok" })
+        XCTAssertEqual(build.provider.displayName, "Grok Build")
+        XCTAssertEqual(grok.provider.displayName, "Grok")
+        XCTAssertTrue(build.widgetDescriptors.contains { $0.id == "cursor.auto" })
+    }
+
+    func testClaudeAdditionalHistoryDoesNotChangeAccountConfiguration() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let projects = root.appendingPathComponent("projects")
+        try FileManager.default.createDirectory(at: projects, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data(#"{"oauthAccount":{"accountUuid":"account","organizationUuid":"organization"}}"#.utf8)
+            .write(to: root.appendingPathComponent(".claude.json"))
+        let sources = ClaudeHistorySources(file: root.appendingPathComponent("config.json"))
+        XCTAssertEqual(try sources.directories(), [])
+        try sources.setDirectories([root.path, projects.path])
+        XCTAssertThrowsError(try sources.setDirectories(["relative/projects"]))
+        let expected = [root.resolvingSymlinksInPath().path]
+        XCTAssertEqual(try sources.directories(), expected)
+        XCTAssertEqual(try sources.registeredDirectories().first?.identity, "account|organization")
+
+        let card = ClaudeAccountCard(id: "claude@test", identityKey: "account|organization",
+            organizationID: "organization", displayName: "Claude", usesDesktopCredentials: false,
+            allowsUnattributedPiUsage: false, historyDirectories: expected, historyOnly: true)
+        let scoped = try XCTUnwrap(ProviderCatalog.make(claudeCards: [card])
+            .first { $0.provider.id == card.id } as? ClaudeProvider)
+        XCTAssertEqual(scoped.engineConfig?.values["additionalHistoryDirectories"] as? [String], expected)
+        XCTAssertEqual(scoped.engineConfig?.values["expectedIdentityKey"] as? String, card.identityKey)
+        XCTAssertEqual(scoped.engineConfig?.values["allowsUnattributedSessions"] as? Bool, false)
+        XCTAssertEqual(scoped.engineConfig?.values["historyOnly"] as? Bool, true)
+        XCTAssertFalse(scoped.widgetDescriptors.contains { $0.id == "claude@test.session" })
+    }
+
     private func catalogOpenCode(
         openUsageEnvironment: EnvironmentReading = FakeEnvironment([
             "OPENUSAGE_CODEX_ROUTER_USAGE_EVENTS": "/synthetic/router/usage-events.jsonl"

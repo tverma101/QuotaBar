@@ -6,7 +6,7 @@ import Foundation
 /// Without a `limit` it's an unbounded amount → a single right-aligned text line.
 struct WidgetData: Hashable {
     /// Hover note for Cursor spend tiles, whose spend comes from Cursor's usage-history export.
-    static let cursorUsageHistoryNote = "From your Cursor usage history."
+    static let cursorUsageHistoryNote = "From your Grok Build usage history."
     /// Headline shown on a placed tile with no real backing metric (em dash, U+2014).
     static let noDataHeadline = "—"
     /// Subtitle shown on a placed tile with no real backing metric. Copy is intentionally exact.
