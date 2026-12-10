@@ -134,6 +134,37 @@ describe("useAppUpdate", () => {
     expect(result.current.updateStatus.status).toBe("up-to-date")
   })
 
+  it("installs from the downloaded handle after the same version is offered again", async () => {
+    const downloaded = { version: "1.0.0", download: vi.fn(), install: vi.fn() }
+    const duplicate = { version: "1.0.0", download: vi.fn(), install: vi.fn(), close: vi.fn(async () => {}) }
+    checkMock.mockResolvedValueOnce(downloaded).mockResolvedValueOnce(duplicate)
+
+    const { result } = renderHook(() => useAppUpdate())
+    await act(() => Promise.resolve())
+    await act(() => result.current.checkForUpdates())
+    expect(result.current.updateStatus).toEqual({ status: "ready", version: "1.0.0" })
+    expect(duplicate.close).toHaveBeenCalledOnce()
+    expect(duplicate.download).not.toHaveBeenCalled()
+
+    await act(() => result.current.triggerInstall())
+    expect(downloaded.install).toHaveBeenCalledOnce()
+    expect(duplicate.install).not.toHaveBeenCalled()
+    expect(relaunchMock).toHaveBeenCalledOnce()
+  })
+
+  it("keeps a downloaded update ready after a transient check failure", async () => {
+    const downloaded = { version: "1.0.0", download: vi.fn(), install: vi.fn() }
+    checkMock.mockResolvedValueOnce(downloaded).mockRejectedValueOnce(new Error("network error"))
+
+    const { result } = renderHook(() => useAppUpdate())
+    await act(() => Promise.resolve())
+    await act(() => result.current.checkForUpdates())
+    expect(result.current.updateStatus).toEqual({ status: "ready", version: "1.0.0" })
+
+    await act(() => result.current.triggerInstall())
+    expect(downloaded.install).toHaveBeenCalledOnce()
+  })
+
   it("shows up-to-date then returns to idle when check returns null", async () => {
     vi.useFakeTimers()
     checkMock.mockResolvedValue(null)
