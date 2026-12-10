@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.7.10-beta.6
+
+This prerelease includes the Windows 11 x64 installer. Users on the public v0.7.2 beta need to run the new setup once to start receiving in-app updates. [Download and SHA-256 checksums](https://github.com/tverma101/QuotaBar/releases/tag/v0.7.10-beta.6)
+
+### Windows
+
+- Download verified updates and offer **Ready to Update**. A repeated check or a temporary network failure leaves a downloaded update ready. [#73](https://github.com/tverma101/QuotaBar/pull/73) · [#105](https://github.com/tverma101/QuotaBar/pull/105)
+- Pin quota meters to the tray from **Options → Customize**. [#104](https://github.com/tverma101/QuotaBar/pull/104)
+- Keep Windows Classic scroll work out of the panel render and skip Modern dashboard formatting while on other screens. [#79](https://github.com/tverma101/QuotaBar/pull/79)
+- Redraw the tray icon and rewrite the saved Modern layout only when their content changes. [#74](https://github.com/tverma101/QuotaBar/pull/74) · [#89](https://github.com/tverma101/QuotaBar/pull/89)
+
 ## v0.7.2-beta.2
 
 This prerelease includes an unsigned Windows 11 x64 installer. The macOS app is available to build from the same tag. [Download and SHA-256 checksum](https://github.com/tverma101/QuotaBar/releases/tag/v0.7.2-beta.2)
@@ -65,8 +76,6 @@ QuotaBar's first public downloadable build. It does not update automatically; us
 - Reduce macOS layout work while scrolling the dashboard and Customize by keeping drag targets relative to their scroll content.
 - Keep the macOS panel height steady through dashboard scrolling and retain completed accounting results when a scan batch runs long.
 - Restore cached Cursor history as soon as a refresh verifies the same account after launch.
-- Keep Windows Classic scroll work out of the panel render and skip Modern dashboard formatting while on other screens.
-- Windows: redraw the tray icon and rewrite the saved Modern layout only when their content changes, instead of after every provider result.
 - Resume deferred provider refreshes in narrow per-provider batches instead of re-running the full accounting pass — a single skipped provider no longer re-folds every provider's history.
 - Open the spend model breakdown directly on hover or tap for every period — the Last 30 Days tile no longer hides its list behind a Show Model Breakdown button.
 - Keep the breakdown to the period's top three models with the rest folded under an expandable Other row, and keep the popover open through taps inside the panel until the pointer leaves it.

@@ -22,7 +22,7 @@ Both platforms track the same core usage concepts, but provider support and plat
 
 ## Download and Set Up
 
-**Windows 11 x64.** Run the setup program, open **QuotaBar** from Start, then click the gauge in the taskbar notification area. Check the hidden icons if needed. The current beta installer is unsigned, so Windows may show a SmartScreen or publisher prompt. [Download v0.7.2-beta.2](https://github.com/tverma101/QuotaBar/releases/download/v0.7.2-beta.2/QuotaBar_0.7.2-beta.2_x64-setup.exe) · [Release notes and checksum](https://github.com/tverma101/QuotaBar/releases/tag/v0.7.2-beta.2)
+**Windows 11 x64.** Run the setup program, open **QuotaBar** from Start, then click the gauge in the taskbar notification area. Check the hidden icons if needed. The installer has no Windows publisher signature, so Windows may show a SmartScreen warning. [Download v0.7.10-beta.6](https://github.com/tverma101/QuotaBar/releases/download/v0.7.10-beta.6/QuotaBar_0.7.10-beta.6_x64-setup.exe) · [Release notes and checksum](https://github.com/tverma101/QuotaBar/releases/tag/v0.7.10-beta.6)
 
 **macOS 15 or later.** Build QuotaBar from the same release tag. After launching, click the gauge in the menu bar. [macOS source build instructions](#build-from-source)
 
@@ -35,7 +35,7 @@ On Windows, updater-enabled installs check QuotaBar's signed release feed, downl
 On macOS, install Xcode 26 or later and stable Rust. To build the current beta, clone this repository and run from its root.
 
 ```sh
-git checkout v0.7.2-beta.2
+git checkout v0.7.10-beta.6
 CODESIGN_IDENTITY=- ALLOW_ADHOC_SIGNING=1 ./script/build_and_run.sh verify
 ```
 
