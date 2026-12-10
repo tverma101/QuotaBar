@@ -37,22 +37,39 @@ Before publishing, install from that image on a clean Mac user profile with Gate
 
 ## Windows
 
+### Quick in-app updates
+
+In GitHub Actions, open **Windows CI → Run workflow** and select `main`. Enter the approved beta
+version in `update_version` and leave `qa_version` blank. The version must be newer than the current
+Windows update and must have no Git tag.
+
+Windows CI runs the usual tests and installer smoke test with the faster build profile. After those
+pass, **Publish Windows Quick Update** verifies the installer signature and publishes the installer
+and feed together. Installed apps receive it through the usual **Ready to update** flow. Use the run
+summary to check that the publishing job succeeded. No tag or GitHub Release is created.
+
+Quick installers are stored in the history of the public `update-feed` branch. Use a GitHub release
+for first-time downloads, release notes, or installers over 100 MiB. Use a higher version for the
+next update, including when shipping a GitHub release.
+
+### Building a GitHub release
+
 Create the owner-approved version tag from the tested commit on `main`. Pushing the tag runs **Windows CI** automatically; it can also be run manually on the tag. The workflow uses the tag as the installer version and tests the per-user install, hidden desktop launch and loopback API, bundled CLI, cached limits, and uninstall before uploading `quotabar-windows-x64-qa`. Tagged builds also sign the installer for the in-app updater with the `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` repository secrets, and fail if those secrets are missing.
 
 Download the artifact from that run and verify its archive SHA-256 against the digest reported by GitHub Actions. Extract the matching `QuotaBar_<version>_x64-setup.exe` and its `QuotaBar_<version>_x64-setup.exe.sig`. The build uses MSVC for the public installer. The Windows CI job checks that the desktop app and bundled CLI do not import a Visual C++ Redistributable DLL. Neither executable should require installing that redistributable first.
 
-For an upgrade rehearsal without a tag, run Windows CI manually on the candidate branch with the approved beta version in `qa_version`. That artifact is unsigned for the updater and must not be published. It does not replace the signed build from the eventual release tag.
+For an upgrade rehearsal, run Windows CI manually on the candidate branch with the approved beta version in `qa_version` and leave `update_version` blank. That artifact is unsigned for the updater and is for testing only.
 
 ### Automatic updates
 
 Installed Windows apps check QuotaBar's own update feed at launch and every 15 minutes. The feed is
 `windows/latest.json` on this repository's `update-feed` branch. When it offers a newer version, the app
-downloads the installer from the GitHub release and checks its signature against the public key built
+downloads the installer from QuotaBar's GitHub repository and checks its signature against the public key built
 into the app. If the signature does not match, nothing is installed. The footer shows the download, then
 **Ready to update**, which installs the update and restarts QuotaBar. The downloaded installer stays
 available if a later check offers the same version again or temporarily cannot reach the feed.
 
-You never edit the feed by hand. Publishing a GitHub release runs **Update Feed**, which:
+Use the workflows to edit the feed. Publishing a GitHub release runs **Update Feed**, which:
 
 - reads the release's installer `.sig`;
 - writes the feed; and
