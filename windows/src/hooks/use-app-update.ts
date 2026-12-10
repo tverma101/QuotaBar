@@ -65,11 +65,14 @@ export function useAppUpdate(): UseAppUpdateReturn {
         return
       }
       if (update) {
-        updateRef.current = update
         if (stickyReady && statusRef.current.status === "ready") {
-          // Same ready version still available — leave the banner alone.
-          if (update.version === statusRef.current.version) return
+          if (update.version === statusRef.current.version) {
+            // Each check returns a fresh handle. Keep the one that downloaded the installer.
+            await update.close().catch((error) => console.error("Close duplicate update:", error))
+            return
+          }
         }
+        updateRef.current = update
         inFlightRef.current.downloading = true
         setStatus({ status: "downloading", progress: -1 })
 
@@ -108,7 +111,7 @@ export function useAppUpdate(): UseAppUpdateReturn {
       inFlightRef.current.checking = false
       if (!mountedRef.current) return
       console.error("Update check failed:", err)
-      setStatus({ status: "error", message: "Update check failed" })
+      if (!stickyReady) setStatus({ status: "error", message: "Update check failed" })
     }
   }, [setStatus])
 
