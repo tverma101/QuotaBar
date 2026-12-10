@@ -7,9 +7,9 @@ struct PeriodSegmentedControl<Period: Hashable>: View {
     let periods: [Period]
     @Binding var selection: Period
     var onHold: ((Period) -> Void)? = nil
+    var accessibilityTitle = "Period"
     let title: (Period) -> String
 
-    @Environment(\.popoverSurfaceTreatment) private var treatment
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.reduceAnimations) private var reduceAnimations
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
@@ -18,8 +18,8 @@ struct PeriodSegmentedControl<Period: Hashable>: View {
     @State private var didHold = false
     @State private var pendingHold: Task<Void, Never>?
 
-    private let inset: CGFloat = 3
-    private let height: CGFloat = 28
+    private let inset: CGFloat = 2
+    private let height: CGFloat = 26
 
     var body: some View {
         GeometryReader { geometry in
@@ -36,22 +36,20 @@ struct PeriodSegmentedControl<Period: Hashable>: View {
             let center = followsPointer ? pointerCenter ?? selectedCenter : previewCenter
 
             ZStack(alignment: .topLeading) {
-                let style = treatment == .opaque ? panelStyle : .flat
-                let track = style.shape(cornerRadius: height / 2)
-                track.fill(.quinary)
+                // Same neutral track + thumb as the dashboard's Total Spend period switch.
+                panelStyle.shape(cornerRadius: 8)
+                    .fill(panelStyle.isSquare ? Theme.traySurface : Theme.insetFill)
                     .overlay {
-                        if style.isSquare {
-                            track.strokeBorder(style.controlLine, lineWidth: 1)
+                        if panelStyle.isSquare {
+                            panelStyle.shape(cornerRadius: 8).strokeBorder(panelStyle.controlLine, lineWidth: 1)
                         }
                     }
-                style.shape(cornerRadius: (height - 2 * inset) / 2)
-                    .fill(.background)
+                panelStyle.shape(cornerRadius: 6)
+                    .fill(Color.primary.opacity(0.09))
                     .overlay {
-                        if style.isSquare {
-                            style.shape(cornerRadius: 0).strokeBorder(style.controlLine, lineWidth: 1)
-                        }
+                        panelStyle.shape(cornerRadius: 6)
+                            .strokeBorder(panelStyle.isSquare ? panelStyle.controlLine : Theme.hairline, lineWidth: 1)
                     }
-                    .shadow(color: .black.opacity(0.14), radius: 1.5, y: 1)
                     .frame(width: max(0, slot), height: height - 2 * inset)
                     .position(
                         x: min(max(center, inset + slot / 2), size.width - inset - slot / 2),
@@ -90,7 +88,7 @@ struct PeriodSegmentedControl<Period: Hashable>: View {
                     }
             )
             .accessibilityElement(children: .contain)
-            .accessibilityLabel("Period")
+            .accessibilityLabel(accessibilityTitle)
         }
         .frame(height: height)
         .onChange(of: pointer == nil) { _, inactive in
@@ -105,7 +103,7 @@ struct PeriodSegmentedControl<Period: Hashable>: View {
             selection = period
         } label: {
             Text(title(period))
-                .font(.system(size: 11, weight: .semibold))
+                .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(isPreviewed ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)

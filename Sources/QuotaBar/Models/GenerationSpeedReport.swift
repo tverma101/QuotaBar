@@ -10,12 +10,58 @@ enum GenerationSpeedSource: String, CaseIterable, Identifiable, Sendable {
     case zcode = "ZCode"
 
     var id: Self { self }
+    /// What each tool's recorded interval covers. Only rates from the same tool compare directly.
+    var timing: String {
+        switch self {
+        case .claude: "Timed from request start to the last streamed line."
+        case .codex: "Timed from Codex’s recorded reasoning and message spans, through the usage record when a response ends in a tool call."
+        case .antigravity: "Timed from step creation to the end of generation."
+        case .freebuff: "Timed from start to finish of each auto-run manager call, including reading its prompt. Chat turns record no timing."
+        case .opencode: "Timed from first token to the end of the stream, counting reasoning tokens. Prompt reading and tool time are excluded."
+        case .pi: "Timed from request start to the finished reply."
+        case .zcode: "Timed from first token to completion, so waiting time is excluded."
+        }
+    }
+
+    /// The dashboard provider whose card menu opens this source, if it has one.
+    var dashboardProviderID: String? {
+        switch self {
+        case .claude: "claude"
+        case .codex: "codex"
+        case .antigravity: "antigravity"
+        case .freebuff: "freebuff"
+        case .opencode: "opencode"
+        case .zcode: "zai"
+        case .pi: nil
+        }
+    }
+
+    init?(dashboardProviderID: String) {
+        guard let source = Self.allCases.first(where: { $0.dashboardProviderID == dashboardProviderID }) else {
+            return nil
+        }
+        self = source
+    }
 }
 
 enum GenerationSpeedPeriod: String, CaseIterable, Sendable {
     case today = "Today"
     case yesterday = "Yesterday"
     case week = "7 Days"
+
+    static let storageKey = "quotabar.tps.period"
+
+    /// The period the change badge compares against. The 7-day scan holds no earlier week.
+    var previousLabel: String? {
+        switch self {
+        case .today: "Yesterday"
+        case .yesterday: "Day Before"
+        case .week: nil
+        }
+    }
+
+    var next: Self { Self.allCases[min(Self.allCases.count - 1, (Self.allCases.firstIndex(of: self) ?? 0) + 1)] }
+    var previous: Self { Self.allCases[max(0, (Self.allCases.firstIndex(of: self) ?? 0) - 1)] }
 }
 
 struct GenerationSpeedTotals: Equatable, Sendable, Decodable {
@@ -28,6 +74,8 @@ struct GenerationSpeedTotals: Equatable, Sendable, Decodable {
         let rate = tokens / seconds
         return rate.isFinite ? rate : nil
     }
+
+    var averageSeconds: Double? { samples > 0 ? seconds / Double(samples) : nil }
 
     mutating func add(_ other: Self) {
         tokens += other.tokens

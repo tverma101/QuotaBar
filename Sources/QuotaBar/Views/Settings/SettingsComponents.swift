@@ -22,8 +22,7 @@ struct SettingsSection<Accessory: View, Rows: View>: View {
         VStack(alignment: .leading, spacing: density.headerToCardSpacing) {
             HStack(spacing: 6) {
                 Text(title)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .microLabel()
                     .accessibilityAddTraits(.isHeader)
                 accessory
             }
@@ -98,28 +97,32 @@ struct SettingsMenuPicker<Value: Hashable>: View {
     }
 
     @Environment(\.popoverSurfaceTreatment) private var treatment
+    @AppStorage(PanelStyleSetting.key) private var panelStyle = PanelStyleSetting.fallback
 
     var body: some View {
-        if treatment == .opaque {
+        if treatment == .opaque, panelStyle.isSquare {
+            // Square panel styles draw their own face; the native pop-up button is rounded glass.
             Menu {
                 picker.pickerStyle(.inline)
             } label: {
-                HStack(spacing: 6) {
-                    Text(label(selection))
-                        .font(.system(size: 12, weight: .medium))
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 8, weight: .bold))
-                        .foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .panelControlSurface(in: Capsule())
+                Text(label(selection))
+                    .font(.system(size: 12, weight: .medium))
             }
-            .menuStyle(.button)
-            .buttonStyle(.plain)
+            .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
+            .overlay(alignment: .trailing) {
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundStyle(.secondary)
+                    .offset(x: 14)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            .padding(.leading, 8)
+            .padding(.trailing, 22)
+            .padding(.vertical, 3)
+            .panelControlSurface(in: Rectangle())
             .accessibilityLabel(title)
             .accessibilityValue(label(selection))
         } else {
@@ -177,7 +180,7 @@ struct SettingsNotice: View {
     }
 }
 
-/// A full-width button row using the active panel treatment.
+/// A full-width button row. Glass on macOS 26+, bordered on macOS 15.
 struct SettingsActionButton: View {
     let title: String
     var isDestructive = false
@@ -214,7 +217,7 @@ struct SettingsDivider: View {
     var body: some View {
         Rectangle()
             .fill(Theme.hairline)
-            .frame(height: 1)
+            .frame(height: Theme.hairlineWidth)
             .padding(.horizontal, 12)
             .accessibilityHidden(true)
     }

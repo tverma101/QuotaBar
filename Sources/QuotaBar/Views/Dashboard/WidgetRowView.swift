@@ -1,17 +1,23 @@
 import SwiftUI
 
-/// One metric as a row inside a provider's grouped list container. The provider icon is drawn once in the
-/// section header (not per row), so a row shows only the metric. Two layouts:
-/// - **Bounded** (`limit != nil`, meter row): a label line (right-aligned flame + run-out time when
-///   projected to run out before reset, or "~3% spare" when cutting it close), then a full-width
-///   capsule meter (color = pace verdict; in the amber state a tick splits the projected spare
-///   cushion off the bar; hovering shows the verdict), then a primary text row ("50% left" ⟷ "Resets in 4d 17h").
-///   Mirrors the original OpenUsage card.
-/// - **Unbounded** (`limit == nil`, text-only row): **no bar**. Label on the left, a single right-aligned
-///   descriptive line ("1,503 left") and an optional secondary line ("on-device estimate").
+/// One metric as a row inside a provider's card. The provider mark is drawn once in the card header
+/// (not per row), so a row shows only the metric. Layouts:
+/// - **Bounded** (`limit != nil`, meter row): the label on the left and the reading ("36% left") on the
+///   right of one line, a full-width line meter under it (color = pace verdict, with the even-pace
+///   tick), and a quiet footer — the pace warning (flame + run-out time, or "~3% spare") or secondary
+///   detail on the left, the reset countdown on the right.
+/// - **Unbounded** (`limit == nil`, text-only row): **no bar**. A muted label on the left, a single
+///   right-aligned value ("1,503 left") and an optional secondary line ("on-device estimate").
+/// - **Stat** (`presentation == .stat`): one cell of a provider's spend strip — a mono micro label over
+///   the value, with any second value ("1.6B tokens") beneath. The list lays the cells side by side.
 /// Rows size to their own content (variable height). Same `WidgetData` the menu bar uses — only layout differs.
 struct WidgetRowView: View {
     @AppStorage(PanelStyleSetting.key) private var panelStyle = PanelStyleSetting.fallback
+    enum Presentation {
+        case row
+        case stat
+    }
+
     let data: WidgetData
     var providerID: String? = nil
     /// Flips the global relative/absolute reset display. Supplied where the row has the data store
@@ -25,6 +31,7 @@ struct WidgetRowView: View {
     /// their neighbors — the list supplies it — and both densities use it to pull consecutive
     /// one-liners into a single cluster (Compact a step harder).
     var condensedTop: Bool = false
+    var presentation: Presentation = .row
 
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
     @Environment(\.reduceAnimations) private var reduceAnimations
@@ -39,19 +46,29 @@ struct WidgetRowView: View {
     /// default everywhere else.
     @Environment(\.popoverPartyMode) private var partyMode
 
-    /// Both row fonts come from the density setting: point sizes — not just padding — are what make
-    /// Compact read as a denser mode. The sizes are explicit because semantic
-    /// `.headline.weight(.regular)` does not match `.headline` on macOS, and `minimumScaleFactor`
-    /// was shrinking only the trailing value.
+    /// The metric label font comes from the density setting: point sizes — not just padding — are
+    /// what make Compact read as a denser mode.
+    /// The row's horizontal inset inside its card; account quota rows reuse it so they line up.
+    static let horizontalInset: CGFloat = 16
+
     private var labelFont: Font {
-        .system(size: density.labelPointSize, weight: .semibold)
+        .system(size: density.supportingPointSize + 1, weight: .medium)
     }
 
-    private var supportingFont: Font {
-        .system(size: density.supportingPointSize, weight: .regular)
+    /// Footer and warning copy under a meter.
+    private var footerFont: Font {
+        .system(size: density.supportingPointSize - 0.5)
     }
 
     var body: some View {
+        if presentation == .stat {
+            statCell
+        } else {
+            rowBody
+        }
+    }
+
+    private var rowBody: some View {
         // A row with a concrete reset date derives time-sensitive state (reset countdown, pace marker,
         // "Runs out in …") from the current clock, so it re-renders on a 30s tick — the cadence the
         // original app uses — instead of waiting for the next data refresh. The structural wrapper
@@ -67,7 +84,7 @@ struct WidgetRowView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 14)
+        .padding(.horizontal, Self.horizontalInset)
         // Bar rows are multi-line and earn breathing room; single-line text rows (Today / Yesterday /
         // Last 30 Days) stay tighter so consecutive ones read as a cluster, not evenly-spaced
         // full-height rows. This differentiation — not the fonts — is what kills the "jumpy" rhythm.
@@ -99,16 +116,16 @@ struct WidgetRowView: View {
         }
     }
 
-    /// Bounded: label (+ run-out warning) → meter → primary text row.
-    /// The label, bar, and reading are one perceptual unit, so they sit on the tight step of the
-    /// grid (`rowInnerSpacing`); the row's vertical padding provides the separation from
-    /// neighboring rows.
+    /// Bounded: label + reading → line meter → footer. The three lines are one perceptual unit on the
+    /// tight inner step; the row's vertical padding separates it from its neighbors.
     private var boundedRow: some View {
         let state = data.meterState()
-        return VStack(alignment: .leading, spacing: density.rowInnerSpacing) {
+        return VStack(alignment: .leading, spacing: density.rowInnerSpacing + 3) {
             boundedLabelRow(state)
             meter(state)
-            primaryTextRow
+            if hasBoundedFooter(state) {
+                boundedFooterRow(state)
+            }
         }
         .onChange(of: data.activeSessions) { _, _ in
             if !modelHover.isPinned { modelHover.dismiss() }
@@ -116,29 +133,36 @@ struct WidgetRowView: View {
         .onDisappear { modelHover.dismiss() }
     }
 
-    /// Label with the pace warning right-aligned on the same line — one slot, escalating with the
-    /// `MeterState`. Spent: a flame + "Limit reached",
-    /// the terminal state that outranks any pace projection. Running out: a flame + projected
-    /// run-out time, read as "Limit in 3h 45m" ⟷ "Limit today at 11:49 PM" (following the global
-    /// countdown/exact mode) — clicking the time flips the global mode like the reset label. Close
-    /// to limit: a quiet "~3% spare" — the cushion projected at reset. Healthy / level / no-data:
-    /// nothing unless "always show pacing" surfaces projection on blue. Only the flame carries
-    /// flame carries the severity color — tint on glass is reserved for the symbol while copy
-    /// stays secondary like the row's other supporting text; the bar below carries the color.
-    /// Hovering shows the pace projection at reset. The warning gets the space; the title truncates.
+    /// Label on the left, the reading on the right. The reading keeps its full width; the title
+    /// truncates.
     private func boundedLabelRow(_ state: WidgetData.MeterState) -> some View {
-        HStack(spacing: 6) {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(data.title)
                 .font(labelFont)
                 .foregroundStyle(.primary)
                 .lineLimit(1)
-            warning(state)
+            Spacer(minLength: 8)
+            headlineValue(state)
         }
     }
 
-    /// The single escalating warning slot, switching exhaustively over the state so the copy can
-    /// never contradict the bar. The flame cases share one builder; the amber and (always-show-pacing)
-    /// blue cases are plain text.
+    /// Whether the footer's escalating warning slot has anything to say for this state.
+    private func hasWarning(_ state: WidgetData.MeterState) -> Bool {
+        switch state {
+        case .spent, .runningOut, .closeToLimit: return true
+        case .healthy: return data.alwaysShowPacing && state.tooltip != nil
+        case .noData, .level: return false
+        }
+    }
+
+    /// The single escalating warning slot at the start of the footer — one slot, escalating with the
+    /// `MeterState`, switching exhaustively so the copy can never contradict the bar. Spent: a flame +
+    /// "Limit reached", the terminal state that outranks any pace projection. Running out: a flame +
+    /// projected run-out time, read as "Limit in 3h 45m" ⟷ "Limit today at 11:49 PM" (following the
+    /// global countdown/exact mode) — clicking the time flips the global mode like the reset label.
+    /// Close to limit: a quiet "~3% spare" — the cushion projected at reset. Healthy / level / no-data:
+    /// nothing unless "always show pacing" surfaces the projection on blue. Hovering shows the pace
+    /// projection at reset.
     @ViewBuilder
     private func warning(_ state: WidgetData.MeterState) -> some View {
         switch state {
@@ -154,10 +178,9 @@ struct WidgetRowView: View {
                          accessibility: eta ?? "Will reach limit",
                          action: eta == nil ? nil : onToggleResetDisplay)
         case .closeToLimit(let spare, _):
-            Spacer(minLength: 8)
             Text(spare)
-                .font(supportingFont)
-                .foregroundStyle(.secondary)
+                .font(footerFont)
+                .foregroundStyle(Theme.meterFill(.warning))
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
                 .hoverTooltip { state.tooltip }
@@ -167,9 +190,8 @@ struct WidgetRowView: View {
             // rather than the spare. No flame (blue isn't a warning) and no hover tooltip — the copy
             // already *is* the projection the amber case hides in its tooltip.
             if let projection = state.tooltip {
-                Spacer(minLength: 8)
                 Text(projection)
-                    .font(supportingFont)
+                    .font(footerFont)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
@@ -186,7 +208,6 @@ struct WidgetRowView: View {
     @ViewBuilder
     private func flameWarning(text: String?, state: WidgetData.MeterState,
                               accessibility: String, action: (() -> Void)? = nil) -> some View {
-        Spacer(minLength: 8)
         let label = HStack(spacing: 3) {
             Image(systemName: "flame.fill")
                 .font(.system(size: density.supportingPointSize - 1))
@@ -194,12 +215,12 @@ struct WidgetRowView: View {
                 .accessibilityHidden(true) // the warning text alongside carries the message
             if let text {
                 Text(text)
-                    .font(supportingFont)
+                    .font(footerFont)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
             }
         }
-        .foregroundStyle(.secondary)
+        .foregroundStyle(severityColor(state.severity))
         .hoverTooltip { state.tooltip }
         .accessibilityLabel(accessibility)
 
@@ -216,17 +237,20 @@ struct WidgetRowView: View {
         severity.map(Theme.meterFill) ?? AnyShapeStyle(Color.secondary)
     }
 
-    /// Primary line under the bar: value+mode word on the left ("50% left"), reset/limit context on
-    /// the right. The headline is the Used/Left toggle (click to flip the global meter style, with
-    /// the opposite reading in its tooltip) — the exact counterpart of the reset label's toggle.
-    private var primaryTextRow: some View {
+    /// Quiet line under the meter: the pace warning, then secondary detail (or the Freebuff sessions
+    /// badge) on the left, the reset/limit context on the right.
+    private func hasBoundedFooter(_ state: WidgetData.MeterState) -> Bool {
+        hasWarning(state) || data.boundedDetail != nil || !activeSessions.isEmpty
+            || data.boundedTrailingText() != nil
+    }
+
+    private func boundedFooterRow(_ state: WidgetData.MeterState) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            headlineText
-            // Secondary figure after the headline (a percent meter's local dollar context, e.g.
-            // "9% used · $1.08 of $12"): the row's payload stays the headline, this is context.
-            // `boundedDetail` never reaches the tray, so the menu bar stays compact.
+            warning(state)
+            // Secondary figure (a percent meter's local dollar context, e.g. "$1.08 of $12"). The row's
+            // payload stays the reading; this is context. `boundedDetail` never reaches the tray.
             if let detail = data.boundedDetail {
-                Text("· \(detail)")
+                Text(detail)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .layoutPriority(0)
@@ -236,7 +260,7 @@ struct WidgetRowView: View {
             Spacer(minLength: 8)
             trailingContext
         }
-        .font(supportingFont)
+        .font(footerFont)
         .lineLimit(1)
     }
 
@@ -293,27 +317,47 @@ struct WidgetRowView: View {
         !activeSessions.isEmpty && (modelHover.overInline || modelHover.isPresented)
     }
 
-    // The headline value is the row's payload — the number the user opened the popover to read —
-    // so it sits at `.primary` (vibrant full-contrast on the popover glass); the surrounding
-    // context (reset countdown, deficit) stays `.secondary`.
+    /// The bounded reading split into the value ("36%") and the lowercase mode word ("left" / "used").
+    /// Overrides and no-data rows show as-is with no mode word.
+    private var valueParts: (value: String, word: String?) {
+        guard data.hasData else { return (WidgetData.noDataHeadline, nil) }
+        if let override = data.valueTextOverride { return (override, nil) }
+        return (data.valueText, data.displayMode.label.lowercased())
+    }
+
+    /// The row's payload — the number the user opened the popover to read — at the end of the label
+    /// line. A projected run-out tints it red. When the reading can flip, it is the global Used/Left
+    /// toggle, with the opposite reading in its tooltip (the counterpart of the reset label's toggle).
     @ViewBuilder
-    private var headlineText: some View {
-        if data.hasMeterStyleToggle, let onToggleMeterStyle {
-            Button(action: onToggleMeterStyle) {
-                Text(data.headline)
-                    .foregroundStyle(.primary)
-                    .contentTransition(.numericText())
-            }
-            .buttonStyle(.plain)
-            // Plain text toggles must not keep a keyboard-navigation focus ring after click; the
-            // panel's clearStrayFocus covers open/close, but not an in-card tap that leaves the
-            // button first responder.
-            .focusEffectDisabled()
-            .hoverTooltip { data.meterStyleTooltip }
-        } else {
-            Text(data.headline)
-                .foregroundStyle(.primary)
+    private func headlineValue(_ state: WidgetData.MeterState) -> some View {
+        let parts = valueParts
+        let reading = HStack(alignment: .firstTextBaseline, spacing: 3) {
+            Text(parts.value)
+                .font(.system(size: density.headlineValuePointSize, weight: .semibold))
+                .monospacedDigit()
+                .foregroundStyle(state.severity == .critical
+                    ? Theme.meterFill(.critical) : AnyShapeStyle(.primary))
                 .contentTransition(.numericText())
+            if let word = parts.word {
+                Text(word)
+                    .font(.system(size: density.supportingPointSize))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
+        .contentShape(Rectangle())
+
+        if data.hasMeterStyleToggle, let onToggleMeterStyle {
+            Button(action: onToggleMeterStyle) { reading }
+                .buttonStyle(.plain)
+                // Plain text toggles must not keep a keyboard-navigation focus ring after click.
+                .focusEffectDisabled()
+                .hoverTooltip { data.meterStyleTooltip }
+                .accessibilityLabel(data.headline)
+        } else {
+            reading
+                .accessibilityElement(children: .combine)
         }
     }
 
@@ -379,40 +423,45 @@ struct WidgetRowView: View {
         HStack(alignment: .center, spacing: 10) {
             labelColumn
             Spacer(minLength: 12)
-            VStack(alignment: .trailing, spacing: 2) {
-                HStack(spacing: 4) {
-                    expiryStatusDot
-                    Text(data.unboundedDetail)
-                        .font(supportingFont)
-                        .foregroundStyle(.primary) // the value is the row's payload — match the bounded headline
-                        .contentTransition(.numericText())
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        // Hover target is the value text itself, not the whole row — the same
-                        // per-element pattern the bounded row uses for "x left" and "Resets in …". Reveals
-                        // the exact figures the compact value shortens, or "No usage in this period" on a
-                        // zero row; nil (no tooltip) on a small, already-full, non-zero row. Suppressed
-                        // when the model-breakdown popover is wired up — a text bubble and a popover
-                        // fighting over the same hover reads as two competing surfaces, and the panel's
-                        // per-model tooltips carry the exact figures instead. The resets row likewise
-                        // drops its tooltip — the timeline popover replaces it.
-                        .hoverTooltip { hasHoverPopover ? nil : data.unboundedValueTooltip }
+            interactiveValue(
+                VStack(alignment: .trailing, spacing: 2) {
+                    HStack(spacing: 4) {
+                        expiryStatusDot
+                        Text(data.unboundedDetail)
+                            .font(.system(size: density.supportingPointSize + 0.5))
+                            .monospacedDigit()
+                            .foregroundStyle(.primary) // the value is the row's payload — match the bounded headline
+                            .contentTransition(.numericText())
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            // Hover target is the value text itself, not the whole row — the same
+                            // per-element pattern the bounded row uses for "x left" and "Resets in …". Reveals
+                            // the exact figures the compact value shortens, or "No usage in this period" on a
+                            // zero row; nil (no tooltip) on a small, already-full, non-zero row. Suppressed
+                            // when the model-breakdown popover is wired up — a text bubble and a popover
+                            // fighting over the same hover reads as two competing surfaces, and the panel's
+                            // per-model tooltips carry the exact figures instead. The resets row likewise
+                            // drops its tooltip — the timeline popover replaces it.
+                            .hoverTooltip { hasHoverPopover ? nil : data.unboundedValueTooltip }
+                    }
+                    if let subtitle = data.unboundedSubtitle {
+                        // Secondary, not tertiary: the subtitle is informational ("on-device estimate"),
+                        // and tertiary is reserved for inactive content on glass.
+                        Text(subtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
                 }
-                if let subtitle = data.unboundedSubtitle {
-                    // Secondary, not tertiary: the subtitle is informational ("on-device estimate"),
-                    // and tertiary is reserved for inactive content on glass.
-                    Text(subtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
-            .multilineTextAlignment(.trailing)
-            // A quaternary chip behind the value — the app's subtle-fill token, in the shared 6pt
-            // continuous corner — signals the value is interactive before the breakdown even opens.
-            // Negative-inset so it hugs the figure without changing the row's height (the text-row
-            // rhythm that clusters Today / Yesterday / Last 30 Days must not shift), and a quick
-            // opacity fade in/out matches macOS hover states.
+                .multilineTextAlignment(.trailing)
+            )
+        }
+    }
+
+    /// The hover/tap machinery shared by the unbounded row's value and a stat cell's value: a quiet
+    /// highlight chip, and the model-breakdown or resets popover anchored on the figure.
+    private func interactiveValue<Content: View>(_ content: Content) -> some View {
+        content
             .background {
                 panelStyle.shape(cornerRadius: 6)
                     .fill(.quaternary)
@@ -481,7 +530,58 @@ struct WidgetRowView: View {
                     )
                 }
             }
+    }
+
+    // MARK: - Stat cell
+
+    /// One cell of the spend strip: the period as a mono micro label (with the unknown-pricing mark),
+    /// the first value large, and any further values ("1.6B tokens") beneath it, quieter.
+    private var statCell: some View {
+        let parts = statParts
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 3) {
+                Text(data.title)
+                    .microLabel(size: 9)
+                    .lineLimit(1)
+                unknownModelWarningIcon
+            }
+            interactiveValue(
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(parts.primary)
+                        .font(.system(size: density.supportingPointSize + 3, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(data.hasData ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+                        .contentTransition(.numericText())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .hoverTooltip { hasHoverPopover ? nil : data.unboundedValueTooltip }
+                    if let secondary = parts.secondary {
+                        Text(secondary)
+                            .font(.system(size: density.supportingPointSize - 1.5))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+            )
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onChange(of: data.modelBreakdown) { _, _ in
+            if !modelHover.isPinned { modelHover.dismiss() }
+        }
+        .onDisappear { modelHover.dismiss() }
+    }
+
+    /// The unbounded reading split at its first " · ": "$16.87 · 1.6B tokens" → "$16.87" over
+    /// "1.6B tokens". A single value has no second line.
+    private var statParts: (primary: String, secondary: String?) {
+        Self.statParts(of: data.unboundedDetail)
+    }
+
+    static func statParts(of detail: String) -> (primary: String, secondary: String?) {
+        let pieces = detail.components(separatedBy: " · ")
+        guard pieces.count > 1 else { return (detail, nil) }
+        return (pieces[0], pieces.dropFirst().joined(separator: " · "))
     }
 
     /// Small blue/yellow/red status dot shown just before the value when the row carries reset-credit
@@ -509,10 +609,10 @@ struct WidgetRowView: View {
     private var labelColumn: some View {
         HStack(spacing: 4) {
             Text(data.title)
-                // Same point size as the trailing value so the single-line row reads tight;
-                // semibold alone keeps the name/value hierarchy.
-                .font(.system(size: density.supportingPointSize, weight: .semibold))
-                .foregroundStyle(.primary)
+                // Same point size as the trailing value so the single-line row reads tight; the
+                // muted label against the bright value carries the name/value hierarchy.
+                .font(.system(size: density.supportingPointSize + 0.5))
+                .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
             unknownModelWarningIcon
@@ -533,63 +633,21 @@ struct WidgetRowView: View {
         }
     }
 
-    /// Full-width capsule meter — the Tahoe-era level-indicator form (capsule, full-height
-    /// leading-anchored fill, like the redesigned Slider / Control Center). Deliberately NOT the
-    /// native linear `Gauge`/`ProgressView`, which Tahoe left as the thin legacy bar. The fill is
-    /// a flat **system color** carrying the pace verdict (blue = well within limits, yellow =
-    /// projected to land inside the last 10%, red = projected to run out; `Theme.meterFill` /
-    /// `MeterState.severity`) at full strength on the opaque popover surface; the earlier
-    /// provider-brand gradient was removed deliberately so the bar's color always reads as state.
-    /// Empty + colorless without data. A thin tick marks the even-pace line — where usage would sit
-    /// if it burned evenly across the reset window — on yellow and red bars always, and on blue when
-    /// "always show pacing" is on. The tick rides in an overlay so it pokes out top and bottom without
-    /// changing the bar's height. Hovering shows the pace projection (`MeterState.tooltip`).
+    /// Line meter (`LineMeter`): a filled line and knob whose color carries the pace verdict (blue =
+    /// well within limits, yellow = projected to land inside the last 10%, red = projected to run out;
+    /// `Theme.meterFill` / `MeterState.severity`). Just the empty track without data. A tick marks the
+    /// even-pace line on yellow and red bars always, and on blue when "always show pacing" is on.
+    /// Hovering shows the pace projection (`MeterState.tooltip`).
     private func meter(_ state: WidgetData.MeterState) -> some View {
-        let tick = data.paceTick(for: state)
-        return GeometryReader { proxy in
-            // Track + fill define the bar's height; the tick rides in an `.overlay` so its taller frame
-            // pokes out top and bottom without stretching the capsules. (As a ZStack sibling it grew the
-            // stack and the flexible capsules stretched with it, so a tick'd bar read as a thicker bar.)
-            ZStack(alignment: .leading) {
-                // Semantic quaternary fill (not an opacity-faded color) so the track stays vibrant
-                // on glass and adapts to Increase Contrast / Reduce Transparency.
-                Capsule().fill(.quaternary)
-                Capsule()
-                    .fill(partyMode ? PartyMode.meterFill : severityColor(state.severity))
-                    .frame(width: fillWidth(track: proxy.size.width))
-            }
-            .overlay(alignment: .leading) {
-                if let tick {
-                    RoundedRectangle(cornerRadius: 1)
-                        .fill(Color.primary.opacity(0.55))
-                        .frame(width: Self.paceTickWidth, height: density.meterHeight + Self.paceTickOverhang)
-                        .offset(x: paceTickOffset(track: proxy.size.width, fraction: tick))
-                }
-            }
-        }
-        .frame(height: density.meterHeight)
+        LineMeter(
+            fraction: data.fraction,
+            hasData: data.hasData,
+            fill: partyMode ? PartyMode.meterFill : severityColor(state.severity),
+            tick: data.paceTick(for: state),
+            knobSize: density.meterKnobSize
+        )
         .animation(Motion.spring, value: data.fraction)
         .accessibilityHidden(true)
         .hoverTooltip { state.tooltip }
-    }
-
-    private static let paceTickWidth: CGFloat = 2
-    /// How much taller than the bar the tick is, so it pokes out slightly above and below (half each
-    /// end). The bar itself stays at `meterHeight` regardless — the tick lives in an overlay.
-    private static let paceTickOverhang: CGFloat = 4
-
-    /// Leading offset that centers the tick on its fraction, clamped so the tick never pokes past
-    /// either rounded end of the track.
-    private func paceTickOffset(track: CGFloat, fraction: Double) -> CGFloat {
-        let centered = track * fraction - Self.paceTickWidth / 2
-        return min(max(centered, 0), max(track - Self.paceTickWidth, 0))
-    }
-
-    /// Fill width with a minimum-visible rule: any non-zero fraction renders at least a full circle
-    /// (width = bar height) so 1–2% never squashes into an invisible sliver — the same idea as the
-    /// menu-bar bars' minimum fill.
-    private func fillWidth(track: CGFloat) -> CGFloat {
-        guard data.hasData, data.fraction > 0 else { return 0 }
-        return max(density.meterHeight, track * data.fraction)
     }
 }

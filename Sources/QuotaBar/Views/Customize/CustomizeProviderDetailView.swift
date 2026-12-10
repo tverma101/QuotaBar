@@ -50,8 +50,8 @@ struct CustomizeProviderDetailView: View {
     private func menuBarVisibilitySection(providerID: String) -> some View {
         VStack(alignment: .leading, spacing: density.headerToCardSpacing) {
             Text("Menu Bar")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .microLabel()
+                .accessibilityAddTraits(.isHeader)
                 .groupHeaderInset()
             VStack(spacing: 0) {
                 Toggle("Show in Menu Bar", isOn: Binding(
@@ -92,8 +92,8 @@ struct CustomizeProviderDetailView: View {
     private func metricSection(_ title: String, metrics: [WidgetDescriptor], providerID: String) -> some View {
         VStack(alignment: .leading, spacing: density.headerToCardSpacing) {
             Text(title)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .microLabel()
+                .accessibilityAddTraits(.isHeader)
                 .groupHeaderInset()
             VStack(spacing: 0) {
                 if metrics.isEmpty {

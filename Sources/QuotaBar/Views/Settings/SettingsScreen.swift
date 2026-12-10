@@ -32,6 +32,7 @@ struct SettingsScreen: View {
         VStack(alignment: .leading, spacing: density.sectionSpacing) {
             GeneralSettingsSection(launchAtLogin: launchAtLogin,
                                    shortcutFieldGeneration: shortcutFieldGeneration)
+            ProviderHealthSettingsSection()
             AppearanceSettingsSection()
             MenuBarSettingsSection(snooze: container.snooze)
             UsageSettingsSection()
@@ -44,7 +45,6 @@ struct SettingsScreen: View {
             PrivacySettingsSection()
             ICloudSyncSettingsSection(sync: container.iCloudSync)
             CommandLineSettingsSection()
-            ProviderHealthSettingsSection()
             AdvancedSettingsSection {
                 launchAtLogin.update(to: false)
                 shortcutFieldGeneration += 1

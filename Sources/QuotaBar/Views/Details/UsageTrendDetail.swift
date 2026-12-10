@@ -53,8 +53,7 @@ struct UsageTrendDetail: View {
 
     private var chart: some View {
         let maxValue = max(1, points.map(\.value).max() ?? 1)
-        // Same blue as a healthy meter; the hovered bar stays full-strength while the rest dim, so the
-        // selection reads without a second color.
+        // The hovered bar stays full-strength while the others dim, so selection does not rely on a second color.
         return HStack(alignment: .bottom, spacing: 2) {
             ForEach(points.indices, id: \.self) { index in
                 Color.clear
@@ -63,7 +62,7 @@ struct UsageTrendDetail: View {
                     // The full column is the hover target so even short bars are easy to hit.
                     .overlay(alignment: .bottom) {
                         RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                            .fill(Theme.meterFill(.normal))
+                            .fill(Theme.activityMark)
                             .frame(height: barHeight(points[index].value, max: maxValue))
                             .opacity(activeIndex == nil || activeIndex == index ? 1 : 0.35)
                     }

@@ -153,12 +153,12 @@ struct ModelUsageDetail: View {
             .foregroundStyle(.secondary)
 
             GeometryReader { proxy in
-                Capsule()
+                Rectangle()
                     .fill(.quaternary)
                     .overlay(alignment: .leading) {
                         if let share {
-                            Capsule()
-                                .fill(Theme.meterFill(.normal))
+                            Rectangle()
+                                .fill(Theme.activityMark)
                                 .frame(width: proxy.size.width * share)
                         }
                     }

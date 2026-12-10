@@ -87,6 +87,24 @@ struct MetricChartPoint: Hashable, Sendable, Codable {
     var value: Double
     var label: String
     var valueLabel: String?
+    /// The day's displayable dollars, so the Usage Trend can swap its bars from tokens to cost.
+    /// Nil when the day has tokens but no reliable price.
+    var costUSD: Double? = nil
+    /// True when some of the day's usage couldn't be priced or is still partial, so `costUSD` is a lower bound.
+    var costIsLowerBound: Bool? = nil
+
+    /// The same day as a cost bar: value = dollars, readout = "$4.08" ("≥" when partial).
+    var asCostPoint: MetricChartPoint {
+        guard let costUSD, costUSD.isFinite, costUSD >= 0 else {
+            return .init(value: 0, label: label, valueLabel: "\u{2014}")
+        }
+        let amount = MetricFormatter.number(costUSD, kind: .dollars, style: .row)
+        return .init(
+            value: costUSD,
+            label: label,
+            valueLabel: (costIsLowerBound == true ? "\u{2265}" : "") + amount
+        )
+    }
 
     /// The hover readout for this day: the producer's pre-formatted label, or a compact token count as a
     /// fallback. One definition so the inline sparkline and the detail popover never format it differently.

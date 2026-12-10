@@ -42,7 +42,7 @@ struct PooledQuotaWindowSection: View {
             let pooledPercent = Int(((displayMode == .remaining ? pooledRemaining : 1 - pooledRemaining) * 100).rounded())
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .firstTextBaseline) {
-                    Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    Text(title).microLabel()
                     Spacer(minLength: 4)
                     Text(displayMode == .remaining ? "\(pooledPercent)% left" : "\(pooledPercent)% used")
                         .font(.caption.weight(.semibold).monospacedDigit())

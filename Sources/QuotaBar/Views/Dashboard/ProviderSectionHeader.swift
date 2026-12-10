@@ -67,7 +67,7 @@ struct ProviderSectionHeader: View {
 
     var body: some View {
         let status = statusPresentation
-        HStack(spacing: 5) {
+        HStack(spacing: 7) {
             // The provider mark replaces the dashboard's visual drag grip. Reordering still belongs
             // to the whole header at the caller, so the logo itself stays presentational.
             ProviderIcon(source: provider.icon, inset: 0.04)
@@ -75,13 +75,13 @@ struct ProviderSectionHeader: View {
                 .partyPulse(partyMode)
             // Baseline-aligned pair: the plan badge (and stale tag) are smaller type and sit on the
             // name's text baseline, so the words line up along the bottom rather than floating centered.
-            HStack(alignment: .firstTextBaseline, spacing: 5) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
                 // Name + plan keep their width and stay on one line; under width pressure (a long plan
                 // name like "Super Grok Heavy") the lower-priority stale tag truncates first instead of
                 // wrapping the name to a second line.
                 AccountNameText(
                     text: provider.displayName,
-                    font: .system(size: density.headerPointSize, weight: .semibold),
+                    font: Theme.sectionTitleFont(size: density.headerPointSize),
                     foregroundStyle: AnyShapeStyle(.primary),
                     layoutPriority: 1
                 )
@@ -95,7 +95,9 @@ struct ProviderSectionHeader: View {
                 // already says "working on it".
                 if let staleness, !refreshing {
                     Text(staleness.label)
-                        .font(.system(size: density.planBadgePointSize))
+                        .font(Theme.microFont(size: density.planBadgePointSize - 0.5))
+            .tracking(0.8)
+            .textCase(.uppercase)
                         .foregroundStyle(.tertiary)
                         .lineLimit(1)
                         .hoverTooltip(staleness.tooltip)
@@ -131,8 +133,6 @@ struct ProviderSectionHeader: View {
                 )
             }
         }
-        .padding(.leading, 2)
-        .padding(.trailing, 4)
         .padding(.vertical, 2)
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
@@ -164,7 +164,9 @@ struct ProviderPlanBadge: View {
         // name is information the user reads, and tertiary on glass is reserved for inactive
         // content. The smaller point size alone keeps it subordinate to metric values.
         Text(plan)
-            .font(.system(size: density.planBadgePointSize))
+            .font(Theme.microFont(size: density.planBadgePointSize - 0.5))
+            .tracking(0.8)
+            .textCase(.uppercase)
             .foregroundStyle(.secondary)
             .lineLimit(1)
     }

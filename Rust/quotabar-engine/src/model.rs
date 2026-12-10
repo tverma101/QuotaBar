@@ -143,6 +143,12 @@ pub struct MetricChartPoint {
     pub label: String,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub value_label: Option<String>,
+    /// The day's displayable dollars, so the Usage Trend can swap from tokens to cost.
+    #[serde(rename = "costUSD", skip_serializing_if = "Option::is_none", default)]
+    pub cost_usd: Option<f64>,
+    /// Some(true) when part of the day's usage couldn't be priced or is still partial.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub cost_is_lower_bound: Option<bool>,
 }
 
 fn is_false_or_empty<T>(v: &[T]) -> bool {

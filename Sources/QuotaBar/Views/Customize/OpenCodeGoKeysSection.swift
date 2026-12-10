@@ -26,8 +26,7 @@ struct OpenCodeGoKeysSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: density.headerToCardSpacing) {
             Text("OpenCode Go Keys")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .microLabel()
                 .groupHeaderInset()
             VStack(spacing: 0) {
                 headerRow
@@ -40,7 +39,8 @@ struct OpenCodeGoKeysSection: View {
                     keyRows
                 }
             }
-            .cardSurface(clipsContent: true)
+            .cardSurface()
+            .clipShape(Theme.cardShape)
         }
         .task {
             await refreshEntries()

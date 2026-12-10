@@ -66,10 +66,22 @@ final class HoverPopoverState {
     /// from the row into the popover without it closing. Injectable so tests drive it without sleeps.
     private let revealDelay: Duration
     private let hideGrace: Duration
+    /// How the reveal/hide waits are performed, and how "now" is read for the tap-close guard.
+    /// Production uses `Task.sleep` and `ContinuousClock`; tests inject a manual clock so the dwell,
+    /// grace and guard-window semantics are pinned without spending real milliseconds.
+    private let sleep: @Sendable (Duration) async throws -> Void
+    private let now: @Sendable () -> ContinuousClock.Instant
 
-    init(revealDelay: Duration = .milliseconds(400), hideGrace: Duration = .milliseconds(180)) {
+    init(
+        revealDelay: Duration = .milliseconds(400),
+        hideGrace: Duration = .milliseconds(180),
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
+    ) {
         self.revealDelay = revealDelay
         self.hideGrace = hideGrace
+        self.sleep = sleep
+        self.now = now
         Self.live.add(self)
     }
 
@@ -95,7 +107,7 @@ final class HoverPopoverState {
         guard !isPresented else { return }
         // A programmatic close (data refresh, popover teardown) can precede a tap by moments —
         // treat that tap as the tail of the close, not a fresh open request.
-        if let lastDismissAt, ContinuousClock.now - lastDismissAt < Self.tapCloseGuardWindow {
+        if let lastDismissAt, now() - lastDismissAt < Self.tapCloseGuardWindow {
             return
         }
         showTask?.cancel()
@@ -128,7 +140,7 @@ final class HoverPopoverState {
         pinned = false
         // Only a real close arms the post-dismiss tap guard — a dismiss on a row whose popover
         // never opened must not swallow the next deliberate tap.
-        if isPresented { lastDismissAt = ContinuousClock.now }
+        if isPresented { lastDismissAt = now() }
         isPresented = false
     }
 
@@ -148,8 +160,9 @@ final class HoverPopoverState {
         hideTask?.cancel(); hideTask = nil
         guard !isPresented, showTask == nil else { return }
         let delay = revealDelay
+        let sleep = self.sleep
         showTask = Task { [weak self] in
-            try? await Task.sleep(for: delay)
+            try? await sleep(delay)
             guard let self, !Task.isCancelled else { return }
             if overInline { present() }
             showTask = nil
@@ -161,8 +174,9 @@ final class HoverPopoverState {
         showTask?.cancel(); showTask = nil
         hideTask?.cancel()
         let delay = hideGrace
+        let sleep = self.sleep
         hideTask = Task { [weak self] in
-            try? await Task.sleep(for: delay)
+            try? await sleep(delay)
             guard let self, !Task.isCancelled else { return }
             if !overInline, !overDetail, !pinned { isPresented = false }
             hideTask = nil

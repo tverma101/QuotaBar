@@ -25,6 +25,7 @@ final class CodexReloginRunner {
         var requiresCredentialCheck = false
     }
 
+    private var cancelledHomes: Set<String> = []
     private var processes: [String: Process] = [:]
     private let effectivePath: @MainActor () -> String
 
@@ -78,6 +79,12 @@ final class CodexReloginRunner {
         }
     }
 
+    func cancel(home: String) {
+        guard let process = processes[home], process.isRunning else { return }
+        cancelledHomes.insert(home)
+        process.terminate()
+    }
+
     /// Launch `codex login` with `CODEX_HOME` pointing at the account's existing home. The browser
     /// opens from Codex itself; stdin closes so a GUI-launched process can never wait on a hidden
     /// prompt. QuotaBar never edits the credentials Codex writes.
@@ -112,6 +119,7 @@ final class CodexReloginRunner {
                 guard let self else { return }
                 self.processes.removeValue(forKey: home)
                 self.runningHomes.remove(home)
+                guard self.cancelledHomes.remove(home) == nil else { return }
                 guard code != 0 else {
                     AppLog.info(.config, "Codex CLI reported browser sign-in complete; checking the saved credentials")
                     await self.checkCredentials(home: home, verify: verify)

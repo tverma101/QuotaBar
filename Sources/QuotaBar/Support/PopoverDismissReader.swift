@@ -32,6 +32,11 @@ struct PopoverKeyReader: NSViewRepresentable {
     /// editing (those keep their own ⌘Z), so callers should return `true` and consume it whether or not an
     /// undo happened — returning `false` only lets AppKit beep on an empty undo.
     var onUndo: @MainActor () -> Bool = { false }
+    /// Called on ⌘1, ⌘2 or ⌘3 with the digit: jump between the dashboard and the two report screens.
+    var onScreenShortcut: @MainActor (Int) -> Bool = { _ in false }
+    /// Called on a bare ← (-1) or → (+1). Screens that page through periods consume it; others return
+    /// `false` so the key reaches the focused control.
+    var onHorizontalArrow: @MainActor (Int) -> Bool = { _ in false }
 
     func makeNSView(context: Context) -> NSView {
         let view = MonitorView()
@@ -39,6 +44,8 @@ struct PopoverKeyReader: NSViewRepresentable {
         view.onReturn = onReturn
         view.onSettings = onSettings
         view.onUndo = onUndo
+        view.onScreenShortcut = onScreenShortcut
+        view.onHorizontalArrow = onHorizontalArrow
         return view
     }
 
@@ -48,6 +55,8 @@ struct PopoverKeyReader: NSViewRepresentable {
         view.onReturn = onReturn
         view.onSettings = onSettings
         view.onUndo = onUndo
+        view.onScreenShortcut = onScreenShortcut
+        view.onHorizontalArrow = onHorizontalArrow
     }
 
     /// Whether a bare-key keyDown belongs to the popover: its key window must *be* the panel. The
@@ -68,11 +77,16 @@ struct PopoverKeyReader: NSViewRepresentable {
         var onReturn: (@MainActor () -> Bool)?
         var onSettings: (@MainActor () -> Bool)?
         var onUndo: (@MainActor () -> Bool)?
+        var onScreenShortcut: (@MainActor (Int) -> Bool)?
+        var onHorizontalArrow: (@MainActor (Int) -> Bool)?
         private var monitor: Any?
         private static let escapeKeyCode: UInt16 = 53
         private static let returnKeyCode: UInt16 = 36
         private static let commaKeyCode: UInt16 = 43
         private static let zKeyCode: UInt16 = 6
+        private static let digitKeyCodes: [UInt16: Int] = [18: 1, 19: 2, 20: 3]
+        private static let leftArrowKeyCode: UInt16 = 123
+        private static let rightArrowKeyCode: UInt16 = 124
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -86,9 +100,18 @@ struct PopoverKeyReader: NSViewRepresentable {
                 guard keyCode == MonitorView.escapeKeyCode
                     || keyCode == MonitorView.returnKeyCode
                     || keyCode == MonitorView.commaKeyCode
-                    || keyCode == MonitorView.zKeyCode else {
+                    || keyCode == MonitorView.zKeyCode
+                    || MonitorView.digitKeyCodes[keyCode] != nil
+                    || keyCode == MonitorView.leftArrowKeyCode
+                    || keyCode == MonitorView.rightArrowKeyCode else {
                     return event
                 }
+                let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+                let screenDigit = modifiers == [.command] ? MonitorView.digitKeyCodes[keyCode] : nil
+                if MonitorView.digitKeyCodes[keyCode] != nil, screenDigit == nil { return event }
+                let arrow = keyCode == MonitorView.leftArrowKeyCode ? -1 : keyCode == MonitorView.rightArrowKeyCode ? 1 : 0
+                // Only bare arrows page; modified arrows belong to text and selection.
+                if arrow != 0, !modifiers.isEmpty { return event }
                 let isReturn = keyCode == MonitorView.returnKeyCode
                 let isComma = keyCode == MonitorView.commaKeyCode
                 let isUndo = keyCode == MonitorView.zKeyCode
@@ -123,6 +146,12 @@ struct PopoverKeyReader: NSViewRepresentable {
                     // combo: the key belongs to it (insert / cancel / record), not to popover nav.
                     if window.firstResponder is NSText || ShortcutRecorderField.isRecordingActive {
                         return false
+                    }
+                    if let screenDigit {
+                        return self.onScreenShortcut?(screenDigit) ?? false
+                    }
+                    if arrow != 0 {
+                        return self.onHorizontalArrow?(arrow) ?? false
                     }
                     if isComma {
                         return self.onSettings?() ?? false

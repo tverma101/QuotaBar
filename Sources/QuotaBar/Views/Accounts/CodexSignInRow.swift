@@ -27,7 +27,18 @@ struct CodexSignInRow: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    if running || checking {
+                    if running {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.mini)
+                            Button("Cancel") {
+                                runner.cancel(home: home)
+                            }
+                            .buttonStyle(.borderless)
+                            .controlSize(.mini)
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("Cancel sign-in for \(accountName)")
+                        }
+                    } else if checking {
                         ProgressView().controlSize(.mini)
                     } else {
                         Button(canRetry ? "Retry" : "Sign In") {

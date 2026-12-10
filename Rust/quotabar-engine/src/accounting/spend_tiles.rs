@@ -367,7 +367,7 @@ pub fn append_usage_trend_in(
     partial_note: Option<&str>,
     zone: DayZone,
 ) {
-    let points = trend_points(usage, now, zone);
+    let points = trend_points(usage, now, zone, partial_days);
     if points.is_empty() {
         return;
     }
@@ -405,9 +405,18 @@ pub fn month_day_label(date: chrono::NaiveDate) -> String {
 /// bar carrying their total. Idle days are zero-filled, not dropped, so the sparkline stays
 /// calendar-true. Returns empty when nothing was used in the window — there's no trend to draw. Each
 /// point carries a "Jun 21" axis label and a pre-formatted "222M tokens" readout.
-fn trend_points(usage: &DailyUsageSeries, now: Timestamp, zone: DayZone) -> Vec<MetricChartPoint> {
+fn trend_points(
+    usage: &DailyUsageSeries,
+    now: Timestamp,
+    zone: DayZone,
+    partial_days: &BTreeSet<String>,
+) -> Vec<MetricChartPoint> {
     let mut tokens_by_day: BTreeMap<String, i64> = BTreeMap::new();
     let mut saturated_days: BTreeSet<String> = BTreeSet::new();
+    let mut cost_by_day: BTreeMap<String, f64> = BTreeMap::new();
+    let mut lower_bound_days: BTreeSet<String> = BTreeSet::new();
+    let mut unpriced_positive_days: BTreeSet<String> = BTreeSet::new();
+    let unknown: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for day in &usage.daily {
         let Some(key) = (day.total_tokens >= 0)
             .then(|| day_key_from_usage_date(&day.date, zone))
@@ -415,6 +424,14 @@ fn trend_points(usage: &DailyUsageSeries, now: Timestamp, zone: DayZone) -> Vec<
         else {
             continue;
         };
+        if let Some(cost) = displayable_cost(day, &key, &unknown, partial_days) {
+            *cost_by_day.entry(key.clone()).or_insert(0.0) += cost;
+            if !day.cost_is_complete || partial_days.contains(&key) {
+                lower_bound_days.insert(key.clone());
+            }
+        } else if day.total_tokens > 0 {
+            unpriced_positive_days.insert(key.clone());
+        }
         let previous = tokens_by_day.get(&key).copied().unwrap_or(0);
         if day.total_tokens > 0 && previous > i64::MAX - day.total_tokens {
             saturated_days.insert(key.clone());
@@ -438,6 +455,12 @@ fn trend_points(usage: &DailyUsageSeries, now: Timestamp, zone: DayZone) -> Vec<
             let key = format_day(date);
             let tokens = tokens_by_day.get(&key).copied().unwrap_or(0);
             let lower_bound = saturated_days.contains(&key);
+            let summed_cost = cost_by_day
+                .get(&key)
+                .copied()
+                .filter(|cost| cost.is_finite());
+            let cost_is_lower_bound = lower_bound_days.contains(&key)
+                || (summed_cost.is_some() && unpriced_positive_days.contains(&key));
             let text = format_count_row(tokens as f64);
             MetricChartPoint {
                 value: tokens as f64,
@@ -446,6 +469,8 @@ fn trend_points(usage: &DailyUsageSeries, now: Timestamp, zone: DayZone) -> Vec<
                     "{}{text} tokens",
                     if lower_bound { "≥" } else { "" }
                 )),
+                cost_usd: summed_cost.or((tokens == 0).then_some(0.0)),
+                cost_is_lower_bound: cost_is_lower_bound.then_some(true),
             }
         })
         .collect()

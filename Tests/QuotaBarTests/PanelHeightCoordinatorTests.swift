@@ -9,12 +9,12 @@ import XCTest
 final class PanelHeightCoordinatorTests: XCTestCase {
     private let topBar: CGFloat = 44
 
-    func testDashboardIdealOmitsTopBar() {
+    func testDashboardIdealIncludesTopBar() {
         let c = PanelHeightCoordinator(topBarHeight: topBar)
         c.setScrollContent(300, for: .dashboard)
         c.setFooter(40, for: .dashboard)
-        // Dashboard has no top bar: ideal = content + footer.
-        XCTAssertEqual(c.target(for: .dashboard), 340)
+        // Dashboard pins the tab bar too: ideal = topBar + footer + content.
+        XCTAssertEqual(c.target(for: .dashboard), topBar + 40 + 300)
     }
 
     func testOtherScreensIncludeTopBar() {
@@ -54,16 +54,16 @@ final class PanelHeightCoordinatorTests: XCTestCase {
         MenuBarPopover.clampHeight = nil
         c.setScrollContent(300, for: .dashboard)
         // No clamp hook installed → target is the raw ideal.
-        XCTAssertEqual(c.target(for: .dashboard), 300)
+        XCTAssertEqual(c.target(for: .dashboard), topBar + 300)
 
         // With the panel's hook installed, the target is floored and capped at both edges.
         MenuBarPopover.clampHeight = { min(max($0, 400), 600) }
         c.refreshTarget(for: .dashboard)
         XCTAssertEqual(c.target(for: .dashboard), 400)
         c.setScrollContent(900, for: .dashboard)
-        XCTAssertEqual(c.target(for: .dashboard), 600)  // 900 capped at the screen max
+        XCTAssertEqual(c.target(for: .dashboard), 600)  // topBar + 900 capped at the screen max
         c.setScrollContent(500, for: .dashboard)
-        XCTAssertEqual(c.target(for: .dashboard), 500)  // in-range ideals pass through
+        XCTAssertEqual(c.target(for: .dashboard), topBar + 500)  // in-range ideals pass through
     }
 
     func testRepeatedMeasurementsDoNotInvalidateHeightObservers() {
@@ -82,7 +82,7 @@ final class PanelHeightCoordinatorTests: XCTestCase {
         coordinator.setFooter(40, for: .dashboard)
 
         XCTAssertFalse(invalidated.withLock { $0 })
-        XCTAssertEqual(coordinator.target(for: .dashboard), 340)
+        XCTAssertEqual(coordinator.target(for: .dashboard), topBar + 40 + 300)
     }
 
     func testChangedMeasurementStillInvalidatesHeightObservers() {
@@ -99,7 +99,7 @@ final class PanelHeightCoordinatorTests: XCTestCase {
         coordinator.setScrollContent(420, for: .dashboard)
 
         XCTAssertTrue(invalidated.withLock { $0 })
-        XCTAssertEqual(coordinator.target(for: .dashboard), 420)
+        XCTAssertEqual(coordinator.target(for: .dashboard), topBar + 420)
     }
 
     func testAboveCapEstimatesDoNotInvalidateHeightObservers() {
@@ -122,7 +122,7 @@ final class PanelHeightCoordinatorTests: XCTestCase {
         XCTAssertEqual(coordinator.target(for: .dashboard), 600)
         coordinator.setScrollContent(500, for: .dashboard)
         XCTAssertTrue(invalidated.withLock { $0 })
-        XCTAssertEqual(coordinator.target(for: .dashboard), 500)
+        XCTAssertEqual(coordinator.target(for: .dashboard), topBar + 500)
     }
 
     func testDashboardHoldsHeightDuringScrollAndAppliesLatestMeasurementAfterward() {
@@ -132,10 +132,10 @@ final class PanelHeightCoordinatorTests: XCTestCase {
         coordinator.setScrollContent(460, for: .dashboard)
         coordinator.setScrollContent(470, for: .dashboard)
         coordinator.setFooter(30, for: .dashboard)
-        XCTAssertEqual(coordinator.target(for: .dashboard), 500)
+        XCTAssertEqual(coordinator.target(for: .dashboard), topBar + 500)
 
         coordinator.setScrollContent(480, for: .dashboard)
         coordinator.setDashboardScrolling(false)
-        XCTAssertEqual(coordinator.target(for: .dashboard), 510)
+        XCTAssertEqual(coordinator.target(for: .dashboard), topBar + 480 + 30)
     }
 }

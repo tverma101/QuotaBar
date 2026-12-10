@@ -28,6 +28,15 @@ struct PooledAccountQuotaView: View {
                 ForEach(windows, id: \.self) { window in
                     windowSection(window)
                 }
+                ForEach(accounts) { account in
+                    if let providerID = account.providerID, let data = account.resetCredits {
+                        VStack(alignment: .leading, spacing: 0) {
+                            AccountNameText(text: "Codex — \(account.name)", font: .caption)
+                                .padding(.leading, WidgetRowView.horizontalInset)
+                            WidgetRowView(data: data, providerID: providerID)
+                        }
+                    }
+                }
                 ForEach(accounts.filter { $0.notice != nil }) { account in
                     if let providerID = account.reauthProviderID, let notice = account.notice {
                         CodexSignInRow(providerID: providerID, accountName: account.name, notice: notice,

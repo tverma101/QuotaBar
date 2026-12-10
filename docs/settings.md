@@ -67,7 +67,7 @@ The default Codex login is detected automatically. **Add Codex Account…** crea
 
 | Setting | Options | What it does |
 |---|---|---|
-| Combine Accounts on Dashboard | On / Off | On (default) shows one Codex card when two or more Codex accounts are connected. Its **Accounts** section has one bar per window (Session, Weekly) split into a colored segment per account, with a numbered row per account below showing its reading and, underneath, its reset time. Accounts that need attention get a **Sign In** or **Retry** button. Reordering moves the combined accounts together. Off gives each account its own card that moves on its own. Menu-bar stars, alerts and history stay per account either way. |
+| Combine Accounts on Dashboard | On / Off | On (default) shows one Codex card when two or more Codex accounts are connected. Its **Accounts** section has one bar per window (Session, Weekly) split into a colored segment per account, with a numbered row per account below showing its reading and, underneath, its reset time. Each enabled Rate Limit Resets row shows that account's credit balance in the Accounts section. Accounts that need attention get a **Sign In** or **Retry** button. Reordering moves the combined accounts together. Off gives each account its own card that moves on its own. Menu-bar stars, alerts and history stay per account either way. |
 | Auto-Use Expiring Resets | Off | Redeem eligible Codex credits five minutes before expiry for verified connected accounts. The Mac must be awake and QuotaBar running; see [auto-use behavior](codex-auto-reset.md). |
 
 ## Privacy

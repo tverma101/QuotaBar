@@ -2,9 +2,11 @@ import SwiftUI
 
 /// Fixed popover navigation chrome. It always reads the destination screen, so both pages mounted
 /// during a slide draw the same bar and only the scrolling content moves.
+///
+/// The three read-only views — Usage (the dashboard), History, and Speed — share one tab bar with a
+/// Settings button; Customize and Settings keep a back/title bar.
 struct PopoverTopBar: View {
-    @Environment(\.colorScheme) private var colorScheme
-
+    @AppStorage(PanelStyleSetting.key) private var panelStyle = PanelStyleSetting.fallback
     let layout: LayoutStore
     let height: CGFloat
     let horizontalPadding: CGFloat
@@ -12,15 +14,17 @@ struct PopoverTopBar: View {
 
     @Binding var isPresentingResetAllConfirm: Bool
 
+    @Namespace private var tabSelection
+
     @ViewBuilder
     var body: some View {
         switch layout.screen {
-        case .dashboard:
-            EmptyView()
+        case .dashboard, .history, .generationSpeed:
+            tabBar
         case .customize:
             if layout.isProviderReorderMode {
                 navigationBar(title: "Reorder Providers", back: customizeBack) {
-                    Button("Done") { customizeBack() }.panelButtonStyle().controlSize(.small)
+                    Button("Done") { customizeBack() }.buttonStyle(.plain)
                 }
             } else if let providerID = layout.customizeProviderID {
                 navigationBar(title: customizeTitle, back: customizeBack) {
@@ -45,22 +49,76 @@ struct PopoverTopBar: View {
             } trailing: {
                 EmptyView()
             }
-        case .history:
-            navigationBar(title: "Usage History") {
-                withAnimation(Motion.modeSwitch) { layout.screen = .dashboard }
-            } trailing: {
-                EmptyView()
-            }
-        case .generationSpeed:
-            navigationBar(
-                title: "Token Speed",
-                titleStyle: AnyShapeStyle(colorScheme == .dark ? Color.white : Color.black)
-            ) {
-                withAnimation(Motion.modeSwitch) { layout.screen = .dashboard }
-            } trailing: {
-                EmptyView()
-            }
         }
+    }
+
+    private static let tabs: [(title: String, screen: PopoverScreen)] = [
+        ("Usage", .dashboard),
+        ("History", .history),
+        ("Speed", .generationSpeed),
+    ]
+
+    private var tabBar: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 2) {
+                ForEach(Self.tabs, id: \.screen) { tab in
+                    tabButton(tab.title, screen: tab.screen)
+                }
+            }
+            .padding(3)
+            .background {
+                panelStyle.shape(cornerRadius: 999)
+                    .fill(panelStyle.isSquare ? panelStyle.trayColor : Theme.insetFill)
+                    .overlay { panelStyle.shape(cornerRadius: 999).strokeBorder(panelStyle.controlLine, lineWidth: 1) }
+            }
+            Spacer(minLength: 8)
+            if layout.screen == .generationSpeed {
+                GenerationSpeedRefreshButton()
+            }
+            settingsButton
+        }
+        .padding(.horizontal, horizontalPadding)
+        .frame(height: height)
+        .frame(maxWidth: .infinity)
+        .panelBar(edge: .top)
+    }
+
+    private func tabButton(_ title: String, screen: PopoverScreen) -> some View {
+        let isSelected = layout.screen == screen
+        return Button {
+            guard !isSelected else { return }
+            withAnimation(Motion.modeSwitch) { layout.screen = screen }
+        } label: {
+            Text(title)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(isSelected ? AnyShapeStyle(panelStyle.trayColor) : AnyShapeStyle(.secondary))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background {
+                    if isSelected {
+                        panelStyle.shape(cornerRadius: 999)
+                            .fill(Color.primary)
+                            .matchedGeometryEffect(id: "selectedTab", in: tabSelection)
+                    }
+                }
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    private var settingsButton: some View {
+        Button {
+            withAnimation(Motion.modeSwitch) { layout.screen = .settings }
+        } label: {
+            Label("Settings", systemImage: "gearshape")
+                .labelStyle(.iconOnly)
+                .frame(width: 16, height: 16)
+        }
+        .panelButtonStyle()
+        .buttonBorderShape(.circle)
+        .controlSize(.large)
+        .accessibilityLabel("Settings")
     }
 
     private var customizeTitle: String {
@@ -77,12 +135,12 @@ struct PopoverTopBar: View {
 
     private func navigationBar<Trailing: View>(
         title: String,
-        titleStyle: AnyShapeStyle = AnyShapeStyle(.primary),
         back: @escaping () -> Void,
         @ViewBuilder trailing: () -> Trailing
     ) -> some View {
         ZStack {
-            AccountNameText(text: title, font: .headline, foregroundStyle: titleStyle)
+            AccountNameText(text: title, font: .headline, foregroundStyle: AnyShapeStyle(.primary))
+                .accessibilityAddTraits(.isHeader)
                 .frame(maxWidth: .infinity)
 
             HStack(spacing: 0) {
@@ -140,5 +198,33 @@ struct PopoverTopBar: View {
         .controlSize(.large)
         .hoverTooltip("Reset All Customization")
         .accessibilityLabel("Reset All Customization")
+    }
+}
+
+/// Rescans Token Speed's timing history (⌘R), showing progress in place of the glyph.
+private struct GenerationSpeedRefreshButton: View {
+    private let store = GenerationSpeedStore.shared
+
+    var body: some View {
+        Button {
+            store.requestRefresh()
+        } label: {
+            ZStack {
+                if store.isLoading {
+                    MotionAwareProgressView(controlSize: .mini)
+                } else {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 13, weight: .semibold))
+                }
+            }
+            .frame(width: 16, height: 16)
+            .contentShape(Rectangle())
+        }
+        .panelButtonStyle()
+        .buttonBorderShape(.circle)
+        .controlSize(.large)
+        .keyboardShortcut("r", modifiers: .command)
+        .disabled(store.isLoading)
+        .accessibilityLabel(store.isLoading ? "Reading Local Timing" : "Refresh Token Speed")
     }
 }

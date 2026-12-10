@@ -18,6 +18,12 @@ final class GenerationSpeedStore {
     private(set) var report: GenerationSpeedReport?
     private(set) var isLoading = false
     private(set) var didFail = false
+    private(set) var refreshRequest = 0
+    var focusedSection: GenerationSpeedReport.Section.ID?
+
+    func requestRefresh() { refreshRequest &+= 1 }
+
+    func focus(_ source: GenerationSpeedSource) { focusedSection = .standard(source) }
 
     private var generation = 0
     private var prefetchTask: Task<Void, Never>?
