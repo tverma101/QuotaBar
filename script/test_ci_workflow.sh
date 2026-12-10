@@ -88,15 +88,24 @@ windows_events = windows_workflow["on"] || windows_workflow[true]
 require_contract(windows_events.dig("push", "tags")&.include?("v*"), "Windows CI must run on release tag pushes")
 require_contract(windows_events.key?("workflow_dispatch"), "Windows CI must support manual dispatch")
 windows_distribution = "github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'"
+windows_route = windows_workflow.dig("jobs", "route")
+windows_job = windows_workflow.dig("jobs", "installer")
+require_contract(windows_route.dig("outputs", "windows") == "${{ steps.changes.outputs.windows }}",
+                 "Windows route job must classify Windows changes")
+require_contract(windows_job["needs"] == "route" &&
+                 windows_job["if"] == "${{ !cancelled() && (needs.route.result != 'success' || needs.route.outputs.windows != 'false') }}",
+                 "installer must run unless routing explicitly selects false")
+require_contract(windows_job["timeout-minutes"] == "${{ (#{windows_distribution}) && 45 || 35 }}",
+                 "Windows CI must bound branch and distribution jobs")
 %w[CARGO_PROFILE_RELEASE_LTO CARGO_PROFILE_RELEASE_CODEGEN_UNITS].zip(%w[thin 1], %w[off 16]).each do |variable, release, ci|
-  value = windows_workflow.dig("jobs", "installer", "env", variable)
+  value = windows_job.dig("env", variable)
   require_contract(value == "${{ (#{windows_distribution}) && '#{release}' || '#{ci}' }}",
                    "Windows release tags and manual installers must use the distribution Rust profile")
 end
 %w[push pull_request].each do |event|
-  paths = windows_events.dig(event, "paths") || []
-  %w[windows/** Rust/quotabar-engine/** .github/workflows/update-feed.yml Sources/QuotaBar/Resources/pricing_litellm_snapshot.json Sources/QuotaBar/Resources/pricing_models_dev_snapshot.json].each do |pattern|
-    require_contract(paths.include?(pattern), "Windows #{event} must include #{pattern}")
+  require_contract(windows_events.dig(event, "branches")&.include?("main"), "Windows #{event} must check main")
+  %w[paths paths-ignore].each do |filter|
+    require_contract(!windows_events.fetch(event).key?(filter), "Windows #{event} must classify the complete diff")
   end
 end
 puts "QuotaBar CI routing and test-suite contracts passed"

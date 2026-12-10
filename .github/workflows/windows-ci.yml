@@ -4,10 +4,8 @@ on:
   push:
     branches: [main]
     tags: ['v*']
-    paths: ['windows/**', 'Rust/quotabar-engine/**', 'Sources/QuotaBar/Resources/pricing_litellm_snapshot.json', 'Sources/QuotaBar/Resources/pricing_models_dev_snapshot.json', '.github/workflows/windows-ci.yml', '.github/workflows/update-feed.yml']
   pull_request:
     branches: [main]
-    paths: ['windows/**', 'Rust/quotabar-engine/**', 'Sources/QuotaBar/Resources/pricing_litellm_snapshot.json', 'Sources/QuotaBar/Resources/pricing_models_dev_snapshot.json', '.github/workflows/windows-ci.yml', '.github/workflows/update-feed.yml']
   workflow_dispatch:
     inputs:
       qa_version:
@@ -23,10 +21,39 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  route:
+    name: Classify Windows Changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      windows: ${{ steps.changes.outputs.windows }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Select Windows CI
+        id: changes
+        env:
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch || "$GITHUB_REF_TYPE" == tag ]]; then
+            windows=true
+          else
+            base="$PUSH_BEFORE"
+            if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+              base=HEAD^1
+            fi
+            windows="$(bash script/ci_needs_windows.sh "$base")"
+          fi
+          printf 'windows=%s\n' "$windows" >> "$GITHUB_OUTPUT"
+
   installer:
     name: Test and Build Windows Installer
+    needs: route
+    if: ${{ !cancelled() && (needs.route.result != 'success' || needs.route.outputs.windows != 'false') }}
     runs-on: windows-2022
-    timeout-minutes: 45
+    timeout-minutes: ${{ (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 45 || 35 }}
     env:
       # Keep manual QA and tagged installers on the distribution profile.
       CARGO_PROFILE_RELEASE_LTO: ${{ (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'thin' || 'off' }}
@@ -62,6 +89,7 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Test Frontend and Providers
+        timeout-minutes: 5
         run: bun run test
 
       - name: Test Native CLI and Provider Runtime
@@ -139,6 +167,7 @@ jobs:
 
       - name: Smoke-test Installation and Bundled CLI
         shell: pwsh
+        timeout-minutes: 5
         env:
           QA_VERSION: ${{ inputs.qa_version }}
         run: |
