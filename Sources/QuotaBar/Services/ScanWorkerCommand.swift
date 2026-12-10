@@ -24,13 +24,14 @@ public enum ScanWorkerCommand {
     struct Options: Equatable, Sendable {
         struct InvalidArguments: LocalizedError {
             var errorDescription: String? {
-                "Usage: QuotaBar --scan-worker --providers <id[,id...]> [--scope local-accounting|panel-accounting] [--paced] [--return-only] [--skip-model-catalog-refresh]"
+                "Usage: QuotaBar --scan-worker --providers <id[,id...]> [--scope local-accounting|panel-accounting] [--paced] [--return-only] [--stream-results] [--skip-model-catalog-refresh]"
             }
         }
         var providerIDs: [String] = []
         var scope: ProviderRefreshContext.Scope = .panelAccounting
         var paced = false
         var returnOnly = false
+        var streamResults = false
         var skipModelCatalogRefresh = false
 
         static func parse(_ arguments: [String]) throws -> Options {
@@ -45,6 +46,8 @@ public enum ScanWorkerCommand {
                     options.paced = true
                 case "--return-only":
                     options.returnOnly = true
+                case "--stream-results":
+                    options.streamResults = true
                 case "--skip-model-catalog-refresh":
                     options.skipModelCatalogRefresh = true
                 case "--providers":
@@ -68,7 +71,8 @@ public enum ScanWorkerCommand {
                 }
                 index += 1
             }
-            guard !options.providerIDs.isEmpty else { throw InvalidArguments() }
+            guard !options.providerIDs.isEmpty, !options.streamResults || options.returnOnly
+            else { throw InvalidArguments() }
             return options
         }
     }
@@ -155,13 +159,22 @@ public enum ScanWorkerCommand {
             let knownIDs = Set(assembly.registry.providers.map(\.id))
             let unavailableIDs = options.providerIDs.filter { !knownIDs.contains($0) }
             options.providerIDs.removeAll { !knownIDs.contains($0) }
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            var outputError: (any Error)?
+            let publish: ((Response) -> Void)? = options.streamResults ? { member in
+                guard outputError == nil else { return }
+                do { try writeResponse(member, encoder: encoder) }
+                catch { outputError = error }
+            } : nil
             var response: Response
             if options.returnOnly {
                 response = await Self.collectUnpublishedSnapshots(
                     options: options,
                     providers: assembly.providers,
                     batchDeadline: batchDeadline,
-                    defaultIdentityKey: { await assembly.providerIdentityKey(for: $0) }
+                    defaultIdentityKey: { await assembly.providerIdentityKey(for: $0) },
+                    publish: publish
                 )
             } else {
                 let cache = ProviderSnapshotCache(userDefaults: defaults, allowsPersistedFreshness: true)
@@ -230,6 +243,7 @@ public enum ScanWorkerCommand {
             for providerID in unavailableIDs {
                 response.errors[providerID] = "Unknown provider: \(providerID)"
             }
+            if let outputError { throw outputError }
             // A one-shot process has no run loop to outlive the scan caches' debounced writes;
             // drain them before the results (and their cache inputs) are reported.
             await PersistentJSONLScanCaches.flushPendingWrites()
@@ -245,17 +259,19 @@ public enum ScanWorkerCommand {
                 maxSeconds: 30,
                 joinOnly: options.skipModelCatalogRefresh
             )
-            let encoder = JSONEncoder()
-            encoder.dateEncodingStrategy = .iso8601
-            let data = try encoder.encode(response)
-            FileHandle.standardOutput.write(data)
-            FileHandle.standardOutput.write(Data("\n".utf8))
+            try writeResponse(response, encoder: encoder)
             return 0
         } catch {
             FileHandle.standardError.write(Data("quotabar: \(error.localizedDescription)\n".utf8))
             if error is Options.InvalidArguments { return 2 }
             return 4
         }
+    }
+
+    private static func writeResponse(_ response: Response, encoder: JSONEncoder) throws {
+        var data = try encoder.encode(response)
+        data.append(0x0A)
+        try FileHandle.standardOutput.write(contentsOf: data)
     }
 
     /// The calling store already owns the refresh order. Do not open a second snapshot transaction
@@ -281,7 +297,8 @@ public enum ScanWorkerCommand {
         options: Options,
         providers: [ProviderRuntime],
         batchDeadline: ContinuousClock.Instant? = nil,
-        defaultIdentityKey: (String) async -> String?
+        defaultIdentityKey: (String) async -> String?,
+        publish: ((Response) -> Void)? = nil
     ) async -> Response {
         let byID = Dictionary(uniqueKeysWithValues: providers.map { ($0.provider.id, $0) })
         var response = Response(schema: schemaName, snapshots: [:], errors: [:], identityKeys: [:])
@@ -292,20 +309,31 @@ public enum ScanWorkerCommand {
         }
         let light = orderedProviders.filter { !isHeavy($0) }
         let heavy = orderedProviders.filter { isHeavy($0) }
+        // Cursor's history export waits for the remote CSV. Let local history publish first.
+        let localHeavy = heavy.filter { $0.provider.id != "cursor" }
+        let exportHeavy = heavy.filter { $0.provider.id == "cursor" }
         func record(_ result: (String, ProviderSnapshot?, String?)) async {
             let (id, snapshot, identity) = result
+            var member = Response(schema: schemaName, snapshots: [:], errors: [:], identityKeys: [:])
             if let snapshot {
-                response.snapshots[id] = snapshot
+                member.snapshots[id] = snapshot
                 // Antigravity history is machine-local; a fold cannot resolve the quota account.
                 if id != "antigravity" {
                     if let identity {
-                        response.identityKeys[id] = identity
+                        member.identityKeys[id] = identity
                     } else {
-                        response.identityKeys[id] = await defaultIdentityKey(id)
+                        member.identityKeys[id] = await defaultIdentityKey(id)
                     }
                 }
             } else {
-                response.errors[id] = "Accounting refresh timed out"
+                member.errors[id] = "Accounting refresh timed out"
+            }
+            if let publish {
+                publish(member)
+            } else {
+                response.snapshots[id] = member.snapshots[id]
+                response.identityKeys[id] = member.identityKeys[id]
+                response.errors[id] = member.errors[id]
             }
         }
 
@@ -325,7 +353,7 @@ public enum ScanWorkerCommand {
                 for await result in group { await record(result) }
             }
         }
-        for provider in heavy {
+        for provider in localHeavy + exportHeavy {
             guard !Task.isCancelled else { break }
             await record(await fold(provider, options: options, batchDeadline: batchDeadline))
         }

@@ -26,6 +26,15 @@ protocol ProcessRunning: Sendable {
         standardInput: Data?,
         timeout: TimeInterval
     ) throws -> ProcessResult
+
+    /// Delivers complete stdout lines as they arrive. Stderr still belongs to the process result.
+    func run(
+        executable: String,
+        arguments: [String],
+        environment: [String: String],
+        timeout: TimeInterval,
+        onStdoutLine: @escaping @Sendable (Data) -> Void
+    ) throws -> ProcessResult
 }
 
 extension ProcessRunning {
@@ -45,6 +54,20 @@ extension ProcessRunning {
             environment: environment,
             timeout: timeout
         )
+    }
+
+    func run(
+        executable: String,
+        arguments: [String],
+        environment: [String: String],
+        timeout: TimeInterval,
+        onStdoutLine: @escaping @Sendable (Data) -> Void
+    ) throws -> ProcessResult {
+        let result = try run(executable: executable, arguments: arguments, environment: environment, timeout: timeout)
+        for line in result.stdout.utf8.split(separator: 0x0A) {
+            onStdoutLine(Data(line))
+        }
+        return result
     }
 }
 
@@ -70,6 +93,33 @@ struct SystemProcessRunner: ProcessRunning {
         environment: [String: String],
         standardInput: Data?,
         timeout: TimeInterval
+    ) throws -> ProcessResult {
+        try run(
+            executable: executable, arguments: arguments, environment: environment,
+            standardInput: standardInput, timeout: timeout, onStdoutLine: nil
+        )
+    }
+
+    func run(
+        executable: String,
+        arguments: [String],
+        environment: [String: String],
+        timeout: TimeInterval,
+        onStdoutLine: @escaping @Sendable (Data) -> Void
+    ) throws -> ProcessResult {
+        try run(
+            executable: executable, arguments: arguments, environment: environment,
+            standardInput: nil, timeout: timeout, onStdoutLine: onStdoutLine
+        )
+    }
+
+    private func run(
+        executable: String,
+        arguments: [String],
+        environment: [String: String],
+        standardInput: Data?,
+        timeout: TimeInterval,
+        onStdoutLine: (@Sendable (Data) -> Void)?
     ) throws -> ProcessResult {
         let process = Process()
         if executable.hasPrefix("/") {
@@ -99,7 +149,11 @@ struct SystemProcessRunner: ProcessRunning {
         // timeout below — reading only after exit deadlocks. (`ps -ax -o command=` alone is ~240KB.)
         let output = SubprocessOutput()
         let drained = DispatchGroup()
-        drain(stdoutPipe.fileHandleForReading, into: output, isStdout: true, group: drained)
+        if let onStdoutLine {
+            drainLines(stdoutPipe.fileHandleForReading, group: drained, consume: onStdoutLine)
+        } else {
+            drain(stdoutPipe.fileHandleForReading, into: output, isStdout: true, group: drained)
+        }
         drain(stderrPipe.fileHandleForReading, into: output, isStdout: false, group: drained)
 
         // Register before `run()` so an instantly-exiting child can't race the waiter. Check task
@@ -165,6 +219,35 @@ struct SystemProcessRunner: ProcessRunning {
             let data = box.handle.readDataToEndOfFile()
             if isStdout { output.setStdout(data) } else { output.setStderr(data) }
             group.leave()
+        }
+    }
+
+    private func drainLines(
+        _ handle: FileHandle, group: DispatchGroup, consume: @escaping @Sendable (Data) -> Void
+    ) {
+        let box = FileHandleBox(handle)
+        group.enter()
+        DispatchQueue.global(qos: .utility).async {
+            defer { group.leave() }
+            let descriptor = box.handle.fileDescriptor
+            var line = Data()
+            var buffer = [UInt8](repeating: 0, count: 64 * 1_024)
+            // FileHandle can wait to fill a requested read on a pipe. A single read syscall
+            // passes short writes through immediately, even if the worker remains busy.
+            while true {
+                let count = buffer.withUnsafeMutableBytes { Darwin.read(descriptor, $0.baseAddress, $0.count) }
+                if count < 0 && errno == EINTR { continue }
+                guard count > 0 else { break }
+                var start = 0
+                for newline in 0..<count where buffer[newline] == 0x0A {
+                    line.append(contentsOf: buffer[start..<newline])
+                    consume(line)
+                    line.removeAll(keepingCapacity: true)
+                    start = newline + 1
+                }
+                line.append(contentsOf: buffer[start..<count])
+            }
+            if !line.isEmpty { consume(line) }
         }
     }
 

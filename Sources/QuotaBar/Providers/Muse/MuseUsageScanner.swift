@@ -118,13 +118,11 @@ actor MuseUsageScanner {
         var files: [JSONLScanning.DiscoveredFile] = []
         for root in roots {
             guard !Task.isCancelled,
-                  let rootFiles = JSONLScanning.jsonlFilesIfComplete(under: root)
+                  let rootFiles = JSONLScanning.jsonlFilesIfComplete(under: root, named: "session.jsonl")
             else { return nil }
             files.append(contentsOf: rootFiles)
         }
-        return files
-            .filter { $0.path.hasSuffix("/session.jsonl") }
-            .sorted { $0.path < $1.path }
+        return files.sorted { $0.path < $1.path }
     }
 
     /// Streaming parser — a large session file never becomes one giant Data allocation.

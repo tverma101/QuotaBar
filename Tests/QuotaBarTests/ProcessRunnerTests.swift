@@ -24,6 +24,21 @@ final class ProcessRunnerTests: XCTestCase {
         XCTAssertEqual(result.stdout.trimmingCharacters(in: .whitespacesAndNewlines), "hello")
     }
 
+    func testStreamingStdoutDeliversAShortLineBeforeProcessExit() throws {
+        let gate = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: gate) }
+        let result = try SystemProcessRunner().run(
+            executable: "/bin/sh",
+            arguments: ["-c", "printf 'fi'; printf 'rst\\n'; while [ ! -f \"$1\" ]; do sleep 0.02; done", "test", gate.path],
+            environment: [:],
+            timeout: 4,
+            onStdoutLine: { line in
+                if line == Data("first".utf8) { try? Data().write(to: gate) }
+            }
+        )
+        XCTAssertTrue(result.succeeded)
+    }
+
     func testCancellationStopsLongRunningSubprocessPromptly() async throws {
         let startedAt = Date()
         let task = Task.detached {

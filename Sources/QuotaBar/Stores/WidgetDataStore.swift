@@ -703,6 +703,9 @@ final class WidgetDataStore {
         }
         let start = monotonicNow()
         AppLog.info(.refresh, "batch start (\(providerIDs.count) providers, force=\(force), scope=\(Self.batchScopeLabel(ProviderRefreshContext.scope)))")
+        let startingHistoryRevision = localHistoryRevision
+        var outcomes: [String: RefreshOutcome] = [:]
+        outcomes.reserveCapacity(providerIDs.count)
         // One engine batch folds the whole provider set, so shared pricing/cache state and batch
         // scheduling are paid once per pass instead of once per provider. Providers the batch
         // can't cover fall back to their ordinary Rust-backed runtime inside performRefresh,
@@ -731,6 +734,40 @@ final class WidgetDataStore {
                 endRunningRefresh(batchID, providerID: id)
                 emitReadyDeferredRefreshes(for: id)
             }
+        }
+        func startProviderRefresh(
+            _ providerID: String, snapshot: ProviderSnapshot?, identityKey: String?
+        ) -> (String, UUID, Task<RefreshOutcome, Never>) {
+            let taskID = UUID()
+            let requestGeneration = requestGenerations[providerID, default: 0]
+            let refreshOrder = snapshot == nil ? nil : prefetchedFoldOrders[providerID]
+            let requestOrder = snapshot == nil ? nil : prefetchedFoldRequestOrders[providerID]
+            let task = Task { @MainActor [weak self] in
+                guard let self else { return RefreshOutcome.skipped }
+                // Release the reservation on the same actor turn as the real refresh admission.
+                // This preserves the pre-spawn order while the child continues with sibling cards.
+                if foldReservations.remove(providerID) != nil {
+                    self.endRunningRefresh(batchID, providerID: providerID)
+                }
+                return await self.performRefresh(
+                    providerID: providerID,
+                    taskID: taskID,
+                    requestGeneration: requestGeneration,
+                    force: force,
+                    bypassSnapshotCache: bypassSnapshotCache,
+                    notifyHistoryChange: false,
+                    bypassFailureBackoff: bypassFailureBackoff,
+                    prefetchedFoldSnapshot: snapshot,
+                    prefetchedFoldIdentityKey: identityKey,
+                    prefetchedRefreshOrder: refreshOrder,
+                    prefetchedFoldRequestOrder: requestOrder
+                )
+            }
+            registerProviderRefreshTask(
+                task, id: taskID, providerID: providerID,
+                scope: ProviderRefreshContext.scope, batchID: batchID
+            )
+            return (providerID, taskID, task)
         }
         if ProviderRefreshContext.scope.suppressesLiveQuota, !providerIDs.isEmpty {
             let foldProviders = providerIDs.reduce(into: [String: Provider]()) { partial, id in
@@ -779,25 +816,25 @@ final class WidgetDataStore {
                     providers: staleProviders,
                     engineConfigs: engineConfigs,
                     paced: ProviderRefreshContext.accountingCPUThrottleEnabled
-                )
+                ) { providerID, snapshot, identityKey in
+                    guard !Task.isCancelled, outcomes[providerID] == nil else { return }
+                    let (_, taskID, task) = startProviderRefresh(
+                        providerID, snapshot: snapshot, identityKey: identityKey
+                    )
+                    outcomes[providerID] = await task.value
+                    unregisterProviderRefreshTask(taskID, providerID: providerID)
+                }
                 prefetchedFoldSnapshots = fetched.snapshots
                 prefetchedFoldIdentityKeys = fetched.identityKeys
                 AppLog.info(
                     .refresh,
                     "batched scan worker folded \(fetched.snapshots.count)/\(staleIDs.count) stale providers (of \(foldProviders.count) enabled)"
                 )
-                // Reservations deliberately stay in place: each member's chunk task releases its
-                // own before performRefresh, and the batch defer above covers members that never
-                // get scheduled. Nothing is re-emitted here — deferred requests resume when the
-                // provider's last real scope ends, not when the child process exits.
             }
         }
-        let startingHistoryRevision = localHistoryRevision
         var concurrency = max(1, maxConcurrentProviders ?? providerIDs.count)
-        var outcomes: [String: RefreshOutcome] = [:]
-        outcomes.reserveCapacity(providerIDs.count)
         var attemptedLiveQuota = false
-        var pendingProviderIDs = providerIDs
+        var pendingProviderIDs = providerIDs.filter { outcomes[$0] == nil }
         while !pendingProviderIDs.isEmpty {
             guard !Task.isCancelled else { break }
             // Re-check the budget before every chunk, not just once per pass. The per-provider unload
@@ -833,38 +870,11 @@ final class WidgetDataStore {
                 chunk.append(providerID)
             }
             let tasks = chunk.map { providerID in
-                let taskID = UUID()
-                let requestGeneration = requestGenerations[providerID, default: 0]
-                let task = Task { @MainActor [weak self] in
-                    guard let self else { return RefreshOutcome.skipped }
-                    // Release this member's fold reservation before its own pass registers:
-                    // performRefresh's in-flight gate must see the scopes that can actually
-                    // conflict, not the batch's stand-in for the engine window.
-                    self.endRunningRefresh(batchID, providerID: providerID)
-                    return await self.performRefresh(
-                        providerID: providerID,
-                        taskID: taskID,
-                        requestGeneration: requestGeneration,
-                        force: force,
-                        bypassSnapshotCache: bypassSnapshotCache,
-                        notifyHistoryChange: false,
-                        bypassFailureBackoff: bypassFailureBackoff,
-                        prefetchedFoldSnapshot: prefetchedFoldSnapshots[providerID],
-                        prefetchedFoldIdentityKey: prefetchedFoldIdentityKeys[providerID],
-                        prefetchedRefreshOrder: prefetchedFoldSnapshots[providerID] == nil
-                            ? nil : prefetchedFoldOrders[providerID],
-                        prefetchedFoldRequestOrder: prefetchedFoldSnapshots[providerID] == nil
-                            ? nil : prefetchedFoldRequestOrders[providerID]
-                    )
-                }
-                registerProviderRefreshTask(
-                    task,
-                    id: taskID,
-                    providerID: providerID,
-                    scope: ProviderRefreshContext.scope,
-                    batchID: batchID
+                startProviderRefresh(
+                    providerID,
+                    snapshot: prefetchedFoldSnapshots[providerID],
+                    identityKey: prefetchedFoldIdentityKeys[providerID]
                 )
-                return (providerID, taskID, task)
             }
             for (providerID, taskID, task) in tasks {
                 let outcome = await task.value

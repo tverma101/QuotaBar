@@ -27,9 +27,11 @@ final class EngineFoldBatchClient {
 
     private let executeBatch: BatchExecutor
     private let usesScanWorker: Bool
+    private let scanWorker: ScanWorkerClient
 
-    init(batchExecutor: BatchExecutor? = nil) {
+    init(batchExecutor: BatchExecutor? = nil, scanWorker: ScanWorkerClient = .shared) {
         self.usesScanWorker = batchExecutor == nil
+        self.scanWorker = scanWorker
         self.executeBatch = batchExecutor ?? { items, scope, paced in
             try await RustEngine.refreshBatch(
                 items: items,
@@ -53,7 +55,8 @@ final class EngineFoldBatchClient {
     func fetchFoldSnapshots(
         providers: [String: Provider],
         engineConfigs: [String: EngineProviderConfig] = [:],
-        paced: Bool
+        paced: Bool,
+        onSnapshot: @MainActor (String, ProviderSnapshot, String?) async -> Void = { _, _, _ in }
     ) async -> FoldBatchResult {
         var result = FoldBatchResult()
         guard !Task.isCancelled, !providers.isEmpty else { return result }
@@ -64,7 +67,9 @@ final class EngineFoldBatchClient {
         // A test-injected executor still exercises the Rust-batch plumbing below; production never
         // pays scan allocations in this process.
         if usesScanWorker {
-            let fetched = await ScanWorkerClient.shared.fetchFoldSnapshots(providers: providers, paced: paced)
+            let fetched = await scanWorker.fetchFoldSnapshots(
+                providers: providers, paced: paced, onSnapshot: onSnapshot
+            )
             return FoldBatchResult(snapshots: fetched.snapshots, identityKeys: fetched.identityKeys)
         }
         let items = providers.keys.sorted().map { id in
