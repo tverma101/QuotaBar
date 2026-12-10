@@ -20,7 +20,7 @@ Pull requests whose entire diff is documentation, Markdown, Windows code, or the
 
 macOS CI reuses compiled Rust dependencies from successful `main` runs. The Rust core and engine share one workspace lockfile, and CI builds each public and private configuration in its own directory. Standard CI keeps Rust optimization enabled with a faster link profile and generates Swift line tables for crash locations. Select **performance** on a manual CI run to measure synthetic accounting with the production Rust profile. The existing benchmark branch uses the same profile.
 
-`bun run test` in `windows/` runs both test projects. App tests use jsdom, and provider and script tests use Node without browser setup. Both projects contribute to `bun run test:coverage`. Windows CI tests the frontend, native app, CLI, and provider runtime, then smoke-tests the installer. Branch jobs use the faster optimized Rust profile and a 35-minute job limit. Release tags and manual installer runs use the distribution profile and a 45-minute limit.
+`bun run test` in `windows/` runs both test projects. App tests use jsdom, and provider and script tests use Node without browser setup. Both projects contribute to `bun run test:coverage`. Windows CI tests the frontend, native app, CLI, and provider runtime, then smoke-tests the installer. Branch jobs and quick update builds use the faster optimized Rust profile and a 35-minute job limit. Release tags and manual QA runs use the distribution profile and a 45-minute limit.
 
 ## Headless panel tests
 

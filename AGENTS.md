@@ -15,16 +15,17 @@ AGENTS.md is the source of truth for agent instructions in this repository. CLAU
 
 ## Releases
 
-There is no release automation. `main` is the development line; releases are built and installed by
-hand with `./script/build_and_run.sh build`.
+`main` is the development line. macOS releases are built and installed by hand with
+`./script/build_and_run.sh build`. Windows builds and feed publication use GitHub Actions.
 
 ### Guardrails (do not break)
 - **Never increase the version number on your own initiative — ask for explicit approval first.**
   Versions continue upstream's `0.7.x` line so the two codebases stay comparable.
-- **Updates come only from QuotaBar's own GitHub releases.** Never point either app at upstream's
+- **Updates come only from QuotaBar's own GitHub repository.** Never point either app at upstream's
   update feed.
   - Windows uses the Tauri updater. It reads `windows/latest.json` on the `update-feed` branch, which
-    the **Update Feed** workflow writes when a release is published.
+    **Update Feed** writes for GitHub releases and **Windows CI** writes for manually dispatched,
+    owner-approved beta updates from `main`.
   - The updater verifies installers against the public key in `windows/src-tauri/tauri.conf.json`. Do
     not change that key: installed apps would stop updating.
   - The macOS app has no auto-update path. No signed DMG is published yet. A future Sparkle updater
