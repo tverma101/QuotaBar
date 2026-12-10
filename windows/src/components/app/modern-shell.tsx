@@ -20,6 +20,7 @@ import { useModernPanel } from "@/hooks/app/use-modern-panel"
 import { countdownTickerIntervalMs, useNowTicker } from "@/hooks/use-now-ticker"
 import { metricId } from "@/lib/metric-id"
 import { isMetricOnDemand } from "@/lib/metric-display"
+import { isBoundedManifestLine } from "@/lib/metric-registry"
 import { getProviderInstanceMeta, type UILayout } from "@/lib/settings"
 import { cn } from "@/lib/utils"
 import { useAppPreferencesStore } from "@/stores/app-preferences-store"
@@ -152,8 +153,13 @@ export function ModernShell({
   const providerMetrics = useCallback(
     (pluginId: string): CustomizeMetric[] => {
       const meta = getProviderInstanceMeta(pluginId, pluginSettings, pluginsMeta)
-      const live = descriptors.filter((d) => d.pluginId === pluginId).map((d) => ({ id: d.id, lineLabel: d.lineLabel }))
-      const items = live.length > 0 ? live : (meta?.lines ?? []).map((l) => ({ id: metricId(pluginId, l.label), lineLabel: l.label }))
+      const live = descriptors.filter((d) => d.pluginId === pluginId)
+        .map((d) => ({ id: d.id, lineLabel: d.lineLabel, bounded: d.bounded }))
+      const items = live.length > 0 ? live : (meta?.lines ?? []).map((line) => ({
+        id: metricId(pluginId, line.label),
+        lineLabel: line.label,
+        bounded: isBoundedManifestLine(line),
+      }))
       const rank = new Map((layoutActions.metricOrderByProvider[pluginId] ?? []).map((id, i) => [id, i]))
       items.sort((a, b) => (rank.get(a.id) ?? 999) - (rank.get(b.id) ?? 999))
       const enabled = !pluginSettings?.disabled.includes(pluginId)
@@ -164,6 +170,7 @@ export function ModernShell({
       const base = meta?.baseProviderId ?? pluginId
       return items.map((item) => ({
         ...item,
+        pinnable: enabled && item.bounded,
         placed: placed.has(item.id),
         onDemand: isMetricOnDemand(item.id, base, item.lineLabel, layoutActions.onDemandOverrides),
       }))

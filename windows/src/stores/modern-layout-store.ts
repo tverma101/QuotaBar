@@ -5,7 +5,6 @@ import {
   EMPTY_MODERN_LAYOUT,
   MAX_PINS_PER_PROVIDER,
   canPinMetric,
-  pinnedIdsFromTrayLines,
   placedIdsFromPluginSettings,
   providerOrderFromPluginSettings,
   type ModernLayoutState,
@@ -36,7 +35,6 @@ type ModernLayoutStore = ModernLayoutState & {
   applyTrayReadout: (pluginId: string, lineLabel: string) => void
   setPinnedOrder: (order: string[]) => void
   syncDescriptors: (descriptors: MetricDescriptor[]) => void
-  syncPinsFromTrayLines: (trayLines: Record<string, string[]> | undefined, descriptors: MetricDescriptor[]) => void
   clearPinNotice: () => void
   persist: () => Promise<void>
 }
@@ -227,25 +225,6 @@ export const useModernLayoutStore = create<ModernLayoutStore>((set, get) => ({
     void get().persist()
   },
 
-  syncPinsFromTrayLines: (trayLines: Record<string, string[]> | undefined, descriptors: MetricDescriptor[]) => {
-    const current = get()
-    if (!current.initialized || !trayLines || Object.keys(trayLines).length === 0) return
-
-    // Pins and tray focus are user-chosen in Modern (and by applyTrayReadout).
-    // Rebuilding from trayLines would drop customized pins and overwrite the
-    // provider the tray-readout dialog just applied (fromTray[0] is map order).
-    if (current.pinnedMetricIds.length > 0) return
-
-    const fromTray = filterKnown(pinnedIdsFromTrayLines(trayLines), descriptors)
-    if (fromTray.length === 0) return
-
-    set({
-      pinnedMetricIds: fromTray,
-      trayFocusProviderId: parseMetricId(fromTray[0])?.pluginId ?? current.trayFocusProviderId,
-    })
-    void get().persist()
-  },
-
   togglePin: (metricIdValue) => {
     const parsed = parseMetricId(metricIdValue)
     const s = get()
@@ -254,7 +233,8 @@ export const useModernLayoutStore = create<ModernLayoutStore>((set, get) => ({
     if (idx >= 0) {
       pinned.splice(idx, 1)
       const nextFocus =
-        s.trayFocusProviderId === parsed?.pluginId && pinned.length > 0
+        s.trayFocusProviderId === parsed?.pluginId && pinned.length > 0 &&
+        !pinned.some((id) => parseMetricId(id)?.pluginId === parsed?.pluginId)
           ? (parseMetricId(pinned[0])?.pluginId ?? null)
           : s.trayFocusProviderId
       set({ pinnedMetricIds: pinned, pinLimitNotice: null, trayFocusProviderId: nextFocus })
@@ -262,7 +242,7 @@ export const useModernLayoutStore = create<ModernLayoutStore>((set, get) => ({
       return true
     }
     if (!canPinMetric(pinned, metricIdValue)) {
-      set({ pinLimitNotice: "Up to 2 pins per provider" })
+      set({ pinLimitNotice: `Up to ${MAX_PINS_PER_PROVIDER} pins per provider` })
       return false
     }
     pinned.push(metricIdValue)
@@ -275,7 +255,9 @@ export const useModernLayoutStore = create<ModernLayoutStore>((set, get) => ({
     return true
   },
 
-  clearPinNotice: () => set({ pinLimitNotice: null }),
+  clearPinNotice: () => {
+    if (get().pinLimitNotice !== null) set({ pinLimitNotice: null })
+  },
 
   persist: async () => {
     const {

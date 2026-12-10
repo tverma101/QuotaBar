@@ -130,6 +130,10 @@ format; **Tray** contains tray-icon style and pinned readout behavior. New profi
 saved layout choices carry forward. Usage alerts use the selected metric and label for each
 configured provider account.
 
+In Modern, open **Options → Customize** and choose a provider. Select the star next to a quota
+meter to pin it to the tray. You can pin up to two meters per provider. With no pins, QuotaBar
+chooses tray readings automatically. The visibility switch controls the dashboard row separately.
+
 Windows has no iCloud Sync equivalent. Its screen-share control uses the Windows capture-exclusion API:
 the QuotaBar window is blank in supported shares/recordings/screenshots, while the OS-owned tray icon
 remains visible. Account identity display, Codex account enrollment, notification behavior, and

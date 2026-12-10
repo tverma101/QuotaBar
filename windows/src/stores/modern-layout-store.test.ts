@@ -72,24 +72,14 @@ describe("modern-layout-store tray readout", () => {
     expect(state.pinnedMetricIds).toEqual([claudeWeekly, claudeSession, cursorCredits])
   })
 
-  it("syncPinsFromTrayLines does not overwrite pins or focus after init", () => {
-    useModernLayoutStore.getState().applyTrayReadout("antigravity", "Weekly")
-    useModernLayoutStore.getState().syncPinsFromTrayLines(
-      {
-        claude: ["Session", "Weekly"],
-        antigravity: ["Weekly"],
-      },
-      descriptors,
-    )
-    const state = useModernLayoutStore.getState()
-    expect(state.trayFocusProviderId).toBe("antigravity")
-    expect(state.pinnedMetricIds[0]).toBe(antigravityWeekly)
-    expect(state.pinnedMetricIds).toEqual([
-      antigravityWeekly,
-      claudeSession,
-      cursorCredits,
-    ])
-    expect(state.pinnedMetricIds).not.toContain(claudeWeekly)
+  it("keeps the focused provider when removing one of its two pins", () => {
+    useModernLayoutStore.setState({ pinnedMetricIds: [cursorCredits, claudeSession, claudeWeekly] })
+    useModernLayoutStore.getState().togglePin(claudeSession)
+    expect(useModernLayoutStore.getState().pinnedMetricIds).toEqual([cursorCredits, claudeWeekly])
+    expect(useModernLayoutStore.getState().trayFocusProviderId).toBe("claude")
+
+    useModernLayoutStore.getState().togglePin(claudeWeekly)
+    expect(useModernLayoutStore.getState().trayFocusProviderId).toBe("cursor")
   })
 })
 
