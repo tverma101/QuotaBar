@@ -208,51 +208,11 @@ extension ReviewScreenshotTests {
         }
     }
 
-    func testTokensHeadlineOpensTheDedicatedSpeedScreen() async throws {
-        _ = NSApplication.shared
-        try XCTSkipIf(NSScreen.screens.isEmpty, "The click requires a WindowServer session.")
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "quotabar.review.\(UUID().uuidString)"))
-        defaults.set(TotalSpendMetric.tokens.rawValue, forKey: TotalSpendSetting.metricKey)
-        let registry = WidgetRegistry(providers: [], descriptors: [])
-        let layout = LayoutStore(registry: registry, defaults: defaults, storageKey: "review.tokens")
-        let store = WidgetDataStore(registry: registry, providers: [], defaults: defaults)
-        let host = NSHostingView(rootView: TotalSpendCard()
-            .environment(layout)
-            .environment(store)
-            .defaultAppStorage(defaults)
-            .frame(width: 292)
-            .padding(14))
-        let size = host.fittingSize
-        let panel = NSPanel(
-            contentRect: .init(origin: CGPoint(x: -10_000, y: -10_000), size: size),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        panel.contentView = host
-        panel.alphaValue = 0
-        panel.orderFrontRegardless()
-        defer { panel.orderOut(nil) }
-        host.layoutSubtreeIfNeeded()
-        try await Task.sleep(for: .milliseconds(120))
-        XCTAssertEqual(layout.screen, .dashboard)
-
-        for type: NSEvent.EventType in [.leftMouseDown, .leftMouseUp] {
-            let click = try XCTUnwrap(NSEvent.mouseEvent(
-                with: type,
-                location: CGPoint(x: 32, y: size.height - 24),
-                modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: panel.windowNumber,
-                context: nil,
-                eventNumber: 0,
-                clickCount: 1,
-                pressure: type == .leftMouseDown ? 1 : 0
-            ))
-            panel.sendEvent(click)
+    func testSpendMenuKeepsMetricSelectionOnUsage() {
+        for metric in TotalSpendMetric.allCases {
+            XCTAssertNil(TotalSpendMenuChoice.metric(metric).destination)
         }
-        try await Task.sleep(for: .milliseconds(120))
-        XCTAssertEqual(layout.screen, .generationSpeed)
+        XCTAssertEqual(TotalSpendMenuChoice.tokenSpeed.destination, .generationSpeed)
     }
 
     func testPeriodEditorRendersForReview() throws {

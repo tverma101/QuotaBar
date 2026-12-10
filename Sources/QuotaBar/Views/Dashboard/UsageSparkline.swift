@@ -12,6 +12,8 @@ struct UsageSparkline: View {
     private let points: [MetricChartPoint]
 
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
+    /// Tokens (`#`) or API-rate dollars (`$`); one app-wide choice so every trend row compares alike.
+    @AppStorage(UsageTrendUnit.key) private var unit = UsageTrendUnit.tokens
     @Environment(\.reduceAnimations) private var reduceAnimations
     @State private var hover = HoverPopoverState()
 
@@ -26,12 +28,28 @@ struct UsageSparkline: View {
         self.points = data.chartPoints
     }
 
+    /// Whether any day carries a price — without one the `$` side would be an empty chart, so the
+    /// switch is hidden and the row keeps showing tokens.
+    private var canShowCost: Bool { points.contains { ($0.costUSD ?? 0) > 0 } }
+    private var showsCost: Bool { unit == .cost && canShowCost }
+    /// The points the bars, popover, and accessibility label draw for the current unit.
+    private var shown: [MetricChartPoint] { showsCost ? points.map(\.asCostPoint) : points }
+    private var shownNote: String? {
+        guard showsCost else { return data.chartNote }
+        let rates = "Daily Cost Can Include Estimates. Not a Bill."
+        guard let note = data.chartNote, !note.isEmpty else { return rates }
+        return "\(rates) \(note)"
+    }
+
     var body: some View {
         HStack(spacing: 8) {
             Text(data.title)
-                .font(.system(size: density.supportingPointSize, weight: .semibold))
+                .font(.system(size: density.supportingPointSize + 0.5, weight: .medium))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
+            if canShowCost {
+                UsageTrendUnitSwitch(unit: $unit)
+            }
             Spacer(minLength: 8)
             // Anchor the popover to the bar strip (not the whole row), so its arrow points straight up
             // at the chart rather than at the row's center, off to the left of the bars.
@@ -47,6 +65,8 @@ struct UsageSparkline: View {
                         .opacity(showChartHighlight ? 1 : 0)
                 }
                 .animation(.easeOut(duration: 0.12), value: showChartHighlight)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(accessibilityLabel)
                 // Only the bar strip is hoverable — hovering the title must not reveal the detail.
                 .contentShape(Rectangle())
                 .onContinuousHover { phase in
@@ -59,13 +79,12 @@ struct UsageSparkline: View {
                     isPresented: Binding(get: { hover.isPresented }, set: { if !$0 { hover.dismiss() } }),
                     reduceAnimations: reduceAnimations
                 ) {
-                    UsageTrendDetail(title: data.title, points: points, note: data.chartNote) { inside in
+                    UsageTrendDetail(title: data.title, points: shown, note: shownNote) { inside in
                         hover.detailHover(inside)
                     }
                 }
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilityLabel)
+        .accessibilityElement(children: .contain)
         .onDisappear { hover.dismiss() }
     }
 
@@ -75,16 +94,16 @@ struct UsageSparkline: View {
     }
 
     private var bars: some View {
-        let maxValue = max(1, points.map(\.value).max() ?? 1)
-        // The bars use the same blue as a healthy meter (`Theme.meterFill(.normal)`, system blue softened
-        // for glass), so the trend reads as part of the card's visual language and tracks light/dark and
-        // the accessibility contrast settings like every other bar.
+        let points = shown
+        let maxValue = max(showsCost ? 0.01 : 1, points.map(\.value).max() ?? 1)
+        // The bars use the shared analysis accent, distinct from quota severity, so the trend reads as
+        // part of the activity visual language in both appearances.
         return HStack(alignment: .bottom, spacing: 1) {
             // Keyed by the day label (unique — the producer collapses duplicate days) so a refresh that
             // adds or drops a day re-lays-out cleanly instead of remapping bars by position.
             ForEach(points, id: \.label) { point in
-                RoundedRectangle(cornerRadius: 1, style: .continuous)
-                    .fill(Theme.meterFill(.normal))
+                Rectangle()
+                    .fill(Theme.activityMark)
                     .frame(minWidth: Self.minBarWidth, maxWidth: .infinity)
                     .frame(height: barHeight(point.value, max: maxValue))
             }
@@ -103,8 +122,59 @@ struct UsageSparkline: View {
     }
 
     private var accessibilityLabel: String {
+        let points = shown
         guard let peak = points.max(by: { $0.value < $1.value }),
               let first = points.first, let last = points.last else { return data.title }
         return "\(data.title): \(points.count) days, \(first.label) to \(last.label), peak \(peak.readout)."
+    }
+}
+
+/// What the Usage Trend bars measure.
+enum UsageTrendUnit: String {
+    case tokens
+    case cost
+
+    static let key = "usageTrendUnit"
+}
+
+/// A two-glyph mono switch (`#` tokens / `$` cost) sized to sit beside the row title.
+private struct UsageTrendUnitSwitch: View {
+    @AppStorage(PanelStyleSetting.key) private var panelStyle = PanelStyleSetting.fallback
+    @Binding var unit: UsageTrendUnit
+
+    var body: some View {
+        HStack(spacing: 0) {
+            segment("#", .tokens, label: "Tokens")
+            segment("$", .cost, label: "Daily Cost")
+        }
+        .padding(1.5)
+        .background(panelStyle.shape(cornerRadius: 999).fill(panelStyle.isSquare ? Theme.traySurface : Theme.insetFill))
+        .overlay(panelStyle.shape(cornerRadius: 999).strokeBorder(panelStyle.isSquare ? panelStyle.controlLine : Theme.hairline,
+                                                                  lineWidth: panelStyle.isSquare ? 1 : 0.5))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Usage Trend Unit")
+    }
+
+    private func segment(_ glyph: String, _ value: UsageTrendUnit, label: String) -> some View {
+        let selected = unit == value
+        return Button {
+            unit = value
+        } label: {
+            Text(glyph)
+                .font(Theme.monoFont(size: 9))
+                .fontWeight(selected ? .semibold : .regular)
+                .foregroundStyle(selected ? AnyShapeStyle(.primary) : AnyShapeStyle(.tertiary))
+                .frame(width: 15, height: 13)
+                .background {
+                    if selected {
+                        panelStyle.shape(cornerRadius: 999).fill(Color.primary.opacity(panelStyle.isSquare ? 0.14 : 0.09))
+                    }
+                }
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .animation(.easeOut(duration: 0.12), value: selected)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

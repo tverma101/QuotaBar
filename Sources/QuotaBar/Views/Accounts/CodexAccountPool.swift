@@ -11,8 +11,15 @@ enum CodexAccountPool {
     /// The metric rows the pooled section replaces on the host card.
     static func isPooledQuotaRow(_ descriptor: WidgetDescriptor) -> Bool {
         ProviderAccountID.family(of: descriptor.providerID) == "codex"
-            && (descriptor.id == "\(descriptor.providerID).session"
-                || descriptor.id == "\(descriptor.providerID).weekly")
+            && isPooledMetricID(descriptor.id, providerID: descriptor.providerID)
+    }
+
+    private static func isPooledMetricID(_ id: String, providerID: String) -> Bool {
+        id == "\(providerID).session" || id == "\(providerID).weekly" || id == resetMetricID(for: providerID)
+    }
+
+    static func resetMetricID(for providerID: String) -> String {
+        "\(providerID).rateLimitResets"
     }
 
     /// Codex card ids to pool, host first. Empty when pooling is off or there is only one account.
@@ -25,10 +32,11 @@ enum CodexAccountPool {
     static func accounts(
         poolIDs: [String],
         displayNames: [String: String],
-        dataStore: WidgetDataStore
+        dataStore: WidgetDataStore,
+        isMetricEnabled: (String) -> Bool
     ) -> [PooledAccountQuota] {
         poolIDs.enumerated().map { index, id in
-            let snapshot = dataStore.snapshots[id]
+            let snapshot = dataStore.dashboardSnapshot(for: id).value
             let meters = snapshot?.lines.filter { line in
                 if case .progress(let label, _, _, .percent, _, _, _, _) = line {
                     return label == "Session" || label == "Weekly"
@@ -47,6 +55,8 @@ enum CodexAccountPool {
                 ?? (requiresBrowser ? "\(name) needs to sign in again." : snapshot?.warning)
                 ?? (hasActivity ? "Checking \(name)'s sign-in…" : meters.isEmpty ? "\(name): no limits read yet." : nil)
             let actionable = requiresBrowser || liveError != nil || snapshot?.warning != nil || hasActivity
+            let metricID = resetMetricID(for: id)
+            let credits = isMetricEnabled(metricID) ? dataStore.dashboardResetCredits(for: id) : nil
             return PooledAccountQuota(
                 id: index + 1,
                 name: name,
@@ -54,7 +64,9 @@ enum CodexAccountPool {
                 meters: meters,
                 notice: notice,
                 reauthProviderID: actionable ? id : nil,
-                reauthRequiresBrowser: requiresBrowser
+                reauthRequiresBrowser: requiresBrowser,
+                providerID: id,
+                resetCredits: credits
             )
         }
     }

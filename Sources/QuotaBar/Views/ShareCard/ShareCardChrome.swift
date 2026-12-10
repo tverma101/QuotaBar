@@ -7,8 +7,8 @@ import SwiftUI
 /// every exported card one family and these settings in one place.
 struct ShareCardChrome<Content: View>: View {
     let appearance: ColorScheme
-    @ViewBuilder var content: Content
     @AppStorage(PanelStyleSetting.key) private var style = PanelStyleSetting.fallback
+    @ViewBuilder var content: Content
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -29,7 +29,7 @@ struct ShareCardChrome<Content: View>: View {
                 .frame(width: 14, height: 14)
             Text("Monitor Your AI Subscriptions with QuotaBar")
                 .font(.system(size: 12))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.activityInk)
         }
         .frame(maxWidth: .infinity)
     }

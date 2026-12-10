@@ -36,10 +36,11 @@ final class PanelStyleReviewTests: XCTestCase {
             Text(style.label).font(.headline)
             VStack(alignment: .leading, spacing: 10) {
                 Text("Cost").font(.caption.weight(.semibold))
-                PeriodSegmentedControl(periods: TotalSpendPeriod.allCases, selection: .constant(.today)) {
-                    SpendPeriodSettings().selection(for: $0).shortTitle
+                TotalSpendHeroContent(projection: total.projection(for: .cost)) {
+                    PeriodSegmentedControl(periods: TotalSpendPeriod.allCases, selection: .constant(.today)) {
+                        SpendPeriodSettings().selection(for: $0).shortTitle
+                    }
                 }
-                TotalSpendRingContent(projection: total.projection(for: .cost))
             }
             .padding(16)
             .cardSurface()

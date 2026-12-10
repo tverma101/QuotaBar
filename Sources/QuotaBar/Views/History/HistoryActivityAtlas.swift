@@ -51,6 +51,8 @@ struct HistoryActivityMonth {
 }
 
 struct HistoryActivityAtlas: View {
+
+    @AppStorage(PanelStyleSetting.key) private var panelStyle = PanelStyleSetting.fallback
     let density: DensitySetting
     private let months: [HistoryActivityMonth]
     @State private var selectedMonth: String?
@@ -69,9 +71,9 @@ struct HistoryActivityAtlas: View {
             let selected = month.selectedNumber(selectedDay)
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("Activity Calendar")
+                    Text("Activity Atlas")
                         .font(.system(size: density.supportingPointSize, weight: .semibold))
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(Theme.activityInk)
                         .accessibilityAddTraits(.isHeader)
                     Spacer(minLength: 8)
                     Picker("Month", selection: Binding(
@@ -134,13 +136,13 @@ struct HistoryActivityAtlas: View {
     }
 
     private func tile(_ number: Int, level: Int, selected: Bool, hasRecord: Bool) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 4)
+        let shape = panelStyle.shape(cornerRadius: 4)
         return Text(number, format: .number)
             .font(.system(size: density.supportingPointSize - 1, weight: hasRecord ? .semibold : .regular))
             .monospacedDigit()
             .foregroundStyle(hasRecord ? .primary : .secondary)
             .frame(maxWidth: .infinity, minHeight: 22)
-            .background(activityLevel(level), in: shape)
+            .background(Theme.activityLevel(level), in: shape)
             .overlay {
                 if selected { shape.strokeBorder(.primary, lineWidth: 2) }
             }
@@ -157,8 +159,8 @@ struct HistoryActivityAtlas: View {
             Spacer(minLength: 0)
             Text("Less")
             ForEach(0..<4, id: \.self) { level in
-                RoundedRectangle(cornerRadius: 2)
-                    .fill(activityLevel(level))
+                panelStyle.shape(cornerRadius: 2)
+                    .fill(Theme.activityLevel(level))
                     .frame(width: 9, height: 9)
             }
             Text("More Tokens")
@@ -166,45 +168,30 @@ struct HistoryActivityAtlas: View {
         .font(.system(size: density.supportingPointSize - 2))
         .foregroundStyle(.secondary)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("A stronger color indicates more tokens relative to the busiest day in this month.")
-    }
-
-    private func activityLevel(_ level: Int) -> Color {
-        level == 0 ? Color.secondary.opacity(0.12) : Color.accentColor.opacity(Double(level) * 0.20)
-    }
-
-    private func tokenLabel(_ day: HistoryDayPoint) -> String {
-        MetricFormatter.string(for: MetricValue(
-            number: Double(day.tokens), kind: .count, label: "tokens", tokenCountSaturated: day.tokenCountSaturated
-        ), style: .row)
-    }
-
-    private func costLabel(_ day: HistoryDayPoint) -> String {
-        guard let cost = day.cost else { return "—" }
-        let amount = MetricFormatter.number(cost, kind: .dollars, style: .row)
-        return day.hasIncompleteCost ? "≥\(amount)" : amount
+        .accessibilityLabel("Stronger green indicates more tokens relative to the busiest day in this month.")
     }
 
     private func detailLabel(_ day: HistoryDayPoint) -> String {
-        let tokens = tokenLabel(day)
-        guard day.cost != nil else { return "\(tokens), no cost data" }
-        let cost = costLabel(day)
-        return "\(tokens), \(cost)"
+        let tokens = HistoryFormat.tokens(day.tokens, saturated: day.tokenCountSaturated)
+        guard day.cost != nil else { return "\(tokens), no API estimate" }
+        let cost = HistoryFormat.cost(day.cost, isPartial: day.hasIncompleteCost)
+        return "\(tokens), \(cost) API estimate"
     }
 
     private func readout(_ day: HistoryDayPoint) -> some View {
         HStack(spacing: 6) {
             Text(day.label).fontWeight(.semibold)
             Spacer(minLength: 0)
-            Text(tokenLabel(day))
+            Text(HistoryFormat.tokens(day.tokens, saturated: day.tokenCountSaturated))
                 .foregroundStyle(.secondary)
-            Text(costLabel(day))
+            Text(HistoryFormat.cost(day.cost, isPartial: day.hasIncompleteCost))
                 .fontWeight(.semibold)
+            Text("API Est.").foregroundStyle(.secondary)
         }
         .font(.system(size: density.supportingPointSize - 1))
         .monospacedDigit()
         .padding(8)
-        .background(activityLevel(1), in: RoundedRectangle(cornerRadius: 6))
+        .background(Theme.activityLevel(1), in: panelStyle.shape(cornerRadius: 6))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(day.label), \(detailLabel(day))")
     }

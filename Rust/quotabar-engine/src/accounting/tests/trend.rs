@@ -113,6 +113,66 @@ fn saturated_trend_readout_uses_lower_bound_marker() {
 }
 
 #[test]
+fn trend_carries_adjacent_day_costs_and_lower_bounds() {
+    let mut lines = Vec::new();
+    append_usage_trend_in(
+        &series(vec![
+            entry("2026-06-19", 100, Some(2.0)),
+            entry("2026-06-20", 200, Some(3.0)),
+            entry("2026-06-21", 300, None),
+        ]),
+        &mut lines,
+        day(2026, 6, 21),
+        "n",
+        &set(&["2026-06-20"]),
+        None,
+        utc(),
+    );
+    let points = points_of(&lines);
+    assert_eq!(points[27].value, 100.0);
+    assert_eq!(points[28].value, 200.0);
+    assert_eq!(points[29].value, 300.0);
+    assert_eq!(points[0].cost_usd, Some(0.0), "an idle day costs nothing");
+    assert_eq!(points[0].cost_is_lower_bound, None);
+    assert_eq!(points[27].cost_usd, Some(2.0));
+    assert_eq!(points[27].cost_is_lower_bound, None);
+    assert_eq!(points[28].cost_usd, Some(3.0));
+    assert_eq!(
+        points[28].cost_is_lower_bound,
+        Some(true),
+        "a partial day's complete-looking cost is still a lower bound"
+    );
+    assert_eq!(
+        points[29].cost_usd, None,
+        "an active unpriced day has no reliable dollar amount"
+    );
+    assert_eq!(points[29].cost_is_lower_bound, None);
+}
+
+#[test]
+fn chart_point_cost_uses_swift_wire_names_and_decodes_legacy_points() {
+    let point = MetricChartPoint {
+        value: 100.0,
+        label: "Jun 19".to_string(),
+        value_label: Some("100 tokens".to_string()),
+        cost_usd: Some(2.0),
+        cost_is_lower_bound: Some(true),
+    };
+    let json = serde_json::to_value(&point).expect("chart point JSON");
+    assert_eq!(json["costUSD"].as_f64(), Some(2.0));
+    assert_eq!(json["costIsLowerBound"].as_bool(), Some(true));
+    assert!(json.get("costUsd").is_none());
+
+    let legacy: MetricChartPoint =
+        serde_json::from_str(r#"{"value":1500000.0,"label":"Jun 20","valueLabel":"1.5M tokens"}"#)
+            .expect("legacy chart point");
+    assert_eq!(legacy.value, 1_500_000.0);
+    assert_eq!(legacy.value_label.as_deref(), Some("1.5M tokens"));
+    assert_eq!(legacy.cost_usd, None);
+    assert_eq!(legacy.cost_is_lower_bound, None);
+}
+
+#[test]
 fn trend_zero_fills_gaps_between_active_days() {
     let points = points_of(&trend(
         vec![
@@ -178,7 +238,7 @@ fn trend_drops_days_older_than_the_window() {
 fn trend_aggregates_duplicate_days_and_parses_compact_dates() {
     let points = points_of(&trend(
         vec![
-            entry("20260620", 1000, None),
+            entry("20260620", 1000, Some(0.25)),
             entry("2026-06-20", 500, None),
         ],
         day(2026, 6, 20),
@@ -191,6 +251,12 @@ fn trend_aggregates_duplicate_days_and_parses_compact_dates() {
         points.last().map(|p| p.value),
         Some(1500.0),
         "the day's tokens are summed, not split across bars"
+    );
+    assert_eq!(points.last().and_then(|p| p.cost_usd), Some(0.25));
+    assert_eq!(
+        points.last().and_then(|p| p.cost_is_lower_bound),
+        Some(true),
+        "the positive-token unpriced duplicate makes the priced subtotal a lower bound"
     );
 }
 

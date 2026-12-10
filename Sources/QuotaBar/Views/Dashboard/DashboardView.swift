@@ -21,6 +21,8 @@ struct DashboardView: View {
     @Environment(WidgetDataStore.self) private var dataStore
     @Environment(PopoverTransparencyStore.self) private var transparency
     @Environment(\.reduceAnimations) private var reduceAnimations
+    /// Token Speed's period, shared with that screen so ← / → can step it from the key monitor.
+    @AppStorage(GenerationSpeedPeriod.storageKey) private var speedPeriod = GenerationSpeedPeriod.today
     @State private var reorderLift: ReorderLift?
     /// The panel height SwiftUI drives — the single animation clock. `PanelHeightModifier` follows it
     /// frame-by-frame onto the AppKit panel, so the window resize rides the same spring as the screen
@@ -31,7 +33,7 @@ struct DashboardView: View {
     /// reopen) establishes it without animation; afterwards, changes spring.
     @State private var didEstablishHeight = false
     /// Popover auto-fit height computation: per-screen measured pieces summed into each screen's clamped
-    /// morph target (`heightCoordinator.target(for:)`). Written from the geometry
+    /// morph target (`heightCoordinator.measuredIdeal` / `.target(for:)`). Written from the geometry
     /// actions below. The animation itself — `animatedHeight`, the slide, the `withAnimation` spring —
     /// stays in this view; the coordinator holds only the deterministic measurement.
     @State private var heightCoordinator = PanelHeightCoordinator(topBarHeight: Self.topBarHeight)
@@ -135,6 +137,27 @@ struct DashboardView: View {
                     onUndo: {
                         guard layout.canUndo else { return true }
                         withAnimation(Motion.spring) { _ = layout.undo() }
+                        return true
+                    },
+                    // ⌘1 / ⌘2 / ⌘3: Dashboard, Usage History, Token Speed — the Options menu shows the
+                    // same equivalents as labels. Pressing the current screen's number goes home.
+                    onScreenShortcut: { digit in
+                        let requested: PopoverScreen = switch digit {
+                        case 2: .history
+                        case 3: .generationSpeed
+                        default: .dashboard
+                        }
+                        let target = MenuHostSafeNavigation.toggledScreen(current: layout.screen, requested: requested)
+                        guard target != layout.screen else { return true }
+                        withAnimation(Motion.modeSwitch) { layout.screen = target }
+                        return true
+                    },
+                    // ← / → step Token Speed's period; other screens let arrows through.
+                    onHorizontalArrow: { step in
+                        guard layout.screen == .generationSpeed else { return false }
+                        withAnimation(Motion.spring) {
+                            speedPeriod = step > 0 ? speedPeriod.next : speedPeriod.previous
+                        }
                         return true
                     }
                 )
@@ -263,7 +286,8 @@ struct DashboardView: View {
     /// Establish `animatedHeight` from the current measurement when we have one. Used on the
     /// popoverShown rising edge and onAppear so EmptyView teardown/reopen still seeds without a jump.
     private func seedHeightIfNeeded() {
-        // A new display anchor can change the clamp even with identical content measurements.
+        // Recompose before reading: the clamp hook depends on the monitor the panel opens on, which
+        // can change across opens without any new content measurement landing in between.
         heightCoordinator.refreshTarget(for: layout.screen)
         guard let target = heightCoordinator.target(for: layout.screen) else { return }
         didEstablishHeight = true
@@ -467,8 +491,11 @@ struct DashboardView: View {
     @ViewBuilder
     private func screenView(_ screen: PopoverScreen, includeChrome: Bool = true) -> some View {
         scrollBody(for: screen)
-            // Each mounted page reports its scroll content height. The coordinator adds the chrome
-            // and clamps the target, holding the dashboard height steady through scrolling.
+            // Auto-fit: the scroll content publishes its ideal height, which we sum with the chrome
+            // into this screen's window target. Eager screens report one intrinsic height; a lazy
+            // dashboard stack's estimates refine as rows mount while scrolling — those refinements are
+            // recorded but never drive the window mid-momentum (see `PanelHeightCoordinator`). Keyed
+            // by the per-page `screen`, so during a slide each mounted page measures its own content.
             .onPreferenceChange(ScrollContentHeightKey.self) { height in
                 heightCoordinator.setScrollContent(height, for: screen)
             }
@@ -514,8 +541,8 @@ struct DashboardView: View {
                 reorderSpaceName: Self.reorderSpace,
                 horizontalPadding: Self.outerPadding,
                 bottomGap: Self.contentBottomGap,
-                onScrollingChanged: setDashboardScrolling,
-                reorderLift: $reorderLift
+                reorderLift: $reorderLift,
+                onScrollingChanged: setDashboardScrolling
             )
         case .customize:
             CustomizeView(
@@ -534,7 +561,11 @@ struct DashboardView: View {
 }
 
 /// The popover's opaque backdrop tray, painted behind all content so the popover reads as one solid
-/// panel. Uses the same color as the AppKit backdrop.
+/// panel — the data region never shows the desktop through it. Matches the AppKit panel backdrop
+/// (`PopoverBackdropView`'s `NSBox`): SwiftUI uses `Theme.traySurface` here while AppKit uses the
+/// matching `Theme.trayNSColor`. The footer draws its own frosted glass bar on top of this (in-window),
+/// so glass stays chrome over solid content. Never hit-tests, so it can't steal clicks from the content
+/// above it.
 private struct PopoverSurface: View {
     @Environment(\.popoverSurfaceTreatment) private var treatment
     /// Observed so the tray repaints when the panel style (which picks the tray color) changes.
@@ -545,6 +576,7 @@ private struct PopoverSurface: View {
             switch treatment {
             case .opaque:
                 panelStyle.trayColor
+                    .overlay(alignment: .top) { DotGridBackdrop() }
             case .translucent:
                 // Clear so what's behind the page shows through: the behind-window vibrancy backdrop —
                 // the blurred desktop for increased/drunk, and the same desktop tinted by the party
@@ -553,5 +585,31 @@ private struct PopoverSurface: View {
             }
         }
         .allowsHitTesting(false)
+    }
+}
+
+/// A faint dot grid across the top of the tray that fades out within the first couple of cards — a
+/// texture cue behind the chrome, never behind the data people read. Static, drawn once per size.
+struct DotGridBackdrop: View {
+    private static let spacing: CGFloat = 12
+    private static let fadeHeight: CGFloat = 180
+
+    var body: some View {
+        Canvas { context, size in
+            let dot = Path(ellipseIn: CGRect(x: 0, y: 0, width: 1.2, height: 1.2))
+            var y: CGFloat = Self.spacing / 2
+            while y < size.height {
+                var x: CGFloat = Self.spacing / 2
+                while x < size.width {
+                    context.fill(dot.offsetBy(dx: x, dy: y), with: .color(Theme.hairline))
+                    x += Self.spacing
+                }
+                y += Self.spacing
+            }
+        }
+        .frame(height: Self.fadeHeight)
+        .mask(LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom))
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }

@@ -158,15 +158,34 @@ final class WidgetDataStore {
             || current.contains { id, snapshot in previous[id] == nil && snapshot.usageHistory != nil }
     }
 
-    /// Rendered snapshots consumed by every UI/API surface. Equal to `localSnapshots` when iCloud sync
-    /// is off; machine-local history rows are rebuilt from the union while sync is on.
-    var snapshots: [String: ProviderSnapshot] = [:] {
-        didSet {
-            if historyDidChange(previous: oldValue, current: snapshots) {
-                historyPresentationRevision &+= 1
+    /// The rendered state used by the API, menu bar, history, and dashboard.
+    @ObservationIgnored private var renderedSnapshots: [String: ProviderSnapshot] = [:]
+    @ObservationIgnored private var dashboardSnapshots: [String: DashboardProviderSnapshot] = [:]
+
+    var snapshots: [String: ProviderSnapshot] {
+        get {
+            access(keyPath: \.snapshots)
+            return renderedSnapshots
+        }
+        set {
+            let historyChanged = historyDidChange(previous: renderedSnapshots, current: newValue)
+            withMutation(keyPath: \.snapshots) { renderedSnapshots = newValue }
+            if historyChanged { historyPresentationRevision &+= 1 }
+            for (id, projection) in dashboardSnapshots {
+                projection.update(newValue[id])
             }
         }
     }
+
+    func dashboardSnapshot(for id: String) -> DashboardProviderSnapshot {
+        if let projection = dashboardSnapshots[id] { return projection }
+        let projection = DashboardProviderSnapshot(
+            value: renderedSnapshots[id], isRefreshing: runningProviderRefreshScopes[id]?.isEmpty == false
+        )
+        dashboardSnapshots[id] = projection
+        return projection
+    }
+
     private struct SpendWindowCacheEntry {
         let history: ProviderUsageHistory
         let days: Set<String>
@@ -1325,6 +1344,7 @@ final class WidgetDataStore {
             // Write through to the card's slot only when one exists — never create one here, so
             // offscreen providers keep their lazy behavior.
             providerHeaderInfo[providerID]?.isRefreshing = true
+            dashboardSnapshots[providerID]?.isRefreshing = true
         }
     }
 
@@ -1337,6 +1357,7 @@ final class WidgetDataStore {
             runningProviderRefreshScopes[providerID] = nil
             refreshingProviderIDs.remove(providerID)
             providerHeaderInfo[providerID]?.isRefreshing = false
+            dashboardSnapshots[providerID]?.isRefreshing = false
         }
     }
 
@@ -2582,7 +2603,36 @@ final class WidgetDataStore {
     }
 
     func data(for descriptor: WidgetDescriptor) -> WidgetData {
-        let snapshot = snapshots[descriptor.providerID]
+        data(for: descriptor, from: snapshots[descriptor.providerID])
+    }
+
+    func dashboardResetCredits(for providerID: String) -> WidgetData? {
+        guard let descriptor = registry.descriptor(id: CodexAccountPool.resetMetricID(for: providerID)) else { return nil }
+        let data = dashboardData(for: descriptor, in: dashboardSnapshot(for: providerID))
+        return data.hasData ? data : nil
+    }
+
+    func dashboardData(for descriptor: WidgetDescriptor, in projection: DashboardProviderSnapshot) -> WidgetData {
+        let snapshot = projection.value
+        if case .sessionCountdowns = descriptor.sample.trayStyle {
+            return data(for: descriptor, from: snapshot)
+        }
+        let selection = descriptor.isSpendTile ? spendPeriods.selection(for: descriptor) : nil
+        let window = selection.flatMap { spendHistoryWindow(selection: $0, snapshot: snapshot) }
+        let key = DashboardMetricCache.Key(
+            source: window == nil ? .line(selection?.legacyLineLabel ?? descriptor.metricLabel) : .history,
+            selection: selection,
+            window: window.map { .init(now: $0.day, calendar: $0.calendar) },
+            meterStyle: meterStyle,
+            resetDisplayMode: resetDisplayMode,
+            alwaysShowPacing: alwaysShowPacing
+        )
+        return projection.metrics.data(for: descriptor.id, key: key) {
+            data(for: descriptor, from: snapshot)
+        }
+    }
+
+    private func data(for descriptor: WidgetDescriptor, from snapshot: ProviderSnapshot?) -> WidgetData {
         let selection = descriptor.isSpendTile ? spendPeriods.selection(for: descriptor) : nil
         let line: MetricLine?
         if let selection {
@@ -2603,10 +2653,10 @@ final class WidgetDataStore {
 
         if case .sessionCountdowns(let metricLabel) = descriptor.sample.trayStyle {
             // Read only explicit session expiries. Cached daily spend is not session activity.
-            if case .values(_, _, _, let expiries, _, _) = snapshots[descriptor.providerID]?.line(label: metricLabel) {
+            if case .values(_, _, _, let expiries, _, _) = snapshot?.line(label: metricLabel) {
                 let currentNow = now()
                 result.traySessionExpiriesAt = expiries.filter { $0 > currentNow }
-                result.activeSessions = (snapshots[descriptor.providerID]?.activeSessions ?? []).filter { $0.expiresAt > currentNow }
+                result.activeSessions = (snapshot?.activeSessions ?? []).filter { $0.expiresAt > currentNow }
             } else {
                 result.traySessionExpiriesAt = []
                 result.activeSessions = []
@@ -2710,7 +2760,11 @@ final class WidgetDataStore {
     /// A compact "Outdated" hint for the oldest visible data domain. Fresh quota responses must not hide
     /// carried history, and a fresh history fold must not make carried quota appear current.
     func stalenessHint(for providerID: String) -> StalenessHint? {
-        guard let snapshot = snapshots[providerID] else { return nil }
+        stalenessHint(from: snapshots[providerID])
+    }
+
+    func stalenessHint(from snapshot: ProviderSnapshot?) -> StalenessHint? {
+        guard let snapshot else { return nil }
         let quotaThreshold = renderedStalenessThreshold ?? Self.stalenessThreshold
         var domains: [(stamp: Date, threshold: TimeInterval)] = []
         if Self.hasQuotaProgress(snapshot.lines) {

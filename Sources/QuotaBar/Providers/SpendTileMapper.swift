@@ -225,7 +225,7 @@ enum SpendTileMapper {
         partialDays: Set<String> = [],
         partialNote: String? = nil
     ) {
-        let points = trendPoints(usage, now: now)
+        let points = trendPoints(usage, now: now, partialDays: partialDays)
         guard !points.isEmpty else { return }
         var trendNote = note
         if !partialDays.isEmpty {
@@ -243,11 +243,24 @@ enum SpendTileMapper {
     /// place instead of collapsing two non-adjacent days into neighbors, and the cap is calendar days,
     /// not active ones. Returns empty when nothing was used in the window — there's no trend to draw.
     /// Each point carries a "Jun 21" axis label and a pre-formatted "222M tokens" readout.
-    private static func trendPoints(_ usage: DailyUsageSeries, now: Date) -> [MetricChartPoint] {
+    private static func trendPoints(
+        _ usage: DailyUsageSeries,
+        now: Date,
+        partialDays: Set<String> = []
+    ) -> [MetricChartPoint] {
         var tokensByDay: [String: Int] = [:]
         var saturatedDays: Set<String> = []
+        var costByDay: [String: Double] = [:]
+        var lowerBoundDays: Set<String> = []
+        var unpricedPositiveDays: Set<String> = []
         for day in usage.daily {
             guard day.totalTokens >= 0, let key = dayKey(fromUsageDate: day.date) else { continue }
+            if let cost = displayableCost(day, day: key, unknownModelsByDay: [:], partialDays: partialDays) {
+                costByDay[key, default: 0] += cost
+                if !day.costIsComplete || partialDays.contains(key) { lowerBoundDays.insert(key) }
+            } else if day.totalTokens > 0 {
+                unpricedPositiveDays.insert(key)
+            }
             let previous = tokensByDay[key, default: 0]
             if day.totalTokens > 0 && previous > Int.max - day.totalTokens {
                 saturatedDays.insert(key)
@@ -263,6 +276,9 @@ enum SpendTileMapper {
             guard let day = calendar.date(byAdding: .day, value: -offset, to: today) else { return nil }
             let key = dayKey(from: day)
             let tokens = tokensByDay[key] ?? 0
+            let summedCost = costByDay[key].flatMap { $0.isFinite ? $0 : nil }
+            let costIsLowerBound = lowerBoundDays.contains(key)
+                || (summedCost != nil && unpricedPositiveDays.contains(key))
             return MetricChartPoint(
                 value: Double(tokens),
                 // The app's localized "Jun 21" month/day, not a hardcoded "6/21".
@@ -272,7 +288,9 @@ enum SpendTileMapper {
                     kind: .count,
                     label: "tokens",
                     tokenCountSaturated: saturatedDays.contains(key)
-                ), style: .row)
+                ), style: .row),
+                costUSD: summedCost ?? (tokens == 0 ? 0 : nil),
+                costIsLowerBound: costIsLowerBound ? true : nil
             )
         }
     }

@@ -8,7 +8,7 @@ import SwiftUI
 /// The layout is intentionally not a fixed canvas: the card height grows with its rows, so a collapsed
 /// provider exports a short card and an expanded one a tall one, with little wasted whitespace. The view
 /// takes already-resolved `[WidgetData]` (not a store), so it has no environment dependency and renders
-/// the same way in the app and in tests. It paints an opaque panel background (an
+/// the same way in the app and in tests. It paints an opaque `Theme.traySurface` background (an
 /// `ImageRenderer` has no window backdrop) and forces the appearance via `.environment(\.colorScheme, …)`
 /// so a Light-mode user gets a light card even when the OS is in dark mode.
 struct ShareCardView: View {
@@ -44,14 +44,11 @@ struct ShareCardView: View {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 AccountNameText(
                     text: provider.displayName,
-                    font: .system(size: 15, weight: .semibold),
+                    font: Theme.sectionTitleFont(size: 16),
                     foregroundStyle: AnyShapeStyle(.primary)
                 )
                 if let plan, !plan.isEmpty {
-                    Text(plan)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    ProviderPlanBadge(plan: plan)
                 }
             }
             Spacer(minLength: 0)
@@ -79,6 +76,9 @@ struct ShareCardView: View {
                 let condensed = Self.condensedTextRowIndices(rows, boundary: expandBoundaryIndex)
                 ForEach(Array(rows.enumerated()), id: \.offset) { index, data in
                     WidgetRowView(data: data, condensedTop: condensed.contains(index))
+                        .overlay(alignment: .top) {
+                            if index > 0, !condensed.contains(index) { RowHairline() }
+                        }
                 }
             }
         }

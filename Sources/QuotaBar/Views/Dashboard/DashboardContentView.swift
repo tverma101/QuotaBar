@@ -8,9 +8,11 @@ struct DashboardContentView: View {
     let reorderSpaceName: String
     let horizontalPadding: CGFloat
     let bottomGap: CGFloat
-    let onScrollingChanged: (Bool) -> Void
 
     @Binding var reorderLift: ReorderLift?
+    /// Reports the scroll view's phase so the panel height coordinator holds the dashboard's window
+    /// target steady mid-scroll instead of resizing under the gesture.
+    let onScrollingChanged: (Bool) -> Void
 
     @Environment(PopoverTransparencyStore.self) private var transparency
     @State private var scrollPosition = ScrollPosition(edge: .top)

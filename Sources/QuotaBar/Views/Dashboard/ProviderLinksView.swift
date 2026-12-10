@@ -1,36 +1,29 @@
 import AppKit
 import SwiftUI
 
-/// The row of per-provider quick-link buttons (e.g. "Status", "Console") shown in a provider card's
-/// expanded area. Lays out up to three across; extra links wrap to the next row. Each button opens its
-/// URL in the default browser. Mirrors the legacy Tauri `provider-card` quick-links row, adapted to the
-/// native card's expanded area (issue #596 — "bring back provider buttons").
+/// Legacy row of per-provider quick links (e.g. "Status", "Console"). The grouped dashboard no
+/// longer uses this view; it remains only because the provider metadata cleanup is separate.
 struct ProviderLinksView: View {
     let links: [ProviderLink]
-    /// Matches the metric-row inset so the button row lines up with the rows above/below it.
-    private static let horizontalInset: CGFloat = 14
 
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
 
-    /// Hard ceiling from #596: never more than three buttons across, regardless of how many links a
-    /// provider ships. Fewer links use fewer columns so a lone button isn't boxed into a third of the row.
-    private static let maxColumns = 3
-
-    private var columns: [GridItem] {
-        let count = min(Self.maxColumns, max(1, links.count))
-        return Array(repeating: GridItem(.flexible(), spacing: density.expandedGridSpacing, alignment: .top),
-                     count: count)
+    var body: some View {
+        // Plain underlined text links ("Status ↗  Dashboard ↗"), flush with the rows — the ledger
+        // look uses links, not bordered buttons. Wraps if a provider ever ships more than fit.
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 16) { linkButtons }
+            VStack(alignment: .leading, spacing: 6) { linkButtons }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, density.textRowPadding + 1)
     }
 
-    var body: some View {
-        LazyVGrid(columns: columns, alignment: .leading, spacing: density.expandedGridSpacing) {
-            ForEach(links, id: \.self) { link in
-                linkButton(link)
-            }
+    @ViewBuilder
+    private var linkButtons: some View {
+        ForEach(links, id: \.self) { link in
+            linkButton(link)
         }
-        .padding(.horizontal, Self.horizontalInset)
-        .padding(.top, density.textRowPadding)
-        .padding(.bottom, density.textRowPadding)
     }
 
     private func linkButton(_ link: ProviderLink) -> some View {
@@ -39,18 +32,18 @@ struct ProviderLinksView: View {
                 NSWorkspace.shared.open(url)
             }
         } label: {
-            HStack(spacing: 4) {
+            HStack(spacing: 3) {
                 Text(link.label)
                     .font(.system(size: density.supportingPointSize, weight: .medium))
+                    .underline(true, color: Color.secondary.opacity(0.5))
                     .lineLimit(1)
                 Image(systemName: "arrow.up.right")
-                    .font(.system(size: density.supportingPointSize - 2))
+                    .font(.system(size: density.supportingPointSize - 2, weight: .semibold))
                     .foregroundStyle(.secondary)
             }
-            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.bordered)
-        .controlSize(.small)
+        .buttonStyle(.plain)
         .accessibilityLabel("\(link.label), opens in browser")
     }
 }

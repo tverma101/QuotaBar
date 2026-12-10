@@ -121,7 +121,17 @@ final class HistoryDashboardViewSnapshotTests: XCTestCase {
         ), now: now, range: .allTime)
         XCTAssertEqual(report.days.count, 2)
         XCTAssertTrue(report.sections.first?.rows.contains(where: { $0.slug == "older-model" }) == true)
+        let suiteName = "HistoryDashboardViewSnapshotTests-AllTime.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        defaults.removePersistentDomain(forName: suiteName)
+        let layout = LayoutStore(
+            registry: WidgetRegistry(providers: [], descriptors: []),
+            defaults: defaults,
+            storageKey: "layout"
+        )
         let view = HistoryDashboardContent(report: report)
+            .environment(layout)
             .environment(\.colorScheme, .dark)
             .frame(width: 320)
             .background(Color(red: 0.09, green: 0.09, blue: 0.11))

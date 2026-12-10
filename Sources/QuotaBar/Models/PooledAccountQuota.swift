@@ -17,4 +17,6 @@ struct PooledAccountQuota: Hashable, Identifiable, Sendable {
     /// Whether repairing the notice needs the browser sign-in. A network or credential-read failure
     /// can retry in place instead.
     var reauthRequiresBrowser = true
+    var providerID: String? = nil
+    var resetCredits: WidgetData? = nil
 }

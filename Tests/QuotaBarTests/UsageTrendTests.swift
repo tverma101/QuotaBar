@@ -72,6 +72,51 @@ final class UsageTrendTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(points.last?.valueLabel).hasPrefix("≥"))
     }
 
+    func testTrendCarriesAdjacentDayCostsAndLowerBounds() throws {
+        var lines: [MetricLine] = []
+        SpendTileMapper.appendUsageTrend(
+            DailyUsageSeries(daily: [
+                DailyUsageEntry(date: "2026-06-19", totalTokens: 100, costUSD: 2),
+                DailyUsageEntry(date: "2026-06-20", totalTokens: 200, costUSD: 3),
+                DailyUsageEntry(date: "2026-06-21", totalTokens: 300, costUSD: nil)
+            ]),
+            to: &lines,
+            now: date(2026, 6, 21),
+            note: "n",
+            partialDays: ["2026-06-20"]
+        )
+
+        guard case .chart(_, let points, _) = try XCTUnwrap(lines.first) else {
+            return XCTFail("expected the Usage Trend chart")
+        }
+        XCTAssertEqual(points[27].value, 100)
+        XCTAssertEqual(points[28].value, 200)
+        XCTAssertEqual(points[29].value, 300)
+        XCTAssertEqual(points[0].costUSD, 0, "an idle day costs nothing")
+        XCTAssertNil(points[0].costIsLowerBound)
+        XCTAssertEqual(points[27].costUSD, 2)
+        XCTAssertNil(points[27].costIsLowerBound)
+        XCTAssertEqual(points[28].costUSD, 3)
+        XCTAssertEqual(points[28].costIsLowerBound, true, "a partial day's complete-looking cost is still a lower bound")
+        XCTAssertNil(points[29].costUSD, "an active unpriced day has no reliable dollar amount")
+        XCTAssertNil(points[29].costIsLowerBound)
+
+        let exactCost = points[27].asCostPoint
+        XCTAssertEqual(exactCost.value, 2)
+        XCTAssertEqual(exactCost.label, points[27].label)
+        XCTAssertEqual(exactCost.valueLabel, MetricFormatter.number(2, kind: .dollars, style: .row))
+        let partialCost = points[28].asCostPoint
+        XCTAssertEqual(partialCost.value, 3)
+        XCTAssertEqual(
+            partialCost.valueLabel,
+            "≥" + MetricFormatter.number(3, kind: .dollars, style: .row)
+        )
+        let unpricedCost = points[29].asCostPoint
+        XCTAssertEqual(unpricedCost.value, 0)
+        XCTAssertEqual(unpricedCost.label, points[29].label)
+        XCTAssertEqual(unpricedCost.valueLabel, "\u{2014}")
+    }
+
     func testTrendZeroFillsGapsBetweenActiveDays() {
         // Usage on 6/19 and 6/21 but none on 6/20: the gap stays in place as a zero bar rather than
         // collapsing the two active days into neighbors.
@@ -135,7 +180,7 @@ final class UsageTrendTests: XCTestCase {
         var lines: [MetricLine] = []
         SpendTileMapper.appendUsageTrend(
             DailyUsageSeries(daily: [
-                DailyUsageEntry(date: "20260620", totalTokens: 1000, costUSD: nil),
+                DailyUsageEntry(date: "20260620", totalTokens: 1000, costUSD: 0.25),
                 DailyUsageEntry(date: "2026-06-20", totalTokens: 500, costUSD: nil)
             ]),
             to: &lines, now: date(2026, 6, 20), note: "n"
@@ -144,6 +189,8 @@ final class UsageTrendTests: XCTestCase {
         guard case .chart(_, let points, _) = lines.first else { return XCTFail("expected a chart line") }
         XCTAssertEqual(points.last?.label, dayLabel(2026, 6, 20))
         XCTAssertEqual(points.last?.value, 1500, "the day's tokens are summed, not split across bars")
+        XCTAssertEqual(points.last?.costUSD, 0.25)
+        XCTAssertEqual(points.last?.costIsLowerBound, true, "the positive-token unpriced duplicate makes the priced subtotal a lower bound")
     }
 
     func testAppendUsageTrendSkippedWhenWindowHasNoUsage() {
@@ -169,6 +216,15 @@ final class UsageTrendTests: XCTestCase {
         let data = try JSONEncoder().encode(line)
         let decoded = try JSONDecoder().decode(MetricLine.self, from: data)
         XCTAssertEqual(decoded, line)
+    }
+
+    func testChartPointDecodesLegacyShapeWithoutCostFields() throws {
+        let data = Data(#"{"value":1500000,"label":"Jun 20","valueLabel":"1.5M tokens"}"#.utf8)
+        let point = try JSONDecoder().decode(MetricChartPoint.self, from: data)
+        XCTAssertEqual(point.value, 1_500_000)
+        XCTAssertEqual(point.valueLabel, "1.5M tokens")
+        XCTAssertNil(point.costUSD)
+        XCTAssertNil(point.costIsLowerBound)
     }
 
     func testUsageTrendDescriptorIsNotPinnable() {

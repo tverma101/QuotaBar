@@ -2,6 +2,7 @@ import Foundation
 
 /// Spread of per-response rates: the typical response and the fastest tenth.
 struct GenerationSpeedDistribution: Equatable, Sendable {
+    let p10: Double
     let median: Double
     let p90: Double
 
@@ -15,6 +16,7 @@ struct GenerationSpeedDistribution: Equatable, Sendable {
             let weight = position - Double(lower)
             return sorted[lower] * (1 - weight) + sorted[upper] * weight
         }
+        p10 = percentile(0.1)
         median = percentile(0.5)
         p90 = percentile(0.9)
     }
@@ -50,6 +52,10 @@ struct GenerationSpeedAnalytics: Sendable {
     let models: [Model]
     let trend: [TrendPoint]
     let previousRate: Double?
+    /// Writing speed with start-up and prompt reading separated out, when the source needs it.
+    /// A period with too few calls for its own fit uses the 7-day one (`streamingSpansWeek`).
+    let streaming: GenerationSpeedReading.StreamingEstimate?
+    let streamingSpansWeek: Bool
 
     var rate: Double? { totals.rate }
 
@@ -58,6 +64,8 @@ struct GenerationSpeedAnalytics: Sendable {
         guard let rate, let previousRate, previousRate > 0 else { return nil }
         return rate / previousRate - 1
     }
+
+    var hasResponses: Bool { totals.samples > 0 }
 
     init(reading: GenerationSpeedReading, period: GenerationSpeedPeriod, now: Date, calendar: Calendar = .current) {
         let today = calendar.startOfDay(for: now)
@@ -112,6 +120,9 @@ struct GenerationSpeedAnalytics: Sendable {
             )
         }
         self.trend = trend
+        let own = reading.streaming(for: period)
+        streaming = own ?? reading.streaming(for: .week)
+        streamingSpansWeek = period == .week || (own == nil && streaming != nil)
         if period == .today {
             previousRate = reading.yesterday.samples >= Self.comparisonMinimumSamples ? reading.yesterday.rate : nil
         } else {
@@ -147,5 +158,20 @@ struct GenerationSpeedAnalytics: Sendable {
             }
         }
         return found
+    }
+}
+
+extension GenerationSpeedReport.Section {
+    /// The dashboard provider mark for a built-in source; tools without one use a terminal glyph.
+    var iconProviderID: String? {
+        guard case .standard(let source) = id, source != .zcode else { return nil }
+        return source.dashboardProviderID
+    }
+
+    var timing: String {
+        switch id {
+        case .standard(let source): source.timing
+        case .custom: "Timed from the timings the tool reported."
+        }
     }
 }

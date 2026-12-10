@@ -36,22 +36,27 @@ enum DensitySetting: String, Hashable, Sendable, CaseIterable {
 
     /// Provider name in the section header — a touch larger than the metric label below it so the
     /// section title reads as the heaviest thing in the group.
-    var headerPointSize: CGFloat { self == .compact ? 13 : 14 }
+    var headerPointSize: CGFloat { self == .compact ? 15 : 16 }
 
     /// Provider mark in the section header.
     var headerIconSize: CGFloat { self == .compact ? 14 : 16 }
 
     /// Plan badge beside the provider name — always one step below the supporting text.
-    var planBadgePointSize: CGFloat { self == .compact ? 10 : 11 }
+    var planBadgePointSize: CGFloat { self == .compact ? 9 : 10 }
 
     // MARK: - Dimensions (all on the 4pt grid or its 2pt half-steps)
 
     /// Vertical padding on a bounded (meter) row: 20pt bar-to-bar in Default, 10pt in Compact.
-    var barRowPadding: CGFloat { self == .compact ? 5 : 10 }
+    var barRowPadding: CGFloat { self == .compact ? 6 : 9 }
 
-    /// Capsule meter height — a thin hairline like Claude Code's usage bars (a 10pt bar read as a
-    /// chunky slab next to them). Default's bar is one step taller to match its airier rhythm.
-    var meterHeight: CGFloat { self == .compact ? 4 : 5 }
+    /// Flat meter height — a thin square-ended rule rather than a chunky capsule.
+    var meterHeight: CGFloat { self == .compact ? 3 : 4 }
+
+    /// Knob diameter (and height) of a bounded row's line meter.
+    var meterKnobSize: CGFloat { self == .compact ? 8 : 10 }
+
+    /// The reading at the end of a bounded row's label line ("36%"). Compact steps it down with the rest.
+    var headlineValuePointSize: CGFloat { self == .compact ? 13.5 : 15 }
 
     /// Usage Trend sparkline height. Steps down in Compact so the chart row tightens with the rest of
     /// the card instead of standing taller than its neighbors.
@@ -70,13 +75,13 @@ enum DensitySetting: String, Hashable, Sendable, CaseIterable {
 
     /// Spacing between provider sections (dashboard and Customize alike). Compact halves the gap
     /// but stays clearly wider than the in-card rhythm, so groups still read as groups.
-    var sectionSpacing: CGFloat { self == .compact ? 8 : 14 }
+    var sectionSpacing: CGFloat { self == .compact ? 14 : 22 }
 
     /// Gap between a provider header and its card.
-    var headerToCardSpacing: CGFloat { self == .compact ? 2 : 4 }
+    var headerToCardSpacing: CGFloat { self == .compact ? 4 : 6 }
 
     /// Vertical gutter inside a metric card (keeps the first/last row off the card edge).
-    var cardGutter: CGFloat { self == .compact ? 3 : 5 }
+    var cardGutter: CGFloat { self == .compact ? 1 : 2 }
 
     /// Vertical padding on a Customize / Settings control row (toggles, pickers).
     var controlRowPadding: CGFloat { self == .compact ? 6 : 9 }

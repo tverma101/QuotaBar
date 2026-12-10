@@ -29,7 +29,7 @@ struct ScreenCrossLinkRow: View {
             HStack(spacing: 10) {
                 Image(systemName: systemImage)
                     .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.activityInk)
                     .frame(width: 18, height: 18)
                 VStack(alignment: .leading, spacing: 0) {
                     Text(title)
