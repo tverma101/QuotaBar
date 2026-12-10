@@ -293,7 +293,7 @@ fn peek_creator_account_id(path: &Path) -> Option<String> {
         let _ = crate::scan::reader::read_zstd_chunks(path, |chunk| {
             let remaining = LIMIT.saturating_sub(head.len());
             head.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
-            Ok(head.len() >= LIMIT)
+            Ok(head.len() < LIMIT)
         });
     } else {
         use std::io::Read;
@@ -713,6 +713,20 @@ mod tests {
     use super::*;
     use crate::pricing::ModelPricing;
     use std::sync::Arc;
+
+    #[test]
+    fn creator_probe_reads_past_a_short_first_zstd_frame() {
+        use ruzstd::encoding::{compress_to_vec, CompressionLevel};
+
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("session.jsonl.zst");
+        let mut frames = compress_to_vec(&b"{}\n"[..], CompressionLevel::Uncompressed);
+        let metadata = br#"{"type":"session_meta","payload":{"creator_account_id":"test-account"}}"#;
+        frames.extend(compress_to_vec(&metadata[..], CompressionLevel::Uncompressed));
+        std::fs::write(&file, frames).unwrap();
+
+        assert_eq!(peek_creator_account_id(&file).as_deref(), Some("test-account"));
+    }
 
     fn event(model: &str, input: i64, cached: i64, output: i64) -> Event {
         Event {
