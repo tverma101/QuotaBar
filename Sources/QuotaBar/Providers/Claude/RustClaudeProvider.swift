@@ -31,7 +31,14 @@ final class ClaudeProvider: ProviderRuntime {
     }
 
     var widgetDescriptors: [WidgetDescriptor] {
-        [
+        let history = [WidgetDescriptor.usageTrend(provider: provider)
+            .exportingHistory(
+                scope: .machineLocal,
+                estimatedCost: true,
+                sourceNote: "From your Claude usage history"
+            )] + WidgetDescriptor.spendTiles(provider: provider)
+        if engineConfig?.values["historyOnly"] as? Bool == true { return history }
+        return [
             .percent(id: "\(provider.id).session", provider: provider, title: "Session", sessionStartSignal: .missingResetDate)
                 .exportingLimit("session", unit: "percent"),
             .percent(id: "\(provider.id).weekly", provider: provider, title: "Weekly")
@@ -44,14 +51,8 @@ final class ClaudeProvider: ProviderRuntime {
                 .hidingWhenEmpty(),
             .boundedDollars(id: "\(provider.id).extra", provider: provider, title: "Extra Usage", metricLabel: "Extra usage spent", limit: 100, valueWord: "spent")
                 .exportingLimit("extraUsage", unit: "usd", source: .progressOrValue(kind: .dollars))
-                .hidingWhenEmpty(),
-            .usageTrend(provider: provider)
-                .exportingHistory(
-                    scope: .machineLocal,
-                    estimatedCost: true,
-                    sourceNote: "From your Claude usage history"
-                )
-        ] + WidgetDescriptor.spendTiles(provider: provider)
+                .hidingWhenEmpty()
+        ] + history
     }
 
     func hasLocalCredentials() async -> Bool {

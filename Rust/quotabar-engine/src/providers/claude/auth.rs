@@ -182,6 +182,8 @@ pub struct ClaudeProviderConfig {
     pub prefer_organization_scoped_desktop: bool,
     pub allows_unattributed_sessions: bool,
     pub allows_unattributed_pi_usage: bool,
+    pub additional_history_directories: Vec<PathBuf>,
+    pub history_only: bool,
 }
 
 impl ClaudeProviderConfig {
@@ -210,6 +212,16 @@ impl ClaudeProviderConfig {
             prefer_organization_scoped_desktop: flag("preferOrganizationScopedDesktop", false),
             allows_unattributed_sessions: flag("allowsUnattributedSessions", true),
             allows_unattributed_pi_usage: flag("allowsUnattributedPiUsage", true),
+            additional_history_directories: map
+                .and_then(|m| m.get("additionalHistoryDirectories"))
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .collect(),
+            history_only: flag("historyOnly", false),
         }
     }
 

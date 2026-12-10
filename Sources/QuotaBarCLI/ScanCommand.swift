@@ -6,6 +6,7 @@ enum ScanCommand: Equatable {
     case enqueue(String?)
     case status
     case retry(UUID)
+    case claudeFolders([String]?)
     case help
 
     static func parse(_ arguments: [String]) throws -> Self {
@@ -31,6 +32,10 @@ enum ScanCommand: Equatable {
             return .enqueue(providerID.lowercased())
         case "status" where arguments.count == 1:
             return .status
+        case "claude-folders" where arguments.count == 1:
+            return .claudeFolders(nil)
+        case "claude-folders" where arguments.dropFirst().first == "set":
+            return .claudeFolders(Array(arguments.dropFirst(2)))
         case "retry" where arguments.count == 2:
             guard let id = UUID(uuidString: arguments[1]) else { throw CLIError.usage("Enter a scan request ID.") }
             return .retry(id)
@@ -57,6 +62,10 @@ enum ScanCommand: Equatable {
             data = try encoder.encode(queue.enqueue(providerID: providerID))
         case .retry(let id):
             data = try encoder.encode(queue.retry(id: id))
+        case .claudeFolders(let paths):
+            let sources = ClaudeHistorySources()
+            if let paths { try sources.setDirectories(paths) }
+            data = try encoder.encode(sources.directories())
         }
         FileHandle.standardOutput.write(data + Data([10]))
     }
@@ -66,6 +75,7 @@ enum ScanCommand: Equatable {
            quotabar scan enqueue [provider]
            quotabar scan status
            quotabar scan retry <request-id>
+           quotabar scan claude-folders [set <folder> ...]
 
     On-demand disables routine history scans. Quota checks still run.
     The app processes queued history scans when it is running.

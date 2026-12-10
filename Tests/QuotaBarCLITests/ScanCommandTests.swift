@@ -20,4 +20,12 @@ final class ScanCommandTests: XCTestCase {
             XCTAssertThrowsError(try ScanCommand.parse(input))
         }
     }
+
+    func testClaudeHistoryFolderCommands() throws {
+        XCTAssertEqual(try ScanCommand.parse(["claude-folders"]), .claudeFolders(nil))
+        XCTAssertEqual(try ScanCommand.parse(["claude-folders", "set"]), .claudeFolders([]))
+        XCTAssertEqual(try ScanCommand.parse(["claude-folders", "set", "/profile/projects"]),
+                       .claudeFolders(["/profile/projects"]))
+        XCTAssertThrowsError(try ScanCommand.parse(["claude-folders", "unknown"]))
+    }
 }

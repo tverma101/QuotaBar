@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "cursor-nightly",
-  "name": "Cursor Nightly",
+  "name": "Grok Build Nightly",
   "version": "0.0.1",
   "entry": "plugin.js",
   "icon": "icon.png",

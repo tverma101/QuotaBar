@@ -70,17 +70,25 @@ struct DefaultAccountObserver: Sendable {
         let identityPath = anchor == expandTilde("~/.claude")
             ? expandTilde("~/.claude.json")
             : anchor + "/.claude.json"
+        let outcome = observeClaudeIdentity(at: identityPath, anchor: anchor)
+        if outcome == .absent, files.exists(anchor + "/.credentials.json") {
+            return .unresolved(reason: "credentials present but no identity file")
+        }
+        return outcome
+    }
+
+    func observeClaudeHistory(at directory: String) -> Outcome {
+        observeClaudeIdentity(at: directory + "/.claude.json", anchor: directory)
+    }
+
+    private func observeClaudeIdentity(at identityPath: String, anchor: String) -> Outcome {
         let text: String?
         do {
             text = try files.readTextIfPresent(identityPath)
         } catch {
             return .unresolved(reason: "identity file unreadable: \(error.localizedDescription)")
         }
-        guard let text else {
-            return files.exists(anchor + "/.credentials.json")
-                ? .unresolved(reason: "credentials present but no identity file")
-                : .absent
-        }
+        guard let text else { return .absent }
         guard let parsed = try? JSONDecoder().decode(ClaudeStateFile.self, from: Data(text.utf8)),
               let account = parsed.oauthAccount,
               let key = Self.claudeIdentityKey(account)

@@ -105,6 +105,9 @@ final class AppContainer {
         let codexAccountRegistration = CodexAccountRegistrationService(accounts: codexAccounts)
         let enablement = ProviderEnablementStore()
         let providerSetupDiscovery = ProviderSetupDiscoveryStore()
+        for card in accountAssembly.claudeCards where card.historyOnly && !enablement.userChoiceProviderIDs.contains(card.id) {
+            enablement.enableDetectedProvider(card.id)
+        }
         if !accountAssembly.claudeCards.isEmpty,
            !accountAssembly.claudeCards.contains(where: { $0.id == "claude" })
         {

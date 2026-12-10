@@ -101,7 +101,7 @@ export function CursorUsageStatsPanel({
   return (
     <section className={cn("mt-4 space-y-2", className)}>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h4 className="text-sm font-medium">Billing usage (Cursor export)</h4>
+        <h4 className="text-sm font-medium">Billing Usage</h4>
         <div className="flex flex-wrap gap-1">
           {(["mtd", "7d", "30d"] as const).map((p) => (
             <Button

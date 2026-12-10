@@ -2441,7 +2441,7 @@ describe("cursor plugin", () => {
     expect(ctx.host.usageDaily.ingest).toHaveBeenCalledWith(
       expect.objectContaining({
         source: "cursor_transcripts",
-        displayName: "Cursor",
+        displayName: "Grok Build",
         daily: [{ date: "2026-05-20", totalTokens: 4000, estimated: true }],
       })
     )
@@ -2477,7 +2477,7 @@ describe("cursor plugin", () => {
     expect(mtd.value).toContain("400.0K tokens out")
     expect(mtd.value).toContain("$4.80")
     expect(mtd.value).not.toContain("≈")
-    expect(mtd.subtitle).toBe("On-demand usage billed by Cursor")
+    expect(mtd.subtitle).toBe("On-demand usage billed by Grok Build")
   })
 
   describe("MTD usage line: billed vs estimated", () => {
@@ -2507,7 +2507,7 @@ describe("cursor plugin", () => {
       const mtd = await probeWithMtd(base)
       expect(mtd.value).toContain("$4.80")
       expect(mtd.value).not.toContain("≈")
-      expect(mtd.subtitle).toBe("From Cursor usage export")
+      expect(mtd.subtitle).toBe("From Grok Build usage export")
     })
 
     it("keeps the plain subtitle when there is no cost", async () => {
@@ -2561,7 +2561,7 @@ describe("cursor plugin", () => {
       expect(byLabel.Today.value).toBe("$12.50")
       expect(byLabel.Yesterday.value).toBe("$8.25")
       expect(byLabel["Last 30 Days"].value).toBe("$23.75")
-      expect(byLabel.Today.subtitle).toBe("On-demand usage billed by Cursor")
+      expect(byLabel.Today.subtitle).toBe("On-demand usage billed by Grok Build")
     })
 
     it("labels events-sourced cost as an estimate, so it is not mistaken for a charge", async () => {
@@ -2600,7 +2600,7 @@ describe("cursor plugin", () => {
 
       const today = result.lines.find((l) => l.label === "Today")
       expect(today.value).toBe("$12.50")
-      expect(today.subtitle).toBe("From Cursor usage export")
+      expect(today.subtitle).toBe("From Grok Build usage export")
     })
 
     it("sums multiple rows on the same date instead of overwriting", async () => {
@@ -2629,7 +2629,7 @@ describe("cursor plugin", () => {
       expect(byLabel.Yesterday.value).toBe("$0.00")
       expect(byLabel["Last 30 Days"].value).toBe("$3.00")
       // No cost yet today/yesterday, but the export overall is real billing data — still labeled billed, not estimated.
-      expect(byLabel.Today.subtitle).toBe("On-demand usage billed by Cursor")
+      expect(byLabel.Today.subtitle).toBe("On-demand usage billed by Grok Build")
     })
 
     it("omits the cost lines entirely when the export has no rows", async () => {
@@ -2997,7 +2997,7 @@ describe("cursor plugin: encrypted state.vscdb tokens and the CLI auth file", ()
       }
       // No request may use the CLI file's tokens, and the hint must not send a Nightly user to `agent login`.
       expect(ctx.host.http.request).not.toHaveBeenCalled()
-      expect(message).toContain("Cursor Nightly keeps its sign-in encrypted")
+      expect(message).toContain("Grok Build Nightly keeps its sign-in encrypted")
       expect(message).not.toContain("agent login")
     } finally {
       delete globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__

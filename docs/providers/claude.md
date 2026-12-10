@@ -65,6 +65,12 @@ Sessions that do not identify their account, including usage from pi and third-p
 Conductor, count as long as QuotaBar has never seen more than one Claude account. Once multiple
 accounts are discovered, unattributed usage is left out instead of being assigned to the wrong card.
 
+Use `quotabar scan claude-folders set <folder>` to include another app's Claude session history.
+The folder must be a Claude configuration directory containing `projects`, or the `projects`
+directory itself. Extra folders contribute local logs under the same account-ownership rules and
+use the account named in the folder's `.claude.json`. For an account without live quotas configured
+in QuotaBar, the folder adds a history-only account card. See [History scan mode and queue](../cli.md#history-scan-mode-and-queue).
+
 Local spend does not require a Claude OAuth login. If Claude Code uses an API-key gateway instead, the spend tiles and usage trend still load from its session logs; the Claude header shows **Not logged in** because the live Session and Weekly meters still require a Claude subscription login.
 
 ## Troubleshooting

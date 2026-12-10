@@ -7,6 +7,8 @@ struct ClaudeAccountCard: Equatable, Sendable {
     let displayName: String
     let usesDesktopCredentials: Bool
     let allowsUnattributedPiUsage: Bool
+    var historyDirectories: [String] = []
+    var historyOnly = false
 }
 
 struct CodexAccountCard: Equatable, Sendable {
@@ -377,6 +379,30 @@ struct ProviderAccountAssembly {
         }
 
         let defaultClaudeIdentity = identityKeys["claude"]
+        var customClaudeFolders: [String: [String]] = [:]
+        if discovery.families.contains("claude") {
+            do {
+                let configuration = ClaudeHistorySources(file: observer.homeDirectory()
+                    .appendingPathComponent(".quotabar/claude-history.json"))
+                for folder in try configuration.registeredDirectories() {
+                    guard case let .resolved(identity, label, anchor) = observer.observeClaudeHistory(at: folder.directory),
+                          identity == folder.identity else {
+                        AppLog.warn(.config, "A Claude history folder could not be matched to its registered account.")
+                        continue
+                    }
+                    customClaudeFolders[identity, default: []].append(anchor)
+                    let source = ProviderAccountSource(kind: .configuredHome, anchor: anchor,
+                                                       holdsDefaultSource: false)
+                    if let index = observations.firstIndex(where: { $0.family == "claude" && $0.identityKey == identity }) {
+                        observations[index].sources.append(source)
+                    } else {
+                        observations.append(.init(family: "claude", identityKey: identity, label: label, sources: [source]))
+                    }
+                }
+            } catch {
+                AppLog.warn(.config, "Unable to load Claude history folders: \(error.localizedDescription)")
+            }
+        }
         let records = accountsStore.reconcile(with: observations)
 
         let allowsUnattributedClaudeUsage = records.count {
@@ -414,6 +440,22 @@ struct ProviderAccountAssembly {
                 usesDesktopCredentials: true, allowsUnattributedPiUsage: allowsUnattributedClaudeUsage
             ))
             identityKeys[cardID] = organization.identityKey
+        }
+        for (identity, directories) in customClaudeFolders.sorted(by: { $0.key < $1.key }) {
+            if let index = claudeCards.firstIndex(where: { $0.identityKey == identity }) {
+                claudeCards[index].historyDirectories = directories
+                continue
+            }
+            guard let record = records.first(where: {
+                $0.family == "claude" && $0.identityKey == identity && !$0.removedTombstone
+            }), let organization = identity.split(separator: "|").last else { continue }
+            claudeCards.append(ClaudeAccountCard(
+                id: record.id, identityKey: identity, organizationID: String(organization),
+                displayName: "Claude — \(organizationLabel(record.label) ?? "Local History")",
+                usesDesktopCredentials: false, allowsUnattributedPiUsage: false,
+                historyDirectories: directories, historyOnly: true
+            ))
+            identityKeys[record.id] = identity
         }
 
         var codexCards: [CodexAccountCard] = []

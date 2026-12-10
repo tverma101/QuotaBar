@@ -19,7 +19,7 @@
   const QUOTABAR_DEV_MOCK_REFRESH = "quotabar-dev-mock-refresh-token"
   const QUOTABAR_DEV_MOCK_SESSION_PREFIX = "quotabar-dev-mock-session:"
   const REFRESH_BUFFER_MS = 5 * 60 * 1000 // refresh 5 minutes before expiration
-  const LOGIN_HINT = "Sign in via Cursor app or run `agent login`."
+  const LOGIN_HINT = "Sign in to the Grok Build desktop app or run `agent login` in the legacy Cursor CLI."
   /** Connect RPC (api2.cursor.sh) — short product UA. */
   const CONNECT_CLIENT_USER_AGENT = "Cursor/1.0.0"
   /** cursor.com web dashboard style (some endpoints reject non-browser UAs). */
@@ -56,7 +56,7 @@
     ) {
       return (
         "Cursor reports \"Usage summary is not enabled\" for this account (GetCurrentPeriodUsage is gated off). " +
-        "QuotaBar tried alternate APIs and cursor.com; check usage in the Cursor app (Settings → Account). " +
+        "QuotaBar tried alternate APIs and cursor.com; check Settings → Account in Grok Build. " +
         LOGIN_HINT
       )
     }
@@ -215,7 +215,7 @@
   const ENCRYPTED_AUTH_PREFIX = "cursor-safe-storage:"
   const CLI_AUTH_FILES = ["Cursor/auth.json", "cursor/auth.json"]
   const ENCRYPTED_AUTH_MESSAGE =
-    "Cursor keeps its sign-in encrypted, which QuotaBar cannot read. Run `agent login` (Cursor CLI), then refresh."
+    "Grok Build keeps its sign-in encrypted. Run `agent login` in the legacy Cursor CLI, then refresh."
 
   function isEncryptedAuthValue(value) {
     return typeof value === "string" && value.trim().indexOf(ENCRYPTED_AUTH_PREFIX) === 0
@@ -229,7 +229,7 @@
 
   function encryptedAuthMessage(ctx) {
     return isNightly(ctx)
-      ? "Cursor Nightly keeps its sign-in encrypted, which QuotaBar cannot read."
+      ? "Grok Build Nightly keeps its sign-in encrypted, which QuotaBar cannot read."
       : ENCRYPTED_AUTH_MESSAGE
   }
 
@@ -1336,7 +1336,7 @@
 
   function cursorAccountDisplayName(ctx) {
     var base = cursorBaseProviderId(ctx)
-    var name = base === "cursor-nightly" ? "Cursor Nightly" : "Cursor"
+    var name = base === "cursor-nightly" ? "Grok Build Nightly" : "Grok Build"
     var label = ctx.account && ctx.account.label ? String(ctx.account.label).trim() : ""
     if (label) return name + " (" + label + ")"
     return name
@@ -1442,13 +1442,13 @@
   //              a list-price estimate, and it is non-zero even for usage the plan
   //              already covers.
   // Hosts that predate the field send nothing; then we claim neither.
-  var CURSOR_BILLED_SUBTITLE = "On-demand usage billed by Cursor"
+  var CURSOR_BILLED_SUBTITLE = "On-demand usage billed by Grok Build"
   var CURSOR_ESTIMATE_SUBTITLE = "Estimated at API rates · not billed"
 
   function cursorSpendFraming(source, hasCost) {
     if (source === "events") return { prefix: "≈", subtitle: CURSOR_ESTIMATE_SUBTITLE }
     if (source === "csv") return { prefix: "", subtitle: hasCost ? CURSOR_BILLED_SUBTITLE : null }
-    return { prefix: "", subtitle: hasCost ? "From Cursor usage export" : null }
+    return { prefix: "", subtitle: hasCost ? "From Grok Build usage export" : null }
   }
 
   function attachCursorMtdUsage(ctx, result) {

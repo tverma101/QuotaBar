@@ -72,15 +72,15 @@ pub enum CursorAuthError {
 impl CursorAuthError {
     pub fn message(&self) -> &'static str {
         match self {
-            CursorAuthError::NotLoggedIn => "Not logged in. Sign in via Cursor app or run `agent login`.",
+            CursorAuthError::NotLoggedIn => "Not logged in. Sign in to the Grok Build desktop app.",
             CursorAuthError::CredentialPermissionRequired => {
                 "macOS needs permission to read your Cursor Keychain item. Refresh to be asked once, then choose Always Allow."
             }
             CursorAuthError::CredentialsUnreadable => {
                 "QuotaBar couldn't read Cursor's local credential data. Check access to Cursor's state database and login Keychain, then refresh again."
             }
-            CursorAuthError::SessionExpired => "Session expired. Sign in via Cursor app or run `agent login`.",
-            CursorAuthError::TokenExpired => "Token expired. Sign in via Cursor app or run `agent login`.",
+            CursorAuthError::SessionExpired => "Session expired. Sign in to the Grok Build desktop app.",
+            CursorAuthError::TokenExpired => "Token expired. Sign in to the Grok Build desktop app.",
             CursorAuthError::Cancelled => "Cancelled.",
         }
     }

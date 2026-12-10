@@ -58,6 +58,9 @@ pub struct ClaudeLogConfig {
     pub account_uuid: Option<String>,
     pub organization_uuid: Option<String>,
     pub allows_unattributed_sessions: bool,
+    /// Extra config directories with projects logs. They are never credential sources.
+    pub additional_history_directories: Vec<PathBuf>,
+    pub history_only: bool,
     /// Scoped provider instances pass their stable parse-source identity here. Account or time
     /// filters over the same physical roots deliberately pass the same value and share whole-file
     /// records.
@@ -81,6 +84,8 @@ impl ClaudeLogConfig {
             account_uuid: None,
             organization_uuid: None,
             allows_unattributed_sessions: false,
+            additional_history_directories: Vec::new(),
+            history_only: false,
             cache_identity_override: None,
             ownership_lookup: None,
             incremental: None,
@@ -94,6 +99,8 @@ pub struct ClaudeLogScanner {
     pub(super) organization_id: Option<String>,
     pub(super) account_id: Option<String>,
     pub(super) allows_unattributed_sessions: bool,
+    pub(super) additional_history_directories: Vec<PathBuf>,
+    pub(super) history_only: bool,
     cache_identity_override: Option<String>,
     pub(super) ownership_lookup: Option<OwnershipFn>,
     incremental: Option<Arc<ClaudeIncrementalScanner>>,
@@ -119,6 +126,8 @@ impl ClaudeLogScanner {
             organization_id: config.organization_uuid.map(|v| v.to_lowercase()),
             account_id: config.account_uuid.map(|v| v.to_lowercase()),
             allows_unattributed_sessions: config.allows_unattributed_sessions,
+            additional_history_directories: config.additional_history_directories,
+            history_only: config.history_only,
             cache_identity_override: config.cache_identity_override,
             ownership_lookup: config.ownership_lookup,
             incremental: config.incremental,
@@ -155,12 +164,7 @@ impl ClaudeLogScanner {
         let since = since_date(days_back, now);
         let identity = self.parse_cache_identity();
         let roots = self.claude_roots();
-        let files = if roots.is_empty() {
-            Some(Vec::new())
-        } else {
-            self.source_files(&roots, cancel)
-        };
-        let Some(files) = files else {
+        let Some(files) = self.source_files(&roots, cancel) else {
             return ClaudeScanResult::Incomplete;
         };
         if cancel.is_cancelled() {

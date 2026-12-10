@@ -51,7 +51,9 @@ enum ProviderCatalog {
                         "desktopOnly": card.usesDesktopCredentials,
                         "preferOrganizationScopedDesktop": claudeCards.count > 1 && !card.usesDesktopCredentials,
                         "allowsUnattributedSessions": card.allowsUnattributedPiUsage,
-                        "allowsUnattributedPiUsage": card.allowsUnattributedPiUsage
+                        "allowsUnattributedPiUsage": card.allowsUnattributedPiUsage,
+                        "additionalHistoryDirectories": card.historyDirectories,
+                        "historyOnly": card.historyOnly
                     ]
                 )
             }
