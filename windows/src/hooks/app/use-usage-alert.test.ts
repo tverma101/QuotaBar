@@ -20,9 +20,11 @@ vi.mock("@tauri-apps/api/core", () => ({
 import { useUsageAlert } from "@/hooks/app/use-usage-alert"
 
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000
+// The notification batching delay crosses the reset key's minute-rounding boundary.
+const FIXTURE_NOW_MS = Date.UTC(2026, 0, 1, 12, 0, 29)
 
 function makeOutput(overrides: Partial<PluginOutput> = {}): PluginOutput {
-  const resetsAt = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString()
+  const resetsAt = new Date(FIXTURE_NOW_MS + 3 * 24 * 60 * 60 * 1000).toISOString()
   return {
     providerId: "cursor",
     displayName: "Cursor",
@@ -49,6 +51,7 @@ describe("useUsageAlert", () => {
 
   beforeEach(() => {
     vi.useFakeTimers()
+    vi.setSystemTime(FIXTURE_NOW_MS)
     sendNotificationAsync.mockClear()
     useAppPreferencesStore.getState().resetState()
     useAppPluginStore.getState().resetState()
@@ -118,6 +121,14 @@ describe("useUsageAlert", () => {
     vi.advanceTimersByTime(USAGE_ALERT_GROUP_DELAY_MS)
 
     expect(sendNotificationAsync).toHaveBeenCalledTimes(1)
+
+    const output = makeOutput()
+    const recovered = output.lines.map((line) => line.type === "progress" ? { ...line, used: 0 } : line)
+    result.current.checkUsageAlert({ ...output, lines: recovered })
+    result.current.checkUsageAlert(output)
+    vi.advanceTimersByTime(USAGE_ALERT_GROUP_DELAY_MS)
+
+    expect(sendNotificationAsync).toHaveBeenCalledTimes(2)
   })
 
   it("skips pace alerts when usagePaceAlertEnabled is false", () => {
