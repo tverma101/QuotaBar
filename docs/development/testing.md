@@ -16,11 +16,11 @@ The default is two Swift build/test jobs, with indexing disabled to lower peak m
 
 ## macOS CI routing
 
-Pull requests whose entire diff is documentation, Markdown, Windows code, or the Windows CI workflow skip the macOS build and test job. Changes to macOS or shared inputs still run the full macOS suite. If CI cannot establish the comparison baseline, it falls back to running macOS rather than skipping it. Manual macOS dispatch and the dedicated benchmark branch remain available; Windows checks also run when either bundled pricing catalog used by that build changes, and cover the native Tauri library alongside the CLI and provider runtime. Windows CI also runs for shared Rust engine or update-feed workflow changes and for release tag pushes.
+Pull requests whose entire diff is documentation, Markdown, Windows code, or the Windows CI workflow skip the macOS build and test job. Changes to macOS or shared inputs still run the full macOS suite. Manual macOS dispatch and the dedicated benchmark branch remain available. Windows CI inspects the full Git diff for changes to Windows, the shared Rust engine, bundled pricing catalogs, or updater workflows. An unavailable comparison baseline runs the affected platform's suite. Windows release tags and manual runs always build the installer.
 
 macOS CI reuses compiled Rust dependencies from successful `main` runs. The Rust core and engine share one workspace lockfile, and CI builds each public and private configuration in its own directory. Standard CI keeps Rust optimization enabled with a faster link profile and generates Swift line tables for crash locations. Select **performance** on a manual CI run to measure synthetic accounting with the production Rust profile. The existing benchmark branch uses the same profile.
 
-`bun run test` in `windows/` runs both test projects. App tests use jsdom, and provider and script tests use Node without browser setup. Both projects contribute to `bun run test:coverage`. Windows CI builds and smoke-tests the installer on pull requests with the faster optimized Rust profile. Release tags and manual installer runs use the distribution profile.
+`bun run test` in `windows/` runs both test projects. App tests use jsdom, and provider and script tests use Node without browser setup. Both projects contribute to `bun run test:coverage`. Windows CI tests the frontend, native app, CLI, and provider runtime, then smoke-tests the installer. Branch jobs use the faster optimized Rust profile and a 35-minute job limit. Release tags and manual installer runs use the distribution profile and a 45-minute limit.
 
 ## Headless panel tests
 

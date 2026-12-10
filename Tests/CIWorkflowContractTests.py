@@ -11,6 +11,7 @@ SCRIPT = ROOT / "script" / "test_ci_workflow.sh"
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 WINDOWS_WORKFLOW = ROOT / ".github" / "workflows" / "windows-ci.yml"
 CLASSIFIER = ROOT / "script" / "ci_needs_macos.sh"
+WINDOWS_CLASSIFIER = ROOT / "script" / "ci_needs_windows.sh"
 HISTORY = ROOT / "script" / "check_public_history.py"
 
 
@@ -126,16 +127,14 @@ class CIWorkflowContractTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Windows CI must run on release tag pushes", result.stderr)
 
-    def test_rejects_windows_pull_request_missing_engine_path(self):
+    def test_rejects_path_filtered_windows_pull_request(self):
         windows_text = WINDOWS_WORKFLOW.read_text(encoding="utf-8")
-        pull_request = windows_text.split("  pull_request:\n", 1)[1]
-        needle = "'Rust/quotabar-engine/**'"
-        self.assertIn(needle, pull_request, "fixture no longer matches Windows CI; update this test")
-        altered_pr = pull_request.replace(needle + ", ", "", 1)
-        altered = windows_text.split("  pull_request:\n", 1)[0] + "  pull_request:\n" + altered_pr
+        trigger = "  pull_request:\n    branches: [main]\n"
+        self.assertIn(trigger, windows_text)
+        altered = windows_text.replace(trigger, trigger + "    paths: [windows/**]\n", 1)
         result = self.run_contract(self.workflow, altered)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Windows pull_request must include Rust/quotabar-engine/**", result.stderr)
+        self.assertIn("Windows pull_request must classify the complete diff", result.stderr)
 
 
 class TemporaryGitRepoMixin:
@@ -200,6 +199,44 @@ class TemporaryGitRepoMixin:
 
     def short_oid(self, repo, ref="HEAD"):
         return self.run_git(repo, "rev-parse", "--short", ref).stdout.strip()
+
+
+class CINeedsWindowsClassifierTests(TemporaryGitRepoMixin, unittest.TestCase):
+    def classify(self, repo, base):
+        return subprocess.run(
+            ["bash", str(WINDOWS_CLASSIFIER), base],
+            cwd=repo, capture_output=True, text=True, check=True,
+        ).stdout.strip()
+
+    def test_routes_each_windows_build_input(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            self.initialize_repo(repo)
+            for path in (
+                "windows/app.txt",
+                "Rust/quotabar-engine/Cargo.lock",
+                "Sources/QuotaBar/Resources/pricing_litellm_snapshot.json",
+                "Sources/QuotaBar/Resources/pricing_models_dev_snapshot.json",
+                ".github/workflows/windows-ci.yml",
+                ".github/workflows/update-feed.yml",
+                "script/ci_needs_windows.sh",
+            ):
+                with self.subTest(path=path):
+                    base = self.short_oid(repo)
+                    self.write_file(repo, path, "change\n")
+                    self.commit_paths(repo, [path], "change Windows input")
+                    self.assertEqual(self.classify(repo, base), "true")
+
+    def test_skips_macos_changes_and_falls_back_when_base_is_missing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            self.initialize_repo(repo)
+            base = self.short_oid(repo)
+            self.write_file(repo, "Sources/App.swift", "struct NewApp {}\n")
+            self.commit_paths(repo, ["Sources/App.swift"], "change macOS app")
+            self.assertEqual(self.classify(repo, base), "false")
+            self.assertEqual(self.classify(repo, ""), "true")
+            self.assertEqual(self.classify(repo, "missing-base"), "true")
 
 
 class CINeedsMacOSClassifierTests(TemporaryGitRepoMixin, unittest.TestCase):
