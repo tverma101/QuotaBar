@@ -35,7 +35,7 @@ If you already authenticated a custom Codex home, use **Use Existing Codex Homeâ
 
 ## The spend tiles
 
-QuotaBar reads finished Codex rollouts in `.jsonl.zst` archives under `sessions/` and `archived_sessions/`. For shared Codex homes, it reads only the start of each archive to identify the account. The usage scan reads the records locally and reuses parsed data from unchanged archives. No separate `zstd` installation is needed.
+QuotaBar reads finished Codex rollouts in `.jsonl.zst` archives under `sessions/` and `archived_sessions/`. For shared Codex homes, it reads only the start of each archive to identify the account and remembers the match for unchanged archives. The usage scan reads the records locally and reuses parsed data from unchanged archives. No separate `zstd` installation is needed.
 
 Native Codex session rollouts remain the primary local source. FCC-routed Codex requests are also folded
 from the local FCC usage ledger (`~/.fcc/usage.db`, or `FCC_USAGE_DB`) when its request-start account

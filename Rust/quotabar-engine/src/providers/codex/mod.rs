@@ -1,6 +1,7 @@
 //! Codex (Swift `Providers/Codex`): CLI/Keychain auth, live rate-limit meters, reset credits, and
 //! native rollout + pi spend.
 
+mod archive_owners;
 pub mod auth;
 pub mod client;
 pub mod event;
