@@ -114,7 +114,7 @@ final class ScanWorkerClient {
                     clearsPriorMenuBarQuotaState: false
                 )
             }
-            let response = try await loadOffMainActor { try Self.decodeResponse(result.stdout) }
+            let response = try await loadOffMainActor { try Self.decodeResponse(Data(result.stdout.utf8)) }
             try Task.checkCancellation()
             if let identityKey = response.identityKeys[provider.id] {
                 ProviderRefreshContext.cacheIdentityResult?.set(identityKey)
@@ -172,98 +172,113 @@ final class ScanWorkerClient {
     /// unreadable response envelopes return per-provider errors.
     func fetchFoldSnapshots(
         providers: [String: Provider],
-        paced: Bool
+        paced: Bool,
+        onSnapshot: @MainActor (String, ProviderSnapshot, String?) async -> Void = { _, _, _ in }
     ) async -> FoldBatchResult {
         var result = FoldBatchResult()
         guard let executableURL = workerExecutableURL, !Task.isCancelled, !providers.isEmpty else {
             return result
         }
-        let scope = ProviderRefreshContext.scope
-        let pacedArgument = paced ? ["--paced"] : []
         let scopeArgument: String
-        switch scope {
+        switch ProviderRefreshContext.scope {
         case .localAccounting: scopeArgument = "local-accounting"
         case .panelAccounting: scopeArgument = "panel-accounting"
-        default:
-            return result
+        default: return result
         }
         let providerIDs = providers.keys.sorted()
         let arguments = [
             "--scan-worker",
             "--providers", providerIDs.joined(separator: ","),
             "--scope", scopeArgument,
-            "--return-only",
-        ] + pacedArgument
+            "--return-only", "--stream-results",
+        ] + (paced ? ["--paced"] : [])
           + (ProviderRefreshContext.skipModelCatalogRefresh ? ["--skip-model-catalog-refresh"] : [])
-        do {
-            let runResult = try await loadOffMainActor { [runner] in
+        let (lines, continuation) = AsyncStream<Data>.makeStream()
+        let worker = Task {
+            defer { continuation.finish() }
+            return try await loadOffMainActor { [runner] in
                 try runner.run(
                     executable: executableURL.path,
                     arguments: arguments,
-                    // Merged over the inherited environment by the runner; the flag makes the
-                    // child's own fold paths run their scanners in-process.
                     environment: ["QUOTABAR_IN_SCAN_WORKER": "1"],
-                    timeout: ScanWorkerCommand.batchProcessTimeout
+                    timeout: ScanWorkerCommand.batchProcessTimeout,
+                    onStdoutLine: { line in continuation.yield(line) }
                 )
             }
-            guard runResult.succeeded, !runResult.stdout.isEmpty else {
-                let message = runResult.stderr.split(separator: "\n").last.map(String.init)
-                    ?? (runResult.succeeded ? "The scan worker returned no response."
-                        : "The scan worker exited with status \(runResult.exitCode).")
-                AppLog.warn(.refresh, "batched scan worker failed for \(providerIDs.joined(separator: ",")): \(message)")
-                return FoldBatchResult(snapshots: providers.mapValues { Self.failedSnapshot(for: $0, message: message) })
+        }
+        func fillUnfinished(with message: String) {
+            for (id, provider) in providers where result.snapshots[id] == nil {
+                result.snapshots[id] = Self.failedSnapshot(for: provider, message: message)
             }
-            let response = try await loadOffMainActor { try Self.decodeResponse(runResult.stdout) }
-            try Task.checkCancellation()
-            for (providerID, identityKey) in response.identityKeys {
-                if providers[providerID] != nil {
-                    result.identityKeys[providerID] = identityKey
+        }
+        do {
+            try await withTaskCancellationHandler {
+                var foundResponse = false
+                var invalidResponse: String?
+                for await line in lines {
+                    try Task.checkCancellation()
+                    guard !line.isEmpty else { continue }
+                    let response: ScanWorkerCommand.Response
+                    do {
+                        response = try await loadOffMainActor { try Self.decodeResponse(line) }
+                    } catch {
+                        invalidResponse = error.localizedDescription
+                        continue
+                    }
+                    foundResponse = true
+                    for id in Set(response.snapshots.keys).union(response.errors.keys) {
+                        guard let provider = providers[id], result.snapshots[id] == nil else { continue }
+                        let snapshot: ProviderSnapshot
+                        if let message = response.errors[id] {
+                            snapshot = Self.failedSnapshot(for: provider, message: message)
+                        } else {
+                            // A cancelled member stays absent so its runtime can recheck the source.
+                            guard let value = response.snapshots[id], value.providerID == id,
+                                  value.errorCategory != .cancelled else { continue }
+                            snapshot = value
+                        }
+                        let identity = response.identityKeys[id]
+                        result.snapshots[id] = snapshot
+                        result.identityKeys[id] = identity
+                        await onSnapshot(id, snapshot, identity)
+                    }
                 }
-            }
-            for (providerID, message) in response.errors {
-                guard let provider = providers[providerID] else { continue }
-                // Fold-only failures never clear quota state: the store's merge recovers the meters
-                // from the prior snapshot, exactly like a single-provider fold failure.
-                result.snapshots[providerID] = ProviderSnapshot.error(
-                    provider: provider,
-                    error: ScanWorkerFoldError(message: message),
-                    clearsPriorMenuBarQuotaState: false
-                )
-            }
-            for (providerID, snapshot) in response.snapshots where result.snapshots[providerID] == nil {
-                guard providers[providerID] != nil, snapshot.providerID == providerID else { continue }
-                if snapshot.errorCategory == .cancelled {
-                    // The child asked to skip (e.g. an account inventory it cannot resolve); the
-                    // caller re-folds this one provider in-process instead.
-                    AppLog.info(.refresh, "batched scan worker skipped \(providerID); folding in-process")
-                    continue
+                let runResult = try await worker.value
+                try Task.checkCancellation()
+                if let invalidResponse { throw ScanWorkerSchemaError(reason: invalidResponse) }
+                if !runResult.succeeded || !foundResponse {
+                    let message = runResult.stderr.split(separator: "\n").last.map(String.init)
+                        ?? (runResult.succeeded ? "The scan worker returned no response."
+                            : "The scan worker exited with status \(runResult.exitCode).")
+                    AppLog.warn(.refresh, "batched scan worker failed for \(providerIDs.joined(separator: ",")): \(message)")
+                    fillUnfinished(with: message)
                 }
-                result.snapshots[providerID] = snapshot
+            } onCancel: {
+                worker.cancel()
             }
             return result
         } catch ProcessRunnerError.timedOut {
-            let message = "Refresh timed out after \(Int(ScanWorkerCommand.batchProcessTimeout))s"
-            AppLog.warn(
-                .refresh,
-                "batched scan worker timed out after \(Int(ScanWorkerCommand.batchProcessTimeout))s for \(providerIDs.joined(separator: ","))"
-            )
-            return FoldBatchResult(snapshots: providers.mapValues { Self.failedSnapshot(for: $0, message: message) })
+            let seconds = Int(ScanWorkerCommand.batchProcessTimeout)
+            AppLog.warn(.refresh, "batched scan worker timed out after \(seconds)s for \(providerIDs.joined(separator: ","))")
+            fillUnfinished(with: "Refresh timed out after \(seconds)s")
+            return result
         } catch let error as ScanWorkerSchemaError {
             AppLog.warn(.refresh, "Unreadable batched scan worker response: \(error.localizedDescription)")
-            return FoldBatchResult(snapshots: providers.mapValues { Self.badResponse(for: $0) })
+            fillUnfinished(with: "The scan worker returned an unsupported response.")
+            return result
         } catch {
             guard !Task.isCancelled else { return FoldBatchResult() }
             logSpawnFailureOnce(providerID: providerIDs.first ?? "?", message: error.localizedDescription)
-            return FoldBatchResult()
+            return result
         }
     }
 
-    private nonisolated static func decodeResponse(_ payload: String) throws -> ScanWorkerCommand.Response {
+    private nonisolated static func decodeResponse(_ payload: Data) throws -> ScanWorkerCommand.Response {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         let response: ScanWorkerCommand.Response
         do {
-            response = try decoder.decode(ScanWorkerCommand.Response.self, from: Data(payload.utf8))
+            response = try decoder.decode(ScanWorkerCommand.Response.self, from: payload)
         } catch {
             throw ScanWorkerSchemaError(reason: error.localizedDescription)
         }

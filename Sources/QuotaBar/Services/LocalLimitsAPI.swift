@@ -62,13 +62,14 @@ enum LocalLimitsAPI {
         init(snapshot: ProviderSnapshot, descriptors: [WidgetDescriptor], generatedAt: Date) {
             displayName = snapshot.displayName
             plan = snapshot.plan
-            fetchedAt = OpenUsageISO8601.string(from: snapshot.refreshedAt)
-            let expiry = snapshot.refreshedAt.addingTimeInterval(RefreshSetting.interval)
+            let quotaStamp = snapshot.quotaRefreshedAt ?? snapshot.refreshedAt
+            fetchedAt = OpenUsageISO8601.string(from: quotaStamp)
+            let expiry = quotaStamp.addingTimeInterval(RefreshSetting.interval)
             expiresAt = OpenUsageISO8601.string(from: expiry)
             // A snapshot stamped after the report was generated cannot be trusted: the clock moved
             // backwards, or the timestamp came from another machine. Reporting it as fresh made an
             // honestly-stale resource look current until that future instant passed.
-            stale = snapshot.refreshedAt > generatedAt || generatedAt >= expiry
+            stale = quotaStamp > generatedAt || generatedAt >= expiry
 
             var resources: [String: WireResource] = [:]
             for descriptor in descriptors {

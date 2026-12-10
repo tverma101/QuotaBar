@@ -63,24 +63,43 @@ final class ScanWorkerCommandOptionsTests: XCTestCase {
 
     @MainActor
     func testBatchDeadlineReturnsCompletedFoldsAndSkipsRemainingWork() async throws {
-        let cursor = UnpublishedWorkerTestProvider(id: "cursor")
+        let antigravity = UnpublishedWorkerTestProvider(id: "antigravity")
         let slowProvider = UnpublishedWorkerTestProvider(id: "claude", delay: .seconds(10))
         let deferredProvider = UnpublishedWorkerTestProvider(id: "codex")
         let options = try ScanWorkerCommand.Options.parse(
-            ["--providers", "cursor,claude,codex", "--return-only"]
+            ["--providers", "antigravity,claude,codex", "--return-only"]
         )
         let response = await ScanWorkerCommand.collectUnpublishedSnapshots(
             options: options,
-            providers: [cursor, slowProvider, deferredProvider],
+            providers: [antigravity, slowProvider, deferredProvider],
             batchDeadline: .now + .seconds(2),
             defaultIdentityKey: { _ in nil }
         )
 
-        XCTAssertNotNil(response.snapshots["cursor"]?.usageHistory)
-        XCTAssertEqual(response.identityKeys["cursor"], "actual")
+        XCTAssertNotNil(response.snapshots["antigravity"]?.usageHistory)
+        XCTAssertNil(response.identityKeys["antigravity"])
         XCTAssertEqual(response.errors["claude"], "Accounting refresh timed out")
         XCTAssertEqual(response.errors["codex"], "Accounting refresh timed out")
         XCTAssertEqual(deferredProvider.refreshCount, 0)
+    }
+
+    @MainActor
+    func testWorkerStreamsLocalResultsBeforeStartingCursorExport() async throws {
+        let cursor = UnpublishedWorkerTestProvider(id: "cursor")
+        let claude = UnpublishedWorkerTestProvider(id: "claude")
+        let options = try ScanWorkerCommand.Options.parse(
+            ["--providers", "cursor,claude", "--return-only", "--stream-results"]
+        )
+        XCTAssertTrue(options.streamResults)
+        var published: [String] = []
+        let response = await ScanWorkerCommand.collectUnpublishedSnapshots(
+            options: options, providers: [cursor, claude], defaultIdentityKey: { _ in nil }
+        ) { member in
+            published.append(contentsOf: member.snapshots.keys)
+            if member.snapshots["claude"] != nil { XCTAssertEqual(cursor.refreshCount, 0) }
+        }
+        XCTAssertEqual(published, ["claude", "cursor"])
+        XCTAssertTrue(response.snapshots.isEmpty)
     }
 
     @MainActor
@@ -123,6 +142,9 @@ final class ScanWorkerCommandOptionsTests: XCTestCase {
         ))
         XCTAssertThrowsError(try ScanWorkerCommand.Options.parse(
             ["--scan-worker", "--providers", "codex", "--force"]
+        ))
+        XCTAssertThrowsError(try ScanWorkerCommand.Options.parse(
+            ["--scan-worker", "--providers", "codex", "--stream-results"]
         ))
     }
 }

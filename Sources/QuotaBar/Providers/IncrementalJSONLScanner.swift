@@ -158,10 +158,12 @@ enum JSONLScanning {
     /// be read or fully enumerated returns nil so a multi-root caller cannot publish partial history.
     /// `includeCompressedJSONL` additionally yields `*.jsonl.zst` archives (Codex compacts finished
     /// sessions this way); callers that opt in must route them through a decompressor — the file
-    /// bytes are not JSONL until expanded.
+    /// bytes are not JSONL until expanded. `named` selects one exact filename before reading its
+    /// revision and sampling a witness for possible appends.
     static func jsonlFilesIfComplete(
         under dir: URL,
         includeCompressedJSONL: Bool = false,
+        named fileName: String? = nil,
         gatewayAppendWitnessesSince: Date? = nil
     ) -> [DiscoveredFile]? {
         guard !Task.isCancelled else { return nil }
@@ -183,7 +185,7 @@ enum JSONLScanning {
             var enumerationFailed = false
             guard let enumerator = FileManager.default.enumerator(
                 at: dir,
-                includingPropertiesForKeys: keys,
+                includingPropertiesForKeys: fileName == nil ? keys : [],
                 options: [],
                 errorHandler: { _, _ in
                     enumerationFailed = true
@@ -198,7 +200,9 @@ enum JSONLScanning {
                 var discovered: DiscoveredFile?
                 var readFailed = false
                 autoreleasepool {
-                    let compressed = url.lastPathComponent.hasSuffix(".jsonl.zst")
+                    let name = url.lastPathComponent
+                    guard fileName == nil || name == fileName else { return }
+                    let compressed = name.hasSuffix(".jsonl.zst")
                     guard url.pathExtension == "jsonl" || (includeCompressedJSONL && compressed) else { return }
                     guard let values = try? url.resourceValues(forKeys: keySet) else {
                         readFailed = true

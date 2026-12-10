@@ -118,7 +118,8 @@ to 100% and keeps its window totals finite.
 OpenCode's SQLite logs use a reported total when it is positive, or derive the total from valid token
 components when the stored total is zero or missing. The fallback requires a token object with valid
 input and output counts. If a row has malformed token or cost values, or a Router JSONL record is too
-large to parse safely, that fold keeps the previous complete history. Pi and Muse session records with
+large to parse safely, that fold keeps the previous complete history. The Muse bridge checks only
+`session.jsonl` files for changes. Pi and Muse session records with
 invalid counters, impossible cache buckets, or mismatched reported totals also keep the previous history.
 Malformed Router records with uniquely validated routing, status, and account stamps are kept as validation
 markers and do not block enabled accounts; enabling that account makes the source incomplete until the row

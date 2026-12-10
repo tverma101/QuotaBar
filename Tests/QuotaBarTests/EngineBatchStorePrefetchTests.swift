@@ -42,6 +42,27 @@ private final class RecordingEngineBatch: @unchecked Sendable {
     }
 }
 
+private struct PausingScanWorker: ProcessRunning {
+    let first: Data
+    let second: Data
+    let finish: DispatchSemaphore
+
+    func run(executable: String, arguments: [String], environment: [String: String],
+             timeout: TimeInterval) throws -> ProcessResult {
+        throw CocoaError(.featureUnsupported)
+    }
+
+    func run(executable: String, arguments: [String], environment: [String: String],
+             timeout: TimeInterval, onStdoutLine: @escaping @Sendable (Data) -> Void) throws -> ProcessResult {
+        onStdoutLine(first)
+        guard finish.wait(timeout: .now() + 5) == .success else {
+            throw ProcessRunnerError.timedOut(executable: executable, timeout: timeout)
+        }
+        onStdoutLine(second)
+        return ProcessResult(exitCode: 0, stdout: "", stderr: "")
+    }
+}
+
 @MainActor
 final class EngineBatchStorePrefetchTests: XCTestCase {
     private final class RecordingRuntime: ProviderRuntime {
@@ -140,6 +161,42 @@ final class EngineBatchStorePrefetchTests: XCTestCase {
         XCTAssertEqual(runtimes["b"]?.refreshCount, 0)
         XCTAssertEqual(store.localSnapshots["a"]?.plan, "batch-a")
         XCTAssertEqual(store.localSnapshots["b"]?.plan, "batch-b")
+    }
+
+    func testCompletedWorkerMemberPublishesWhileSiblingIsStillScanning() async throws {
+        let (store, runtimes, _) = makeStore(runtimeIDs: ["a", "b"])
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        func frame(_ id: String) throws -> Data {
+            let result = snapshot(for: try XCTUnwrap(runtimes[id]).provider, plan: "batch-\(id)")
+            return try encoder.encode(ScanWorkerCommand.Response(
+                schema: ScanWorkerCommand.schemaName, snapshots: [id: result], errors: [:], identityKeys: [:]
+            ))
+        }
+        let finish = DispatchSemaphore(value: 0)
+        let runner = PausingScanWorker(first: try frame("a"), second: try frame("b"), finish: finish)
+        store.foldBatch = EngineFoldBatchClient(scanWorker: ScanWorkerClient(
+            runner: runner, executableURLOverride: URL(fileURLWithPath: "/tmp/test-worker")
+        ))
+        let firstPublished = expectation(description: "first worker member committed")
+        store.onRefreshOutcome = { id, outcome, _, _ in
+            if id == "a", outcome == .refreshed { firstPublished.fulfill() }
+        }
+        let refresh = Task {
+            await ProviderRefreshContext.$scope.withValue(.panelAccounting) {
+                await store.refreshAllWithOutcomes(force: true)
+            }
+        }
+        await fulfillment(of: [firstPublished], timeout: 2)
+        XCTAssertEqual(store.localSnapshots["a"]?.plan, "batch-a")
+        XCTAssertNil(store.localSnapshots["b"])
+        XCTAssertTrue(store.refreshingProviderIDs.contains("b"))
+        finish.signal()
+        let outcomes = await refresh.value
+        XCTAssertEqual(outcomes, ["a": .refreshed, "b": .refreshed])
+        XCTAssertEqual(store.localSnapshots["b"]?.plan, "batch-b")
+        XCTAssertEqual(runtimes["a"]?.refreshCount, 0)
+        XCTAssertEqual(runtimes["b"]?.refreshCount, 0)
     }
 
     func testFreshMemberIsExcludedFromEngineBatchAndKeepsCachedValue() async throws {

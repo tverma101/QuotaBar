@@ -76,6 +76,26 @@ final class LocalLimitsAPITests: XCTestCase {
         XCTAssertEqual(expiredProvider["stale"] as? Bool, true)
     }
 
+    func testNewHistoryDoesNotMakeOldQuotaFresh() throws {
+        let provider = Provider(id: "codex", displayName: "Codex", icon: .providerMark("codex"))
+        let session = WidgetDescriptor.percent(id: "codex.session", provider: provider, title: "Session")
+            .exportingLimit("session", unit: "percent")
+        var snapshot = ProviderSnapshot(
+            providerID: "codex", displayName: "Codex",
+            lines: [.progress(label: "Session", used: 10, limit: 100, format: .percent)],
+            refreshedAt: generatedAt
+        )
+        let oldQuota = generatedAt.addingTimeInterval(-2 * RefreshSetting.interval)
+        snapshot.quotaRefreshedAt = oldQuota
+        snapshot.historyRefreshedAt = generatedAt
+        let state = makeState(snapshot: snapshot, descriptors: [session])
+
+        let root = try json(LocalUsageAPI.respond(method: "GET", path: "/v1/limits", state: state).body)
+        let quota = try XCTUnwrap((root["providers"] as? [String: Any])?["codex"] as? [String: Any])
+        XCTAssertEqual(quota["fetchedAt"] as? String, OpenUsageISO8601.string(from: oldQuota))
+        XCTAssertEqual(quota["stale"] as? Bool, true)
+    }
+
     /// A snapshot stamped after the envelope was generated cannot be fresh: the clock moved
     /// backwards, or the stamp came from another machine. Reporting it fresh kept the machine API
     /// from retrying until the future instant passed.

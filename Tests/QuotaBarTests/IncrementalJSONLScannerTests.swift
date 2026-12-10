@@ -616,6 +616,24 @@ final class IncrementalJSONLScannerTests: XCTestCase {
         XCTAssertTrue(complete)
     }
 
+    func testNamedDiscoveryRetainsNestedSessionsAndAppendWitnesses() throws {
+        let directory = try makeDirectory("Named-Discovery")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let nested = directory.appendingPathComponent("subagent")
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        _ = try makeFile(named: "session.jsonl", contents: "1\n", in: directory, mtime: Date())
+        _ = try makeFile(named: "session.jsonl", contents: "2\n", in: nested, mtime: Date())
+        _ = try makeFile(named: "review.jsonl", contents: "3\n", in: directory, mtime: Date())
+
+        let files = try XCTUnwrap(JSONLScanning.jsonlFilesIfComplete(
+            under: directory, named: "session.jsonl", gatewayAppendWitnessesSince: .distantPast
+        ))
+
+        let relativeNames = files.map { URL(fileURLWithPath: $0.path).pathComponents.suffix(2).joined(separator: "/") }
+        XCTAssertEqual(relativeNames, ["\(directory.lastPathComponent)/session.jsonl", "subagent/session.jsonl"])
+        XCTAssertTrue(files.allSatisfy { $0.gatewayAppendWitness != nil && JSONLScanning.fileStillMatches($0) })
+    }
+
     func testGatewayDiscoveryStampRejectsRewriteWithRestoredModificationDate() throws {
         let directory = try makeDirectory("Gateway-Rewrite")
         defer { try? FileManager.default.removeItem(at: directory) }
