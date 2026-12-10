@@ -721,11 +721,18 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let file = temp.path().join("session.jsonl.zst");
         let mut frames = compress_to_vec(&b"{}\n"[..], CompressionLevel::Uncompressed);
-        let metadata = br#"{"type":"session_meta","payload":{"creator_account_id":"test-account"}}"#;
-        frames.extend(compress_to_vec(&metadata[..], CompressionLevel::Uncompressed));
+        let metadata =
+            br#"{"type":"session_meta","payload":{"creator_account_id":"test-account"}}"#;
+        frames.extend(compress_to_vec(
+            &metadata[..],
+            CompressionLevel::Uncompressed,
+        ));
         std::fs::write(&file, frames).unwrap();
 
-        assert_eq!(peek_creator_account_id(&file).as_deref(), Some("test-account"));
+        assert_eq!(
+            peek_creator_account_id(&file).as_deref(),
+            Some("test-account")
+        );
     }
 
     fn event(model: &str, input: i64, cached: i64, output: i64) -> Event {
