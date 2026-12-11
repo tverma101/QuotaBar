@@ -9,6 +9,8 @@ import { useProbe } from "@/hooks/app/use-probe"
 import { useSettingsBootstrap } from "@/hooks/app/use-settings-bootstrap"
 import { useSettingsDisplayActions } from "@/hooks/app/use-settings-display-actions"
 import { useSettingsPluginActions } from "@/hooks/app/use-settings-plugin-actions"
+import { useProviderCustomizationCLI } from "@/hooks/app/use-provider-customization-cli"
+import { useModernLayoutStore } from "@/stores/modern-layout-store"
 import { useSettingsPluginList } from "@/hooks/app/use-settings-plugin-list"
 import { useSettingsSystemActions } from "@/hooks/app/use-settings-system-actions"
 import { useSettingsTheme } from "@/hooks/app/use-settings-theme"
@@ -321,6 +323,10 @@ function App() {
     startBatch,
     scheduleTrayIconUpdate,
   })
+
+  const customizationReady = useModernLayoutStore(state => state.hydrated) && pluginSettings !== null
+  useProviderCustomizationCLI(customizationReady, applyPluginCustomization,
+    () => scheduleTrayIconUpdate("settings", TRAY_SETTINGS_DEBOUNCE_MS), pluginStates)
 
   const settingsPlugins = useSettingsPluginList({
     pluginSettings,

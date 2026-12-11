@@ -16,16 +16,13 @@ struct GenerationSpeedProviderCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             header
+            if !analytics.models.isEmpty { modelList }
             statsStrip
             if let streaming = analytics.streaming {
                 streamingStrip(streaming)
             }
             if analytics.trend.count > 1 {
                 GenerationSpeedTrendBars(points: analytics.trend, period: period, density: density)
-            }
-            if !analytics.models.isEmpty {
-                Divider()
-                modelList
             }
             Text(footnote)
                 .font(.system(size: density.supportingPointSize - 2))
@@ -64,7 +61,7 @@ struct GenerationSpeedProviderCard: View {
                     .font(.system(size: density.headerPointSize, weight: .semibold))
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                if let rate = analytics.rate {
+                if analytics.models.allSatisfy({ $0.id.isEmpty }), let rate = analytics.rate {
                     HStack(alignment: .firstTextBaseline, spacing: 3) {
                         Text(GenerationSpeedFormat.rate(rate, unit: false))
                             .font(.system(size: density.headerPointSize + 5, weight: .bold, design: .rounded))
@@ -78,7 +75,7 @@ struct GenerationSpeedProviderCard: View {
                     .fixedSize()
                 }
             }
-            if let change = analytics.change, let label = period.previousLabel {
+            if analytics.models.allSatisfy({ $0.id.isEmpty }), let change = analytics.change, let label = period.previousLabel {
                 GenerationSpeedChangeBadge(change: change, comparedTo: label, density: density)
                     .font(.system(size: density.supportingPointSize - 1))
                     .frame(maxWidth: .infinity, alignment: .trailing)
@@ -137,7 +134,7 @@ struct GenerationSpeedProviderCard: View {
         let visible = showsAllModels ? analytics.models : Array(analytics.models.prefix(Self.collapsedModelCount))
         return VStack(alignment: .leading, spacing: 8) {
             ForEach(visible) { model in
-                GenerationSpeedModelRow(model: model, fastestRate: fastest, density: density)
+                GenerationSpeedModelRow(model: model, fastestRate: fastest, density: density, comparison: period.previousLabel)
             }
             if analytics.models.count > Self.collapsedModelCount {
                 Button {
@@ -179,6 +176,7 @@ private struct GenerationSpeedModelRow: View {
     let model: GenerationSpeedAnalytics.Model
     let fastestRate: Double
     let density: DensitySetting
+    let comparison: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -212,6 +210,11 @@ private struct GenerationSpeedModelRow: View {
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
                     .fixedSize()
+            }
+            if let comparison, let change = model.change {
+                GenerationSpeedChangeBadge(change: change, comparedTo: comparison, density: density)
+                    .font(.system(size: density.supportingPointSize - 2))
+                    .frame(maxWidth: .infinity, alignment: .trailing)
             }
         }
         .accessibilityElement(children: .combine)

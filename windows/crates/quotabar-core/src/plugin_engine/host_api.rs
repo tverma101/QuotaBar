@@ -822,6 +822,22 @@ pub(crate) fn inject_host_api_with_deadline<'js>(
         })?)?;
         host.set("opencodeGateway", gateway)?;
     }
+    if base_plugin_id == "muse" {
+        let muse = Object::new(ctx.clone())?;
+        muse.set("history", Function::new(ctx.clone(), move || {
+            let Some(home) = dirs::home_dir() else { return "[]".to_string(); };
+            let now = chrono::Utc::now().timestamp_millis() as f64 / 1000.0;
+            let since = crate::log_usage_types::since_local_midnight(33).timestamp() as f64;
+            match crate::muse_history::scan(&home, now, since, || deadline.has_elapsed()) {
+                Ok(rows) => serde_json::to_string(&rows).unwrap_or_else(|_| "null".to_string()),
+                Err(_) => {
+                    log::warn!("Muse Code history could not be read");
+                    "null".to_string()
+                }
+            }
+        })?)?;
+        host.set("muse", muse)?;
+    }
     if base_plugin_id == "zai" {
         let zcode = Object::new(ctx.clone())?;
         zcode.set("scan", Function::new(ctx.clone(), move || {

@@ -108,11 +108,12 @@ struct GenerationSpeedReading: Sendable, Decodable {
     struct Model: Identifiable, Sendable {
         let id: String
         let totals: GenerationSpeedTotals
+        let displayName: String?
 
         var isRequested: Bool { id.hasPrefix("\t") }
         var reportedName: String? {
             if id.isEmpty { return nil }
-            return isRequested ? String(id.dropFirst()) : id
+            return displayName ?? (isRequested ? String(id.dropFirst()) : id)
         }
 
         var name: String { reportedName ?? "Unattributed" }
@@ -176,6 +177,7 @@ struct GenerationSpeedReading: Sendable, Decodable {
     var streaming: StreamingPeriods?
     var points: [Point]?
     var pointModels: [String]?
+    var modelDisplayNames: [String: String]?
 
     func streaming(for period: GenerationSpeedPeriod) -> StreamingEstimate? {
         switch period {
@@ -210,27 +212,20 @@ struct GenerationSpeedReading: Sendable, Decodable {
         return totals.count > (totals[""] == nil ? 0 : 1)
     }
 
-    /// Replaces model keys with display names, merging keys that share one name. The empty
-    /// (unattributed) key and tab-prefixed requested models keep their markers.
-    func renamingModels(_ name: (String) -> String?) -> Self {
-        func renamed(_ key: String) -> String {
-            guard !key.isEmpty else { return key }
-            let requested = key.hasPrefix("\t")
-            let raw = requested ? String(key.dropFirst()) : key
-            guard let display = name(raw), !display.isEmpty else { return key }
-            return requested ? "\t" + display : display
-        }
-        func merged(_ totals: [String: GenerationSpeedTotals]) -> [String: GenerationSpeedTotals] {
-            totals.reduce(into: [:]) { result, entry in result[renamed(entry.key), default: .init()].add(entry.value) }
-        }
+    /// Assign a presentation label while keeping the model key used for period comparisons.
+    func withModelDisplayNames(_ name: (String) -> String?) -> Self {
         var copy = self
-        copy.models = ModelPeriods(today: merged(models.today), yesterday: merged(models.yesterday), week: merged(models.week))
-        copy.pointModels = pointModels?.map(renamed)
+        let ids = Set(models.today.keys).union(models.yesterday.keys).union(models.week.keys)
+        copy.modelDisplayNames = ids.reduce(into: [:]) { result, id in
+            guard !id.isEmpty else { return }
+            let raw = id.hasPrefix("\t") ? String(id.dropFirst()) : id
+            if let display = name(raw), !display.isEmpty { result[id] = display }
+        }
         return copy
     }
 
     func models(for period: GenerationSpeedPeriod) -> [Model] {
-        modelTotals(for: period).map { Model(id: $0.key, totals: $0.value) }.sorted { left, right in
+        modelTotals(for: period).map { Model(id: $0.key, totals: $0.value, displayName: modelDisplayNames?[$0.key]) }.sorted { left, right in
             if left.id.isEmpty != right.id.isEmpty { return right.id.isEmpty }
             if left.totals.samples != right.totals.samples { return left.totals.samples > right.totals.samples }
             return left.id < right.id

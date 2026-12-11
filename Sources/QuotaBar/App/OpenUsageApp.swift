@@ -11,6 +11,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var isReloadingProviderCatalog = false
     private var pendingProviderCatalogReloads = ProviderCatalogReloadQueue()
     private var codexAccountsCLIObserver: (any NSObjectProtocol)?
+    private var providerCustomizationObserver: (any NSObjectProtocol)?
 
     public override init() {
         super.init()
@@ -105,6 +106,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         restorePresentationState: StatusItemController.ReplacementPresentationState? = nil
     ) {
         observeCodexAccountsCLI()
+        if providerCustomizationObserver == nil, let bundleID = Bundle.main.bundleIdentifier {
+            providerCustomizationObserver = ProviderCustomizationCLI.observe(bundleIdentifier: bundleID) { [weak self] request in
+                guard let container = self?.container else {
+                    throw ProviderCustomizationCLI.Failure("QuotaBar is opening. Try again in a moment.")
+                }
+                return try ProviderCustomizationCLI.apply(request, registry: container.registry, layout: container.layout,
+                                                          enablement: container.enablement)
+            }
+        }
         let rawRegisteredHomes = UserDefaults.standard.stringArray(
             forKey: CodexAccountRegistrationStore.storageKey
         ) ?? []

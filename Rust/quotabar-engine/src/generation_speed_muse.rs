@@ -6,7 +6,7 @@ use crate::scan::{
 };
 use serde::Deserialize;
 use serde_json::value::RawValue;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -139,6 +139,7 @@ pub(super) fn scan(
 ) -> Result<Reading, Cancelled> {
     static NATIVE: OnceLock<IncrementalScanner<TimingParser>> = OnceLock::new();
     static FALLBACK: OnceLock<IncrementalScanner<TimingParser>> = OnceLock::new();
+    static CONFIGURED: OnceLock<IncrementalScanner<TimingParser>> = OnceLock::new();
     let local;
     let (native_cache, fallback_cache) = if use_shared_cache {
         (
@@ -165,11 +166,34 @@ pub(super) fn scan(
         cancel,
         native_cache,
     )?;
-    if reading.week.samples == 0 && reading.issue.is_none() {
-        let fallback = t3_roots(home, &native);
-        if !fallback.is_empty() {
-            reading = read(&fallback, bridge.as_deref(), window, cancel, fallback_cache)?;
+    let extra = match crate::providers::muse_history::directories(home) {
+        Ok(paths) => paths,
+        Err(_) => {
+            reading.issue = Some(ReadIssue::Unavailable);
+            return Ok(reading);
         }
+    };
+    let mut roots = if reading.week.samples == 0 && reading.issue.is_none() {
+        crate::providers::muse_history::t3_roots(home, &native)
+    } else {
+        vec![native.clone()]
+    };
+    if !extra.is_empty() {
+        roots.extend(extra);
+        let configured = if use_shared_cache {
+            CONFIGURED.get_or_init(|| {
+                IncrementalScanner::new(
+                    TimingParser,
+                    "speed-muse-configured",
+                    Some(ScanStore::shared()),
+                )
+            })
+        } else {
+            native_cache
+        };
+        reading = read(&roots, bridge.as_deref(), window, cancel, configured)?;
+    } else if !roots.is_empty() && roots != [native] {
+        reading = read(&roots, bridge.as_deref(), window, cancel, fallback_cache)?;
     }
     Ok(reading)
 }
@@ -257,44 +281,6 @@ mod tests {
 fn absolute_path(value: Option<String>) -> Option<PathBuf> {
     let path = PathBuf::from(value?);
     path.is_absolute().then_some(path)
-}
-
-fn t3_roots(home: &Path, native: &Path) -> Vec<PathBuf> {
-    use std::io::Read;
-    #[derive(Deserialize)]
-    struct Cache {
-        version: u32,
-        entries: HashMap<String, String>,
-    }
-    let Ok(file) = std::fs::File::open(home.join(".t3/userdata/usage-muse-home-cache-v1.json"))
-    else {
-        return Vec::new();
-    };
-    let mut bytes = Vec::new();
-    if file.take(65_537).read_to_end(&mut bytes).is_err() || bytes.len() > 65_536 {
-        return Vec::new();
-    }
-    let Ok(cache) = serde_json::from_slice::<Cache>(&bytes) else {
-        return Vec::new();
-    };
-    if cache.version != 1 {
-        return Vec::new();
-    }
-    let native = native.canonicalize().ok();
-    let mut roots: Vec<_> = cache
-        .entries
-        .into_values()
-        .filter_map(|path| {
-            absolute_path(Some(path))?
-                .join("sessions")
-                .canonicalize()
-                .ok()
-        })
-        .filter(|path| native.as_ref() != Some(path))
-        .collect();
-    roots.sort();
-    roots.dedup();
-    roots
 }
 
 fn read(

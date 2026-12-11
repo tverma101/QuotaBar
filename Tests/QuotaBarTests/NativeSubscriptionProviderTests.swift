@@ -100,6 +100,83 @@ final class NativeSubscriptionProviderTests: XCTestCase {
         try handle.write(contentsOf: Data("}\n".utf8))
         let updated = await history.scan(now: now)
         XCTAssertEqual(updated?.series.daily.first?.totalTokens, 160)
+
+        let extra = home.appendingPathComponent("archive with spaces/sessions")
+        try write(extra, subdirectory: "additional", lines: [
+            record("native-backup", original: "native", input: 80),
+            record("explicit-only", original: "explicit", input: 50),
+        ])
+        let sources = MuseHistorySources(home: home)
+        XCTAssertEqual(try sources.directories(), [])
+        try sources.setDirectories([extra.path, extra.path, bridge.appendingPathComponent("sessions").path])
+        let permissions = try FileManager.default.attributesOfItem(atPath: sources.file.path)[.posixPermissions] as? NSNumber
+        XCTAssertEqual(permissions?.intValue, 0o600)
+        XCTAssertEqual(try sources.directories().count, 2)
+        XCTAssertThrowsError(try sources.setDirectories([extra.path, "relative/path"]))
+        XCTAssertEqual(try sources.directories().count, 2)
+        XCTAssertTrue(history.watchSources.containsSession(at: extra.resolvingSymlinksInPath().path
+            + "/additional/session.jsonl", directoryChanged: false))
+        let withExtra = await history.scan(now: now)
+        XCTAssertEqual(withExtra?.series.daily.first?.totalTokens, 240)
+
+        // Extra folders supplement the normal source even when that source is the T3 fallback.
+        try FileManager.default.moveItem(at: native, to: home.appendingPathComponent("moved-native"))
+        let fallbackWithExtra = await history.scan(now: now)
+        XCTAssertEqual(fallbackWithExtra?.series.daily.first?.totalTokens, 340)
+        try sources.setDirectories([])
+        let cleared = await history.scan(now: now)
+        XCTAssertEqual(cleared?.series.daily.first?.totalTokens, 150)
+    }
+
+    @MainActor
+    func testMuseCountsSeparateReminderAndCompactionReceiptsOnce() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let root = MusePaths.sessionsDirectory(homeDirectory: home)
+        let now = Date(timeIntervalSince1970: 1_790_000_000)
+        let yesterday = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: -1, to: now))
+        let todayStamp = Int64(now.timeIntervalSince1970 * 1_000_000)
+        let yesterdayStamp = Int64(yesterday.timeIntervalSince1970 * 1_000_000)
+        let completion = """
+        {"schema_version":1,"record_type":"event","payload_type":"runtime.session","payload_schema_version":1,"id":"completion","recorded_at":\(todayStamp),"stream":{"kind":"session"},"payload":{"source_run_record_id":"receipt","event":{"kind":"model_completed","model":"example","usage":{"input_tokens":120,"output_tokens":30}}}}
+        """
+        func attribution(_ id: String, usageID: String, family: String = "provider", owner: String,
+                         input: Int, output: Int, at stamp: Int64) -> String {
+            """
+            {"schema_version":1,"record_type":"event","payload_type":"runtime.session","payload_schema_version":1,"id":"\(id)","recorded_at":\(stamp),"stream":{"kind":"session"},"payload":{"event":{"kind":"goal_usage_attribution","record":{"schema_version":1,"usage_id":"\(usageID)","usage_family":"\(family)","owner":{"owner_type":"\(owner)"},"quantity":{"reported":true,"unit":"tokens","input_tokens":\(input),"output_tokens":\(output),"cached_tokens":10,"reasoning_tokens":3}}}}}
+            """
+        }
+        func writeSession(_ name: String, rows: [String]) throws {
+            let directory = root.appendingPathComponent(name, isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try Data((rows.joined(separator: "\n") + "\n").utf8)
+                .write(to: directory.appendingPathComponent("session.jsonl"))
+        }
+        try writeSession("one", rows: [
+            completion,
+            attribution("native-child", usageID: "call-duplicate", owner: "native_child",
+                        input: 120, output: 30, at: todayStamp),
+            attribution("reminder", usageID: "receipt", owner: "reminder_child",
+                        input: 20, output: 15, at: todayStamp),
+            attribution("compaction", usageID: "context", family: "compaction", owner: "main_root",
+                        input: 90, output: 10, at: yesterdayStamp)
+        ])
+        try writeSession("two", rows: [
+            completion,
+            attribution("reminder-mirror", usageID: "receipt", owner: "reminder_child",
+                        input: 20, output: 15, at: todayStamp)
+        ])
+
+        let history = MuseLocalHistory(environment: FakeEnvironment(), home: home)
+        let scanned = await history.scan(now: now)
+        let result = try XCTUnwrap(scanned)
+        let todayKey = DailyUsageAccumulator.dayKey(from: now)
+        let yesterdayKey = DailyUsageAccumulator.dayKey(from: yesterday)
+        XCTAssertEqual(result.series.daily.first { $0.date == todayKey }?.totalTokens, 185)
+        XCTAssertEqual(result.series.daily.first { $0.date == yesterdayKey }?.totalTokens, 100)
+        let models = try XCTUnwrap(result.modelUsage?.daily.first { $0.date == todayKey }?.models)
+        XCTAssertEqual(Dictionary(uniqueKeysWithValues: models.map { ($0.model, $0.totalTokens) }),
+                       ["example": 150, ModelUsageEntry.unattributedModelName: 35])
     }
 
     @MainActor
@@ -128,12 +205,18 @@ final class NativeSubscriptionProviderTests: XCTestCase {
     @MainActor
     func testMuseWatcherMatchesNestedSessionsAndIgnoresTheOpenCodeBridge() {
         let root = URL(fileURLWithPath: "/fixture/muse/sessions")
-        let sources = MuseHistoryWatcher.Sources(roots: [root], configuration: root.appendingPathComponent("config.json"),
+        let settings = URL(fileURLWithPath: "/fixture/.quotabar/muse-history.json")
+        let t3Cache = URL(fileURLWithPath: "/fixture/.t3/userdata/usage-muse-home-cache-v1.json")
+        let sources = MuseHistoryWatcher.Sources(roots: [root], configurationFiles: [settings, t3Cache],
                                                  excludedRoot: root.appendingPathComponent("bridge"))
         XCTAssertTrue(sources.containsSession(at: root.path + "/project/turn/session.jsonl", directoryChanged: false))
         XCTAssertTrue(sources.containsSession(at: root.path + "/project/turn", directoryChanged: true))
         XCTAssertFalse(sources.containsSession(at: root.path + "/bridge/turn/session.jsonl", directoryChanged: false))
         XCTAssertFalse(sources.containsSession(at: root.path + "/project/review.jsonl", directoryChanged: false))
+        XCTAssertTrue(sources.containsConfiguration(at: settings.path, directoryChanged: false))
+        XCTAssertTrue(sources.containsConfiguration(at: t3Cache.path, directoryChanged: false))
+        XCTAssertTrue(sources.containsConfiguration(at: settings.deletingLastPathComponent().path, directoryChanged: true))
+        XCTAssertFalse(sources.containsConfiguration(at: settings.deletingLastPathComponent().path, directoryChanged: false))
     }
 
     @MainActor

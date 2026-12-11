@@ -22,8 +22,7 @@ struct GenerationSpeedDashboardView: View {
                         report: store.report,
                         period: period,
                         isLoading: store.isLoading,
-                        highlighted: highlighted,
-                        onSelect: { focus($0, proxy: proxy) }
+                        highlighted: highlighted
                     )
 
                     if store.didFail || store.report?.customUnavailable == true {
@@ -48,7 +47,7 @@ struct GenerationSpeedDashboardView: View {
                 handledRefreshRequest = store.refreshRequest
                 let homes = container.codexAccounts.registeredHomes
                 await store.load(force: force) {
-                    try await GenerationSpeedScanner(codexHomes: homes).scan()
+                    try await GenerationSpeedScanner(codexHomes: homes, includePoints: true).scan()
                 }
                 if let section = store.focusedSection, !Task.isCancelled { focus(section, proxy: proxy) }
             }
@@ -62,7 +61,7 @@ struct GenerationSpeedDashboardView: View {
     /// switching to the screen shows a ready report. The store skips this while its report is fresh.
     static func readAhead(codexHomes: [String], defaults: UserDefaults = .standard) {
         GenerationSpeedStore.shared.readAhead(defaults: defaults) {
-            try await GenerationSpeedScanner(codexHomes: codexHomes).scan()
+            try await GenerationSpeedScanner(codexHomes: codexHomes, includePoints: true).scan()
         }
     }
 
@@ -90,7 +89,6 @@ struct GenerationSpeedResults: View {
     let period: GenerationSpeedPeriod
     var isLoading = false
     var highlighted: GenerationSpeedReport.Section.ID?
-    var onSelect: (GenerationSpeedReport.Section.ID) -> Void = { _ in }
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
 
     private struct Entry: Identifiable {
@@ -113,12 +111,6 @@ struct GenerationSpeedResults: View {
                 placeholder
             } else if active.isEmpty {
                 emptyState
-            } else if active.filter({ $0.analytics?.rate != nil }).count > 1 {
-                GenerationSpeedComparisonCard(
-                    rows: active.compactMap { entry in entry.analytics?.rate.map { (entry.section, $0) } },
-                    density: density,
-                    onSelect: onSelect
-                )
             }
             ForEach(active) { entry in
                 if let analytics = entry.analytics {
@@ -136,7 +128,7 @@ struct GenerationSpeedResults: View {
                 quietSources(quiet)
             }
             if !active.isEmpty {
-                Text("Output tokens per second, weighted by response length. Each tool times responses differently, so compare models within a tool. Not a benchmark.")
+                Text("Rates use timed output tokens. Compare models that use the same timing source.")
                     .font(.system(size: density.supportingPointSize - 1))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -164,7 +156,7 @@ struct GenerationSpeedResults: View {
                 .foregroundStyle(.tertiary)
             Text("No Timed Responses")
                 .font(.system(size: density.headerPointSize, weight: .semibold))
-            Text("Responses from Claude Code, Codex, Antigravity, Freebuff, OpenCode, Pi, or ZCode appear here once they finish in this period.")
+            Text("Responses from Claude Code, Codex, Antigravity, Freebuff, Muse Code, OpenCode, Pi, or ZCode appear here once they finish in this period.")
                 .font(.system(size: density.supportingPointSize))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -208,57 +200,5 @@ struct GenerationSpeedResults: View {
         case .unavailable: "Couldn’t Read Timing"
         case nil: reading?.week.samples ?? 0 > 0 ? "None This Period" : "No Timed Responses"
         }
-    }
-}
-
-/// Every source with a rate on one scale, fastest first. Tapping a row jumps to that source's card.
-private struct GenerationSpeedComparisonCard: View {
-    let rows: [(GenerationSpeedReport.Section, Double)]
-    let density: DensitySetting
-    let onSelect: (GenerationSpeedReport.Section.ID) -> Void
-
-    var body: some View {
-        let ranked = rows.sorted { $0.1 > $1.1 }
-        let peak = ranked.first?.1 ?? 0
-        VStack(alignment: .leading, spacing: 8) {
-            Text("At a Glance")
-                .microLabel()
-                .accessibilityAddTraits(.isHeader)
-            ForEach(ranked, id: \.0.id) { section, rate in
-                Button { onSelect(section.id) } label: {
-                    HStack(spacing: 8) {
-                        GenerationSpeedSourceIcon(section: section)
-                            .frame(width: 14, height: 14)
-                        Text(section.title)
-                            .font(.system(size: density.supportingPointSize))
-                            .lineLimit(1)
-                            .frame(width: 78, alignment: .leading)
-                        GeometryReader { proxy in
-                            Capsule().fill(.quaternary)
-                                .overlay(alignment: .leading) {
-                                    Capsule()
-                                        .fill(Theme.activityMark)
-                                        .frame(width: max(4, proxy.size.width * rate / max(peak, 1)))
-                                }
-                        }
-                        .frame(height: 6)
-                        Text(GenerationSpeedFormat.rate(rate))
-                            .font(.system(size: density.supportingPointSize, weight: .semibold))
-                            .monospacedDigit()
-                            .frame(minWidth: 70, alignment: .trailing)
-                        Image(systemName: "chevron.forward")
-                            .font(.system(size: density.supportingPointSize - 3, weight: .semibold))
-                            .foregroundStyle(.tertiary)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("\(section.title), \(GenerationSpeedFormat.rate(rate))")
-                .accessibilityHint("Shows \(section.title) details")
-            }
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .cardSurface()
     }
 }

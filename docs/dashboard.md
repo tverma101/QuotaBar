@@ -40,7 +40,7 @@ The amount is compact so Cost/MTok and large totals stay readable; hover it for 
 
 ## Token Speed
 
-Open the **Speed** tab (or press **⌘3**) for measured output speed. You can also choose the explicit **Token Speed** item in the spend card's metric menu; choosing **Tokens** by itself only changes the Total Spend metric and stays on Usage. Each source has its own card with its rate, change from the prior period, response count, speed trend, and model rates. When enough responses were sampled, the card also shows median and top-10-percent rates. Long model lists start collapsed, and each card expands independently. Results without a recorded model appear under
+Open the **Speed** tab (or press **⌘3**) for measured output speed. You can also choose the explicit **Token Speed** item in the spend card's metric menu; choosing **Tokens** by itself only changes the Total Spend metric and stays on Usage. Each source groups its measured models together. Model rows show their own rate and compare with the same model in the previous day when enough timed responses are available. Each card also shows response counts and a speed trend. When enough responses were sampled, the card also shows median and top-10-percent rates. Long model lists start collapsed, and each card expands independently. Results without a recorded model appear under
 **Unattributed**. [Custom providers](cli.md#custom-provider-usage-on-macos) can bundle several
 subscriptions into one row and receive timing records from a coding agent or proxy.
 
@@ -65,8 +65,7 @@ could not be read.
 | Pi | Request start through the finished reply | The reply’s model |
 | ZCode | First token through completion | The usage row’s model ID |
 
-Freebuff Desktop records timing only for its auto-run manager calls; chat turns keep token counts
-without timing, so they are not measured. Because each manager call’s time includes reading its
+Freebuff Desktop records timing for auto-run manager calls. Chat turns supply token counts without timing. Because each manager call’s time includes reading its
 prompt, Freebuff also shows an estimated writing speed once it has enough calls. The estimate
 separates start-up and prompt reading from writing time across many calls. OpenCode calls from
 versions that do not record a first-token time are left out.

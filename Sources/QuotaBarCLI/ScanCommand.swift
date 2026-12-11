@@ -7,6 +7,7 @@ enum ScanCommand: Equatable {
     case status
     case retry(UUID)
     case claudeFolders([String]?)
+    case museFolders([String]?)
     case help
 
     static func parse(_ arguments: [String]) throws -> Self {
@@ -36,6 +37,10 @@ enum ScanCommand: Equatable {
             return .claudeFolders(nil)
         case "claude-folders" where arguments.dropFirst().first == "set":
             return .claudeFolders(Array(arguments.dropFirst(2)))
+        case "muse-folders" where arguments.count == 1:
+            return .museFolders(nil)
+        case "muse-folders" where arguments.dropFirst().first == "set":
+            return .museFolders(Array(arguments.dropFirst(2)))
         case "retry" where arguments.count == 2:
             guard let id = UUID(uuidString: arguments[1]) else { throw CLIError.usage("Enter a scan request ID.") }
             return .retry(id)
@@ -66,6 +71,10 @@ enum ScanCommand: Equatable {
             let sources = ClaudeHistorySources()
             if let paths { try sources.setDirectories(paths) }
             data = try encoder.encode(sources.directories())
+        case .museFolders(let paths):
+            let sources = MuseHistorySources()
+            if let paths { try sources.setDirectories(paths) }
+            data = try encoder.encode(sources.directories())
         }
         FileHandle.standardOutput.write(data + Data([10]))
     }
@@ -76,6 +85,7 @@ enum ScanCommand: Equatable {
            quotabar scan status
            quotabar scan retry <request-id>
            quotabar scan claude-folders [set <folder> ...]
+           quotabar scan muse-folders [set <sessions-folder> ...]
 
     On-demand disables routine history scans. Quota checks still run.
     The app processes queued history scans when it is running.

@@ -189,9 +189,9 @@ export function useSettingsPluginActions({
     (nextSettings: PluginSettings) => {
       setPluginSettings(nextSettings)
       scheduleTrayIconUpdate("settings", TRAY_SETTINGS_DEBOUNCE_MS)
-      void savePluginSettings(nextSettings).catch((error) => {
-        console.error("Failed to save plugin settings:", error)
-      })
+      const saved = savePluginSettings(nextSettings)
+      void saved.catch(error => console.error("Failed to save plugin settings:", error))
+      return saved
     },
     [scheduleTrayIconUpdate, setPluginSettings],
   )
@@ -231,17 +231,18 @@ export function useSettingsPluginActions({
     const current = useAppPluginStore.getState().pluginSettings
     if (!current) return
     const next = { ...current, ...changes }
-    persistPluginSettings(next)
-    if (changes.disabled === undefined) return
+    const saved = persistPluginSettings(next)
+    if (changes.disabled === undefined) return saved
     const disabled = new Set(next.disabled)
     const order = new Set(next.order)
     const newlyEnabled = current.disabled.filter((id) => order.has(id) && !disabled.has(id))
-    if (newlyEnabled.length === 0) return
+    if (newlyEnabled.length === 0) return saved
     setLoadingForPlugins(newlyEnabled)
     void startBatch(newlyEnabled).catch((error) => {
       console.error("Failed to start probes for enabled providers:", error)
       setErrorForPlugins(newlyEnabled, "Failed to start probe")
     })
+    return saved
   }, [persistPluginSettings, setErrorForPlugins, setLoadingForPlugins, startBatch])
 
   return {

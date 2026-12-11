@@ -81,7 +81,8 @@ final class GenerationSpeedTests: XCTestCase {
         }
         let reading = GenerationSpeedReading(
             today: .init(tokens: 300, seconds: 5, samples: 5), yesterday: .init(tokens: 60, seconds: 3, samples: 3),
-            models: .init(today: ["model": .init(tokens: 300, seconds: 5, samples: 5)]),
+            models: .init(today: ["model": .init(tokens: 300, seconds: 5, samples: 5)],
+                          yesterday: ["model": .init(tokens: 60, seconds: 3, samples: 3)]),
             points: pastPoints + recentPoints, pointModels: ["model"]
         )
         let analytics = GenerationSpeedAnalytics(reading: reading, period: .today, now: now, calendar: calendar)
@@ -89,9 +90,26 @@ final class GenerationSpeedTests: XCTestCase {
         XCTAssertEqual(distribution.median, 60)
         XCTAssertEqual(distribution.p90, 92, accuracy: 0.001)
         XCTAssertEqual(analytics.models.first?.distribution?.median, 60)
+        XCTAssertEqual(analytics.models.first?.change, 2)
         XCTAssertEqual(analytics.previousRate, 20)
         XCTAssertEqual(analytics.change, 2)
         XCTAssertEqual(analytics.trend.filter { $0.rate != nil }.map(\.rate), [60])
+    }
+
+    func testModelComparisonsDoNotUseOtherModelsInTheProvider() throws {
+        let today = ["model-a": GenerationSpeedTotals(tokens: 1_200, seconds: 12, samples: 4),
+                     "model-b": GenerationSpeedTotals(tokens: 600, seconds: 12, samples: 4)]
+        let reading = GenerationSpeedReading(
+            today: .init(tokens: 1_800, seconds: 24, samples: 8),
+            yesterday: .init(tokens: 1_200, seconds: 20, samples: 8),
+            models: .init(today: today, yesterday: ["model-a": .init(tokens: 300, seconds: 6, samples: 4),
+                                                       "model-c": .init(tokens: 900, seconds: 14, samples: 4)])
+        ).withModelDisplayNames { _ in "Shared Display Label" }
+        let analytics = GenerationSpeedAnalytics(reading: reading, period: .today, now: now, calendar: calendar)
+        XCTAssertEqual(analytics.models.first(where: { $0.id == "model-a" })?.change, 1)
+        XCTAssertNil(analytics.models.first(where: { $0.id == "model-b" })?.change)
+        XCTAssertEqual(analytics.previousRate, 60)
+        XCTAssertEqual(analytics.models.map(\.name), ["Shared Display Label", "Shared Display Label"])
     }
 
     func testAntigravityRequiresExplicitTimingAndDeduplicatesCopies() async throws {

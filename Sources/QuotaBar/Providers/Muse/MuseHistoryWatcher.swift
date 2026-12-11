@@ -8,8 +8,14 @@ final class MuseHistoryWatcher {
 
     struct Sources {
         let roots: [URL]
-        let configuration: URL
+        let configurationFiles: [URL]
         let excludedRoot: URL?
+
+        func containsConfiguration(at path: String, directoryChanged: Bool) -> Bool {
+            configurationFiles.contains { file in
+                file.path == path || (directoryChanged && Self.contains(path, file.path))
+            }
+        }
 
         func containsSession(at path: String, directoryChanged: Bool) -> Bool {
             guard excludedRoot.map({ !Self.contains($0.path, path) }) ?? true,
@@ -68,7 +74,8 @@ final class MuseHistoryWatcher {
         stopStream()
         let configured = sources()
         watched = configured
-        let parents = Set((configured.roots + [configured.configuration.deletingLastPathComponent()])
+        let configParents = configured.configurationFiles.map { $0.deletingLastPathComponent() }
+        let parents = Set((configured.roots + configParents)
             .map(Self.existingDirectory)).sorted()
         var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(),
                                            retain: nil, release: nil, copyDescription: nil)
@@ -109,15 +116,14 @@ final class MuseHistoryWatcher {
         var reset = false
         var changed = false
         for (path, mask) in zip(paths, masks) {
-            if path == watched.configuration.path || mask & UInt32(kFSEventStreamEventFlagRootChanged) != 0 {
+            let structure = UInt32(kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemRemoved
+                | kFSEventStreamEventFlagItemRenamed)
+            let directoryChanged = mask & UInt32(kFSEventStreamEventFlagItemIsDir) != 0 && mask & structure != 0
+            if watched.containsConfiguration(at: path, directoryChanged: directoryChanged)
+                || mask & UInt32(kFSEventStreamEventFlagRootChanged | kFSEventStreamEventFlagMustScanSubDirs) != 0 {
                 reset = true
                 changed = true
-            } else if mask & UInt32(kFSEventStreamEventFlagMustScanSubDirs) != 0 {
-                changed = true
             } else {
-                let structure = UInt32(kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemRemoved
-                    | kFSEventStreamEventFlagItemRenamed)
-                let directoryChanged = mask & UInt32(kFSEventStreamEventFlagItemIsDir) != 0 && mask & structure != 0
                 changed = changed || watched.containsSession(at: path, directoryChanged: directoryChanged)
             }
         }

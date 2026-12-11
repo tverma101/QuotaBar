@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "muse",
+  "name": "Muse Code",
+  "version": "0.0.1",
+  "entry": "plugin.js",
+  "icon": "icon.svg",
+  "lines": [
+    { "type": "text", "label": "Today", "scope": "overview" },
+    { "type": "text", "label": "Yesterday", "scope": "detail" },
+    { "type": "text", "label": "Last 30 Days", "scope": "overview" },
+    { "type": "barChart", "label": "Usage Trend", "scope": "detail" }
+  ]
+}

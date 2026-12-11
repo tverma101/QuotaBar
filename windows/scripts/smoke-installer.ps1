@@ -91,6 +91,20 @@ try {
         throw 'The desktop app did not serve the seeded snapshot while hidden.'
     }
     Write-Host 'Started the installed desktop app hidden; verified its loopback API and cached limits.'
+
+    $customization = & $cli customize list | ConvertFrom-Json
+    $muse = @($customization.providers | Where-Object { $_.id -eq 'muse' })
+    if ($LASTEXITCODE -ne 0 -or $customization.schema -ne 'quotabar.customize.v1' -or
+        $muse.Count -ne 1 -or $muse[0].enabled -ne $false) {
+        throw 'The bundled CLI did not list the disabled Muse Code provider.'
+    }
+    $updated = & $cli customize metric 'muse::Last 30 Days' hide | ConvertFrom-Json
+    $metric = @($updated.providers[0].metrics | Where-Object { $_.id -eq 'muse::Last 30 Days' })
+    if ($LASTEXITCODE -ne 0 -or $metric.Count -ne 1 -or $metric[0].visible -ne $false) {
+        throw 'The bundled CLI did not change the Muse Code dashboard metric.'
+    }
+    Write-Host 'Verified the installed CLI can customize a disabled provider in the running tray app.'
+
 } finally {
     try {
         if ($null -ne $app -and -not $app.HasExited) {

@@ -44,9 +44,16 @@ fi
 BUNDLE_ID="${BUNDLE_ID:-$DEFAULT_BUNDLE_ID}"
 ICLOUD_CONTAINER_ID="${ICLOUD_CONTAINER_ID:-iCloud.$BUNDLE_ID}"
 MIN_SYSTEM_VERSION="15.0"
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 QUOTABAR_GOOGLE_PRIVATE_ACCESS="${QUOTABAR_GOOGLE_PRIVATE_ACCESS:-0}"
 SWIFT_BUILD_FLAGS=()
+if [ "$CONFIG" = "release" ] || [ "$RELEASE" = "1" ]; then
+  SWIFT_BUILD_FLAGS+=(
+    -Xswiftc -file-prefix-map -Xswiftc "$ROOT_DIR=/quotabar-source"
+    -Xcc "-ffile-prefix-map=$ROOT_DIR=/quotabar-source"
+  )
+  export QUOTABAR_REMAP_BUILD_PATHS=1
+fi
 if [ "$QUOTABAR_GOOGLE_PRIVATE_ACCESS" = "1" ]; then
   if [ "$RELEASE" = "1" ]; then
     echo "QUOTABAR_GOOGLE_PRIVATE_ACCESS=1 cannot be combined with RELEASE=1: public builds must follow Google's terms" >&2
@@ -212,12 +219,12 @@ if [ "$RELEASE" = "1" ]; then
   X86_64_SCRATCH="$ROOT_DIR/.build/$CONFIG-x86_64"
   echo "==> swift build ($CONFIG arm64, $BUILD_JOBS jobs, index store disabled)"
   swift build -c "$CONFIG" -j "$BUILD_JOBS" --disable-index-store \
-    --scratch-path "$ARM64_SCRATCH" --triple arm64-apple-macosx15.0
+    --scratch-path "$ARM64_SCRATCH" --triple arm64-apple-macosx15.0 ${SWIFT_BUILD_FLAGS[@]+"${SWIFT_BUILD_FLAGS[@]}"}
   ARM64_BUILD_DIR="$(swift build -c "$CONFIG" -j "$BUILD_JOBS" --disable-index-store \
     --scratch-path "$ARM64_SCRATCH" --triple arm64-apple-macosx15.0 --show-bin-path)"
   echo "==> swift build ($CONFIG x86_64, $BUILD_JOBS jobs, index store disabled)"
   swift build -c "$CONFIG" -j "$BUILD_JOBS" --disable-index-store \
-    --scratch-path "$X86_64_SCRATCH" --triple x86_64-apple-macosx15.0
+    --scratch-path "$X86_64_SCRATCH" --triple x86_64-apple-macosx15.0 ${SWIFT_BUILD_FLAGS[@]+"${SWIFT_BUILD_FLAGS[@]}"}
   X86_64_BUILD_DIR="$(swift build -c "$CONFIG" -j "$BUILD_JOBS" --disable-index-store \
     --scratch-path "$X86_64_SCRATCH" --triple x86_64-apple-macosx15.0 --show-bin-path)"
   RESOURCE_BUILD_DIR="$ARM64_BUILD_DIR"
@@ -289,6 +296,19 @@ else
   vtool -set-build-version macos "$MIN_SYSTEM_VERSION" 26.0 -replace -output "$APP_BINARY.tmp" "$APP_BINARY"
   mv "$APP_BINARY.tmp" "$APP_BINARY"
   chmod +x "$APP_BINARY"
+fi
+
+if [ "$CONFIG" = "release" ] || [ "$RELEASE" = "1" ]; then
+  # Remove the Darwin debug map, whose object paths are inserted by the linker.
+  xcrun strip -S "$APP_BINARY" "$CLI_BINARY"
+  # Check the actual staged files for any personal paths left by the toolchain.
+  build_home="$(cd "$HOME" && pwd -P)"
+  if LC_ALL=C /usr/bin/grep -aFq -e "$ROOT_DIR/" -e "$build_home/" -e "${HOME%/}/" -- "$APP_BINARY" "$CLI_BINARY"; then
+    echo "error: staged app or CLI still contains an absolute checkout or home path" >&2
+    exit 1
+  else
+    [ "$?" -eq 1 ] || exit 1
+  fi
 fi
 # Stage every SwiftPM resource bundle produced by the build (the app's own
 # QuotaBar_QuotaBar.bundle, which carries the provider SVGs + model manifest)

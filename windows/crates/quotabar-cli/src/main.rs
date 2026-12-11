@@ -4,6 +4,7 @@
 mod batch_probe;
 mod cli_width;
 mod config;
+mod customize;
 mod cursor_token_usage;
 mod daemon;
 mod embedded_plugins;
@@ -85,6 +86,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Inspect or set additional local history folders.
+    Scan { #[command(subcommand)] command: ScanCommand },
+    /// Customize providers and metrics in the desktop app, using IDs from list and show.
+    #[command(after_help = "list\nshow <provider-id>\nenable <provider-id>\ndisable <provider-id>\nmenu-bar <provider-id> <show|hide>\nmetric <metric-id> <show|hide|always|on-demand|pin|unpin>")]
+    Customize { args: Vec<String> },
     /// List providers and probe current usage (table)
     List {
         /// Plugin ids (e.g. cursor). If empty, lists all.
@@ -161,6 +167,15 @@ enum Commands {
     },
 }
 
+#[derive(Subcommand)]
+enum ScanCommand {
+    /// List or replace the additional Muse Code sessions folders. `set` alone clears the list.
+    MuseFolders { #[command(subcommand)] command: Option<MuseFoldersCommand> },
+}
+
+#[derive(Subcommand)]
+enum MuseFoldersCommand { Set { paths: Vec<String> } }
+
 #[derive(Clone, Copy, Debug, Default, ValueEnum)]
 enum ExportFormat {
     #[default]
@@ -218,6 +233,18 @@ fn sort_list_rows_by_id(rows: &mut Vec<ListUsageRow>) {
             );
         }
 
+        if let Some(Commands::Scan { command: ScanCommand::MuseFolders { command } }) = &cli.command {
+            let home = dirs::home_dir().context("Could not find your home directory")?;
+            let paths = match command {
+                Some(MuseFoldersCommand::Set { paths }) => quotabar_core::muse_history::set_directories(&home, paths)?,
+                None => quotabar_core::muse_history::directories(&home)?,
+            };
+            println!("{}", serde_json::to_string(&paths)?);
+            return Ok(());
+        }
+        if let Some(Commands::Customize { args }) = &cli.command {
+            return customize::run(args);
+        }
         if let Some(Commands::Read { provider, force, diagnose }) = &cli.command {
             apply_cli_log_policy(cli.verbose);
             let code = match read::run(provider.as_deref(), *force, *diagnose) {
@@ -300,7 +327,7 @@ fn sort_list_rows_by_id(rows: &mut Vec<ListUsageRow>) {
                     &resource_resolution,
                 )?;
             }
-            Some(Commands::Read { .. } | Commands::UsageStats { .. }) => {
+            Some(Commands::Read { .. } | Commands::UsageStats { .. } | Commands::Customize { .. } | Commands::Scan { .. }) => {
                 unreachable!("handled before plugin load")
             }
             Some(Commands::Dashboard { ref plugin_ids }) => {

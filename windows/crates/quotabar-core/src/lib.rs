@@ -21,6 +21,7 @@ pub mod codex_usage_scanner;
 pub mod grok_usage_scanner;
 pub mod pi_usage_scanner;
 mod muse_usage;
+pub use quotabar_engine::providers::muse_history;
 mod hermes_gateway;
 mod zcode_usage;
 pub mod cli_usage_scanners;
@@ -30,3 +31,5 @@ pub mod usage_daily;
 pub mod usage_history;
 pub mod usage_snapshot;
 pub mod vmbox_usage;
+
+pub mod provider_customization;

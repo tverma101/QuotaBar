@@ -1,13 +1,18 @@
 import Foundation
 import os
 
-/// Native Muse completions are distinct from the optional OpenCode Go bridge.
+/// Native Muse usage is distinct from the optional OpenCode Go bridge.
 struct MuseLocalHistory: Sendable {
     var environment: any EnvironmentReading = QuotaBarEnvironmentReader()
     var home = FileManager.default.homeDirectoryForCurrentUser
 
-    struct Completion: Codable, Sendable {
-        let id: String
+    private struct Receipt: Codable, Sendable {
+        enum ID: Codable, Hashable, Sendable {
+            case completion(String)
+            case attribution(String)
+        }
+
+        let id: ID
         let timestamp: Date
         let model: String
         let tokens: Int
@@ -17,9 +22,14 @@ struct MuseLocalHistory: Sendable {
         Data("\"model_completed\"".utf8),
         Data("\"automated_review_completed\"".utf8)
     ]
-    private static let scanner = IncrementalJSONLScanner<Completion>(
+    private static let attributionMarker = Data("\"goal_usage_attribution\"".utf8)
+    private static let auxiliaryMarkers = [
+        Data("\"reminder_child\"".utf8),
+        Data("\"compaction\"".utf8)
+    ]
+    private static let scanner = IncrementalJSONLScanner<Receipt>(
         retainResidentItems: false, logTag: LogTag.plugin("muse"),
-        persistence: JSONLScanCachePersistence(namespace: "muse-native", schemaVersion: 1)
+        persistence: JSONLScanCachePersistence(namespace: "muse-native", schemaVersion: 2)
     )
 
     static func flushPersistentCacheWrites() async { await scanner.flushPendingWrites() }
@@ -41,8 +51,16 @@ struct MuseLocalHistory: Sendable {
     }
 
     var watchSources: MuseHistoryWatcher.Sources {
-        .init(roots: [nativeRoot] + t3Roots(), configuration: t3HomeCache,
-              excludedRoot: Self.bridgeRoot(environment: environment))
+        let configured = (try? additionalRoots()) ?? []
+        return .init(roots: [nativeRoot] + t3Roots() + configured,
+                     configurationFiles: [t3HomeCache, Self.canonical(MuseHistorySources(home: home).file)],
+                     excludedRoot: Self.bridgeRoot(environment: environment))
+    }
+
+    private func additionalRoots() throws -> [URL] {
+        try MuseHistorySources(home: home).directories().map {
+            Self.canonical(URL(fileURLWithPath: $0, isDirectory: true))
+        }
     }
 
     func t3Roots() -> [URL] {
@@ -66,17 +84,36 @@ struct MuseLocalHistory: Sendable {
         let since = JSONLScanning.sinceDate(daysBack: 33, now: now)
         let maximum = JSONLScanning.maximumTimestamp(now: now)
         let bridge = Self.bridgeRoot(environment: environment)
+        let additional: [URL]
+        do {
+            additional = try additionalRoots()
+            DiagnosticGate.clearFailure("muse.history-sources")
+        } catch {
+            DiagnosticGate.logOnce(for: "muse.history-sources") {
+                AppLog.warn(LogTag.plugin("muse"), "Could not read Muse Code's local history settings")
+            }
+            return nil
+        }
         var result = DailyUsageAccumulator()
-        guard let native = await completions(under: [nativeRoot], excluding: bridge, since: since) else { return nil }
+        let nativeRoots = [nativeRoot]
+        guard let native = await receipts(under: nativeRoots, excluding: bridge, since: since) else { return nil }
         let inWindow = native.filter { $0.timestamp >= since && $0.timestamp <= maximum }
-        let rows: [Completion]
+        let baselineRoots: [URL]
+        var rows: [Receipt]
         if inWindow.isEmpty {
-            guard let fallback = await completions(under: t3Roots(), excluding: bridge, since: since) else { return nil }
+            baselineRoots = t3Roots()
+            guard let fallback = await receipts(under: baselineRoots, excluding: bridge, since: since) else { return nil }
             rows = fallback.filter { $0.timestamp >= since && $0.timestamp <= maximum }
         } else {
+            baselineRoots = nativeRoots
             rows = inWindow
         }
-        var counted = Set<String>()
+        let extraRoots = additional.filter { root in
+            !baselineRoots.contains { Self.contains($0.path, root.path) }
+        }
+        guard let extras = await receipts(under: extraRoots, excluding: bridge, since: since) else { return nil }
+        rows.append(contentsOf: extras.filter { $0.timestamp >= since && $0.timestamp <= maximum })
+        var counted = Set<Receipt.ID>()
         for row in rows where counted.insert(row.id).inserted {
             result.add(day: DailyUsageAccumulator.dayKey(from: row.timestamp), tokens: row.tokens,
                        cost: nil, model: row.model, costIsComplete: false)
@@ -84,8 +121,9 @@ struct MuseLocalHistory: Sendable {
         return result.build()
     }
 
-    private func completions(under roots: [URL], excluding bridge: URL?, since: Date) async -> [Completion]? {
-        let allowedRoots = roots.filter { root in bridge.map { !Self.contains($0.path, root.path) } ?? true }
+    private func receipts(under roots: [URL], excluding bridge: URL?, since: Date) async -> [Receipt]? {
+        let allowedRoots = Set(roots.filter { root in bridge.map { !Self.contains($0.path, root.path) } ?? true })
+            .sorted { $0.path < $1.path }
         guard let found = MuseUsageScanner.usageFilesIfComplete(
             under: allowedRoots, appendWitnessesSince: since
         ) else { return nil }
@@ -96,7 +134,7 @@ struct MuseLocalHistory: Sendable {
                 && !(bridge.map { Self.contains($0.path, path) } ?? false) && seen.insert(path).inserted
         }
         guard !files.isEmpty else { return [] }
-        let rows = OSAllocatedUnfairLock(initialState: [Completion]())
+        let rows = OSAllocatedUnfairLock(initialState: [Receipt]())
         // Native and fallback source sets can both be visited in one pass. Separate their
         // checkpoints so rechecking an idle native directory cannot evict the fallback's history.
         let cacheIdentity = (allowedRoots.map(\.absoluteString).sorted() + [bridge?.absoluteString ?? ""])
@@ -115,12 +153,14 @@ struct MuseLocalHistory: Sendable {
         path == root || path.hasPrefix(root == "/" ? "/" : root + "/")
     }
 
-    private static func read(_ url: URL) -> [Completion]? {
-        var rows: [Completion] = []
+    private static func read(_ url: URL) -> [Receipt]? {
+        var rows: [Receipt] = []
         var malformed = false
         // The last unterminated line may be a write in progress; count it after Muse adds the newline.
         let read = JSONLFileReader.readLines(at: url, chunkSize: 128 * 1024, deliverFinalPartial: false) { line in
-            guard completionMarkers.contains(where: { line.range(of: $0) != nil }) else { return }
+            guard completionMarkers.contains(where: { line.range(of: $0) != nil })
+                || (line.range(of: attributionMarker) != nil
+                    && auxiliaryMarkers.contains(where: { line.range(of: $0) != nil })) else { return }
             do {
                 if let row = try parse(line) { rows.append(row) }
             } catch {
@@ -178,23 +218,69 @@ struct MuseLocalHistory: Sendable {
 
     private struct Detail: Decodable { let payload: Payload }
 
-    private static func parse(_ data: Data) throws -> Completion? {
+    private struct AttributionEnvelope: Decodable {
+        struct AttributionPayload: Decodable {
+            struct Event: Decodable {
+                struct Record: Decodable {
+                    struct Owner: Decodable { let owner_type: String }
+                    struct Quantity: Decodable {
+                        let reported: Bool
+                        let unit: String
+                        let input_tokens: Int?
+                        let output_tokens: Int?
+                    }
+                    let schema_version: Int
+                    let usage_id: String
+                    let usage_family: String
+                    let owner: Owner?
+                    let quantity: Quantity
+                }
+                let record: Record
+            }
+            let event: Event
+        }
+        let payload: AttributionPayload
+    }
+
+    private static func parse(_ data: Data) throws -> Receipt? {
         let decoder = JSONDecoder()
-        // The prefilter can also find a completion marker in copied text or in a run-stream record.
+        // The byte filter can also find markers in copied text or in a run-stream record.
         guard let envelope = try? decoder.decode(Envelope.self, from: data),
               envelope.schema_version == 1, envelope.record_type == "event",
               envelope.payload_type == "runtime.session", [1, 3].contains(envelope.payload_schema_version),
               envelope.stream.kind == "session",
-              ["model_completed", "automated_review_completed"].contains(envelope.payload.event.kind),
               envelope.recorded_at > 0, envelope.recorded_at <= 9_007_199_254_740_991 else { return nil }
-        let payload = try decoder.decode(Detail.self, from: data).payload
-        let id = payload.source_run_record_id ?? envelope.id
-        let model = payload.event.model
-        let input = payload.event.usage.input_tokens ?? 0
-        let output = payload.event.usage.output_tokens ?? 0
+        let timestamp = Date(timeIntervalSince1970: Double(envelope.recorded_at) / 1_000_000)
+        switch envelope.payload.event.kind {
+        case "model_completed", "automated_review_completed":
+            let payload = try decoder.decode(Detail.self, from: data).payload
+            let id = payload.source_run_record_id ?? envelope.id
+            guard !id.isEmpty, !payload.event.model.isEmpty,
+                  let tokens = tokenTotal(input: payload.event.usage.input_tokens,
+                                          output: payload.event.usage.output_tokens) else { return nil }
+            return Receipt(id: .completion(id), timestamp: timestamp, model: payload.event.model, tokens: tokens)
+        case "goal_usage_attribution":
+            let record = try decoder.decode(AttributionEnvelope.self, from: data).payload.event.record
+            // Ordinary model calls, including native child calls, also emit attributions.
+            // Reminder and compaction usage is recorded only in separate attribution receipts.
+            let isAuxiliary = record.usage_family == "compaction"
+                || (record.usage_family == "provider" && record.owner?.owner_type == "reminder_child")
+            guard isAuxiliary, record.schema_version == 1, !record.usage_id.isEmpty,
+                  record.quantity.reported, record.quantity.unit == "tokens",
+                  let tokens = tokenTotal(input: record.quantity.input_tokens,
+                                          output: record.quantity.output_tokens) else { return nil }
+            return Receipt(id: .attribution(record.usage_id), timestamp: timestamp,
+                           model: ModelUsageEntry.unattributedModelName, tokens: tokens)
+        default:
+            return nil
+        }
+    }
+
+    private static func tokenTotal(input: Int?, output: Int?) -> Int? {
+        let input = input ?? 0
+        let output = output ?? 0
         // Cache tokens are already included in input; reasoning is already included in output.
-        guard !id.isEmpty, !model.isEmpty, input >= 0, output >= 0, input > 0 || output > 0 else { return nil }
-        return Completion(id: id, timestamp: Date(timeIntervalSince1970: Double(envelope.recorded_at) / 1_000_000),
-                          model: model, tokens: ProviderParse.addingSaturating(input, output))
+        guard input >= 0, output >= 0, input > 0 || output > 0 else { return nil }
+        return ProviderParse.addingSaturating(input, output)
     }
 }
