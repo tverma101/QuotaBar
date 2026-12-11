@@ -38,7 +38,7 @@ struct GenerationSpeedScanner: Sendable {
         report.scannedAt = now
         // Freebuff records opaque model keys; the saved model catalogue names them. No request is made.
         let names = await FreebuffModelCatalog(cacheURL: freebuffCatalogURL).current()
-        report.freebuff = report.freebuff.renamingModels { names[$0]?.displayName }
+        report.freebuff = report.freebuff.withModelDisplayNames { names[$0]?.displayName }
         return report
     }
 }

@@ -35,9 +35,16 @@ struct GenerationSpeedAnalytics: Sendable {
         let id: String
         let totals: GenerationSpeedTotals
         let distribution: GenerationSpeedDistribution?
+        let previousRate: Double?
+        let displayName: String?
+
+        var change: Double? {
+            guard let rate, let previousRate, previousRate > 0 else { return nil }
+            return rate / previousRate - 1
+        }
 
         var isRequested: Bool { id.hasPrefix("\t") }
-        var name: String { id.isEmpty ? "Unattributed" : isRequested ? String(id.dropFirst()) : id }
+        var name: String { displayName ?? (id.isEmpty ? "Unattributed" : isRequested ? String(id.dropFirst()) : id) }
         var rate: Double? { totals.rate }
     }
 
@@ -89,6 +96,7 @@ struct GenerationSpeedAnalytics: Sendable {
         var allRates: [Double] = []
         var modelRates: [Int: [Double]] = [:]
         var previous = GenerationSpeedTotals()
+        var previousModelTotals: [String: GenerationSpeedTotals] = [:]
         let points = reading.points ?? []
         let pointModels = reading.pointModels ?? []
         allRates.reserveCapacity(points.count)
@@ -101,6 +109,9 @@ struct GenerationSpeedAnalytics: Sendable {
                 if let slot = Self.slotIndex(for: finished, in: slots) { trend[slot].totals.add(point.totals) }
             } else if previousRange?.contains(finished) == true {
                 previous.add(point.totals)
+                if pointModels.indices.contains(point.model) {
+                    previousModelTotals[pointModels[point.model], default: .init()].add(point.totals)
+                }
             }
         }
 
@@ -109,17 +120,23 @@ struct GenerationSpeedAnalytics: Sendable {
             ratesByName[pointModels[index], default: []].append(contentsOf: rates)
         }
 
+        if period == .today { previousModelTotals = reading.models.yesterday }
         totals = reading.totals(for: period)
         distribution = GenerationSpeedDistribution(rates: allRates, minimumSamples: Self.sourceMinimumSamples)
         models = reading.models(for: period).map { model in
-            Model(
+            let prior = previousModelTotals[model.id]
+            return Model(
                 id: model.id,
                 totals: model.totals,
                 distribution: GenerationSpeedDistribution(rates: ratesByName[model.id] ?? [],
-                                                          minimumSamples: Self.modelMinimumSamples)
+                                                          minimumSamples: Self.modelMinimumSamples),
+                previousRate: model.id.isEmpty ? nil : prior.flatMap {
+                    $0.samples >= Self.comparisonMinimumSamples ? $0.rate : nil
+                },
+                displayName: model.displayName
             )
         }
-        self.trend = trend
+        self.trend = trend.contains(where: { $0.totals.samples > 0 }) ? trend : []
         let own = reading.streaming(for: period)
         streaming = own ?? reading.streaming(for: .week)
         streamingSpansWeek = period == .week || (own == nil && streaming != nil)

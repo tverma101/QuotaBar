@@ -38,7 +38,7 @@ enum DefaultLayout {
 
         "hermes.today", "hermes.thisweek", "hermes.thismonth", "hermes.trend",
 
-        "muse.session", "muse.weekly", "muse.today",
+        "muse.session", "muse.weekly", "muse.today", "muse.last30",
 
         "opencode.session", "opencode.weekly", "opencode.monthly", "opencode.trend",
         "opencode.today", "opencode.yesterday", "opencode.last30",

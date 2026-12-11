@@ -14,7 +14,7 @@ lipo -archs dist/QuotaBar.app/Contents/MacOS/QuotaBar
 lipo -archs dist/QuotaBar.app/Contents/Helpers/quotabar
 ```
 
-The app signature must show a Developer ID Application authority. Both binaries must report `arm64` and `x86_64`. From a clean output directory (no existing `dist/QuotaBar.dmg`), package only the staged app and the Applications shortcut:
+The app signature must show a Developer ID Application authority. Both binaries must report `arm64` and `x86_64`. The release build remaps compiler paths and checks both staged executables for absolute checkout and home paths before signing. From a clean output directory (no existing `dist/QuotaBar.dmg`), package only the staged app and the Applications shortcut:
 
 ```sh
 stage=$(mktemp -d .build/quotabar-dmg.XXXXXXXX)

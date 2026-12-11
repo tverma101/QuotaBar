@@ -7,6 +7,16 @@ struct QuotaBarCLI {
     static func main() async {
         do {
             let commandLine = Array(CommandLine.arguments.dropFirst())
+            if commandLine.first == "customize" {
+                let subcommand = Array(commandLine.dropFirst())
+                if let first = subcommand.first, ["help", "--help", "-h"].contains(first) {
+                    print(ProviderCustomizationCLI.help)
+                    return
+                }
+                let data = try await ProviderCustomizationCLI.run(subcommand, bundleIdentifier: AppBundleLocator.locate().bundleIdentifier)
+                FileHandle.standardOutput.write(data + Data([10]))
+                return
+            }
             if commandLine.first == "scan" {
                 try ScanCommand.parse(Array(commandLine.dropFirst())).run()
                 return
@@ -86,6 +96,7 @@ struct QuotaBarCLI {
            quotabar provider --help
            quotabar accounts --help
            quotabar scan --help
+           quotabar customize --help
 
     Read limits through QuotaBar's shared five-minute cache and exit. Output is always JSON.
 

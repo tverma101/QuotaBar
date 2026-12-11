@@ -246,6 +246,16 @@ extension ReviewScreenshotTests {
             GenerationSpeedReading.Point(finishedMs: start + Int64(index + 5) * 3_600_000,
                                          durationMs: 3_300, outputTokens: Int64(tokens), model: index < 4 ? 0 : 1)
         }
+        let freebuffTotals: [(count: Int, tokens: Int, durationMs: Int)] = [(78, 4_590, 54_000), (50, 3_000, 46_000)]
+        var freebuffPoints: [GenerationSpeedReading.Point] = []
+        for (model, total) in freebuffTotals.enumerated() {
+            for index in 0..<total.count {
+                let duration = total.durationMs / total.count + (index < total.durationMs % total.count ? 1 : 0)
+                let tokens = total.tokens / total.count + (index < total.tokens % total.count ? 1 : 0)
+                let finish = start + 18_000_000 + Int64(index) * 275_000
+                freebuffPoints.append(.init(finishedMs: finish, durationMs: Int64(duration), outputTokens: Int64(tokens), model: model))
+            }
+        }
         let report = GenerationSpeedReport(
             claude: GenerationSpeedReading(
                 today: .init(tokens: 628, seconds: 20, samples: 6),
@@ -262,7 +272,12 @@ extension ReviewScreenshotTests {
             antigravity: GenerationSpeedReading(today: .init(tokens: 400, seconds: 10, samples: 1), issue: .unavailable),
             freebuff: GenerationSpeedReading(
                 today: .init(tokens: 7_590, seconds: 100, samples: 128),
-                streaming: .init(today: .init(tokensPerSecond: 93.7, startSeconds: 1.4, calls: 128))
+                models: .init(today: [
+                    "DeepSeek V4.1 Flash Fast": .init(tokens: 4_590, seconds: 54, samples: 78),
+                    "DeepSeek V4 Flash": .init(tokens: 3_000, seconds: 46, samples: 50),
+                ], yesterday: ["DeepSeek V4.1 Flash Fast": .init(tokens: 2_400, seconds: 40, samples: 38)]),
+                streaming: .init(today: .init(tokensPerSecond: 93.7, startSeconds: 1.4, calls: 128)),
+                points: freebuffPoints, pointModels: ["DeepSeek V4.1 Flash Fast", "DeepSeek V4 Flash"]
             ),
             opencode: GenerationSpeedReading(today: .init(tokens: 5_700, seconds: 100, samples: 42)),
             zcode: GenerationSpeedReading(),
@@ -286,6 +301,15 @@ extension ReviewScreenshotTests {
         }
         .frame(width: 292).padding(14).background(PanelStyleSetting.fallback.trayColor)
         .defaultAppStorage(defaults)
+        let section = try XCTUnwrap(GenerationSpeedReport.sections(for: report).first { $0.title == "Freebuff" })
+        let freebuff = GenerationSpeedProviderCard(
+            section: section, analytics: GenerationSpeedAnalytics(reading: report.freebuff, period: .today, now: now),
+            period: .today, isHighlighted: false, density: .regular
+        )
+        let comparison = NSHostingView(rootView: freebuff.padding(14).frame(width: 360)
+            .background(Color(nsColor: .windowBackgroundColor)).environment(\.colorScheme, .dark).defaultAppStorage(defaults))
+        comparison.appearance = NSAppearance(named: .darkAqua)
+        try capture(comparison, named: "freebuff-model-speed.png", minimumHeight: 100)
         for (name, scheme) in [("generation-speed-light.png", ColorScheme.light),
                                ("generation-speed-dark.png", ColorScheme.dark)] {
             let host = NSHostingView(rootView: cards.environment(\.colorScheme, scheme))

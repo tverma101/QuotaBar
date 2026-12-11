@@ -28,4 +28,12 @@ final class ScanCommandTests: XCTestCase {
                        .claudeFolders(["/profile/projects"]))
         XCTAssertThrowsError(try ScanCommand.parse(["claude-folders", "unknown"]))
     }
+
+    func testMuseHistoryFolderCommands() throws {
+        XCTAssertEqual(try ScanCommand.parse(["muse-folders"]), .museFolders(nil))
+        XCTAssertEqual(try ScanCommand.parse(["muse-folders", "set"]), .museFolders([]))
+        XCTAssertEqual(try ScanCommand.parse(["muse-folders", "set", "/archive/muse/sessions with spaces"]),
+                       .museFolders(["/archive/muse/sessions with spaces"]))
+        XCTAssertThrowsError(try ScanCommand.parse(["muse-folders", "unknown"]))
+    }
 }

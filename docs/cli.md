@@ -29,6 +29,25 @@ card, so existing usage keeps working unchanged as multi-account support arrives
 contains every matched provider; an ID that names nothing exits with an error. There is no aliasing
 or account-picking logic.
 
+## Customize Providers
+
+Use the same commands on macOS (`quotabar`) and Windows (`quotabar-cli.exe`). The desktop
+app applies the settings and prints the updated provider state as JSON. Start QuotaBar on
+macOS first. On Windows, run the CLI installed alongside QuotaBar.exe.
+
+```sh
+quotabar customize list
+quotabar customize show muse
+quotabar customize enable muse
+quotabar customize disable muse
+quotabar customize menu-bar muse hide
+quotabar customize metric <metric-id> <show|hide|always|on-demand|pin|unpin>
+```
+
+`list` includes disabled providers. Copy the metric ID from `show` and quote IDs containing spaces.
+Windows calls the menu bar the system tray. **Always**, **On Demand**, and metric pins control the
+Modern Windows layout. Show and hide apply to provider dashboard metrics in both Windows layouts.
+
 ## History scan mode and queue
 
 ```sh
@@ -41,6 +60,8 @@ quotabar scan status                   # inspect queued jobs, retry times, and u
 quotabar scan retry <request-id>        # make a failed request eligible again
 quotabar scan claude-folders            # list additional Claude history folders
 quotabar scan claude-folders set <folder> ...
+quotabar scan muse-folders              # list additional Muse Code sessions folders
+quotabar scan muse-folders set <folder> ...
 ```
 
 Mode and queue changes persist across relaunches. On-demand mode keeps live quota checks running
@@ -63,9 +84,16 @@ live card, QuotaBar opens a history-only account card. The folder list lives in
 `quotabar scan claude-folders set`. Restart QuotaBar to discover newly configured accounts.
 Run `quotabar scan enqueue claude` to request a fold.
 
+For Muse Code, pass the `sessions` directories you want QuotaBar to include alongside its
+usual history. The paths are stored in `~/.quotabar/muse-history.json` with owner-only permissions
+and survive app updates. Run `quotabar scan muse-folders set` with no folders to clear the
+list. On macOS, automatic history mode picks up changes while QuotaBar is running. Use
+`quotabar scan enqueue muse` there to request a scan in either mode. On Windows, use
+`quotabar-cli.exe scan muse-folders set <folder> ...` and refresh Muse Code in the app.
+
 ## Install on `PATH`
 
-In QuotaBar, open **Settings → Command Line** and click **Install…**. After the standard macOS
+In QuotaBar, open **Settings → Tools & Support → Command Line** and click **Install…**. After the standard macOS
 administrator prompt, `quotabar` is available globally in new terminal sessions. The installed symlink
 points to the signed helper inside QuotaBar, so in-place app updates also update the command.
 

@@ -137,7 +137,11 @@ final class AppContainer {
         let notificationSettings = NotificationSettingsStore()
         let layout = LayoutStore(
             registry: registry,
-            defaultMetricIDs: Self.accountScopedDefaults(DefaultLayout.metricIDs, registry: registry),
+            defaultMetricIDs: LayoutOrdering.knownMetricIDs(
+                Self.accountScopedDefaults(DefaultLayout.metricIDs, registry: registry) + registry.descriptors
+                    .filter { $0.isSpendTile && $0.metricLabel == TotalSpendPeriod.last30.lineLabel }.map(\.id),
+                registry: registry
+            ),
             defaultPinnedMetricIDs: Self.accountScopedDefaults(DefaultLayout.pinnedMetricIDs, registry: registry),
             defaultExpandedMetricIDs: Self.accountScopedDefaults(DefaultLayout.expandedMetricIDs, registry: registry),
             isProviderEnabled: { [enablement] in enablement.isEnabled($0) }

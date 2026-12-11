@@ -20,6 +20,7 @@ mod codex_auto_reset;
 mod local_http_api;
 mod log_path;
 mod os_diagnostics;
+mod provider_customization;
 mod support_bundle;
 mod usage_alert_sound;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -1424,11 +1425,14 @@ fn list_plugins(state: tauri::State<'_, Mutex<AppState>>) -> Vec<PluginMeta> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let builder = tauri::Builder::default();
+    let builder = tauri::Builder::default().manage(provider_customization::Pending::default());
     // Must be the first plugin: a second launch hands off to the running instance
     // (per-user named mutex + IPC) and exits before anything else starts.
     #[cfg(target_os = "windows")]
-    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+        if provider_customization::accept(app, &argv) {
+            return;
+        }
         log::info!("second instance launched; activating the running QuotaBar");
         panel::show_panel(app);
     }));
@@ -1483,6 +1487,8 @@ pub fn run() {
             save_provider_account,
             delete_provider_account,
             list_plugins,
+            provider_customization::take_provider_customization,
+            provider_customization::reply_provider_customization,
             get_log_path,
             get_log_level,
             set_log_level,
@@ -1556,6 +1562,7 @@ pub fn run() {
             }));
             codex_auto_reset::start(app.handle().clone());
 
+            let from_cli = provider_customization::accept(app.handle(), &std::env::args().collect::<Vec<_>>());
             tray::create(app.handle())?;
 
             // Main window defaults to `visible: false` in `tauri.conf.json`. Windows and Linux
@@ -1566,7 +1573,7 @@ pub fn run() {
                 panel::init(app.handle())?;
                 #[cfg(target_os = "windows")]
                 apply_stored_screen_share_protection(app.handle());
-                if should_show_main_window_on_launch(load_start_hidden(app.handle())) {
+                if !from_cli && should_show_main_window_on_launch(load_start_hidden(app.handle())) {
                     panel::show_panel(app.handle());
                 } else {
                     log::info!("startHidden is set; leaving the main window in the tray");

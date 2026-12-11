@@ -7,9 +7,10 @@ use std::io::{self, BufRead, BufReader};
 use std::path::Path;
 
 pub fn scan(expired: impl Fn() -> bool) -> io::Result<Vec<Value>> {
-    let Some(home) = dirs::home_dir() else { return Ok(vec![]) };
-    let root = home.join(".local/share/muse/sessions");
-    if !root.exists() {
+    let Some(root) = std::env::var_os("QUOTABAR_OPENCODE_MUSE_SESSIONS").map(std::path::PathBuf::from) else {
+        return Ok(Vec::new());
+    };
+    if !root.is_absolute() || !root.exists() {
         return Ok(vec![]);
     }
     let now = chrono::Utc::now().timestamp_millis();

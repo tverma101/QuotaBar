@@ -17,6 +17,7 @@ pub mod error_text;
 pub mod grok;
 pub mod hermes;
 pub mod muse;
+pub mod muse_history;
 pub mod opencode;
 pub mod openrouter;
 pub mod pi;

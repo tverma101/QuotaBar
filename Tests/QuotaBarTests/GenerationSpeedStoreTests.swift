@@ -68,7 +68,7 @@ final class GenerationSpeedStoreTests: XCTestCase {
         XCTAssertNotNil(stale.report)
     }
 
-    func testFreebuffModelKeysTakeDisplayNamesAndMergeShared() {
+    func testFreebuffModelDisplayNamesPreserveDistinctKeys() {
         var reading = GenerationSpeedReading()
         reading.models.week = [
             "m-1": GenerationSpeedTotals(tokens: 100, seconds: 1, samples: 1),
@@ -76,9 +76,11 @@ final class GenerationSpeedStoreTests: XCTestCase {
             "": GenerationSpeedTotals(tokens: 5, seconds: 1, samples: 1),
             "\tm-1": GenerationSpeedTotals(tokens: 7, seconds: 1, samples: 1),
         ]
-        let renamed = reading.renamingModels { ["m-1": "Fast", "m-2": "Fast"][$0] }
-        XCTAssertEqual(renamed.models.week["Fast"], GenerationSpeedTotals(tokens: 400, seconds: 3, samples: 3))
-        XCTAssertEqual(renamed.models.week[""]?.samples, 1)
-        XCTAssertEqual(renamed.models.week["\tFast"]?.tokens, 7)
+        let renamed = reading.withModelDisplayNames { ["m-1": "Fast", "m-2": "Fast"][$0] }
+        XCTAssertEqual(renamed.models.week, reading.models.week)
+        let rows = renamed.models(for: .week)
+        XCTAssertEqual(rows.filter { $0.name == "Fast" }.count, 3)
+        XCTAssertEqual(rows.first(where: \.isRequested)?.totals.tokens, 7)
+        XCTAssertEqual(rows.first(where: { $0.reportedName == nil })?.totals.tokens, 5)
     }
 }

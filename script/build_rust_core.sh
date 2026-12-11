@@ -11,7 +11,7 @@
 set -euo pipefail
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
 
-repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 crate_dir="$repo_root/Rust/quotabar-core"
 
 # Google-backed Antigravity live quota is a compile-time engine feature, off for public builds.
@@ -46,6 +46,22 @@ elif [[ "${QUOTABAR_RUST_UNIVERSAL:-0}" == "1" ]]; then
     targets=(aarch64-apple-darwin x86_64-apple-darwin)
 else
     targets=("$host_triple")
+fi
+
+if [ "${QUOTABAR_REMAP_BUILD_PATHS:-0}" = "1" ]; then
+    # Rust embeds source locations in panic messages even in optimized builds.
+    # Cargo's separator preserves flag arguments when a path contains spaces.
+    separator=$'\x1f'
+    rust_flags="${CARGO_ENCODED_RUSTFLAGS-}"
+    if [ -z "${CARGO_ENCODED_RUSTFLAGS+x}" ] && [ -n "${RUSTFLAGS:-}" ]; then
+        read -r -a rust_flag_arguments <<< "$RUSTFLAGS"
+        rust_flags="$(IFS="$separator"; printf '%s' "${rust_flag_arguments[*]}")"
+    fi
+    cargo_home_path="${CARGO_HOME:-$HOME/.cargo}"
+    if [ -d "$cargo_home_path" ]; then
+        cargo_home_path="$(cd "$cargo_home_path" && pwd -P)"
+    fi
+    export CARGO_ENCODED_RUSTFLAGS="${rust_flags:+$rust_flags$separator}--remap-path-prefix=$repo_root=/quotabar-source${separator}--remap-path-prefix=$cargo_home_path=/cargo"
 fi
 
 for target in "${targets[@]}"; do
