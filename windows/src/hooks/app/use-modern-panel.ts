@@ -13,6 +13,8 @@ type UseModernPanelArgs = {
   onHome: () => void
   onOpenSettings: () => void
   onShowAbout: (show: boolean) => void
+  onUndo: () => void
+  onCustomizeShortcut: () => void
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -37,9 +39,11 @@ export function useModernPanel({
   onHome,
   onOpenSettings,
   onShowAbout,
+  onUndo,
+  onCustomizeShortcut,
 }: UseModernPanelArgs) {
-  const handlers = useRef({ onBack, onHome, onOpenSettings, onShowAbout })
-  handlers.current = { onBack, onHome, onOpenSettings, onShowAbout }
+  const handlers = useRef({ onBack, onHome, onOpenSettings, onShowAbout, onUndo, onCustomizeShortcut })
+  handlers.current = { onBack, onHome, onOpenSettings, onShowAbout, onUndo, onCustomizeShortcut }
 
   useEffect(() => {
     if (!isTauri()) return
@@ -48,17 +52,28 @@ export function useModernPanel({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || showAbout) return
+      if (event.defaultPrevented || showAbout ||
+          (event.target instanceof HTMLElement && event.target.closest("[role='alertdialog']"))) return
       if (event.key === "Escape") {
         event.preventDefault()
         if (canGoBack) handlers.current.onBack()
         else if (isTauri()) invoke("hide_panel").catch(console.error)
         return
       }
-      if (!event.ctrlKey || event.altKey || event.metaKey || isEditableTarget(event.target)) return
+      if (isEditableTarget(event.target)) return
+      if (event.key === "Enter" && !event.ctrlKey && !event.altKey && !event.metaKey &&
+          !(event.target instanceof HTMLElement && event.target.closest("button, a, [role='button']"))) {
+        event.preventDefault()
+        handlers.current.onCustomizeShortcut()
+        return
+      }
+      if (!event.ctrlKey || event.altKey || event.metaKey) return
       if (event.key === ",") {
         event.preventDefault()
         handlers.current.onOpenSettings()
+      } else if (event.key.toLowerCase() === "z" && !event.shiftKey) {
+        event.preventDefault()
+        handlers.current.onUndo()
       } else if (event.key.toLowerCase() === "q" && isTauri()) {
         event.preventDefault()
         invoke("quit_app").catch(console.error)

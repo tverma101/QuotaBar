@@ -1,4 +1,5 @@
 import { create } from "zustand"
+import { DEFAULT_MODERN_APPEARANCE, type ModernAppearance } from "@/lib/modern-appearance"
 import {
   DEFAULT_AUTO_UPDATE_INTERVAL,
   DEFAULT_UI_SCALE,
@@ -50,6 +51,7 @@ type AppPreferencesStore = {
   themeMode: ThemeMode
   uiLayout: UILayout
   modernDensity: ModernDensity
+  modernAppearance: ModernAppearance
   displayMode: DisplayMode
   resetTimerDisplayMode: ResetTimerDisplayMode
   timeFormatMode: TimeFormatMode
@@ -81,6 +83,7 @@ type AppPreferencesStore = {
   setThemeMode: (value: ThemeMode) => void
   setUILayout: (value: UILayout) => void
   setModernDensity: (value: ModernDensity) => void
+  setModernAppearance: (value: ModernAppearance) => void
   setDisplayMode: (value: DisplayMode) => void
   setResetTimerDisplayMode: (value: ResetTimerDisplayMode) => void
   setTimeFormatMode: (value: TimeFormatMode) => void
@@ -115,6 +118,7 @@ const initialState = {
   themeMode: DEFAULT_THEME_MODE,
   uiLayout: DEFAULT_UI_LAYOUT,
   modernDensity: DEFAULT_MODERN_DENSITY,
+  modernAppearance: DEFAULT_MODERN_APPEARANCE,
   displayMode: DEFAULT_DISPLAY_MODE,
   resetTimerDisplayMode: DEFAULT_RESET_TIMER_DISPLAY_MODE,
   timeFormatMode: DEFAULT_TIME_FORMAT_MODE,
@@ -149,6 +153,7 @@ export const useAppPreferencesStore = create<AppPreferencesStore>((set) => ({
   setThemeMode: (value) => set({ themeMode: value }),
   setUILayout: (value) => set({ uiLayout: value }),
   setModernDensity: (value) => set({ modernDensity: value }),
+  setModernAppearance: (value) => set({ modernAppearance: value }),
   setDisplayMode: (value) => set({ displayMode: value }),
   setResetTimerDisplayMode: (value) => set({ resetTimerDisplayMode: value }),
   setTimeFormatMode: (value) => set({ timeFormatMode: value }),

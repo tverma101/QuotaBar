@@ -28,6 +28,7 @@ import { LanguageRegionSection } from "@/components/settings/language-region-sec
 import { ScreenShareSection } from "@/components/settings/screen-share-section";
 import { CodexEnrollment, type RegisteredCodexAccount } from "@/components/settings/codex-enrollment";
 import { CodexAutoResetSetting } from "@/components/settings/codex-auto-reset-setting";
+import { CodexTrayVisibilitySetting, ModernAppearanceSettings } from "@/components/settings/modern-appearance-settings";
 import { getBarFillLayout } from "@/lib/tray-bars-icon";
 import { getTrayIconSizePx } from "@/lib/tray-icon-size";
 import {
@@ -1680,6 +1681,7 @@ export function SettingsPage({
         </div>
       </section>
       {isTauri() ? <CodexAutoResetSetting /> : null}
+      {uiLayout === "modern" ? <CodexTrayVisibilitySetting /> : null}
       <section>
         <h3 className="text-lg font-semibold mb-0">{t("settings.timeFormat.title")}</h3>
         <p className="text-sm text-muted-foreground mb-2">
@@ -1871,6 +1873,7 @@ export function SettingsPage({
           </div>
         </div>
       </section>
+      {uiLayout === "modern" ? <ModernAppearanceSettings /> : null}
       <section>
         <h3 className="text-lg font-semibold mb-0">{t("settings.uiScale.title")}</h3>
         <p className="text-sm text-muted-foreground mb-2">

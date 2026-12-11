@@ -25,6 +25,7 @@ const {
   loadThemeModeMock,
   loadUILayoutMock,
   loadModernDensityMock,
+  loadModernAppearanceMock,
   loadUIScaleMock,
   loadTimeFormatModeMock,
   loadAppLocaleMock,
@@ -59,6 +60,7 @@ const {
   loadThemeModeMock: vi.fn(),
   loadUILayoutMock: vi.fn(),
   loadModernDensityMock: vi.fn(),
+  loadModernAppearanceMock: vi.fn(),
   loadUIScaleMock: vi.fn(),
   loadTimeFormatModeMock: vi.fn(),
   loadAppLocaleMock: vi.fn(),
@@ -136,6 +138,7 @@ vi.mock("@/lib/settings", () => ({
   loadThemeMode: loadThemeModeMock,
   loadUILayout: loadUILayoutMock,
   loadModernDensity: loadModernDensityMock,
+  loadModernAppearance: loadModernAppearanceMock,
   loadUIScale: loadUIScaleMock,
   loadTimeFormatMode: loadTimeFormatModeMock,
   loadAppLocale: loadAppLocaleMock,
@@ -169,6 +172,7 @@ function createArgs() {
     setThemeMode: vi.fn(),
     setUILayout: vi.fn(),
     setModernDensity: vi.fn(),
+    setModernAppearance: vi.fn(),
     setDisplayMode: vi.fn(),
     setResetTimerDisplayMode: vi.fn(),
     setTimeFormatMode: vi.fn(),
@@ -224,6 +228,7 @@ describe("useSettingsBootstrap", () => {
     loadThemeModeMock.mockReset()
     loadUILayoutMock.mockReset()
     loadModernDensityMock.mockReset()
+    loadModernAppearanceMock.mockReset()
     loadUIScaleMock.mockReset()
     loadTimeFormatModeMock.mockReset()
     loadAppLocaleMock.mockReset()
@@ -257,6 +262,7 @@ describe("useSettingsBootstrap", () => {
     loadThemeModeMock.mockResolvedValue("dark")
     loadUILayoutMock.mockResolvedValue("classic")
     loadModernDensityMock.mockResolvedValue("regular")
+    loadModernAppearanceMock.mockResolvedValue({ panelStyle: "soft", shadowColor: "mint" })
     loadDisplayModeMock.mockResolvedValue("used")
     loadResetTimerDisplayModeMock.mockResolvedValue("relative")
     loadTimeFormatModeMock.mockResolvedValue("auto")
@@ -299,6 +305,7 @@ describe("useSettingsBootstrap", () => {
     getEnabledPluginIdsMock.mockReturnValueOnce(["devin"])
 
     renderHook(() => useSettingsBootstrap(args))
+    await waitFor(() => expect(args.setModernAppearance).toHaveBeenCalledWith({ panelStyle: "soft", shadowColor: "mint" }))
 
     await waitFor(() => {
       expect(migrateWindsurfToDevinMock).toHaveBeenCalledWith(storedSettings)

@@ -8,6 +8,7 @@ struct CodexAccountsSettingsSection: View {
     let autoReset: CodexAutoResetCoordinator
 
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
+    @Environment(LayoutStore.self) private var layout
     @AppStorage(CodexAccountPool.settingKey) private var combinesAccounts = true
     @AppStorage(CodexAutoResetCoordinator.enabledKey) private var autoRedeemResets = false
     @State private var actionError: String?
@@ -91,6 +92,8 @@ struct CodexAccountsSettingsSection: View {
     private var optionsRows: some View {
         SettingsToggleRow("Combine Accounts on Dashboard", isOn: $combinesAccounts)
         SettingsCaption("With two or more Codex accounts, show one Codex card with every account's Session and Weekly limits. Turn off to give each account its own card.")
+        SettingsToggleRow("Hide Codex from Menu Bar", isOn: Binding(get: { layout.suppressCodexMenuBar }, set: { layout.setSuppressCodexMenuBar($0) }))
+        SettingsCaption("Hides all Codex accounts, including new ones, without changing the dashboard or any pins.")
         SettingsToggleRow("Auto-Use Expiring Resets", isOn: $autoRedeemResets)
             .onChange(of: autoRedeemResets) { _, _ in autoReset.restart() }
         SettingsCaption("Use an available Codex reset 5 minutes before it expires, on each connected account. QuotaBar must be running and the Mac awake.")

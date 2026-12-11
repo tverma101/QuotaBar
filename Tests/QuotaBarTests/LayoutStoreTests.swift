@@ -21,6 +21,39 @@ final class LayoutStoreTests: XCTestCase {
         XCTAssertTrue(store.placed.isEmpty)
     }
 
+    func testCodexMenuBarOverrideIncludesNewAccountsAndPreservesIndividualChoices() {
+        let defaults = makeDefaults("CodexFamilySuppression")
+        func registry(codexIDs: [String]) -> WidgetRegistry {
+            let providers = (codexIDs + ["claude"]).map {
+                Provider(id: $0, displayName: $0, icon: .providerMark("codex"))
+            }
+            return WidgetRegistry(providers: providers, descriptors: [])
+        }
+
+        let store = LayoutStore(
+            registry: registry(codexIDs: ["codex@first", "codex@second"]),
+            defaults: defaults,
+            storageKey: "layout"
+        )
+        store.setMenuBarProviderVisible(false, for: "codex@first")
+        store.setSuppressCodexMenuBar(true)
+        XCTAssertTrue(store.effectiveHiddenMenuBarProviderIDs.contains("codex@first"))
+        XCTAssertTrue(store.effectiveHiddenMenuBarProviderIDs.contains("codex@second"))
+        XCTAssertFalse(store.effectiveHiddenMenuBarProviderIDs.contains("claude"))
+
+        let recreated = LayoutStore(
+            registry: registry(codexIDs: ["codex@first", "codex@second", "codex@third"]),
+            defaults: defaults,
+            storageKey: "layout"
+        )
+        XCTAssertTrue(recreated.effectiveHiddenMenuBarProviderIDs.contains("codex@third"))
+
+        recreated.setSuppressCodexMenuBar(false)
+        XCTAssertTrue(recreated.effectiveHiddenMenuBarProviderIDs.contains("codex@first"))
+        XCTAssertFalse(recreated.effectiveHiddenMenuBarProviderIDs.contains("codex@second"))
+        XCTAssertFalse(recreated.effectiveHiddenMenuBarProviderIDs.contains("codex@third"))
+    }
+
     // MARK: - Undo (#603)
 
     func testUndoRestoresRemovedMetricToSamePosition() {

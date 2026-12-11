@@ -73,7 +73,7 @@ export function useModernDashboard(displayPlugins: DisplayPluginState[], nowMs: 
       state.ensureInitialized(descriptors, settings, pinnedIdsFromTrayLines(settings.trayLines))
       return
     }
-    state.syncDescriptors(descriptors)
+    state.syncDescriptors(descriptors, settings.disabled)
   }, [pluginSettings, layout.hydrated, descriptors])
 
   const placedMetricIds = useMemo(

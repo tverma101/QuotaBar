@@ -143,7 +143,7 @@ final class StatusItemImageUpdater {
             )
             let content = MenuBarContentBuilder.build(
                 groups: container.layout.pinnedGroups,
-                hiddenProviderIDs: container.layout.hiddenMenuBarProviderIDs,
+                hiddenProviderIDs: container.layout.effectiveHiddenMenuBarProviderIDs,
                 snoozedProviderIDs: snoozedIDs,
                 now: now,
                 data: widgetData

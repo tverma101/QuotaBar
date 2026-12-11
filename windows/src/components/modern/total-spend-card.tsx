@@ -141,7 +141,7 @@ export function TotalSpendCard({ providers, outputs, compact, className }: Total
         </Tooltip>
       </header>
 
-      <div className={cn("rounded-[12px] bg-surface px-[14px]", compact ? "py-[10px]" : "py-[12px]")}>
+      <div className={cn("modern-group-card rounded-[12px] bg-surface px-[14px]", compact ? "py-[10px]" : "py-[12px]")}>
         <div className={cn("flex rounded-full bg-segment p-[3px]", compact ? "mb-2" : "mb-3")}>
           {TOTAL_SPEND_PERIODS.map((candidate) => {
             const selected = candidate === period

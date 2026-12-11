@@ -1,6 +1,7 @@
 import { LazyStore } from "@tauri-apps/plugin-store";
 import type { PluginMeta, ProbeTarget } from "@/lib/plugin-types";
 import { normalizeModernLayout, EMPTY_MODERN_LAYOUT, type ModernLayoutState } from "@/lib/modern-layout";
+import { DEFAULT_MODERN_APPEARANCE, normalizeModernAppearance, type ModernAppearance } from "@/lib/modern-appearance";
 import { migrateAntigravityLineLabel } from "@/lib/antigravity-label-migration";
 import { migrateCursorLineLabel } from "@/lib/cursor-label-migration";
 import {
@@ -117,6 +118,7 @@ const DUAL_UI_ONBOARDING_VERSION_KEY = "dualUiOnboardingVersion";
 const UI_LAYOUT_KEY = "uiLayout";
 const MODERN_LAYOUT_KEY = "modernLayout";
 const MODERN_DENSITY_KEY = "modernDensity";
+const MODERN_APPEARANCE_KEY = "modernAppearance";
 
 export const DEFAULT_AUTO_UPDATE_INTERVAL: AutoUpdateIntervalMinutes = 15;
 export const DEFAULT_THEME_MODE: ThemeMode = "system";
@@ -1172,6 +1174,15 @@ export async function loadModernDensity(): Promise<ModernDensity> {
   return DEFAULT_MODERN_DENSITY;
 }
 
+export async function loadModernAppearance(): Promise<ModernAppearance> {
+  return normalizeModernAppearance(await store.get<unknown>(MODERN_APPEARANCE_KEY));
+}
+
+export async function saveModernAppearance(value: ModernAppearance): Promise<void> {
+  await store.set(MODERN_APPEARANCE_KEY, value);
+  await store.save();
+}
+
 export async function saveModernDensity(value: ModernDensity): Promise<void> {
   await store.set(MODERN_DENSITY_KEY, value);
   await store.save();
@@ -1222,6 +1233,7 @@ export async function resetAllUserPreferences(): Promise<void> {
   await store.set(SHOW_ACCOUNT_IDENTITY_KEY, DEFAULT_SHOW_ACCOUNT_IDENTITY);
   await store.set(UI_LAYOUT_KEY, DEFAULT_UI_LAYOUT);
   await store.set(MODERN_DENSITY_KEY, DEFAULT_MODERN_DENSITY);
+  await store.set(MODERN_APPEARANCE_KEY, DEFAULT_MODERN_APPEARANCE);
   await store.set(MODERN_LAYOUT_KEY, EMPTY_MODERN_LAYOUT);
   await store.set(PERSIST_USAGE_HISTORY_KEY, false);
   await store.set(HIDE_FROM_SCREEN_SHARE_KEY, false);

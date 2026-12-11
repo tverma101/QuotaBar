@@ -4,7 +4,7 @@ struct ReorderLift {
     enum Payload {
         case providerOrder(provider: Provider, accountCount: Int)
         case dashboardMetric(data: WidgetData)
-        case customizeProviderRow(provider: Provider, isEnabled: Bool, metricCount: Int, hasLocalSetup: Bool)
+        case customizeProviderRow(provider: Provider, isEnabled: Bool, metricCount: Int, hasLocalSetup: Bool, subtitle: String?)
         case customizeMetric(title: String)
     }
 
@@ -63,12 +63,13 @@ struct ReorderLiftPreview: View {
             ProviderOrderRow(provider: provider, accountCount: accountCount).liftedRowSurface()
         case .dashboardMetric(let data):
             dashboardMetricPreview(data)
-        case .customizeProviderRow(let provider, let isEnabled, let metricCount, let hasLocalSetup):
+        case .customizeProviderRow(let provider, let isEnabled, let metricCount, let hasLocalSetup, let subtitle):
             customizeProviderRowPreview(
                 provider: provider,
                 isEnabled: isEnabled,
                 metricCount: metricCount,
-                hasLocalSetup: hasLocalSetup
+                hasLocalSetup: hasLocalSetup,
+                subtitle: subtitle
             )
         case .customizeMetric(let title):
             customizeMetricPreview(title)
@@ -84,7 +85,8 @@ struct ReorderLiftPreview: View {
         provider: Provider,
         isEnabled: Bool,
         metricCount: Int,
-        hasLocalSetup: Bool
+        hasLocalSetup: Bool,
+        subtitle: String?
     ) -> some View {
         // Same row anatomy as the live L1 (`ProviderListRow`), rendered inert — the lift's shadow +
         // scale read as the floating chip, and the whole preview is non-interactive (`.allowsHitTesting`
@@ -94,6 +96,7 @@ struct ReorderLiftPreview: View {
             isEnabled: isEnabled,
             metricCount: metricCount,
             hasLocalSetup: hasLocalSetup,
+            subtitle: subtitle,
             handle: { $0 }
         )
         .liftedRowSurface()

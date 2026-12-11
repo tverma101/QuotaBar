@@ -25,6 +25,7 @@ import { useAppPreferencesStore } from "@/stores/app-preferences-store"
 import type { PluginState } from "@/hooks/app/types"
 import { useSystemDarkMode } from "@/hooks/use-system-dark-mode"
 import { useModernLayoutStore } from "@/stores/modern-layout-store"
+import { trayVisibleSettings } from "@/lib/customization"
 import type { UILayout } from "@/lib/settings"
 
 type TrayUpdateReason = "probe" | "settings" | "init"
@@ -258,12 +259,16 @@ export function useTrayIcon({
         })
       }
 
-      const currentSettings = pluginSettingsRef.current
-      if (!currentSettings) {
+      const settings = pluginSettingsRef.current
+      if (!settings) {
         setTraySettingsPreview(EMPTY_TRAY_SETTINGS_PREVIEW)
         restoreGaugeIcon()
         return
       }
+      const { hiddenTrayProviderIds, suppressCodexTray } = useModernLayoutStore.getState()
+      const currentSettings = uiLayoutRef.current === "modern"
+        ? trayVisibleSettings(settings, hiddenTrayProviderIds ?? [], suppressCodexTray === true)
+        : settings
 
       const enabledPluginIds = getEnabledPluginIds(currentSettings)
       if (enabledPluginIds.length === 0) {
@@ -466,13 +471,18 @@ export function useTrayIcon({
     let lastPins = useModernLayoutStore.getState().pinnedMetricIds.join("|")
     let lastFocus = useModernLayoutStore.getState().trayFocusProviderId ?? ""
     let lastInit = useModernLayoutStore.getState().initialized
+    let lastHidden = useModernLayoutStore.getState().hiddenTrayProviderIds
+    let lastSuppressCodex = useModernLayoutStore.getState().suppressCodexTray
     return useModernLayoutStore.subscribe((state) => {
       const pins = state.pinnedMetricIds.join("|")
       const focus = state.trayFocusProviderId ?? ""
-      if (pins !== lastPins || focus !== lastFocus || state.initialized !== lastInit) {
+      if (pins !== lastPins || focus !== lastFocus || state.initialized !== lastInit ||
+          state.hiddenTrayProviderIds !== lastHidden || state.suppressCodexTray !== lastSuppressCodex) {
         lastPins = pins
         lastFocus = focus
         lastInit = state.initialized
+        lastHidden = state.hiddenTrayProviderIds
+        lastSuppressCodex = state.suppressCodexTray
         scheduleTrayIconUpdate("settings", 0)
       }
     })

@@ -15,6 +15,8 @@ export type ModernLayoutState = {
   trayFocusProviderId: string | null
   /** Customize overrides of the default Always Visible / On Demand split (true = On Demand). */
   onDemandOverrides: Record<string, boolean>
+  hiddenTrayProviderIds?: string[]
+  suppressCodexTray?: boolean
   initialized: boolean
 }
 
@@ -25,6 +27,8 @@ export const EMPTY_MODERN_LAYOUT: ModernLayoutState = {
   pinnedMetricIds: [],
   trayFocusProviderId: null,
   onDemandOverrides: {},
+  hiddenTrayProviderIds: [],
+  suppressCodexTray: false,
   initialized: false,
 }
 
@@ -107,6 +111,8 @@ export function normalizeModernLayout(raw: unknown): ModernLayoutState {
     trayFocusProviderId:
       typeof o.trayFocusProviderId === "string" ? o.trayFocusProviderId : null,
     onDemandOverrides,
+    hiddenTrayProviderIds: strArray(o.hiddenTrayProviderIds),
+    suppressCodexTray: o.suppressCodexTray === true,
     initialized: o.initialized === true,
   }
 }

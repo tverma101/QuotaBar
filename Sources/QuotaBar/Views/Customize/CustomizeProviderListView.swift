@@ -13,20 +13,34 @@ struct CustomizeProviderListView: View {
     let frameStore: ReorderFrameStore
 
     @State private var activeProviderID: String?
-    /// Set once a drag has moved a whole bundle (combined Codex accounts) past another provider. The
-    /// pointer then sits over a fellow member, which must not also swap the accounts in that drag.
-    @State private var draggedBundleMoved = false
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
 
-    private var orderedRows: [ProviderRow] { layout.customizeProviderRows }
+    private struct Group: Identifiable {
+        let row: ProviderRow
+        let family: String?
+        let members: [ProviderRow]
+        var id: String { row.id }
+    }
+
+    private var groups: [Group] {
+        let rows = layout.customizeProviderRows
+        let grouped = Dictionary(grouping: rows) { CustomizeAccountFamily.label(for: $0.id) ?? $0.id }
+        return rows.compactMap { row in
+            let family = CustomizeAccountFamily.label(for: row.id)
+            let key = family ?? row.id
+            guard let members = grouped[key], members.first?.id == row.id else { return nil }
+            return Group(row: row, family: family, members: members)
+        }
+    }
 
     var body: some View {
+        let providerGroups = groups
         VStack(alignment: .leading, spacing: density.sectionSpacing) {
             setupDiscoverySummary
 
             VStack(spacing: 0) {
-                ForEach(orderedRows) { row in
-                    providerRow(row)
+                ForEach(providerGroups) { group in
+                    providerRow(group.row, family: group.family, accounts: group.members)
                 }
             }
             .cardSurface()
@@ -39,7 +53,7 @@ struct CustomizeProviderListView: View {
                 destination: .settings
             )
         }
-        .animation(Motion.spring, value: orderedRows.map(\.id))
+        .animation(Motion.spring, value: providerGroups.map(\.id))
         .animation(Motion.spring, value: container.providerSetupDiscovery.isScanning)
         .animation(Motion.spring, value: container.providerSetupDiscovery.foundProviderIDs)
         .onAppear { container.discoverLocalProviderSetups() }
@@ -78,63 +92,66 @@ struct CustomizeProviderListView: View {
         .cardSurface()
     }
 
-    private func providerRow(_ row: ProviderRow) -> some View {
-        ProviderListRow(
-            provider: row.provider,
-            isEnabled: row.isEnabled,
+    private func providerRow(_ row: ProviderRow, family: String?, accounts: [ProviderRow]) -> some View {
+        let grouped = accounts.count > 1
+        let isEnabled = accounts.contains(where: \.isEnabled)
+        let provider = grouped && family != nil
+            ? Provider(id: row.id, displayName: family ?? row.provider.displayName, icon: row.provider.icon)
+            : row.provider
+        let countLabel = grouped ? "\(accounts.count) \(family == "Claude" ? "sources" : "accounts")" : nil
+        return ProviderListRow(
+            provider: provider,
+            isEnabled: isEnabled,
             metricCount: row.metricCount,
-            hasLocalSetup: container.providerSetupDiscovery.hasLocalSetup(for: row.id),
-            // The grip leads the tappable bar; a tap opens L2, a drag reorders. Drag-reorder is enabled
-            // only for active providers — `reorderProvider` operates on the enabled set, so a disabled
-            // row's grip stays inert (the row still opens/toggles).
+            hasLocalSetup: accounts.contains { container.providerSetupDiscovery.hasLocalSetup(for: $0.id) },
+            subtitle: countLabel,
+            // Active groups can move together by their grip. Every row can open its details.
             handle: { grip in
-                if row.isEnabled {
-                    AnyView(grip.highPriorityGesture(providerDragGesture(for: row)))
+                if isEnabled {
+                    AnyView(grip.highPriorityGesture(providerDragGesture(for: row, display: provider, subtitle: countLabel)))
                 } else {
                     grip
                 }
             },
-            onToggle: { container.enablement.setEnabled($0, for: row.id) },
-            onOpen: { withAnimation(Motion.spring) { layout.customizeProviderID = row.id } }
+            onToggle: { enabled in
+                for account in accounts where account.isEnabled != enabled {
+                    container.enablement.setEnabled(enabled, for: account.id)
+                }
+            },
+            onOpen: { withAnimation(Motion.spring) { layout.customizeProviderID = (accounts.first(where: \.isEnabled) ?? row).id } }
         )
         .opacity(activeProviderID == row.id ? 0 : 1)
         .reorderFrame(id: row.id, in: frameStore)
     }
 
-    private func providerDragGesture(for row: ProviderRow) -> some Gesture {
+    private func providerDragGesture(for row: ProviderRow, display: Provider, subtitle: String?) -> some Gesture {
         reorderDragGesture(
             id: row.id,
             coordinateSpaceName: reorderSpaceName,
             frameStore: frameStore,
             active: $activeProviderID,
             lift: $reorderLift,
-            makeLift: { makeProviderLift(for: row, value: $0) },
-            // Hit-test only enabled providers (the set `reorderProvider` can actually move); disabled
-            // rows keep their tail position and aren't reorder targets.
-            orderedIDs: { layout.customizeGroups.map(\.provider.id) },
+            makeLift: { makeProviderLift(for: row, display: display, subtitle: subtitle, value: $0) },
+            orderedIDs: {
+                groups.filter { $0.members.contains(where: \.isEnabled) }.map(\.id)
+            },
             reorder: { target in
-                let isSibling = ProviderBundles.areBundled(row.id, target, key: layout.providerBundleKey)
-                if isSibling && draggedBundleMoved { return false }
-                let moved = layout.reorderProvider(dragged: row.id, target: target)
-                if moved && !isSibling && layout.providerBundleKey(row.id) != nil { draggedBundleMoved = true }
-                return moved
+                layout.reorderAnyProvider(dragged: row.id, target: target, bundleKey: CustomizeAccountFamily.label)
             },
-            onEditBegan: {
-                draggedBundleMoved = false
-                layout.beginCoalescedEdit()
-            },
+            onEditBegan: { layout.beginCoalescedEdit() },
             onEditEnded: { layout.endCoalescedEdit() }
         )
     }
 
-    private func makeProviderLift(for row: ProviderRow, value: DragGesture.Value) -> ReorderLift? {
+    private func makeProviderLift(for row: ProviderRow, display: Provider, subtitle: String?, value: DragGesture.Value) -> ReorderLift? {
         ReorderLift.make(
             id: row.id,
             payload: .customizeProviderRow(
-                provider: row.provider,
-                isEnabled: row.isEnabled,
+                provider: display,
+                isEnabled: true,
                 metricCount: row.metricCount,
-                hasLocalSetup: container.providerSetupDiscovery.hasLocalSetup(for: row.id)
+                hasLocalSetup: container.providerSetupDiscovery.hasLocalSetup(for: row.id),
+                subtitle: subtitle
             ),
             value: value,
             frameStore: frameStore

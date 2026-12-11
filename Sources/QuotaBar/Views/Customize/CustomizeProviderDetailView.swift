@@ -25,11 +25,13 @@ struct CustomizeProviderDetailView: View {
 
     @State private var activeMetricID: String?
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
+    @AppStorage(AccountNamePrivacySetting.key) private var maskAccountNames = AccountNamePrivacySetting.defaultValue
 
     var body: some View {
         if let group = layout.customizeDetail(for: providerID) {
             VStack(alignment: .leading, spacing: density.sectionSpacing) {
-            menuBarVisibilitySection(providerID: group.provider.id)
+                accountSelection
+                menuBarVisibilitySection(providerID: group.provider.id)
                 metricSections(group)
                     .simultaneousGesture(metricDragGesture())
                 if let keyProvider = container.apiKeyProviders.first(where: { $0.provider.id == providerID }) {
@@ -44,6 +46,35 @@ struct CustomizeProviderDetailView: View {
         } else {
             // Unknown provider — L1 only lists known providers, so this is unreachable in practice.
             EmptyView()
+        }
+    }
+
+    @ViewBuilder
+    private var accountSelection: some View {
+        if let family = CustomizeAccountFamily.label(for: providerID) {
+            let accounts = layout.customizeProviderRows.filter { CustomizeAccountFamily.label(for: $0.id) == family }
+            if accounts.count > 1 {
+                SettingsSection(family == "Claude" ? "Source" : "Account") {
+                    Picker(family == "Claude" ? "Claude Source" : "Codex Account", selection: Binding(
+                        get: { providerID },
+                        set: { layout.customizeProviderID = $0 }
+                    )) {
+                        ForEach(Array(accounts.enumerated()), id: \.element.id) { index, row in
+                            let label = "\(family == "Claude" ? "Source" : "Account") \(index + 1)"
+                            let historyOnly = container.dataStore.isClaudeHistoryOnly(providerID: row.id)
+                            Text(historyOnly ? "\(label) (History Only)" : maskAccountNames ? label : row.provider.displayName)
+                                .tag(row.id)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, density.controlRowPadding)
+                    SettingsDivider()
+                    SettingsToggleRow("Show This \(family == "Claude" ? "Source" : "Account")", isOn: Binding(
+                        get: { container.enablement.isEnabled(providerID) },
+                        set: { container.enablement.setEnabled($0, for: providerID) }
+                    ))
+                }
+            }
         }
     }
 
@@ -73,7 +104,9 @@ struct CustomizeProviderDetailView: View {
                 .padding(.vertical, density.controlRowPadding)
             }
             .cardSurface()
-            Text("Shows this provider or account’s icon and pinned usage values.")
+            Text(ProviderAccountID.family(of: providerID) == "codex" && layout.suppressCodexMenuBar
+                 ? "All Codex accounts are hidden in Settings → Codex Accounts. This account's preference is still saved."
+                 : "Shows this provider or account’s icon and pinned usage values.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .groupHeaderInset()

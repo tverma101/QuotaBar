@@ -81,6 +81,21 @@ final class LayoutStore {
     /// Missing IDs are visible by default, so new providers and accounts appear automatically.
     private(set) var hiddenMenuBarProviderIDs: Set<String>
 
+    private(set) var suppressCodexMenuBar: Bool
+
+    var effectiveHiddenMenuBarProviderIDs: Set<String> {
+        guard suppressCodexMenuBar else { return hiddenMenuBarProviderIDs }
+        return hiddenMenuBarProviderIDs.union(registry.providers.lazy.map(\.id).filter {
+            ProviderAccountID.family(of: $0) == "codex"
+        })
+    }
+
+    func setSuppressCodexMenuBar(_ value: Bool) {
+        guard value != suppressCodexMenuBar else { return }
+        suppressCodexMenuBar = value
+        persistence.saveSuppressCodexMenuBar(value)
+    }
+
     /// Descriptor ids that sit below the per-provider "Shown on expand" divider: the dashboard hides
     /// them behind a caret until the user taps it, and Customize lists them under the divider.
     /// Membership only — the sequence within each section follows the provider's metric order, like
@@ -260,6 +275,7 @@ final class LayoutStore {
         metricOrderByProvider = initial.metricOrderByProvider
         pinnedMetricIDs = initial.pinnedMetricIDs
         hiddenMenuBarProviderIDs = persistence.loadHiddenMenuBarProviderIDs()
+        suppressCodexMenuBar = persistence.loadSuppressCodexMenuBar()
         expandedMetricIDs = initial.expandedMetricIDs
         expandedProviderIDs = initial.expandedProviderIDs
         defaultExpandedOnEnableIDs = initial.defaultExpandedOnEnableIDs
@@ -646,6 +662,7 @@ final class LayoutStore {
         persistPins()
         hiddenMenuBarProviderIDs = []
         persistence.saveHiddenMenuBarProviderIDs(hiddenMenuBarProviderIDs)
+        setSuppressCodexMenuBar(false)
         expandedMetricIDs = Set(defaultExpandedMetricIDs.filter { registry.descriptor(id: $0) != nil })
         defaultExpandedOnEnableIDs = []
         // Hand-enabled metrics are part of what "reset to default" means. Leaving them behind makes a

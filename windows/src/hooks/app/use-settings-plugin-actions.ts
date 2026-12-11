@@ -9,6 +9,8 @@ import { parseMetricId } from "@/lib/metric-id"
 import { applyTrayReadoutLines } from "@/lib/tray-readout-pick"
 import { getProviderInstanceMeta, savePluginSettings, type PluginSettings } from "@/lib/settings"
 import { useModernLayoutStore } from "@/stores/modern-layout-store"
+import { useAppPluginStore } from "@/stores/app-plugin-store"
+import type { PluginCustomization } from "@/hooks/app/use-modern-customize"
 
 const TRAY_SETTINGS_DEBOUNCE_MS = 2000
 
@@ -225,6 +227,23 @@ export function useSettingsPluginActions({
     [persistPluginSettings, pluginSettings],
   )
 
+  const applyPluginCustomization = useCallback((changes: PluginCustomization) => {
+    const current = useAppPluginStore.getState().pluginSettings
+    if (!current) return
+    const next = { ...current, ...changes }
+    persistPluginSettings(next)
+    if (changes.disabled === undefined) return
+    const disabled = new Set(next.disabled)
+    const order = new Set(next.order)
+    const newlyEnabled = current.disabled.filter((id) => order.has(id) && !disabled.has(id))
+    if (newlyEnabled.length === 0) return
+    setLoadingForPlugins(newlyEnabled)
+    void startBatch(newlyEnabled).catch((error) => {
+      console.error("Failed to start probes for enabled providers:", error)
+      setErrorForPlugins(newlyEnabled, "Failed to start probe")
+    })
+  }, [persistPluginSettings, setErrorForPlugins, setLoadingForPlugins, startBatch])
+
   return {
     handleReorder,
     handleToggle,
@@ -232,5 +251,6 @@ export function useSettingsPluginActions({
     handleSetTrayReadout,
     handleDashboardMetricToggle,
     handleProviderDashboardMetrics,
+    applyPluginCustomization,
   }
 }

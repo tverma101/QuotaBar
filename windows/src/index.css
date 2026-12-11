@@ -3,6 +3,7 @@
 @import "./motion.css";
 @import "./motion-fx.css";
 @import "./mac-settings.css";
+@import "./modern-panel-styles.css";
 
 @custom-variant dark (&:is(.dark *));
 
