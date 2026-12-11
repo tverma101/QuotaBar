@@ -2,8 +2,9 @@ import { useCallback, useMemo, useRef, useState } from "react"
 import { invoke, isTauri } from "@tauri-apps/api/core"
 import { useShallow } from "zustand/react/shallow"
 import { LiquidGlassFilter } from "@/components/liquid-glass-filter"
-import { CustomizeProviderDetail, CustomizeProviderList, type CustomizeMetric } from "@/components/modern/customize-view"
-import { NavBar } from "@/components/modern/mac-ui"
+import { CustomizeAccountControls, CustomizeProviderDetail, CustomizeProviderList, type CustomizeMetric } from "@/components/modern/customize-view"
+import { GroupCard, MacSwitch, NavBar, SectionHeader } from "@/components/modern/mac-ui"
+import { ResetCustomizationButton } from "@/components/modern/reset-customization-button"
 import { ModernFooter } from "@/components/modern/modern-footer"
 import { TotalSpendCard } from "@/components/modern/total-spend-card"
 import { UsageHistoryView } from "@/components/modern/usage-history-view"
@@ -16,12 +17,14 @@ import { useAppVersion } from "@/hooks/app/use-app-version"
 import { useTrayRestartBridge } from "@/hooks/app/use-tray-restart-bridge"
 import type { UpdateStatus } from "@/hooks/use-app-update"
 import { useModernDashboard } from "@/hooks/app/use-modern-dashboard"
+import { useModernCustomize, type PluginCustomization } from "@/hooks/app/use-modern-customize"
 import { useModernPanel } from "@/hooks/app/use-modern-panel"
 import { countdownTickerIntervalMs, useNowTicker } from "@/hooks/use-now-ticker"
 import { metricId } from "@/lib/metric-id"
 import { isMetricOnDemand } from "@/lib/metric-display"
 import { isBoundedManifestLine } from "@/lib/metric-registry"
 import { getProviderInstanceMeta, type UILayout } from "@/lib/settings"
+import { customizeFamily, groupCustomizeProviders } from "@/lib/customization"
 import { cn } from "@/lib/utils"
 import { useAppPreferencesStore } from "@/stores/app-preferences-store"
 import { useAppUiStore } from "@/stores/app-ui-store"
@@ -37,6 +40,7 @@ type ModernScreen =
 const DASHBOARD: ModernScreen = { id: "dashboard" }
 
 type ModernShellProps = {
+  applyPluginCustomization: (changes: PluginCustomization) => void
   onRefreshAll: () => void
   displayPlugins: DisplayPluginState[]
   settingsPlugins: SettingsPluginState[]
@@ -50,6 +54,7 @@ type ModernShellProps = {
 }
 
 export function ModernShell({
+  applyPluginCustomization,
   onRefreshAll,
   displayPlugins,
   settingsPlugins,
@@ -69,12 +74,15 @@ export function ModernShell({
   useTrayRestartBridge(updateStatus, onUpdateInstall)
   const panelRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
+  const customize = useModernCustomize(applyPluginCustomization)
 
-  const { themeMode, modernDensity, showTotalSpend } = useAppPreferencesStore(
+  const { themeMode, modernDensity, modernAppearance, showTotalSpend, showAccountIdentity } = useAppPreferencesStore(
     useShallow((s) => ({
       themeMode: s.themeMode,
       modernDensity: s.modernDensity,
+      modernAppearance: s.modernAppearance,
       showTotalSpend: s.showTotalSpend,
+      showAccountIdentity: s.showAccountIdentity,
     })),
   )
   const { showAbout, setShowAbout, setActiveView } = useAppUiStore(
@@ -85,8 +93,8 @@ export function ModernShell({
       metricOrderByProvider: s.metricOrderByProvider,
       onDemandOverrides: s.onDemandOverrides,
       setTrayFocusProvider: s.setTrayFocusProvider,
-      setProviderArrangement: s.setProviderArrangement,
-      resetProviderLayout: s.resetProviderLayout,
+      hiddenTrayProviderIds: s.hiddenTrayProviderIds,
+      suppressCodexTray: s.suppressCodexTray,
     })),
   )
 
@@ -138,6 +146,11 @@ export function ModernShell({
     onHome: home,
     onOpenSettings: openSettings,
     onShowAbout: setShowAbout,
+    onUndo: customize.undo,
+    onCustomizeShortcut: () => {
+      if (screen.id === "dashboard") push({ id: "customize" })
+      else back()
+    },
   })
 
   const customizeProviders = useMemo(
@@ -145,10 +158,15 @@ export function ModernShell({
       settingsPlugins.map((p) => {
         const meta = getProviderInstanceMeta(p.id, pluginSettings, pluginsMeta)
         const live = descriptors.filter((d) => d.pluginId === p.id).length
-        return { id: p.id, name: p.name, iconUrl: meta?.iconUrl, enabled: p.enabled, metricCount: live || meta?.lines.length || 0 }
+        const family = customizeFamily(meta?.baseProviderId ?? p.id)
+        const name = !showAccountIdentity && p.instanceLabel
+          ? pluginsMeta.find((plugin) => plugin.id === p.baseProviderId)?.name ?? p.baseProviderId
+          : p.name
+        return { id: p.id, name, iconUrl: meta?.iconUrl, enabled: p.enabled, metricCount: live || meta?.lines.length || 0, family }
       }),
-    [settingsPlugins, pluginSettings, pluginsMeta, descriptors],
+    [settingsPlugins, pluginSettings, pluginsMeta, descriptors, showAccountIdentity],
   )
+  const customizeGroups = useMemo(() => groupCustomizeProviders(customizeProviders), [customizeProviders])
 
   const providerMetrics = useCallback(
     (pluginId: string): CustomizeMetric[] => {
@@ -170,7 +188,7 @@ export function ModernShell({
       const base = meta?.baseProviderId ?? pluginId
       return items.map((item) => ({
         ...item,
-        pinnable: enabled && item.bounded,
+        pinnable: item.bounded,
         placed: placed.has(item.id),
         onDemand: isMetricOnDemand(item.id, base, item.lineLabel, layoutActions.onDemandOverrides),
       }))
@@ -217,11 +235,20 @@ export function ModernShell({
       title = "Customize"
       content = (
         <CustomizeProviderList
-          providers={customizeProviders}
+          providers={customizeGroups}
           compact={compact}
-          onToggleProvider={appContentProps.onToggle}
-          onReorder={appContentProps.onReorder}
-          onOpenProvider={(pluginId) => push({ id: "provider", pluginId })}
+          onToggleProvider={(id) => {
+            const group = customizeGroups.find((item) => item.id === id)
+            if (group) customize.setEnabled(group.accounts.map((account) => account.id), !group.enabled)
+          }}
+          onReorder={(ids) => customize.reorder(ids.flatMap((id) =>
+            customizeGroups.find((group) => group.id === id)?.accounts.map((account) => account.id) ?? [id],
+          ), appContentProps.onReorder)}
+          onOpenProvider={(id) => {
+            const group = customizeGroups.find((item) => item.id === id)
+            const pluginId = group?.accounts.find((account) => account.enabled)?.id ?? id
+            push({ id: "provider", pluginId })
+          }}
           onOpenSettings={openSettings}
         />
       )
@@ -229,24 +256,42 @@ export function ModernShell({
     case "provider": {
       const { pluginId } = screen
       const metrics = providerMetrics(pluginId)
-      title = customizeProviders.find((p) => p.id === pluginId)?.name ?? "Provider"
-      onReset = () => layoutActions.resetProviderLayout(pluginId)
+      const group = customizeGroups.find((item) => item.accounts.some((account) => account.id === pluginId))
+      const trayVisible = !(layoutActions.hiddenTrayProviderIds ?? []).includes(pluginId)
+      title = group?.family ?? group?.name ?? "Provider"
+      onReset = () => customize.resetProvider(pluginId)
       content = (
-        <CustomizeProviderDetail
-          metrics={metrics}
-          compact={compact}
-          onTogglePlaced={(id, placed) =>
-            appContentProps.onDashboardMetricToggle(id, placed, metrics.map((m) => m.lineLabel))
-          }
-          onArrange={(order, onDemandIds) => {
-            const onDemand = new Set(onDemandIds)
-            layoutActions.setProviderArrangement(
-              pluginId,
-              order,
-              Object.fromEntries(metrics.map((m) => [m.id, onDemand.has(m.id)])),
-            )
-          }}
-        />
+        <div className="space-y-[14px]">
+          {group?.family ? (
+            <CustomizeAccountControls accounts={group.accounts} current={pluginId} family={group.family}
+              showIdentity={showAccountIdentity}
+              onSelect={(id) => setStack((previous) => [...previous.slice(0, -1), { id: "provider", pluginId: id }])}
+              onToggle={(enabled) => customize.setEnabled([pluginId], enabled)} />
+          ) : null}
+          <div>
+            <SectionHeader>System Tray</SectionHeader>
+            <GroupCard className="flex items-center justify-between gap-2 px-3 py-2 text-[13px]">
+              <span>Show in System Tray</span>
+              <MacSwitch checked={trayVisible} label="Show in System Tray"
+                onCheckedChange={(visible) => customize.setTrayVisible(pluginId, visible)} />
+            </GroupCard>
+            {group?.family === "Codex" && layoutActions.suppressCodexTray ? (
+              <p className="px-2 pt-2 text-[11px] text-muted-foreground">All Codex accounts are hidden in Settings. This account’s preference is saved.</p>
+            ) : null}
+          </div>
+          <CustomizeProviderDetail
+            metrics={metrics}
+            compact={compact}
+            onTogglePin={customize.togglePin}
+            onTogglePlaced={(id, placed) => customize.setMetricPlaced(id, () =>
+              appContentProps.onDashboardMetricToggle(id, placed, metrics.map((metric) => metric.lineLabel))
+            )}
+            onArrange={(order, onDemandIds) => {
+              const onDemand = new Set(onDemandIds)
+              customize.arrange(pluginId, order, Object.fromEntries(metrics.map((metric) => [metric.id, onDemand.has(metric.id)])))
+            }}
+          />
+        </div>
       )
       break
     }
@@ -280,8 +325,13 @@ export function ModernShell({
         className="app-panel-surface relative flex w-full select-none flex-col overflow-hidden rounded-[13px]"
         data-ui-layout="modern"
         data-density={modernDensity}
+        data-panel-style={themeMode === "glass" ? undefined : modernAppearance.panelStyle}
+        data-shadow-color={modernAppearance.shadowColor}
       >
-        {screen.id !== "dashboard" ? <NavBar title={title} onBack={back} onReset={onReset} /> : null}
+        {screen.id !== "dashboard" ? (
+          <NavBar title={title} onBack={back} onReset={onReset}
+            resetControl={screen.id === "customize" ? <ResetCustomizationButton onReset={customize.resetAll} /> : undefined} />
+        ) : null}
         <div data-panel-scroll className="min-h-0 flex-1 overflow-y-auto scrollbar-none">
           <div
             ref={contentRef}

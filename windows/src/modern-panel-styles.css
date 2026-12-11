@@ -1,0 +1,60 @@
+/* Match the five opaque Mac panel styles. Glass leaves the original Modern surfaces in place. */
+[data-panel-style] {
+  --panel-ink: #0a0e0c;
+  --panel-outline: #c5d1ca;
+  --panel-soft-fill: #f3f3f1;
+  --panel-offset-shadow: #c6f135;
+}
+
+:root.dark [data-panel-style] {
+  --panel-ink: #eff3f0;
+  --panel-outline: #34403a;
+  --panel-soft-fill: #17181b;
+  --panel-offset-shadow: #b4dc2c;
+}
+
+[data-panel-style][data-shadow-color="mono"] { --panel-offset-shadow: var(--panel-ink); }
+[data-panel-style][data-shadow-color="cobalt"] { --panel-offset-shadow: #2f6fff; }
+[data-panel-style][data-shadow-color="violet"] { --panel-offset-shadow: #a45bff; }
+[data-panel-style][data-shadow-color="mint"] { --panel-offset-shadow: #17d69e; }
+[data-panel-style][data-shadow-color="amber"] { --panel-offset-shadow: #ffc81f; }
+:root.dark [data-panel-style][data-shadow-color="cobalt"] { --panel-offset-shadow: #4f86ff; }
+:root.dark [data-panel-style][data-shadow-color="violet"] { --panel-offset-shadow: #b077ff; }
+:root.dark [data-panel-style][data-shadow-color="amber"] { --panel-offset-shadow: #f2bc14; }
+
+[data-panel-style="offset"] .modern-group-card {
+  border-radius: 0;
+  outline: 1px solid var(--panel-ink);
+  outline-offset: -1px;
+  box-shadow: 5px 5px var(--panel-offset-shadow);
+  margin-inline-end: 5px;
+  margin-block-end: 5px;
+}
+
+[data-panel-style="outlined"] .modern-group-card {
+  border-radius: 0;
+  outline: 1px solid var(--panel-outline);
+  outline-offset: -1px;
+  background-color: transparent;
+}
+
+[data-panel-style="ruled"] .modern-group-card {
+  border-radius: 0;
+  border-block-start: 1px solid var(--panel-ink);
+  background-color: transparent;
+}
+
+[data-panel-style="flat"] .modern-group-card { background-color: transparent; }
+
+[data-panel-style="soft"] .modern-group-card {
+  background-color: var(--panel-soft-fill);
+  border-radius: 20px;
+}
+
+@media (forced-colors: active) {
+  [data-panel-style] .modern-group-card {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+    box-shadow: none;
+  }
+}

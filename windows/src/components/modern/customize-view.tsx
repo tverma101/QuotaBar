@@ -6,6 +6,7 @@ import {
   type DragEndEvent,
   useSensor,
   useSensors,
+  useDroppable,
 } from "@dnd-kit/core"
 import {
   SortableContext,
@@ -22,6 +23,7 @@ import { GripLines, GroupCard, MacSwitch, ProviderGlyph, SectionHeader } from "@
 import { displayMetricLabel } from "@/lib/metric-display"
 import { cn } from "@/lib/utils"
 import { useModernLayoutStore } from "@/stores/modern-layout-store"
+import type { CustomizeAccount } from "@/lib/customization"
 
 export type CustomizeProvider = {
   id: string
@@ -29,6 +31,8 @@ export type CustomizeProvider = {
   iconUrl?: string
   enabled: boolean
   metricCount: number
+  family?: string
+  accounts?: CustomizeAccount[]
 }
 
 export type CustomizeMetric = {
@@ -61,7 +65,10 @@ function SortableProviderRow({
   onToggle: () => void
   onOpen: () => void
 }) {
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: provider.id })
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+    id: provider.id,
+    disabled: { draggable: !provider.enabled, droppable: !provider.enabled },
+  })
   return (
     <li
       ref={setNodeRef}
@@ -78,6 +85,7 @@ function SortableProviderRow({
         aria-label={`Reorder ${provider.name}`}
         {...attributes}
         {...listeners}
+        disabled={!provider.enabled}
       >
         <GripLines />
       </button>
@@ -94,7 +102,9 @@ function SortableProviderRow({
         <span className="min-w-0 flex-1">
           <span className={cn("block truncate font-semibold", compact ? "text-[13px]" : "text-[14px]")}>{provider.name}</span>
           <span className={cn("block text-muted-foreground", compact ? "text-[11px]" : "text-[12px]")}>
-            {provider.metricCount} {provider.metricCount === 1 ? "metric" : "metrics"}
+            {(provider.accounts?.length ?? 0) > 1
+              ? `${provider.accounts?.length} ${provider.family === "Claude" ? "sources" : "accounts"}`
+              : `${provider.metricCount} ${provider.metricCount === 1 ? "metric" : "metrics"}`}
           </span>
         </span>
       </button>
@@ -177,6 +187,8 @@ export function CustomizeProviderList({
 }
 
 const DIVIDER_ID = "__on-demand__"
+const EMPTY_ALWAYS_ID = "__empty-always__"
+const EMPTY_ON_DEMAND_ID = "__empty-on-demand__"
 
 function SortableMetricRow({
   metric,
@@ -202,7 +214,7 @@ function SortableMetricRow({
       ref={setNodeRef}
       style={{ transform: CSS.Transform.toString(transform), transition }}
       className={cn(
-        "relative flex items-center gap-[10px] bg-surface px-[12px]",
+        "relative flex items-center gap-[10px] px-[12px]",
         rowPadding(compact),
         roundTop && "rounded-t-[12px] pt-[12px]",
         roundBottom && "rounded-b-[12px] pb-[12px]",
@@ -243,9 +255,50 @@ function SortableMetricRow({
 function SectionDivider({ compact }: { compact?: boolean }) {
   const { setNodeRef } = useSortable({ id: DIVIDER_ID, disabled: true })
   return (
-    <li ref={setNodeRef} aria-hidden className={compact ? "pt-[8px]" : "pt-[14px]"}>
+    <div ref={setNodeRef} className={compact ? "pt-[8px]" : "pt-[14px]"}>
       <SectionHeader>On Demand</SectionHeader>
+    </div>
+  )
+}
+
+function EmptyMetricSection({ id }: { id: string }) {
+  const { setNodeRef, isOver } = useDroppable({ id })
+  return (
+    <li ref={setNodeRef} className={cn("rounded-[8px] border border-dashed border-hairline px-3 py-2 text-[12px] text-muted-foreground", isOver && "bg-control-hover")}>
+      Drag metrics here
     </li>
+  )
+}
+
+export function CustomizeAccountControls({ accounts, current, family, showIdentity, onSelect, onToggle }: {
+  accounts: CustomizeAccount[]
+  current: string
+  family: string
+  showIdentity: boolean
+  onSelect: (id: string) => void
+  onToggle: (enabled: boolean) => void
+}) {
+  if (accounts.length < 2) return null
+  const label = family === "Claude" ? "Source" : "Account"
+  return (
+    <div>
+      <SectionHeader>{label}</SectionHeader>
+      <GroupCard className="divide-y divide-hairline px-3">
+        <label className="flex items-center justify-between gap-2 py-2 text-[13px]">
+          {family} {label}
+          <select value={current} onChange={(event) => onSelect(event.target.value)} className="min-w-0 max-w-[55%] rounded-[5px] border border-hairline bg-chrome px-2 py-1 focus-visible:ring-2 focus-visible:ring-ring">
+            {accounts.map((item, index) => (
+              <option key={item.id} value={item.id}>{showIdentity ? item.name : `${label} ${index + 1}`}</option>
+            ))}
+          </select>
+        </label>
+        <div className="flex items-center justify-between gap-2 py-2 text-[13px]">
+          <span>Show This {label}</span>
+          <MacSwitch checked={accounts.find((item) => item.id === current)?.enabled ?? false}
+            label={`Show This ${label}`} onCheckedChange={onToggle} />
+        </div>
+      </GroupCard>
+    </div>
   )
 }
 
@@ -259,11 +312,13 @@ export function CustomizeProviderDetail({
   compact,
   onTogglePlaced,
   onArrange,
+  onTogglePin,
 }: {
   metrics: CustomizeMetric[]
   compact?: boolean
   onTogglePlaced: (metricId: string, placed: boolean) => void
   onArrange: (order: string[], onDemandIds: string[]) => void
+  onTogglePin?: (id: string) => void
 }) {
   const sensors = useListSensors()
   const { pinnedMetricIds, pinLimitNotice, togglePin, clearPinNotice } = useModernLayoutStore(
@@ -275,6 +330,11 @@ export function CustomizeProviderDetail({
     })),
   )
   useEffect(() => () => clearPinNotice(), [clearPinNotice])
+  useEffect(() => {
+    if (!pinLimitNotice) return
+    const timer = window.setTimeout(clearPinNotice, 2_500)
+    return () => window.clearTimeout(timer)
+  }, [pinLimitNotice, clearPinNotice])
   const always = metrics.filter((m) => !m.onDemand)
   const onDemand = metrics.filter((m) => m.onDemand)
   const ids = [...always.map((m) => m.id), DIVIDER_ID, ...onDemand.map((m) => m.id)]
@@ -283,9 +343,17 @@ export function CustomizeProviderDetail({
     const { active, over } = event
     if (!over || active.id === over.id) return
     const from = ids.indexOf(String(active.id))
-    const to = ids.indexOf(String(over.id))
-    if (from < 0 || to < 0) return
-    const next = arrayMove(ids, from, to)
+    if (from < 0) return
+    let next: string[]
+    if (over.id === EMPTY_ALWAYS_ID || over.id === EMPTY_ON_DEMAND_ID) {
+      next = ids.filter((id) => id !== active.id)
+      const divider = next.indexOf(DIVIDER_ID)
+      next.splice(divider + (over.id === EMPTY_ON_DEMAND_ID ? 1 : 0), 0, String(active.id))
+    } else {
+      const to = ids.indexOf(String(over.id))
+      if (to < 0) return
+      next = arrayMove(ids, from, to)
+    }
     const divider = next.indexOf(DIVIDER_ID)
     onArrange(
       next.filter((id) => id !== DIVIDER_ID),
@@ -297,55 +365,39 @@ export function CustomizeProviderDetail({
     return <p className="py-8 text-center text-[13px] text-muted-foreground">This provider has no metrics yet.</p>
   }
 
+  function metricRows(items: CustomizeMetric[], section: string, emptyId: string) {
+    return (
+      <GroupCard>
+        <ul aria-label={section}>
+          {items.length === 0 ? <EmptyMetricSection id={emptyId} /> : null}
+          {items.map((metric, index) => (
+            <SortableMetricRow
+              key={metric.id}
+              metric={metric}
+              compact={compact}
+              roundTop={index === 0}
+              roundBottom={index === items.length - 1}
+              pinned={pinnedMetricIds.includes(metric.id)}
+              onTogglePin={() => (onTogglePin ?? togglePin)(metric.id)}
+              onTogglePlaced={(placed) => onTogglePlaced(metric.id, placed)}
+            />
+          ))}
+        </ul>
+      </GroupCard>
+    )
+  }
+
   return (
     <div>
       <SectionHeader>Always Visible</SectionHeader>
       <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
         <SortableContext items={ids} strategy={verticalListSortingStrategy}>
-          <ul aria-label="Metrics">
-            {always.length === 0 ? (
-              <li className="rounded-[12px] bg-surface px-[14px] py-[10px] text-[12px] text-muted-foreground">
-                Drag a metric here to keep it above the fold.
-              </li>
-            ) : null}
-            {always.map((metric, i) => (
-              <SortableMetricRow
-                key={metric.id}
-                metric={metric}
-                compact={compact}
-                roundTop={i === 0}
-                roundBottom={i === always.length - 1}
-                pinned={pinnedMetricIds.includes(metric.id)}
-                onTogglePin={() => togglePin(metric.id)}
-                onTogglePlaced={(placed) => onTogglePlaced(metric.id, placed)}
-              />
-            ))}
-            <SectionDivider compact={compact} />
-            {onDemand.length === 0 ? (
-              <li className="rounded-[12px] bg-surface px-[14px] py-[10px] text-[12px] text-muted-foreground">
-                Drag a metric here to show it only when the provider is expanded.
-              </li>
-            ) : null}
-            {onDemand.map((metric, i) => (
-              <SortableMetricRow
-                key={metric.id}
-                metric={metric}
-                compact={compact}
-                roundTop={i === 0}
-                roundBottom={i === onDemand.length - 1}
-                pinned={pinnedMetricIds.includes(metric.id)}
-                onTogglePin={() => togglePin(metric.id)}
-                onTogglePlaced={(placed) => onTogglePlaced(metric.id, placed)}
-              />
-            ))}
-          </ul>
+          {metricRows(always, "Always Visible Metrics", EMPTY_ALWAYS_ID)}
+          <SectionDivider compact={compact} />
+          {metricRows(onDemand, "On Demand Metrics", EMPTY_ON_DEMAND_ID)}
         </SortableContext>
       </DndContext>
       <p role="status" className="px-2 pt-2 text-[12px] text-foreground empty:p-0">{pinLimitNotice}</p>
-      <p className="px-2 pt-2 text-[11px] leading-[1.35] text-muted-foreground">
-        On Demand metrics sit behind the provider’s arrow on the dashboard. Drag a metric between the sections to move
-        it.
-      </p>
     </div>
   )
 }

@@ -205,10 +205,10 @@ extension LayoutStore {
 
     /// The compact reorder list includes disabled providers, whose future position is also editable.
     @discardableResult
-    func reorderAnyProvider(dragged: String, target: String) -> Bool {
+    func reorderAnyProvider(dragged: String, target: String, bundleKey: ((String) -> String?)? = nil) -> Bool {
         recordingUndoStep {
             guard let next = ProviderBundles.reordered(orderedProviderIDs(), dragged: dragged, target: target,
-                                                       key: providerBundleKey) else { return false }
+                                                       key: bundleKey ?? providerBundleKey) else { return false }
             providerOrder = next
             persistProviderOrder()
             syncPlacedOrder()

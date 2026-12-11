@@ -1,5 +1,15 @@
 import SwiftUI
 
+enum CustomizeAccountFamily {
+    static func label(for providerID: String) -> String? {
+        switch ProviderAccountID.family(of: providerID) {
+        case "codex": "Codex"
+        case "claude": "Claude"
+        default: nil
+        }
+    }
+}
+
 /// One row in the Customize provider list (L1). The drag grip leads (drag-only — a tap on it does
 /// nothing); the middle content (mark + name + count) is tappable to open the provider's detail (L2)
 /// and expands to fill, so the empty space between the name and the toggle is tappable too; the
@@ -11,6 +21,7 @@ struct ProviderListRow<Handle: View>: View {
     let isEnabled: Bool
     let metricCount: Int
     var hasLocalSetup = false
+    var subtitle: String?
     let handle: (AnyView) -> Handle
     var onToggle: ((Bool) -> Void) = { _ in }
     var onOpen: () -> Void = {}
@@ -35,7 +46,7 @@ struct ProviderListRow<Handle: View>: View {
                         font: .system(size: density.headerPointSize, weight: .semibold),
                         foregroundStyle: AnyShapeStyle(.primary)
                     )
-                    Text(hasLocalSetup ? "Setup found · \(metricCount) metrics" : "\(metricCount) metrics")
+                    Text(subtitle ?? (hasLocalSetup ? "Setup found · \(metricCount) metrics" : "\(metricCount) metrics"))
                         .font(.system(size: density.planBadgePointSize))
                         .foregroundStyle(.secondary)
                 }

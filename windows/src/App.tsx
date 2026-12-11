@@ -82,6 +82,7 @@ function App() {
     uiLayout,
     setUILayout,
     setModernDensity,
+    setModernAppearance,
     displayMode,
     setDisplayMode,
     menubarIconStyle,
@@ -121,6 +122,7 @@ function App() {
       uiLayout: state.uiLayout,
       setUILayout: state.setUILayout,
       setModernDensity: state.setModernDensity,
+      setModernAppearance: state.setModernAppearance,
       displayMode: state.displayMode,
       setDisplayMode: state.setDisplayMode,
       menubarIconStyle: state.menubarIconStyle,
@@ -207,6 +209,7 @@ function App() {
     setThemeMode,
     setUILayout,
     setModernDensity,
+    setModernAppearance,
     setDisplayMode,
     setMenubarIconStyle,
     setPreferMenubarWeeklyLimit,
@@ -308,6 +311,7 @@ function App() {
     handleSetTrayReadout,
     handleDashboardMetricToggle,
     handleProviderDashboardMetrics,
+    applyPluginCustomization,
   } = useSettingsPluginActions({
     pluginSettings,
     pluginsMeta,
@@ -710,7 +714,7 @@ function App() {
   }
 
   if (uiLayout === "modern") {
-    return <ModernShell {...shellProps} />
+    return <ModernShell {...shellProps} applyPluginCustomization={applyPluginCustomization} />
   }
 
   return (

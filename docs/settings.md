@@ -126,13 +126,14 @@ Open Settings from **Options** or press **Ctrl+,** in the Modern dashboard. Sett
 Windows includes language/currency, auto-refresh cadence, start-on-login/start-hidden, usage alerts and
 sounds, provider-account management, usage-history retention/export, support-bundle/log actions, and
 troubleshooting diagnostics. **Look** contains theme, Classic/Modern layout, density, UI scale, and time
-format; **Tray** contains tray-icon style and pinned readout behavior. New profiles start in Modern and
-saved layout choices carry forward. Usage alerts use the selected metric and label for each
-configured provider account.
+format. In Modern, **Panel Style** offers Offset, Outlined, Ruled, Flat, and Soft. **Shadow Color** controls
+the Offset style. Glass takes precedence when selected. **Tray** contains tray-icon style and pinned readout
+behavior. New profiles start in Modern and saved layout choices carry forward. Usage alerts use the
+selected metric and label for each configured provider account.
 
 In Modern, open **Options → Customize** and choose a provider. Select the star next to a quota
 meter to pin it to the tray. You can pin up to two meters per provider. With no pins, QuotaBar
-chooses tray readings automatically. The visibility switch controls the dashboard row separately.
+chooses tray readings automatically. **Show in System Tray** hides an individual provider’s tray readings while keeping its dashboard card and pins. **Hide Codex from System Tray** applies to every Codex account, including accounts you add later. The Mac equivalent is **Settings → Codex Accounts → Hide Codex from Menu Bar**.
 
 Windows has no iCloud Sync equivalent. Its screen-share control uses the Windows capture-exclusion API:
 the QuotaBar window is blank in supported shares/recordings/screenshots, while the OS-owned tray icon

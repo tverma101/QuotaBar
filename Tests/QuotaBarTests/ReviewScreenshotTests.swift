@@ -6,6 +6,30 @@ import XCTest
 /// Renders synthetic values only, for PR review without exposing a user's account data.
 @MainActor
 final class ReviewScreenshotTests: XCTestCase {
+    func testCustomizeGroupsRenderForReview() throws {
+        let suiteName = "quotabar.review.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let names = [("claude", "Claude", "2 sources"), ("codex", "Codex", "3 accounts")]
+        let view = VStack(spacing: 0) {
+            ForEach(names, id: \.0) { id, name, subtitle in
+                ProviderListRow(
+                    provider: Provider(id: id, displayName: name, icon: .providerMark(id)),
+                    isEnabled: true, metricCount: 4, subtitle: subtitle, handle: { $0 }
+                )
+            }
+        }
+        .cardSurface()
+        .frame(width: 320)
+        .padding(14)
+        .background(PanelStyleSetting.fallback.trayColor)
+        .environment(\.hoverTooltipsDisabled, true)
+        .defaultAppStorage(defaults)
+        let host = NSHostingView(rootView: view.environment(\.colorScheme, .light))
+        host.appearance = NSAppearance(named: .aqua)
+        try capture(host, named: "macos-customize-groups.png", minimumHeight: 85)
+    }
+
     func testProviderHealthRendersAWarningAndARetry() throws {
         let provider = Provider(id: "codex", displayName: "Codex", icon: .providerMark("codex"))
         let view = SettingsSection("Provider Health") {

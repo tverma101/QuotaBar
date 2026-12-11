@@ -122,7 +122,8 @@ struct PopoverTopBar: View {
     }
 
     private var customizeTitle: String {
-        layout.customizeProviderID.flatMap { layout.provider(id: $0)?.displayName } ?? "Customize"
+        layout.customizeProviderID.flatMap { CustomizeAccountFamily.label(for: $0) ?? layout.provider(id: $0)?.displayName }
+            ?? "Customize"
     }
 
     private func customizeBack() {

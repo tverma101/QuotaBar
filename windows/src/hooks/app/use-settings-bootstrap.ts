@@ -61,6 +61,7 @@ import {
   loadThemeMode,
   loadUILayout,
   loadModernDensity,
+  loadModernAppearance,
   loadTimeFormatMode,
   loadAppLocale,
   loadDisplayCurrency,
@@ -90,6 +91,7 @@ import {
 } from "@/lib/settings"
 import { sendNotificationAsync } from "@/lib/notification"
 import { hydrateModernLayoutStore } from "@/stores/modern-layout-store"
+import { DEFAULT_MODERN_APPEARANCE, type ModernAppearance } from "@/lib/modern-appearance"
 
 type UseSettingsBootstrapArgs = {
   setPluginSettings: (value: PluginSettings | null) => void
@@ -98,6 +100,7 @@ type UseSettingsBootstrapArgs = {
   setThemeMode: (value: ThemeMode) => void
   setUILayout: (value: UILayout) => void
   setModernDensity: (value: ModernDensity) => void
+  setModernAppearance: (value: ModernAppearance) => void
   setDisplayMode: (value: DisplayMode) => void
   setResetTimerDisplayMode: (value: ResetTimerDisplayMode) => void
   setTimeFormatMode: (value: TimeFormatMode) => void
@@ -134,6 +137,7 @@ export function useSettingsBootstrap({
   setThemeMode,
   setUILayout,
   setModernDensity,
+  setModernAppearance,
   setDisplayMode,
   setResetTimerDisplayMode,
   setTimeFormatMode,
@@ -257,6 +261,10 @@ export function useSettingsBootstrap({
           console.error("Failed to load UI layout:", error)
         }
 
+        const modernAppearance = loadModernAppearance().catch((error) => {
+          console.error("Failed to load panel appearance:", error)
+          return DEFAULT_MODERN_APPEARANCE
+        })
         let storedModernDensity = DEFAULT_MODERN_DENSITY
         try {
           storedModernDensity = await loadModernDensity()
@@ -449,7 +457,9 @@ export function useSettingsBootstrap({
           console.error("Failed to load usage spike alert threshold:", error)
         }
 
+        const storedModernAppearance = await modernAppearance
         if (isMounted) {
+          setModernAppearance(storedModernAppearance)
           setPluginSettings(settings)
           setAutoUpdateInterval(storedInterval)
           setThemeMode(storedThemeMode)
@@ -528,6 +538,7 @@ export function useSettingsBootstrap({
     setThemeMode,
     setUILayout,
     setModernDensity,
+    setModernAppearance,
     setTimeFormatMode,
     setAppLocale,
     setDisplayCurrency,

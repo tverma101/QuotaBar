@@ -155,7 +155,7 @@ final class AppContainer {
             isProviderEnabled: { [enablement] in enablement.isEnabled($0) },
             orderedDescriptors: { [layout] in layout.visiblePlaced.compactMap { layout.descriptor(for: $0) } },
             pinnedMetricIDs: { [layout] in layout.pinnedMetricIDs },
-            hiddenMenuBarProviderIDs: { [layout] in layout.hiddenMenuBarProviderIDs },
+            hiddenMenuBarProviderIDs: { [layout] in layout.effectiveHiddenMenuBarProviderIDs },
             notificationSettings: { notificationSettings },
             providerIdentityKeys: providerIdentityKeys,
             vmBoxHistoryDirectory: VMBoxUsageHistory.defaultDirectory

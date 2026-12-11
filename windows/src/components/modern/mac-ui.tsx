@@ -12,11 +12,13 @@ export function NavBar({
   title,
   onBack,
   onReset,
+  resetControl,
   resetLabel = "Reset to Default",
 }: {
   title: string
   onBack: () => void
   onReset?: () => void
+  resetControl?: ReactNode
   resetLabel?: string
 }) {
   return (
@@ -30,6 +32,7 @@ export function NavBar({
           <RotateCcw className="size-[15px]" strokeWidth={2.25} />
         </RoundButton>
       ) : null}
+      {resetControl ? <div className="absolute right-3">{resetControl}</div> : null}
     </header>
   )
 }
@@ -117,7 +120,7 @@ export function GroupCard({
   style?: CSSProperties
 }) {
   return (
-    <div className={cn("rounded-[12px] bg-surface", className)} style={style}>
+    <div className={cn("modern-group-card rounded-[12px] bg-surface", className)} style={style}>
       {children}
     </div>
   )

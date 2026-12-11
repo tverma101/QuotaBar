@@ -7,11 +7,11 @@ QuotaBar’s [macOS reference captures](../../docs/windows-port/reference/macos/
 | Screen | Swift reference | QuotaBar |
 |--------|-----------------|------------|
 | Dashboard | `DashboardView` | `ModernShell` → grouped provider cards (`WidgetGroupedList`) |
-| Customize | `CustomizeView` | Provider list and detail with Always Visible and On Demand placement |
+| Customize | `CustomizeView` | Grouped Claude and Codex rows with account selection, Always Visible and On Demand placement, tray visibility, and provider or full layout reset |
 | Usage History | `UsageHistoryView` | Local retained totals, daily token chart, and account breakdown |
 | Settings | In-popover sections on macOS | Grouped Windows controls across General, Tray, Look, Providers, and Advanced |
 
-Modern is the Windows default when there is no saved layout. From the dashboard, **Options** opens Customize, Usage History, Settings, About, and Quit. **Esc** goes back one screen at a time, then hides the panel. **Ctrl+,** opens Settings.
+Modern is the Windows default when there is no saved layout. From the dashboard, **Options** opens Customize, Usage History, Settings, About, and Quit. **Enter** opens Customize. **Esc** goes back one screen at a time, then hides the panel. **Ctrl+,** opens Settings. **Ctrl+Z** undoes recent customization edits.
 
 ## Metric identity
 
@@ -28,6 +28,8 @@ Modern is the Windows default when there is no saved layout. From the dashboard,
 | `metricOrderByProvider` | Row order within card |
 | `onDemandOverrides` | Saved Always Visible and On Demand choices per metric |
 | `pinnedMetricIds` | Tray strip (Modern only); max **2 per provider** |
+| `hiddenTrayProviderIds` | Individual providers hidden from the system tray |
+| `suppressCodexTray` | Hides every Codex account from the system tray and preserves its saved pins |
 | `initialized` | First-launch defaults applied |
 
 Defaults ported from upstream `DefaultLayout.swift`. Migration: legacy `trayLines` → seed `pinnedMetricIds` on first Modern init.
@@ -53,6 +55,7 @@ Port of `WidgetRowView.swift`:
 
 - **Density** (`regular` | `compact`) — row padding/fonts via `data-density` on shell
 - **Reduce transparency** — use existing `themeMode` solid/glass paths
+- **Panel Style** and **Shadow Color** — match the Mac choices, with Offset and Lime as defaults. Glass takes precedence.
 
 ## Releases
 
