@@ -6,12 +6,23 @@ import SwiftUI
 /// what the popover shows. Same authored width, opaque tray background, forced appearance, and
 /// watermark footer as the per-provider card, so shared images read as one family.
 struct TotalSpendShareCardView: View {
-    let total: TotalSpend
-    let metric: TotalSpendMetric
+    let projection: TotalSpendProjection
+    /// The metric title ("Tokens") and the span it covers ("Today", "Last 30 Days").
+    let title: String
+    let subtitle: String
     let appearance: ColorScheme
 
-    private var projection: TotalSpendProjection {
-        total.dashboardProjection(for: metric)
+    init(total: TotalSpend, metric: TotalSpendMetric, appearance: ColorScheme) {
+        self.init(projection: total.dashboardProjection(for: metric), title: metric.title,
+                  subtitle: total.period.shortLabel, appearance: appearance)
+    }
+
+    /// Any already-projected total — Usage History's card shares through this with its own span.
+    init(projection: TotalSpendProjection, title: String, subtitle: String, appearance: ColorScheme) {
+        self.projection = projection
+        self.title = title
+        self.subtitle = subtitle
+        self.appearance = appearance
     }
 
     var body: some View {
@@ -27,10 +38,10 @@ struct TotalSpendShareCardView: View {
 
     private var headerRow: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(metric.title)
+            Text(title)
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(.primary)
-            Text(total.period.shortLabel)
+            Text(subtitle)
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
             Spacer(minLength: 0)

@@ -269,6 +269,9 @@ export const TOTAL_SPEND_PALETTE: Record<string, string> = {
   openrouter: "#6467F2",
   antigravity: "#4285F4",
   copilot: "#A855F7",
+  devin: "#34D399",
+  freebuff: "#F59E0B",
+  muse: "#EC4899",
   amp: "#F34E3F",
   factory: "#48484A",
   kimi: "#0A66FF",
@@ -315,4 +318,14 @@ export function formatTotalSpendLegend(value: number, metric: TotalSpendMetric):
   if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`
   if (value >= 1_000) return `${(value / 1_000).toFixed(1)}K`
   return String(Math.round(value))
+}
+
+/** Near-black / near-white brand colors (Cursor) follow the label color, like macOS. */
+export function adaptiveTotalSpendColor(providerId: string, brandColor?: string): string {
+  const color = totalSpendColor(providerId, brandColor)
+  const hex = /^#([0-9a-f]{6})$/i.exec(color.trim())?.[1]
+  if (!hex) return color
+  const [r, g, b] = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+  const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+  return luminance < 0.12 || luminance > 0.92 ? "var(--foreground)" : color
 }

@@ -55,15 +55,6 @@ enum Theme {
         return NSColor(srgbRed: 0.0, green: 0.478, blue: 1.0, alpha: 1)
     }
 
-    static func activityLevel(_ level: Int) -> Color {
-        switch level {
-        case 1: return activityMark.opacity(0.18)
-        case 2: return activityMark.opacity(0.34)
-        case 3: return activityMark.opacity(0.56)
-        default: return .primary.opacity(0.07)
-        }
-    }
-
     static let activityControlTint = Color.accentColor
 
     // MARK: - Surfaces

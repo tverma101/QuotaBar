@@ -1,8 +1,10 @@
 import SwiftUI
 
-/// The Usage History report: a lifetime headline, Today / 7 Days period totals (plus 30 Days on the
-/// Recent tab, and the activity atlas on All Time), selectable daily and provider details, and
-/// one card per provider. Dollar figures distinguish provider-recorded costs from API-rate estimates.
+/// The Usage History report. All Time (the screen's range) opens with the Tokens / Cost card — the
+/// dashboard card's layout over all retained history, with a range switch and a stacked chart — then
+/// Today / 7 Days period totals and one card per provider. The Recent report swaps that card for
+/// 30 Days and a daily trend. Dollar figures distinguish provider-recorded costs from API-rate
+/// estimates.
 struct HistoryDashboardContent: View {
     let report: HistoryReport
     var calendar: Calendar = .current
@@ -13,12 +15,8 @@ struct HistoryDashboardContent: View {
             if report.isEmpty {
                 emptyState
             } else {
-                lifetimeCard
-                if report.showsAPIEstimateCard {
-                    estimateCard(report)
-                }
                 if report.range == .allTime {
-                    HistoryActivityAtlas(days: report.days, density: density, calendar: calendar)
+                    HistoryTokenTimelineView(report: report, density: density, calendar: calendar)
                     periodCard
                 } else {
                     periodCard
@@ -61,75 +59,6 @@ struct HistoryDashboardContent: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 24)
-        .cardSurface()
-    }
-
-    // MARK: - Lifetime
-
-    private var lifetimeCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(report.range == .allTime ? "Lifetime Tokens" : "Lifetime")
-                    .microLabel()
-                Spacer(minLength: 8)
-                if let since = report.lifetimeSinceLabel {
-                    Text("Since \(since)")
-                        .font(.system(size: density.supportingPointSize - 1))
-                        .foregroundStyle(.tertiary)
-                        .monospacedDigit()
-                }
-            }
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(report.range == .allTime ? lifetimeTokens : lifetimeCost)
-                    .font(.system(size: density.headerPointSize + 10, weight: .bold, design: .rounded))
-                    .foregroundStyle(Theme.activityInk)
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                Spacer(minLength: 8)
-                Text(report.range == .allTime ? lifetimeCost : lifetimeTokens)
-                    .font(.system(size: density.supportingPointSize))
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-                    .lineLimit(1)
-            }
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .cardSurface()
-        .accessibilityElement(children: .combine)
-    }
-
-    private var lifetimeTokens: String {
-        HistoryFormat.tokens(report.lifetime.tokens, saturated: report.lifetime.tokenCountSaturated)
-    }
-
-    private var lifetimeCost: String {
-        let amount = HistoryFormat.cost(report.lifetime.cost, isPartial: report.lifetime.hasIncompleteCost)
-        return report.lifetime.cost != nil && report.lifetimeCostIsEstimated ? "\(amount) Est." : amount
-    }
-
-    /// The "if it were all API" what-if total across the same recorded span as the lifetime hero —
-    /// the reveal feature's payoff: once discovery prices a codename, this total restates with real
-    /// rates. Shown only when it differs from the hero's displayed total (`showsAPIEstimateCard`):
-    /// when the two figures coincide — subscription logs with no per-message cost — the row would
-    /// duplicate the hero while reading as a different fact.
-    private func estimateCard(_ report: HistoryReport) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: "sparkles")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.secondary)
-            Text("At Public API Rates (Est.)")
-                .font(.system(size: density.supportingPointSize, weight: .medium))
-                .foregroundStyle(.primary)
-            Spacer(minLength: 8)
-            Text(report.apiEstimateTotal.map { MetricFormatter.number($0, kind: .dollars, style: .row) } ?? "\u{2014}")
-                .font(.system(size: density.headerPointSize, weight: .semibold))
-                .foregroundStyle(.primary)
-                .monospacedDigit()
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
         .cardSurface()
     }
 
