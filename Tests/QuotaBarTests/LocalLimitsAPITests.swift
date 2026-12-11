@@ -280,10 +280,12 @@ final class LocalLimitsAPITests: XCTestCase {
                 : [],
             "copilot": ["premiumCredits", "extraUsage", "orgCredits", "orgSpend", "chat", "completions"],
             "devin": ["daily", "weekly", "extraUsageBalance"],
+            "factory": ["session", "weekly", "standard", "premium"],
             "grok": ["weekly"],
             "hermes": [],
             "freebuff": ["sessionPool", "daily", "weekly", "fiveDay", "monthly",
                          "premiumSessions", "freePremiumSessions", "dailyHours", "hoursBalance"],
+            "muse": ["session", "weekly"],
             "opencode": ["session", "weekly", "monthly"],
             "openrouter": ["credits", "balance", "keyLimit"],
             "zai": ["session", "weekly", "webSearches"]

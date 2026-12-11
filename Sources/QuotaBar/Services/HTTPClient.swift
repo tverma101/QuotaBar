@@ -6,6 +6,7 @@ struct HTTPRequest: Sendable {
     var headers: [String: String] = [:]
     var body: Data?
     var timeout: TimeInterval = 15
+    var logsErrorBody = true
 }
 
 struct HTTPResponse: Sendable {
@@ -82,7 +83,7 @@ struct URLSessionHTTPClient: HTTPClient {
         }
 
         let line = "\(request.method) \(LogRedaction.redactURL(request.url.absoluteString)) -> \(http.statusCode)"
-        if http.statusCode >= 400 {
+        if http.statusCode >= 400, request.logsErrorBody {
             AppLog.debug(.http, "\(line) body: \(LogRedaction.bodyPreview(String(decoding: data, as: UTF8.self)))")
         } else {
             AppLog.debug(.http, line)
@@ -118,4 +119,3 @@ private final class LoopbackTLSDelegate: NSObject, URLSessionDelegate, @unchecke
         completionHandler(.useCredential, URLCredential(trust: trust))
     }
 }
-

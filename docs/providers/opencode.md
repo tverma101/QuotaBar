@@ -118,9 +118,10 @@ to 100% and keeps its window totals finite.
 OpenCode's SQLite logs use a reported total when it is positive, or derive the total from valid token
 components when the stored total is zero or missing. The fallback requires a token object with valid
 input and output counts. If a row has malformed token or cost values, or a Router JSONL record is too
-large to parse safely, that fold keeps the previous complete history. The Muse bridge checks only
-`session.jsonl` files for changes. Pi and Muse session records with
+large to parse safely, that fold keeps the previous complete history. Pi and Muse session records with
 invalid counters, impossible cache buckets, or mismatched reported totals also keep the previous history.
+Standalone Muse Code sessions belong to Muse Code. To include a dedicated Muse-to-OpenCode Go bridge
+in OpenCode's history, set `QUOTABAR_OPENCODE_MUSE_SESSIONS` to the bridge's sessions directory.
 Malformed Router records with uniquely validated routing, status, and account stamps are kept as validation
 markers and do not block enabled accounts; enabling that account makes the source incomplete until the row
 is repaired or removed. Failed requests with a valid non-success status are ignored even if their usage
@@ -241,8 +242,8 @@ while the Codex card defers them here. The two cards therefore partition the led
 twice, and nothing falls through the gap between them.
 
 A row is named for the model (`space-bunny-free`), not the serving account (`opencode-free/`). Only
-`opencode-go` is charged against the Go subscription's Session / Weekly / Monthly cap meters; Zen and free
-tier usage is billed outside them.
+`opencode-go` is charged against the Go subscription's Session / Weekly / Monthly cap meters, even
+when the model name has no Go prefix. Zen and free tier usage is billed outside those meters.
 
 The router ledger includes legacy `anthropic/opencode_go/…` and `anthropic/opencode/…` rows even
 when no native session log exists. A router row can replace native Codex log usage only when its account

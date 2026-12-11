@@ -114,11 +114,15 @@ actor MuseUsageScanner {
         usageFilesIfComplete(under: roots) ?? []
     }
 
-    static func usageFilesIfComplete(under roots: [URL]) -> [JSONLScanning.DiscoveredFile]? {
+    static func usageFilesIfComplete(
+        under roots: [URL], appendWitnessesSince: Date? = nil
+    ) -> [JSONLScanning.DiscoveredFile]? {
         var files: [JSONLScanning.DiscoveredFile] = []
         for root in roots {
             guard !Task.isCancelled,
-                  let rootFiles = JSONLScanning.jsonlFilesIfComplete(under: root, named: "session.jsonl")
+                  let rootFiles = JSONLScanning.jsonlFilesIfComplete(
+                    under: root, named: "session.jsonl", gatewayAppendWitnessesSince: appendWitnessesSince
+                  )
             else { return nil }
             files.append(contentsOf: rootFiles)
         }

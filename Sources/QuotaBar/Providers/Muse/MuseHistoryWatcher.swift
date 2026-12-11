@@ -1,0 +1,157 @@
+import CoreServices
+import Foundation
+
+/// Watches the session trees recursively without walking them on every quota tick.
+@MainActor
+final class MuseHistoryWatcher {
+    static let didChangeNotification = Notification.Name("QuotaBar.MuseHistoryDidChange")
+
+    struct Sources {
+        let roots: [URL]
+        let configuration: URL
+        let excludedRoot: URL?
+
+        func containsSession(at path: String, directoryChanged: Bool) -> Bool {
+            guard excludedRoot.map({ !Self.contains($0.path, path) }) ?? true,
+                  roots.contains(where: { Self.contains($0.path, path) }) else { return false }
+            return directoryChanged || path.hasSuffix("/session.jsonl")
+        }
+
+        private static func contains(_ root: String, _ path: String) -> Bool {
+            path == root || path.hasPrefix(root == "/" ? "/" : root + "/")
+        }
+    }
+
+    private let sources: () -> Sources
+    private let center: NotificationCenter
+    private let minimumInterval: Duration
+    private let eventLatency: TimeInterval
+    private var watched: Sources?
+    private var stream: FSEventStreamRef?
+    private var wake: Task<Void, Never>?
+    private var lastWake: ContinuousClock.Instant?
+    private var enabled = false
+
+    init(
+        sources: @escaping () -> Sources = { MuseLocalHistory().watchSources },
+        center: NotificationCenter = .default,
+        minimumInterval: Duration = .seconds(60),
+        eventLatency: TimeInterval = 0.5
+    ) {
+        self.sources = sources
+        self.center = center
+        self.minimumInterval = minimumInterval
+        self.eventLatency = eventLatency
+    }
+
+    isolated deinit {
+        wake?.cancel()
+        stopStream()
+    }
+
+    func setEnabled(_ enabled: Bool) {
+        guard self.enabled != enabled else { return }
+        self.enabled = enabled
+        if enabled {
+            startStream()
+            // Catch up with sessions that were written while QuotaBar was closed.
+            scheduleWake()
+        } else {
+            wake?.cancel()
+            wake = nil
+            lastWake = nil
+            stopStream()
+        }
+    }
+
+    private func startStream() {
+        stopStream()
+        let configured = sources()
+        watched = configured
+        let parents = Set((configured.roots + [configured.configuration.deletingLastPathComponent()])
+            .map(Self.existingDirectory)).sorted()
+        var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(),
+                                           retain: nil, release: nil, copyDescription: nil)
+        guard let stream = FSEventStreamCreate(
+            nil, { _, context, count, paths, flags, _ in
+                guard let context else { return }
+                let watcher = Unmanaged<MuseHistoryWatcher>.fromOpaque(context).takeUnretainedValue()
+                let items = Unmanaged<CFArray>.fromOpaque(paths).takeUnretainedValue() as NSArray
+                guard let paths = items as? [String] else { return }
+                let masks = Array(UnsafeBufferPointer(start: flags, count: count))
+                MainActor.assumeIsolated { watcher.receive(paths, masks: masks) }
+            }, &context, parents as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
+            eventLatency, FSEventStreamCreateFlags(
+                kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagWatchRoot
+            )
+        ) else {
+            AppLog.warn(.refresh, "Could not create the Muse history watcher")
+            return
+        }
+        self.stream = stream
+        FSEventStreamSetDispatchQueue(stream, .main)
+        if !FSEventStreamStart(stream) {
+            AppLog.warn(.refresh, "Could not start the Muse history watcher")
+            stopStream()
+        }
+    }
+
+    private func stopStream() {
+        guard let stream else { return }
+        FSEventStreamStop(stream)
+        FSEventStreamInvalidate(stream)
+        FSEventStreamRelease(stream)
+        self.stream = nil
+    }
+
+    private func receive(_ paths: [String], masks: [FSEventStreamEventFlags]) {
+        guard enabled, let watched else { return }
+        var reset = false
+        var changed = false
+        for (path, mask) in zip(paths, masks) {
+            if path == watched.configuration.path || mask & UInt32(kFSEventStreamEventFlagRootChanged) != 0 {
+                reset = true
+                changed = true
+            } else if mask & UInt32(kFSEventStreamEventFlagMustScanSubDirs) != 0 {
+                changed = true
+            } else {
+                let structure = UInt32(kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemRemoved
+                    | kFSEventStreamEventFlagItemRenamed)
+                let directoryChanged = mask & UInt32(kFSEventStreamEventFlagItemIsDir) != 0 && mask & structure != 0
+                changed = changed || watched.containsSession(at: path, directoryChanged: directoryChanged)
+            }
+        }
+        if reset {
+            // Re-arm after returning from the callback, so the old stream is no longer delivering.
+            Task { @MainActor [weak self] in
+                guard let self, self.enabled else { return }
+                self.startStream()
+            }
+        }
+        if changed { scheduleWake() }
+    }
+
+    private func scheduleWake() {
+        guard wake == nil else { return }
+        let now = ContinuousClock.now
+        let deadline = max(now, lastWake.map { $0 + minimumInterval } ?? now)
+        wake = Task { @MainActor [weak self] in
+            try? await Task.sleep(until: deadline, clock: .continuous)
+            guard !Task.isCancelled, let self, self.enabled else { return }
+            self.wake = nil
+            self.lastWake = .now
+            self.center.post(name: Self.didChangeNotification, object: nil)
+        }
+    }
+
+    private static func existingDirectory(for url: URL) -> String {
+        var candidate = url
+        var directory: ObjCBool = false
+        while !FileManager.default.fileExists(atPath: candidate.path, isDirectory: &directory) || !directory.boolValue {
+            let parent = candidate.deletingLastPathComponent()
+            if parent == candidate { break }
+            candidate = parent
+        }
+        return candidate.path
+    }
+}

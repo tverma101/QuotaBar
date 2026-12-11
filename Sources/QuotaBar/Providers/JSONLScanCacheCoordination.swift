@@ -288,6 +288,7 @@ enum PersistentJSONLScanCaches {
         await CodexRouterUsageScanner.flushPersistentCacheWrites()
         await DevinTranscriptUsageScanner.flushPersistentCacheWrites()
         await MuseUsageScanner.flushPersistentCacheWrites()
+        await MuseLocalHistory.flushPersistentCacheWrites()
         await PiUsageScanner.flushPersistentCacheWrites()
     }
 
