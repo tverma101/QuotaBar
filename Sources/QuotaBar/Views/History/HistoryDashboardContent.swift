@@ -6,6 +6,8 @@ import SwiftUI
 struct HistoryDashboardContent: View {
     let report: HistoryReport
     var calendar: Calendar = .current
+    private enum ActivityView: String, CaseIterable { case timeline = "Timeline", calendar = "Calendar" }
+    @State private var activityView = ActivityView.timeline
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
 
     var body: some View {
@@ -18,7 +20,7 @@ struct HistoryDashboardContent: View {
                     estimateCard(report)
                 }
                 if report.range == .allTime {
-                    HistoryActivityAtlas(days: report.days, density: density, calendar: calendar)
+                    activityCard
                     periodCard
                 } else {
                     periodCard
@@ -61,6 +63,26 @@ struct HistoryDashboardContent: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 24)
+        .cardSurface()
+    }
+
+    private var activityCard: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 8) {
+                Text("Token Activity")
+                    .font(.system(size: density.supportingPointSize, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 2)
+                PeriodSegmentedControl(periods: ActivityView.allCases, selection: $activityView,
+                                       accessibilityTitle: "Activity View") { $0.rawValue }
+                    .frame(width: 140)
+            }
+            switch activityView {
+            case .timeline: HistoryTokenTimelineView(report: report, density: density, calendar: calendar)
+            case .calendar: HistoryActivityAtlas(days: report.days, density: density, calendar: calendar, embedded: true)
+            }
+        }
+        .padding(12)
         .cardSurface()
     }
 

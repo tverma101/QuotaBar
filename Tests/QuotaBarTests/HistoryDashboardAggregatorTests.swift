@@ -47,6 +47,25 @@ final class HistoryDashboardAggregatorTests: XCTestCase {
         )
     }
 
+    func testTimelineReconcilesPeriodTotalsAndGroupsAccounts() throws {
+        let report = makeReport(providers: [
+            ("codex", "Codex", makeHistory(daily: [(-100, 1_000, nil), (-6, 12, nil), (0, 21, nil)])),
+            ("codex@extra", "Codex — Example", makeHistory(daily: [(0, 4, nil)])),
+            ("muse", "Muse Code", makeHistory(daily: [(-29, 8, nil), (0, 10, nil)])),
+        ], range: .allTime)
+        XCTAssertEqual(report.tokenSeries.count, 2)
+        let recent = HistoryTokenTimeline(series: report.tokenSeries, through: now, range: .month, calendar: calendar)
+        XCTAssertEqual(recent.buckets.count, 30)
+        XCTAssertFalse(recent.isWeekly)
+        XCTAssertEqual(recent.buckets.last?.tokensByProvider, ["codex": 25, "muse": 10])
+        XCTAssertEqual(recent.buckets.flatMap { $0.tokensByProvider.values }.reduce(0, +), report.last30.tokens)
+        let lifetime = HistoryTokenTimeline(series: report.tokenSeries, through: now, range: .all, calendar: calendar)
+        XCTAssertTrue(lifetime.isWeekly)
+        XCTAssertEqual(lifetime.buckets.last?.tokensByProvider, ["codex": 37, "muse": 10])
+        XCTAssertEqual(lifetime.buckets.flatMap { $0.tokensByProvider.values }.reduce(0, +), report.lifetime.tokens)
+        XCTAssertEqual(lifetime.providers.map(\.name), ["Codex", "Muse Code"])
+    }
+
     private func makeReport(
         providers: [(id: String, name: String?, history: ProviderUsageHistory?)],
         now: Date? = nil,

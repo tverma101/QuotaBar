@@ -54,24 +54,30 @@ struct HistoryActivityAtlas: View {
 
     @AppStorage(PanelStyleSetting.key) private var panelStyle = PanelStyleSetting.fallback
     let density: DensitySetting
+    private let embedded: Bool
     private let months: [HistoryActivityMonth]
     @State private var selectedMonth: String?
     @State private var selectedDay: String?
 
-    init(days: [HistoryDayPoint], density: DensitySetting, calendar: Calendar) {
+    init(days: [HistoryDayPoint], density: DensitySetting, calendar: Calendar, embedded: Bool = false) {
         let groups = Dictionary(grouping: days) { String($0.date.prefix(7)) }
         months = groups.keys.sorted(by: >).compactMap { id in
             groups[id].flatMap { HistoryActivityMonth(id: id, points: $0, calendar: calendar) }
         }
         self.density = density
+        self.embedded = embedded
     }
 
     var body: some View {
+        if embedded { content } else { content.padding(12).cardSurface() }
+    }
+
+    @ViewBuilder private var content: some View {
         if let month = months.first(where: { $0.id == selectedMonth }) ?? months.first {
             let selected = month.selectedNumber(selectedDay)
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("Activity Atlas")
+                    Text(embedded ? "Daily Calendar" : "Activity Atlas")
                         .font(.system(size: density.supportingPointSize, weight: .semibold))
                         .foregroundStyle(Theme.activityInk)
                         .accessibilityAddTraits(.isHeader)
@@ -99,8 +105,6 @@ struct HistoryActivityAtlas: View {
                     readout(point)
                 }
             }
-            .padding(12)
-            .cardSurface()
         }
     }
 

@@ -12,6 +12,8 @@ enum TotalSpendPalette {
         "codex": 0x10A37F,                              // OpenAI green (#10A37F)
         "openrouter": 0x6467F2,                         // OpenRouter indigo
         "antigravity": 0x4285F4,                        // Google blue
+        "devin": 0x34D399,
+        "muse": 0xEC4899,
         "freebuff": 0xF59E0B,                           // Freebuff warm amber / gold (#F59E0B)
         "copilot": 0xA855F7,                            // Copilot purple
         "amp": 0xF34E3F,

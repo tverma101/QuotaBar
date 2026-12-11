@@ -78,6 +78,44 @@ final class ReviewScreenshotTests: XCTestCase {
         try writeReviewImage(expanded, named: "pooled-codex-quotas.png")
     }
 
+    func testHistoryTimelineMatchesHistoryCardsForReview() throws {
+        let suiteName = "quotabar.review.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let layout = LayoutStore(registry: WidgetRegistry(providers: [], descriptors: []), defaults: defaults)
+        let now = TestLocalInstant.date(2026, 12, 11, 12)
+        let calendar = Calendar.current
+        let providers: [(String, String, Int)] = [
+            ("freebuff", "Freebuff", 480_000_000), ("opencode", "OpenCode", 170_000_000),
+            ("codex", "Codex", 140_000_000), ("muse", "Muse Code", 110_000_000),
+        ]
+        var histories: [String: ProviderUsageHistory] = [:]
+        for (index, provider) in providers.enumerated() {
+            var daily: [DailyUsageEntry] = []
+            for offset in 0...170 where (offset * (index + 3)) % 17 < 8 {
+                let date = try XCTUnwrap(calendar.date(byAdding: .day, value: -offset, to: now))
+                let amount = provider.2 * ((offset * (index + 2)) % 7 + 1) / 3
+                daily.append(.init(date: DailyUsageAccumulator.dayKey(from: date), totalTokens: amount, costUSD: 18))
+            }
+            histories[provider.0] = ProviderUsageHistory(series: .init(daily: daily), unknownModelsByDay: [:])
+        }
+        let report = HistoryDashboardAggregator.report(.init(
+            enabledProviderIDs: providers.map { $0.0 },
+            displayNameByProviderID: Dictionary(uniqueKeysWithValues: providers.map { ($0.0, $0.1) }),
+            historyByProviderID: histories
+        ), now: now, range: .allTime)
+        XCTAssertEqual(report.tokenSeries.count, 4)
+        for (style, scheme) in [(PanelStyleSetting.offset, ColorScheme.dark), (.soft, .light)] {
+            defaults.set(style.rawValue, forKey: PanelStyleSetting.key)
+            let view = HistoryDashboardContent(report: report)
+                .frame(width: 320).background(style.trayColor)
+                .environment(layout).environment(\.colorScheme, scheme).defaultAppStorage(defaults)
+            let host = NSHostingView(rootView: view)
+            host.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+            try capture(host, named: "token-timeline-\(style.rawValue).png", minimumHeight: 250)
+        }
+    }
+
     func testReconciledHistoryAndProviderCardsRenderForReview() throws {
         let suiteName = "quotabar.review.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))

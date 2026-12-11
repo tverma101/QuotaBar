@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react"
 import { invoke } from "@tauri-apps/api/core"
 import { History } from "lucide-react"
+import { HistoryTokenTimeline } from "@/components/modern/history-token-timeline"
 import { GroupCard } from "@/components/modern/mac-ui"
 import { formatMoney } from "@/lib/locale-format"
 import type { UsageDailyRow } from "@/lib/usage-daily"
@@ -9,7 +10,6 @@ import { formatCompactTokens, summarizeUsageHistory, type UsagePeriodTotal } fro
 import { cn } from "@/lib/utils"
 
 const money = (usd: number) => formatMoney(usd, { sourceCurrency: "USD" })
-const MONTH_DAY = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" })
 const MONTH_YEAR = new Intl.DateTimeFormat(undefined, { month: "short", year: "numeric" })
 
 function parseDayKey(key: string): Date {
@@ -30,33 +30,6 @@ function PeriodColumn({ title, total }: { title: string; total: UsagePeriodTotal
       <p className="truncate text-[15px] font-bold tabular-nums">{money(total.cost)}</p>
       <p className="truncate text-[11px] text-muted-foreground tabular-nums">{formatCompactTokens(total.tokens)} tokens</p>
     </div>
-  )
-}
-
-function DailyTokensChart({ daily }: { daily: { dayKey: string; tokens: number }[] }) {
-  const max = Math.max(1, ...daily.map((d) => d.tokens))
-  const first = daily[0]
-  const last = daily[daily.length - 1]
-  return (
-    <GroupCard className="px-[14px] py-[12px]">
-      <div className="flex items-baseline justify-between gap-2">
-        <p className="text-[13px] font-semibold">Daily Tokens</p>
-        {first && last ? (
-          <p className="text-[11px] text-muted-foreground">
-            {MONTH_DAY.format(parseDayKey(first.dayKey))} – {MONTH_DAY.format(parseDayKey(last.dayKey))}
-          </p>
-        ) : null}
-      </div>
-      <div className="mt-2 flex h-[38px] items-end gap-[2px]" role="img" aria-label="Daily tokens for the last 30 days">
-        {daily.map((day) => (
-          <span
-            key={day.dayKey}
-            className={cn("flex-1", day.tokens > 0 ? "rounded-full bg-meter-normal" : "h-[2px] rounded-full bg-track")}
-            style={day.tokens > 0 ? { height: `${Math.max(12, (day.tokens / max) * 100)}%` } : undefined}
-          />
-        ))}
-      </div>
-    </GroupCard>
   )
 }
 
@@ -151,7 +124,7 @@ export function UsageHistoryView({
         <PeriodColumn title="30 Days" total={summary.days30} />
       </GroupCard>
 
-      <DailyTokensChart daily={summary.daily} />
+      {rows && <HistoryTokenTimeline rows={rows} day={day} />}
 
       {summary.providers.map((provider) => (
         <GroupCard key={provider.instanceId} className="px-[14px] py-[12px]">

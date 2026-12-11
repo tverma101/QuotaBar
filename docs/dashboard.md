@@ -22,7 +22,7 @@ A provider card can also show **quick-link buttons** pinned at the bottom of its
 
 ## Usage History
 
-Open **History** (or press **⌘2**) for lifetime usage retained across this Mac and synced Macs. Choose a month in the activity atlas and select a recorded day to see its tokens and cost. Each provider's model list starts with its highest-token models, including free and unpriced ones. Estimated costs carry an **Est.** label.
+Open **History** (or press **⌘2**) for lifetime usage retained across this Mac and synced Macs. **Token Activity** plots a line for each provider across 30 days, 90 days, or all retained history. The chart groups longer histories into weeks. Hover or select a date for the provider breakdown. Switch to **Calendar** to see a recorded day’s tokens and cost. Each provider's model list starts with its highest-token models, including free and unpriced ones. Estimated costs carry an **Est.** label.
 
 ## Total Spend
 
@@ -172,4 +172,4 @@ Windows opens the Modern dashboard when there’s no saved layout preference. It
 
 In **Customize**, switch a provider on or off, or open its details to choose which metrics appear. Claude and Codex group their accounts into one row with an account or source picker inside. Drag rows between **Always Visible** and **On Demand**, or use the empty section’s drop target. The dashboard arrow reveals On Demand metrics. If all available metrics are On Demand, they stay visible. Press **Ctrl+Z** to undo recent customization edits. **Reset to Default** affects the selected provider, and **Reset All Customization** confirms before restoring the whole layout.
 
-**Usage History** shows estimated spend and token counts from the daily data retained on this PC. It includes today, the last 7 and 30 days, a daily token chart, and totals by provider account. Enable local history in **Settings → Advanced** to collect data.
+**Usage History** shows estimated spend and token counts from the daily data retained on this PC. It includes today, the last 7 and 30 days, the provider Token Activity timeline, and totals by provider account. Enable local history in **Settings → Advanced** to collect data.

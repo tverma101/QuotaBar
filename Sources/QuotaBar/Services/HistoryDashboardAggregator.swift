@@ -98,6 +98,7 @@ struct HistoryReport: Equatable, Sendable {
     /// True when the public-rate estimate includes a still-active session and can grow on refresh.
     let apiEstimateHasPartialData: Bool
     let generatedAt: Date
+    var tokenSeries: [HistoryTokenSeries] = []
 
     /// Every section is empty (no enabled provider has local history) — the screen's empty state.
     var isEmpty: Bool {
@@ -184,6 +185,7 @@ enum HistoryDashboardAggregator {
             estimateOverflowed: Bool
         )] = [:]
         var sections: [HistoryProviderSection] = []
+        var timeline: [String: HistoryTokenSeries] = [:]
         var estimatedCostDates: Set<String> = []
 
         // Lifetime: every recorded day of every provider's history, unclipped by the 30-day window.
@@ -289,8 +291,19 @@ enum HistoryDashboardAggregator {
                 }
             }
 
+            let family = ProviderAccountID.family(of: providerID)
+            let familyName = switch family {
+            case "claude": "Claude"
+            case "codex": "Codex"
+            default: input.displayNameByProviderID[providerID] ?? providerID
+            }
+            var series = timeline[family] ?? HistoryTokenSeries(id: family, name: familyName)
             for day in history.series.daily where sectionKeys.contains(day.date) {
                 guard !shouldCancel() else { return nil }
+                if day.totalTokens > 0 {
+                    series.tokensByDay[day.date] = ProviderParse.addingSaturating(
+                        series.tokensByDay[day.date, default: 0], day.totalTokens)
+                }
                 if range == .allTime && day.totalTokens == 0 && day.costUSD == nil { continue }
                 var bucket = daysByDate[day.date]
                     ?? (0, nil, false, nil, false, false, false, false, false, false)
@@ -402,6 +415,8 @@ enum HistoryDashboardAggregator {
                     rowsBySlug[key] = row
                 }
             }
+
+            if !series.tokensByDay.isEmpty { timeline[family] = series }
 
             // Skip a provider whose whole window is idle: an empty section is noise, and the screen's
             // empty state keys off every section being empty.
@@ -605,7 +620,8 @@ enum HistoryDashboardAggregator {
             lifetimeCostIsEstimated: lifetimeCostIsEstimated,
             lifetimeHasIncompleteCost: lifetimeCostIncomplete,
             apiEstimateHasPartialData: lifetimeEstimatePartial,
-            generatedAt: now
+            generatedAt: now,
+            tokenSeries: timeline.values.sorted { $0.id < $1.id }
         )
     }
 
