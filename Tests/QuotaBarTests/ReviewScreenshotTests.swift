@@ -29,8 +29,11 @@ final class ReviewScreenshotTests: XCTestCase {
         let accounts = [
             PooledAccountQuota(id: 1, name: "Work", plan: "Pro", meters: [
                 .progress(label: "Session", used: 40, limit: 100, format: .percent),
-                .progress(label: "Weekly", used: 18, limit: 100, format: .percent)
-            ], notice: nil),
+                .progress(label: "Weekly", used: 100, limit: 100, format: .percent)
+            ], notice: nil, providerID: "codex@work", resetCredits: WidgetData(
+                title: "Rate Limit Resets", icon: .providerMark("codex"), kind: .count,
+                used: 2, showsResetExpiries: true, values: [.init(number: 2, kind: .count, label: "available")]
+            )),
             PooledAccountQuota(id: 2, name: "Personal", plan: "Plus", meters: [
                 .progress(label: "Weekly", used: 75, limit: 100, format: .percent)
             ], notice: nil),
@@ -48,6 +51,65 @@ final class ReviewScreenshotTests: XCTestCase {
         let expanded = try render(expanded: true)
         XCTAssertEqual(expanded.size.width, collapsed.size.width)
         XCTAssertGreaterThan(expanded.size.height, collapsed.size.height + 80)
+        try writeReviewImage(expanded, named: "pooled-codex-quotas.png")
+    }
+
+    func testReconciledHistoryAndProviderCardsRenderForReview() throws {
+        let suiteName = "quotabar.review.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let layout = LayoutStore(registry: WidgetRegistry(providers: [], descriptors: []), defaults: defaults)
+        let now = TestLocalInstant.date(2026, 10, 5, 12)
+        let day = DailyUsageAccumulator.dayKey(from: now)
+        let tokens = 184_000_000
+        let history = ProviderUsageHistory(series: .init(daily: [
+            .init(date: day, totalTokens: tokens, costUSD: 12.0, costIsComplete: false)
+        ]), modelUsage: .init(daily: [.init(date: day, models: [
+            .init(model: "demo-free", totalTokens: 160_000_000, costUSD: 0),
+            .init(model: "demo-unpriced", totalTokens: 20_000_000, costUSD: nil),
+            .init(model: "demo-paid", totalTokens: 4_000_000, costUSD: 12)
+        ])]), unknownModelsByDay: [day: ["demo-unpriced"]], estimatedCostDays: [day])
+        let report = HistoryDashboardAggregator.report(.init(
+            enabledProviderIDs: ["opencode"], displayNameByProviderID: ["opencode": "OpenCode"],
+            historyByProviderID: ["opencode": history]
+        ), now: now, range: .allTime)
+        let historyView = HistoryDashboardContent(report: report)
+            .frame(width: 360).background(PanelStyleSetting.fallback.trayColor)
+            .environment(layout).environment(\.hoverTooltipsDisabled, true).defaultAppStorage(defaults)
+        try writeReviewImage(XCTUnwrap(ImageRenderer(content: historyView).nsImage), named: "history-by-tokens.png")
+
+        let muse = MuseProvider().provider
+        let factory = FactoryProvider().provider
+        func quotaRows(_ provider: Provider) -> [WidgetData] {
+            [WidgetData(title: "Session", icon: provider.icon, kind: .percent, used: 22, limit: 100),
+             WidgetData(title: "Weekly", icon: provider.icon, kind: .percent, used: 38, limit: 100)]
+        }
+        let today = WidgetData(title: "Today", icon: muse.icon, kind: .count, used: 18_200_000,
+                               values: [.init(number: 18_200_000, kind: .count, label: "tokens")], isUsagePeriod: true)
+        let newCards = VStack(spacing: 0) {
+            ShareCardView(provider: muse, rows: quotaRows(muse) + [today], appearance: .dark)
+            ShareCardView(provider: factory, rows: quotaRows(factory), appearance: .dark)
+        }
+        try writeReviewImage(XCTUnwrap(ImageRenderer(content: newCards).nsImage), named: "muse-factory-cards.png")
+
+        let grouped = TotalSpend(period: .today, slices: ["claude@work", "claude@personal", "opencode"].enumerated().map { index, id in
+            TotalSpendSlice(provider: Provider(id: id, displayName: id.hasPrefix("claude") ? "Claude" : "OpenCode",
+                                               icon: .providerMark(ProviderAccountID.family(of: id))),
+                            amountUSD: Double(index + 1), hasDollarAmount: true, tokenCount: Double(index + 1) * 4_000_000,
+                            tokenCountSaturated: false, estimated: false, isPartial: false, hasIncompleteCost: false)
+        })
+        let totalView = TotalSpendHeroContent(projection: grouped.dashboardProjection(for: .tokens)) { EmptyView() }
+            .frame(width: 320).padding(14).background(PanelStyleSetting.fallback.trayColor)
+            .environment(\.hoverTooltipsDisabled, true)
+        try writeReviewImage(XCTUnwrap(ImageRenderer(content: totalView).nsImage), named: "spend-by-provider-family.png")
+    }
+
+    private func writeReviewImage(_ image: NSImage, named name: String) throws {
+        let png = try XCTUnwrap(ShareCardRenderer.pngData(from: image))
+        XCTAssertGreaterThan(png.count, 2_000)
+        if let directory = ProcessInfo.processInfo.environment["QUOTABAR_REVIEW_IMAGE_DIR"] {
+            try png.write(to: URL(fileURLWithPath: directory).appendingPathComponent(name))
+        }
     }
 
     func testClaudeBillingCurrencyRendersForReview() throws {

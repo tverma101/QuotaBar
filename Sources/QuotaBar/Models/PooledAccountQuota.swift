@@ -19,4 +19,13 @@ struct PooledAccountQuota: Hashable, Identifiable, Sendable {
     var reauthRequiresBrowser = true
     var providerID: String? = nil
     var resetCredits: WidgetData? = nil
+
+    func blockingWeeklyMeter(for meterLabel: String, now: Date = Date()) -> MetricLine? {
+        guard meterLabel == "Session",
+              let weekly = meters.first(where: { $0.label == "Weekly" }),
+              case .progress(_, let used, let limit, .percent, let reset, _, _, _) = weekly,
+              limit > 0, used >= limit, reset.map({ $0 > now }) ?? true
+        else { return nil }
+        return weekly
+    }
 }

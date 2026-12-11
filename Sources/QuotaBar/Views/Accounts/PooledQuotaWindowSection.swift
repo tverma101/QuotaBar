@@ -9,6 +9,7 @@ struct PooledQuotaEntry: Identifiable {
     let color: Color
     let data: WidgetData
     let remainingFraction: Double
+    var weeklyBlockText: String? = nil
 }
 
 /// A pooled quota window: a micro-label title with the pooled reading, one thin meter segment per
@@ -100,11 +101,11 @@ private struct PooledQuotaLegendRow: View {
                         .font(.caption.monospacedDigit())
                         .fixedSize()
                 }
-                if let reset = entry.data.boundedTrailingText() {
+                if let reset = entry.weeklyBlockText ?? entry.data.boundedTrailingText() {
                     Text(reset)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .lineLimit(entry.weeklyBlockText == nil ? 1 : 2)
                 }
             }
         }
@@ -113,7 +114,7 @@ private struct PooledQuotaLegendRow: View {
 }
 
 /// The numbered tag that keys a legend row to its bar segment.
-private struct PooledQuotaChip: View {
+struct PooledQuotaChip: View {
     let number: Int
     let color: Color
     @AppStorage(PanelStyleSetting.key) private var panelStyle = PanelStyleSetting.fallback

@@ -91,7 +91,7 @@ struct TotalSpendProjectedSlice: Identifiable, Equatable {
 /// A period's cross-provider totals under one metric: ranked slices, center value, and estimate flag.
 struct TotalSpendProjection: Equatable {
     let metric: TotalSpendMetric
-    let slices: [TotalSpendProjectedSlice]
+    var slices: [TotalSpendProjectedSlice]
     let centerValue: Double
     let isEstimated: Bool
     let hasIncompleteCost: Bool
@@ -99,6 +99,7 @@ struct TotalSpendProjection: Equatable {
     let centerValueIsLowerBound: Bool
     let hasActiveSessionData: Bool
     let hasSaturatedTokenData: Bool
+    var accountsByFamily: [String: [TotalSpendProjectedSlice]] = [:]
 
     var isEmpty: Bool { slices.isEmpty }
 }
@@ -248,6 +249,39 @@ struct TotalSpend: Equatable {
             hasActiveSessionData: slices.contains(where: \.isPartial),
             hasSaturatedTokenData: slices.contains(where: \.tokenCountSaturated)
         )
+    }
+
+    /// Dashboard presentation of the standard projection: multi-account families are collapsed to
+    /// one family row while their projected account rows remain available for disclosure. The center
+    /// and coverage flags still come from the ungrouped projection, so this never changes the total.
+    func dashboardProjection(for metric: TotalSpendMetric) -> TotalSpendProjection {
+        var result = projection(for: metric)
+        let original = result.slices
+        let grouped = Dictionary(grouping: original) { ProviderAccountID.family(of: $0.id) }
+        let rawByFamily = Dictionary(grouping: slices) { ProviderAccountID.family(of: $0.id) }
+        var accountsByFamily: [String: [TotalSpendProjectedSlice]] = [:]
+        var emitted = Set<String>()
+        let familySlices = original.compactMap { slice -> TotalSpendProjectedSlice? in
+            let family = ProviderAccountID.family(of: slice.id)
+            guard ProviderAccountID.families.contains(family), let members = grouped[family], members.count > 1
+            else { return slice }
+            guard emitted.insert(family).inserted else { return nil }
+            accountsByFamily[family] = members
+            let rawFamilySlices = rawByFamily[family] ?? []
+            let combined = TotalSpend(period: period, slices: rawFamilySlices).projection(for: metric)
+            return TotalSpendProjectedSlice(
+                provider: Provider(id: family, displayName: family == "codex" ? "Codex" : "Claude", icon: .providerMark(family)),
+                displayAmount: combined.centerValue,
+                displayAmountIsLowerBound: combined.centerValueIsLowerBound,
+                estimated: combined.isEstimated
+            )
+        }
+        result.slices = familySlices.sorted { lhs, rhs in
+            if lhs.displayAmount != rhs.displayAmount { return lhs.displayAmount > rhs.displayAmount }
+            return lhs.provider.displayName.localizedStandardCompare(rhs.provider.displayName) == .orderedAscending
+        }
+        result.accountsByFamily = accountsByFamily
+        return result
     }
 }
 

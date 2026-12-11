@@ -27,6 +27,8 @@ Open **Settings → Codex Accounts → Add Codex Account…**. QuotaBar creates 
 
 Your login works for the card this way: QuotaBar reads the account's own Codex home and, while that home's credential is alive, uses it. If the router pool's stored session for your account is stale or revoked (the router only rotates it while it is running), QuotaBar falls back to the same account's CLI session at `~/.codex/auth.json` — the file `codex login` maintains — instead of showing a dead card. A different account's CLI session is never borrowed; the fallback is identity-checked like every other source.
 
+The pooled card flags an exhausted Weekly limit even when that account's Session meter has room left. The **Resets** row groups connected accounts' reset credits. Select an account to see its own credits and expirations.
+
 With two or more router account homes, the shared `~/.codex` tree mixes both accounts' rollouts and cannot be attributed by hardlink alone, so managed cards skip it. The card anchored to the default home still scans it, attributing each rollout to the account that created it via the account stamp inside the session file, so e.g. direct-to-OpenAI usage from other tools shows up on the right card instead of vanishing.
 
 Registered homes are included even when login-shell environment capture is temporarily unavailable, so a cold or failed shell capture does not hide an account registered here.

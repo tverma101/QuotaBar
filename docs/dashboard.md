@@ -22,7 +22,7 @@ A provider card can also show **quick-link buttons** pinned at the bottom of its
 
 ## Usage History
 
-Open **History** (or press **⌘2**) for the usage retained on this Mac and synced Macs. The **Recent / All Time** control chooses the view: Recent emphasizes current cost periods with Today, 7 Days, and 30 Days totals plus daily bars; All Time emphasizes lifetime tokens and shows the activity atlas. In the atlas, choose a month and select a recorded day to see its tokens and cost detail. Provider cards below break the period down by provider. Cost copy distinguishes provider-recorded amounts from estimated costs; estimates are never a bill.
+Open **History** (or press **⌘2**) for lifetime usage retained across this Mac and synced Macs. Choose a month in the activity atlas and select a recorded day to see its tokens and cost. Each provider's model list starts with its highest-token models, including free and unpriced ones. Estimated costs carry an **Est.** label.
 
 ## Total Spend
 
@@ -31,6 +31,8 @@ When any enabled provider tracks daily spend (Claude, Codex, Cursor, Grok, Freeb
 - **Cost** — the combined dollars, with each provider's amount and share of the total (biggest spender first).
 - **Cost/MTok** — the blended dollars-per-million-tokens rate across providers that have both spend and tokens; the legend lists each provider's own rate without shares because rates do not add.
 - **Tokens** — the combined tokens, with each provider's amount and share of the total.
+
+Claude and Codex each get one line when several accounts contribute. Expand that line to see the account breakdown.
 
 The total also counts providers you've turned **off**. Disabling a provider stops its refreshes and hides its card, but it doesn't erase the usage it already recorded — leaving it out understated real spend, most visibly when a heavily used provider was switched off. A turned-off provider's own spend rows are frozen at whenever it last refreshed, so the card can't trust them as "today"; it rebuilds each period from that provider's saved day-by-day history instead, which keeps every day in its real place. Only the combined figure includes it — the provider's own card stays hidden. The same cost coverage rules apply whether a provider is on or off: a structural accounting gap hides its dollar total for that period, but its measured tokens still count.
 
@@ -58,6 +60,7 @@ could not be read.
 | Codex | Reasoning and message timestamps paired with the same response’s token record | The usage record or the matching turn’s requested model, labeled separately |
 | Antigravity | Planner-response creation through end of generation | The response model linked to that planner step |
 | Freebuff | Start through finish of each auto-run manager call, including reading its prompt | The call’s model, named from the saved Freebuff model list |
+| Muse Code | Recorded model-call duration | The model named in the native completion |
 | OpenCode | First token through end of the stream, counting reasoning tokens | The call’s model ID |
 | Pi | Request start through the finished reply | The reply’s model |
 | ZCode | First token through completion | The usage row’s model ID |
@@ -110,7 +113,9 @@ Rows with a reset date tick every 30 seconds, so countdowns and pace stay live b
 Every row: **Hide · Star for menu bar / Unstar · Refresh \<provider\> · Customize…** (Customize opens straight to that provider's metrics.)
 Provider headers: **Hide \<provider\> · Refresh \<provider\> · Customize…** (Hide turns the whole provider off; turn it back on in Customize. Customize opens straight to that provider's metrics.) plus **Share Screenshot** (see below).
 
-When a provider has a refresh error, its header also shows a visible **Refresh** button beside the warning. It retries only that provider, so macOS can ask for the Keychain permission it needs even while another provider is updating. The live quota result appears first; local usage history refreshes afterward in the background. If that quota retry fails, a history provider still folds local records, while the quota error remains until a live quota pass succeeds.
+Claude shows one set of spend totals and one trend for the history sources on its dashboard card. Open **History** to see each source separately.
+
+Provider warnings and refresh errors appear in **Settings → Provider Health**. Select **Retry** there to refresh only that provider. The live quota result appears first, followed by local usage history.
 
 ## Share
 

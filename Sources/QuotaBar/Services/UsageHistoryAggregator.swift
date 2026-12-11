@@ -92,6 +92,10 @@ enum UsageHistoryAggregator {
         return document.providers["claude"]
     }
 
+    static func combinedCardHistory(_ histories: [ProviderUsageHistory], now: Date) -> ProviderUsageHistory {
+        merge(histories, includedDays: UsageHistoryWindow.lifetimeDayKeys(through: now))
+    }
+
     private static func merge(
         _ histories: [ProviderUsageHistory],
         includedDays: Set<String>

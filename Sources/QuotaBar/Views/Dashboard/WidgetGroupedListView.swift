@@ -14,6 +14,8 @@ struct WidgetGroupedListView: View {
     let reorderSpaceName: String
     @Binding var reorderLift: ReorderLift?
 
+    @Environment(LayoutStore.self) private var layout
+    @Environment(WidgetDataStore.self) private var dataStore
     @State private var frameStore = ReorderFrameStore()
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
     @AppStorage(CodexAccountPool.settingKey) private var combinesCodexAccounts = true
@@ -25,12 +27,23 @@ struct WidgetGroupedListView: View {
                                       uniquingKeysWith: { first, _ in first })
         let codexPool = CodexAccountPool.poolIDs(in: groups.map(\.provider.id), enabled: combinesCodexAccounts)
         let pooledSiblingIDs = Set(codexPool.dropFirst())
+        let claudeGroups = groups.filter { ProviderAccountID.family(of: $0.id) == "claude" }
+        let historyGroups = claudeGroups.filter { dataStore.isClaudeHistoryOnly(providerID: $0.id) }
+        let historyIDs = Set(historyGroups.map(\.id))
+        let host = claudeGroups.first { group in
+            !historyIDs.contains(group.id) && group.hasVisibleRow { widget in
+                guard let descriptor = layout.descriptor(for: widget) else { return false }
+                return descriptor.isSpendTile || descriptor.historyResource != nil
+            }
+        } ?? historyGroups.first
+        let extraHistoryIDs = historyGroups.map(\.id).filter { $0 != host?.id }
         LazyVStack(alignment: .leading, spacing: density.sectionSpacing) {
-            ForEach(groups.filter { !pooledSiblingIDs.contains($0.provider.id) }) { group in
+            ForEach(groups.filter { !pooledSiblingIDs.contains($0.id) && !extraHistoryIDs.contains($0.id) }) { group in
                 ProviderSectionView(
                     group: group,
                     providerDisplayNames: displayNames,
                     codexPoolIDs: group.provider.id == codexPool.first ? codexPool : [],
+                    additionalClaudeHistoryIDs: group.id == host?.id ? extraHistoryIDs : [],
                     reorderSpaceName: reorderSpaceName,
                     reorderLift: $reorderLift,
                     frameStore: frameStore
@@ -57,6 +70,7 @@ struct ProviderSectionView: View {
     let group: ProviderGroup
     var providerDisplayNames: [String: String] = [:]
     var codexPoolIDs: [String] = []
+    var additionalClaudeHistoryIDs: [String] = []
     let reorderSpaceName: String
     @Binding var reorderLift: ReorderLift?
     let frameStore: ReorderFrameStore
@@ -90,29 +104,27 @@ struct ProviderSectionView: View {
             ?? (codexHasActivity ? "Checking the Codex sign-in." : "Sign in to restore Codex limits.")
         let needsCodexSignIn = isStandaloneCodex
             && (codexRequiresBrowser || codexLiveError != nil || snapshot?.warning != nil || codexHasActivity)
-        let resolved = resolveRows(in: projection, isPoolingCodex: !pooledCodex.isEmpty)
+        let combinedHistory = dataStore.claudeDashboardHistorySnapshot(
+            host: snapshot, additionalProviderIDs: additionalClaudeHistoryIDs
+        )
+        let resolved = resolveRows(in: projection, isPoolingCodex: !pooledCodex.isEmpty, history: combinedHistory)
         let refreshing = projection.isRefreshing
         let staleness = dataStore.stalenessHint(from: snapshot)
-        let notice = needsCodexSignIn || !pooledCodex.isEmpty ? nil : dataStore.headerNotice(for: providerID)
-        let retry = notice != nil && dataStore.errorMessage(for: providerID) != nil
         let showSection = ProviderSectionVisibility.shouldRender(
             hasVisibleMetric: resolved.hasVisibleRow || !pooledCodex.isEmpty || needsCodexSignIn,
             hasPlan: snapshot?.plan != nil,
-            hasNotice: notice != nil,
             isRefreshing: refreshing,
             hasStaleness: staleness != nil
         )
         if showSection {
             // A pooled card covers several accounts, so one account's plan would mislabel it.
-            sectionBody(resolved, notice: notice, canRetry: retry, plan: codexPoolIDs.isEmpty ? snapshot?.plan : nil, refreshing: refreshing, staleness: staleness,
+            sectionBody(resolved, plan: codexPoolIDs.isEmpty ? snapshot?.plan : nil, refreshing: refreshing, staleness: staleness,
                         pooledCodex: pooledCodex, needsCodexSignIn: needsCodexSignIn, codexRequiresBrowser: codexRequiresBrowser, codexNotice: codexNotice)
         }
     }
 
     private func sectionBody(
         _ resolved: ResolvedCard,
-        notice: String?,
-        canRetry: Bool,
         plan: String?,
         refreshing: Bool,
         staleness: StalenessHint?,
@@ -134,7 +146,7 @@ struct ProviderSectionView: View {
                 codexNotice: codexNotice
             ) {
                 ProviderSectionHoverReader { hovered in
-                    header(notice: notice, canRetry: canRetry, plan: plan, refreshing: refreshing, staleness: staleness, cardIsHovered: hovered)
+                    header(plan: plan, refreshing: refreshing, staleness: staleness, cardIsHovered: hovered)
                 }
             }
         }
@@ -151,16 +163,15 @@ struct ProviderSectionView: View {
         return group.provider
     }
 
-    private func header(notice: String?, canRetry: Bool, plan: String?, refreshing: Bool, staleness: StalenessHint?, cardIsHovered: Bool) -> some View {
+    private func header(plan: String?, refreshing: Bool, staleness: StalenessHint?, cardIsHovered: Bool) -> some View {
         ProviderSectionHeader(
             provider: headerProvider,
             plan: plan,
-            warning: notice,
+            statusLabel: dataStore.isClaudeHistoryOnly(providerID: group.id) ? "History Only" : nil,
             refreshing: refreshing,
             staleness: staleness,
             cardIsHovered: cardIsHovered,
-            onCopyScreenshot: { shareCard() },
-            onRefresh: canRetry ? { retryProvider(group.provider.id) } : nil
+            onCopyScreenshot: { shareCard() }
         )
         // The header sits inside the card, on the rows' content edges.
         .padding(.horizontal, 14)
@@ -211,11 +222,16 @@ struct ProviderSectionView: View {
     /// same render path backs the footer's "Share Screenshot" submenu, which reaches it without a
     /// right-click.
     private func shareCard() -> Bool {
-        ShareCardRenderer.share(
+        let history = dataStore.claudeDashboardHistorySnapshot(
+            host: dataStore.dashboardSnapshot(for: group.id).value,
+            additionalProviderIDs: additionalClaudeHistoryIDs
+        )
+        return ShareCardRenderer.share(
             group: group,
             dataStore: dataStore,
             layout: layout,
-            appearance: colorScheme
+            appearance: colorScheme,
+            history: history
         )
     }
 
@@ -275,7 +291,9 @@ struct ProviderSectionView: View {
         let hasVisibleRow: Bool
     }
 
-    private func resolveRows(in projection: DashboardProviderSnapshot, isPoolingCodex: Bool) -> ResolvedCard {
+    private func resolveRows(
+        in projection: DashboardProviderSnapshot, isPoolingCodex: Bool, history: ProviderSnapshot?
+    ) -> ResolvedCard {
         // Resolve each row's descriptor once per render; the projection reuses its prepared data
         // while inputs are unchanged, then shares it across visibility, condensing, and the row itself.
         let isExpanded = layout.isProviderExpanded(group.provider.id)
@@ -283,7 +301,7 @@ struct ProviderSectionView: View {
             always: group.alwaysShownWidgets,
             onDemand: group.expandedWidgets,
             isExpanded: isExpanded,
-            resolve: { resolvedRow($0, in: projection, suppressPooledQuotaRows: isPoolingCodex) }
+            resolve: { resolvedRow($0, in: projection, suppressPooledQuotaRows: isPoolingCodex, history: history) }
         )
         // The caret separates Always Visible and On Demand rows, so text-row condensing should not
         // bridge across it. Each side tightens only against rows on the same side of the separator.
@@ -354,11 +372,13 @@ struct ProviderSectionView: View {
     /// Deliberately a presentation filter rather than a layout change: Customize still lists the row,
     /// menu-bar pins still render it, and quota alerts still fire off the underlying data. Removing it
     /// from `placed` instead would quietly switch all three off.
-    private func resolvedRow(_ widget: PlacedWidget, in projection: DashboardProviderSnapshot,
-                             suppressPooledQuotaRows: Bool = false) -> ResolvedRow? {
+    private func resolvedRow(
+        _ widget: PlacedWidget, in projection: DashboardProviderSnapshot,
+        suppressPooledQuotaRows: Bool, history: ProviderSnapshot?
+    ) -> ResolvedRow? {
         guard let descriptor = layout.descriptor(for: widget) else { return nil }
         if suppressPooledQuotaRows, CodexAccountPool.isPooledQuotaRow(descriptor) { return nil }
-        let data = dataStore.dashboardData(for: descriptor, in: projection)
+        let data = dataStore.dashboardData(for: descriptor, in: projection, history: history)
         guard ProviderSectionVisibility.shouldRenderMetricRow(
             providerID: descriptor.providerID,
             descriptorID: descriptor.id,

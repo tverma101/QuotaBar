@@ -61,7 +61,7 @@ struct TotalSpendCard: View {
     }
 
     var body: some View {
-        card(projection: total.projection(for: metric))
+        card(projection: total.dashboardProjection(for: metric))
     }
 
     // MARK: - Header

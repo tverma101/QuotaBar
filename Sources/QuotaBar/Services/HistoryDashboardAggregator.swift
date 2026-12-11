@@ -40,8 +40,8 @@ struct HistoryModelRow: Identifiable, Equatable, Sendable {
     var id: String { "\(providerID)|\(slug.lowercased())" }
 }
 
-/// One provider's selected-range totals plus its per-model rows (cost desc). Sections appear in the
-/// caller's enabled-provider order and only for providers that actually have history.
+/// One provider's selected-range totals and ranked model rows. Sections appear in the caller's
+/// enabled-provider order and only for providers that actually have history.
 struct HistoryProviderSection: Identifiable, Equatable, Sendable {
     let providerID: String
     let displayName: String
@@ -419,7 +419,11 @@ enum HistoryDashboardAggregator {
                     )
                 }
                 .sorted { lhs, rhs in
-                    if lhs.cost != rhs.cost { return (lhs.cost ?? 0) > (rhs.cost ?? 0) }
+                    if range == .recent {
+                        let lhsCost = lhs.cost ?? 0
+                        let rhsCost = rhs.cost ?? 0
+                        if lhsCost != rhsCost { return lhsCost > rhsCost }
+                    }
                     if lhs.tokens != rhs.tokens { return lhs.tokens > rhs.tokens }
                     return lhs.slug.localizedStandardCompare(rhs.slug) == .orderedAscending
                 }

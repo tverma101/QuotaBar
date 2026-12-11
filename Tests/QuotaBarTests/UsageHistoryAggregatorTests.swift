@@ -774,6 +774,56 @@ final class UsageHistoryAggregatorTests: XCTestCase {
         XCTAssertEqual(store.localSnapshots["claude"]?.usageHistory?.series.daily.map(\.totalTokens), [100, 1_000])
     }
 
+    @MainActor
+    func testClaudeDashboardHistorySnapshotCombinesOnlyHostAndNestedSources() throws {
+        let suiteName = "UsageHistoryAggregatorTests.ClaudeDashboard.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let now = localDay(2026, 7, 13)
+        let session: MetricLine = .progress(label: "Session", used: 42, limit: 100, format: .percent)
+        let hostHistory = ProviderUsageHistory(series: DailyUsageSeries(daily: [
+            DailyUsageEntry(date: "2026-07-12", totalTokens: 100, costUSD: 1)
+        ]))
+        let additionalHistory = ProviderUsageHistory(series: DailyUsageSeries(daily: [
+            DailyUsageEntry(date: "2026-07-12", totalTokens: 200, costUSD: 2),
+            DailyUsageEntry(date: "2026-07-13", totalTokens: 300, costUSD: 3)
+        ]))
+        let host = ProviderSnapshot(
+            providerID: "claude",
+            displayName: "Claude",
+            lines: [session],
+            usageHistory: hostHistory
+        )
+        let additional = ProviderSnapshot(
+            providerID: "claude@folder",
+            displayName: "Claude Folder",
+            lines: [],
+            usageHistory: additionalHistory
+        )
+        let provider = Provider(id: "claude", displayName: "Claude", icon: .providerMark("claude"))
+        let store = WidgetDataStore(
+            registry: WidgetRegistry(providers: [provider], descriptors: []),
+            providers: [],
+            cache: ProviderSnapshotCache(userDefaults: defaults, storageKey: "snapshots"),
+            defaults: defaults,
+            now: { now }
+        )
+
+        store.snapshots = [host.providerID: host, additional.providerID: additional]
+        let combined = try XCTUnwrap(store.claudeDashboardHistorySnapshot(host: host, additionalProviderIDs: [additional.providerID]))
+
+        XCTAssertNotNil(combined.line(label: "Today"))
+        XCTAssertEqual(combined.line(label: "Session"), session)
+        let tokensByDay = Dictionary(uniqueKeysWithValues: combined.usageHistory?.series.daily.map { ($0.date, $0.totalTokens) } ?? [])
+        XCTAssertEqual(tokensByDay["2026-07-13"], 300)
+        XCTAssertEqual(tokensByDay["2026-07-12"], 300)
+        XCTAssertEqual(host.lines, [session])
+        XCTAssertEqual(host.usageHistory, hostHistory)
+        XCTAssertEqual(store.snapshots[additional.providerID]?.usageHistory, additionalHistory)
+
+        XCTAssertNil(store.claudeDashboardHistorySnapshot(host: host, additionalProviderIDs: ["claude@empty"]))
+    }
+
     func testGapFillMergePreservesModelVariants() throws {
         let primary = LogUsageScan(
             series: DailyUsageSeries(daily: [

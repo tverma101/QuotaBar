@@ -1,6 +1,6 @@
 import Foundation
 
-/// Keeps provider identity and actionable status visible even when every optional metric row is empty.
+/// Keeps provider identity and freshness visible even when every optional metric row is empty.
 enum ProviderSectionVisibility {
     /// A collapsed card with no visible main rows still needs a caret if it has an available
     /// On Demand metric. In that case, stop as soon as one eligible row is found.
@@ -47,10 +47,9 @@ enum ProviderSectionVisibility {
     static func shouldRender(
         hasVisibleMetric: Bool,
         hasPlan: Bool,
-        hasNotice: Bool,
         isRefreshing: Bool,
         hasStaleness: Bool
     ) -> Bool {
-        hasVisibleMetric || hasPlan || hasNotice || isRefreshing || hasStaleness
+        hasVisibleMetric || hasPlan || isRefreshing || hasStaleness
     }
 }

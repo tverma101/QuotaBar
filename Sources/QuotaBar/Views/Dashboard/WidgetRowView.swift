@@ -13,9 +13,10 @@ import SwiftUI
 /// Rows size to their own content (variable height). Same `WidgetData` the menu bar uses — only layout differs.
 struct WidgetRowView: View {
     @AppStorage(PanelStyleSetting.key) private var panelStyle = PanelStyleSetting.fallback
-    enum Presentation {
+    enum Presentation: Equatable {
         case row
         case stat
+        case resetDetail
     }
 
     let data: WidgetData
@@ -61,10 +62,13 @@ struct WidgetRowView: View {
     }
 
     var body: some View {
-        if presentation == .stat {
+        switch presentation {
+        case .stat:
             statCell
-        } else {
+        case .row:
             rowBody
+        case .resetDetail:
+            resetCreditsDetail(followsHover: false)
         }
     }
 
@@ -383,8 +387,8 @@ struct WidgetRowView: View {
 
     /// Unbounded: no bar. Label on the left, with a single right-aligned descriptive line ("1,503 left")
     /// and an optional secondary line ("on-device estimate") beneath it.
-    private var unboundedRow: some View {
-        unboundedRowContent
+    private func tracksPopover<Content: View>(_ content: Content) -> some View {
+        content
             .onChange(of: data.modelBreakdown) { _, _ in
                 if !modelHover.isPinned { modelHover.dismiss() }
             }
@@ -397,6 +401,10 @@ struct WidgetRowView: View {
                 if !modelHover.isPinned { modelHover.dismiss() }
             }
             .onDisappear { modelHover.dismiss() }
+    }
+
+    private var unboundedRow: some View {
+        tracksPopover(unboundedRowContent)
     }
 
     /// The value column reveals the model breakdown on hover, so it lights up under the pointer the way
@@ -511,25 +519,25 @@ struct WidgetRowView: View {
                         modelHover.detailHover(inside)
                     }
                 } else if data.showsResetExpiries {
-                    RateLimitResetsDetail(
-                        count: data.resetCreditCount, expiries: data.expiriesAt,
-                        onHoverChange: { inside in modelHover.detailHover(inside) },
-                        onPinChange: { pinned in modelHover.setPinned(pinned) },
-                        // Rows with reset expiries are Codex-only today, so the Codex claim service is
-                        // the right backing; absent from the environment (previews, share renders) the
-                        // timeline is read-only.
-                        claim: (providerID.flatMap { codexResetClaimRouter?.service(for: $0) }
-                            ?? (providerID == nil ? codexResetClaim : nil)).map { service in
-                            { expiry, redeemRequestID in
-                                await service.claim(creditExpiringAt: expiry, redeemRequestID: redeemRequestID)
-                            }
-                        },
-                        autoResetStatus: providerID.flatMap {
-                            codexAutoReset?.status(for: $0, enabled: autoUseResets)
-                        }
-                    )
+                    resetCreditsDetail(followsHover: true)
                 }
             }
+    }
+
+    private func resetCreditsDetail(followsHover: Bool) -> some View {
+        RateLimitResetsDetail(
+            count: data.resetCreditCount,
+            expiries: data.expiriesAt,
+            onHoverChange: { inside in if followsHover { modelHover.detailHover(inside) } },
+            onPinChange: followsHover ? { pinned in modelHover.setPinned(pinned) } : nil,
+            claim: (providerID.flatMap { codexResetClaimRouter?.service(for: $0) }
+                ?? (providerID == nil ? codexResetClaim : nil)).map { service in
+                { expiry, redeemRequestID in
+                    await service.claim(creditExpiringAt: expiry, redeemRequestID: redeemRequestID)
+                }
+            },
+            autoResetStatus: providerID.flatMap { codexAutoReset?.status(for: $0, enabled: autoUseResets) }
+        )
     }
 
     // MARK: - Stat cell

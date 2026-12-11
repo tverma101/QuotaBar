@@ -26,17 +26,23 @@ extension EnvironmentValues {
 }
 
 private struct MotionAwareHoverPopoverModifier<PopoverContent: View>: ViewModifier {
+    @Environment(\.hoverTooltipsDisabled) private var hoverDisabled
     @Binding var isPresented: Bool
     let reduceAnimations: Bool
     @ViewBuilder let popoverContent: () -> PopoverContent
 
+    @ViewBuilder
     func body(content: Content) -> some View {
-        content.background {
-            HoverPopoverPresenter(
-                isPresented: $isPresented,
-                reduceAnimations: reduceAnimations,
-                popoverContent: popoverContent
-            )
+        if hoverDisabled {
+            content
+        } else {
+            content.background {
+                HoverPopoverPresenter(
+                    isPresented: $isPresented,
+                    reduceAnimations: reduceAnimations,
+                    popoverContent: popoverContent
+                )
+            }
         }
     }
 }
