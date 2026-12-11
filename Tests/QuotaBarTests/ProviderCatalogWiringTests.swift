@@ -275,7 +275,7 @@ final class ProviderCatalogWiringTests: XCTestCase {
         let providers = ProviderCatalog.make()
         let expected = [
             "factory": ["factory.session", "factory.weekly", "factory.standard", "factory.premium"],
-            "muse": ["muse.session", "muse.weekly", "muse.today"]
+            "muse": ["muse.session", "muse.weekly", "muse.today", "muse.last30"]
         ]
         for (providerID, order) in expected {
             let provider = try XCTUnwrap(providers.first { $0.provider.id == providerID })

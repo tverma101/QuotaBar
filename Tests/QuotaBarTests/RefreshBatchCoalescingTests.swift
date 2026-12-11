@@ -244,7 +244,8 @@ final class RefreshBatchCoalescingTests: XCTestCase {
         let targetedOutcome = await targetedRefresh.value
         XCTAssertEqual(targetedOutcome, .refreshed)
 
-        XCTAssertEqual(store.localSnapshots["a"]?.plan, "A silent retry")
+        // The silent retry publishes in a separate task after these two refreshes return.
+        await waitUntil({ store.localSnapshots["a"]?.plan == "A silent retry" }, "silent retry published")
         XCTAssertEqual(store.localSnapshots["b"]?.plan, "B targeted pass")
         XCTAssertEqual(store.localSnapshots["c"]?.plan, "C old pass")
         XCTAssertNil(store.providerErrors["a"], "cancellation is not a provider failure")
