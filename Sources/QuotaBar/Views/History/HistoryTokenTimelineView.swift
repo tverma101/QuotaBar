@@ -3,9 +3,10 @@ import SwiftUI
 
 /// The top of the Usage History screen, built like the dashboard's Total Spend card: a mono metric
 /// menu (Cost / Tokens) with an info mark and a copy button, then the dashboard's own figure, share
-/// bar, and ranked legend (`TotalSpendHeroContent`) over the selected range — or over one hovered or
-/// pinned chart column. The accessory slot holds the range switch, a stacked-column chart, and a
-/// one-line caption.
+/// bar, and ranked legend (`TotalSpendHeroContent`) over the selected range — or over one clicked
+/// (pinned) chart column. The accessory slot holds the range switch, a stacked-column chart, and a
+/// one-line caption. Pointing at a column only highlights it and reads its totals in the caption, so
+/// moving the mouse across the chart never reshuffles the figure, bar, and legend.
 struct HistoryTokenTimelineView: View {
     let report: HistoryReport
     let density: DensitySetting
@@ -38,10 +39,11 @@ struct HistoryTokenTimelineView: View {
         // One palette over the range's ranked providers, shared by the chart and the hero's bar
         // and legend so a provider's color is identical everywhere in the card.
         let palette = TotalSpendPalette.palette(for: rangeProjection.slices.map(\.id))
-        let active = activeBucket(in: timeline)
-        let shown = timeline.projection(for: active, metric: metric)
+        let pinned = bucket(pinnedBucketID, in: timeline)
+        let hovered = bucket(hoveredBucketID, in: timeline)
+        let shown = timeline.projection(for: pinned, metric: metric)
         VStack(alignment: .leading, spacing: 10) {
-            header(projection: shown, span: spanTitle(timeline, active: active))
+            header(projection: shown, span: spanTitle(timeline, bucket: pinned))
             if rangeProjection.isEmpty {
                 rangePicker
                 Text(metric.spendMetric.emptyMessage)
@@ -54,8 +56,9 @@ struct HistoryTokenTimelineView: View {
                                       paletteOverride: palette) {
                     VStack(alignment: .leading, spacing: 8) {
                         rangePicker
-                        chart(timeline, order: rangeProjection.slices.map(\.id), palette: palette, active: active)
-                        caption(timeline, active: active)
+                        chart(timeline, order: rangeProjection.slices.map(\.id), palette: palette,
+                              pinned: pinned, hovered: hovered)
+                        caption(timeline, pinned: pinned, hovered: hovered)
                     }
                 }
             }
@@ -68,8 +71,16 @@ struct HistoryTokenTimelineView: View {
         .animation(motionEnabled ? Motion.spring : nil, value: pinnedBucketID)
         .onChange(of: range) { clearSelection() }
         .onChange(of: metric) { clearSelection() }
-        // A refresh can move weekly boundaries; a pin keyed to an old boundary must not resurface.
-        .onChange(of: report.generatedAt) { clearSelection() }
+        // A refresh keeps a pin whose column still exists. Weekly boundaries can move, and a pin keyed
+        // to a boundary that's gone is dropped so it can't resurface when they realign.
+        .onChange(of: report.generatedAt) {
+            hoveredBucketID = nil
+            let fresh = HistoryTokenTimeline(series: report.tokenSeries, through: report.generatedAt,
+                                             range: range, calendar: calendar)
+            if let pin = pinnedBucketID, !fresh.buckets.contains(where: { $0.id == pin }) {
+                pinnedBucketID = nil
+            }
+        }
     }
 
     private func clearSelection() {
@@ -77,15 +88,15 @@ struct HistoryTokenTimelineView: View {
         hoveredBucketID = nil
     }
 
-    private func activeBucket(in timeline: HistoryTokenTimeline) -> HistoryTokenTimeline.Bucket? {
-        guard let target = hoveredBucketID ?? pinnedBucketID else { return nil }
-        return timeline.buckets.first { $0.id == target }
+    private func bucket(_ id: Date?, in timeline: HistoryTokenTimeline) -> HistoryTokenTimeline.Bucket? {
+        guard let id else { return nil }
+        return timeline.buckets.first { $0.id == id }
     }
 
     /// The caption's name for what's on screen: one column's day or week, or the whole range —
     /// All Time reads "Since Jun 2026", the first month with recorded usage.
-    private func spanTitle(_ timeline: HistoryTokenTimeline, active: HistoryTokenTimeline.Bucket?) -> String {
-        if let active { return active.label(calendar: calendar, isWeekly: timeline.isWeekly) }
+    private func spanTitle(_ timeline: HistoryTokenTimeline, bucket: HistoryTokenTimeline.Bucket?) -> String {
+        if let bucket { return bucket.label(calendar: calendar, isWeekly: timeline.isWeekly) }
         if range == .all, let since = report.lifetimeSinceLabel { return "Since \(since)" }
         return range.captionTitle
     }
@@ -160,7 +171,7 @@ struct HistoryTokenTimelineView: View {
     // MARK: - Chart
 
     private func chart(_ timeline: HistoryTokenTimeline, order: [String], palette: [String: Color],
-                       active: HistoryTokenTimeline.Bucket?) -> some View {
+                       pinned: HistoryTokenTimeline.Bucket?, hovered: HistoryTokenTimeline.Bucket?) -> some View {
         let first = timeline.buckets.first!
         let last = timeline.buckets.last!
         let firstStart = timeline.columnStart(of: first, calendar: calendar)
@@ -197,7 +208,7 @@ struct HistoryTokenTimelineView: View {
             let start = timeline.columnStart(of: bucket, calendar: calendar)
             let end = timeline.columnEnd(of: bucket, calendar: calendar)
             let inset = end.timeIntervalSince(start) * 0.07
-            let isActive = active == nil || bucket.id == active?.id
+            let isActive = pinned == nil || bucket.id == pinned?.id
             var cumulative = 0.0
             return order.compactMap { providerID -> Segment? in
                 let value = bucket.amount(of: providerID, metric: metric)
@@ -211,7 +222,18 @@ struct HistoryTokenTimelineView: View {
             }
         }
         let cornerRadius: CGFloat = timeline.isWeekly ? 2 : 1
+        let yMax = max(metric == .cost ? 0.01 : 1, peak * 1.08)
         let plot = Chart {
+            // A quiet band behind the column under the pointer — the only thing hovering changes on
+            // the chart, so sweeping across it never flickers the other columns.
+            if let hovered {
+                RectangleMark(xStart: .value("Start", timeline.columnStart(of: hovered, calendar: calendar)),
+                              xEnd: .value("End", timeline.columnEnd(of: hovered, calendar: calendar)),
+                              yStart: .value("From", 0.0), yEnd: .value("To", yMax))
+                    .cornerRadius(3)
+                    .foregroundStyle(Color.primary.opacity(0.08))
+                    .accessibilityHidden(true)
+            }
             ForEach(segments) { segment in
                 RectangleMark(xStart: .value("Start", segment.xStart), xEnd: .value("End", segment.xEnd),
                               yStart: .value("From", segment.yStart), yEnd: .value("To", segment.yEnd))
@@ -223,7 +245,7 @@ struct HistoryTokenTimelineView: View {
         }
         let scaled = plot
             .chartXScale(domain: domain)
-            .chartYScale(domain: 0...max(metric == .cost ? 0.01 : 1, peak * 1.08))
+            .chartYScale(domain: 0...yMax)
         let withXAxis = scaled.chartXAxis {
             AxisMarks(values: ticks) { value in
                 if let date = value.as(Date.self), let label = tickLabels[date] {
@@ -272,14 +294,13 @@ struct HistoryTokenTimelineView: View {
         }
         .frame(height: 104)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilityText(timeline, active: active))
+        .accessibilityLabel(accessibilityText(timeline, pinned: pinned))
         .accessibilityAdjustableAction { direction in
             guard !timeline.buckets.isEmpty else { return }
             var current = timeline.buckets.count - 1
-            if let active, let index = timeline.buckets.firstIndex(where: { $0.id == active.id }) {
+            if let pinned, let index = timeline.buckets.firstIndex(where: { $0.id == pinned.id }) {
                 current = index
             }
-            // A resting pointer's hover would otherwise outrank the pin and mask each step.
             hoveredBucketID = nil
             switch direction {
             case .increment: pinnedBucketID = timeline.buckets[min(current + 1, timeline.buckets.count - 1)].id
@@ -296,28 +317,41 @@ struct HistoryTokenTimelineView: View {
         }
     }
 
-    private func accessibilityText(_ timeline: HistoryTokenTimeline, active: HistoryTokenTimeline.Bucket?) -> String {
-        let span = active ?? timeline.total
-        return "\(spanTitle(timeline, active: active)): " + figureText(span, metric: metric)
+    private func accessibilityText(_ timeline: HistoryTokenTimeline, pinned: HistoryTokenTimeline.Bucket?) -> String {
+        let span = pinned ?? timeline.total
+        return "\(spanTitle(timeline, bucket: pinned)): " + figureText(span, metric: metric)
     }
 
     // MARK: - Caption
 
-    /// The shown span's name, and the other metric's figure for that same span — cost under the
-    /// Tokens view, tokens under the Cost view.
-    private func caption(_ timeline: HistoryTokenTimeline, active: HistoryTokenTimeline.Bucket?) -> some View {
-        let span = active ?? timeline.total
+    /// The shown span's name and the other metric's figure for it — cost under the Tokens view,
+    /// tokens under the Cost view. A column under the pointer is read out here instead (its name,
+    /// then both figures), leaving the card's figure and legend on the range or the pinned column.
+    private func caption(_ timeline: HistoryTokenTimeline, pinned: HistoryTokenTimeline.Bucket?,
+                         hovered: HistoryTokenTimeline.Bucket?) -> some View {
         let other: HistoryTimelineMetric = metric == .tokens ? .cost : .tokens
+        let readout: (title: String, detail: String?)
+        if let hovered, hovered.id != pinned?.id {
+            let figures = [metric, other]
+                .filter { $0 == .tokens || !hovered.costByProvider.isEmpty }
+                .map { figureText(hovered, metric: $0) }
+            readout = (spanTitle(timeline, bucket: hovered), figures.joined(separator: " · "))
+        } else {
+            let span = pinned ?? timeline.total
+            let showsOther = other == .tokens || !span.costByProvider.isEmpty
+            readout = (spanTitle(timeline, bucket: pinned), showsOther ? figureText(span, metric: other) : nil)
+        }
         return HStack(spacing: 6) {
-            Text(spanTitle(timeline, active: active))
+            Text(readout.title)
                 .fontWeight(.semibold)
             Spacer(minLength: 8)
-            if other == .tokens || !span.costByProvider.isEmpty {
-                Text(figureText(span, metric: other))
+            if let detail = readout.detail {
+                Text(detail)
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
             }
         }
+        .lineLimit(1)
         .font(.system(size: density.supportingPointSize - 1))
     }
 

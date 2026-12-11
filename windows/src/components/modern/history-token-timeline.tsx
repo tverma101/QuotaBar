@@ -51,6 +51,17 @@ function formatPercent(percent: number): string {
   return `${Math.round(percent * 100)}%`
 }
 
+type TimelineSpan = ReturnType<typeof tokenTimelineSpan>
+
+function tokensText(span: TimelineSpan): string {
+  return `${span.saturated ? "≥" : ""}${formatCompactTokens(span.totalTokens)} tokens`
+}
+
+function costText(span: TimelineSpan): string | null {
+  if (span.costUsd == null) return null
+  return `${span.costIsLowerBound ? "≥" : ""}${formatCompactMoney(span.costUsd)} Est.`
+}
+
 function parseDayKey(key: string): Date {
   const [y, m, d] = key.split("-").map(Number)
   return new Date(y, m - 1, d)
@@ -110,8 +121,13 @@ export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day
     [timeline, metric],
   )
 
-  const active = hoverIndex ?? pinnedIndex
+  // Only a click (pin) moves the figure, share bar, and legend. Pointing at a column just highlights
+  // it and reads its totals in the caption, so sweeping the mouse never reshuffles the card.
+  const active = pinnedIndex
   const span = tokenTimelineSpan(timeline, active, metric)
+  const hoverReadout = hoverIndex != null && hoverIndex !== pinnedIndex
+    ? tokenTimelineSpan(timeline, hoverIndex, metric)
+    : null
   const rangeSpan = useMemo(
     () => tokenTimelineSpan(timeline, null, metric),
     [timeline, metric],
@@ -264,7 +280,10 @@ export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day
                     tabIndex={index === tabStop ? 0 : -1}
                     aria-pressed={pinnedIndex === index}
                     aria-label={columnLabel}
-                    className="flex h-full min-w-0 flex-1 items-end rounded-[3px] outline-none transition-opacity focus-visible:ring-2 focus-visible:ring-ring"
+                    className={cn(
+                      "flex h-full min-w-0 flex-1 items-end rounded-[3px] outline-none transition-opacity focus-visible:ring-2 focus-visible:ring-ring",
+                      hoverIndex === index && "bg-foreground/[0.08]",
+                    )}
                     style={{ opacity: active == null || active === index ? 1 : 0.35 }}
                     onMouseEnter={() => setHoverKey(bucketKey)}
                     onMouseLeave={() => setHoverKey((current) => (current === bucketKey ? null : current))}
@@ -307,20 +326,30 @@ export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day
                 )
               })}
             </div>
-            <div className="mt-2 flex items-baseline justify-between gap-2 text-[12px]">
-              <span className="font-semibold">{activeBucket ? bucketLabel(activeBucket) : rangeCaption}</span>
-              {metric === "tokens" ? (
-                span.costUsd != null ? (
+            <div className="mt-2 flex items-baseline justify-between gap-2 whitespace-nowrap text-[12px]">
+              {hoverReadout && hoverIndex != null ? (
+                <>
+                  <span className="font-semibold">{bucketLabel(timeline.buckets[hoverIndex])}</span>
                   <span className="shrink-0 tabular-nums text-muted-foreground">
-                    {span.costIsLowerBound ? "≥" : ""}
-                    {formatCompactMoney(span.costUsd)} Est.
+                    {[
+                      metric === "tokens" ? tokensText(hoverReadout) : costText(hoverReadout),
+                      metric === "tokens" ? costText(hoverReadout) : tokensText(hoverReadout),
+                    ]
+                      .filter((part): part is string => part != null)
+                      .join(" · ")}
                   </span>
-                ) : null
+                </>
               ) : (
-                <span className="shrink-0 tabular-nums text-muted-foreground">
-                  {span.saturated ? "≥" : ""}
-                  {formatCompactTokens(span.totalTokens)} tokens
-                </span>
+                <>
+                  <span className="font-semibold">{activeBucket ? bucketLabel(activeBucket) : rangeCaption}</span>
+                  {metric === "tokens" ? (
+                    costText(span) != null ? (
+                      <span className="shrink-0 tabular-nums text-muted-foreground">{costText(span)}</span>
+                    ) : null
+                  ) : (
+                    <span className="shrink-0 tabular-nums text-muted-foreground">{tokensText(span)}</span>
+                  )}
+                </>
               )}
             </div>
             <ShareBar
