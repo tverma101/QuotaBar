@@ -236,7 +236,7 @@ except the authenticated usage request.
 
 CodexRouter meters every turn it routes, including the ones it hands to an OpenCode-hosted account
 (`opencode-go`, `opencode`, `opencode-free`). Those turns never reach `opencode*.db` — a free Zen model can
-bypass the OpenCode server entirely — so this card reads the router's `usage-events.jsonl` ledger for them,
+bypass the OpenCode server entirely — so this card reads the router's active ledger and gzip archives for them,
 while the Codex card defers them here. The two cards therefore partition the ledger: nothing is counted
 twice, and nothing falls through the gap between them.
 

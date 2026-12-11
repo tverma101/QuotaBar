@@ -41,6 +41,9 @@ pub struct RouterEvent {
     pub cached: i64,
     pub output: i64,
     pub reasoning: i64,
+    pub has_input_tokens: bool,
+    pub has_output_tokens: bool,
+    pub has_response_start: bool,
     pub total: Option<i64>,
     pub estimated_input: Option<i64>,
     pub account_id: Option<Arc<str>>,
@@ -81,21 +84,38 @@ impl RouterEvent {
                 component.filter(|value| *value > 0)
             }
             Some(total) => Some(total),
-            None => component,
+            None if self.has_input_tokens || self.has_output_tokens => component,
+            None => None,
         }
     }
 
     fn has_no_measured_fields(&self) -> bool {
         self.total.is_none()
-            && self.input == 0
-            && self.output == 0
+            && !self.has_input_tokens
+            && !self.has_output_tokens
             && self.cached == 0
             && self.reasoning == 0
-            && self.estimated_input.is_none()
+    }
+
+    pub(crate) fn opencode_measured_total(&self) -> Option<i64> {
+        self.measured_total().or_else(|| {
+            // Reasoning is already part of output when output is available. For a zeroed
+            // breakdown it is the only measured lower bound; estimated input is never added.
+            (self.has_input_tokens
+                && self.has_output_tokens
+                && self.input == 0
+                && self.cached == 0
+                && self.output == 0
+                && self.total == Some(0)
+                && self.reasoning > 0)
+                .then_some(self.reasoning)
+        })
     }
 
     pub(crate) fn complete_cost_breakdown(&self) -> bool {
         self.valid_numbers
+            && self.has_input_tokens
+            && self.has_output_tokens
             && self.cached <= self.input
             && self.total.map_or(true, |total| {
                 total == self.input.saturating_add(self.output)
@@ -115,6 +135,9 @@ impl crate::scan::Record for RouterEvent {
         for value in [self.input, self.cached, self.output, self.reasoning] {
             w.i64(value);
         }
+        w.bool(self.has_input_tokens);
+        w.bool(self.has_output_tokens);
+        w.bool(self.has_response_start);
         w.bool(self.valid_status);
         w.bool(self.valid_timestamp);
         w.bool(self.valid_model);
@@ -144,6 +167,9 @@ impl crate::scan::Record for RouterEvent {
         for value in &mut values {
             *value = r.i64()?;
         }
+        let has_input_tokens = r.bool()?;
+        let has_output_tokens = r.bool()?;
+        let has_response_start = r.bool()?;
         let valid_status = r.bool()?;
         let valid_timestamp = r.bool()?;
         let valid_model = r.bool()?;
@@ -164,6 +190,9 @@ impl crate::scan::Record for RouterEvent {
             cached: values[1],
             output: values[2],
             reasoning: values[3],
+            has_input_tokens,
+            has_output_tokens,
+            has_response_start,
             valid_status,
             valid_timestamp,
             valid_model,
@@ -190,7 +219,7 @@ struct RouterParser {
 impl LineParser for RouterParser {
     type Item = RouterEvent;
     type State = ();
-    const LAYOUT: u32 = 4;
+    const LAYOUT: u32 = 5;
 
     fn wants(&self, line: &[u8]) -> bool {
         line.iter()
@@ -333,6 +362,10 @@ fn parse_event(object: &serde_json::Map<String, Value>) -> Result<RouterEvent, L
         cached: cached.unwrap_or(0).max(0),
         output: output.unwrap_or(0).max(0),
         reasoning: reasoning.unwrap_or(0).max(0),
+        has_input_tokens: input.is_some(),
+        has_output_tokens: output.is_some(),
+        has_response_start: number("responseStartMs")
+            .is_some_and(|value| value.is_finite() && value >= 0.0),
         total,
         estimated_input,
         account_id: string("accountId")
@@ -489,7 +522,7 @@ impl CodexRouterScanner {
                 if event.timestamp < since || !is_opencode_served(event) {
                     continue;
                 }
-                if event.measured_total().unwrap_or(0) <= 0
+                if event.opencode_measured_total().unwrap_or(0) <= 0
                     && event.estimated_input.unwrap_or(0) <= 0
                 {
                     continue;
@@ -497,7 +530,8 @@ impl CodexRouterScanner {
                 events.push(event.clone());
             }
         }
-        Some(events)
+        ledger_scan_is_stable(&ledgers, self.optional_default_ledger.as_deref(), &files)
+            .then_some(events)
     }
 
     pub fn scan_result(
@@ -558,6 +592,9 @@ impl CodexRouterScanner {
         if cancel.is_cancelled() {
             return CodexRouterScanResult::Incomplete;
         }
+        if !ledger_scan_is_stable(&ledgers, self.optional_default_ledger.as_deref(), &files) {
+            return CodexRouterScanResult::Incomplete;
+        }
         let expected_fingerprint =
             super::proxy::CodexProxyScanner::account_fingerprint(key.identity.as_deref());
         let expected_account_id = key.identity.as_deref();
@@ -615,8 +652,10 @@ impl CodexRouterScanner {
                 }
                 let Some(total) = event.measured_total() else {
                     if event.has_no_measured_fields() {
-                        saw_rows = true;
-                        accumulator.mark_unmeasured_usage(&day_key(event.timestamp));
+                        if event.has_response_start {
+                            saw_rows = true;
+                            accumulator.mark_unmeasured_usage(&day_key(event.timestamp));
+                        }
                         continue;
                     }
                     return CodexRouterScanResult::Incomplete;
@@ -909,22 +948,91 @@ fn discover_ledgers(
             Ok(meta) if meta.is_file() => {
                 let revision = Revision::of(&meta);
                 files.push(DiscoveredFile {
-                    path: canonical,
+                    path: canonical.clone(),
                     revision,
                 });
             }
             Ok(_) => return None,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                if optional_default.is_some_and(|optional| canonical == optional) {
-                    continue;
+                if !optional_default.is_some_and(|optional| path == optional) {
+                    return None;
                 }
-                return None;
             }
             Err(_) => return None,
+        }
+        if canonical.file_name().and_then(|name| name.to_str()) != Some("usage-events.jsonl") {
+            continue;
+        }
+        let parent = canonical.parent()?;
+        if !no_pending_prune(parent) {
+            return None;
+        }
+        if let Some(parts) = read_optional_dir(&parent.join("usage-events-archive")).ok()? {
+            for part in parts {
+                let part = part.ok()?;
+                let name = part.file_name();
+                let Some(name) = name.to_str() else { continue };
+                if !name.starts_with("pruned-") || !name.ends_with(".jsonl.gz") {
+                    continue;
+                }
+                let path = part.path();
+                if !part.file_type().ok()?.is_file() {
+                    return None;
+                }
+                if seen.insert(path.clone()) {
+                    files.push(DiscoveredFile {
+                        revision: Revision::read(&path).ok()?,
+                        path,
+                    });
+                }
+            }
+        }
+        if !no_pending_prune(parent) {
+            return None;
         }
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
     Some(files)
+}
+
+fn read_optional_dir(path: &Path) -> std::io::Result<Option<std::fs::ReadDir>> {
+    match std::fs::read_dir(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        result => result.map(Some),
+    }
+}
+
+fn no_pending_prune(parent: &Path) -> bool {
+    match read_optional_dir(&parent.join(".usage-events-coordination")) {
+        Ok(None) => true,
+        Ok(Some(mut dir)) => dir.all(|entry| {
+            entry.is_ok_and(|entry| {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                !name.starts_with(".prune-transaction-") || !name.ends_with(".json")
+            })
+        }),
+        Err(_) => false,
+    }
+}
+
+/// A prune publishes the gzip part before replacing the active ledger. Never fold both views
+/// of the same turn, or neither. Plain appends may safely follow the observed byte boundary.
+fn ledger_scan_is_stable(
+    ledgers: &[PathBuf],
+    optional_default: Option<&Path>,
+    before: &[DiscoveredFile],
+) -> bool {
+    discover_ledgers(ledgers, optional_default).is_some_and(|after| {
+        before.len() == after.len()
+            && before.iter().zip(after).all(|(old, new)| {
+                old.path == new.path
+                    && (old.revision == new.revision
+                        || (!old.is_gzip()
+                            && old.revision.same_file(&new.revision)
+                            && new.revision.size > old.revision.size))
+            })
+    })
 }
 
 fn shared_scanner(
@@ -1185,6 +1293,132 @@ mod tests {
     }
 
     #[test]
+    fn router_marks_only_started_generations_with_missing_usage_as_partial() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        let ledger = root.join("usage-events.jsonl");
+        let now = Utc::now().timestamp() as f64;
+        let row = |seconds_ago: f64, response_started: bool, explicit_zero: bool| {
+            let mut row = json!({
+                "at": format_iso8601(now - seconds_ago), "accountId": "account-a",
+                "model": "fixture-model", "provider": "openai", "status": 200
+            });
+            if response_started {
+                row["responseStartMs"] = json!(20);
+            } else {
+                row["responseStartMs"] = Value::Null;
+            }
+            if explicit_zero {
+                row["inputTokens"] = json!(0);
+                row["outputTokens"] = json!(0);
+            }
+            format!("{row}\n")
+        };
+        std::fs::write(
+            &ledger,
+            row(172_800.0, false, false) + &row(86_400.0, true, true) + &row(1.0, true, false),
+        )
+        .unwrap();
+        let mut scanner = CodexRouterScanner::new(root.to_path_buf(), vec![ledger], vec![]);
+        scanner.test_scanner = Some(Arc::new(IncrementalScanner::new(
+            RouterParser { since: 0.0 },
+            "test-router-coverage",
+            None,
+        )));
+        let CodexRouterScanResult::Complete(Some(report)) = scanner.scan_result(
+            Some("account-a"),
+            false,
+            7,
+            now,
+            &ModelPricing::default(),
+            &CancelToken::new(),
+        ) else {
+            panic!("missing unmeasured usage report");
+        };
+        assert_eq!(
+            report.unmeasured_usage_days.unwrap(),
+            [day_key(now - 1.0)].into()
+        );
+    }
+
+    #[test]
+    fn router_includes_archives_without_crossing_account_or_opencode_boundaries() {
+        use std::io::Write;
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        let ledger = root.join("usage-events.jsonl");
+        let archive_dir = root.join("usage-events-archive");
+        std::fs::create_dir(&archive_dir).unwrap();
+        let archive = archive_dir.join("pruned-2026-12-01-part-0000000001-fixture.jsonl.gz");
+        let current = Utc::now().timestamp() as f64;
+        let at = current - 3.0 * 86_400.0;
+        let row = |provider: &str, account: Option<&str>, tokens: i64| {
+            let mut row: Value = serde_json::from_str(&router_jsonl(at, tokens - 1, 1)).unwrap();
+            row["provider"] = json!(provider);
+            row["accountId"] = json!(account);
+            format!("{row}\n")
+        };
+        let gzip = |text: String| {
+            let mut out = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            out.write_all(text.as_bytes()).unwrap();
+            out.finish().unwrap()
+        };
+        let mut contents = gzip(row("openai", Some("account-a"), 100) + &row("openai", None, 40));
+        contents.extend(gzip(
+            row("opencode-go", None, 200) + &row("openai", Some("account-b"), 50),
+        ));
+        std::fs::write(&archive, &contents).unwrap();
+        std::fs::write(
+            archive_dir.join("pruned-in-flight.jsonl.gz.tmp-1"),
+            b"ignored",
+        )
+        .unwrap();
+        std::fs::write(&ledger, row("openai", Some("account-a"), 33)).unwrap();
+        let mut scanner = CodexRouterScanner::new(root.to_path_buf(), vec![ledger], vec![]);
+        let parsed = Arc::new(IncrementalScanner::new(
+            RouterParser { since: 0.0 },
+            "test-router-archives",
+            None,
+        ));
+        scanner.test_scanner = Some(parsed.clone());
+        let cancel = CancelToken::new();
+        let pricing = ModelPricing::default();
+        let scan = |account: Option<&str>| {
+            total_tokens(&scanner.scan_result(
+                account,
+                account.is_none(),
+                7,
+                current,
+                &pricing,
+                &cancel,
+            ))
+        };
+        assert_eq!(scan(Some("account-a")), 133);
+        assert_eq!(scan(Some("account-b")), 50);
+        assert_eq!(scan(None), 223);
+        let gateway = scanner.opencode_events(7, current, &cancel).unwrap();
+        assert_eq!(
+            gateway
+                .iter()
+                .map(|row| row.measured_total().unwrap())
+                .sum::<i64>(),
+            200,
+        );
+        assert_eq!(parsed.last_stats().reused, 2);
+
+        let coordination = root.join(".usage-events-coordination");
+        std::fs::create_dir(&coordination).unwrap();
+        let pending = coordination.join(".prune-transaction-fixture.json");
+        std::fs::write(&pending, "{}").unwrap();
+        assert_eq!(scan(Some("account-a")), -1);
+        assert!(scanner.opencode_events(7, current, &cancel).is_none());
+        std::fs::remove_file(pending).unwrap();
+        contents.truncate(contents.len() - 1);
+        std::fs::write(&archive, &contents).unwrap();
+        assert_eq!(scan(Some("account-a")), -1);
+    }
+
+    #[test]
     fn router_event_codec_round_trips_optional_and_boolean_fields() {
         let with_total = parse_line(json!({
             "at": "2026-11-24T10:00:00Z",
@@ -1197,6 +1431,7 @@ mod tests {
             "reasoningTokens": 5,
             "totalTokens": 130,
             "estimatedInputTokens": 0,
+            "responseStartMs": 25,
             "accountId": "account-a",
             "accountFingerprint": "acct_abc",
             "serviceTier": "priority"

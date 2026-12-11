@@ -36,6 +36,7 @@ public struct HistoryScanQueue: Sendable {
     private static let distributedChange = Notification.Name("com.quotabar.history-scan-queue-changed")
     private static let retryLimit = 3
     private static let interruptedDelay: TimeInterval = 5 * 60
+    private static let routerArchiveBackfillID = UUID(uuidString: "B2A90B01-BCCA-4654-8F89-F3875B81C7B1")!
 
     private let directory: URL
 
@@ -87,6 +88,30 @@ public struct HistoryScanQueue: Sendable {
         return job
     }
 
+    /// Old snapshots remain visible until a new fold commits. Queue the affected cards together
+    /// so this accounting upgrade does not wait for the next scheduled history pass.
+    func enqueueRouterArchiveBackfill(
+        enabledHistoryIDs: Set<String>, mode: Mode, now: Date = Date()
+    ) throws {
+        guard mode == .automatic else { return }
+        let ids = enabledHistoryIDs.filter { ["codex", "opencode"].contains(ProviderAccountID.family(of: $0)) }
+        guard !ids.isEmpty else { return }
+        let marker = directory.appendingPathComponent(".router-archive-backfill-v1")
+        guard !FileManager.default.fileExists(atPath: marker.path) else { return }
+        // The stable request ID prevents a second job if the app stops before writing the marker.
+        let id = Self.routerArchiveBackfillID
+        try transaction {
+            guard !FileManager.default.fileExists(atPath: marker.path) else { return }
+            if !FileManager.default.fileExists(atPath: url(for: id).path) {
+                var job = Job(providerID: nil, requestedAt: now)
+                job.id = id
+                job.remainingIDs = ids
+                try write(job)
+            }
+            try Data().write(to: marker, options: .atomic)
+        }
+    }
+
     public func retry(id: UUID) throws -> Job {
         let job = try transaction {
             var job = try readJob(at: url(for: id))
@@ -112,12 +137,13 @@ public struct HistoryScanQueue: Sendable {
         }
     }
 
-    func claim(availableIDs: Set<String>, now: Date) throws -> Claim? {
+    func claim(availableIDs: Set<String>, now: Date, mode: Mode = .automatic) throws -> Claim? {
         guard !availableIDs.isEmpty, FileManager.default.fileExists(atPath: directory.path) else { return nil }
         // Read without locking on the normal empty-queue path. Recheck the selected entry in
         // the transaction because a CLI command may edit it concurrently.
         guard let candidate = try readEntries().jobs.first(where: {
-            $0.attempt == nil && $0.failures < Self.retryLimit
+            (mode == .automatic || $0.id != Self.routerArchiveBackfillID)
+                && $0.attempt == nil && $0.failures < Self.retryLimit
                 && ($0.nextAttemptAt.map { $0 <= now } ?? true)
                 && !Self.eligibleIDs(for: $0, available: availableIDs).isEmpty
         }) else { return nil }

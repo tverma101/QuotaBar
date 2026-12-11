@@ -619,7 +619,8 @@ final class AppContainer {
                 dataStore.setScheduledQuotaInterval(quotaRefreshInterval)
                 let syncEnabled = isICloudSyncEnabled()
                 let nowUptime = ProcessInfo.processInfo.systemUptime
-                let nextModeIsAutomatic = currentScanMode() == .automatic
+                let scanMode = currentScanMode()
+                let nextModeIsAutomatic = scanMode == .automatic
                 if nextModeIsAutomatic != automaticHistoryEnabled {
                     automaticHistoryEnabled = nextModeIsAutomatic
                     ledgerWatcher.setEnabled(nextModeIsAutomatic && dataStore.hasEnabledProviderFamily("codex"))
@@ -647,8 +648,10 @@ final class AppContainer {
                 if accountingTask == nil, queuedScanCompletion == nil,
                    nowUptime - (lastQueuedScanUptime ?? -.infinity) >= RefreshSetting.ledgerCollectionInterval {
                     do {
+                        let enabledHistoryIDs = dataStore.enabledHistoryScanProviderIDs
+                        try scanQueue.enqueueRouterArchiveBackfill(enabledHistoryIDs: enabledHistoryIDs, mode: scanMode)
                         let claim = try scanQueue.claim(
-                            availableIDs: dataStore.enabledHistoryScanProviderIDs, now: Date()
+                            availableIDs: enabledHistoryIDs, now: Date(), mode: scanMode
                         )
                         DiagnosticGate.clearFailure("history-scan-queue.claim")
                         if let claim {

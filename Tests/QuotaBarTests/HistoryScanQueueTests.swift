@@ -4,6 +4,86 @@ import XCTest
 final class HistoryScanQueueTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
+    func testRouterArchiveBackfillRunsOnceAndOnlyForEnabledRouterCards() throws {
+        try withQueue { queue, directory in
+            let enabled: Set<String> = ["codex", "codex@work", "opencode", "claude"]
+            try queue.enqueueRouterArchiveBackfill(enabledHistoryIDs: enabled, mode: .onDemand, now: now)
+            XCTAssertTrue(try queue.status().jobs.isEmpty)
+            try queue.enqueueRouterArchiveBackfill(enabledHistoryIDs: ["claude"], mode: .automatic, now: now)
+            XCTAssertTrue(try queue.status().jobs.isEmpty)
+
+            try queue.enqueueRouterArchiveBackfill(enabledHistoryIDs: enabled, mode: .automatic, now: now)
+            let reopened = HistoryScanQueue(directory: directory)
+            try reopened.enqueueRouterArchiveBackfill(enabledHistoryIDs: enabled, mode: .automatic, now: now)
+            XCTAssertEqual(try reopened.status().jobs.count, 1)
+            XCTAssertNil(try reopened.claim(availableIDs: enabled, now: now, mode: .onDemand))
+            let manual = try reopened.enqueue(providerID: "claude", now: now)
+            let manualClaim = try XCTUnwrap(reopened.claim(availableIDs: enabled, now: now, mode: .onDemand))
+            XCTAssertEqual(manualClaim.id, manual.id)
+            try reopened.finish(manualClaim, successfulIDs: ["claude"], now: now)
+            let claim = try XCTUnwrap(reopened.claim(availableIDs: enabled.union(["codex@disabled"]), now: now))
+            XCTAssertEqual(claim.providerIDs, ["codex", "codex@work", "opencode"])
+            try reopened.finish(claim, successfulIDs: ["codex", "codex@work"], now: now)
+            let retry = try XCTUnwrap(reopened.claim(availableIDs: enabled, now: now.addingTimeInterval(900)))
+            XCTAssertEqual(retry.providerIDs, ["opencode"])
+            try reopened.finish(retry, successfulIDs: ["opencode"], now: now)
+            try reopened.enqueueRouterArchiveBackfill(enabledHistoryIDs: enabled, mode: .automatic, now: now)
+            XCTAssertTrue(try reopened.status().jobs.isEmpty)
+        }
+    }
+
+    @MainActor
+    func testRouterBackfillPublishesOlderUsageIntoAllTimeReport() async throws {
+        let name = "QuotaBarTests.RouterArchiveBackfill.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let day = Calendar.current.date(byAdding: .day, value: -60, to: now)!
+        let date = DailyUsageAccumulator.dayKey(from: day)
+        let codex = CodexProvider()
+        let id = codex.provider.id
+        func snapshot(tokens: Int, refreshedAt: Date) -> ProviderSnapshot {
+            ProviderSnapshot(
+                providerID: id, displayName: "Codex", lines: [], refreshedAt: refreshedAt,
+                usageHistory: ProviderUsageHistory(series: .init(daily: [
+                    DailyUsageEntry(date: date, totalTokens: tokens, costUSD: 2.50)
+                ]))
+            )
+        }
+        let cache = ProviderSnapshotCache(userDefaults: defaults, now: { self.now })
+        let old = snapshot(tokens: 100, refreshedAt: now.addingTimeInterval(-10))
+        _ = cache.store(old)
+        let runtime = SequenceProviderRuntime(
+            provider: codex.provider, descriptors: codex.widgetDescriptors,
+            snapshots: [snapshot(tokens: 400, refreshedAt: now)]
+        )
+        let store = WidgetDataStore(
+            registry: WidgetRegistry.from([runtime]), providers: [runtime],
+            cache: cache, defaults: defaults, now: { self.now }
+        )
+        func report() -> HistoryReport {
+            HistoryDashboardAggregator.report(.init(
+                enabledProviderIDs: [id], displayNameByProviderID: [id: "Codex"],
+                historyByProviderID: store.snapshots.compactMapValues(\.usageHistory)
+            ), now: now, range: .allTime)
+        }
+        XCTAssertEqual(report().lifetime.tokens, 100)
+        let revisionBefore = store.historyPresentationRevision
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let queue = HistoryScanQueue(directory: directory)
+        try queue.enqueueRouterArchiveBackfill(enabledHistoryIDs: store.enabledHistoryScanProviderIDs, mode: .automatic, now: now)
+        let claim = try XCTUnwrap(queue.claim(availableIDs: store.enabledHistoryScanProviderIDs, now: now))
+        let outcomes = await ProviderRefreshContext.$scope.withValue(.panelAccounting) {
+            await store.refreshAllWithOutcomes(bypassSnapshotCache: true, onlyProviderIDs: claim.providerIDs)
+        }
+        XCTAssertEqual(outcomes[id], .refreshed)
+        XCTAssertGreaterThan(store.historyPresentationRevision, revisionBefore)
+        XCTAssertEqual(report().lifetime.tokens, 400)
+        XCTAssertEqual(report().lifetime.cost, 2.50)
+        XCTAssertEqual(report().last30.tokens, 0)
+        XCTAssertEqual(cache.loadSnapshots(providerIDs: [id])[id]?.usageHistory, store.snapshots[id]?.usageHistory)
+    }
+
     func testModeAndUnknownProviderSurviveQueueReopen() throws {
         try withQueue { queue, directory in
             XCTAssertEqual(try queue.mode(), .automatic)

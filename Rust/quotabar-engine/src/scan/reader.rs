@@ -90,13 +90,48 @@ pub fn read_lines(
 
 /// Deliver every line of a zstd-compressed JSONL archive, including a final unterminated line.
 /// Archives are immutable, so there is no resumable checkpoint.
-pub fn read_zstd_lines(path: &Path, mut on_line: impl FnMut(&[u8]) -> bool) -> io::Result<u64> {
+pub fn read_zstd_lines(path: &Path, on_line: impl FnMut(&[u8]) -> bool) -> io::Result<u64> {
+    read_archive_lines(|consume| read_zstd_chunks(path, consume), on_line)
+}
+
+pub fn read_gzip_lines(path: &Path, on_line: impl FnMut(&[u8]) -> bool) -> io::Result<u64> {
+    let file = io::BufReader::new(File::open(path)?);
+    let mut gzip = flate2::bufread::MultiGzDecoder::new(file);
+    read_archive_lines(
+        |consume| {
+            let mut chunk = vec![0u8; CHUNK];
+            loop {
+                let n = gzip.read(&mut chunk)?;
+                if n == 0 {
+                    return Ok(true);
+                }
+                if !consume(&chunk[..n])? {
+                    return Ok(false);
+                }
+            }
+        },
+        on_line,
+    )
+}
+
+type ChunkConsumer<'a> = dyn FnMut(&[u8]) -> io::Result<bool> + 'a;
+
+fn read_archive_lines(
+    read_chunks: impl FnOnce(&mut ChunkConsumer<'_>) -> io::Result<bool>,
+    mut on_line: impl FnMut(&[u8]) -> bool,
+) -> io::Result<u64> {
     let mut pending: Vec<u8> = Vec::new();
     let mut total = 0u64;
-    let completed = read_zstd_chunks(path, |data| {
+    let completed = read_chunks(&mut |data| {
         total += data.len() as u64;
         let mut line_start = 0;
         for newline in memchr::memchr_iter(b'\n', data) {
+            if pending.len() + newline - line_start > MAX_LINE {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "archive line exceeds the 64 MB limit",
+                ));
+            }
             let line: &[u8] = if pending.is_empty() {
                 &data[line_start..newline]
             } else {

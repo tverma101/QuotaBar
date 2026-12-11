@@ -44,6 +44,11 @@ behavior.
 
 ## Background refresh without opening the menu
 
+After updating to a build that reads Codex Router archives, automatic history mode queues one
+local backfill for enabled Codex and OpenCode cards. Their previous History stays visible until
+the new scan is saved. On-demand mode does not queue that backfill; a manual history scan still
+reads the archives.
+
 Ask the running app to refresh local Codex and OpenCode accounting with this local notification:
 
 ```sh

@@ -39,6 +39,8 @@ sha1 = "0.10"
 # backend's `zstd` subprocess (which needed a Homebrew install and silently skipped archives without
 # it) and works the same on Windows.
 ruzstd = "0.9.1"
+# Codex Router rotates usage into concatenated gzip JSONL members.
+flate2 = "1"
 
 # macOS uses the system TLS stack (Security.framework) so the static library does not carry a second
 # certificate store; other platforms use rustls, matching the Windows app's existing reqwest build.

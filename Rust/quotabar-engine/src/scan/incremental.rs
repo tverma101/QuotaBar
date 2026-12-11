@@ -387,8 +387,8 @@ impl<P: LineParser> IncrementalScanner<P> {
             path: file.path.clone(),
             error,
         };
-        if file.is_zstd() {
-            return self.parse_zstd(file, cancel);
+        if file.is_zstd() || file.is_gzip() {
+            return self.parse_archive(file, cancel);
         }
         let resume = match base {
             Some(base) if self.can_append(file, base) => Some(base),
@@ -494,7 +494,7 @@ impl<P: LineParser> IncrementalScanner<P> {
             && reader::prefix_anchor(&file.path, base.committed_end).is_ok_and(|now| now == anchor)
     }
 
-    fn parse_zstd(
+    fn parse_archive(
         &self,
         file: &DiscoveredFile,
         cancel: &CancelToken,
@@ -502,7 +502,7 @@ impl<P: LineParser> IncrementalScanner<P> {
         let mut state = P::State::default();
         let mut items = Vec::new();
         let mut failure = None;
-        let bytes_read = reader::read_zstd_lines(&file.path, |line| {
+        let mut parse_line = |line: &[u8]| {
             if cancel.is_cancelled() {
                 failure = Some(ScanError::Cancelled);
                 return false;
@@ -520,13 +520,23 @@ impl<P: LineParser> IncrementalScanner<P> {
                     false
                 }
             }
-        })
+        };
+        let bytes_read = if file.is_gzip() {
+            reader::read_gzip_lines(&file.path, &mut parse_line)
+        } else {
+            reader::read_zstd_lines(&file.path, &mut parse_line)
+        }
         .map_err(|error| ScanError::Read {
             path: file.path.clone(),
             error,
         })?;
         if let Some(failure) = failure {
             return Err(failure);
+        }
+        if Revision::read(&file.path).ok() != Some(file.revision) {
+            return Err(ScanError::Changed {
+                path: file.path.clone(),
+            });
         }
         Ok(Parsed {
             cached: Cached {
