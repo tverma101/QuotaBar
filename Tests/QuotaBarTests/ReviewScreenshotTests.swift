@@ -85,35 +85,77 @@ final class ReviewScreenshotTests: XCTestCase {
         let layout = LayoutStore(registry: WidgetRegistry(providers: [], descriptors: []), defaults: defaults)
         let now = TestLocalInstant.date(2026, 12, 11, 12)
         let calendar = Calendar.current
-        let providers: [(String, String, Int)] = [
-            ("freebuff", "Freebuff", 480_000_000), ("opencode", "OpenCode", 170_000_000),
-            ("codex", "Codex", 140_000_000), ("muse", "Muse Code", 110_000_000),
+        // Eight providers at dashboard-like magnitudes, so the Token Activity card's ranked legend,
+        // share bar, and stacked columns render at real proportions.
+        let providers: [(id: String, name: String, dailyTokens: Int)] = [
+            ("freebuff", "Freebuff", 420_000_000),
+            ("muse", "Muse Code", 380_000_000),
+            ("opencode", "OpenCode", 210_000_000),
+            ("codex", "Codex", 150_000_000),
+            ("cursor", "Grok Build", 90_000_000),
+            ("claude", "Claude", 60_000_000),
+            ("devin", "Devin", 38_000_000),
+            ("antigravity", "Antigravity", 22_000_000),
         ]
         var histories: [String: ProviderUsageHistory] = [:]
         for (index, provider) in providers.enumerated() {
             var daily: [DailyUsageEntry] = []
-            for offset in 0...170 where (offset * (index + 3)) % 17 < 8 {
+            var estimates: [String: Double] = [:]
+            for offset in 0...170 where (offset * (index + 3)) % 13 < 11 {
                 let date = try XCTUnwrap(calendar.date(byAdding: .day, value: -offset, to: now))
-                let amount = provider.2 * ((offset * (index + 2)) % 7 + 1) / 3
-                daily.append(.init(date: DailyUsageAccumulator.dayKey(from: date), totalTokens: amount, costUSD: 18))
+                let key = DailyUsageAccumulator.dayKey(from: date, calendar: calendar)
+                let amount = provider.dailyTokens * ((offset * (index + 2)) % 5 + 3) / 5
+                daily.append(.init(date: key, totalTokens: amount, costUSD: Double(4 + index)))
+                estimates[key] = Double(amount) / 1_000_000 * (0.4 + Double(index) * 0.07)
             }
-            histories[provider.0] = ProviderUsageHistory(series: .init(daily: daily), unknownModelsByDay: [:])
+            histories[provider.id] = ProviderUsageHistory(
+                series: .init(daily: daily), unknownModelsByDay: [:], apiEstimateByDay: estimates)
         }
-        let report = HistoryDashboardAggregator.report(.init(
+        var report = HistoryDashboardAggregator.report(.init(
             enabledProviderIDs: providers.map { $0.0 },
             displayNameByProviderID: Dictionary(uniqueKeysWithValues: providers.map { ($0.0, $0.1) }),
             historyByProviderID: histories
         ), now: now, range: .allTime)
-        XCTAssertEqual(report.tokenSeries.count, 4)
-        for (style, scheme) in [(PanelStyleSetting.offset, ColorScheme.dark), (.soft, .light)] {
-            defaults.set(style.rawValue, forKey: PanelStyleSetting.key)
-            let view = HistoryDashboardContent(report: report)
-                .frame(width: 320).background(style.trayColor)
-                .environment(layout).environment(\.colorScheme, scheme).defaultAppStorage(defaults)
-            let host = NSHostingView(rootView: view)
-            host.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
-            try capture(host, named: "token-timeline-\(style.rawValue).png", minimumHeight: 250)
+        XCTAssertEqual(report.tokenSeries.count, 8)
+        // One saturated day marks Freebuff (and the combined figure) as a ≥ lower bound, like the
+        // dashboard's Tokens card. Synthetic flag on a modest synthetic count: a real saturated day
+        // is Int.max and would flatten every other provider's column.
+        let todayKey = DailyUsageAccumulator.dayKey(from: now, calendar: calendar)
+        if let freebuff = report.tokenSeries.firstIndex(where: { $0.id == "freebuff" }) {
+            report.tokenSeries[freebuff].saturatedDays.insert(todayKey)
         }
+        // Dark mode in both panel styles, at the panel's real width (320pt), clipped to the top of
+        // the screen: the Tokens card and the period totals under it.
+        for style in [PanelStyleSetting.offset, PanelStyleSetting.soft] {
+            defaults.set(style.rawValue, forKey: PanelStyleSetting.key)
+            // Natural height first, then clipped: a fixed-height frame would squeeze the stack and
+            // shrink the big figure (it may scale down to fit), which the scrolling panel never does.
+            let view = HistoryDashboardContent(report: report)
+                .frame(width: 320)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(width: 320, height: 820, alignment: .top)
+                .background(style.trayColor)
+                .clipped()
+                .environment(layout)
+                .environment(\.hoverTooltipsDisabled, true)
+                .environment(\.colorScheme, .dark)
+                .defaultAppStorage(defaults)
+            let host = NSHostingView(rootView: view)
+            host.appearance = NSAppearance(named: .darkAqua)
+            try capture(host, named: "history-token-activity-\(style.rawValue).png", minimumHeight: 250)
+        }
+        // The same card switched to Cost from its title menu.
+        let costView = HistoryTokenTimelineView(report: report, density: .regular, calendar: calendar, metric: .cost)
+            .padding(14)
+            .frame(width: 320)
+            .background(PanelStyleSetting.offset.trayColor)
+            .environment(layout)
+            .environment(\.hoverTooltipsDisabled, true)
+            .environment(\.colorScheme, .dark)
+            .defaultAppStorage(defaults)
+        let costHost = NSHostingView(rootView: costView)
+        costHost.appearance = NSAppearance(named: .darkAqua)
+        try capture(costHost, named: "history-cost.png", minimumHeight: 250)
     }
 
     func testReconciledHistoryAndProviderCardsRenderForReview() throws {

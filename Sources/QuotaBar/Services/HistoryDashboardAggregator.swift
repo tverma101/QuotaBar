@@ -84,8 +84,8 @@ struct HistoryReport: Equatable, Sendable {
     /// corpus on full passes, so this approaches true lifetime; sources bound to a provider API
     /// window contribute only what that window held.
     let lifetime: HistoryPeriodTotal
-    /// The earliest recorded day with usage, display-formatted ("Mar 2025") — the hero's "since"
-    /// caption. Nil when no provider has any usage.
+    /// The earliest recorded day with usage, display-formatted ("Mar 2025") — the History card's
+    /// All Time caption ("Since Mar 2025"). Nil when no provider has any usage.
     let lifetimeSinceLabel: String?
     /// True when any contributing provider's lifetime dollars are locally imputed (public-API-rate
     /// estimates from logs that carry no per-message cost) rather than provider-recorded. The hero
@@ -112,18 +112,6 @@ struct HistoryReport: Equatable, Sendable {
     /// span as `lifetime`. Distinct from the plan-priced totals: this is a what-if comparison, never
     /// a recorded amount.
     var apiEstimateTotal: Double? { lifetime.apiEstimate }
-
-    /// Whether the "At Public API Rates (Est.)" card earns its row. When the what-if total displays
-    /// the same dollars as the lifetime hero, the card restates the hero as if it were a different
-    /// fact — subscription log providers carry no per-message cost, so the hero's imputed total and
-    /// this estimate coincide exactly ($3.1K and $3.1K). Compared at display precision, not raw
-    /// doubles: $3,099.61 and $3,100.02 both read "$3.1K", so the duplicate row hides either way.
-    var showsAPIEstimateCard: Bool {
-        guard let estimate = apiEstimateTotal else { return false }
-        guard let heroCost = lifetime.cost else { return true }
-        return MetricFormatter.number(estimate, kind: .dollars, style: .row)
-            != MetricFormatter.number(heroCost, kind: .dollars, style: .row)
-    }
 }
 
 /// Folds enabled providers' daily usage histories into the Usage History report. Pure and
@@ -301,8 +289,25 @@ enum HistoryDashboardAggregator {
             for day in history.series.daily where sectionKeys.contains(day.date) {
                 guard !shouldCancel() else { return nil }
                 if day.totalTokens > 0 {
-                    series.tokensByDay[day.date] = ProviderParse.addingSaturating(
-                        series.tokensByDay[day.date, default: 0], day.totalTokens)
+                    let prior = series.tokensByDay[day.date, default: 0]
+                    if day.tokenCountSaturated || prior > Int.max - day.totalTokens {
+                        series.saturatedDays.insert(day.date)
+                    }
+                    series.tokensByDay[day.date] = ProviderParse.addingSaturating(prior, day.totalTokens)
+                }
+                // The Cost view of the same card: the per-day dollars the period cards total.
+                if hasIncompleteCost(day, history: history) {
+                    series.incompleteCostDays.insert(day.date)
+                }
+                if let dayCost = displayableCost(day, history: history) {
+                    if let total = Self.addingFiniteCost(series.costByDay[day.date], dayCost) {
+                        series.costByDay[day.date] = total
+                    } else {
+                        series.incompleteCostDays.insert(day.date)
+                    }
+                    if dollarsAreEstimated || history.estimatedCostDays?.contains(day.date) == true {
+                        series.estimatedCostDays.insert(day.date)
+                    }
                 }
                 if range == .allTime && day.totalTokens == 0 && day.costUSD == nil { continue }
                 var bucket = daysByDate[day.date]
@@ -416,7 +421,7 @@ enum HistoryDashboardAggregator {
                 }
             }
 
-            if !series.tokensByDay.isEmpty { timeline[family] = series }
+            if !series.tokensByDay.isEmpty || !series.costByDay.isEmpty { timeline[family] = series }
 
             // Skip a provider whose whole window is idle: an empty section is noise, and the screen's
             // empty state keys off every section being empty.

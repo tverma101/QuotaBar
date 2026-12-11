@@ -57,6 +57,12 @@ enum TotalSpendPalette {
         var usedHexes = Set<UInt32>()
         var usedDynamicKeys = Set<String>()
         var result: [String: Color] = [:]
+        // Brand colors belong to their providers: reserve every brand present before any account
+        // variant or fallback is handed out, so a higher-ranked brand-less provider (or a second
+        // Codex account's mint) can't take, say, Devin's mint and push Devin onto a fallback.
+        let reservedBrandHexes = Set(providerIDs.compactMap { id in
+            ProviderAccountID.family(of: id) == id ? brandHexByProviderID[id] : nil
+        })
 
         // First pass: assign specific accounts and brand colors avoiding duplicate colors
         for providerID in providerIDs {
@@ -73,7 +79,7 @@ enum TotalSpendPalette {
                 // Secondary account of multi-account family: choose first unused variant
                 var allocated = false
                 for hexVal in variants.dropFirst() {
-                    if !usedHexes.contains(hexVal) {
+                    if !usedHexes.contains(hexVal), !reservedBrandHexes.contains(hexVal) {
                         usedHexes.insert(hexVal)
                         result[providerID] = hex(hexVal)
                         allocated = true
@@ -94,7 +100,7 @@ enum TotalSpendPalette {
             // Fallback for collisions or unknown providers: pick first unused fallback hex
             var allocated = false
             for fallbackHex in fallbackHexes {
-                if !usedHexes.contains(fallbackHex) {
+                if !usedHexes.contains(fallbackHex), !reservedBrandHexes.contains(fallbackHex) {
                     usedHexes.insert(fallbackHex)
                     result[providerID] = hex(fallbackHex)
                     allocated = true

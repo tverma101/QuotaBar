@@ -10,12 +10,6 @@ import { formatCompactTokens, summarizeUsageHistory, type UsagePeriodTotal } fro
 import { cn } from "@/lib/utils"
 
 const money = (usd: number) => formatMoney(usd, { sourceCurrency: "USD" })
-const MONTH_YEAR = new Intl.DateTimeFormat(undefined, { month: "short", year: "numeric" })
-
-function parseDayKey(key: string): Date {
-  const [y, m, d] = key.split("-").map(Number)
-  return new Date(y, m - 1, d)
-}
 
 function Est({ className }: { className?: string }) {
   return <span className={cn("font-semibold text-muted-foreground", className)}>Est.</span>
@@ -105,26 +99,13 @@ export function UsageHistoryView({
 
   return (
     <div className="flex flex-col gap-[14px]">
-      <GroupCard className="flex items-end justify-between gap-3 px-[14px] py-[12px]">
-        <div className="min-w-0">
-          <p className="text-[14px] font-semibold">
-            Lifetime <Est className="ml-1 text-[12px]" />
-          </p>
-          <p className="text-[24px] font-bold leading-tight tabular-nums">{money(summary.lifetime.cost)}</p>
-        </div>
-        <div className="shrink-0 text-right">
-          <p className="text-[11px] text-muted-foreground">Since {MONTH_YEAR.format(parseDayKey(summary.lifetime.sinceDayKey))}</p>
-          <p className="mt-1 text-[13px] text-foreground/80 tabular-nums">{formatCompactTokens(summary.lifetime.tokens)} tokens</p>
-        </div>
-      </GroupCard>
+      {rows && <HistoryTokenTimeline rows={rows} day={day} />}
 
       <GroupCard className="flex gap-3 px-[14px] py-[12px]">
         <PeriodColumn title="Today" total={summary.today} />
         <PeriodColumn title="7 Days" total={summary.days7} />
         <PeriodColumn title="30 Days" total={summary.days30} />
       </GroupCard>
-
-      {rows && <HistoryTokenTimeline rows={rows} day={day} />}
 
       {summary.providers.map((provider) => (
         <GroupCard key={provider.instanceId} className="px-[14px] py-[12px]">

@@ -1,173 +1,336 @@
 import Charts
 import SwiftUI
 
+/// The top of the Usage History screen, built like the dashboard's Total Spend card: a mono metric
+/// menu (Cost / Tokens) with an info mark and a copy button, then the dashboard's own figure, share
+/// bar, and ranked legend (`TotalSpendHeroContent`) over the selected range — or over one hovered or
+/// pinned chart column. The accessory slot holds the range switch, a stacked-column chart, and a
+/// one-line caption.
 struct HistoryTokenTimelineView: View {
     let report: HistoryReport
     let density: DensitySetting
     let calendar: Calendar
 
+    @Environment(LayoutStore.self) private var layout
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.reduceAnimations) private var reduceAnimations
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+
     @State private var range = HistoryTimelineRange.all
+    @State private var metric: HistoryTimelineMetric
+    @State private var hoveredBucketID: Date?
+    @State private var pinnedBucketID: Date?
+
+    init(report: HistoryReport, density: DensitySetting, calendar: Calendar,
+         metric: HistoryTimelineMetric = .tokens) {
+        self.report = report
+        self.density = density
+        self.calendar = calendar
+        _metric = State(initialValue: metric)
+    }
+
+    private var motionEnabled: Bool { !reduceAnimations && !systemReduceMotion }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            PeriodSegmentedControl(periods: HistoryTimelineRange.allCases, selection: $range) { $0.rawValue }
-            HistoryTokenPlot(timeline: HistoryTokenTimeline(series: report.tokenSeries, through: report.generatedAt,
-                                                             range: range, calendar: calendar),
-                             density: density, calendar: calendar)
-                .id(range)
-        }
-    }
-}
-
-private struct HistoryTokenPlot: View {
-    let timeline: HistoryTokenTimeline
-    let density: DensitySetting
-    let calendar: Calendar
-
-    @State private var hoveredDate: Date?
-    @State private var selectedDate: Date?
-
-    var body: some View {
-        if timeline.providers.isEmpty {
-            Text("No Recorded Tokens in This Period")
-                .font(.system(size: density.supportingPointSize))
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, minHeight: 118)
-        } else {
-            let palette = TotalSpendPalette.palette(for: timeline.providers.map(\.id))
-            let active = activeBucket(in: timeline)
-            VStack(alignment: .leading, spacing: 9) {
-                chart(timeline, palette: palette, active: active)
-                if let active { readout(timeline, palette: palette, bucket: active) }
-            }
-        }
-    }
-
-    private func activeBucket(in timeline: HistoryTokenTimeline) -> HistoryTokenTimeline.Bucket? {
-        guard let date = hoveredDate ?? selectedDate else { return timeline.buckets.last }
-        return timeline.buckets.min { abs($0.end.timeIntervalSince(date)) < abs($1.end.timeIntervalSince(date)) }
-    }
-
-    private func chart(_ timeline: HistoryTokenTimeline, palette: [String: Color],
-                       active: HistoryTokenTimeline.Bucket?) -> some View {
-        let first = timeline.buckets.first?.end ?? Date()
-        let last = timeline.buckets.last?.end ?? first
-        let end = max(last, calendar.date(byAdding: .day, value: 1, to: first) ?? first)
-        let ticks = timeline.buckets.count > 3 ? [first, timeline.buckets[timeline.buckets.count / 2].end, last]
-            : timeline.buckets.map(\.end)
-        let peak = timeline.buckets.flatMap { $0.tokensByProvider.values }.max() ?? 0
-        return Chart {
-            ForEach(timeline.providers) { provider in
-                let color = palette[provider.id] ?? Theme.activityMark
-                ForEach(timeline.buckets) { bucket in
-                    let value = bucket.tokensByProvider[provider.id, default: 0]
-                    AreaMark(x: .value("Date", bucket.end), yStart: .value("Zero", 0), yEnd: .value("Tokens", value),
-                             series: .value("Provider", provider.id))
-                        .interpolationMethod(.monotone)
-                        .foregroundStyle(color.opacity(0.10))
-                        .accessibilityHidden(true)
-                    LineMark(x: .value("Date", bucket.end), y: .value("Tokens", value),
-                             series: .value("Provider", provider.id))
-                        .interpolationMethod(.monotone)
-                        .foregroundStyle(color)
-                        .lineStyle(StrokeStyle(lineWidth: 1.4, lineCap: .round))
-                        .accessibilityLabel(provider.name)
-                        .accessibilityValue(HistoryFormat.tokens(value, saturated: value == Int.max))
-                }
-            }
-            if let active {
-                RuleMark(x: .value("Selected Date", active.end))
-                    .foregroundStyle(.secondary.opacity(0.35))
-                    .lineStyle(.init(lineWidth: 1, dash: [2, 3]))
-                    .accessibilityHidden(true)
-                ForEach(timeline.providers) { provider in
-                    if let count = active.tokensByProvider[provider.id] {
-                        PointMark(x: .value("Date", active.end), y: .value("Tokens", count))
-                            .foregroundStyle(palette[provider.id] ?? Theme.activityMark)
-                            .symbolSize(19)
-                            .accessibilityHidden(true)
+        let timeline = HistoryTokenTimeline(series: report.tokenSeries, through: report.generatedAt,
+                                            range: range, calendar: calendar)
+        let rangeProjection = timeline.projection(metric: metric)
+        // One palette over the range's ranked providers, shared by the chart and the hero's bar
+        // and legend so a provider's color is identical everywhere in the card.
+        let palette = TotalSpendPalette.palette(for: rangeProjection.slices.map(\.id))
+        let active = activeBucket(in: timeline)
+        let shown = timeline.projection(for: active, metric: metric)
+        VStack(alignment: .leading, spacing: 10) {
+            header(projection: shown, span: spanTitle(timeline, active: active))
+            if rangeProjection.isEmpty {
+                rangePicker
+                Text(metric.spendMetric.emptyMessage)
+                    .font(.system(size: density.supportingPointSize))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 18)
+            } else {
+                TotalSpendHeroContent(projection: shown, allowsAccountDisclosure: false,
+                                      paletteOverride: palette) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        rangePicker
+                        chart(timeline, order: rangeProjection.slices.map(\.id), palette: palette, active: active)
+                        caption(timeline, active: active)
                     }
                 }
             }
         }
-        .chartXScale(domain: first...end)
-        .chartYScale(domain: 0...max(1, Double(peak) * 1.07))
-        .chartXAxis {
+        .padding(16)
+        .frame(maxWidth: .infinity)
+        .cardSurface()
+        .animation(motionEnabled ? Motion.spring : nil, value: range)
+        .animation(motionEnabled ? Motion.spring : nil, value: metric)
+        .animation(motionEnabled ? Motion.spring : nil, value: pinnedBucketID)
+        .onChange(of: range) { clearSelection() }
+        .onChange(of: metric) { clearSelection() }
+        // A refresh can move weekly boundaries; a pin keyed to an old boundary must not resurface.
+        .onChange(of: report.generatedAt) { clearSelection() }
+    }
+
+    private func clearSelection() {
+        pinnedBucketID = nil
+        hoveredBucketID = nil
+    }
+
+    private func activeBucket(in timeline: HistoryTokenTimeline) -> HistoryTokenTimeline.Bucket? {
+        guard let target = hoveredBucketID ?? pinnedBucketID else { return nil }
+        return timeline.buckets.first { $0.id == target }
+    }
+
+    /// The caption's name for what's on screen: one column's day or week, or the whole range —
+    /// All Time reads "Since Jun 2026", the first month with recorded usage.
+    private func spanTitle(_ timeline: HistoryTokenTimeline, active: HistoryTokenTimeline.Bucket?) -> String {
+        if let active { return active.label(calendar: calendar, isWeekly: timeline.isWeekly) }
+        if range == .all, let since = report.lifetimeSinceLabel { return "Since \(since)" }
+        return range.captionTitle
+    }
+
+    private var rangePicker: some View {
+        PeriodSegmentedControl(periods: HistoryTimelineRange.allCases, selection: $range) { $0.rawValue }
+    }
+
+    // MARK: - Header
+
+    /// The dashboard card's top row: the metric menu as a mono label and the info mark on the left,
+    /// the copy control on the right.
+    private func header(projection: TotalSpendProjection, span: String) -> some View {
+        HStack(spacing: 6) {
+            metricMenu
+            Image(systemName: "info.circle")
+                .font(.system(size: 10))
+                .foregroundStyle(.tertiary)
+                .hoverTooltip { infoTooltip }
+            Spacer(minLength: 6)
+            CopyFeedbackButton(accessibilityLabel: "Copy \(metric.title) Screenshot") {
+                ShareCardRenderer.shareHistoryTimeline(projection: projection, title: metric.title, span: span,
+                                                       appearance: colorScheme, layout: layout)
+            }
+        }
+    }
+
+    private var metricMenu: some View {
+        Menu {
+            ForEach(HistoryTimelineMetric.allCases) { option in
+                Button {
+                    // The menu is NSMenu-hosted; change state only after it dismisses.
+                    MenuHostSafeNavigation.afterMenuDismiss { metric = option }
+                } label: {
+                    if option == metric {
+                        Label(option.title, systemImage: "checkmark")
+                    } else {
+                        Text(option.title)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(metric.title)
+                    .microLabel()
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 7, weight: .bold))
+                    .foregroundStyle(.secondary)
+                    .frame(minHeight: 14)
+                    .contentShape(Rectangle())
+            }
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .accessibilityLabel("Usage History Metric")
+        .accessibilityValue(metric.title)
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    /// Names the providers whose retained history feeds the card, then how to read its figures.
+    private var infoTooltip: String {
+        let names = report.tokenSeries.map(\.name).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        let note = switch metric {
+        case .tokens: "Saturated token totals are lower bounds."
+        case .cost: "Dollar totals are estimates where a provider records no cost; known subtotals are shown when cost data is incomplete."
+        }
+        return "Includes retained local history from \(names.formatted(.list(type: .and))). \(note)"
+    }
+
+    // MARK: - Chart
+
+    private func chart(_ timeline: HistoryTokenTimeline, order: [String], palette: [String: Color],
+                       active: HistoryTokenTimeline.Bucket?) -> some View {
+        let first = timeline.buckets.first!
+        let last = timeline.buckets.last!
+        let firstStart = timeline.columnStart(of: first, calendar: calendar)
+        let lastEnd = timeline.columnEnd(of: last, calendar: calendar)
+        let pad = lastEnd.timeIntervalSince(firstStart) * 0.01
+        let domain = firstStart.addingTimeInterval(-pad)...lastEnd.addingTimeInterval(pad)
+        let middle = timeline.buckets[timeline.buckets.count / 2]
+        // The oldest tick sits at the oldest column's left edge but names its first real day.
+        let tickLabels: [Date: String] = timeline.buckets.count > 3
+            ? [firstStart: HistoryTokenTimeline.dayLabel(first.date, calendar: calendar),
+               timeline.columnStart(of: middle, calendar: calendar): HistoryTokenTimeline.dayLabel(middle.date, calendar: calendar),
+               lastEnd: HistoryTokenTimeline.dayLabel(last.end, calendar: calendar)]
+            : Dictionary(uniqueKeysWithValues: timeline.buckets.map {
+                (timeline.columnStart(of: $0, calendar: calendar), HistoryTokenTimeline.dayLabel($0.date, calendar: calendar))
+            })
+        let ticks = tickLabels.keys.sorted()
+        let peak = timeline.buckets.map { bucket in order.reduce(0.0) { $0 + bucket.amount(of: $1, metric: metric) } }.max() ?? 0
+        // Stacked-column segments built in plain Swift, drawn as rectangles with explicit edges: each
+        // column spans its bucket (small inset gap) and providers stack from zero in range-ranked
+        // order. BarMark's automatic width collapses to hairlines once eight providers stack at every
+        // bucket, so edge-explicit rectangles keep one readable column per bucket at every density.
+        struct Segment: Identifiable {
+            var id: String { "\(providerID)|\(bucketID.timeIntervalSinceReferenceDate)" }
+            let providerID: String
+            let bucketID: Date
+            let xStart: Date
+            let xEnd: Date
+            let yStart: Double
+            let yEnd: Double
+            let color: Color
+            let isActive: Bool
+        }
+        let segments: [Segment] = timeline.buckets.flatMap { bucket in
+            let start = timeline.columnStart(of: bucket, calendar: calendar)
+            let end = timeline.columnEnd(of: bucket, calendar: calendar)
+            let inset = end.timeIntervalSince(start) * 0.07
+            let isActive = active == nil || bucket.id == active?.id
+            var cumulative = 0.0
+            return order.compactMap { providerID -> Segment? in
+                let value = bucket.amount(of: providerID, metric: metric)
+                guard value > 0 else { return nil }
+                defer { cumulative += value }
+                return Segment(providerID: providerID, bucketID: bucket.id,
+                               xStart: start.addingTimeInterval(inset), xEnd: end.addingTimeInterval(-inset),
+                               yStart: cumulative, yEnd: cumulative + value,
+                               color: palette[providerID] ?? TotalSpendPalette.color(for: providerID),
+                               isActive: isActive)
+            }
+        }
+        let cornerRadius: CGFloat = timeline.isWeekly ? 2 : 1
+        let plot = Chart {
+            ForEach(segments) { segment in
+                RectangleMark(xStart: .value("Start", segment.xStart), xEnd: .value("End", segment.xEnd),
+                              yStart: .value("From", segment.yStart), yEnd: .value("To", segment.yEnd))
+                    .cornerRadius(cornerRadius)
+                    .foregroundStyle(segment.color)
+                    .opacity(segment.isActive ? 1 : 0.35)
+                    .accessibilityHidden(true)
+            }
+        }
+        let scaled = plot
+            .chartXScale(domain: domain)
+            .chartYScale(domain: 0...max(metric == .cost ? 0.01 : 1, peak * 1.08))
+        let withXAxis = scaled.chartXAxis {
             AxisMarks(values: ticks) { value in
-                if let date = value.as(Date.self) {
-                    let align: UnitPoint = date == first ? .topLeading : date == last ? .topTrailing : .top
-                    AxisValueLabel(anchor: align) { Text(date.formatted(dayStyle)).font(.system(size: 9)) }
+                if let date = value.as(Date.self), let label = tickLabels[date] {
+                    let align: UnitPoint = date == firstStart ? .topLeading : date == lastEnd ? .topTrailing : .top
+                    AxisValueLabel(anchor: align) {
+                        Text(label).font(.system(size: 9))
+                    }
                 }
             }
         }
-        .chartYAxis {
-            AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { value in
-                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.7)).foregroundStyle(.secondary.opacity(0.22))
-                if let count = value.as(Double.self) {
-                    AxisValueLabel { Text(count.formatted(.number.notation(.compactName).precision(.fractionLength(0...1))))
-                        .font(.system(size: 9)).monospacedDigit() }
+        let withYAxis = withXAxis.chartYAxis {
+            AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { value in
+                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)).foregroundStyle(.secondary.opacity(0.18))
+                if let amount = value.as(Double.self) {
+                    AxisValueLabel {
+                        Text(axisLabel(amount)).font(.system(size: 9)).monospacedDigit()
+                    }
                 }
             }
         }
-        .chartOverlay { proxy in
+        return withYAxis.chartOverlay { proxy in
             GeometryReader { geometry in
                 if let frame = proxy.plotFrame {
                     let plot = geometry[frame]
                     Rectangle().fill(.clear).contentShape(Rectangle())
                         .onContinuousHover { phase in
                             switch phase {
-                            case .active(let point): hoveredDate = proxy.value(atX: point.x - plot.minX)
-                            case .ended: hoveredDate = nil
+                            case .active(let point):
+                                if let date: Date = proxy.value(atX: point.x - plot.minX) {
+                                    let id = timeline.bucket(at: date, calendar: calendar)?.id
+                                    if id != hoveredBucketID { hoveredBucketID = id }
+                                }
+                            case .ended:
+                                hoveredBucketID = nil
                             }
                         }
-                        .onTapGesture { point in selectedDate = proxy.value(atX: point.x - plot.minX) }
+                        .onTapGesture { point in
+                            if let date: Date = proxy.value(atX: point.x - plot.minX),
+                               let bucket = timeline.bucket(at: date, calendar: calendar) {
+                                pinnedBucketID = pinnedBucketID == bucket.id ? nil : bucket.id
+                            }
+                        }
                         .accessibilityHidden(true)
                 }
             }
         }
-        .frame(height: 132)
-        .accessibilityLabel(timeline.isWeekly ? "Weekly Tokens by Provider" : "Daily Tokens by Provider")
+        .frame(height: 104)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityText(timeline, active: active))
         .accessibilityAdjustableAction { direction in
-            guard let active, let index = timeline.buckets.firstIndex(where: { $0.id == active.id }) else { return }
+            guard !timeline.buckets.isEmpty else { return }
+            var current = timeline.buckets.count - 1
+            if let active, let index = timeline.buckets.firstIndex(where: { $0.id == active.id }) {
+                current = index
+            }
+            // A resting pointer's hover would otherwise outrank the pin and mask each step.
+            hoveredBucketID = nil
             switch direction {
-            case .increment: selectedDate = timeline.buckets[min(index + 1, timeline.buckets.count - 1)].end
-            case .decrement: selectedDate = timeline.buckets[max(index - 1, 0)].end
+            case .increment: pinnedBucketID = timeline.buckets[min(current + 1, timeline.buckets.count - 1)].id
+            case .decrement: pinnedBucketID = timeline.buckets[max(current - 1, 0)].id
             @unknown default: break
             }
         }
     }
 
-    private var dayStyle: Date.FormatStyle {
-        var style = Date.FormatStyle().month(.abbreviated).day()
-        style.calendar = calendar
-        style.timeZone = calendar.timeZone
-        return style
+    private func axisLabel(_ amount: Double) -> String {
+        switch metric {
+        case .tokens: HistoryFormat.compact(Int(amount.rounded()))
+        case .cost: MetricFormatter.number(amount, kind: .dollars, style: .tray)
+        }
     }
 
-    private func readout(_ timeline: HistoryTokenTimeline, palette: [String: Color],
-                         bucket: HistoryTokenTimeline.Bucket) -> some View {
-        let date = bucket.date.formatted(dayStyle)
-        let end = bucket.end.formatted(dayStyle)
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(date == end ? date : "\(date)–\(end)").fontWeight(.semibold)
-                Spacer()
-                Text(timeline.isWeekly ? "Weekly Tokens" : "Daily Tokens").foregroundStyle(.secondary)
-            }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 105), alignment: .leading)], spacing: 5) {
-                ForEach(timeline.providers) { provider in
-                    let count = bucket.tokensByProvider[provider.id, default: 0]
-                    HStack(spacing: 5) {
-                        RoundedRectangle(cornerRadius: 2).fill(palette[provider.id] ?? Theme.activityMark)
-                            .frame(width: 6, height: 6).accessibilityHidden(true)
-                        Text(provider.name).lineLimit(1).foregroundStyle(.secondary)
-                        Spacer(minLength: 2)
-                        Text(HistoryFormat.compact(count)).monospacedDigit().fixedSize()
-                    }
-                    .accessibilityElement(children: .combine)
-                }
+    private func accessibilityText(_ timeline: HistoryTokenTimeline, active: HistoryTokenTimeline.Bucket?) -> String {
+        let span = active ?? timeline.total
+        return "\(spanTitle(timeline, active: active)): " + figureText(span, metric: metric)
+    }
+
+    // MARK: - Caption
+
+    /// The shown span's name, and the other metric's figure for that same span — cost under the
+    /// Tokens view, tokens under the Cost view.
+    private func caption(_ timeline: HistoryTokenTimeline, active: HistoryTokenTimeline.Bucket?) -> some View {
+        let span = active ?? timeline.total
+        let other: HistoryTimelineMetric = metric == .tokens ? .cost : .tokens
+        return HStack(spacing: 6) {
+            Text(spanTitle(timeline, active: active))
+                .fontWeight(.semibold)
+            Spacer(minLength: 8)
+            if other == .tokens || !span.costByProvider.isEmpty {
+                Text(figureText(span, metric: other))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
             }
         }
         .font(.system(size: density.supportingPointSize - 1))
+    }
+
+    /// One span's total under a metric: "≥189.1B tokens", or "$8.7K Est." / "≥$1.2K".
+    private func figureText(_ span: HistoryTokenTimeline.Bucket, metric: HistoryTimelineMetric) -> String {
+        switch metric {
+        case .tokens:
+            let total = span.tokenTotal
+            return HistoryFormat.tokens(total.value, saturated: total.isLowerBound)
+        case .cost:
+            guard !span.costByProvider.isEmpty else { return "\u{2014}" }
+            let amount = HistoryFormat.cost(span.totalCost, isPartial: span.hasIncompleteCost)
+            return span.hasEstimatedCost ? "\(amount) Est." : amount
+        }
     }
 }
