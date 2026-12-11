@@ -15,6 +15,9 @@ mod streaming;
 #[path = "generation_speed_opencode.rs"]
 mod opencode;
 
+#[path = "generation_speed_muse.rs"]
+mod muse;
+
 pub(crate) fn custom_usage(params: serde_json::Value) -> Result<serde_json::Value, String> {
     let command = serde_json::from_value(params)
         .map_err(|_| "Invalid custom provider command or receipt fields.")?;
@@ -201,6 +204,7 @@ pub struct GenerationSpeedReport {
     codex: Reading,
     antigravity: Reading,
     freebuff: Reading,
+    muse: Reading,
     opencode: Reading,
     pi: Reading,
     zcode: Reading,
@@ -265,7 +269,7 @@ pub fn scan_report(
 
     // Sources are independent stores, so they are read side by side: the screen waits for the
     // slowest one rather than the sum of all of them.
-    let (claude, codex, antigravity, freebuff, opencode, pi, zcode, custom) =
+    let (claude, codex, antigravity, freebuff, muse, opencode, pi, zcode, custom) =
         std::thread::scope(|scope| {
             let claude = scope.spawn(|| {
                 transcripts::scan(&claude_roots, transcripts::Source::Claude, window, cancel)
@@ -275,6 +279,8 @@ pub fn scan_report(
             });
             let antigravity = scope.spawn(|| scan_antigravity(&home, window, cancel));
             let freebuff = scope.spawn(|| freebuff::scan(&home, window, cancel));
+            let muse = scope
+                .spawn(|| muse::scan(&home, &environment, window, cancel, request.home.is_none()));
             let opencode = scope.spawn(|| opencode::scan(&opencode_databases, window, cancel));
             let pi = scope
                 .spawn(|| transcripts::scan(&[pi_root], transcripts::Source::Pi, window, cancel));
@@ -290,17 +296,19 @@ pub fn scan_report(
                 join(codex),
                 join(antigravity),
                 join(freebuff),
+                join(muse),
                 join(opencode),
                 join(pi),
                 join(zcode),
                 custom,
             )
         });
-    let (claude, codex, antigravity, freebuff, opencode, pi, zcode) = (
+    let (claude, codex, antigravity, freebuff, muse, opencode, pi, zcode) = (
         claude?,
         codex?,
         antigravity?,
         freebuff?,
+        muse?,
         opencode?,
         pi?,
         zcode?,
@@ -319,6 +327,7 @@ pub fn scan_report(
         codex,
         antigravity,
         freebuff,
+        muse,
         opencode,
         pi,
         zcode,
@@ -345,6 +354,7 @@ impl GenerationSpeedReport {
             &mut self.codex,
             &mut self.antigravity,
             &mut self.freebuff,
+            &mut self.muse,
             &mut self.opencode,
             &mut self.pi,
             &mut self.zcode,

@@ -26,6 +26,8 @@ enum DefaultLayout {
         "devin.daily", "devin.weekly", "devin.extra", "devin.trend",
         "devin.today", "devin.yesterday", "devin.last30",
 
+        "factory.session", "factory.weekly", "factory.standard", "factory.premium",
+
         "freebuff.session", "freebuff.daily", "freebuff.weekly", "freebuff.fiveDay",
         "freebuff.monthly", "freebuff.premiumSessions", "freebuff.freePremiumSessions", "freebuff.freebucksDaily",
         "freebuff.freebucksBalance", "freebuff.monthlySpend", "freebuff.trend",
@@ -35,6 +37,8 @@ enum DefaultLayout {
         "grok.payAsYouGo", "grok.today", "grok.yesterday", "grok.last30",
 
         "hermes.today", "hermes.thisweek", "hermes.thismonth", "hermes.trend",
+
+        "muse.session", "muse.weekly", "muse.today",
 
         "opencode.session", "opencode.weekly", "opencode.monthly", "opencode.trend",
         "opencode.today", "opencode.yesterday", "opencode.last30",

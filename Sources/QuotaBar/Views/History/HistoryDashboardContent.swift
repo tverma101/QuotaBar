@@ -80,28 +80,33 @@ struct HistoryDashboardContent: View {
                 }
             }
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(report.range == .allTime ? HistoryFormat.tokens(report.lifetime.tokens, saturated: report.lifetime.tokenCountSaturated) : HistoryFormat.cost(report.lifetime.cost, isPartial: report.lifetime.hasIncompleteCost))
+                Text(report.range == .allTime ? lifetimeTokens : lifetimeCost)
                     .font(.system(size: density.headerPointSize + 10, weight: .bold, design: .rounded))
                     .foregroundStyle(Theme.activityInk)
                     .monospacedDigit()
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
                 Spacer(minLength: 8)
-                Text(report.range == .allTime ? HistoryFormat.cost(report.lifetime.cost, isPartial: report.lifetime.hasIncompleteCost) : HistoryFormat.tokens(report.lifetime.tokens, saturated: report.lifetime.tokenCountSaturated))
+                Text(report.range == .allTime ? lifetimeCost : lifetimeTokens)
                     .font(.system(size: density.supportingPointSize))
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
                     .lineLimit(1)
             }
-            Text(report.lifetimeCostIsEstimated ? "Includes estimated costs. Not a bill." : "Costs from your retained usage history.")
-                .font(.system(size: density.supportingPointSize - 2))
-                .foregroundStyle(.tertiary)
-                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .cardSurface()
         .accessibilityElement(children: .combine)
+    }
+
+    private var lifetimeTokens: String {
+        HistoryFormat.tokens(report.lifetime.tokens, saturated: report.lifetime.tokenCountSaturated)
+    }
+
+    private var lifetimeCost: String {
+        let amount = HistoryFormat.cost(report.lifetime.cost, isPartial: report.lifetime.hasIncompleteCost)
+        return report.lifetime.cost != nil && report.lifetimeCostIsEstimated ? "\(amount) Est." : amount
     }
 
     /// The "if it were all API" what-if total across the same recorded span as the lifetime hero —

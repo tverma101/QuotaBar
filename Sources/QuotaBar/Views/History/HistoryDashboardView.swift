@@ -8,7 +8,6 @@ struct HistoryDashboardView: View {
     @Environment(\.timeZone) private var timeZone
 
     @State private var scrollPosition = ScrollPosition(edge: .top)
-    @State private var range: HistoryDateRange = .recent
     @State private var prepared: (request: Request, report: HistoryReport)?
 
     var body: some View {
@@ -32,31 +31,20 @@ struct HistoryDashboardView: View {
             )
         }
         let request = Request(
-            scope: .init(providers: providers, calendar: calendar, day: calendar.startOfDay(for: now), range: range),
+            scope: .init(providers: providers, calendar: calendar, day: calendar.startOfDay(for: now)),
             revision: dataStore.historyPresentationRevision
         )
         return PopoverScrollView {
-            VStack(spacing: 0) {
-                PeriodSegmentedControl(
-                    periods: HistoryDateRange.allCases,
-                    selection: $range,
-                    accessibilityTitle: "History Range"
-                ) { $0.rawValue }
-                .padding(.horizontal, 14)
-                .padding(.top, 12)
-
-                if let prepared, prepared.request.scope == request.scope {
-                    HistoryDashboardContent(report: prepared.report, calendar: request.scope.calendar)
-                } else {
-                    ProgressView()
-                        .controlSize(.small)
-                        .accessibilityLabel("Loading Usage History")
-                        .frame(maxWidth: .infinity, minHeight: 120)
-                }
+            if let prepared, prepared.request.scope == request.scope {
+                HistoryDashboardContent(report: prepared.report, calendar: request.scope.calendar)
+            } else {
+                ProgressView()
+                    .controlSize(.small)
+                    .accessibilityLabel("Loading Usage History")
+                    .frame(maxWidth: .infinity, minHeight: 120)
             }
         }
         .scrollPosition($scrollPosition)
-        .onChange(of: range) { scrollPosition.scrollTo(edge: .top) }
         .task(id: request) {
             guard !Task.isCancelled, prepared?.request != request else { return }
             if prepared?.request.scope != request.scope { prepared = nil }
@@ -68,7 +56,7 @@ struct HistoryDashboardView: View {
                 }),
                 estimatedCostByProviderID: Dictionary(uniqueKeysWithValues: providers.map { ($0.id, $0.estimatedCost) })
             )
-            guard let report = await HistoryDashboardAggregator.prepareReport(input, now: now, calendar: request.scope.calendar, range: request.scope.range),
+            guard let report = await HistoryDashboardAggregator.prepareReport(input, now: now, calendar: request.scope.calendar, range: .allTime),
                   !Task.isCancelled else { return }
             prepared = (request, report)
         }
@@ -86,7 +74,6 @@ struct HistoryDashboardView: View {
             let providers: [ProviderSelection]
             let calendar: Calendar
             let day: Date
-            let range: HistoryDateRange
         }
 
         let scope: Scope

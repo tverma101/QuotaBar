@@ -259,6 +259,33 @@ final class ProviderCatalogWiringTests: XCTestCase {
         XCTAssertFalse(disabledSources.contains(.muse))
     }
 
+    func testOpenCodeReadsOnlyTheExplicitMuseBridge() throws {
+        let native = try XCTUnwrap(catalogOpenCode().engineConfig?.values)
+        XCTAssertEqual(native["gatewayMuse"] as? Bool, false)
+        XCTAssertNil(native["museRoots"])
+
+        let bridge = try XCTUnwrap(catalogOpenCode(openUsageEnvironment: FakeEnvironment([
+            "QUOTABAR_OPENCODE_MUSE_SESSIONS": "/fixtures/bridge/sessions"
+        ])).engineConfig?.values)
+        XCTAssertEqual(bridge["gatewayMuse"] as? Bool, true)
+        XCTAssertEqual(bridge["museRoots"] as? [String], ["/fixtures/bridge/sessions"])
+    }
+
+    func testMuseAndFactoryUseApprovedMetricOrderAndPlacement() throws {
+        let providers = ProviderCatalog.make()
+        let expected = [
+            "factory": ["factory.session", "factory.weekly", "factory.standard", "factory.premium"],
+            "muse": ["muse.session", "muse.weekly", "muse.today"]
+        ]
+        for (providerID, order) in expected {
+            let provider = try XCTUnwrap(providers.first { $0.provider.id == providerID })
+            let defaults = provider.widgetDescriptors.map(\.id).filter(DefaultLayout.metricIDs.contains)
+            XCTAssertEqual(defaults, order)
+            XCTAssertTrue(Set(defaults).isDisjoint(with: DefaultLayout.expandedMetricIDs))
+            XCTAssertTrue(Set(defaults).isDisjoint(with: DefaultLayout.pinnedMetricIDs))
+        }
+    }
+
     func testFreebuffIsRegisteredAlphabeticallyWithOwnerConfirmedDefaults() throws {
         let providers = ProviderCatalog.make()
         let ids = providers.map { $0.provider.id }
@@ -266,7 +293,7 @@ final class ProviderCatalogWiringTests: XCTestCase {
         let metrics = Set(freebuff.widgetDescriptors.map(\.id))
 
         XCTAssertEqual(Array(ids.prefix(3)), ["claude", "codex", "cursor"])
-        XCTAssertEqual(ids[ids.firstIndex(of: "freebuff")! - 1], "devin")
+        XCTAssertEqual(ids[ids.firstIndex(of: "freebuff")! - 1], "factory")
         XCTAssertEqual(ids[ids.firstIndex(of: "freebuff")! + 1], "grok")
         XCTAssertTrue(metrics.contains("freebuff.trend"))
         XCTAssertTrue(metrics.isSubset(of: Set(DefaultLayout.metricIDs)))

@@ -11,7 +11,7 @@ struct TotalSpendShareCardView: View {
     let appearance: ColorScheme
 
     private var projection: TotalSpendProjection {
-        total.projection(for: metric)
+        total.dashboardProjection(for: metric)
     }
 
     var body: some View {

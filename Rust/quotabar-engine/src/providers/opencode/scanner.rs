@@ -130,21 +130,34 @@ impl FoldState {
         token_count_saturated: bool,
         in_progress: bool,
         incomplete_accounting: bool,
+        router_total: Option<i64>,
     ) {
         if timestamp < self.since || timestamp > self.max_timestamp {
             return;
         }
-        let total = tokens.input
-            + tokens.cache_write_5m
-            + tokens.cache_write_1h
-            + tokens.cache_read
-            + tokens.output;
+        let total = router_total.unwrap_or_else(|| tokens.total_tokens());
         if total <= 0 && recorded_cost.unwrap_or(0.0) <= 0.0 {
             return;
         }
         let day = day_key(timestamp);
         if in_progress {
             self.partial_days.insert(day.clone());
+        }
+        if router_total.is_some() && incomplete_accounting {
+            self.accumulator.record_api_estimate(&day, None, total);
+            self.accumulator.add_with(
+                &day,
+                total,
+                None,
+                model,
+                RowOptions {
+                    cost_is_complete: false,
+                    token_count_saturated,
+                    ..RowOptions::default()
+                },
+            );
+            self.accumulator.mark_cost_incomplete(&day, model, None);
+            return;
         }
         let api_estimate =
             self.pricing
@@ -866,6 +879,7 @@ fn fold_claude(
                 false,
                 false,
                 false,
+                None,
             );
         }
     }
@@ -1013,6 +1027,7 @@ fn fold_codex(
                 false,
                 false,
                 !event.has_complete_cost_breakdown,
+                None,
             );
         }
     }
@@ -1097,7 +1112,9 @@ fn complete_router_coverage(
 ) -> HashSet<String> {
     let mut completeness: HashMap<String, bool> = HashMap::new();
     for event in events {
-        if event.measured_total().unwrap_or(0) <= 0 && event.estimated_input.unwrap_or(0) <= 0 {
+        if event.opencode_measured_total().unwrap_or(0) <= 0
+            && event.estimated_input.unwrap_or(0) <= 0
+        {
             continue;
         }
         let Some(identity) = router_identity(event, &sources.router_account_identity_keys) else {
@@ -1128,6 +1145,9 @@ fn fold_router_events(
     native_coverage: &HashSet<String>,
 ) {
     for event in events {
+        let Some(total) = event.opencode_measured_total().filter(|total| *total > 0) else {
+            continue;
+        };
         let (model, burns_go) = gateway_model(event.model.trim());
         if model.is_empty() {
             continue;
@@ -1148,7 +1168,7 @@ fn fold_router_events(
             output: event.output.max(0),
             is_fast: false,
         };
-        let provider = if burns_go {
+        let provider = if burns_go || event.provider.eq_ignore_ascii_case(GO_PROVIDER_ID) {
             GO_PROVIDER_ID
         } else {
             HOSTED_PROVIDER_IDS[1]
@@ -1162,7 +1182,8 @@ fn fold_router_events(
             false,
             event.token_count_saturated,
             false,
-            !event.valid_numbers || event.estimated_input.unwrap_or(0) > 0,
+            !event.complete_cost_breakdown(),
+            Some(total),
         );
     }
 }
@@ -1197,6 +1218,7 @@ fn fold_hermes(
                 false,
                 row.in_progress,
                 false,
+                None,
             )
         },
     )
@@ -1237,6 +1259,7 @@ fn fold_muse(
             false,
             false,
             false,
+            None,
         );
     }
     Ok(())
@@ -1262,6 +1285,9 @@ mod tests {
             cached: 20,
             output: 50,
             reasoning: 0,
+            has_input_tokens: true,
+            has_output_tokens: true,
+            has_response_start: true,
             total,
             estimated_input,
             account_id: account_id.map(Arc::from),
@@ -1362,7 +1388,55 @@ mod tests {
         );
         let daily = state.accumulator.build().series.daily;
         assert_eq!(daily.len(), 1);
-        assert_eq!(daily[0].total_tokens, 150);
+        assert_eq!(daily[0].total_tokens, 151);
+        assert_eq!(daily[0].cost_usd, None);
+        assert!(!daily[0].cost_is_complete);
+    }
+
+    #[test]
+    fn router_keeps_reasoning_only_lower_bound_without_pricing_estimated_input() {
+        let sources = FoldSources::default();
+        let mut event = router_event(None, None, Some(0), Some(1_000));
+        event.input = 0;
+        event.cached = 0;
+        event.output = 0;
+        event.reasoning = 17;
+        let mut state = fold_state(Arc::new(ModelPricing::default()));
+        fold_router_events(
+            &mut state,
+            &sources,
+            vec![event],
+            &HashSet::new(),
+            &HashSet::new(),
+        );
+        let daily = state.accumulator.build().series.daily;
+        assert_eq!(daily[0].total_tokens, 17);
+        assert_eq!(daily[0].cost_usd, None);
+        assert!(!daily[0].cost_is_complete);
+    }
+
+    #[test]
+    fn explicit_opencode_go_route_contributes_to_go_windows_with_bare_model() {
+        let sources = FoldSources::default();
+        let mut event = router_event(None, None, Some(150), None);
+        event.model = Arc::from("fixture-model");
+        let mut state = fold_state(Arc::new(ModelPricing::default()));
+        state
+            .rates
+            .insert(("fixture-model".into(), GO_PROVIDER_ID.into()), 0.01);
+        let mut zen = event.clone();
+        zen.provider = Arc::from("opencode-zen");
+        let mut unrelated = event.clone();
+        unrelated.provider = Arc::from("opencode-google");
+        fold_router_events(
+            &mut state,
+            &sources,
+            vec![event, zen, unrelated],
+            &HashSet::new(),
+            &HashSet::new(),
+        );
+        assert_eq!(state.go_costs.len(), 1);
+        assert_eq!(state.go_costs[0].1, 1.5);
     }
 
     #[test]

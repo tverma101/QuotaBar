@@ -16,7 +16,7 @@ struct StalenessHint: Equatable {
 struct ProviderHeaderInfo: Equatable {
     /// `plan(for:)` — the provider's subscription label, if the latest snapshot carries one.
     var plan: String?
-    /// `headerNotice(for:)` — the rendered triangle text: the hard refresh error if any, else the
+    /// `headerNotice(for:)` — the Provider Health notice: the hard refresh error if any, else the
     /// last-good snapshot's soft warning.
     var warningMessage: String?
     /// `stalenessHint(for:)` sampled at rebuild time. Ages between rebuilds; views needing the live
@@ -46,6 +46,10 @@ final class WidgetDataStore {
 
     func codexReloginHome(for providerID: String) -> String? {
         (providersByID[providerID] as? CodexProvider)?.reloginHome
+    }
+
+    func isClaudeHistoryOnly(providerID: String) -> Bool {
+        (providersByID[providerID] as? ClaudeProvider)?.isHistoryOnly == true
     }
 
     func codexReloginCredentialScope(for id: String) -> (home: String, expectedIdentity: String?, allowKeychain: Bool)? {
@@ -2457,7 +2461,7 @@ final class WidgetDataStore {
     /// A soft, non-blocking notice from the provider's latest *successful* snapshot (e.g. Claude's
     /// "Re-login for live usage" when the login lacks the `user:profile` scope). `nil` when there's no
     /// warning. After a *failed* refresh the store keeps the last good snapshot (so this warning can
-    /// linger) while setting `providerErrors` — use `headerNotice(for:)` for the rendered triangle so a
+    /// linger) while setting `providerErrors` — use `headerNotice(for:)` in Provider Health so a
     /// current hard error isn't masked by a stale soft warning.
     func warningMessage(for providerID: String) -> String? {
         guard let snapshot = snapshots[providerID] else { return nil }
@@ -2467,7 +2471,7 @@ final class WidgetDataStore {
         return warnings.isEmpty ? nil : warnings.joined(separator: " ")
     }
 
-    /// The provider header's amber-triangle notice: a hard refresh error takes precedence over a stale
+    /// The Provider Health notice: a hard refresh error takes precedence over a stale
     /// soft warning from the last successful snapshot. After a failed refresh the store keeps the last
     /// good snapshot (so `warningMessage` still returns its warning) while `errorMessage` holds the
     /// current failure — the error must win, or a stale "Re-login for live usage" warning would hide a
@@ -2622,7 +2626,31 @@ final class WidgetDataStore {
         return data.hasData ? data : nil
     }
 
-    func dashboardData(for descriptor: WidgetDescriptor, in projection: DashboardProviderSnapshot) -> WidgetData {
+    func claudeDashboardHistorySnapshot(
+        host: ProviderSnapshot?, additionalProviderIDs: [String]
+    ) -> ProviderSnapshot? {
+        guard !additionalProviderIDs.isEmpty else { return nil }
+        let sources = additionalProviderIDs.compactMap { dashboardSnapshot(for: $0).value }
+        let extra = sources.compactMap(\.usageHistory)
+        guard !extra.isEmpty, let base = host ?? sources.first else { return nil }
+        let date = now()
+        let history = UsageHistoryAggregator.combinedCardHistory(
+            [host?.usageHistory].compactMap { $0 } + extra, now: date
+        )
+        return UsageHistorySnapshotRenderer.render(
+            local: base, history: history,
+            descriptor: .init(scope: .machineLocal, estimatedCost: true,
+                              sourceNote: "From the Claude sources shown on this card"),
+            now: date, combined: false
+        )
+    }
+
+    func dashboardData(
+        for descriptor: WidgetDescriptor, in projection: DashboardProviderSnapshot, history: ProviderSnapshot? = nil
+    ) -> WidgetData {
+        if let history, descriptor.isSpendTile || descriptor.historyResource != nil {
+            return data(for: descriptor, from: history)
+        }
         let snapshot = projection.value
         if case .sessionCountdowns = descriptor.sample.trayStyle {
             return data(for: descriptor, from: snapshot)

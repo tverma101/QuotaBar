@@ -10,15 +10,18 @@ import SwiftUI
 /// provider ID, so a segment never changes color mid-animation.
 struct TotalSpendHeroContent<Accessory: View>: View {
     let projection: TotalSpendProjection
+    private let allowsAccountDisclosure: Bool
     private let accessory: Accessory
 
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
+    @State private var expandedFamilies: Set<String> = []
 
     private static var barHeight: CGFloat { 6 }
     private static var gap: CGFloat { 2 }
 
-    init(projection: TotalSpendProjection, @ViewBuilder accessory: () -> Accessory) {
+    init(projection: TotalSpendProjection, allowsAccountDisclosure: Bool = true, @ViewBuilder accessory: () -> Accessory) {
         self.projection = projection
+        self.allowsAccountDisclosure = allowsAccountDisclosure
         self.accessory = accessory()
     }
 
@@ -143,7 +146,10 @@ struct TotalSpendHeroContent<Accessory: View>: View {
     // MARK: - Legend
 
     private var paletteMap: [String: Color] {
-        TotalSpendPalette.palette(for: projection.slices.map(\.provider.id))
+        let ids = projection.slices.map(\.id)
+            + projection.accountsByFamily.values.flatMap { $0.map(\.id) }.sorted()
+        var seen = Set<String>()
+        return TotalSpendPalette.palette(for: ids.filter { seen.insert($0).inserted })
     }
 
     private func color(for providerID: String) -> Color {
@@ -156,12 +162,41 @@ struct TotalSpendHeroContent<Accessory: View>: View {
         let shares = TotalSpendShareBar.shareLabels(for: projection)
         return VStack(alignment: .leading, spacing: density == .compact ? 6 : 8) {
             ForEach(projection.slices) { slice in
-                legendRow(slice, share: shares[slice.provider.id])
+                legendEntries(for: slice, shares: shares)
             }
         }
     }
 
-    private func legendRow(_ slice: TotalSpendProjectedSlice, share: String?) -> some View {
+    @ViewBuilder
+    private func legendEntries(for slice: TotalSpendProjectedSlice, shares: [String: String]) -> some View {
+        if allowsAccountDisclosure, let accounts = projection.accountsByFamily[slice.id] {
+            let expanded = expandedFamilies.contains(slice.id)
+            VStack(alignment: .leading, spacing: density == .compact ? 6 : 8) {
+                Button {
+                    if expanded { expandedFamilies.remove(slice.id) } else { expandedFamilies.insert(slice.id) }
+                } label: {
+                    legendRow(slice, share: shares[slice.id], disclosureExpanded: expanded)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityValue(expanded ? "Accounts expanded" : "Accounts collapsed")
+                if expanded {
+                    ForEach(accounts) { account in
+                        legendRow(account, share: nil)
+                            .padding(.leading, 16)
+                    }
+                }
+            }
+        } else {
+            legendRow(slice, share: shares[slice.id])
+        }
+    }
+
+    private func legendRow(
+        _ slice: TotalSpendProjectedSlice,
+        share: String?,
+        disclosureExpanded: Bool? = nil
+    ) -> some View {
         HStack(spacing: 8) {
             RoundedRectangle(cornerRadius: 2, style: .continuous)
                 .fill(color(for: slice.provider.id))
@@ -171,6 +206,12 @@ struct TotalSpendHeroContent<Accessory: View>: View {
                 font: .system(size: density.supportingPointSize + 0.5),
                 foregroundStyle: AnyShapeStyle(.secondary)
             )
+            if let disclosureExpanded {
+                Image(systemName: disclosureExpanded ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 8, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
             Spacer(minLength: 8)
             // The legend abbreviates (`$7.12K`, `12.4M`); the figure above and its tooltip carry the
             // exact total.
@@ -205,7 +246,7 @@ struct TotalSpendHeroContent<Accessory: View>: View {
 
 extension TotalSpendHeroContent where Accessory == EmptyView {
     init(projection: TotalSpendProjection) {
-        self.init(projection: projection) { EmptyView() }
+        self.init(projection: projection, allowsAccountDisclosure: false) { EmptyView() }
     }
 }
 

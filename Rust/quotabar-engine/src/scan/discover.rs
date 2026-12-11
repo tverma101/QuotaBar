@@ -85,6 +85,10 @@ impl DiscoveredFile {
     pub fn is_zstd(&self) -> bool {
         self.path.extension().is_some_and(|e| e == "zst")
     }
+
+    pub fn is_gzip(&self) -> bool {
+        self.path.extension().is_some_and(|e| e == "gz")
+    }
 }
 
 /// Which file names a walk yields.

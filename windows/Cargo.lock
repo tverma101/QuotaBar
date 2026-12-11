@@ -4394,6 +4394,7 @@ dependencies = [
  "cbc",
  "chrono",
  "fancy-regex",
+ "flate2",
  "memchr",
  "pbkdf2 0.12.2",
  "regex-lite",

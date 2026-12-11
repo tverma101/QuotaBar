@@ -51,6 +51,10 @@ authentication UI; if macOS requires interaction for a write, QuotaBar returns a
 instead of opening a prompt during token persistence. Cursor token rotation sends its SQLite update on
 the child process's standard input; credential values are not passed as subprocess arguments.
 
+Muse Code's local history and timing use its session files. QuotaBar asks the installed Muse CLI for
+subscription limits. Factory Droid's saved login is used only for Factory quota requests, and their
+response bodies are omitted from QuotaBar logs.
+
 ## Google services
 
 Google's Antigravity and Gemini terms do not allow third-party apps to use their Google sign-in,

@@ -23,11 +23,4 @@ extension ProviderSectionView {
             }
         }
     }
-
-    /// A visible error-button retry is aimed at restoring the provider's live status. Publish that
-    /// result as soon as auth/API work finishes, then fold local token history in a separate task so
-    /// the error action isn't held open by accounting work.
-    func retryProvider(_ providerID: String) {
-        Task { await dataStore.retryLiveStatus(for: providerID) }
-    }
 }

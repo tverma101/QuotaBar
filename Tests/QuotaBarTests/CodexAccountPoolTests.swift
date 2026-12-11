@@ -3,6 +3,25 @@ import XCTest
 
 @MainActor
 final class CodexAccountPoolTests: XCTestCase {
+    func testBlockingWeeklyMeterOnlyBlocksSessionBeforeWeeklyReset() {
+        let now = Date(timeIntervalSince1970: 1_000)
+        let reset = Date(timeIntervalSince1970: 2_000)
+        let weekly: MetricLine = .progress(label: "Weekly", used: 100, limit: 100, format: .percent, resetsAt: reset)
+        let account = PooledAccountQuota(id: 1, name: "Fixture", plan: nil, meters: [
+            .progress(label: "Session", used: 20, limit: 100, format: .percent),
+            weekly
+        ], notice: nil)
+
+        XCTAssertEqual(account.blockingWeeklyMeter(for: "Session", now: now), weekly)
+        XCTAssertNil(account.blockingWeeklyMeter(for: "Weekly", now: now))
+        XCTAssertNil(account.blockingWeeklyMeter(for: "Session", now: reset))
+
+        let withoutWeekly = PooledAccountQuota(id: 2, name: "Fixture", plan: nil, meters: [
+            .progress(label: "Session", used: 100, limit: 100, format: .percent)
+        ], notice: nil)
+        XCTAssertNil(withoutWeekly.blockingWeeklyMeter(for: "Session", now: now))
+    }
+
     func testResetCreditsStayScopedToTheirOwnAccountsAndMetricEnablement() {
         let ids = ["codex@work", "codex@personal", "codex@missing"]
         let providers = ids.map { id in

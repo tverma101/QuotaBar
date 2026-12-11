@@ -90,28 +90,24 @@ final class ProviderSectionVisibilityTests: XCTestCase {
         XCTAssertTrue(ProviderSectionVisibility.shouldRender(
             hasVisibleMetric: false,
             hasPlan: true,
-            hasNotice: false,
             isRefreshing: false,
             hasStaleness: false
         ))
         XCTAssertTrue(ProviderSectionVisibility.shouldRender(
             hasVisibleMetric: false,
             hasPlan: false,
-            hasNotice: true,
             isRefreshing: false,
-            hasStaleness: false
+            hasStaleness: true
         ))
         XCTAssertTrue(ProviderSectionVisibility.shouldRender(
             hasVisibleMetric: false,
             hasPlan: false,
-            hasNotice: false,
             isRefreshing: true,
             hasStaleness: false
         ))
         XCTAssertFalse(ProviderSectionVisibility.shouldRender(
             hasVisibleMetric: false,
             hasPlan: false,
-            hasNotice: false,
             isRefreshing: false,
             hasStaleness: false
         ))

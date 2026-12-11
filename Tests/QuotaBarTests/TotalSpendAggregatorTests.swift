@@ -343,6 +343,92 @@ final class TotalSpendAggregatorTests: XCTestCase {
         XCTAssertEqual(tokens.centerValue, 1_000_000, accuracy: 0.0001)
     }
 
+    func testDashboardProjectionGroupsMultiAccountFamiliesWithoutChangingTotal() throws {
+        let codexWork = Provider(id: "codex@work", displayName: "Codex — Work", icon: .providerMark("codex"))
+        let codexThird = Provider(id: "codex@third", displayName: "Codex — Third", icon: .providerMark("codex"))
+        let providers = [codex, codexWork, codexThird, cursor]
+        let snapshots = [
+            "codex": snapshot(codex, lines: [spendLine("Today", dollars: 2, tokens: 100_000_000)]),
+            "codex@work": snapshot(codexWork, lines: [spendLine("Today", dollars: 12, tokens: 300_000_000)]),
+            "codex@third": snapshot(codexThird, lines: [spendLine("Today", dollars: 0, tokens: 100_000_000)]),
+            "cursor": snapshot(cursor, lines: [spendLine("Today", dollars: 10, tokens: 200_000_000)])
+        ]
+        let total = TotalSpendAggregator.total(for: .today, providers: providers, snapshots: snapshots)
+
+        let standardTokens = total.projection(for: .tokens)
+        let groupedTokens = total.dashboardProjection(for: .tokens)
+        XCTAssertEqual(groupedTokens.slices.map(\.id), ["codex", "cursor"])
+        XCTAssertEqual(groupedTokens.slices.first?.provider.displayName, "Codex")
+        XCTAssertEqual(groupedTokens.slices.first?.displayAmount, 500_000_000)
+        XCTAssertEqual(groupedTokens.centerValue, standardTokens.centerValue)
+        XCTAssertEqual(groupedTokens.centerValue, 700_000_000)
+        XCTAssertEqual(Set(groupedTokens.accountsByFamily["codex"]?.map(\.id) ?? []), Set(["codex", "codex@work", "codex@third"]))
+        XCTAssertEqual(TotalSpendShareBar.segments(for: groupedTokens).count, 2)
+        XCTAssertTrue(standardTokens.accountsByFamily.isEmpty)
+        XCTAssertEqual(standardTokens.slices.count, 4)
+
+        let groupedCost = total.dashboardProjection(for: .cost)
+        let familyCost = try XCTUnwrap(groupedCost.slices.first { $0.id == "codex" })
+        XCTAssertEqual(familyCost.displayAmount, 14, accuracy: 0.0001)
+        XCTAssertEqual(groupedCost.centerValue, total.projection(for: .cost).centerValue)
+
+        let standardRate = total.projection(for: .costPerMtok)
+        let groupedRate = total.dashboardProjection(for: .costPerMtok)
+        let familyRate = try XCTUnwrap(groupedRate.slices.first { $0.id == "codex" })
+        XCTAssertEqual(familyRate.displayAmount, 0.028, accuracy: 0.0001)
+        XCTAssertEqual(groupedRate.centerValue, standardRate.centerValue)
+        XCTAssertEqual(groupedRate.centerValue, (24 / 700_000_000) * 1_000_000, accuracy: 0.0001)
+    }
+
+    func testDashboardProjectionCostKeepsLowerBoundFromUnpricedSibling() throws {
+        let codexWork = Provider(id: "codex@work", displayName: "Codex — Work", icon: .providerMark("codex"))
+        let codexThird = Provider(id: "codex@third", displayName: "Codex — Third", icon: .providerMark("codex"))
+        let providers = [codex, codexWork, codexThird]
+        let snapshots = [
+            "codex": snapshot(codex, lines: [spendLine("Today", dollars: 2, tokens: 100_000_000)]),
+            "codex@work": snapshot(codexWork, lines: [spendLine("Today", dollars: 12, tokens: 300_000_000)]),
+            "codex@third": snapshot(codexThird, lines: [spendLine(
+                "Today", dollars: nil, tokens: 100_000_000, unknownModels: ["unpriced"]
+            )])
+        ]
+        let total = TotalSpendAggregator.total(for: .today, providers: providers, snapshots: snapshots)
+
+        let standardCost = total.projection(for: .cost)
+        let groupedCost = total.dashboardProjection(for: .cost)
+        let familyCost = try XCTUnwrap(groupedCost.slices.first { $0.id == "codex" })
+
+        XCTAssertEqual(familyCost.displayAmount, 14, accuracy: 0.0001)
+        XCTAssertTrue(familyCost.displayAmountIsLowerBound)
+        XCTAssertEqual(groupedCost.centerValue, standardCost.centerValue)
+        XCTAssertEqual(groupedCost.centerValueIsLowerBound, standardCost.centerValueIsLowerBound)
+        XCTAssertEqual(Set(groupedCost.accountsByFamily["codex"]?.map(\.id) ?? []), Set(["codex", "codex@work"]))
+    }
+
+    func testDashboardProjectionRateOmitsIneligibleChildrenButKeepsProjectionFlags() throws {
+        let codexWork = Provider(id: "codex@work", displayName: "Codex — Work", icon: .providerMark("codex"))
+        let codexThird = Provider(id: "codex@third", displayName: "Codex — Third", icon: .providerMark("codex"))
+        let providers = [codex, codexWork, codexThird, cursor]
+        let snapshots = [
+            "codex": snapshot(codex, lines: [spendLine("Today", dollars: 2, tokens: 100_000_000)]),
+            "codex@work": snapshot(codexWork, lines: [spendLine(
+                "Today", dollars: 12, tokens: 300_000_000, unknownModels: ["unknown-model"]
+            )]),
+            "codex@third": snapshot(codexThird, lines: [spendLine("Today", dollars: 0, tokens: 100_000_000)]),
+            "cursor": snapshot(cursor, lines: [spendLine("Today", dollars: 10, tokens: 200_000_000)])
+        ]
+        let total = TotalSpendAggregator.total(for: .today, providers: providers, snapshots: snapshots)
+
+        let standardRate = total.projection(for: .costPerMtok)
+        let groupedRate = total.dashboardProjection(for: .costPerMtok)
+
+        XCTAssertEqual(Set(groupedRate.accountsByFamily["codex"]?.map(\.id) ?? []), Set(["codex", "codex@third"]))
+        let familyRate = try XCTUnwrap(groupedRate.slices.first { $0.id == "codex" })
+        XCTAssertEqual(familyRate.displayAmount, 0.01, accuracy: 0.0001)
+        XCTAssertEqual(groupedRate.centerValue, standardRate.centerValue)
+        XCTAssertEqual(groupedRate.hasIncompleteCost, standardRate.hasIncompleteCost)
+        XCTAssertTrue(groupedRate.hasIncompleteCost)
+    }
+
     func testEmptyProjectionWhenNothingQualifies() {
         let total = TotalSpendAggregator.total(for: .today, providers: [claude], snapshots: [:])
         XCTAssertTrue(total.isEmpty)

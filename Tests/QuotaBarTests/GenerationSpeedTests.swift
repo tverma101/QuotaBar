@@ -158,6 +158,15 @@ final class GenerationSpeedTests: XCTestCase {
                 "timestamp": start, "durationMs": 2_000, "responseId": "pi-reply"
             ]]
         ], to: home.appendingPathComponent(".pi/agent/sessions/project/pi.jsonl"))
+        try writeEvents([
+            ["schema_version": 1, "record_type": "event", "payload_type": "runtime.session",
+             "payload_schema_version": 3, "id": "muse-record", "recorded_at": finish * 1_000,
+             "stream": ["kind": "session"],
+             "payload": ["source_run_record_id": "muse-response", "event": [
+                "kind": "model_completed", "model": model, "duration_ms": 2_000,
+                "usage": ["input_tokens": 10_000, "output_tokens": 220]
+             ]]]
+        ], to: home.appendingPathComponent(".local/share/muse/sessions/p/session.jsonl"))
 
         let conversations = home.appendingPathComponent(".gemini/antigravity/conversations")
         try FileManager.default.createDirectory(at: conversations, withIntermediateDirectories: true)
@@ -203,7 +212,8 @@ final class GenerationSpeedTests: XCTestCase {
         let warm = try await scanner.scan(now: now, calendar: calendar)
         XCTAssertEqual(warm.antigravity.databases?.cacheHits, 1)
         let expected: [GenerationSpeedSource: Double] = [
-            .claude: 30, .codex: 40, .antigravity: 50, .freebuff: 80, .opencode: 90, .pi: 70, .zcode: 60,
+            .claude: 30, .codex: 40, .antigravity: 50, .freebuff: 80, .muse: 110,
+            .opencode: 90, .pi: 70, .zcode: 60,
         ]
         for source in GenerationSpeedSource.allCases {
             let reading = report[source]

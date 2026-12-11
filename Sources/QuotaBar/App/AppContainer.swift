@@ -527,8 +527,10 @@ final class AppContainer {
                 CodexRouterLedgerWatcher.didChangeNotification,
                 BackgroundRefreshTrigger.didChangeNotification,
                 HistoryScanQueue.localChange,
+                MuseHistoryWatcher.didChangeNotification,
             ])
             let scanQueue = HistoryScanQueue()
+            let museWatcher = MuseHistoryWatcher()
             let queueObserver = HistoryScanQueue.observeChanges()
             defer { DistributedNotificationCenter.default().removeObserver(queueObserver) }
             do { try scanQueue.recoverInterrupted() }
@@ -560,9 +562,11 @@ final class AppContainer {
             backgroundTrigger.start()
             // Watch the router ledger and coalesce visible spend updates into an admitted narrow fold.
             ledgerWatcher.setEnabled(automaticHistoryEnabled && dataStore.hasEnabledProviderFamily("codex"))
+            museWatcher.setEnabled(automaticHistoryEnabled && dataStore.hasEnabledProviderFamily("muse"))
             defer {
                 backgroundTrigger.stop()
                 ledgerWatcher.stop()
+                museWatcher.setEnabled(false)
             }
             var isFirstPass = true
             /// `.localAccounting` wakes do not reset this deadline. The ledger watcher
@@ -619,10 +623,12 @@ final class AppContainer {
                 dataStore.setScheduledQuotaInterval(quotaRefreshInterval)
                 let syncEnabled = isICloudSyncEnabled()
                 let nowUptime = ProcessInfo.processInfo.systemUptime
-                let nextModeIsAutomatic = currentScanMode() == .automatic
+                let scanMode = currentScanMode()
+                let nextModeIsAutomatic = scanMode == .automatic
                 if nextModeIsAutomatic != automaticHistoryEnabled {
                     automaticHistoryEnabled = nextModeIsAutomatic
                     ledgerWatcher.setEnabled(nextModeIsAutomatic && dataStore.hasEnabledProviderFamily("codex"))
+                    museWatcher.setEnabled(nextModeIsAutomatic && dataStore.hasEnabledProviderFamily("muse"))
                     if !nextModeIsAutomatic {
                         if accountingTaskIsAutomatic { accountingTask?.cancel() }
                         automaticAccounting.dropLedger()
@@ -647,8 +653,10 @@ final class AppContainer {
                 if accountingTask == nil, queuedScanCompletion == nil,
                    nowUptime - (lastQueuedScanUptime ?? -.infinity) >= RefreshSetting.ledgerCollectionInterval {
                     do {
+                        let enabledHistoryIDs = dataStore.enabledHistoryScanProviderIDs
+                        try scanQueue.enqueueRouterArchiveBackfill(enabledHistoryIDs: enabledHistoryIDs, mode: scanMode)
                         let claim = try scanQueue.claim(
-                            availableIDs: dataStore.enabledHistoryScanProviderIDs, now: Date()
+                            availableIDs: enabledHistoryIDs, now: Date(), mode: scanMode
                         )
                         DiagnosticGate.clearFailure("history-scan-queue.claim")
                         if let claim {
@@ -885,7 +893,7 @@ final class AppContainer {
                             for resume in narrowResumes {
                                 await ProviderRefreshContext.$scope.withValue(resume.scope) {
                                     await ProviderRefreshContext.$skipModelCatalogRefresh.withValue(
-                                        resume.scope == .localAccounting
+                                        resume.scope == .localAccounting || resume.providerIDs == ["muse"]
                                     ) {
                                         await ProviderRefreshContext.$accountingCPUThrottleEnabled.withValue(true) {
                                             await dataStore.refreshAll(
@@ -958,11 +966,19 @@ final class AppContainer {
                                 now: Date(), uptime: ProcessInfo.processInfo.systemUptime
                             )
                         }
+                    case MuseHistoryWatcher.didChangeNotification:
+                        guard automaticHistoryEnabled, dataStore.hasEnabledProviderFamily("muse") else { continue }
+                        var group = pendingNarrowResumes[.panelAccounting]
+                            ?? (providerIDs: [], bypassSnapshotCache: false, bypassFailureBackoff: false)
+                        group.providerIDs.insert("muse")
+                        group.bypassSnapshotCache = true
+                        pendingNarrowResumes[.panelAccounting] = group
                     case ProviderEnablementStore.didChangeNotification:
                         // A meter pass covers the changed provider list immediately.
                         // Only keep the CodexRouter vnode sources armed while a Codex card is enabled.
                         let codexEnabled = dataStore.hasEnabledProviderFamily("codex")
                         ledgerWatcher.setEnabled(automaticHistoryEnabled && codexEnabled)
+                        museWatcher.setEnabled(automaticHistoryEnabled && dataStore.hasEnabledProviderFamily("muse"))
                         if !codexEnabled { automaticAccounting.dropLedger() }
                         pendingFullScopePass = true
                     case BackgroundRefreshTrigger.didChangeNotification:

@@ -33,7 +33,11 @@ struct ProviderHealthSettingsSection: View {
         density: DensitySetting, retry: @escaping () -> Void
     ) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack {
+            HStack(spacing: 7) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Theme.notice)
+                    .accessibilityHidden(true)
                 AccountNameText(text: provider.displayName)
                 Spacer(minLength: 8)
                 if refreshing {

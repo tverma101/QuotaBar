@@ -5,6 +5,7 @@ enum GenerationSpeedSource: String, CaseIterable, Identifiable, Sendable {
     case codex = "Codex"
     case antigravity = "Antigravity"
     case freebuff = "Freebuff"
+    case muse = "Muse Code"
     case opencode = "OpenCode"
     case pi = "Pi"
     case zcode = "ZCode"
@@ -17,6 +18,7 @@ enum GenerationSpeedSource: String, CaseIterable, Identifiable, Sendable {
         case .codex: "Timed from Codex’s recorded reasoning and message spans, through the usage record when a response ends in a tool call."
         case .antigravity: "Timed from step creation to the end of generation."
         case .freebuff: "Timed from start to finish of each auto-run manager call, including reading its prompt. Chat turns record no timing."
+        case .muse: "Timed using Muse Code's recorded model-call duration, not just the streamed output."
         case .opencode: "Timed from first token to the end of the stream, counting reasoning tokens. Prompt reading and tool time are excluded."
         case .pi: "Timed from request start to the finished reply."
         case .zcode: "Timed from first token to completion, so waiting time is excluded."
@@ -30,6 +32,7 @@ enum GenerationSpeedSource: String, CaseIterable, Identifiable, Sendable {
         case .codex: "codex"
         case .antigravity: "antigravity"
         case .freebuff: "freebuff"
+        case .muse: "muse"
         case .opencode: "opencode"
         case .zcode: "zai"
         case .pi: nil
@@ -260,7 +263,7 @@ struct GenerationSpeedReport: Sendable, Decodable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case customProviders, customUnavailable, claude, codex, antigravity, freebuff, opencode, pi, zcode
+        case customProviders, customUnavailable, claude, codex, antigravity, freebuff, muse, opencode, pi, zcode
     }
 
     var customProviders: [CustomProvider] = []
@@ -270,6 +273,7 @@ struct GenerationSpeedReport: Sendable, Decodable {
     var codex = GenerationSpeedReading()
     var antigravity = GenerationSpeedReading()
     var freebuff = GenerationSpeedReading()
+    var muse = GenerationSpeedReading()
     var opencode = GenerationSpeedReading()
     var pi = GenerationSpeedReading()
     var zcode = GenerationSpeedReading()
@@ -292,6 +296,7 @@ struct GenerationSpeedReport: Sendable, Decodable {
         case .codex: codex
         case .antigravity: antigravity
         case .freebuff: freebuff
+        case .muse: muse
         case .opencode: opencode
         case .pi: pi
         case .zcode: zcode

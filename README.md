@@ -51,9 +51,11 @@ On Windows, follow the [Windows build and setup guide](windows/README.md).
 - **[Copilot](docs/providers/copilot.md)** — AI credits, extra usage, organization billing, chat and completions
 - **[Grok Build](docs/providers/cursor.md)** — credits, total usage, Grok Bot, model breakdowns, requests, on-demand, per-day spend
 - **[Devin](docs/providers/devin.md)** — weekly and daily quota, extra usage balance
+- **[Factory Droid](docs/providers/factory.md)** — subscription limits on macOS
 - **[Freebuff](docs/providers/freebuff.md)** — Daily Hours, Hours Balance, active sessions, and measured token and spend history
 - **[Grok](docs/providers/grok.md)** — weekly shared pool, pay-as-you-go, local daily spend
 - **[Hermes](docs/providers/hermes.md)** — session and weekly quota, local daily spend
+- **[Muse Code](docs/providers/muse.md)** — local token history and subscription limits on macOS
 - **[OpenCode](docs/providers/opencode.md)** — Go session/weekly/monthly caps, Zen spend, local daily spend
 - **[OpenRouter](docs/providers/openrouter.md)** — credit balance, daily/weekly/monthly spend (API key)
 - **[Z.ai](docs/providers/zai.md)** — session, weekly, web-search quotas (GLM Coding Plan, API key)

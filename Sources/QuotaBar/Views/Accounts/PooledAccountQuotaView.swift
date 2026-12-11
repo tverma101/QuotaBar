@@ -19,6 +19,7 @@ struct PooledAccountQuotaView: View {
     var windows: [Window] = Self.codexWindows
     var iconID = "codex"
     @Binding var isExpanded: Bool
+    @State private var selectedResetProviderID: String?
     let displayMode: WidgetDisplayMode
     let resetDisplayMode: ResetDisplayMode
 
@@ -28,15 +29,7 @@ struct PooledAccountQuotaView: View {
                 ForEach(windows, id: \.self) { window in
                     windowSection(window)
                 }
-                ForEach(accounts) { account in
-                    if let providerID = account.providerID, let data = account.resetCredits {
-                        VStack(alignment: .leading, spacing: 0) {
-                            AccountNameText(text: "Codex — \(account.name)", font: .caption)
-                                .padding(.leading, WidgetRowView.horizontalInset)
-                            WidgetRowView(data: data, providerID: providerID)
-                        }
-                    }
-                }
+                resetCreditsStrip
                 ForEach(accounts.filter { $0.notice != nil }) { account in
                     if let providerID = account.reauthProviderID, let notice = account.notice {
                         CodexSignInRow(providerID: providerID, accountName: account.name, notice: notice,
@@ -62,18 +55,87 @@ struct PooledAccountQuotaView: View {
         .accessibilityIdentifier("pooled-account-quotas")
     }
 
+    @ViewBuilder
+    private var resetCreditsStrip: some View {
+        let creditAccounts = accounts.filter { $0.providerID != nil && $0.resetCredits?.hasData == true }
+        if !creditAccounts.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Text("Resets").microLabel()
+                    ViewThatFits(in: .horizontal) {
+                        resetButtons(creditAccounts)
+                            .fixedSize(horizontal: true, vertical: false)
+                        ScrollView(.horizontal) { resetButtons(creditAccounts) }
+                            .scrollIndicators(.never)
+                    }
+                    Spacer(minLength: 0)
+                }
+                if let selectedResetProviderID,
+                   let selected = creditAccounts.first(where: { $0.providerID == selectedResetProviderID }),
+                   let providerID = selected.providerID, let data = selected.resetCredits {
+                    WidgetRowView(data: data, providerID: providerID, presentation: .resetDetail)
+                        .id(providerID)
+                        .accessibilityIdentifier("codex-reset-details")
+                }
+            }
+            .onChange(of: creditAccounts.compactMap(\.providerID)) { _, ids in
+                if let selectedResetProviderID, !ids.contains(selectedResetProviderID) {
+                    self.selectedResetProviderID = nil
+                }
+            }
+        }
+    }
+
+    private func resetButtons(_ accounts: [PooledAccountQuota]) -> some View {
+        HStack(spacing: 4) {
+            ForEach(accounts) { account in
+                if let providerID = account.providerID, let data = account.resetCredits {
+                    let selected = selectedResetProviderID == providerID
+                    Button {
+                        selectedResetProviderID = selected ? nil : providerID
+                    } label: {
+                        HStack(spacing: 4) {
+                            PooledQuotaChip(number: account.id,
+                                            color: PooledQuotaWindowSection.color(forAccountNumber: account.id))
+                            Text(String(data.resetCreditCount))
+                                .font(.caption.monospacedDigit().weight(.medium))
+                                .foregroundStyle(data.resetCreditCount == 0 ? Color.secondary : Color.primary)
+                            if let severity = data.expirySeverity() {
+                                Circle().fill(Theme.meterFill(severity)).frame(width: 5, height: 5)
+                            }
+                        }
+                        .padding(.horizontal, 4)
+                        .frame(minHeight: 22)
+                        .contentShape(Rectangle())
+                        .background(Color.secondary.opacity(selected ? 0.22 : 0.10), in: RoundedRectangle(cornerRadius: 4))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Account \(account.id): \(data.resetCreditCount) reset credits available")
+                    .accessibilityValue(selected ? "Details open" : "Details closed")
+                }
+            }
+        }
+    }
+
     private func entries(for meterLabel: String) -> [PooledQuotaEntry] {
         accounts.compactMap { account in
             guard let meter = account.meters.first(where: { $0.label == meterLabel }),
                   case .progress(_, let used, let limit, .percent, let resetsAt, _, _, _) = meter, limit > 0
             else { return nil }
+            var weeklyBlockText: String?
+            if iconID == "codex",
+               case .progress(_, _, _, _, let weeklyReset, _, _, _)? = account.blockingWeeklyMeter(for: meterLabel) {
+                let reset = weeklyReset.flatMap { Formatters.deadlineLabel("Resets", at: $0, mode: resetDisplayMode) }
+                weeklyBlockText = reset.map { "Weekly limit reached · \($0)" } ?? "Weekly limit reached"
+            }
             let data = WidgetData(title: meterLabel, icon: .providerMark(iconID), kind: .percent,
                                   showsFractionalPercentAtEdges: true, used: used, limit: limit,
                                   displayMode: displayMode, resetDisplayMode: resetDisplayMode,
                                   resetsAt: resetsAt, sessionStartSignal: nil)
             return PooledQuotaEntry(id: account.id, number: account.id, name: account.name,
                                     color: PooledQuotaWindowSection.color(forAccountNumber: account.id), data: data,
-                                    remainingFraction: 1 - min(max(used / limit, 0), 1))
+                                    remainingFraction: 1 - min(max(used / limit, 0), 1),
+                                    weeklyBlockText: weeklyBlockText)
         }
     }
 

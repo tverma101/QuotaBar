@@ -80,7 +80,8 @@ enum ShareCardRenderer {
         group: ProviderGroup,
         dataStore: WidgetDataStore,
         layout: LayoutStore,
-        appearance: ColorScheme
+        appearance: ColorScheme,
+        history: ProviderSnapshot? = nil
     ) -> Bool {
         let isExpanded = layout.isProviderExpanded(group.provider.id)
         // Apply the same `hidesWhenEmpty` filter the dashboard applies, so the export matches what the
@@ -90,12 +91,15 @@ enum ShareCardRenderer {
         // Same predicate the dashboard uses, via the same `showsRow` rule.
         let data = { (widget: PlacedWidget) -> WidgetData? in
             guard let descriptor = layout.descriptor(for: widget) else { return nil }
+            if let history, descriptor.isSpendTile || descriptor.historyResource != nil {
+                return dataStore.dashboardData(
+                    for: descriptor, in: dataStore.dashboardSnapshot(for: descriptor.providerID), history: history
+                )
+            }
             return dataStore.widgetDataByDescriptorID[descriptor.id] ?? dataStore.data(for: descriptor)
         }
         let kept = group.visibleRows {
-            guard let descriptor = layout.descriptor(for: $0) else { return false }
-            let widgetData = dataStore.widgetDataByDescriptorID[descriptor.id]
-                ?? dataStore.data(for: descriptor)
+            guard let descriptor = layout.descriptor(for: $0), let widgetData = data($0) else { return false }
             return ProviderSectionVisibility.shouldRenderMetricRow(
                 providerID: descriptor.providerID,
                 descriptorID: descriptor.id,

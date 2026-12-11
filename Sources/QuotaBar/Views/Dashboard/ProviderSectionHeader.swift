@@ -2,17 +2,14 @@ import SwiftUI
 
 /// Shared provider section header used by the dashboard and its lifted provider-reorder preview.
 /// The provider mark and name lead, followed by the optional plan badge. Dashboard callers supply a
-/// screenshot-copy action, revealed at the trailing edge while the header is hovered. Callers can also
-/// supply an optional `warning` — the latest refresh error, rendered as a small amber
-/// triangle beside the name whose hover tooltip carries the message (e.g. "Not logged in. Run `codex`
-/// to authenticate."). The
+/// screenshot-copy action, revealed at the trailing edge while the header is hovered. The
 /// optional `staleness` is the dashboard-only hint that the values shown are an aged snapshot still
 /// revalidating: a short "Outdated" tag whose hover tooltip carries the precise age ("Last updated 3h
 /// 12m ago"), so fossilized plan/limits never pass for current data.
 struct ProviderSectionHeader: View {
     let provider: Provider
     var plan: String?
-    var warning: String?
+    var statusLabel: String? = nil
     /// Whether this provider's refresh is currently in flight — drives the small spinner beside the name
     /// so the section shows live feedback while values are being fetched (instead of silently sitting on
     /// the previous, possibly stale, numbers).
@@ -25,9 +22,6 @@ struct ProviderSectionHeader: View {
     /// row type and is unaffected by this header.
     var cardIsHovered = false
     var onCopyScreenshot: (() -> Bool)?
-    /// A direct retry for a provider with a hard refresh error. Keep the recovery action next to its
-    /// warning instead of requiring the user to discover the footer countdown or a context menu.
-    var onRefresh: (() -> Void)?
 
     /// Header type and icon track the density setting like the rows do, so Compact shrinks the
     /// whole section anatomy — not just the rows under it.
@@ -37,36 +31,25 @@ struct ProviderSectionHeader: View {
     @Environment(\.popoverIsVisible) private var popoverIsVisible
     @State private var isHovered = false
 
-    var statusPresentation: ProviderHeaderStatusPresentation {
-        ProviderHeaderStatusPresentation(
-            refreshing: refreshing,
-            hasWarning: warning != nil,
-            hasRetry: onRefresh != nil
-        )
-    }
-
     init(
         provider: Provider,
         plan: String? = nil,
-        warning: String? = nil,
+        statusLabel: String? = nil,
         refreshing: Bool = false,
         staleness: StalenessHint? = nil,
         cardIsHovered: Bool = false,
-        onCopyScreenshot: (() -> Bool)? = nil,
-        onRefresh: (() -> Void)? = nil
+        onCopyScreenshot: (() -> Bool)? = nil
     ) {
         self.provider = provider
         self.plan = plan
-        self.warning = warning
+        self.statusLabel = statusLabel
         self.refreshing = refreshing
         self.staleness = staleness
         self.cardIsHovered = cardIsHovered
         self.onCopyScreenshot = onCopyScreenshot
-        self.onRefresh = onRefresh
     }
 
     var body: some View {
-        let status = statusPresentation
         HStack(spacing: 7) {
             // The provider mark replaces the dashboard's visual drag grip. Reordering still belongs
             // to the whole header at the caller, so the logo itself stays presentational.
@@ -89,6 +72,13 @@ struct ProviderSectionHeader: View {
                     ProviderPlanBadge(plan: plan)
                         .layoutPriority(1)
                 }
+                if let statusLabel {
+                    Text(statusLabel)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
                 // Tertiary, below the plan in hierarchy: outdated content, not something the user acts on.
                 // Short by design ("Outdated") so it never pushes the plan name onto a second line — the
                 // precise age rides in the hover tooltip. Hidden while a refresh is in flight: the spinner
@@ -103,24 +93,7 @@ struct ProviderSectionHeader: View {
                         .hoverTooltip(staleness.tooltip)
                 }
             }
-            if status.showsWarning, let warning {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Theme.notice)
-                    .hoverTooltip(warning)
-                    .accessibilityLabel(warning)
-            }
-            if status.showsRetry, let onRefresh {
-                Button(action: onRefresh) {
-                    Label("Refresh", systemImage: "arrow.clockwise")
-                        .font(.caption2.weight(.medium))
-                }
-                .buttonStyle(.borderless)
-                .fixedSize()
-                .accessibilityLabel("Refresh \(provider.displayName)")
-                .accessibilityHint("Retries this provider. If macOS asks for Keychain access, allow it.")
-            }
-            if status.showsSpinner {
+            if refreshing {
                 MotionAwareProgressView(controlSize: .mini)
                     .accessibilityLabel("Refreshing")
             }
@@ -139,18 +112,6 @@ struct ProviderSectionHeader: View {
         .onChange(of: popoverIsVisible) { _, shown in
             if !shown { isHovered = false }
         }
-    }
-}
-
-struct ProviderHeaderStatusPresentation: Equatable {
-    let showsWarning: Bool
-    let showsRetry: Bool
-    let showsSpinner: Bool
-
-    init(refreshing: Bool, hasWarning: Bool, hasRetry: Bool) {
-        showsWarning = hasWarning
-        showsRetry = hasWarning && hasRetry
-        showsSpinner = refreshing
     }
 }
 

@@ -256,7 +256,7 @@ enum ProviderCatalog {
                     "gatewayClaude": enabled.contains(.claude),
                     "gatewayCodex": enabled.contains(.codex),
                     "gatewayHermes": enabled.contains(.hermes),
-                    "gatewayMuse": enabled.contains(.muse)
+                    "gatewayMuse": false
                 ]
                 if enabled.contains(.claude) {
                     values["claudeRoots"] = openCodeClaudeRoots().map(\.path)
@@ -283,8 +283,9 @@ enum ProviderCatalog {
                    ) {
                     values["hermesStateDB"] = hermes
                 }
-                if enabled.contains(.muse) {
-                    values["museRoots"] = [OpenCodeUsageScanner.museSessionsRoot().path]
+                if enabled.contains(.muse), let bridge = MuseLocalHistory.bridgeRoot(environment: openUsageEnvironment) {
+                    values["gatewayMuse"] = true
+                    values["museRoots"] = [bridge.path]
                 }
                 if enabled.contains(.codex) {
                     values["routerLedgerPaths"] = OpenCodeUsageScanner.configuredRouterLedgerPaths(
@@ -334,11 +335,13 @@ enum ProviderCatalog {
             RustAntigravityProvider(),
             CopilotProvider(),
             DevinProvider(),
+            FactoryProvider(auth: FactoryAuthStore(environment: openUsageEnvironment)),
             FreebuffProvider(authStore: FreebuffAuthStore(environment: openUsageEnvironment),
                              customQuotaTransport: FreebuffCustomQuotaTransport(store: customProviderQuotas),
                              defaults: defaults),
             GrokProvider(),
             HermesProvider(),
+            MuseProvider(command: MuseUsageCommand(environment: openUsageEnvironment)),
             openCode,
             OpenRouterProvider(),
             ZAIProvider()

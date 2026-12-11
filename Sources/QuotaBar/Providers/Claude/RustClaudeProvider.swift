@@ -30,6 +30,8 @@ final class ClaudeProvider: ProviderRuntime {
         self.engineConfig = engineConfig.isEmpty ? nil : EngineProviderConfig(engineConfig)
     }
 
+    var isHistoryOnly: Bool { engineConfig?.values["historyOnly"] as? Bool == true }
+
     var widgetDescriptors: [WidgetDescriptor] {
         let history = [WidgetDescriptor.usageTrend(provider: provider)
             .exportingHistory(
@@ -37,7 +39,7 @@ final class ClaudeProvider: ProviderRuntime {
                 estimatedCost: true,
                 sourceNote: "From your Claude usage history"
             )] + WidgetDescriptor.spendTiles(provider: provider)
-        if engineConfig?.values["historyOnly"] as? Bool == true { return history }
+        if isHistoryOnly { return history }
         return [
             .percent(id: "\(provider.id).session", provider: provider, title: "Session", sessionStartSignal: .missingResetDate)
                 .exportingLimit("session", unit: "percent"),
