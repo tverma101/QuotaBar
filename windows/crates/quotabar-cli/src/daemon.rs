@@ -14,8 +14,40 @@ use std::time::{Duration, Instant};
 
 use crate::tui::view_model::NormalizedMetricsMapper;
 
+fn daemon_lock_path(app_data: &Path) -> PathBuf {
+    app_data.join("quotabar-cli-daemon.lock")
+}
+
+/// Take the daemon's single-instance lock. The returned `File` must be
+/// held for the daemon's lifetime; the OS releases it when the handle
+/// closes (process exit included), so no stale pidfile can wedge it.
+fn acquire_daemon_lock(path: &Path) -> Result<std::fs::File> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("create_dir_all {:?}", parent))?;
+    }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .open(path)
+        .with_context(|| format!("open daemon lock {:?}", path))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            anyhow::bail!(
+                "quotabar-cli daemon is already running (lock: {}). Stop the existing daemon first.",
+                path.display()
+            )
+        }
+        Err(std::fs::TryLockError::Error(e)) => {
+            Err(e).with_context(|| format!("lock daemon lock {:?}", path))
+        }
+    }
+}
+
 /// Forwarded to the detached child process.
 pub struct SpawnArgs {
+    pub app_data: PathBuf,
     pub interval_sec: u64,
     pub threshold_percent: f64,
     pub cooldown_sec: u64,
@@ -37,6 +69,11 @@ pub struct RunArgs {
 }
 
 pub fn spawn_detached(args: SpawnArgs) -> Result<()> {
+    // Refuse up front when a daemon already holds the lock, instead of
+    // spawning a second child that exits silently with output discarded.
+    // The child re-acquires the lock in `run` for its actual lifetime;
+    // this probe only closes the common double-invocation case.
+    drop(acquire_daemon_lock(&daemon_lock_path(&args.app_data))?);
     let exe = std::env::current_exe().context("resolve current executable")?;
     let mut cmd = Command::new(exe);
     cmd.arg("daemon").arg("--child");
@@ -97,6 +134,8 @@ pub fn run(args: RunArgs) -> Result<()> {
     if selected.is_empty() {
         anyhow::bail!("No plugins to watch.");
     }
+
+    let _daemon_lock = acquire_daemon_lock(&daemon_lock_path(&args.app_data))?;
 
     if args.foreground {
         eprintln!(
@@ -174,6 +213,32 @@ pub fn run(args: RunArgs) -> Result<()> {
         )?;
 
         std::thread::sleep(sleep);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn daemon_lock_excludes_second_holder_and_releases_on_drop() {
+        let dir = std::env::temp_dir().join(format!(
+            "quotabar-daemon-lock-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("daemon.lock");
+        let first = acquire_daemon_lock(&path).expect("first holder acquires");
+        let second = acquire_daemon_lock(&path);
+        assert!(second.is_err(), "second holder must be refused while the lock is held");
+        drop(first);
+        let third = acquire_daemon_lock(&path).expect("lock releases on drop");
+        drop(third);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

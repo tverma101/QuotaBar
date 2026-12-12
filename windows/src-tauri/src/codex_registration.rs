@@ -48,14 +48,32 @@ fn register(app_data: &Path, home: CodexHome, label: String) -> Result<Registere
     Ok(RegisteredCodexAccount { instance_id, label })
 }
 
+/// Windows installs (npm, Scoop shims) often expose `codex.cmd`/`codex.bat`
+/// with no `codex.exe` on PATH; accept all three spellings there.
+#[cfg(windows)]
+const CODEX_EXECUTABLE_NAMES: [&str; 3] = ["codex.exe", "codex.cmd", "codex.bat"];
+#[cfg(not(windows))]
+const CODEX_EXECUTABLE_NAMES: [&str; 1] = ["codex"];
+
+fn find_codex_in_dirs(dirs: &[PathBuf], names: &[&str]) -> Option<PathBuf> {
+    dirs.iter().find_map(|directory| {
+        names
+            .iter()
+            .map(|name| directory.join(name))
+            .find(|file| file.is_file())
+    })
+}
+
 fn codex_executable() -> Option<PathBuf> {
-    let name = if cfg!(windows) { "codex.exe" } else { "codex" };
     let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).filter(|directory| directory.is_absolute())
-        .map(|directory| directory.join(name)).find(|file| file.is_file())
+    let dirs: Vec<PathBuf> = std::env::split_paths(&path)
+        .filter(|directory| directory.is_absolute())
+        .collect();
+    find_codex_in_dirs(&dirs, &CODEX_EXECUTABLE_NAMES)
 }
 
 fn login_command(executable: &Path, home: &Path) -> Command {
+    // `Command` starts .cmd/.bat shims through cmd.exe and quotes their path safely.
     let mut command = Command::new(executable);
     command.arg("login")
         .env("CODEX_HOME", home)
@@ -67,6 +85,21 @@ fn login_command(executable: &Path, home: &Path) -> Command {
         command.creation_flags(0x08000000);
     }
     command
+}
+
+/// A .cmd shim runs as cmd.exe with the real CLI as its child, so Windows stops the whole tree.
+fn stop_sign_in(child: &mut std::process::Child) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = Command::new("taskkill.exe")
+            .args(["/PID", &child.id().to_string(), "/T", "/F"])
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+            .creation_flags(0x08000000)
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 struct SignInGuard;
@@ -98,16 +131,14 @@ fn run_sign_in(app_data: PathBuf, label: String) -> Result<RegisteredCodexAccoun
     let deadline = Instant::now() + Duration::from_secs(15 * 60);
     loop {
         if cancel.load(Ordering::Acquire) || Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
+            stop_sign_in(&mut child);
             return Err("Codex sign-in was cancelled or timed out. No account was added.".into());
         }
         match child.try_wait() {
             Ok(Some(_)) => break,
             Ok(None) => std::thread::sleep(Duration::from_millis(250)),
             Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                stop_sign_in(&mut child);
                 return Err("Codex sign-in did not complete. No account was added.".into());
             }
         }
@@ -155,6 +186,58 @@ pub(crate) async fn register_codex_home(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_cmd_shim_in_path_dirs() {
+        let dir = std::env::temp_dir().join(format!("quotabar-codex-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let shim = dir.join("codex.cmd");
+        std::fs::write(&shim, "@echo off\r\n").expect("write shim");
+        let found = find_codex_in_dirs(std::slice::from_ref(&dir), &["codex.exe", "codex.cmd", "codex.bat"]);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(found, Some(shim));
+    }
+
+    /// npm installs under paths such as `C:\Program Files (x86)\nodejs`; cmd.exe treats the
+    /// parentheses specially unless the path is quoted the way `Command` does it.
+    #[cfg(windows)]
+    #[test]
+    fn runs_a_cmd_shim_from_a_path_with_spaces_and_parentheses() {
+        let dir = std::env::temp_dir().join(format!("quotabar codex (x86) & test {}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let shim = dir.join("codex.cmd");
+        std::fs::write(&shim, "@echo off\r\n> \"%CODEX_HOME%\\ran.txt\" echo %1\r\n").expect("write shim");
+        let status = login_command(&shim, &dir).status().expect("shim starts");
+        let ran = std::fs::read_to_string(dir.join("ran.txt")).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(status.success());
+        assert_eq!(ran.trim(), "login");
+    }
+
+    /// Killing only cmd.exe would leave the real Codex login running behind a cancelled sign-in.
+    #[cfg(windows)]
+    #[test]
+    fn stopping_a_cmd_shim_stops_the_program_it_started() {
+        let dir = std::env::temp_dir().join(format!("quotabar-codex-stop-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let shim = dir.join("codex.cmd");
+        std::fs::write(
+            &shim,
+            "@echo off\r\npowershell.exe -NoProfile -Command \"Set-Content started.txt 1; Start-Sleep 6; Set-Content survived.txt 1\"\r\n",
+        )
+        .expect("write shim");
+        let mut child = login_command(&shim, &dir).spawn().expect("shim starts");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !dir.join("started.txt").exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(dir.join("started.txt").exists());
+        stop_sign_in(&mut child);
+        std::thread::sleep(Duration::from_secs(8));
+        let survived = dir.join("survived.txt").exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!survived);
+    }
 
     #[test]
     fn launch_uses_official_browser_login_in_isolated_home() {

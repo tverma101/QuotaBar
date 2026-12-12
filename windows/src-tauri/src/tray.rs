@@ -20,6 +20,8 @@ use crate::panel::toggle_panel;
 
 #[cfg(target_os = "macos")]
 use crate::panel::get_or_init_panel;
+#[cfg(target_os = "macos")]
+use tauri_nspanel::ManagerExt;
 
 #[cfg(target_os = "linux")]
 pub struct TrayMenuItems {

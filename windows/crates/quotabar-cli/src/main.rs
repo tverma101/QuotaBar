@@ -414,6 +414,7 @@ fn sort_list_rows_by_id(rows: &mut Vec<ListUsageRow>) {
                     );
                 }
                 daemon::spawn_detached(daemon::SpawnArgs {
+                    app_data: app_data.clone(),
                     interval_sec,
                     threshold_percent,
                     cooldown_sec,

@@ -354,6 +354,13 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn expand_tilde_handles_windows_separator() {
+        let home = dirs::home_dir().expect("home dir");
+        assert_eq!(expand_tilde(r"~\.claude"), home.join(".claude"));
+        assert_eq!(expand_tilde("~"), home);
+    }
+
+    #[test]
     fn usage_file_cache_reuses_unchanged_parse_and_reparses_changed_files() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("usage.jsonl");
@@ -625,7 +632,10 @@ pub fn expand_tilde(path: &str) -> std::path::PathBuf {
     if trimmed == "~" {
         return dirs::home_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
     }
-    if let Some(rest) = trimmed.strip_prefix("~/") {
+    if let Some(rest) = trimmed
+        .strip_prefix("~/")
+        .or_else(|| trimmed.strip_prefix("~\\"))
+    {
         if let Some(home) = dirs::home_dir() {
             return home.join(rest);
         }

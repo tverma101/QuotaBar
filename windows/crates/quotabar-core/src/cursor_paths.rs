@@ -36,7 +36,10 @@ fn expand_home(path: &str) -> PathBuf {
     if trimmed == "~" {
         return dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
     }
-    if let Some(rest) = trimmed.strip_prefix("~/") {
+    if let Some(rest) = trimmed
+        .strip_prefix("~/")
+        .or_else(|| trimmed.strip_prefix("~\\"))
+    {
         if let Some(home) = dirs::home_dir() {
             return home.join(rest);
         }
@@ -148,6 +151,16 @@ fn resolve_cursor_cli_auth_file_in_roots(roots: &[PathBuf]) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expand_home_handles_windows_separator() {
+        let home = dirs::home_dir().expect("home dir");
+        let expanded = expand_home(r"~\AppData\Roaming\Cursor\User\globalStorage\state.vscdb");
+        assert_eq!(
+            expanded,
+            home.join(r"AppData\Roaming\Cursor\User\globalStorage\state.vscdb")
+        );
+    }
 
     #[test]
     fn stable_and_nightly_resolve_to_distinct_linux_paths() {
