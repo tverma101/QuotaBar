@@ -387,9 +387,9 @@ fn read_windows_keyring_password(service: &str, account: Option<&str>) -> Keyrin
                 }
                 Ok(_) => saw_no_entry = true,
                 Err(keyring::Error::NoEntry) => saw_no_entry = true,
-                Err(e) => unavailable_errors.push(format!("go-keyring target {go_target}: {e}")),
+                Err(e) => unavailable_errors.push(format!("go-keyring target {service}: {e}")),
             },
-            Err(e) => unavailable_errors.push(format!("go-keyring target {go_target}: {e}")),
+            Err(e) => unavailable_errors.push(format!("go-keyring target {service}: {e}")),
         }
     }
 
