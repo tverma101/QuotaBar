@@ -2,6 +2,7 @@ use crate::AppState;
 use quotabar_core::codex_accounts::CodexHome;
 use quotabar_core::provider_accounts::{self, ProviderAccount};
 use serde::Serialize;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -48,16 +49,51 @@ fn register(app_data: &Path, home: CodexHome, label: String) -> Result<Registere
     Ok(RegisteredCodexAccount { instance_id, label })
 }
 
+/// Windows installs (npm, Scoop shims) often expose `codex.cmd`/`codex.bat`
+/// with no `codex.exe` on PATH; accept all three spellings there.
+#[cfg(windows)]
+const CODEX_EXECUTABLE_NAMES: [&str; 3] = ["codex.exe", "codex.cmd", "codex.bat"];
+#[cfg(not(windows))]
+const CODEX_EXECUTABLE_NAMES: [&str; 1] = ["codex"];
+
+fn find_codex_in_dirs(dirs: &[PathBuf], names: &[&str]) -> Option<PathBuf> {
+    dirs.iter().find_map(|directory| {
+        names
+            .iter()
+            .map(|name| directory.join(name))
+            .find(|file| file.is_file())
+    })
+}
+
 fn codex_executable() -> Option<PathBuf> {
-    let name = if cfg!(windows) { "codex.exe" } else { "codex" };
     let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).filter(|directory| directory.is_absolute())
-        .map(|directory| directory.join(name)).find(|file| file.is_file())
+    let dirs: Vec<PathBuf> = std::env::split_paths(&path)
+        .filter(|directory| directory.is_absolute())
+        .collect();
+    find_codex_in_dirs(&dirs, &CODEX_EXECUTABLE_NAMES)
+}
+
+/// Batch shims cannot be started by CreateProcess directly; run them
+/// through `cmd /C` so npm-installed Codex works like the terminal does.
+fn login_invocation(executable: &Path) -> (OsString, Vec<OsString>) {
+    let is_batch = executable
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"));
+    if is_batch {
+        (
+            OsString::from("cmd"),
+            vec![OsString::from("/C"), executable.as_os_str().to_os_string()],
+        )
+    } else {
+        (executable.as_os_str().to_os_string(), Vec::new())
+    }
 }
 
 fn login_command(executable: &Path, home: &Path) -> Command {
-    let mut command = Command::new(executable);
-    command.arg("login")
+    let (program, prefix_args) = login_invocation(executable);
+    let mut command = Command::new(program);
+    command.args(prefix_args).arg("login")
         .env("CODEX_HOME", home)
         .current_dir(home)
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
@@ -155,6 +191,28 @@ pub(crate) async fn register_codex_home(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_cmd_shim_in_path_dirs() {
+        let dir = std::env::temp_dir().join(format!("quotabar-codex-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let shim = dir.join("codex.cmd");
+        std::fs::write(&shim, "@echo off\r\n").expect("write shim");
+        let found = find_codex_in_dirs(std::slice::from_ref(&dir), &["codex.exe", "codex.cmd", "codex.bat"]);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(found, Some(shim));
+    }
+
+    #[test]
+    fn batch_shim_launches_through_cmd() {
+        let executable = Path::new(r"C:\Program Files\nodejs\codex.cmd");
+        let command = login_command(executable, Path::new("home"));
+        assert_eq!(command.get_program(), "cmd");
+        assert_eq!(
+            command.get_args().map(|a| a.to_string_lossy().to_string()).collect::<Vec<_>>(),
+            ["/C", r"C:\Program Files\nodejs\codex.cmd", "login"]
+        );
+    }
 
     #[test]
     fn launch_uses_official_browser_login_in_isolated_home() {
