@@ -23,11 +23,12 @@ const OUT_MAX_CHARS: usize = 72_000;
 
 /// Strip common secret patterns from free-form text (best-effort, not cryptographic).
 pub fn redact_sensitive_text(input: &str) -> String {
+    // Lowercase needles; matching is case-insensitive (log lines use both
+    // `Authorization:` and `authorization:`, `Access_Token`, ...).
     let mut s = input.to_string();
     for needle in [
-        "Bearer ",
         "bearer ",
-        "Basic ",
+        "basic ",
         "sk-ant-",
         "sk-proj-",
         "sk-",
@@ -38,24 +39,46 @@ pub fn redact_sensitive_text(input: &str) -> String {
         "session=",
         "refresh_token",
         "access_token",
+        "api_key",
+        "apikey",
+        "password",
+        "secret",
     ] {
         let mut search_from = 0;
-        while let Some(rel_i) = s[search_from..].find(needle) {
+        loop {
+            // Rebuild the lowercase view after every replacement; ASCII
+            // lowercasing preserves byte indices into `s`.
+            let lower = s.to_ascii_lowercase();
+            let Some(rel_i) = lower[search_from..].find(needle) else {
+                break;
+            };
             let i = search_from + rel_i;
             let after_needle = i + needle.len();
-            let rest = &s[after_needle..];
-            let take_bytes: usize = rest
-                .chars()
-                .take_while(|c| c.is_alphanumeric() || *c == '-' || *c == '_' || *c == '.')
-                .map(char::len_utf8)
-                .sum();
-            if take_bytes == 0 || rest[take_bytes..].starts_with("[REDACTED]") {
-                search_from = after_needle + take_bytes;
+            // Skip the separator run between key and value (`=`, `: `, `":"`)
+            // so JSON and `key=value` forms redact the value, not nothing.
+            let bytes = s.as_bytes();
+            let mut tok_start = after_needle;
+            while tok_start < bytes.len()
+                && matches!(bytes[tok_start], b' ' | b'\t' | b'=' | b':' | b'"' | b'\'')
+            {
+                tok_start += 1;
+            }
+            let mut tok_end = tok_start;
+            while tok_end < bytes.len()
+                && (bytes[tok_end].is_ascii_alphanumeric()
+                    || matches!(
+                        bytes[tok_end],
+                        b'-' | b'_' | b'.' | b'/' | b'+' | b'=' | b'%'
+                    ))
+            {
+                tok_end += 1;
+            }
+            if tok_end == tok_start {
+                search_from = after_needle;
                 continue;
             }
-            let end = after_needle + take_bytes;
-            let replacement = format!("{}[REDACTED]", needle);
-            s.replace_range(i..end, &replacement);
+            let replacement = format!("{}[REDACTED]", &s[i..after_needle]);
+            s.replace_range(i..tok_end, &replacement);
             search_from = i + replacement.len();
         }
     }
@@ -307,6 +330,36 @@ mod tests {
         let s = redact_sensitive_text("key sk-proj-abcdefghijklmnopqrstuvwxyz0123456789AB end");
         assert!(s.contains("[REDACTED]"));
         assert!(!s.contains("sk-proj-abc"));
+    }
+
+    #[test]
+    fn redacts_json_and_equals_token_values() {
+        let jwt = [
+            "eyJ",
+            "hbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
+            "eyJzdWIiOiIxMjM0NTY3ODkwIn0",
+            "signaturepart123",
+        ]
+        .join(".");
+        let plain = "tokAbC123xYz9secretvalue";
+        let line = format!(
+            "{{\"access_token\":\"{jwt}\",\"refresh_token\": \"{plain}\"}} access_token={plain} api_key={jwt}"
+        );
+        let s = redact_sensitive_text(&line);
+        assert!(!s.contains(&jwt), "jwt leaked in: {s}");
+        assert!(!s.contains(plain), "plain token leaked in: {s}");
+        assert!(
+            s.contains("[REDACTED]"),
+            "expected redaction marker in: {s}"
+        );
+    }
+
+    #[test]
+    fn redacts_case_variant_token_keys() {
+        let token = "CaseVariantTokenValue123";
+        let line = format!("Access_Token: {token} AUTHORIZATION: Bearer {token}");
+        let s = redact_sensitive_text(&line);
+        assert!(!s.contains(token), "token leaked in: {s}");
     }
 
     #[test]
