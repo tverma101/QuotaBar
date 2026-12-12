@@ -996,7 +996,7 @@ pub(crate) fn resolve_log_file_path(app_handle: &tauri::AppHandle) -> Result<Str
 }
 
 #[tauri::command]
-fn codex_claim_reset_credit(
+async fn codex_claim_reset_credit(
     state: tauri::State<'_, Mutex<AppState>>,
     app_handle: tauri::AppHandle,
     expires_at_iso: String,
@@ -1017,7 +1017,31 @@ fn codex_claim_reset_credit(
             app_handle.package_info().version.to_string(),
         )
     };
+    // The claim runs a plugin action (network + keychain-backed account
+    // load); keep it off the main thread like the other probe commands.
+    tauri::async_runtime::spawn_blocking(move || {
+        run_codex_claim_reset_credit_blocking(
+            plugins,
+            &app_data_dir,
+            &version,
+            &instance_id,
+            expires_at_iso,
+            redeem_request_id,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
 
+fn run_codex_claim_reset_credit_blocking(
+    plugins: Vec<plugin_engine::manifest::LoadedPlugin>,
+    app_data_dir: &PathBuf,
+    version: &str,
+    instance_id: &str,
+    expires_at_iso: String,
+    redeem_request_id: String,
+) -> Result<String, String> {
+    let instance_id = instance_id.to_string();
     let account = provider_accounts::get_account(&app_data_dir, &instance_id)
         .ok()
         .flatten();
