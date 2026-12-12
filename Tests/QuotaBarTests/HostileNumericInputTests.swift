@@ -39,6 +39,14 @@ final class HostileNumericInputTests: XCTestCase {
         XCTAssertEqual(ProviderParse.addingSaturating(0, 0), 0)
     }
 
+    /// Negative overflow saturates downward. Returning the +cap there flipped a huge negative
+    /// delta (Codex scanners sum signed deltas) into a huge positive token total.
+    func testSaturatingAddSurvivesNegativeOverflow() {
+        XCTAssertEqual(ProviderParse.addingSaturating(.min, -1), .min)
+        XCTAssertEqual(ProviderParse.addingSaturating(.min, .min), .min)
+        XCTAssertEqual(ProviderParse.addingSaturating(-2, -3), -5)
+    }
+
     /// `ProviderParse.number` is deliberately permissive and only rejects non-finite values, so it will
     /// hand back `1e30`. The bounded reader is what stands between that and a conversion.
     func testPermissiveNumberStillReturnsTheHostileValue() {

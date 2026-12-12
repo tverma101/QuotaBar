@@ -234,7 +234,7 @@ pub fn scan(
     }
     let since = since_date(days_back, now);
     let maximum_timestamp = now + MAX_FUTURE_SECS;
-    let tile_since = since_date(UsageHistoryWindow::PREVIOUS_DAYS, now);
+    let tile_since = tile_since_date(now);
     let checkpoint = (!database_paths.is_empty())
         .then(|| FoldCheckpoint::new(database_paths, since, tile_since, now))
         .flatten();
@@ -442,6 +442,11 @@ fn fold_native(
         },
         all_anchors_verified,
     ))
+}
+
+/// Start of the 30-day tile window. `since_date` counts today as its first day.
+fn tile_since_date(now: f64) -> f64 {
+    since_date(UsageHistoryWindow::TOTAL_DAYS, now)
 }
 
 fn since_date(days_back: usize, now: f64) -> f64 {
@@ -1492,5 +1497,20 @@ mod tests {
         assert!(Arc::ptr_eq(&rows[0].provider, &rows[1].provider));
         assert_ne!(rows[0].day, rows[2].day);
         assert_ne!(rows[0].provider, rows[2].provider);
+    }
+
+    #[test]
+    fn tile_since_covers_the_oldest_of_the_thirty_tile_days() {
+        // 2026-06-15T12:00:00Z in whatever zone the test host uses; the window start must land
+        // on the local day 29 days before local today (30 calendar days including today).
+        let now = 1_781_524_800.0;
+        let today = crate::accounting::DayZone::Local
+            .local_date(now)
+            .expect("local date");
+        let oldest = today - chrono::Duration::days(UsageHistoryWindow::PREVIOUS_DAYS as i64);
+        assert_eq!(
+            crate::accounting::DayZone::Local.local_date(tile_since_date(now)),
+            Some(oldest)
+        );
     }
 }

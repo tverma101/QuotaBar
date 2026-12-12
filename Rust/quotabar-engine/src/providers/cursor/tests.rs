@@ -721,7 +721,11 @@ fn over_limit_and_negative_percents_are_clamped_to_the_meter_range() {
         0.0,
     )
     .unwrap();
-    for (label, used) in [("Total usage", 100.0), ("Cursor Models", 100.0), ("Other Models", 0.0)] {
+    for (label, used) in [
+        ("Total usage", 100.0),
+        ("Cursor Models", 100.0),
+        ("Other Models", 0.0),
+    ] {
         assert!(
             matches!(
                 mapped.lines.iter().find(|l| l.label() == label),
@@ -744,7 +748,11 @@ fn over_limit_and_negative_percents_are_clamped_to_the_meter_range() {
     .unwrap();
     assert!(matches!(
         team.lines.iter().find(|l| l.label() == "Total usage"),
-        Some(MetricLine::Progress { used: 100.0, limit: 100.0, .. })
+        Some(MetricLine::Progress {
+            used: 100.0,
+            limit: 100.0,
+            ..
+        })
     ));
 
     // The summary mapper clamps its per-model and pooled percents the same way.
@@ -763,17 +771,26 @@ fn over_limit_and_negative_percents_are_clamped_to_the_meter_range() {
     .unwrap();
     assert!(matches!(
         summary.lines.iter().find(|l| l.label() == "Cursor Models"),
-        Some(MetricLine::Progress { used: 100.0, limit: 100.0, format: ProgressFormat::Percent, .. })
+        Some(MetricLine::Progress {
+            used: 100.0,
+            limit: 100.0,
+            format: ProgressFormat::Percent,
+            ..
+        })
     ));
 
     let pooled = summary::map(
-        Some(json!({
-            "membershipType": "pro",
-            "individualUsage": {
-                "plan": { "enabled": true, "limit": 0, "totalPercentUsed": 150 },
-                "onDemand": { "enabled": true, "used": 0, "limit": 25000, "remaining": 25000 }
-            }
-        }).as_object().unwrap()),
+        Some(
+            json!({
+                "membershipType": "pro",
+                "individualUsage": {
+                    "plan": { "enabled": true, "limit": 0, "totalPercentUsed": 150 },
+                    "onDemand": { "enabled": true, "used": 0, "limit": 25000, "remaining": 25000 }
+                }
+            })
+            .as_object()
+            .unwrap(),
+        ),
         None,
         Some("Pro"),
         "unavailable",
@@ -781,7 +798,11 @@ fn over_limit_and_negative_percents_are_clamped_to_the_meter_range() {
     .unwrap();
     assert!(matches!(
         pooled.lines.iter().find(|l| l.label() == "Total usage"),
-        Some(MetricLine::Progress { used: 100.0, limit: 100.0, format: ProgressFormat::Percent, .. })
+        Some(MetricLine::Progress {
+            used: 100.0,
+            limit: 100.0,
+            format: ProgressFormat::Percent,
+            ..
+        })
     ));
 }
-

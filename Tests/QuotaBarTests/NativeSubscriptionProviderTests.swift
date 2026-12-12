@@ -28,6 +28,41 @@ final class NativeSubscriptionProviderTests: XCTestCase {
     }
 
     @MainActor
+    func testMuseUsageCommandClampsOver100Percent() throws {
+        // An exhausted window can report >100% used; that must clamp to a capped meter, not fail
+        // the whole card with an unreadable-response error.
+        let stdout = #"{"schemaVersion":1,"allowance":{"tier":"Pro","window":{"usedPercent":120,"resetsAtMs":2000000},"weekly":{"usedPercent":-5,"resetsAtMs":3000000}},"reason":null}"#
+        let runner = CannedMuseRunner(stdout: stdout)
+        let command = MuseUsageCommand(
+            runner: runner,
+            environment: FakeEnvironment(["PATH": "/fixture", "MUSE_AUTH_PATH": "/fixture/auth.json"]),
+            files: FakeFiles(["/fixture/auth.json": "{}"]),
+            home: "/fixture-home",
+            isExecutable: { $0 == "/fixture/muse" }
+        )
+
+        let lines = try command.usage().quota().lines()
+        XCTAssertEqual(lines.count, 2)
+        assertProgress(lines[0], label: "Session", used: 100, limit: 100)
+        assertProgress(lines[1], label: "Weekly", used: 0, limit: 100)
+    }
+
+    func testMuseLocalHistoryProbeSeesSessionLogs() throws {
+        // refresh() folds local history even without a CLI sign-in, so the Customize probe must
+        // report setup present for a history-only install (hasLocalCredentials mirrors refresh()).
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let history = MuseLocalHistory(environment: FakeEnvironment([:]), home: home)
+        XCTAssertFalse(history.hasLocalHistory())
+
+        let sessionDir = MusePaths.sessionsDirectory(homeDirectory: home)
+            .appendingPathComponent("2026/01/01/session-1")
+        try FileManager.default.createDirectory(at: sessionDir, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: sessionDir.appendingPathComponent("session.jsonl"))
+        XCTAssertTrue(history.hasLocalHistory())
+    }
+
+    @MainActor
     func testMuseUsageCommandMapsNoAllowance() throws {
         let runner = CannedMuseRunner(stdout: #"{"schemaVersion":1,"allowance":null,"reason":"no_allowance","hint":null}"#)
         let command = MuseUsageCommand(
@@ -272,6 +307,28 @@ final class NativeSubscriptionProviderTests: XCTestCase {
         XCTAssertEqual(lines.map(\.label), ["Standard", "Premium"])
         assertProgress(lines[0], label: "Standard", used: 1000, limit: 2000)
         assertProgress(lines[1], label: "Premium", used: 200, limit: 500)
+    }
+
+    @MainActor
+    func testFactoryClampsOver100Percent() async throws {
+        // Same rule as Muse: an over-100% reading clamps to a capped meter instead of failing the
+        // whole card as an unreadable response.
+        let http = RoutingHTTPClient { request in
+            switch (request.method, request.url.path) {
+            case ("GET", "/api/billing/limits"):
+                return HTTPResponse(statusCode: 200, headers: [:], body: Data(#"""
+                {"usesTokenRateLimitsBilling":true,"hasActiveSubscription":true,
+                 "limits":{"standard":{"fiveHour":{"usedPercent":132.5},"weekly":{"usedPercent":40,"unlimited":false}}}}
+                """#.utf8))
+            default:
+                XCTFail("Unexpected request")
+                return HTTPResponse(statusCode: 500, headers: [:], body: Data())
+            }
+        }
+        let lines = try await FactoryUsageClient(http: http).usage(.init(accessToken: "fixture", organizationID: nil))
+        XCTAssertEqual(lines.map(\.label), ["Session", "Weekly"])
+        assertProgress(lines[0], label: "Session", used: 100, limit: 100)
+        assertProgress(lines[1], label: "Weekly", used: 40, limit: 100)
     }
 
     private func assertProgress(_ line: MetricLine, label: String, used: Double, limit: Double,

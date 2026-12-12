@@ -339,7 +339,11 @@ fn user_endpoint_403_rate_limit_is_not_reported_as_access_denied() {
     // endpoint must not tell the user their Copilot license forbids access.
     let dir = tempfile::tempdir().unwrap();
     let apps = dir.path().join("apps.json");
-    std::fs::write(&apps, r#"{ "github.com": { "oauth_token": "gho_editor" } }"#).unwrap();
+    std::fs::write(
+        &apps,
+        r#"{ "github.com": { "oauth_token": "gho_editor" } }"#,
+    )
+    .unwrap();
     let store = CopilotAuthStore {
         editor_apps_path: apps,
         editor_hosts_path: dir.path().join("h.json"),

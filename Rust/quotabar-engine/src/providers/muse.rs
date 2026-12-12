@@ -6,7 +6,7 @@
 
 use super::claude::util::since_date;
 use super::claude::ClaudeEntry;
-use crate::accounting::{adding_saturating, day_key};
+use crate::accounting::day_key;
 use crate::context::CancelToken;
 use crate::host::{self, diagnostic_gate};
 use crate::paths;
@@ -65,7 +65,7 @@ pub struct MuseLineParser;
 impl LineParser for MuseLineParser {
     type Item = MuseEntry;
     type State = ();
-    const LAYOUT: u32 = 4;
+    const LAYOUT: u32 = 5;
 
     fn wants(&self, line: &[u8]) -> bool {
         memchr::memmem::find(line, br#""goal_usage_attribution""#).is_some()
@@ -128,7 +128,7 @@ pub fn parse_line(line: &[u8]) -> Result<Option<MuseEntry>, LineError> {
         .ok_or(LineError("invalid output_tokens"))?;
     let cached = strict_count(quantity.get("cached_tokens"), false)
         .ok_or(LineError("invalid cached_tokens"))?;
-    let reasoning = strict_count(quantity.get("reasoning_tokens"), false)
+    strict_count(quantity.get("reasoning_tokens"), false)
         .ok_or(LineError("invalid reasoning_tokens"))?;
     if cached > input {
         return Err(LineError("cached_tokens exceeds input_tokens"));
@@ -160,7 +160,8 @@ pub fn parse_line(line: &[u8]) -> Result<Option<MuseEntry>, LineError> {
             cache_write_5m: 0,
             cache_write_1h: 0,
             cache_read: cached,
-            output: adding_saturating(output, reasoning),
+            // Output already includes reasoning.
+            output,
             is_fast: false,
         },
         model,
@@ -389,7 +390,8 @@ mod tests {
         let entry = parse_line(line).unwrap().unwrap();
         assert_eq!(entry.tokens.input, 300);
         assert_eq!(entry.tokens.cache_read, 700);
-        assert_eq!(entry.tokens.output, 250);
+        // Reasoning is a detail of output, not extra tokens.
+        assert_eq!(entry.tokens.output, 200);
         assert_eq!(entry.model.as_deref(), Some("muse-spark-1.2-contributor"));
 
         let unreported = br#"{"recorded_at":1780000000000000,"payload":{"event":{"kind":"goal_usage_attribution","record":{"quantity":{"reported":false,"unit":"tokens"}}}}}"#;

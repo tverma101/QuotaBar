@@ -149,9 +149,7 @@ mod tests {
         // fail the rename when the other writer moved the temp first).
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("cache.json");
-        let payloads: Vec<Vec<u8>> = (0..4u8)
-            .map(|byte| vec![b'A' + byte; 256 * 1024])
-            .collect();
+        let payloads: Vec<Vec<u8>> = (0..4u8).map(|byte| vec![b'A' + byte; 256 * 1024]).collect();
         let mut handles = Vec::new();
         for payload in &payloads {
             let path = path.clone();

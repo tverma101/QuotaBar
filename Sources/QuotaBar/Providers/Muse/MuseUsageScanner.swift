@@ -29,7 +29,7 @@ actor MuseUsageScanner {
     private static let sharedScanner = IncrementalJSONLScanner<Entry>(
         retainResidentItems: false,
         logTag: LogTag.plugin("muse"),
-        persistence: JSONLScanCachePersistence(namespace: "muse", schemaVersion: 4)
+        persistence: JSONLScanCachePersistence(namespace: "muse", schemaVersion: 5)
     )
 
     static func flushPersistentCacheWrites() async {
@@ -193,7 +193,7 @@ actor MuseUsageScanner {
         guard let input = tokenCount(quantity["input_tokens"], required: true),
               let output = tokenCount(quantity["output_tokens"], required: true),
               let cached = tokenCount(quantity["cached_tokens"], required: false),
-              let reasoning = tokenCount(quantity["reasoning_tokens"], required: false),
+              tokenCount(quantity["reasoning_tokens"], required: false) != nil,
               cached <= input
         else { return .malformed }
         // Muse attribution is per-step, not incremental — each line already is one billed turn.
@@ -228,10 +228,7 @@ actor MuseUsageScanner {
 
         // Zero-token attributions are bookkeeping placeholders (reported:false filtered above,
         // but reported:true can still be 0-0 on some control steps) — skip them.
-        let total = ProviderParse.addingSaturating(
-            ProviderParse.addingSaturating(input, output),
-            reasoning
-        )
+        let total = ProviderParse.addingSaturating(input, output)
         guard total > 0 else { return .irrelevant }
 
         return .entry(Entry(
@@ -240,7 +237,8 @@ actor MuseUsageScanner {
                 input: uncachedInput,
                 cacheWrite5m: 0,
                 cacheRead: cached,
-                output: ProviderParse.addingSaturating(output, reasoning)
+                // Output already includes reasoning.
+                output: output
             ),
             model: model
         ))

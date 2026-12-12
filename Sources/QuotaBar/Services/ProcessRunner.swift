@@ -72,16 +72,6 @@ extension ProcessRunning {
 }
 
 struct SystemProcessRunner: ProcessRunning {
-    /// Ignore SIGPIPE process-wide (once). A write to a pipe whose reader has exited raises
-    /// SIGPIPE; Darwin delivers it process-wide, so blocking it on the writer thread does not
-    /// protect other threads, and the default disposition would kill this whole app (e.g. a
-    /// child exiting before consuming its stdin payload). Ignored, the write simply fails with
-    /// EPIPE. Children inherit the disposition; their own pipe writes then fail with EPIPE
-    /// instead of dying silently, which their error handling already treats as failure.
-    private static let sigpipeIgnoreInstalled: Void = {
-        signal(SIGPIPE, SIG_IGN)
-        return ()
-    }()
     func run(
         executable: String,
         arguments: [String],
@@ -131,7 +121,6 @@ struct SystemProcessRunner: ProcessRunning {
         timeout: TimeInterval,
         onStdoutLine: (@Sendable (Data) -> Void)?
     ) throws -> ProcessResult {
-        _ = Self.sigpipeIgnoreInstalled
         let process = Process()
         if executable.hasPrefix("/") {
             process.executableURL = URL(fileURLWithPath: executable)
@@ -178,8 +167,8 @@ struct SystemProcessRunner: ProcessRunning {
 
         // Deliver stdin from a background queue, like the drains. Writing it synchronously on
         // this thread blocks until the child consumes a >64KB payload, which bypasses the
-        // deadline/cancellation checks below (and kills this process with SIGPIPE when the
-        // child exits first). The writer owns closing the write handle exactly once; a failed
+        // deadline/cancellation checks below (and raised SIGPIPE when the
+        // child exited first). The writer owns closing the write handle exactly once; a failed
         // write (child exited or closed stdin early) is logged, and the child's own exit
         // status/stderr remain the result.
         let inputDone = DispatchGroup()
@@ -235,11 +224,11 @@ struct SystemProcessRunner: ProcessRunning {
     }
 
     /// Write the full payload, then close the handle exactly once (this writer owns it; nothing
-    /// else may close it or the fd could be recycled under us). Relies on `sigpipeIgnoreInstalled`:
-    /// with SIGPIPE ignored, a child that exits or closes stdin early fails the write with EPIPE
-    /// (caught and logged below) instead of killing this process.
+    /// else may close it or the fd could be recycled under us). `F_SETNOSIGPIPE` makes a write to a
+    /// child that already exited fail with EPIPE, logged below, instead of killing this process.
     private static func writeStandardInput(_ data: Data, to handle: FileHandle) {
         defer { try? handle.close() }
+        _ = fcntl(handle.fileDescriptor, F_SETNOSIGPIPE, 1)
         do {
             try handle.write(contentsOf: data)
         } catch {
