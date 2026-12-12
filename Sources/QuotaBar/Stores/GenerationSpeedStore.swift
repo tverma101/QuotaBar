@@ -12,6 +12,9 @@ final class GenerationSpeedStore {
 
     /// A report younger than this is shown without a new scan when the screen reopens.
     static let freshness: TimeInterval = 20
+    /// Opening the popover reads ahead only past this age. The screen shows that report at once and
+    /// rescans it when it opens, so reading all timing history on every popover open buys nothing.
+    static let readAheadFreshness: TimeInterval = 10 * 60
     /// Set on the first visit; popover opens read ahead only for people who use Token Speed.
     static let visitedKey = "quotabar.tokenSpeed.visited"
 
@@ -31,14 +34,18 @@ final class GenerationSpeedStore {
 
     /// Reads Token Speed in the background for people who have used it. Skipped while the kept
     /// report is fresh or a read is already running.
-    func readAhead(defaults: UserDefaults = .standard, scan: @escaping @MainActor () async throws -> GenerationSpeedReport) {
-        guard defaults.bool(forKey: Self.visitedKey) else { return }
-        prefetch(scan: scan)
+    func readAhead(
+        defaults: UserDefaults = .standard,
+        now: Date = Date(),
+        scan: @escaping @MainActor () async throws -> GenerationSpeedReport
+    ) {
+        guard defaults.bool(forKey: Self.visitedKey), !isFresh(now, within: Self.readAheadFreshness) else { return }
+        prefetch(now: now, scan: scan)
     }
 
-    private func isFresh(_ now: Date) -> Bool {
+    private func isFresh(_ now: Date, within age: TimeInterval = freshness) -> Bool {
         guard !didFail, let report else { return false }
-        return now.timeIntervalSince(report.scannedAt) < Self.freshness
+        return now.timeIntervalSince(report.scannedAt) < age
     }
 
     /// Starts a background scan when the report is stale and none is already running. The screen's

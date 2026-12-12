@@ -68,6 +68,25 @@ final class GenerationSpeedStoreTests: XCTestCase {
         XCTAssertNotNil(stale.report)
     }
 
+    func testReopeningThePopoverKeepsARecentReportWithoutRescanning() async {
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        defaults.set(true, forKey: GenerationSpeedStore.visitedKey)
+        let store = GenerationSpeedStore()
+        let now = Date()
+        await store.load(force: false, now: now) { self.report(scannedAt: now) }
+
+        store.readAhead(defaults: defaults, now: now.addingTimeInterval(GenerationSpeedStore.freshness + 60)) {
+            XCTFail("a popover open rescanned a recent report")
+            return self.report(scannedAt: now)
+        }
+        let read = expectation(description: "an old report is read ahead")
+        store.readAhead(defaults: defaults, now: now.addingTimeInterval(GenerationSpeedStore.readAheadFreshness + 1)) {
+            read.fulfill()
+            return self.report(scannedAt: Date())
+        }
+        await fulfillment(of: [read], timeout: 5)
+    }
+
     func testFreebuffModelDisplayNamesPreserveDistinctKeys() {
         var reading = GenerationSpeedReading()
         reading.models.week = [

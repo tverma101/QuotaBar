@@ -195,8 +195,9 @@ pub fn sessions_directory(home: &Path) -> PathBuf {
     home.join(".local/share/muse/sessions")
 }
 
-/// Discover `session.jsonl` files recursively under `roots`, ignoring `approval-review/` and
-/// `process-owners/`. Failing to read a present directory fails completeness (`Err`).
+/// Discover `session.jsonl` files recursively under `roots`, ignoring the review logs, tool output
+/// and indexes (`.msp-view-*`) Muse keeps beside them: 90% of the entries in a busy tree. Failing to
+/// read a present directory fails completeness (`Err`).
 pub fn discover_session_files(roots: &[PathBuf]) -> std::io::Result<Vec<DiscoveredFile>> {
     let mut files = Vec::new();
     for root in roots {
@@ -221,7 +222,12 @@ pub fn discover_session_files(roots: &[PathBuf]) -> std::io::Result<Vec<Discover
                 };
                 let kind = entry.file_type()?;
                 if kind.is_dir() {
-                    if name_str == "approval-review" || name_str == "process-owners" {
+                    if name_str.starts_with('.')
+                        || matches!(
+                            name_str,
+                            "approval-review" | "process-owners" | "tool-outputs"
+                        )
+                    {
                         continue;
                     }
                     stack.push(entry.path());
@@ -395,12 +401,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join(".local/share/muse/sessions");
         std::fs::create_dir_all(root.join("s1")).unwrap();
-        std::fs::create_dir_all(root.join("approval-review")).unwrap();
-        std::fs::create_dir_all(root.join("process-owners")).unwrap();
+        for excluded in [
+            "approval-review",
+            "process-owners",
+            "s1/tool-outputs",
+            "s1/.msp-view-1",
+        ] {
+            std::fs::create_dir_all(root.join(excluded)).unwrap();
+            std::fs::write(root.join(excluded).join("session.jsonl"), "{}\n").unwrap();
+        }
         std::fs::write(root.join("s1/session.jsonl"), "{}\n").unwrap();
         std::fs::write(root.join("s1/other.jsonl"), "{}\n").unwrap();
-        std::fs::write(root.join("approval-review/session.jsonl"), "{}\n").unwrap();
-        std::fs::write(root.join("process-owners/session.jsonl"), "{}\n").unwrap();
         let found = discover_session_files(&[root]).unwrap();
         assert_eq!(found.len(), 1);
         assert!(found[0].path.ends_with("s1/session.jsonl"));

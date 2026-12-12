@@ -134,14 +134,22 @@ final class FreebuffHostedUsageScannerTests: XCTestCase {
     }
 
     func testMissingCompletedReceiptIsRetriedWithoutChatOrRunMetadataChanging() async throws {
-        try await assertMissingReceiptRetries(for: run(status: "completed"), beforeRetry: 60, retryAt: 5 * 60)
+        var justFinished = run(status: "completed")
+        justFinished["finishedAt"] = OpenUsageISO8601.string(from: now.addingTimeInterval(-60))
+        try await assertMissingReceiptRetries(for: justFinished, beforeRetry: 60, retryAt: 5 * 60)
     }
 
-    func testHistoricalMissingReceiptRetriesDaily() async throws {
+    func testDayOldMissingReceiptRetriesDaily() async throws {
+        var dayOld = run(status: "failed")
+        dayOld["finishedAt"] = OpenUsageISO8601.string(from: now.addingTimeInterval(-24 * 60 * 60))
+        try await assertMissingReceiptRetries(for: dayOld, beforeRetry: 23 * 60 * 60, retryAt: 24 * 60 * 60)
+    }
+
+    func testHistoricalMissingReceiptBacksOffToWeekly() async throws {
         var historicalRun = run(status: "completed")
         historicalRun["createdAt"] = "2026-09-01T10:00:00Z"
         historicalRun["finishedAt"] = "2026-09-01T10:10:00Z"
-        try await assertMissingReceiptRetries(for: historicalRun, beforeRetry: 5 * 60, retryAt: 24 * 60 * 60)
+        try await assertMissingReceiptRetries(for: historicalRun, beforeRetry: 6 * 24 * 60 * 60, retryAt: 7 * 24 * 60 * 60)
     }
 
     private func assertMissingReceiptRetries(
@@ -162,6 +170,8 @@ final class FreebuffHostedUsageScannerTests: XCTestCase {
         let receipts = try await scanner.scan(auth: auth, client: client, now: now.addingTimeInterval(retryAt))
         let eventsAfterRetry = await http.requests.filter { $0.url.path.hasSuffix("/events") }.count
         XCTAssertEqual(eventsAfterRetry, 2, "the scheduled retry should fetch the missing receipt")
+        let runLists = await http.requests.filter { $0.url.path.hasSuffix("/runs") }.count
+        XCTAssertEqual(runLists, 1, "a finished run's retry resumes its events without listing the chat again")
         let totals = try await FreebuffDesktopUsageScanner(databasePaths: { [] }).scan(now: now, hostedReceipts: receipts)
         XCTAssertEqual(totals?.usage.series.daily.first?.totalTokens, 150)
         XCTAssertTrue(totals?.partialDays.isEmpty == true, "an actually measured receipt resolves the unknown coverage")
@@ -302,6 +312,64 @@ final class FreebuffHostedUsageScannerTests: XCTestCase {
         } catch { XCTAssertEqual(error as? FreebuffUsageError, .requestFailed(503)) }
         let cached = try await scanner.cachedReceipts(auth: auth)
         XCTAssertEqual(cached, initial)
+    }
+
+    private func manyChats(_ count: Int) throws -> [String: [HTTPResponse]] {
+        var responses: [String: [HTTPResponse]] = [:]
+        var list: [[String: Any]] = []
+        for index in 0..<count {
+            var item: [String: Any] = run()
+            item["id"] = "run-\(index)"
+            item["chatId"] = "chat-\(index)"
+            list.append(["id": "chat-\(index)", "updatedAt": "a", "latestRun": item])
+            responses[prefix + "chats/chat-\(index)/runs"] = [try page([item])]
+            responses[prefix + "runs/run-\(index)/events"] = [try page([metric(100)], end: "1")]
+        }
+        responses[prefix + "chats"] = [try page(list)]
+        return responses
+    }
+
+    func testUnreadableChatKeepsOtherReceiptsAndOnlyThatChatIsReadAgain() async throws {
+        var responses = try manyChats(10)
+        responses[prefix + "runs/run-0/events"] = [
+            HTTPResponse(statusCode: 404, headers: [:], body: Data()), try page([metric(100)], end: "1")
+        ]
+        let http = HostedHTTP(responses)
+        let scanner = FreebuffHostedUsageScanner(cacheURL: nil)
+        let client = FreebuffUsageClient(http: http)
+        do {
+            _ = try await scanner.scan(auth: auth, client: client, now: now)
+            XCTFail("an incomplete pass must still report its failure")
+        } catch { XCTAssertEqual(error as? FreebuffUsageError, .requestFailed(404)) }
+        let saved = try await scanner.cachedReceipts(auth: auth)
+        XCTAssertEqual(saved.count, 9)
+        let before = await http.requests.count
+        let receipts = try await scanner.scan(auth: auth, client: client, now: now)
+        XCTAssertEqual(receipts.count, 10)
+        let after = await http.requests.count
+        XCTAssertEqual(after - before, 3, "the chat list plus the one unread chat's runs and events")
+    }
+
+    func testOverloadedServiceStopsThePassAndReadsStayWithinTheConcurrencyLimit() async throws {
+        var responses = try manyChats(40)
+        for index in 0..<40 {
+            responses[prefix + "chats/chat-\(index)/runs"] = [HTTPResponse(statusCode: 503, headers: [:], body: Data())]
+        }
+        let overloaded = HostedHTTP(responses)
+        do {
+            _ = try await FreebuffHostedUsageScanner(cacheURL: nil)
+                .scan(auth: auth, client: FreebuffUsageClient(http: overloaded), now: now)
+            XCTFail("an overloaded service must fail the pass")
+        } catch { XCTAssertEqual(error as? FreebuffUsageError, .requestFailed(503)) }
+        let sent = await overloaded.requests.count
+        XCTAssertLessThanOrEqual(sent, 1 + FreebuffHostedUsageScanner.maximumConcurrentReads)
+
+        let healthy = HostedHTTP(try manyChats(40), delay: .milliseconds(5))
+        let receipts = try await FreebuffHostedUsageScanner(cacheURL: nil)
+            .scan(auth: auth, client: FreebuffUsageClient(http: healthy), now: now)
+        XCTAssertEqual(receipts.count, 40)
+        let peak = await healthy.peak
+        XCTAssertEqual(peak, FreebuffHostedUsageScanner.maximumConcurrentReads)
     }
 
     func testNativeAndBYOKRunsAreExcludedAndBadCountsFailLoudly() async throws {
@@ -550,9 +618,19 @@ final class FreebuffHostedUsageScannerTests: XCTestCase {
 private actor HostedHTTP: HTTPClient {
     var responses: [String: [HTTPResponse]]
     var requests: [HTTPRequest] = []
-    init(_ responses: [String: [HTTPResponse]]) { self.responses = responses }
+    private(set) var peak = 0
+    private var inFlight = 0
+    private let delay: Duration?
+    init(_ responses: [String: [HTTPResponse]], delay: Duration? = nil) {
+        self.responses = responses
+        self.delay = delay
+    }
     func send(_ request: HTTPRequest) async throws -> HTTPResponse {
         requests.append(request)
+        inFlight += 1
+        peak = max(peak, inFlight)
+        defer { inFlight -= 1 }
+        if let delay { try await Task.sleep(for: delay) }
         XCTAssertEqual(request.method, "GET")
         XCTAssertEqual(request.url.host, "freebuff.invalid")
         XCTAssertNil(request.body)

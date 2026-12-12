@@ -30,7 +30,9 @@ final class MuseHistoryWatcher {
 
     private let sources: () -> Sources
     private let center: NotificationCenter
+    private let isVisible: () -> Bool
     private let minimumInterval: Duration
+    private let hiddenInterval: Duration
     private let eventLatency: TimeInterval
     private var watched: Sources?
     private var stream: FSEventStreamRef?
@@ -41,12 +43,16 @@ final class MuseHistoryWatcher {
     init(
         sources: @escaping () -> Sources = { MuseLocalHistory().watchSources },
         center: NotificationCenter = .default,
+        isVisible: @escaping () -> Bool = { true },
         minimumInterval: Duration = .seconds(60),
+        hiddenInterval: Duration = .seconds(15 * 60),
         eventLatency: TimeInterval = 0.5
     ) {
         self.sources = sources
         self.center = center
+        self.isVisible = isVisible
         self.minimumInterval = minimumInterval
+        self.hiddenInterval = hiddenInterval
         self.eventLatency = eventLatency
     }
 
@@ -137,17 +143,29 @@ final class MuseHistoryWatcher {
         if changed { scheduleWake() }
     }
 
+    /// A running agent writes its session file every second, so each wake is a full history fold.
+    /// Fold once a minute only while the result is on screen. A fold waiting behind a closed panel
+    /// checks for visibility once a minute, so an opened panel catches up without waiting it out.
     private func scheduleWake() {
         guard wake == nil else { return }
-        let now = ContinuousClock.now
-        let deadline = max(now, lastWake.map { $0 + minimumInterval } ?? now)
         wake = Task { @MainActor [weak self] in
-            try? await Task.sleep(until: deadline, clock: .continuous)
+            while let next = self?.nextCheck() {
+                try? await Task.sleep(until: next, clock: .continuous)
+                guard !Task.isCancelled else { return }
+            }
             guard !Task.isCancelled, let self, self.enabled else { return }
             self.wake = nil
             self.lastWake = .now
             self.center.post(name: Self.didChangeNotification, object: nil)
         }
+    }
+
+    /// When to look again, or `nil` when the fold is due.
+    private func nextCheck() -> ContinuousClock.Instant? {
+        guard let lastWake else { return nil }
+        let due = lastWake + (isVisible() ? minimumInterval : hiddenInterval)
+        let now = ContinuousClock.now
+        return now < due ? min(due, now + minimumInterval) : nil
     }
 
     private static func existingDirectory(for url: URL) -> String {

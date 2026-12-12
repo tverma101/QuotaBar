@@ -159,12 +159,14 @@ enum JSONLScanning {
     /// `includeCompressedJSONL` additionally yields `*.jsonl.zst` archives (Codex compacts finished
     /// sessions this way); callers that opt in must route them through a decompressor — the file
     /// bytes are not JSONL until expanded. `named` selects one exact filename before reading its
-    /// revision and sampling a witness for possible appends.
+    /// revision and sampling a witness for possible appends. `skipsDirectory` leaves out whole
+    /// subtrees by directory name, for sources that keep large unrelated data beside their logs.
     static func jsonlFilesIfComplete(
         under dir: URL,
         includeCompressedJSONL: Bool = false,
         named fileName: String? = nil,
-        gatewayAppendWitnessesSince: Date? = nil
+        gatewayAppendWitnessesSince: Date? = nil,
+        skipsDirectory: ((String) -> Bool)? = nil
     ) -> [DiscoveredFile]? {
         guard !Task.isCancelled else { return nil }
         return JSONLAccountingWorkPacer.shared.perform {
@@ -201,6 +203,10 @@ enum JSONLScanning {
                 var readFailed = false
                 autoreleasepool {
                     let name = url.lastPathComponent
+                    if let skipsDirectory, url.hasDirectoryPath, skipsDirectory(name) {
+                        enumerator.skipDescendants()
+                        return
+                    }
                     guard fileName == nil || name == fileName else { return }
                     let compressed = name.hasSuffix(".jsonl.zst")
                     guard url.pathExtension == "jsonl" || (includeCompressedJSONL && compressed) else { return }

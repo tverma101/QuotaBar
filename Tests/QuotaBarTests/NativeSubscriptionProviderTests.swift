@@ -283,6 +283,48 @@ final class NativeSubscriptionProviderTests: XCTestCase {
         XCTAssertEqual(actual, used, file: file, line: lineNumber)
         XCTAssertEqual(max, limit, file: file, line: lineNumber)
     }
+
+    /// Muse appends to its session log every second, so a closed panel must not fold on each write;
+    /// opening the panel lets the waiting fold run without another write.
+    @MainActor
+    func testMuseWatcherHoldsFoldsWhileHiddenAndCatchesUpOnceVisible() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("muse-watch-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        // FSEvents reports real paths, and Foundation's own resolution drops the `/private` prefix.
+        let real = try XCTUnwrap(realpath(root.path, nil))
+        defer { free(real) }
+        let session = URL(fileURLWithPath: String(cString: real)).appendingPathComponent("session.jsonl")
+        let center = NotificationCenter()
+        var visible = false
+        var folds = 0
+        let token = center.addObserver(forName: MuseHistoryWatcher.didChangeNotification, object: nil, queue: nil) { _ in
+            MainActor.assumeIsolated { folds += 1 }
+        }
+        defer { center.removeObserver(token) }
+        let watcher = MuseHistoryWatcher(
+            sources: { .init(roots: [session.deletingLastPathComponent()], configurationFiles: [], excludedRoot: nil) },
+            center: center, isVisible: { visible }, minimumInterval: .milliseconds(100),
+            hiddenInterval: .seconds(600), eventLatency: 0.02
+        )
+        watcher.setEnabled(true)
+        func waitForFolds(_ count: Int) async throws {
+            for _ in 0..<100 where folds < count { try await Task.sleep(for: .milliseconds(50)) }
+        }
+        try await waitForFolds(1)
+        XCTAssertEqual(folds, 1, "enabling catches up once")
+
+        for line in 0..<8 {
+            try Data("\(line)\n".utf8).write(to: session)
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertEqual(folds, 1, "writes behind a closed panel wait")
+
+        visible = true
+        try await waitForFolds(2)
+        XCTAssertEqual(folds, 2)
+        watcher.setEnabled(false)
+    }
 }
 
 private final class CannedMuseRunner: ProcessRunning, @unchecked Sendable {

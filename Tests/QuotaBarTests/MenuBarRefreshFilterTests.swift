@@ -114,6 +114,21 @@ final class MenuBarRefreshFilterTests: XCTestCase {
         )
     }
 
+    func testClosedPanelShowsMuseHistoryOnlyThroughItsSpendMetrics() {
+        let muse = Provider(id: "muse", displayName: "Muse Code", icon: .providerMark("muse"))
+        let map: [String: WidgetDescriptor] = [
+            "muse.session": .percent(id: "muse.session", provider: muse, title: "Session"),
+            "muse.today": .values(id: "muse.today", provider: muse, title: "Today", isUsagePeriod: true),
+            "hermes.today": hermesToday
+        ]
+        func shows(_ pinned: Set<String>) -> Bool {
+            MenuBarRefreshFilter.closedPanelMuseHistoryIsVisible(pinnedMetricIDs: pinned, descriptorForMetric: { map[$0] })
+        }
+        XCTAssertFalse(shows([]))
+        XCTAssertFalse(shows(["muse.session", "hermes.today", "muse.removed"]))
+        XCTAssertTrue(shows(["muse.session", "muse.today"]))
+    }
+
     func testMenuBarSkipsProvidersHiddenFromTheStrip() {
         // A provider the user removed from the strip still needs no live menu-bar refresh: nothing
         // it produces can be painted there. Refreshing it every tick burned network, CPU, and

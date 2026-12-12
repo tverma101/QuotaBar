@@ -20,8 +20,12 @@ displayed usage a lower bound. Usage estimates apply public API prices to measur
 Freebuff's actual allowance and charges use Freebucks.
 
 Opted-in hosted history shares the local history window of up to ten years and is subject
-to the receipt cache limits. Incomplete receipts for recent runs are retried after five minutes.
-Inactive runs at least a day old are rechecked daily.
+to the receipt cache limits. Only new or changed chats are read, a few at a time, and a chat that
+can't be read doesn't hold back the others. Incomplete receipts are retried after five minutes at
+first, then less often as the run ages, down to once a week.
+
+On macOS, QuotaBar matches an active session to its chat title from the local project databases. If a
+database has no match, QuotaBar searches it again only after it changes.
 
 ## Windows
 

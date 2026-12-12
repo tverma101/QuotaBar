@@ -76,6 +76,10 @@ actor FreebuffDesktopUsageScanner {
     }
 
     private var cachedSessionChats: [String: SessionChatInfo] = [:]
+    /// Databases already searched for these session and thread IDs without a match. Finding a title
+    /// reads every thread row, so a session from another profile or the CLI must not repeat that read
+    /// on each quota check; only a changed database is searched again.
+    private var searchedDatabases: [String: (stamp: SourceStamp, ids: Set<String>)] = [:]
 
     init(
         // A busy Mac can take more than the default SQLite deadline to drain a large project's
@@ -283,6 +287,7 @@ actor FreebuffDesktopUsageScanner {
     ) -> [FreebuffActiveSession] {
         guard !sessions.isEmpty else {
             cachedSessionChats.removeAll(keepingCapacity: false)
+            searchedDatabases.removeAll(keepingCapacity: false)
             return []
         }
         let activeIDs = Set(sessions.map(\.instanceID))
@@ -325,18 +330,20 @@ actor FreebuffDesktopUsageScanner {
 
         if !remainingInstanceIDs.isEmpty, let paths = try? databasePaths() {
             let known = Set(knownPaths)
-            let sortedPaths = paths.filter { !known.contains($0) }.sorted { lhs, rhs in
-                let left = (try? FileManager.default.attributesOfItem(atPath: lhs)[.modificationDate] as? Date) ?? .distantPast
-                let right = (try? FileManager.default.attributesOfItem(atPath: rhs)[.modificationDate] as? Date) ?? .distantPast
-                return left > right
-            }
-            for path in sortedPaths where !remainingInstanceIDs.isEmpty {
-                ingestSessionChats(
+            let newestFirst = paths.filter { !known.contains($0) }.map { (path: $0, stamp: sourceStamp($0)) }
+                .sorted { $0.stamp.dbModified > $1.stamp.dbModified }
+            for (path, stamp) in newestFirst where !remainingInstanceIDs.isEmpty {
+                let searched = searchedDatabases[path]
+                if let searched, searched.stamp == stamp,
+                   searched.ids.isSuperset(of: remainingInstanceIDs.union(remainingThreadIDs)) { continue }
+                let completed = ingestSessionChats(
                     path: path, now: now,
                     instanceToThread: instanceToThread,
                     remainingInstanceIDs: &remainingInstanceIDs,
                     remainingThreadIDs: &remainingThreadIDs
                 )
+                searchedDatabases[path] = completed
+                    ? (stamp, remainingInstanceIDs.union(remainingThreadIDs)) : nil
             }
         }
 
@@ -390,20 +397,22 @@ actor FreebuffDesktopUsageScanner {
         return instanceToThread
     }
 
+    /// Returns whether the database was read.
+    @discardableResult
     private func ingestSessionChats(
         path: String,
         now: Date,
         instanceToThread: [String: String],
         remainingInstanceIDs: inout Set<String>,
         remainingThreadIDs: inout Set<String>
-    ) {
+    ) -> Bool {
         guard let jsonString = try? FreebuffDesktopUsageSQL.readActiveSessionChats(
             sqlite: sqlite, path: path,
             instanceIDs: Array(remainingInstanceIDs),
             threadIDs: Array(remainingThreadIDs)
         ),
         let data = jsonString.data(using: .utf8),
-        let rows = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else { return }
+        let rows = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else { return false }
 
         let stamp = sourceStamp(path)
         var best: [String: (preferred: Bool, info: SessionChatInfo)] = [:]
@@ -434,6 +443,7 @@ actor FreebuffDesktopUsageScanner {
             cachedSessionChats[instanceID] = match.info
             remainingInstanceIDs.remove(instanceID)
         }
+        return true
     }
 
     private func sourceStamp(_ path: String) -> SourceStamp {

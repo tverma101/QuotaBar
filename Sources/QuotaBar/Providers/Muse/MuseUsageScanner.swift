@@ -114,6 +114,12 @@ actor MuseUsageScanner {
         usageFilesIfComplete(under: roots) ?? []
     }
 
+    /// Muse keeps tool output, review logs and its own indexes (`.msp-view-*`) beside the session
+    /// files: 90% of the entries in a busy tree, none of them a session.
+    private static func holdsNoSessions(_ directory: String) -> Bool {
+        directory.hasPrefix(".") || ["tool-outputs", "approval-review", "process-owners"].contains(directory)
+    }
+
     static func usageFilesIfComplete(
         under roots: [URL], appendWitnessesSince: Date? = nil
     ) -> [JSONLScanning.DiscoveredFile]? {
@@ -121,7 +127,8 @@ actor MuseUsageScanner {
         for root in roots {
             guard !Task.isCancelled,
                   let rootFiles = JSONLScanning.jsonlFilesIfComplete(
-                    under: root, named: "session.jsonl", gatewayAppendWitnessesSince: appendWitnessesSince
+                    under: root, named: "session.jsonl", gatewayAppendWitnessesSince: appendWitnessesSince,
+                    skipsDirectory: holdsNoSessions
                   )
             else { return nil }
             files.append(contentsOf: rootFiles)

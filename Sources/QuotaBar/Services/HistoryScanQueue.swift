@@ -30,6 +30,8 @@ public struct HistoryScanQueue: Sendable {
         let id: UUID
         let attempt: UUID
         let providerIDs: Set<String>
+        /// Only the one-time archive backfill is background work; a requested scan runs at full speed.
+        var paced: Bool { id == HistoryScanQueue.routerArchiveBackfillID }
     }
 
     static let localChange = Notification.Name("QuotaBar.HistoryScanQueueChanged")

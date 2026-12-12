@@ -4,6 +4,22 @@ import XCTest
 final class HistoryScanQueueTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
+    func testExplicitScansCanDrainBackToBackWithoutBackgroundPacing() throws {
+        try withQueue { queue, _ in
+            for id in ["devin", "codex"] {
+                _ = try queue.enqueue(providerID: id, now: now)
+            }
+            var seen = Set<String>()
+            for _ in 0..<2 {
+                let claim = try XCTUnwrap(queue.claim(availableIDs: ["devin", "codex"], now: now))
+                XCTAssertFalse(claim.paced)
+                seen.formUnion(claim.providerIDs)
+                try queue.finish(claim, successfulIDs: claim.providerIDs, now: now)
+            }
+            XCTAssertEqual(seen, ["codex", "devin"])
+        }
+    }
+
     func testRouterArchiveBackfillRunsOnceAndOnlyForEnabledRouterCards() throws {
         try withQueue { queue, directory in
             let enabled: Set<String> = ["codex", "codex@work", "opencode", "claude"]
@@ -22,6 +38,7 @@ final class HistoryScanQueueTests: XCTestCase {
             XCTAssertEqual(manualClaim.id, manual.id)
             try reopened.finish(manualClaim, successfulIDs: ["claude"], now: now)
             let claim = try XCTUnwrap(reopened.claim(availableIDs: enabled.union(["codex@disabled"]), now: now))
+            XCTAssertTrue(claim.paced)
             XCTAssertEqual(claim.providerIDs, ["codex", "codex@work", "opencode"])
             try reopened.finish(claim, successfulIDs: ["codex", "codex@work"], now: now)
             let retry = try XCTUnwrap(reopened.claim(availableIDs: enabled, now: now.addingTimeInterval(900)))
