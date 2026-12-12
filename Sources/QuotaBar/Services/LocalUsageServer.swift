@@ -27,6 +27,11 @@ final class LocalUsageServer {
     }
 
     func start() {
+        // Idempotent: replacing `listener` without cancelling the old one does not free the
+        // port (a released NWListener keeps listening), and the replacement then fails to bind
+        // while `stop()` can no longer reach the listener actually serving. Ignore re-starts;
+        // `stop()` clears the reference so a later restart binds fresh.
+        guard listener == nil else { return }
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = NWEndpoint.hostPort(
             host: "127.0.0.1",

@@ -1,3 +1,5 @@
+import Network
+import os
 import XCTest
 @testable import QuotaBar
 
@@ -255,5 +257,43 @@ final class LocalUsageServerLifecycleTests: XCTestCase {
         XCTAssertEqual(server.activeConnectionCount, 0)
         server.stop()
         XCTAssertEqual(server.activeConnectionCount, 0)
+    }
+
+    /// Regression: a second `start()` replaced the listener without cancelling the first.
+    /// A released NWListener keeps the port bound, so the replacement failed to bind and
+    /// `stop()` — which only reaches the replacement — left the first listener serving
+    /// forever. `start()` is now idempotent and `stop()` frees the port.
+    @MainActor
+    func testDoubleStartThenStopFreesPort() throws {
+        let testPort: UInt16 = 19847
+        let server = LocalUsageServer(port: testPort, state: {
+            LocalUsageAPI.State(enabledOrderedIDs: [], knownIDs: [], snapshots: [:])
+        })
+        server.start()
+        server.start()
+        server.stop()
+
+        let probe = NWConnection(
+            host: NWEndpoint.Host("127.0.0.1"),
+            port: NWEndpoint.Port(rawValue: testPort)!,
+            using: .tcp
+        )
+        defer { probe.cancel() }
+        let becameReady = OSAllocatedUnfairLock<Bool>(initialState: false)
+        let becameFailed = expectation(description: "probe connection refused")
+        probe.stateUpdateHandler = { state in
+            switch state {
+            case .ready:
+                becameReady.withLock { $0 = true }
+                probe.cancel()
+            case .failed:
+                becameFailed.fulfill()
+            default:
+                break
+            }
+        }
+        probe.start(queue: .global())
+        wait(for: [becameFailed], timeout: 5)
+        XCTAssertFalse(becameReady.withLock { $0 })
     }
 }
