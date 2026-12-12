@@ -140,6 +140,84 @@ final class CodexAutoResetTimingTests: XCTestCase {
         XCTAssertEqual(restarted.status(for: "codex", enabled: true), .scheduled(expiry.addingTimeInterval(-300)))
     }
 
+    func testFinishPreservesCompletedOutcomesWhenOptOutArrivesAfterResponse() async {
+        var refreshes = 0
+        let service = CodexResetClaimService(
+            providerID: "codex",
+            engineConfig: [:],
+            refreshAfterClaim: { refreshes += 1 }
+        )
+
+        let success = await service.finish(
+            RustEngine.CodexResetClaimReply(outcome: "success", creditID: "credit", ownerIdentity: "owner"),
+            canRedeem: { false }
+        )
+        let failedAfterPost = await service.finish(
+            RustEngine.CodexResetClaimReply(outcome: "failed", creditID: "credit", ownerIdentity: "owner"),
+            canRedeem: { false }
+        )
+        let failedBeforePost = await service.finish(
+            RustEngine.CodexResetClaimReply(outcome: "failed", creditID: nil, ownerIdentity: nil),
+            canRedeem: { false }
+        )
+        let cancelled = await service.finish(
+            RustEngine.CodexResetClaimReply(outcome: "cancelled", creditID: nil, ownerIdentity: nil),
+            canRedeem: { false }
+        )
+
+        XCTAssertEqual(success, .success)
+        XCTAssertEqual(failedAfterPost, .failed)
+        XCTAssertEqual(failedBeforePost, .preflightFailed)
+        XCTAssertEqual(cancelled, .cancelled)
+        XCTAssertEqual(refreshes, 0, "opting out suppresses only the reconciliation refresh")
+    }
+
+    func testPreflightFailureDoesNotBecomeReplayAndAgesIntoWindowPassed() async {
+        let store = defaults()
+        let expiry = base.addingTimeInterval(45)
+        let credit = CodexResetCredit(id: "preflight-credit", expiresAt: expiry)
+        var now = base
+        var listed: [CodexResetCredit]? = [credit]
+        var claims: [(requestID: String, isRetry: Bool)] = []
+        let account = CodexAutoResetCoordinator.Account(
+            availableCredits: { listed },
+            claim: { credit, requestID, _ in
+                claims.append((requestID, credit.isRetry))
+                return claims.count == 1 ? .preflightFailed : .failed
+            }
+        )
+        let first = CodexAutoResetCoordinator(
+            accounts: ["codex": account], defaults: store, now: { now },
+            verifiedAccountIdentityByProviderID: ["codex": "owner"]
+        )
+        let firstDelay = await first.runOnce(for: "codex")
+        XCTAssertEqual(firstDelay, 15)
+        XCTAssertEqual(claims.count, 1)
+        XCTAssertEqual(claims.map(\.isRetry), [false])
+
+        now = base.addingTimeInterval(15)
+        listed = []
+        let restarted = CodexAutoResetCoordinator(
+            accounts: ["codex": account], defaults: store, now: { now },
+            verifiedAccountIdentityByProviderID: ["codex": "owner"]
+        )
+        _ = await restarted.runOnce(for: "codex")
+        XCTAssertEqual(claims.count, 1, "a preflight failure must not replay without a live match")
+
+        now = base.addingTimeInterval(30)
+        listed = [credit]
+        _ = await restarted.runOnce(for: "codex")
+        XCTAssertEqual(claims.count, 2)
+        XCTAssertEqual(claims[0].requestID, claims[1].requestID)
+        XCTAssertEqual(claims.map(\.isRetry), [false, false],
+            "the live-match retry remains a first-write preflight, not an idempotent replay")
+
+        now = base.addingTimeInterval(46)
+        listed = []
+        _ = await restarted.runOnce(for: "codex")
+        XCTAssertEqual(restarted.status(for: "codex", enabled: true), .windowPassed(nextAttempt: nil))
+    }
+
     func testExpiryIsRecheckedBeforeEachSameAccountCredentialFallback() async {
         let expiry = base.addingTimeInterval(45)
         let state = OSAllocatedUnfairLock(initialState: (now: base, writes: 0))

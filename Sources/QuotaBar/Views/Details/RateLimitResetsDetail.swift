@@ -430,7 +430,7 @@ struct RateLimitResetsDetail: View {
             )
         case .cancelled:
             break
-        case .failed:
+        case .preflightFailed, .failed:
             banner = .init(text: "Couldn't reset usage. Please try again.", icon: "xmark.circle.fill", tint: .red)
         }
     }

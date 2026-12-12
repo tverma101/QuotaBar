@@ -2,6 +2,8 @@ use super::*;
 use crate::context::Scope;
 use crate::http::mock::MockClient;
 
+mod regression;
+
 fn config(home: &std::path::Path, expected: Option<&str>) -> ClaimConfig {
     std::fs::write(
         home.join("auth.json"),
@@ -118,9 +120,20 @@ fn claim_matches_lists_and_consumes_the_selected_credit() {
         "Bearer token-123"
     );
     assert_eq!(requests[1].method, "POST");
+    assert_eq!(
+        requests[1]
+            .headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+            .map(|(_, value)| value.as_str())
+            .collect::<Vec<_>>(),
+        ["application/json"]
+    );
     let body: Value = serde_json::from_slice(requests[1].body.as_deref().unwrap()).unwrap();
-    assert_eq!(body["credit_id"], "target");
-    assert_eq!(body["redeem_request_id"], "claim-success");
+    assert_eq!(
+        body,
+        serde_json::json!({"credit_id":"target","redeem_request_id":"claim-success"})
+    );
 }
 
 #[test]
@@ -291,7 +304,7 @@ fn a_first_automatic_attempt_still_preflights_the_live_list() {
         MockClient::json(200, &list_body("target", 1_800_000_000.0)),
         MockClient::json(200, r#"{"code":"reset"}"#),
     ]);
-    let result = claim_with_http(&config, &automatic, &context(1_799_999_950.0), http.clone());
+    let result = claim_with_http(&config, &automatic, &context(1_799_999_700.0), http.clone());
     assert_eq!(result.outcome, ResetClaimOutcome::Success);
     let requests = http.requests.lock().unwrap();
     assert_eq!(
@@ -363,27 +376,32 @@ fn pre_cancelled_claim_does_nothing() {
 }
 
 #[test]
-fn automatic_claim_rejects_past_and_early_credits_before_any_io() {
+fn automatic_claim_rejects_expired_and_early_credits_before_any_io() {
     let dir = tempfile::tempdir().unwrap();
-    let config = config(dir.path(), None);
+    let config = config(dir.path(), Some("acct-456"));
     let mut automatic = request(1_800_000_000.0, "automatic-window");
     automatic.credit_id = Some("target".into());
+    automatic.owner_identity = Some("acct-456".into());
     automatic.is_retry = true;
     automatic.automatic = true;
-    let past = claim_with_http(
+    let expired_http = MockClient::new(Vec::new());
+    let expired = claim_with_http(
         &config,
         &automatic,
-        &context(1_800_000_001.0),
-        MockClient::new(Vec::new()),
+        &context(1_800_000_000.0),
+        expired_http.clone(),
     );
-    assert_eq!(past.outcome, ResetClaimOutcome::NoCredit);
+    assert_eq!(expired.outcome, ResetClaimOutcome::NoCredit);
+    assert!(expired_http.requests.lock().unwrap().is_empty());
+    let early_http = MockClient::new(Vec::new());
     let early = claim_with_http(
         &config,
         &automatic,
-        &context(1_799_999_000.0),
-        MockClient::new(Vec::new()),
+        &context(1_799_999_699.0),
+        early_http.clone(),
     );
     assert_eq!(early.outcome, ResetClaimOutcome::Cancelled);
+    assert!(early_http.requests.lock().unwrap().is_empty());
 }
 
 #[test]

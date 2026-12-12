@@ -19,7 +19,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub const ID: &str = "codex";
-pub const AUTOMATIC_LEAD_SECONDS: f64 = 60.0;
+/// Redeem five minutes before expiry, matching Swift `CodexAutoResetCoordinator.leadTime`.
+pub const AUTOMATIC_LEAD_SECONDS: f64 = 300.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -232,7 +233,10 @@ fn load_file_credentials(store: &CodexAuthStore, ctx: &RefreshContext) -> Creden
             );
             CredentialLoad {
                 credentials: Vec::new(),
-                access_failed: !matches!(error, CodexAuthError::NotLoggedIn),
+                access_failed: !matches!(
+                    error,
+                    CodexAuthError::NotLoggedIn | CodexAuthError::AccountMismatch
+                ),
                 cancelled: false,
             }
         }
@@ -483,7 +487,43 @@ fn claim_with_clock(
         }
     }
 
-    let store = config.auth_store();
+    let mut store = config.auth_store();
+    let mut automatic_owner = None;
+    if request.automatic {
+        let requested = request
+            .owner_identity
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let configured = config.expected_identity_key.as_deref();
+        let Some(owner) = configured.or(requested) else {
+            qlog!(
+                Error,
+                plugin_tag(ID),
+                "auto reset: missing verified account identity"
+            );
+            return reply(ResetClaimOutcome::Failed, None, None);
+        };
+        if requested.is_some_and(|identity| !owner.eq_ignore_ascii_case(identity))
+            || request
+                .credit_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .is_none()
+        {
+            qlog!(
+                Error,
+                plugin_tag(ID),
+                "auto reset: credit or account identity conflict"
+            );
+            return reply(ResetClaimOutcome::Failed, None, None);
+        }
+        let normalized = owner.trim().to_lowercase();
+        store.expected_identity_key = Some(normalized.clone());
+        automatic_owner = Some(normalized);
+    }
+
     let file = load_file_credentials(&store, ctx);
     if file.cancelled || ctx.is_cancelled() {
         return reply(ResetClaimOutcome::Cancelled, None, None);
@@ -516,11 +556,15 @@ fn claim_with_clock(
     }
 
     let key = matched_key(&config.provider_id, &request.redeem_request_id);
-    let cached = matched_credits()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .get(&key)
-        .cloned();
+    let cached = if request.automatic {
+        None
+    } else {
+        matched_credits()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&key)
+            .cloned()
+    };
     // A cached key is the in-session replay record. A persisted `isRetry` may also carry the
     // original credit id after a restart; a first automatic attempt still has to preflight the
     // live list, so a plain `creditId` is not enough to skip the GET.
@@ -535,10 +579,14 @@ fn claim_with_clock(
                 (
                     credit_id.clone(),
                     Owner {
-                        account_id: request
-                            .owner_identity
-                            .clone()
-                            .or_else(|| config.owner_identity()),
+                        account_id: if request.automatic {
+                            automatic_owner.clone()
+                        } else {
+                            request
+                                .owner_identity
+                                .clone()
+                                .or_else(|| config.owner_identity())
+                        },
                         access_token: String::new(),
                     },
                 )
@@ -651,16 +699,18 @@ fn claim_with_clock(
                         })
                         .cloned(),
                 );
-                matched_credits()
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .insert(
-                        key,
-                        MatchedCredit {
-                            credit_id: credit_id.clone(),
-                            owner: owner.clone(),
-                        },
-                    );
+                if !request.automatic {
+                    matched_credits()
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .insert(
+                            key,
+                            MatchedCredit {
+                                credit_id: credit_id.clone(),
+                                owner: owner.clone(),
+                            },
+                        );
+                }
                 (credit_id, owner, preferred)
             }
             MatchResult::NoCredit => {
@@ -803,6 +853,15 @@ fn match_credit(
             rejected = true;
             continue;
         }
+        if !response.is_success() {
+            qlog!(
+                Error,
+                plugin_tag(ID),
+                "reset claim: credit list failed ({})",
+                response.status
+            );
+            return MatchResult::Failed;
+        }
         let Some(body) = parse_object(&response) else {
             qlog!(
                 Error,
@@ -812,6 +871,14 @@ fn match_credit(
             );
             return MatchResult::Failed;
         };
+        if body.get("credits").and_then(Value::as_array).is_none() {
+            qlog!(
+                Error,
+                plugin_tag(ID),
+                "reset claim: credit list missing credits array"
+            );
+            return MatchResult::Failed;
+        }
         return match credit_id_in(&body, expiry) {
             Some(credit_id) => MatchResult::Matched {
                 credit_id,
@@ -867,6 +934,15 @@ fn match_exact(
             rejected = true;
             continue;
         }
+        if !response.is_success() {
+            qlog!(
+                Error,
+                plugin_tag(ID),
+                "reset claim: credit list failed ({})",
+                response.status
+            );
+            return MatchResult::Failed;
+        }
         let Some(body) = parse_object(&response) else {
             qlog!(
                 Error,
@@ -899,7 +975,12 @@ fn match_exact(
             return MatchResult::NoCredit;
         };
         let Some(date) = item.get("expires_at").and_then(parse_expiry) else {
-            return MatchResult::NoCredit;
+            qlog!(
+                Error,
+                plugin_tag(ID),
+                "auto reset: matching credit has invalid expiry"
+            );
+            return MatchResult::Failed;
         };
         if date <= ctx.now {
             return MatchResult::NoCredit;

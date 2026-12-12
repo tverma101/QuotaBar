@@ -11,6 +11,7 @@ import Foundation
 final class CodexResetClaimService {
     private let providerID: String
     private let config: EngineProviderConfig
+    private let automaticConfig: EngineProviderConfig
     /// The launch-time verified account for this card. Automatic retries bind the persisted
     /// idempotency request to this identity, so a stale credit id can never spend another account.
     private let verifiedAccountIdentity: String?
@@ -26,7 +27,13 @@ final class CodexResetClaimService {
     ) {
         self.providerID = providerID
         self.config = EngineProviderConfig(engineConfig)
-        self.verifiedAccountIdentity = verifiedAccountIdentity
+        let normalizedIdentity = CodexAuthStore.normalizedIdentityKey(verifiedAccountIdentity)
+        var scoped = engineConfig
+        if let normalizedIdentity, scoped["expectedIdentityKey"] == nil {
+            scoped["expectedIdentityKey"] = normalizedIdentity
+        }
+        self.automaticConfig = EngineProviderConfig(scoped)
+        self.verifiedAccountIdentity = normalizedIdentity
         self.refreshAfterClaim = refreshAfterClaim
         self.now = now
     }
@@ -67,13 +74,14 @@ final class CodexResetClaimService {
         canRedeem: @escaping @MainActor () -> Bool
     ) async -> ResetClaimOutcome {
         guard canRedeem() else { return .cancelled }
+        guard verifiedAccountIdentity != nil else { return .preflightFailed }
         guard now() < credit.expiresAt else { return .noCredit }
         guard now() >= credit.expiresAt.addingTimeInterval(-CodexAutoResetCoordinator.leadTime) else {
             return .cancelled
         }
         guard let reply = await RustEngine.codexResetClaim(
             providerID: providerID,
-            config: config,
+            config: automaticConfig,
             expiry: credit.expiresAt,
             redeemRequestID: redeemRequestID,
             creditID: credit.id,
@@ -82,23 +90,26 @@ final class CodexResetClaimService {
             automatic: true,
             isManual: false
         ) else {
-            return Task.isCancelled ? .cancelled : .failed
+            return .failed
         }
         return await finish(reply, canRedeem: canRedeem)
     }
 
     private func fetchCredits() async -> RustEngine.CodexResetCreditsReply? {
-        await RustEngine.codexResetCredits(providerID: providerID, config: config)
+        await RustEngine.codexResetCredits(providerID: providerID, config: automaticConfig)
     }
 
     private func credits(from reply: RustEngine.CodexResetCreditsReply) -> [CodexResetCredit] {
         reply.credits.map { CodexResetCredit(id: $0.id, expiresAt: $0.expiresAt) }
     }
 
-    private func finish(
+    func finish(
         _ reply: RustEngine.CodexResetClaimReply,
         canRedeem: (@MainActor () -> Bool)? = nil
     ) async -> ResetClaimOutcome {
+        if canRedeem != nil, reply.outcome == "failed", reply.creditID == nil {
+            return .preflightFailed
+        }
         let outcome: ResetClaimOutcome
         switch reply.outcome {
         case "success": outcome = .success
@@ -108,8 +119,9 @@ final class CodexResetClaimService {
         case "cancelled": outcome = .cancelled
         default: outcome = .failed
         }
-        guard outcome != .failed, outcome != .cancelled else { return outcome }
-        if canRedeem?() == false { return .cancelled }
+        guard outcome != .failed, outcome != .cancelled, outcome != .credentialAccess,
+              canRedeem?() != false
+        else { return outcome }
         await refreshAfterClaim()
         return outcome
     }

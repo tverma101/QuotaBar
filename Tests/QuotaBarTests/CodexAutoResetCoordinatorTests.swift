@@ -411,14 +411,17 @@ final class CodexAutoResetCoordinatorTests: XCTestCase {
         let a = credit("a", 50)
         let b = credit("b", 51)
         var calls: [String] = []
+        var now = base
         let subject = CodexAutoResetCoordinator(accounts: ["codex": .init(
             availableCredits: { [a, b] },
             claim: { credit, _, _ in
                 calls.append(credit.id)
                 return credit.id == "a" ? .failed : .success
             }
-        )], defaults: defaults, now: { self.base })
-        await subject.runOnce(for: "codex")
+        )], defaults: defaults, now: { now })
+        let firstDelay = await subject.runOnce(for: "codex")
+        XCTAssertEqual(firstDelay, 1, "the other due credit controls the wake, not the 15 s retry cooldown")
+        now = now.addingTimeInterval(firstDelay)
         await subject.runOnce(for: "codex")
         XCTAssertEqual(calls, ["a", "b"], "retry cooldown must not starve a distinct due credit")
     }

@@ -57,6 +57,10 @@ final class CodexAutoResetCoordinator {
         var expiry: Date
         var creditID: String
         var accountID: String
+        /// Crash-safe write intent recorded before the consume call. Legacy v3 records predate
+        /// this bit, so their positive attempt count remains the conservative replay signal.
+        var mayHavePosted: Bool? = nil
+        var needsReplay: Bool { mayHavePosted ?? (attempts > 0) }
     }
 
     private let accounts: [String: Account]
@@ -201,7 +205,7 @@ final class CodexAutoResetCoordinator {
         guard let credits = lastKnownCredits[accountID], !credits.isEmpty || hasCheckedAccounts.contains(accountID)
         else { return .checking }
         let retries = attempts.values.filter {
-            $0.accountID == owner && $0.result == .pending && $0.attempts > 0 && $0.expiry > current
+            $0.accountID == owner && $0.result == .pending && $0.needsReplay && $0.expiry > current
         }.map { CodexResetCredit(id: $0.creditID, expiresAt: $0.expiry, isRetry: true) }
         let next = (credits + retries).filter {
             $0.expiresAt > current
@@ -229,7 +233,9 @@ final class CodexAutoResetCoordinator {
         guard defaults.bool(forKey: Self.enabledKey) else { return 3_600 }
         guard let account = accounts[accountID] else { return Self.patrolInterval }
         let ledgerAccountID = attemptOwner(for: accountID)
-        guard let credits = await account.availableCredits() else {
+        let listed = await account.availableCredits()
+        guard !Task.isCancelled, defaults.bool(forKey: Self.enabledKey) else { return 5 }
+        guard let credits = listed else {
             let close = lastKnownCredits[accountID]?.contains {
                 $0.expiresAt > now() && $0.expiresAt.timeIntervalSince(now()) <= Self.leadTime
             } ?? false
@@ -258,7 +264,7 @@ final class CodexAutoResetCoordinator {
         for credit in credits {
             let key = Self.key(accountID: ledgerAccountID, creditID: credit.id)
             if var record = attempts[key] {
-                if record.result == .pending, record.attempts == 0, record.expiry != credit.expiresAt {
+                if record.result == .pending, !record.needsReplay, record.expiry != credit.expiresAt {
                     record.expiry = credit.expiresAt
                     attempts[key] = record
                     changed = true
@@ -270,8 +276,20 @@ final class CodexAutoResetCoordinator {
             }
         }
         if changed { _ = persist() }
-        // Clear stale lookup failures after a successful read. Redemption failures stay
-        // visible until a successful claim or explicit user intervention.
+        // A successful lookup is the point where stale redemption errors can age out. Keep them
+        // while an attempted pending/exhausted credit is still inside its live redemption window;
+        // once expiry passes, the 24-hour ledger retention itself drives the windowPassed state.
+        let lookupCurrent = now()
+        let hasLiveAttemptedCredit = attempts.values.contains {
+            $0.accountID == ledgerAccountID && $0.attempts > 0
+                && ($0.result == .pending || $0.result == .exhausted)
+                && $0.expiry > lookupCurrent
+        }
+        if !hasLiveAttemptedCredit, let error = lastErrorByAccount[accountID],
+           error != "Could not check reset credits" {
+            lastErrorByAccount[accountID] = nil
+        }
+        // Clear stale lookup failures after a successful read.
         if lastErrorByAccount[accountID] == "Could not check reset credits" {
             lastErrorByAccount[accountID] = nil
         }
@@ -282,7 +300,7 @@ final class CodexAutoResetCoordinator {
         // Keep the original UUID + exact credit ID eligible for a bounded idempotent replay.
         let outstanding = attempts.values.compactMap { record -> CodexResetCredit? in
             guard record.accountID == ledgerAccountID, record.result == .pending,
-                  record.attempts > 0, record.expiry > current else { return nil }
+                  record.needsReplay, record.expiry > current else { return nil }
             return CodexResetCredit(id: record.creditID, expiresAt: record.expiry, isRetry: true)
         }
         // Live listed credits take precedence when the same credit is still present.
@@ -336,10 +354,15 @@ final class CodexAutoResetCoordinator {
         }
 
         // Record the exact (account, credit, request UUID) *before* issuing the irreversible POST.
+        // mayHavePosted is conservative crash intent: if the process dies after the flush, replay
+        // the same UUID rather than treating the credit as a never-attempted fresh redemption.
+        let previous = record
         record.attempts += 1
         record.lastAttemptAt = now()
+        record.mayHavePosted = true
         attempts[key] = record
         guard persist() else {
+            attempts[key] = previous
             lastErrorByAccount[accountID] = "Could not save reset request state"
             AppLog.error(LogTag.plugin("codex"), "auto reset: state persistence failed; refusing POST")
             return 10
@@ -348,7 +371,7 @@ final class CodexAutoResetCoordinator {
         // Later retries preserve the same UUID and may replay without a matching credit in
         // the list; the backend's idempotency ledger is authoritative for lost responses.
         let claimedCredit = CodexResetCredit(
-            id: credit.id, expiresAt: credit.expiresAt, isRetry: record.attempts > 1
+            id: credit.id, expiresAt: credit.expiresAt, isRetry: previous.needsReplay
         )
         let outcome = await account.claim(claimedCredit, record.requestID) { [defaults] in
             defaults.bool(forKey: Self.enabledKey) && !Task.isCancelled
@@ -361,16 +384,21 @@ final class CodexAutoResetCoordinator {
             record.result = .noCredit
             lastErrorByAccount[accountID] = nil
         case .cancelled:
-            // claimAuto returns this only before the consume POST. Don't spend the
-            // retry budget or make the live credit terminal when the user opts out
-            // during preflight; a later re-enable should be able to resume it.
-            record.result = .pending
-            record.attempts = max(0, record.attempts - 1)
-            record.lastAttemptAt = nil
+            // Cancellation before the consume POST restores the exact prior ledger entry,
+            // including any cooldown belonging to an earlier uncertain attempt.
+            record = previous
+        case .preflightFailed:
+            // Nothing could have been posted, so this must not become a replay that bypasses the
+            // live match. Keep the bounded attempt and cooldown, but restore the prior post intent.
+            record.mayHavePosted = previous.needsReplay
+            if record.attempts >= Self.maximumAttempts { record.result = .exhausted }
+            lastErrorByAccount[accountID] = "Could not verify reset credit"
+            AppLog.error(LogTag.plugin("codex"), "auto reset: pre-claim verification failed for \(accountID)")
         case .nothingToReset:
             record.result = .nothingToReset
             lastErrorByAccount[accountID] = nil
         case .credentialAccess:
+            record.mayHavePosted = previous.needsReplay
             if record.attempts >= Self.maximumAttempts { record.result = .exhausted }
             lastErrorByAccount[accountID] = "Couldn't access Codex credentials"
             AppLog.error(LogTag.plugin("codex"), "auto reset: credential access failed for \(accountID)")
@@ -381,7 +409,10 @@ final class CodexAutoResetCoordinator {
         }
         attempts[key] = record
         _ = persist()
-        return outcome == .cancelled ? 1 : (record.result == .pending ? Self.retryInterval : 1)
+        guard outcome != .cancelled, record.result == .pending else { return 1 }
+        let finished = now()
+        let next = eligible.filter { $0.expiresAt > finished }.map(readyAt).min()
+        return min(Self.retryInterval, max(1, next?.timeIntervalSince(finished) ?? Self.retryInterval))
     }
 
     /// Positive means wait; zero means the target time has arrived; nil means already expired.

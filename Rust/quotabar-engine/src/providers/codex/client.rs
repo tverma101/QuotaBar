@@ -120,7 +120,6 @@ impl CodexClient {
         )
         .header("Authorization", format!("Bearer {access_token}"))
         .header("Accept", "application/json")
-        .header("Content-Type", "application/json")
         .header("User-Agent", "QuotaBar")
         .header("OpenAI-Beta", "codex-1")
         .header("originator", "Codex Desktop")

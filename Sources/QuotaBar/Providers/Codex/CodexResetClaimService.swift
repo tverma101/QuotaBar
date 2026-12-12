@@ -12,6 +12,9 @@ enum ResetClaimOutcome: Equatable, Sendable {
     case noCredit
     case credentialAccess
     case cancelled
+    /// The claim failed before the consume POST could have been sent (for example, live preflight
+    /// validation or verified-account scoping failed), so retrying must validate the credit again.
+    case preflightFailed
     case failed
 }
 

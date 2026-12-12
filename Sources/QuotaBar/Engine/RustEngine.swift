@@ -304,7 +304,9 @@ enum RustEngine {
             keychain.cancel()
             _ = qb_engine_cancel(requestID)
         }
-        guard !Task.isCancelled else { return nil }
+        // Rust distinguishes an unsent cancellation from an uncertain write, so decode its
+        // answer even when this task was cancelled while an automatic consume was in flight.
+        guard automatic || !Task.isCancelled else { return nil }
         switch reply {
         case .success(let data):
             do {
