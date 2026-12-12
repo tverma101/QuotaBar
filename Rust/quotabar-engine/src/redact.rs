@@ -42,6 +42,7 @@ const URL_SENSITIVE_PARAMS: &[&str] = &[
     "email",
     "login",
     "cookie",
+    "session",
     "sid",
     "sapisid",
 ];
@@ -133,20 +134,8 @@ fn mask_whole(re: &Regex, input: &str) -> String {
         .into_owned()
 }
 
-/// Redact sensitive query parameters and `/accounts/<id>` path segments in a URL.
-pub fn redact_url(url: &str) -> String {
-    let p = patterns();
-    let url = p
-        .account_path
-        .replace_all(url, |c: &Captures| {
-            format!("{}{}", &c["prefix"], redact_value(&c["value"]))
-        })
-        .into_owned();
-    let Some(query_start) = url.find('?') else {
-        return url;
-    };
-    let (base, query) = url.split_at(query_start + 1);
-    let params: Vec<String> = query
+fn redact_params(params: &str) -> String {
+    params
         .split('&')
         .map(|param| match param.split_once('=') {
             Some((name, value)) => {
@@ -159,8 +148,38 @@ pub fn redact_url(url: &str) -> String {
             }
             None => param.to_string(),
         })
-        .collect();
-    format!("{base}{}", params.join("&"))
+        .collect::<Vec<String>>()
+        .join("&")
+}
+
+/// Redact sensitive query parameters, URL fragments (which carry OAuth tokens
+/// in implicit flows), and `/accounts/<id>` path segments in a URL.
+pub fn redact_url(url: &str) -> String {
+    let p = patterns();
+    let url = p
+        .account_path
+        .replace_all(url, |c: &Captures| {
+            format!("{}{}", &c["prefix"], redact_value(&c["value"]))
+        })
+        .into_owned();
+    let (head, fragment) = match url.split_once('#') {
+        Some((head, fragment)) => (head, Some(fragment)),
+        None => (url.as_str(), None),
+    };
+    let head = match head.find('?') {
+        Some(query_start) => {
+            let (base, query) = head.split_at(query_start + 1);
+            format!("{base}{}", redact_params(query))
+        }
+        None => head.to_string(),
+    };
+    match fragment {
+        Some(fragment) if fragment.contains('=') => {
+            format!("{head}#{}", redact_params(fragment))
+        }
+        Some(fragment) => format!("{head}#{fragment}"),
+        None => head,
+    }
 }
 
 /// Redact secrets, identities and filesystem paths in a response body. Redact before truncating so a
@@ -243,6 +262,23 @@ mod tests {
         assert_eq!(
             redact_url("https://x.test/v1/accounts/acct_1234567890abc/usage?api_key=sk-abcdefghijklmnop&day=1"),
             "https://x.test/v1/accounts/acct...0abc/usage?api_key=sk-a...mnop&day=1"
+        );
+    }
+
+    #[test]
+    fn redacts_secrets_in_url_fragments() {
+        // OAuth implicit flows carry tokens in the fragment, which the query
+        // redactor never sees; a logged URL must not echo them back.
+        let out =
+            redact_url("https://example.com/callback#access_token=supersecrettokenvalue&state=ok");
+        assert!(
+            !out.contains("supersecrettokenvalue"),
+            "fragment token leaked: {out}"
+        );
+        let out = redact_url("https://example.com/cb#session=anothersecretvalue");
+        assert!(
+            !out.contains("anothersecretvalue"),
+            "fragment session leaked: {out}"
         );
     }
 
