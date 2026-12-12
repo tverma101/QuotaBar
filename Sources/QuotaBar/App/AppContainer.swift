@@ -532,6 +532,7 @@ final class AppContainer {
                 BackgroundRefreshTrigger.didChangeNotification,
                 HistoryScanQueue.localChange,
                 MuseHistoryWatcher.didChangeNotification,
+                FreebuffHistoryTrigger.didChangeNotification,
             ])
             let scanQueue = HistoryScanQueue()
             let museWatcher = MuseHistoryWatcher(isVisible: {
@@ -969,11 +970,12 @@ final class AppContainer {
                                 now: Date(), uptime: ProcessInfo.processInfo.systemUptime
                             )
                         }
-                    case MuseHistoryWatcher.didChangeNotification:
-                        guard automaticHistoryEnabled, dataStore.hasEnabledProviderFamily("muse") else { continue }
+                    case MuseHistoryWatcher.didChangeNotification, FreebuffHistoryTrigger.didChangeNotification:
+                        let providerID = name == MuseHistoryWatcher.didChangeNotification ? "muse" : "freebuff"
+                        guard automaticHistoryEnabled, dataStore.hasEnabledProviderFamily(providerID) else { continue }
                         var group = pendingNarrowResumes[.panelAccounting]
                             ?? (providerIDs: [], bypassSnapshotCache: false, bypassFailureBackoff: false)
-                        group.providerIDs.insert("muse")
+                        group.providerIDs.insert(providerID)
                         group.bypassSnapshotCache = true
                         pendingNarrowResumes[.panelAccounting] = group
                     case ProviderEnablementStore.didChangeNotification:
