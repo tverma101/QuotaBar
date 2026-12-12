@@ -703,3 +703,106 @@ fn invalid_utf8_usage_csv_is_dropped_without_spend_lines() {
         !matches!(l, MetricLine::Values { values, .. } if values.iter().any(|v| v.kind == MetricKind::Dollars))
     }));
 }
+
+#[test]
+fn over_limit_and_negative_percents_are_clamped_to_the_meter_range() {
+    // Cursor can report more than 100% used once a seat spends past its plan
+    // allowance, and a stray negative must not render as negative usage. Every
+    // other provider clamps through `clamp_percent`; the meter is 0..=100.
+    let mapped = map_usage(
+        json!({
+            "enabled": true,
+            "planUsage": { "limit": 40_000, "totalPercentUsed": 150, "autoPercentUsed": 130, "apiPercentUsed": -5 }
+        })
+        .as_object()
+        .unwrap(),
+        Some("Pro"),
+        None,
+        0.0,
+    )
+    .unwrap();
+    for (label, used) in [
+        ("Total usage", 100.0),
+        ("Cursor Models", 100.0),
+        ("Other Models", 0.0),
+    ] {
+        assert!(
+            matches!(
+                mapped.lines.iter().find(|l| l.label() == label),
+                Some(MetricLine::Progress { used: u, limit: 100.0, .. }) if *u == used
+            ),
+            "expected {label} clamped to {used}, got {:?}",
+            mapped.lines.iter().find(|l| l.label() == label)
+        );
+    }
+
+    // Team percent-only payloads take the same path.
+    let team = map_usage(
+        json!({ "enabled": true, "planUsage": { "totalPercentUsed": 125 } })
+            .as_object()
+            .unwrap(),
+        Some("Team"),
+        None,
+        0.0,
+    )
+    .unwrap();
+    assert!(matches!(
+        team.lines.iter().find(|l| l.label() == "Total usage"),
+        Some(MetricLine::Progress {
+            used: 100.0,
+            limit: 100.0,
+            ..
+        })
+    ));
+
+    // The summary mapper clamps its per-model and pooled percents the same way.
+    let summary = summary::map(
+        Some(json!({
+            "membershipType": "enterprise",
+            "individualUsage": {
+                "plan": { "enabled": true, "limit": 0, "autoPercentUsed": 140, "apiPercentUsed": 6.25, "totalPercentUsed": 6.25 },
+                "onDemand": { "enabled": true, "used": 0, "limit": 25000, "remaining": 25000 }
+            }
+        }).as_object().unwrap()),
+        None,
+        Some("Enterprise"),
+        "unavailable",
+    )
+    .unwrap();
+    assert!(matches!(
+        summary.lines.iter().find(|l| l.label() == "Cursor Models"),
+        Some(MetricLine::Progress {
+            used: 100.0,
+            limit: 100.0,
+            format: ProgressFormat::Percent,
+            ..
+        })
+    ));
+
+    let pooled = summary::map(
+        Some(
+            json!({
+                "membershipType": "pro",
+                "individualUsage": {
+                    "plan": { "enabled": true, "limit": 0, "totalPercentUsed": 150 },
+                    "onDemand": { "enabled": true, "used": 0, "limit": 25000, "remaining": 25000 }
+                }
+            })
+            .as_object()
+            .unwrap(),
+        ),
+        None,
+        Some("Pro"),
+        "unavailable",
+    )
+    .unwrap();
+    assert!(matches!(
+        pooled.lines.iter().find(|l| l.label() == "Total usage"),
+        Some(MetricLine::Progress {
+            used: 100.0,
+            limit: 100.0,
+            format: ProgressFormat::Percent,
+            ..
+        })
+    ));
+}

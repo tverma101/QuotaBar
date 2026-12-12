@@ -165,15 +165,26 @@ struct SystemProcessRunner: ProcessRunning {
 
         try process.run()
 
+        // Deliver stdin from a background queue, like the drains. Writing it synchronously on
+        // this thread blocks until the child consumes a >64KB payload, which bypasses the
+        // deadline/cancellation checks below (and raised SIGPIPE when the
+        // child exited first). The writer owns closing the write handle exactly once; a failed
+        // write (child exited or closed stdin early) is logged, and the child's own exit
+        // status/stderr remain the result.
+        let inputDone = DispatchGroup()
         if let standardInput, let inputPipe {
-            do {
-                try inputPipe.fileHandleForWriting.write(contentsOf: standardInput)
-                try inputPipe.fileHandleForWriting.close()
-            } catch {
-                if process.isRunning { process.terminate() }
-                process.waitUntilExit()
-                drained.wait()
-                throw error
+            inputDone.enter()
+            DispatchQueue.global(qos: .utility).async {
+                defer { inputDone.leave() }
+                Self.writeStandardInput(standardInput, to: inputPipe.fileHandleForWriting)
+            }
+        }
+
+        // After the tree is killed/exited the writer fails with EPIPE and finishes; bound the
+        // wait anyway so a grandchild holding the stdin read end open can't wedge the caller.
+        let settleInputWriter = {
+            if inputDone.wait(timeout: .now() + 1) != .success {
+                AppLog.warn(.subprocess, "stdin writer for \(executable) still blocked after child exit")
             }
         }
 
@@ -186,6 +197,7 @@ struct SystemProcessRunner: ProcessRunning {
                     exited: exited,
                     drained: drained
                 )
+                settleInputWriter()
                 throw CancellationError()
             }
             let now = DispatchTime.now()
@@ -196,6 +208,7 @@ struct SystemProcessRunner: ProcessRunning {
                     exited: exited,
                     drained: drained
                 )
+                settleInputWriter()
                 throw ProcessRunnerError.timedOut(executable: executable, timeout: timeout)
             }
             let remaining = Double(deadline.uptimeNanoseconds - now.uptimeNanoseconds) / 1_000_000_000
@@ -203,10 +216,24 @@ struct SystemProcessRunner: ProcessRunning {
         }
 
         process.waitUntilExit()
+        settleInputWriter()
         drained.wait()
         if Task<Never, Never>.isCancelled { throw CancellationError() }
         AppLog.debug(.subprocess, "exit \(process.terminationStatus)")
         return ProcessResult(exitCode: process.terminationStatus, stdout: output.stdoutString, stderr: output.stderrString)
+    }
+
+    /// Write the full payload, then close the handle exactly once (this writer owns it; nothing
+    /// else may close it or the fd could be recycled under us). `F_SETNOSIGPIPE` makes a write to a
+    /// child that already exited fail with EPIPE, logged below, instead of killing this process.
+    private static func writeStandardInput(_ data: Data, to handle: FileHandle) {
+        defer { try? handle.close() }
+        _ = fcntl(handle.fileDescriptor, F_SETNOSIGPIPE, 1)
+        do {
+            try handle.write(contentsOf: data)
+        } catch {
+            AppLog.debug(.subprocess, "stdin write to child failed: \(error)")
+        }
     }
 
     /// Read a pipe to EOF on a background queue, accumulating into `output`. Started before the child

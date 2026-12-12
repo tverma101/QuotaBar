@@ -57,6 +57,33 @@ struct MuseLocalHistory: Sendable {
                      excludedRoot: Self.bridgeRoot(environment: environment))
     }
 
+    /// Cheap presence check for the Customize setup probe: true when any root `scan()` would read
+    /// (native, T3 fallback, configured extras — never the OpenCode bridge fold) holds a session
+    /// log. Local history is a refresh source even without a CLI sign-in, so the probe must see it.
+    func hasLocalHistory() -> Bool {
+        let bridge = Self.bridgeRoot(environment: environment)
+        let roots = [nativeRoot] + t3Roots() + ((try? additionalRoots()) ?? [])
+        for root in roots {
+            if let bridge, Self.contains(bridge.path, root.path) { continue }
+            if Self.hasSessionFile(under: root) { return true }
+        }
+        return false
+    }
+
+    private static func hasSessionFile(under root: URL) -> Bool {
+        guard let enumerator = FileManager.default.enumerator(
+            at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
+        ) else { return false }
+        // Bound the walk: the probe runs when Customize opens and a sessions tree can be large.
+        var visited = 0
+        for case let file as URL in enumerator {
+            visited += 1
+            if visited > 5_000 { break }
+            if file.lastPathComponent == "session.jsonl" { return true }
+        }
+        return false
+    }
+
     private func additionalRoots() throws -> [URL] {
         try MuseHistorySources(home: home).directories().map {
             Self.canonical(URL(fileURLWithPath: $0, isDirectory: true))

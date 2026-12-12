@@ -1,8 +1,8 @@
 import type { BarChartPoint, MetricLine } from "@/lib/plugin-types"
-import type { DisplayMode, ResetTimerDisplayMode } from "@/lib/settings"
+import type { DisplayMode, ResetTimerDisplayMode, TimeFormatMode } from "@/lib/settings"
 import { calculatePaceStatus, type PaceStatus } from "@/lib/pace-status"
 import { formatRunsOutText } from "@/lib/pace-tooltip"
-import { formatResetRelativeLabel } from "@/lib/reset-tooltip"
+import { formatResetAbsoluteLabel, formatResetRelativeLabel } from "@/lib/reset-tooltip"
 import { isProgressLine } from "@/lib/primary-progress-line"
 import { clamp01, formatCountNumber } from "@/lib/utils"
 import { formatMoney } from "@/lib/locale-format"
@@ -93,9 +93,10 @@ export function resolveWidgetData(args: {
   line: MetricLine | undefined
   displayMode: DisplayMode
   resetTimerDisplayMode: ResetTimerDisplayMode
+  timeFormatMode?: TimeFormatMode
   nowMs?: number
 }): WidgetData | null {
-  const { metricId, displayName, line, displayMode, resetTimerDisplayMode, nowMs = Date.now() } = args
+  const { metricId, displayName, line, displayMode, resetTimerDisplayMode, timeFormatMode, nowMs = Date.now() } = args
   if (!line) return null
 
   if (line.type === "barChart") {
@@ -155,9 +156,7 @@ export function resolveWidgetData(args: {
             label: line.label,
             sessionStartSignal: line.sessionStartSignal,
           })
-        : line.resetsAt
-          ? `Resets ${line.resetsAt}`
-          : null
+        : formatResetAbsoluteLabel(nowMs, line.resetsAt, timeFormatMode)
 
     return {
       metricId,

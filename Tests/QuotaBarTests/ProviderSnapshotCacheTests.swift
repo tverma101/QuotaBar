@@ -35,6 +35,43 @@ final class ProviderSnapshotCacheTests: XCTestCase {
                        .progress(label: "Session", used: 20, limit: 100, format: .percent))
     }
 
+    /// Regression: one provider's undecodable entry (post-upgrade schema drift in a single
+    /// `MetricLine`, a hand-edited defaults domain) must not discard every other provider's
+    /// cached snapshot with it. The whole-payload decode fails, so the cache salvages the
+    /// entries that still decode and drops only the corrupt one; the next save rewrites the
+    /// blob healed. (Before the fix, both providers vanished.)
+    func testOneCorruptEntryDoesNotDiscardOtherProvidersSnapshots() throws {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let now = Date()
+        let cache = ProviderSnapshotCache(userDefaults: defaults, storageKey: "k", ttl: 9_999, now: { now })
+        cache.store(snapshot("alpha", used: 10, now: now))
+        cache.store(snapshot("beta", used: 20, now: now))
+
+        // Corrupt only alpha's entry: `lines` becomes a string instead of an array.
+        let blob = try XCTUnwrap(defaults.data(forKey: "k"))
+        var object = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: blob) as? [String: Any]
+        )
+        let snapshots = try XCTUnwrap(object["snapshots"] as? [String: Any])
+        var corrupt = try XCTUnwrap(snapshots["alpha"] as? [String: Any])
+        corrupt["lines"] = "bogus"
+        object["snapshots"] = snapshots.merging(["alpha": corrupt]) { _, new in new }
+        defaults.set(try JSONSerialization.data(withJSONObject: object), forKey: "k")
+
+        // A fresh instance (relaunch) salvages beta and drops only alpha.
+        let relaunched = ProviderSnapshotCache(userDefaults: defaults, storageKey: "k", ttl: 9_999, now: { now })
+        let loaded = relaunched.loadSnapshots(providerIDs: ["alpha", "beta"])
+        XCTAssertNil(loaded["alpha"])
+        XCTAssertEqual(loaded["beta"]?.lines.first,
+                       .progress(label: "Session", used: 20, limit: 100, format: .percent))
+
+        // Saving alpha again heals the blob: both providers now persist and read back.
+        relaunched.store(snapshot("alpha", used: 11, now: now))
+        let healed = ProviderSnapshotCache(userDefaults: defaults, storageKey: "k", ttl: 9_999, now: { now })
+        XCTAssertEqual(Set(healed.loadSnapshots(providerIDs: ["alpha", "beta"]).keys), ["alpha", "beta"])
+    }
+
     /// #697 core guarantee: a snapshot persisted by a *previous* session and reloaded on launch must not
     /// satisfy the refresh gate, even when its `refreshedAt` is still well within TTL — otherwise the app
     /// would wait out the previous session's remaining interval before refetching. It must still *display*

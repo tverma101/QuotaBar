@@ -74,9 +74,11 @@ extension MuseCommandResponse.Allowance {
         let lines: [MetricLine] = try [("Session", window, MetricPeriod.sessionMs), ("Weekly", weekly, MetricPeriod.weekMs)]
             .compactMap { label, window, period in
                 guard let window else { return nil }
-                guard (0...100).contains(window.usedPercent) else { throw MuseUsageError.response }
+                // Clamp over-100 readings (an exhausted window can report them) instead of failing
+                // the whole card; non-finite stays unreadable.
+                guard window.usedPercent.isFinite else { throw MuseUsageError.response }
                 let reset = window.resetsAtMs.map { Date(timeIntervalSince1970: $0 / 1_000) }
-                return .progress(label: label, used: window.usedPercent, limit: 100, format: .percent,
+                return .progress(label: label, used: ProviderParse.clampPercent(window.usedPercent), limit: 100, format: .percent,
                                  resetsAt: reset, periodDurationMs: period)
             }
         guard !lines.isEmpty else { throw MuseUsageError.noReadings }
@@ -139,7 +141,10 @@ final class MuseProvider: ProviderRuntime {
 
     func hasLocalCredentials() async -> Bool {
         let command = command
-        return await loadOffMainActor { command.hasLocalLogin() }
+        let history = history
+        // Mirror refresh(): the CLI sign-in is one source, local session history is the other, so
+        // a history-only install (no CLI on PATH, or no saved sign-in) still marks setup present.
+        return await loadOffMainActor { command.hasLocalLogin() || history.hasLocalHistory() }
     }
 
     func refresh() async -> ProviderSnapshot {

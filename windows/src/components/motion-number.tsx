@@ -1,21 +1,38 @@
 import { useEffect, useRef, useState } from "react"
 import { useAppPreferencesStore } from "@/stores/app-preferences-store"
 
-const METRIC_RE = /^(\D*?)(-?\d+(?:[.,]\d+)?)(\D*)$/
+const METRIC_RE = /^(\D*?)(-?\d(?:[\d., \u00a0\u202f]*\d)?)(\D*)$/
+const GROUPED_RE = /^-?\d{1,3}(?:([., \u00a0\u202f])\d{3})(?:\1\d{3})*(?:[.,]\d+)?$/
+
+function parseMetricNumber(token: string) {
+  const separators = (token.match(/[.,]/g) ?? []) as string[]
+  const last = separators[separators.length - 1]
+  let grouping = token.match(GROUPED_RE)?.[1]
+  // "1.234" is a decimal; only a repeated dot, or one before a decimal comma, groups thousands.
+  if (grouping === "." && separators.length === 1) grouping = undefined
+  if (!grouping && separators.length > 1) return null
+  const decimal = last && last !== grouping ? last : undefined
+  const digits = grouping ? token.split(grouping).join("") : token
+  const normalized = decimal ? digits.replace(decimal, ".") : digits
+  const n = Number(normalized)
+  if (!Number.isFinite(n)) return null
+  return { n, decimals: normalized.split(".")[1]?.length ?? 0, grouping, decimal }
+}
 
 export function splitMetricText(text: string) {
   const match = text.trim().match(METRIC_RE)
   if (!match) return null
-  const raw = match[2].replace(",", ".")
-  const n = Number(raw)
-  if (!Number.isFinite(n)) return null
-  const decimals = raw.includes(".") ? (raw.split(".")[1]?.length ?? 0) : 0
-  return { prefix: match[1], n, decimals, suffix: match[3] }
+  const parsed = parseMetricNumber(match[2])
+  if (!parsed) return null
+  return { prefix: match[1], suffix: match[3], ...parsed }
 }
 
-function formatPart(n: number, decimals: number) {
-  if (decimals > 0) return n.toFixed(Math.min(3, decimals))
-  return String(Math.round(n))
+type MetricParts = NonNullable<ReturnType<typeof splitMetricText>>
+
+export function formatMetricFrame(n: number, { prefix, suffix, decimals, grouping, decimal }: MetricParts) {
+  const [whole, fraction] = n.toFixed(Math.min(3, decimals)).split(".")
+  const grouped = grouping ? whole.replace(/\B(?=(\d{3})+$)/g, grouping) : whole
+  return `${prefix}${grouped}${fraction ? `${decimal ?? "."}${fraction}` : ""}${suffix}`
 }
 
 export function useAnimatedMetricText(text: string, enabled: boolean) {
@@ -41,10 +58,15 @@ export function useAnimatedMetricText(text: string, enabled: boolean) {
     let frame = 0
     const tick = (now: number) => {
       const t = Math.min(1, (now - started) / duration)
+      // Land on the caller's exact text, whatever its number format.
+      if (t === 1) {
+        setShown(text)
+        return
+      }
       const eased = 1 - (1 - t) ** 3
       const n = from + (to - from) * eased
-      setShown(`${parsed.prefix}${formatPart(n, parsed.decimals)}${parsed.suffix}`)
-      if (t < 1) frame = requestAnimationFrame(tick)
+      setShown(formatMetricFrame(n, parsed))
+      frame = requestAnimationFrame(tick)
     }
     frame = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(frame)

@@ -151,9 +151,11 @@ struct FactoryLimitsResponse: Decodable {
         let rows: [MetricLine] = try [("Session", standard.fiveHour, MetricPeriod.sessionMs),
                                       ("Weekly", standard.weekly, MetricPeriod.weekMs)].compactMap { label, window, period in
             guard let window, window.unlimited != true else { return nil }
-            guard (0...100).contains(window.usedPercent) else { throw FactoryUsageError.response }
+            // A provider can report over 100% once a window is exhausted; clamp like every other
+            // percent mapper instead of failing the whole card. Non-finite stays unreadable.
+            guard window.usedPercent.isFinite else { throw FactoryUsageError.response }
             let reset = window.windowEnd.flatMap(OpenUsageISO8601.date(from:))
-            return .progress(label: label, used: window.usedPercent, limit: 100, format: .percent,
+            return .progress(label: label, used: ProviderParse.clampPercent(window.usedPercent), limit: 100, format: .percent,
                              resetsAt: reset, periodDurationMs: period)
         }
         guard !rows.isEmpty else { throw FactoryUsageError.noQuota }

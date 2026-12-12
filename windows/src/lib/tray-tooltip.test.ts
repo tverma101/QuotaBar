@@ -8,8 +8,39 @@ import {
 } from "./tray-tooltip"
 import type { PluginMeta } from "./plugin-types"
 import type { TrayPrimaryBar } from "./tray-primary-progress"
+import type { PluginSettings } from "./settings"
 
 describe("tray-tooltip", () => {
+  describe("formatTrayTooltip provider instances", () => {
+    const pluginsMeta = [
+      { id: "claude", name: "Claude" },
+    ] as unknown as PluginMeta[]
+    const settings = {
+      order: ["claude", "claude:work"],
+      disabled: [],
+      trayLines: {},
+      providerInstances: {
+        "claude:work": { baseProviderId: "claude", label: "Work" },
+      },
+    } as unknown as PluginSettings
+    const bars = [
+      {
+        id: "claude:work",
+        items: [{ label: "Session", fraction: 0.58 }],
+      },
+    ] as unknown as TrayPrimaryBar[]
+
+    it("includes account-instance bars with their instance label", () => {
+      const tooltip = formatTrayTooltip(bars, pluginsMeta, "left", settings)
+      expect(tooltip).toContain("Claude (Work): 58%")
+    })
+
+    it("does not drop instance bars when settings are unavailable", () => {
+      const tooltip = formatTrayTooltip(bars, pluginsMeta, "left")
+      expect(tooltip).toContain("Claude: 58%")
+    })
+  })
+
   describe("formatTrayPercentText", () => {
     it("should format valid fractions", () => {
       expect(formatTrayPercentText(0.45)).toBe("45%")

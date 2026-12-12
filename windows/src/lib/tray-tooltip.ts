@@ -1,6 +1,6 @@
 import type { PluginMeta } from "@/lib/plugin-types"
-import type { DisplayMode } from "@/lib/settings"
-import { DEFAULT_DISPLAY_MODE } from "@/lib/settings"
+import type { DisplayMode, PluginSettings } from "@/lib/settings"
+import { DEFAULT_DISPLAY_MODE, getProviderInstanceMeta } from "@/lib/settings"
 import i18n from "@/i18n"
 import { formatMoney } from "@/lib/locale-format"
 import type { TrayPrimaryBar, TrayPrimaryBarItem } from "@/lib/tray-primary-progress"
@@ -49,13 +49,19 @@ export function formatTrayItemCaption(
 export function formatTrayTooltip(
   bars: TrayPrimaryBar[],
   pluginsMeta: PluginMeta[],
-  displayMode: DisplayMode = DEFAULT_DISPLAY_MODE
+  displayMode: DisplayMode = DEFAULT_DISPLAY_MODE,
+  pluginSettings?: PluginSettings | null
 ): string {
   const metaById = new Map(pluginsMeta.map((p) => [p.id, p]))
   const contentLines: string[] = []
 
   for (const bar of bars) {
-    const meta = metaById.get(bar.id)
+    // Bars carry instance ids (e.g. "claude:work"); resolve through settings so
+    // account instances appear with their label instead of being dropped.
+    const meta =
+      (pluginSettings ? getProviderInstanceMeta(bar.id, pluginSettings, pluginsMeta) : null) ??
+      metaById.get(bar.id) ??
+      (bar.id.includes(":") ? metaById.get(bar.id.split(":")[0]!) : undefined)
     if (!meta || bar.items.length === 0) continue
 
     if (bar.items.length === 1) {

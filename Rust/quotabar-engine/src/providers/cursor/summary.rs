@@ -4,7 +4,7 @@ use super::mapper::{
     clamped_billing_duration_ms, plan_label, CursorMappedUsage, CursorMapperError,
     BILLING_PERIOD_MS,
 };
-use crate::model::{MetricLine, ProgressFormat};
+use crate::model::{clamp_percent, MetricLine, ProgressFormat};
 use crate::parse;
 use crate::time::parse_iso8601;
 use serde_json::{Map, Value};
@@ -78,7 +78,7 @@ pub fn map(
         if let Some(auto_pct) = ind_plan.and_then(|p| parse::number(p.get("autoPercentUsed"))) {
             lines.push(MetricLine::Progress {
                 label: "Cursor Models".to_string(),
-                used: auto_pct,
+                used: clamp_percent(auto_pct),
                 limit: 100.0,
                 format: ProgressFormat::Percent,
                 resets_at: cycle.0,
@@ -90,7 +90,7 @@ pub fn map(
         if let Some(api_pct) = ind_plan.and_then(|p| parse::number(p.get("apiPercentUsed"))) {
             lines.push(MetricLine::Progress {
                 label: "Other Models".to_string(),
-                used: api_pct,
+                used: clamp_percent(api_pct),
                 limit: 100.0,
                 format: ProgressFormat::Percent,
                 resets_at: cycle.0,
@@ -184,7 +184,7 @@ fn pooled_or_plan_total(
         }
         if plan.get("autoPercentUsed").is_none() && plan.get("apiPercentUsed").is_none() {
             if let Some(pct) = parse::number(plan.get("totalPercentUsed")) {
-                return Some((pct, 100.0, false));
+                return Some((clamp_percent(pct), 100.0, false));
             }
         }
     }

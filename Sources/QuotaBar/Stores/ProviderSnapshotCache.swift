@@ -867,8 +867,9 @@ struct ProviderSnapshotCache {
     private func decodeStoredPayload(_ data: Data?) -> Payload {
         // No stored data is the legitimate first-launch / cleared-cache case — recover to empty
         // silently. Data present but undecodable is a real problem (post-upgrade schema drift, a
-        // half-written blob, a manual `defaults` edit): fail loudly, then recover to empty. A silent
-        // drop here empties ALL providers' caches at once and feeds the refresh storm. Mirrors the
+        // half-written blob, a manual `defaults` edit): fail loudly, then salvage the entries
+        // that still decode. Dropping everything here empties ALL providers' caches at once and
+        // feeds the refresh storm. Mirrors the
         // loud `save` path above. Runs at most once per observed blob version (then memoized).
         guard let data else {
             return Payload(snapshots: [:], producedByIdentityKeys: [:])
@@ -877,9 +878,50 @@ struct ProviderSnapshotCache {
             metrics?.recordDecode()
             return try decoder.decode(Payload.self, from: data)
         } catch {
-            AppLog.warn(.cache, "cache decode failed, dropping stored snapshots: \(error.localizedDescription)")
+            AppLog.warn(.cache, "cache decode failed, salvaging readable entries: \(error.localizedDescription)")
+            return salvagePayloadEntries(from: data)
+        }
+    }
+
+    /// Fallback for a blob the whole-payload decode rejected: decode each snapshot (and each
+    /// sidecar) independently so one provider's undecodable entry — post-upgrade schema drift
+    /// in a single `MetricLine`, a hand-edited defaults domain — no longer discards every other
+    /// provider's cached snapshot and history with it. Undecodable entries are dropped loudly;
+    /// the next successful save rewrites the blob without them. Runs only on the corrupt path
+    /// (then memoized like the primary decode), so the hot read path is unchanged.
+    private func salvagePayloadEntries(from data: Data) -> Payload {
+        func fragment<T: Decodable>(_ value: Any?, as type: T.Type) -> T? {
+            guard let value,
+                  let fragment = try? JSONSerialization.data(withJSONObject: value)
+            else { return nil }
+            return try? decoder.decode(type, from: fragment)
+        }
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            AppLog.warn(.cache, "cache blob is not a JSON object; dropping stored snapshots")
             return Payload(snapshots: [:], producedByIdentityKeys: [:])
         }
+        var snapshots: [String: ProviderSnapshot] = [:]
+        for (id, value) in (object["snapshots"] as? [String: Any]) ?? [:] {
+            if let snapshot = fragment(value, as: ProviderSnapshot.self) {
+                snapshots[id] = snapshot
+            } else {
+                AppLog.warn(.cache, "dropping undecodable cached snapshot for \(id)")
+            }
+        }
+        var payload = Payload(
+            snapshots: snapshots,
+            producedByIdentityKeys: fragment(object["producedByIdentityKeys"], as: [String: String].self) ?? [:],
+            issuedRefreshOrders: fragment(object["issuedRefreshOrders"], as: [String: UInt64].self) ?? [:],
+            storedRefreshOrders: fragment(object["storedRefreshOrders"], as: [String: UInt64].self) ?? [:],
+            storedQuotaOrders: fragment(object["storedQuotaOrders"], as: [String: UInt64].self) ?? [:],
+            storedHistoryOrders: fragment(object["storedHistoryOrders"], as: [String: UInt64].self) ?? [:]
+        )
+        // Mirror the primary decoder's pre-native-source Antigravity drop.
+        if (object["antigravityUsesNativeSources"] as? Bool) != true {
+            payload.snapshots.removeValue(forKey: "antigravity")
+            payload.producedByIdentityKeys.removeValue(forKey: "antigravity")
+        }
+        return payload
     }
 
     @discardableResult

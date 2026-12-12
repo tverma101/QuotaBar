@@ -1,3 +1,5 @@
+import Network
+import os
 import XCTest
 @testable import QuotaBar
 
@@ -255,5 +257,52 @@ final class LocalUsageServerLifecycleTests: XCTestCase {
         XCTAssertEqual(server.activeConnectionCount, 0)
         server.stop()
         XCTAssertEqual(server.activeConnectionCount, 0)
+    }
+
+    /// Regression: a second `start()` replaced the listener without cancelling the first.
+    /// A released NWListener keeps the port bound, so the replacement failed to bind and
+    /// `stop()` — which only reaches the replacement — left the first listener serving
+    /// forever. `start()` is now idempotent and `stop()` frees the port.
+    @MainActor
+    func testDoubleStartThenStopFreesPort() async throws {
+        let testPort: UInt16 = 19847
+        let server = LocalUsageServer(port: testPort, state: {
+            LocalUsageAPI.State(enabledOrderedIDs: [], knownIDs: [], snapshots: [:])
+        })
+        server.start()
+        defer { server.stop() }
+        let listening = try await waitUntil { Self.accepts(port: testPort) }
+        XCTAssertTrue(listening)
+
+        server.start()
+        server.stop()
+
+        let closed = try await waitUntil { !Self.accepts(port: testPort) }
+        XCTAssertTrue(closed, "the port must stop accepting connections after stop()")
+    }
+
+    @MainActor
+    private func waitUntil(_ condition: () -> Bool) async throws -> Bool {
+        for _ in 0..<100 {
+            if condition() { return true }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        return false
+    }
+
+    private static func accepts(port: UInt16) -> Bool {
+        let descriptor = socket(AF_INET, SOCK_STREAM, 0)
+        guard descriptor >= 0 else { return false }
+        defer { close(descriptor) }
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = port.bigEndian
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        return withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
+            }
+        }
     }
 }

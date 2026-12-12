@@ -26,10 +26,11 @@ import { useModernLayoutStore } from "@/stores/modern-layout-store"
  */
 export function useModernDashboard(displayPlugins: DisplayPluginState[], nowMs: number | null) {
   const dashboardActive = nowMs !== null
-  const { displayMode, resetTimerDisplayMode, displayCurrency, exchangeRatesRevision } = useAppPreferencesStore(
+  const { displayMode, resetTimerDisplayMode, timeFormatMode, displayCurrency, exchangeRatesRevision } = useAppPreferencesStore(
     useShallow((s) => ({
       displayMode: s.displayMode,
       resetTimerDisplayMode: s.resetTimerDisplayMode,
+      timeFormatMode: s.timeFormatMode,
       displayCurrency: s.displayCurrency,
       exchangeRatesRevision: s.exchangeRatesRevision,
     })),
@@ -98,6 +99,7 @@ export function useModernDashboard(displayPlugins: DisplayPluginState[], nowMs: 
         line,
         displayMode,
         resetTimerDisplayMode,
+        timeFormatMode,
         nowMs,
       })
       if (data) {
@@ -107,7 +109,7 @@ export function useModernDashboard(displayPlugins: DisplayPluginState[], nowMs: 
     }
     return map
     // displayCurrency / exchangeRatesRevision change the formatted money values.
-  }, [descriptors, displayPluginById, displayMode, resetTimerDisplayMode, nowMs, pluginSettings, displayCurrency, exchangeRatesRevision])
+  }, [descriptors, displayPluginById, displayMode, resetTimerDisplayMode, timeFormatMode, nowMs, pluginSettings, displayCurrency, exchangeRatesRevision])
 
   const groups = useMemo(() => {
     if (!dashboardActive) return []

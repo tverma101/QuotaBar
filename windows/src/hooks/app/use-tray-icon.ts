@@ -351,7 +351,8 @@ export function useTrayIcon({
       const baseTooltip = formatTrayTooltip(
         tooltipBars,
         pluginsMetaRef.current,
-        displayModeRef.current
+        displayModeRef.current,
+        currentSettings
       )
       let insightLine: string | null = null
       if (showTrayInsightRef.current) {

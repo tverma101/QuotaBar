@@ -76,7 +76,9 @@ enum ProviderParse {
     /// counts: a line with `input_tokens` at `Int.max` plus any output overflowed and killed the process.
     static func addingSaturating(_ lhs: Int, _ rhs: Int, cap: Int = .max) -> Int {
         let (sum, overflow) = lhs.addingReportingOverflow(rhs)
-        return overflow ? cap : sum
+        // Overflow only happens when both operands share a sign, so the saturation bound follows
+        // lhs: negative overflow must not flip a huge negative total to +cap.
+        return overflow ? (lhs >= 0 ? cap : Int.min) : sum
     }
 
     /// Permissive boolean read for `JSONSerialization` output: accepts real `Bool`s, numeric `NSNumber`s
