@@ -42,7 +42,10 @@ fn expand_tilde(path: &str) -> PathBuf {
     if trimmed == "~" {
         return dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
     }
-    if let Some(rest) = trimmed.strip_prefix("~/") {
+    if let Some(rest) = trimmed
+        .strip_prefix("~/")
+        .or_else(|| trimmed.strip_prefix("~\\"))
+    {
         if let Some(home) = dirs::home_dir() {
             return home.join(rest);
         }
@@ -204,6 +207,12 @@ pub fn query_daily_since(since: &str) -> (CursorLogsStatus, Vec<CursorDailyUsage
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn expand_tilde_handles_windows_separator() {
+        let home = dirs::home_dir().expect("home dir");
+        assert_eq!(expand_tilde(r"~\custom-cursor"), home.join("custom-cursor"));
+    }
 
     #[test]
     fn estimates_tokens_from_transcript_jsonl() {

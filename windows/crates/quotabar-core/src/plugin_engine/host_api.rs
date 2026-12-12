@@ -3660,7 +3660,7 @@ fn expand_path(path: &str) -> String {
             return home.to_string_lossy().to_string();
         }
     }
-    if path.starts_with("~/") {
+    if path.starts_with("~/") || path.starts_with("~\\") {
         if let Some(home) = home_dir() {
             return home.join(&path[2..]).to_string_lossy().to_string();
         }
@@ -3670,6 +3670,15 @@ fn expand_path(path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn expand_path_handles_windows_separator() {
+        let home = super::home_dir().expect("home dir");
+        assert_eq!(
+            expand_path(r"~\.codex\auth.json"),
+            home.join(r".codex\auth.json").to_string_lossy().to_string()
+        );
+    }
+
     #[test]
     fn ls_parse_port_lines_dedupes_and_filters() {
         let output = "53123
