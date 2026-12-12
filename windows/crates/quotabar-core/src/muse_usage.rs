@@ -103,7 +103,9 @@ fn projection(value: &Value, cutoff: i64, max: i64) -> io::Result<Option<Value>>
     };
     let input = count("input_tokens", true)?;
     let cached = count("cached_tokens", false)?;
-    let output = count("output_tokens", true)? + count("reasoning_tokens", false)?;
+    let output = count("output_tokens", true)?;
+    // Reasoning is already part of the output count. It is only checked for validity.
+    count("reasoning_tokens", false)?;
     if cached > input {
         return Err(invalid("Muse cached tokens exceed input"));
     }
@@ -140,7 +142,7 @@ mod tests {
             } } }
         });
         let row = projection(&record, 0, i64::MAX).unwrap().unwrap();
-        assert_eq!(row, json!({ "createdMs": 1770206400000_i64, "tokens": 132, "cost": null, "go": true }));
+        assert_eq!(row, json!({ "createdMs": 1770206400000_i64, "tokens": 130, "cost": null, "go": true }));
         record["payload"]["event"]["record"]["quantity"]["reported"] = json!(false);
         assert!(projection(&record, 0, i64::MAX).unwrap().is_none());
     }

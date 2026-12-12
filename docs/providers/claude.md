@@ -100,6 +100,9 @@ usage objects do not count as assistant usage or block the scan; invalid token c
 The Windows scanner also counts advisor tokens without a known model under **Unattributed**;
 it does not estimate a cost for those tokens.
 
+On Windows, each scan reads up to 20,000 log files or 4 GB, newest first, and logs a warning if it has to
+skip any. Linked folders are followed, and each real folder is read once.
+
 On Windows, local spend includes Cowork session logs from supported Claude Desktop data
 locations, including the packaged app. A Claude Code home override selects the Code homes
 without disabling Cowork history. Reading these logs does not connect a Desktop login.

@@ -246,23 +246,7 @@ fn usage_files(roots: &[PathBuf]) -> Vec<DiscoveredFile> {
 }
 
 fn walk_jsonl(dir: &Path, out: &mut Vec<DiscoveredFile>) {
-    let Ok(rd) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in rd.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            walk_jsonl(&path, out);
-        } else if path.extension().is_some_and(|e| e == "jsonl") {
-            if let Ok(meta) = entry.metadata() {
-                out.push(DiscoveredFile {
-                    path,
-                    size: meta.len(),
-                    mtime: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-                });
-            }
-        }
-    }
+    crate::log_usage_types::walk_jsonl(dir, |path, size, mtime| out.push(DiscoveredFile { path, size, mtime }));
 }
 
 fn file_mtime_before(mtime: &SystemTime, since: DateTime<Utc>) -> bool {
