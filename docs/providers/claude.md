@@ -86,8 +86,8 @@ Local spend does not require a Claude OAuth login. If Claude Code uses an API-ke
 - **Claude Desktop login data couldn't be read** — QuotaBar found Desktop login data but couldn't read its config or Cookies database. Check access to `~/Library/Application Support/Claude/config.json` and the `Cookies` database, then refresh. This check does not open a Keychain dialog.
 - **"Claude Desktop login found"** — refresh manually and choose **Always Allow** when macOS asks for access to `Claude Safe Storage`.
 - **"Claude Desktop login is stale"** — open Claude Desktop so it can renew the login, then refresh QuotaBar.
-- **"Re-login for live usage"** (in Settings → Provider Health) — your saved login can authenticate for inference but can't read your subscription limits, because it lacks the `user:profile` access (this is what an inference-only token from `claude setup-token` carries). Run `claude` and sign in again with your Claude account, then refresh; the spend tiles keep working in the meantime.
-- **"Updates blocked by Anthropic"** (in Settings → Provider Health) — the usage API is throttling QuotaBar. It keeps the last values from the same login, shows when it will retry, and backs off in the meantime. A different login starts with a fresh cache and cooldown.
+- **"Re-login for live usage"** (in Customize → Provider Health) — your saved login can authenticate for inference but can't read your subscription limits, because it lacks the `user:profile` access (this is what an inference-only token from `claude setup-token` carries). Run `claude` and sign in again with your Claude account, then refresh; the spend tiles keep working in the meantime.
+- **"Updates blocked by Anthropic"** (in Customize → Provider Health) — the usage API is throttling QuotaBar. It keeps the last values from the same login, shows when it will retry, and backs off in the meantime. A different login starts with a fresh cache and cooldown.
 - **Spend tiles show "No data"** — QuotaBar found no Claude Code logs in the last 30 days. If your logs live somewhere custom, set `CLAUDE_CONFIG_DIR` so both Claude Code and QuotaBar look in the same place.
 
 ## Under the hood

@@ -2,8 +2,7 @@ import SwiftUI
 
 /// The popover content: the provider/metric list (or the Customize / Settings screen) as a scroll
 /// view between fixed chrome — a top back/title bar on Customize/Settings and bottom identity/action
-/// chrome on Dashboard and Settings. Customize uses its top bar and scrolling content without footer
-/// controls.
+/// chrome on Usage and History. Customize and Settings use a top bar and scrolling content.
 ///
 /// The chrome is fixed: it's keyed off `layout.screen` and applied uniformly in `screenView`, so on a
 /// screen switch only the content slides while the footer and top bar stay put. Each screen's scroll
@@ -89,43 +88,17 @@ struct DashboardView: View {
             }
             .coordinateSpace(name: Self.reorderSpace)
             .background(
-                // Esc backs out of Customize / Settings first; only from the dashboard does it close
-                // the popover. Return opens Customize from the dashboard (the same affordance the
-                // footer's Options ▸ Customize menu item carries) and returns to the
-                // dashboard from Customize or Settings — matching Esc and the back navigation,
-                // never jumping Settings → Customize. Always consumed, so a bare Return can't fall
-                // through and dismiss the popover.
                 PopoverKeyReader(
                     onEscape: {
-                        // From a provider's L2 detail, back out to the L1 list first; only from L1 /
-                        // Settings drop to the dashboard. Pressing Esc again from L1 closes the popover.
-                        if layout.customizeProviderID != nil {
-                            withAnimation(Motion.spring) { layout.customizeProviderID = nil }
-                            return true
-                        }
-                        guard layout.screen != .dashboard else { return false }
-                        withAnimation(Motion.modeSwitch) { layout.screen = .dashboard }
-                        return true
+                        withAnimation(Motion.modeSwitch) { layout.navigateBack() }
                     },
                     onReturn: {
-                        // From a provider's L2 detail, back out to the L1 list first — matching Esc —
-                        // so Return steps L2 → L1 → dashboard instead of jumping L2 → dashboard.
-                        if layout.customizeProviderID != nil {
-                            withAnimation(Motion.spring) { layout.customizeProviderID = nil }
-                            return true
-                        }
-                        let target: PopoverScreen = layout.screen == .dashboard ? .customize : .dashboard
-                        withAnimation(Motion.modeSwitch) { layout.screen = target }
+                        guard layout.screen == .dashboard else { return false }
+                        withAnimation(Motion.modeSwitch) { layout.screen = .customize }
                         return true
                     },
-                    // ⌘, toggles Settings, on this always-on monitor so it fires from every screen —
-                    // including Settings, whose footer has no Settings action. Handling it here (and
-                    // consuming it) also lets the Options menu's Settings item carry ⌘, as a label
-                    // without a second SwiftUI registration fighting it.
                     onSettings: {
-                        withAnimation(Motion.modeSwitch) {
-                            layout.screen = layout.screen == .settings ? .dashboard : .settings
-                        }
+                        withAnimation(Motion.modeSwitch) { layout.toggleSettings() }
                         return true
                     },
                     // ⌘Z walks back the last customization step (remove/add, reorder, pin/unpin, caret
@@ -139,17 +112,14 @@ struct DashboardView: View {
                         withAnimation(Motion.spring) { _ = layout.undo() }
                         return true
                     },
-                    // ⌘1 / ⌘2 / ⌘3: Dashboard, Usage History, Token Speed — the Options menu shows the
-                    // same equivalents as labels. Pressing the current screen's number goes home.
+                    // ⌘1 / ⌘2 / ⌘3 select Usage, History, and Speed.
                     onScreenShortcut: { digit in
                         let requested: PopoverScreen = switch digit {
                         case 2: .history
                         case 3: .generationSpeed
                         default: .dashboard
                         }
-                        let target = MenuHostSafeNavigation.toggledScreen(current: layout.screen, requested: requested)
-                        guard target != layout.screen else { return true }
-                        withAnimation(Motion.modeSwitch) { layout.screen = target }
+                        withAnimation(Motion.modeSwitch) { layout.screen = requested }
                         return true
                     },
                     // ← / → step Token Speed's period; other screens let arrows through.

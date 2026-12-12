@@ -1,76 +1,85 @@
 import SwiftUI
 
-/// Settings surface for additional Codex accounts. Codex owns the sign-in itself; this view only
+/// Customize controls for the Codex account family. Codex owns the sign-in itself; this view only
 /// starts that official flow and displays the resulting local registration state.
-struct CodexAccountsSettingsSection: View {
+struct CodexAccountsSection: View {
     let accounts: CodexAccountRegistrationStore
     let registration: CodexAccountRegistrationService
     let autoReset: CodexAutoResetCoordinator
 
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
-    @Environment(LayoutStore.self) private var layout
     @AppStorage(CodexAccountPool.settingKey) private var combinesAccounts = true
     @AppStorage(CodexAutoResetCoordinator.enabledKey) private var autoRedeemResets = false
+    @State private var managesAccounts = false
     @State private var actionError: String?
     @State private var actionNotice: String?
 
     var body: some View {
         SettingsSection("Codex Accounts") {
-            SettingsCaption("QuotaBar uses Codex's own browser sign-in, and each extra account gets its own Codex home and card. To load limits it reads that home's saved sign-in (and its scoped Keychain item when needed); it never stores a copy or logs credentials.")
-                .padding(.top, 12)
-
-            ForEach(accounts.registeredHomes, id: \.self) { home in
-                registeredHomeRow(home)
-            }
-
-            if registration.state.isSigningIn {
-                signingInRow
-            } else {
-                Button {
-                    beginLogin()
-                } label: {
-                    Label("Add Codex Account…", systemImage: "person.badge.plus")
-                        .frame(maxWidth: .infinity)
+            DisclosureGroup(isExpanded: $managesAccounts) {
+                ForEach(accounts.registeredHomes, id: \.self) { home in
+                    registeredHomeRow(home)
                 }
-                .panelButtonStyle()
-                .controlSize(.regular)
-                .padding(.horizontal, 12)
-                .padding(.top, 8)
-                .padding(.bottom, 4)
-            }
 
-            Button {
-                registerExistingHome()
-            } label: {
-                Text("Use Existing Codex Home…")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .padding(.horizontal, 12)
-            .padding(.bottom, 8)
-            .disabled(registration.state.isSigningIn)
+                if registration.state.isSigningIn {
+                    signingInRow
+                } else {
+                    Button {
+                        beginLogin()
+                    } label: {
+                        Label("Add Codex Account…", systemImage: "person.badge.plus")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .panelButtonStyle()
+                    .controlSize(.regular)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 8)
+                    .padding(.bottom, 4)
+                }
 
-            SettingsCaption("Removing an account here never deletes its Codex sign-in or history.")
-
-            if let actionNotice {
-                SettingsCaption(actionNotice)
-            }
-            if let actionError {
-                SettingsNotice(actionError)
-            }
-            if registration.canRetryCredentialCheck {
-                Button("Retry Credential Check") {
-                    Task { await registration.retryCredentialCheck() }
+                Button {
+                    registerExistingHome()
+                } label: {
+                    Text("Use Existing Codex Home…")
+                        .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .padding(.horizontal, 12)
                 .padding(.bottom, 8)
-            }
+                .disabled(registration.state.isSigningIn)
 
-            SettingsDivider()
-            optionsRows
+                SettingsCaption("Sign in through Codex. Removing a registration keeps its Codex sign-in and history.")
+
+                if let actionNotice {
+                    SettingsCaption(actionNotice)
+                }
+                if let actionError {
+                    SettingsNotice(actionError)
+                }
+                if registration.canRetryCredentialCheck {
+                    Button("Retry Credential Check") {
+                        Task { await registration.retryCredentialCheck() }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 8)
+                }
+
+                SettingsDivider()
+                optionsRows
+            } label: {
+                Text("Manage Accounts")
+                    .padding(.leading, 4)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, density.controlRowPadding)
+        }
+        .onAppear {
+            if registration.state.isSigningIn || registration.canRetryCredentialCheck {
+                managesAccounts = true
+            }
         }
         .onChange(of: registration.state) { _, state in
             switch state {
@@ -91,9 +100,7 @@ struct CodexAccountsSettingsSection: View {
     @ViewBuilder
     private var optionsRows: some View {
         SettingsToggleRow("Combine Accounts on Dashboard", isOn: $combinesAccounts)
-        SettingsCaption("With two or more Codex accounts, show one Codex card with every account's Session and Weekly limits. Turn off to give each account its own card.")
-        SettingsToggleRow("Hide Codex from Menu Bar", isOn: Binding(get: { layout.suppressCodexMenuBar }, set: { layout.setSuppressCodexMenuBar($0) }))
-        SettingsCaption("Hides all Codex accounts, including new ones, without changing the dashboard or any pins.")
+        SettingsCaption("Show Session and Weekly limits for all connected accounts in one Codex card.")
         SettingsToggleRow("Auto-Use Expiring Resets", isOn: $autoRedeemResets)
             .onChange(of: autoRedeemResets) { _, _ in autoReset.restart() }
         SettingsCaption("Use an available Codex reset 5 minutes before it expires, on each connected account. QuotaBar must be running and the Mac awake.")

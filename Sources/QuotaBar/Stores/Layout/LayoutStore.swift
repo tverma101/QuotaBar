@@ -48,6 +48,25 @@ final class LayoutStore {
         get { navigation.customizeProviderID }
         set { navigation.customizeProviderID = newValue }
     }
+    var settingsPage: SettingsPage? {
+        get { navigation.settingsPage }
+        set { navigation.settingsPage = newValue }
+    }
+
+    /// One Back step: out of a detail page first, then to the report the user came from. Returns
+    /// `false` on the dashboard, where there is nowhere to go back to.
+    @discardableResult
+    func navigateBack() -> Bool {
+        if navigation.popDetail() { return true }
+        guard screen != .dashboard else { return false }
+        screen = navigation.backScreen
+        return true
+    }
+
+    func toggleSettings() {
+        screen = screen == .settings ? navigation.backScreen : .settings
+    }
+
     /// Close-path navigation reset (no screen-slide morph). See `PopoverNavigationStore.resetForPopoverClose`.
     func resetForPopoverClose() {
         isProviderReorderMode = false

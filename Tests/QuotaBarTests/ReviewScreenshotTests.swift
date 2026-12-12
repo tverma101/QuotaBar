@@ -33,7 +33,7 @@ final class ReviewScreenshotTests: XCTestCase {
     func testProviderHealthRendersAWarningAndARetry() throws {
         let provider = Provider(id: "codex", displayName: "Codex", icon: .providerMark("codex"))
         let view = SettingsSection("Provider Health") {
-            ProviderHealthSettingsSection.row(
+            ProviderHealthSection.row(
                 provider: provider, message: "Your session has expired. Sign in again.",
                 canRetry: true, refreshing: false, density: .regular, retry: {}
             )
@@ -241,7 +241,7 @@ final class ReviewScreenshotTests: XCTestCase {
         let snooze = MenuBarSnoozeStore(defaults: defaults)
         snooze.isEnabled = true
         snooze.threshold = .tenPercent
-        let snoozeView = SnoozeControls(snooze: snooze) { EmptyView() }
+        let snoozeView = SnoozeControls(snooze: snooze)
             .frame(width: 320).padding(14).background(PanelStyleSetting.fallback.trayColor).defaultAppStorage(defaults)
         let snoozeImage = try XCTUnwrap(ImageRenderer(content: snoozeView).nsImage)
         XCTAssertGreaterThan(snoozeImage.size.height, 20)
@@ -398,11 +398,18 @@ extension ReviewScreenshotTests {
         }
     }
 
-    func testSpendMenuKeepsMetricSelectionOnUsage() {
-        for metric in TotalSpendMetric.allCases {
-            XCTAssertNil(TotalSpendMenuChoice.metric(metric).destination)
+    func testSettingsIndexRendersAtPopoverWidth() throws {
+        let view = SettingsIndexView { _ in }
+            .frame(width: 292)
+            .padding(14)
+            .background(Color(nsColor: .windowBackgroundColor))
+        let image = try XCTUnwrap(ImageRenderer(content: view).nsImage)
+        XCTAssertEqual(image.size.width, 320)
+        XCTAssertGreaterThan(image.size.height, 200)
+        let png = try XCTUnwrap(ShareCardRenderer.pngData(from: image))
+        if let dir = ProcessInfo.processInfo.environment["QUOTABAR_REVIEW_IMAGE_DIR"] {
+            try png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("settings-index.png"))
         }
-        XCTAssertEqual(TotalSpendMenuChoice.tokenSpeed.destination, .generationSpeed)
     }
 
     func testPeriodEditorRendersForReview() throws {

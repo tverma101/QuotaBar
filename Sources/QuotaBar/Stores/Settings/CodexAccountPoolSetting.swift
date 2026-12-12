@@ -1,6 +1,6 @@
 import Foundation
 
-/// Settings → Codex Accounts → **Combine Accounts on Dashboard**. On by default: with two or more
+/// Customize → Codex → Manage Accounts → **Combine Accounts on Dashboard**. On by default: with two or more
 /// Codex accounts the dashboard shows one Codex card, and reordering moves the accounts together.
 enum CodexAccountPoolSetting {
     static let key = "codexCombineAccountsOnDashboard"

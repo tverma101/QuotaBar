@@ -241,4 +241,27 @@ final class MenuBarSnoozeStoreTests: XCTestCase {
         )
         XCTAssertEqual(snoozed.groups.map { $0.providerID }, ["b"])
     }
+
+    func testManualSnoozeLastsUntilTheSoonestUpcomingReset() {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = MenuBarSnoozeStore(defaults: defaults)
+        let provider = Provider(id: "codex", displayName: "Codex", icon: .providerMark("codex"))
+        let metrics = ["past", "weekly", "session"].map {
+            WidgetDescriptor.percent(id: "codex.\($0)", provider: provider, title: $0, metricLabel: $0)
+        }
+        let resets = ["codex.past": -60.0, "codex.weekly": 86_400, "codex.session": 3_600]
+        let data = { (metric: WidgetDescriptor) in
+            WidgetData(title: metric.title, icon: .providerMark("codex"), kind: .percent, used: 20, limit: 100,
+                       resetsAt: resets[metric.id].map { self.now.addingTimeInterval($0) })
+        }
+
+        let reset = store.nextReset(pinnedMetrics: metrics, data: data, now: now)
+        XCTAssertEqual(reset, now.addingTimeInterval(3_600))
+        XCTAssertNil(store.nextReset(pinnedMetrics: [metrics[0]], data: data, now: now))
+
+        store.snoozeUntilReset(providerID: "codex", resetsAt: reset!)
+        let status = store.statusText(for: "codex", pinnedMetrics: metrics, data: data, now: now)
+        XCTAssertEqual(status?.isSnoozed, true, "a manual snooze works while automatic snoozing is off")
+    }
 }

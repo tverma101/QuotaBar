@@ -4,7 +4,7 @@ import SwiftUI
 /// during a slide draw the same bar and only the scrolling content moves.
 ///
 /// The three read-only views — Usage (the dashboard), History, and Speed — share one tab bar with a
-/// Settings button; Customize and Settings keep a back/title bar.
+/// direct Customize and Settings buttons. Both configuration screens use a back/title bar.
 struct PopoverTopBar: View {
     @AppStorage(PanelStyleSetting.key) private var panelStyle = PanelStyleSetting.fallback
     let layout: LayoutStore
@@ -23,15 +23,15 @@ struct PopoverTopBar: View {
             tabBar
         case .customize:
             if layout.isProviderReorderMode {
-                navigationBar(title: "Reorder Providers", back: customizeBack) {
-                    Button("Done") { customizeBack() }.buttonStyle(.plain)
+                navigationBar(title: "Reorder Providers", back: goBack) {
+                    Button("Done") { goBack() }.buttonStyle(.plain)
                 }
             } else if let providerID = layout.customizeProviderID {
-                navigationBar(title: customizeTitle, back: customizeBack) {
+                navigationBar(title: customizeTitle, back: goBack) {
                     resetButton(for: providerID)
                 }
             } else {
-                navigationBar(title: customizeTitle, back: customizeBack) {
+                navigationBar(title: customizeTitle, back: goBack) {
                     resetAllButton
                 }
                 .alert("Reset All Customization?", isPresented: $isPresentingResetAllConfirm) {
@@ -44,9 +44,7 @@ struct PopoverTopBar: View {
                 }
             }
         case .settings:
-            navigationBar(title: "Settings") {
-                withAnimation(Motion.modeSwitch) { layout.screen = .dashboard }
-            } trailing: {
+            navigationBar(title: layout.settingsPage?.rawValue ?? "Settings", back: goBack) {
                 EmptyView()
             }
         }
@@ -59,7 +57,7 @@ struct PopoverTopBar: View {
     ]
 
     private var tabBar: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             HStack(spacing: 2) {
                 ForEach(Self.tabs, id: \.screen) { tab in
                     tabButton(tab.title, screen: tab.screen)
@@ -71,10 +69,17 @@ struct PopoverTopBar: View {
                     .fill(panelStyle.isSquare ? panelStyle.trayColor : Theme.insetFill)
                     .overlay { panelStyle.shape(cornerRadius: 999).strokeBorder(panelStyle.controlLine, lineWidth: 1) }
             }
-            Spacer(minLength: 8)
-            if layout.screen == .generationSpeed {
-                GenerationSpeedRefreshButton()
+            Spacer(minLength: 4)
+            Button {
+                withAnimation(Motion.modeSwitch) { layout.screen = .customize }
+            } label: {
+                Text("Customize")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize()
             }
+            .panelButtonStyle()
+            .controlSize(.small)
             settingsButton
         }
         .padding(.horizontal, horizontalPadding)
@@ -92,7 +97,9 @@ struct PopoverTopBar: View {
             Text(title)
                 .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(isSelected ? AnyShapeStyle(panelStyle.trayColor) : AnyShapeStyle(.secondary))
-                .padding(.horizontal, 10)
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, 7)
                 .padding(.vertical, 4)
                 .background {
                     if isSelected {
@@ -126,12 +133,8 @@ struct PopoverTopBar: View {
             ?? "Customize"
     }
 
-    private func customizeBack() {
-        if layout.customizeProviderID != nil {
-            withAnimation(Motion.spring) { layout.customizeProviderID = nil }
-        } else {
-            withAnimation(Motion.modeSwitch) { layout.screen = .dashboard }
-        }
+    private func goBack() {
+        _ = withAnimation(Motion.modeSwitch) { layout.navigateBack() }
     }
 
     private func navigationBar<Trailing: View>(
@@ -199,33 +202,5 @@ struct PopoverTopBar: View {
         .controlSize(.large)
         .hoverTooltip("Reset All Customization")
         .accessibilityLabel("Reset All Customization")
-    }
-}
-
-/// Rescans Token Speed's timing history (⌘R), showing progress in place of the glyph.
-private struct GenerationSpeedRefreshButton: View {
-    private let store = GenerationSpeedStore.shared
-
-    var body: some View {
-        Button {
-            store.requestRefresh()
-        } label: {
-            ZStack {
-                if store.isLoading {
-                    MotionAwareProgressView(controlSize: .mini)
-                } else {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 13, weight: .semibold))
-                }
-            }
-            .frame(width: 16, height: 16)
-            .contentShape(Rectangle())
-        }
-        .panelButtonStyle()
-        .buttonBorderShape(.circle)
-        .controlSize(.large)
-        .keyboardShortcut("r", modifiers: .command)
-        .disabled(store.isLoading)
-        .accessibilityLabel(store.isLoading ? "Reading Local Timing" : "Refresh Token Speed")
     }
 }

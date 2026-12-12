@@ -1,36 +1,22 @@
 import SwiftUI
 
-/// The "wrong door" cross-link pinned under the last card of Customize (L1) and Settings.
-/// Customize and Settings sound alike, so people regularly open one while hunting for the other.
-/// This is the Apple-native shape for "go somewhere else" in a settings surface: a grouped-card
-/// navigation row — icon, label, trailing chevron — matching the provider rows above it, rather
-/// than a text link (footnote text is Apple's idiom for explanations, not navigation). The whole
-/// row is tappable and slides to the destination with the same animation as the footer buttons.
-struct ScreenCrossLinkRow: View {
-    @Environment(LayoutStore.self) private var layout
-
-    /// SF Symbol leading the row, e.g. "gearshape".
+/// Opens one group of app-wide preferences.
+private struct SettingsPageRow: View {
     let systemImage: String
-    /// The row's title, e.g. "App Settings".
     let title: String
-    /// One-line secondary description of what lives there.
     let subtitle: String
-    /// Where the row navigates.
-    let destination: PopoverScreen
+    let action: () -> Void
 
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
 
     var body: some View {
-        Button {
-            withAnimation(Motion.modeSwitch) {
-                layout.screen = destination
-            }
-        } label: {
+        Button(action: action) {
             HStack(spacing: 10) {
                 Image(systemName: systemImage)
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(Theme.activityInk)
                     .frame(width: 18, height: 18)
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 0) {
                     Text(title)
                         .font(.system(size: density.headerPointSize, weight: .semibold))
@@ -43,12 +29,40 @@ struct ScreenCrossLinkRow: View {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, density.controlRowPadding)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+struct SettingsIndexView: View {
+    let selectPage: (SettingsPage) -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ForEach(SettingsPage.allCases, id: \.self) { page in
+                if page != SettingsPage.allCases.first { SettingsDivider() }
+                let (icon, subtitle) = page.contents
+                SettingsPageRow(systemImage: icon, title: page.rawValue, subtitle: subtitle) { selectPage(page) }
+            }
+        }
         .cardSurface()
+    }
+}
+
+private extension SettingsPage {
+    var contents: (icon: String, subtitle: String) {
+        switch self {
+        case .general: ("gearshape", "Launch and keyboard shortcut")
+        case .appearance: ("paintbrush", "Theme, density, and motion")
+        case .usageAndMenuBar: ("chart.bar", "Spend periods, meters, and menu bar")
+        case .notifications: ("bell", "Quota and reset alerts")
+        case .privacyAndSync: ("lock", "Visibility, analytics, and iCloud")
+        case .tools: ("terminal", "Terminal helper, logs, and reset")
+        }
     }
 }

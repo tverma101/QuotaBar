@@ -1,13 +1,14 @@
 import Observation
 
-/// The screen showing inside the menu-bar popover. Customize and Settings replace the dashboard
-/// in place (the popover has no window stack); Esc backs out to the dashboard first.
+/// The screen showing inside the menu-bar popover. Back returns from configuration to its originating report.
 enum PopoverScreen: Hashable, Sendable {
     case dashboard
     case history
     case generationSpeed
     case customize
     case settings
+
+    var isConfiguration: Bool { self == .customize || self == .settings }
 
     /// Left-to-right order for the popover's horizontal screen-switch slide: the dashboard is home on
     /// the left, then the read-only Usage History and Token Speed reports, then Customize and Settings.
@@ -22,6 +23,16 @@ enum PopoverScreen: Hashable, Sendable {
         case .settings: 4
         }
     }
+}
+
+/// App-wide preferences are one level below the Settings index.
+enum SettingsPage: String, CaseIterable {
+    case general = "General"
+    case appearance = "Appearance"
+    case usageAndMenuBar = "Usage & Menu Bar"
+    case notifications = "Notifications"
+    case privacyAndSync = "Privacy & Sync"
+    case tools = "Tools & Support"
 }
 
 /// In-popover navigation: which screen is showing, the master/detail route inside Customize, and the
@@ -50,6 +61,10 @@ final class PopoverNavigationStore {
             // Leaving Customize drops the L2 detail selection so reopening Customize shows the list,
             // never a stranded detail screen. `resetForPopoverClose` also clears it explicitly.
             if screen != .customize { customizeProviderID = nil }
+            if screen != .settings { settingsPage = nil }
+            if screen.isConfiguration && !oldValue.isConfiguration {
+                configurationOrigin = oldValue
+            }
         }
     }
     /// Supports DashboardView's horizontal screen-switch slide: the screen being left, plus a counter
@@ -66,6 +81,23 @@ final class PopoverNavigationStore {
     /// shows that provider's metric sections and API key. UI-only (not persisted): cleared when leaving
     /// Customize (see `screen`'s didSet) and on popover close.
     var customizeProviderID: String?
+    var settingsPage: SettingsPage?
+    private(set) var configurationOrigin = PopoverScreen.dashboard
+
+    var backScreen: PopoverScreen { screen.isConfiguration ? configurationOrigin : .dashboard }
+
+    /// Handle a local Back before the caller switches root screens.
+    func popDetail() -> Bool {
+        if customizeProviderID != nil {
+            customizeProviderID = nil
+            return true
+        }
+        if settingsPage != nil {
+            settingsPage = nil
+            return true
+        }
+        return false
+    }
 
     /// Popover-close reset: return to the dashboard and clear Customize L2 **without** bumping
     /// `screenSlideID` / `screenSlideFrom`. Assigning `screen = .dashboard` goes through `didSet` and
@@ -73,6 +105,8 @@ final class PopoverNavigationStore {
     /// host to `EmptyView` (the close-from-Customize glitch). Call this from close paths instead.
     func resetForPopoverClose() {
         customizeProviderID = nil
+        settingsPage = nil
+        configurationOrigin = .dashboard
         guard screen != .dashboard else { return }
         assignScreenWithoutSlide(.dashboard)
     }

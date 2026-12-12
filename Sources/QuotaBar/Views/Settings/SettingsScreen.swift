@@ -1,12 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// The in-popover Settings screen — the popover's third mode alongside the dashboard and Customize.
-/// It replaces the old separate Settings window, which forced the popover closed every time it opened.
-///
-/// Each section is its own view in this folder, built from `SettingsComponents`. The order runs from
-/// everyday options to troubleshooting: General, Appearance, Menu Bar, Usage & Spend, Notifications,
-/// then accounts and data (Codex Accounts, Privacy, iCloud Sync), then tools (Command Line, Advanced).
+/// The Settings index and one page of app-wide preferences within the menu-bar popover.
 struct SettingsScreen: View {
     @Environment(AppContainer.self) private var container
     @Environment(LayoutStore.self) private var layout
@@ -28,37 +23,18 @@ struct SettingsScreen: View {
     }
 
     private var content: some View {
-        // Same section rhythm as the dashboard and Customize (all read the density setting).
         VStack(alignment: .leading, spacing: density.sectionSpacing) {
-            GeneralSettingsSection(launchAtLogin: launchAtLogin,
-                                   shortcutFieldGeneration: shortcutFieldGeneration)
-            ProviderHealthSettingsSection()
-            AppearanceSettingsSection()
-            MenuBarSettingsSection(snooze: container.snooze)
-            UsageSettingsSection()
-            NotificationsSettingsSection()
-            CodexAccountsSettingsSection(
-                accounts: container.codexAccounts,
-                registration: container.codexAccountRegistration,
-                autoReset: container.codexAutoReset
-            )
-            PrivacySettingsSection()
-            ICloudSyncSettingsSection(sync: container.iCloudSync)
-            CommandLineSettingsSection()
-            AdvancedSettingsSection {
-                launchAtLogin.update(to: false)
-                shortcutFieldGeneration += 1
+            if let page = layout.settingsPage {
+                settings(for: page)
+            } else {
+                SettingsIndexView { page in
+                    withAnimation(Motion.modeSwitch) { layout.settingsPage = page }
+                }
             }
-            // Mirror of the Customize cross-link — the layout controls live on the other screen.
-            ScreenCrossLinkRow(
-                systemImage: "slider.horizontal.3",
-                title: "Customize",
-                subtitle: "Choose what's visible and where",
-                destination: .customize
-            )
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
+        .onChange(of: layout.settingsPage) { _, _ in scrollPosition.scrollTo(edge: .top) }
         .onChange(of: layout.screen) { _, screen in
             guard screen == .settings else { return }
             scrollPosition.scrollTo(edge: .top)
@@ -67,6 +43,31 @@ struct SettingsScreen: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             guard layout.screen == .settings else { return }
             launchAtLogin.refreshStatus()
+        }
+    }
+
+    @ViewBuilder
+    private func settings(for page: SettingsPage) -> some View {
+        switch page {
+        case .general:
+            GeneralSettingsSection(launchAtLogin: launchAtLogin,
+                                   shortcutFieldGeneration: shortcutFieldGeneration)
+        case .appearance:
+            AppearanceSettingsSection()
+        case .usageAndMenuBar:
+            UsageSettingsSection()
+            MenuBarSettingsSection(snooze: container.snooze)
+        case .notifications:
+            NotificationsSettingsSection()
+        case .privacyAndSync:
+            PrivacySettingsSection()
+            ICloudSyncSettingsSection(sync: container.iCloudSync)
+        case .tools:
+            CommandLineSettingsSection()
+            AdvancedSettingsSection {
+                launchAtLogin.update(to: false)
+                shortcutFieldGeneration += 1
+            }
         }
     }
 }

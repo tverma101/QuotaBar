@@ -4,7 +4,7 @@ The popover that opens from the menu bar icon. Providers are sections; each sect
 
 ## Tabs
 
-The top bar switches between **Usage**, **History**, and **Speed**. Press **⌘1** for Usage, **⌘2** for History, or **⌘3** for Speed. Usage is the provider dashboard described here; History and Speed have their own read-only screens. The gear button opens Settings.
+The top bar switches between **Usage**, **History**, and **Speed**. Press **⌘1** for Usage, **⌘2** for History, or **⌘3** for Speed. Usage is the provider dashboard described here; History and Speed have their own read-only screens. **Customize** opens provider setup and layout. The gear opens app-wide Settings. Back returns to the view you came from.
 
 ## First launch
 
@@ -12,7 +12,7 @@ A fresh install starts with Claude, Codex, Cursor, Freebuff, and any registered 
 
 Providers added by future updates also start off. Updates preserve your saved provider choices, and a provider never turns on just because its CLI or app is installed. See [Which Providers Are On](provider-enablement.md) for the full lifecycle.
 
-Multiple account cards of one provider use the format `"Family — Account"`. Account names are **masked by default**. Click the mask in a card header, history, or the Total Spend legend to reveal the name temporarily. Shared screenshots and popover menus use the saved **Hide Account Names** preference in [Settings](settings.md) → Privacy.
+Multiple account cards of one provider use the format `"Family — Account"`. Account names are **masked by default**. Click the mask in a card header, history, or the Total Spend legend to reveal the name temporarily. Shared screenshots and popover menus use the saved **Hide Account Names** preference in [Settings](settings.md#privacy--sync) → Privacy & Sync.
 
 Each provider card leads with its **Always Visible** metrics. Any metrics you've moved below the **On Demand** line are tucked away behind the in-card caret — click it to reveal them below the caret, click again to collapse. Open cards stay open across popover closes and app restarts. A provider with neither On Demand metrics nor quick links shows no caret.
 
@@ -26,7 +26,7 @@ Open **History** (or press **⌘2**) for lifetime usage retained across this Mac
 
 ## Total Spend
 
-When any enabled provider tracks daily spend (Claude, Codex, Cursor, Grok, Freebuff, or OpenCode), a card sits above the provider sections. The title is a pull-down menu for **Cost**, **Cost/MTok**, or **Tokens** (Cost is the default; the choice sticks across restarts) plus a separate **Token Speed** item. Choosing a metric only changes the Total Spend card on Usage; choose **Token Speed** explicitly to open Speed. The switcher starts with **Today**, **7 Days**, and **30 Days**. Set any of the three periods in **Settings → Spend Periods**. The large amount, provider breakdown bar, and ranked legend follow the selected metric:
+When any enabled provider tracks daily spend (Claude, Codex, Cursor, Grok, Freebuff, or OpenCode), a card sits above the provider sections. The title is a pull-down menu for **Cost**, **Cost/MTok**, or **Tokens**. The card remembers your choice across restarts and defaults to Cost. The switcher starts with **Today**, **7 Days**, and **30 Days**. Set any of the three periods in **Settings → Usage & Menu Bar → Usage & Spend**. The large amount, provider breakdown bar, and ranked legend follow the selected metric:
 
 - **Cost** — the combined dollars, with each provider's amount and share of the total (biggest spender first).
 - **Cost/MTok** — the blended dollars-per-million-tokens rate across providers that have both spend and tokens; the legend lists each provider's own rate without shares because rates do not add.
@@ -36,11 +36,11 @@ Claude and Codex each get one line when several accounts contribute. Expand that
 
 The total also counts providers you've turned **off**. Disabling a provider stops its refreshes and hides its card, but it doesn't erase the usage it already recorded — leaving it out understated real spend, most visibly when a heavily used provider was switched off. A turned-off provider's own spend rows are frozen at whenever it last refreshed, so the card can't trust them as "today"; it rebuilds each period from that provider's saved day-by-day history instead, which keeps every day in its real place. Only the combined figure includes it — the provider's own card stays hidden. The same cost coverage rules apply whether a provider is on or off: a structural accounting gap hides its dollar total for that period, but its measured tokens still count.
 
-The amount is compact so Cost/MTok and large totals stay readable; hover it for the exact figure. Each provider keeps a fixed color drawn from its brand (Claude's terracotta, OpenAI's green, and so on), and even a tiny share keeps a visible sliver of the breakdown bar. Providers with nothing for the selected metric simply don't appear — they're never counted as zero. (An enabled provider counts even if you've hidden its own spend rows in Customize; other dollar rows, like OpenRouter's API spend, never mix in.) The header's share icon (or right-clicking the card) copies a branded PNG of the card to your clipboard, just like sharing a provider card. The header also carries a small ⓘ naming the providers that feed the total. A period with nothing to show for the active metric shows a quiet empty state instead of hiding the card. Don't want the card at all? Turn it off with **Show Total Spend** at the top of [Settings](settings.md).
+The amount is compact so Cost/MTok and large totals stay readable; hover it for the exact figure. Each provider keeps a fixed color drawn from its brand (Claude's terracotta, OpenAI's green, and so on), and even a tiny share keeps a visible sliver of the breakdown bar. Providers with nothing for the selected metric simply don't appear — they're never counted as zero. (An enabled provider counts even if you've hidden its own spend rows in Customize; other dollar rows, like OpenRouter's API spend, never mix in.) The header's share icon (or right-clicking the card) copies a branded PNG of the card to your clipboard, just like sharing a provider card. The header also carries a small ⓘ naming the providers that feed the total. A period with nothing to show for the active metric shows a quiet empty state instead of hiding the card. Don't want the card at all? Turn it off with **Show Total Spend** in [Usage & Menu Bar](settings.md#usage--menu-bar).
 
 ## Token Speed
 
-Open the **Speed** tab (or press **⌘3**) for measured output speed. You can also choose the explicit **Token Speed** item in the spend card's metric menu; choosing **Tokens** by itself only changes the Total Spend metric and stays on Usage. Each source groups its measured models together. Model rows show their own rate and compare with the same model in the previous day when enough timed responses are available. Each card also shows response counts and a speed trend. When enough responses were sampled, the card also shows median and top-10-percent rates. Long model lists start collapsed, and each card expands independently. Results without a recorded model appear under
+Open the **Speed** tab (or press **⌘3**) for measured output speed. Use the refresh button beside its period picker to rescan local timing. Each source groups its measured models together. Model rows show their own rate and compare with the same model in the previous day when enough timed responses are available. With several models in a card, a line meter places each against the card's fastest model. Each card also shows response counts and a speed trend with its peak. When enough responses were sampled, the card also shows median and top-10-percent rates. Long model lists start collapsed, and each card expands independently. Results without a recorded model appear under
 **Unattributed**. [Custom providers](cli.md#custom-provider-usage-on-macos) can bundle several
 subscriptions into one row and receive timing records from a coding agent or proxy.
 
@@ -114,7 +114,7 @@ Provider headers: **Hide \<provider\> · Refresh \<provider\> · Customize…** 
 
 Claude shows one set of spend totals and one trend for the history sources on its dashboard card. Open **History** to see each source separately.
 
-Provider warnings and refresh errors appear in **Settings → Provider Health**. Select **Retry** there to refresh only that provider. The live quota result appears first, followed by local usage history.
+Provider warnings and refresh errors appear in **Customize → Provider Health**. Select **Retry** there to refresh only that provider. The live quota result appears first, followed by local usage history.
 
 ## Share
 
@@ -124,19 +124,26 @@ Copy a clean, branded PNG of one provider's usage to your clipboard, ready to pa
 - Right-click a provider header and choose **Share Screenshot**.
 - Open the footer's **Options** menu and choose **Share Screenshot** ▸ *\<provider\>*. The submenu lists every provider currently showing on the dashboard.
 
-The image is a PNG with the provider name, the visible metric rows, and a small QuotaBar mark. It follows your light or dark appearance and the **Hide Account Names** preference in [Settings](settings.md) → Privacy.
+The image is a PNG with the provider name, the visible metric rows, and a small QuotaBar mark. It follows your light or dark appearance and the **Hide Account Names** preference in [Settings](settings.md#privacy--sync) → Privacy & Sync.
 
 ## Footer
 
-The bar pinned to the bottom of the popover. On the left: the app version, and a live "Next update in …" countdown you can click (or press **⌘R**) to refresh right away. On the right: an **Options** menu button. It holds everything in one place — **Customize**, **Settings**, **Share Screenshot** (submenu of providers), **About QuotaBar**, and **Quit QuotaBar**.
+The bar pinned to the bottom of the popover. On the left: the app version, and a live "Next update in …" countdown you can click (or press **⌘R**) to refresh right away. On the right: an **Options** menu button. It holds **Share Screenshot** (submenu of providers), **About QuotaBar**, and **Quit QuotaBar**.
 
 ## Customize
 
-Open Customize from the footer's **Options** menu (or press **Return**). It's a two-level screen: a list of providers, then a provider's detail.
+Select **Customize** in the top bar or press **Return** from Usage. It's a two-level screen: a list of providers, then a provider's detail.
 
-The **provider list** shows every provider with a switch to turn it on or off, a count of its metrics, and a chevron into its detail. Turn a provider off and it stays in the list, greyed — its metrics hide from the dashboard and menu bar but keep their setup for when you turn it back on. Drag enabled providers by their grip to reorder; tap a row to open its detail. Dragging a grouped row moves the whole family. Claude sources and Codex accounts share a provider row. Open it to select and toggle individual sources or accounts, or use its list switch to turn the whole family on or off. A fresh install starts with Claude, Codex, Cursor, Freebuff, and any registered Codex account cards on; this list is where you add the rest.
+**Enabled Providers** lists the providers on your dashboard and **Available Providers** lists the rest. Each row has a switch, a count of its metrics, and a chevron into its detail. Turn a provider off and it stays in the list, greyed — its metrics hide from the dashboard and menu bar but keep their setup for when you turn it back on. Drag enabled providers by their grip to reorder them, or use **Move Up** and **Move Down** in the row's context menu; tap a row to open its detail. Dragging a grouped row moves the whole family. Claude sources and Codex accounts share a provider row. Open it to select and toggle individual sources or accounts, or use its list switch to turn the whole family on or off. A fresh install starts with Claude, Codex, Cursor, Freebuff, and any registered Codex account cards on; this list is where you add the rest.
 
-A provider's **detail** has a back button and provider-specific Reset control in its top bar, followed by two metric sections: **Always Visible** (shown on the dashboard card) and **On Demand** (tucked behind the card's caret). Each metric row has a drag grip, its name, an always-visible star for the menu bar, and an on/off switch. Drag a metric into the other card—or onto one of that card's rows—to move it between Always Visible and On Demand. An empty card shows a dashed **Drag metrics here** target. You can star up to two metrics per provider. OpenRouter and Z.ai also show an **API Key** section here, where you can add, replace, reveal, or clear that provider's key.
+A provider's **detail** has a back button and provider-specific Reset control in its top bar, followed by two metric sections: **Always Visible** (shown on the dashboard card) and **On Demand** (tucked behind the card's caret). Each metric row has a drag grip, its name, an always-visible star for the menu bar, and an on/off switch. Drag a metric into the other card—or onto one of that card's rows—to move it between Always Visible and On Demand. The row's context menu has the same moves. An empty card shows a dashed **Drag metrics here** target. You can star up to two metrics per provider. OpenRouter and Z.ai also show an **API Key** section here, where you can add, replace, reveal, or clear that provider's key.
+
+The detail's **Menu Bar** section shows or hides that provider in the menu bar and opts it into [snoozing](menu-bar.md#snoozing-low-usage-or-exhausted-subscriptions). For Codex it can also hide every account at once.
+
+**Customize → Codex → Manage Accounts** adds and removes Codex accounts, and has these options:
+
+- **Combine Accounts on Dashboard** (on by default) shows one Codex card when two or more accounts are connected. Its **Accounts** section has one bar per window (Session, Weekly) split into a colored segment per account, with a numbered row per account below showing its reading and reset time. Accounts that need attention get a **Sign In** or **Retry** button. Turn it off to give each account its own card. Menu-bar stars, alerts and history stay per account either way.
+- **Auto-Use Expiring Resets** (off by default) redeems eligible Codex credits shortly before they expire. See [auto-use behavior](codex-auto-reset.md).
 
 Drag metrics directly on the dashboard within a provider or across the caret boundary while the card is open. Dragging a provider header opens the compact provider-order list. On a Force Touch trackpad you'll feel a light tap each time the dragged item snaps into a new slot.
 
@@ -150,10 +157,10 @@ When QuotaBar ships a new default metric, existing layouts get it once. If you t
 
 | Key | Action |
 |---|---|
-| Return | Open Customize on the dashboard. In a provider detail, return to the provider list. From other screens, return to the dashboard. |
-| Esc | From a provider detail, return to the provider list. From other screens, return to the dashboard. From the dashboard, close the panel. |
+| Return | Open Customize from Usage. |
+| Esc | Go back one level. From Usage, close the panel. |
 | ⌘Z | Undo the last customization change (app-wide; repeat to step back) |
-| ⌘R | Refresh quota on the dashboard or in Settings. Rescan local files in Token Speed. |
+| ⌘R | Refresh quota on Usage or History. Rescan local timing on Speed. |
 | ⌘, | Open / close Settings (in the popover) |
 
 A global shortcut (recorded in Settings) toggles the popover from anywhere.

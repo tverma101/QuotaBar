@@ -5,7 +5,7 @@ extension ProviderSectionView {
     /// From the dashboard, jump straight into this provider's Customize metrics (L2), not the provider list.
     func openCustomize(for providerID: String) {
         // Context menus host on the dashboard tree. Leaving for Customize synchronously would tear
-        // that host down while NSMenu is still dismissing — same Menu-host race as Options ▸ Customize.
+        // that host down while NSMenu is still dismissing.
         MenuHostSafeNavigation.afterMenuDismiss {
             withAnimation(Motion.modeSwitch) {
                 layout.customizeProviderID = providerID

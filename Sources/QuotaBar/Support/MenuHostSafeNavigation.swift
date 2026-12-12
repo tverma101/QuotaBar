@@ -12,9 +12,4 @@ enum MenuHostSafeNavigation {
     static func afterMenuDismiss(_ work: @escaping @MainActor () -> Void) {
         DispatchQueue.main.async(execute: work)
     }
-
-    /// Toggle target used by the Options menu: requesting the current screen returns to dashboard.
-    static func toggledScreen(current: PopoverScreen, requested: PopoverScreen) -> PopoverScreen {
-        current == requested ? .dashboard : requested
-    }
 }
