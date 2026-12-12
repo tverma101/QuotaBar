@@ -52,6 +52,18 @@ struct ProviderAccountRecord: Codable, Equatable, Sendable {
     var sources: [ProviderAccountSource]
     /// Set by a future "Remove Account…". A tombstoned account is never resurrected by rescans.
     var removedTombstone: Bool = false
+    // An isolated CLI can set CLAUDE_CONFIG_DIR to its own registered folder without
+    // ever signing into the shared session tree. Remember only independent logins.
+    var hadSharedClaudeLogin: Bool? = nil
+
+    var countsAsClaudeLogin: Bool {
+        guard family == "claude", !removedTombstone else { return false }
+        if hadSharedClaudeLogin == true || sources.isEmpty { return true }
+        let folders = Set(sources.filter { $0.kind == .configuredHome }.compactMap(\.anchor))
+        return sources.contains { source in
+            source.kind == .defaultHome && !folders.contains(source.anchor ?? "")
+        }
+    }
 }
 
 /// The account-first registry (`openusage.providerAccounts.v1`). Reconciled at every launch from the
@@ -104,7 +116,11 @@ final class ProviderAccountsStore {
                 guard !updated[index].removedTombstone else { continue }
                 var record = updated[index]
                 record.label = observation.label ?? record.label
+                let wasSharedLogin = record.countsAsClaudeLogin
                 record.sources = observation.sources
+                if wasSharedLogin && !record.countsAsClaudeLogin {
+                    record.hadSharedClaudeLogin = true
+                }
                 if record != updated[index] {
                     updated[index] = record
                     changed = true

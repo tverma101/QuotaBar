@@ -584,7 +584,6 @@ impl CodexProvider {
         lines: &mut Vec<MetricLine>,
         account_identity: Option<&str>,
     ) -> Option<ProviderUsageHistory> {
-        let _ = account_identity;
         if ctx.is_cancelled() {
             return None;
         }
@@ -617,9 +616,16 @@ impl CodexProvider {
         // Multi-account cards prefer CodexRouter's stamped metering, because a shared `~/.codex`
         // tree mixes accounts. Single/default cards keep logs -> FCC -> router, so native rollouts
         // still win when the router ledger is absent.
+        // Older Router events predate account stamps. Only the shared rollout owner
+        // may fold them alongside its own stamped events. Peer cards stay scoped.
+        let include_unstamped = account_identity.is_none()
+            || config.shared_attribution.as_ref().is_some_and(|owner| {
+                owner.keeps_unattributed
+                    && account_identity.is_some_and(|id| id.eq_ignore_ascii_case(&owner.identity))
+            });
         let router_scan = match self.router.scan_result(
             account_identity,
-            account_identity.is_none(),
+            include_unstamped,
             days_back,
             ctx.now,
             &pricing,
@@ -1085,7 +1091,7 @@ mod tests {
         std::fs::write(
             &ledger,
             format!(
-                "{}\n",
+                "{}\n{}\n",
                 json!({
                     "at": crate::time::format_iso8601(now - 60.0),
                     "model": "gpt-5-mini",
@@ -1095,6 +1101,15 @@ mod tests {
                     "outputTokens": 5,
                     "totalTokens": 30,
                     "accountFingerprint": fingerprint,
+                }),
+                json!({
+                    "at": crate::time::format_iso8601(now - 65.0),
+                    "model": "gpt-5-mini",
+                    "provider": "openai",
+                    "status": 200,
+                    "inputTokens": 40,
+                    "outputTokens": 2,
+                    "totalTokens": 42
                 })
             ),
         )
@@ -1156,6 +1171,24 @@ mod tests {
         assert!(
             note.contains("FCC proxy") && note.contains("Codex Router"),
             "{note}"
+        );
+        let mut owner = config;
+        owner.shared_attribution = Some(SharedAttribution {
+            home: home.clone(),
+            identity: identity.into(),
+            keeps_unattributed: true,
+        });
+        let shared = provider
+            .append_local_usage(&info, &owner, &ctx, &mut Vec::new(), Some(identity))
+            .expect("shared home history");
+        assert_eq!(
+            shared
+                .series
+                .daily
+                .iter()
+                .map(|d| d.total_tokens)
+                .sum::<i64>(),
+            172
         );
         std::fs::remove_dir_all(&home).ok();
     }

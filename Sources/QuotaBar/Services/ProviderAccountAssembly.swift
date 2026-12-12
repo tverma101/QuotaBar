@@ -405,9 +405,8 @@ struct ProviderAccountAssembly {
         }
         let records = accountsStore.reconcile(with: observations)
 
-        let allowsUnattributedClaudeUsage = records.count {
-            $0.family == "claude" && !$0.removedTombstone
-        } == 1
+        // A folder with its own private logs never shared the default CLI or pi session roots.
+        let allowsUnattributedClaudeUsage = records.count { $0.countsAsClaudeLogin } == 1
         var claudeCards: [ClaudeAccountCard] = []
         if let defaultIdentity = defaultClaudeIdentity,
            let organization = defaultIdentity.split(separator: "|").last,

@@ -1,11 +1,8 @@
 import XCTest
 @testable import QuotaBar
 
-/// When 2+ CodexRouter account homes exist, the anti-double-count rule keeps the shared `~/.codex`
-/// tree from being scanned by *managed* cards. The default-anchored card instead scans it with
-/// per-file attribution (`session_meta.creator_account_id`), so rollouts written by either account
-/// land on their own card — including rollouts from tools that bypass the router (e.g. T3 Code
-/// running Codex direct-to-OpenAI). Files without the marker stay with the default-anchored card.
+/// Router peers read their own stamped rollouts from the shared home. Only its default
+/// login can include files without a creator stamp.
 @MainActor
 final class CodexSharedAttributionTests: XCTestCase {
     private func makeUserHome() throws -> URL {
@@ -134,7 +131,7 @@ final class CodexSharedAttributionTests: XCTestCase {
 
     // MARK: - Assembly: the default-anchored card keeps the shared home with attribution
 
-    func testTwoRouterHomesKeepSharedDefaultHomeOnlyForDefaultAnchoredCard() throws {
+    func testTwoRouterHomesReadSharedFilesButOnlyDefaultAcceptsUntaggedHistory() throws {
         let home = try makeUserHome()
 
         // The shared default home: a live CLI session for account-a.
@@ -198,9 +195,18 @@ final class CodexSharedAttributionTests: XCTestCase {
         XCTAssertTrue(primary.logHomes.contains(normalizedDefault), "primary logHomes: \(primary.logHomes)")
         XCTAssertTrue(primary.logHomes.contains(normalizedRouterA))
 
-        // Managed card: shared home stays excluded, no attribution.
+        // The private account registration stays separate from scanner discovery.
         XCTAssertNil(secondary.attributionSharedHome)
         XCTAssertEqual(secondary.logHomes, [normalizedRouterB])
+        let providers = ProviderCatalog.make(codexCards: assembly.codexCards).compactMap { $0 as? CodexProvider }
+        for card in [primary, secondary] {
+            let config = try XCTUnwrap(providers.first { $0.provider.id == card.id }?.engineConfig?.values)
+            XCTAssertEqual(config["sharedAttributionHome"] as? String, normalizedDefault)
+            XCTAssertEqual(config["sharedAttributionIdentity"] as? String, card.identityKey)
+            XCTAssertEqual(config["sharedAttributionKeepsUnattributed"] as? Bool, card.id == primary.id)
+            let homes = try XCTUnwrap(config["logHomes"] as? [String])
+            XCTAssertEqual(homes.filter { $0 == normalizedDefault }.count, 1)
+        }
     }
 
     private func codexAuth(accountID: String, accessToken: String) -> String {

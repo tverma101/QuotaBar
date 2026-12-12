@@ -503,3 +503,218 @@ fn unknown_models_still_fold_through_the_shared_catalogue() {
         .iter()
         .any(|m| m.model == "totally-unlisted-model" && m.cost_usd.is_none()));
 }
+
+fn scan_tokens(scan: &crate::accounting::LogUsageScan) -> i64 {
+    scan.series.daily.iter().map(|d| d.total_tokens).sum()
+}
+
+#[test]
+fn unchanged_db_scan_reuses_priced_aggregate_until_source_pricing_or_window_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("sessions.db");
+    let ts = "2026-06-10T10:00:00.000Z";
+    create_sessions_db(
+        &db,
+        &[(
+            "s1",
+            "a",
+            assistant_msg(
+                Some("req-a"),
+                ts,
+                "gpt-5",
+                json!({"input_tokens": 1000, "output_tokens": 500}),
+            ),
+        )],
+    );
+    let scanner = DevinTranscriptUsageScanner::new(
+        dir.path().join("missing-transcripts"),
+        Some(db.clone()),
+        Some(dir.path().join("cache")),
+    );
+    let now = time::parse_iso8601("2026-06-18T12:00:00Z").unwrap();
+    let cancel = CancelToken::new();
+    let unpriced = Arc::new(ModelPricing::default());
+    let unpriced_provider = || Arc::clone(&unpriced);
+
+    let first = scanner.scan(30, now, &unpriced_provider, &cancel).unwrap();
+    assert_eq!(scan_tokens(&first), 1500);
+    assert!(first.series.daily[0].cost_usd.is_none());
+    let second = scanner.scan(30, now, &unpriced_provider, &cancel).unwrap();
+    assert_eq!(second, first);
+    assert_eq!(scanner.aggregate_cache_hits_for_test(), 1);
+
+    // A new metered row changes the source and forces one repriced fold.
+    {
+        let conn = Connection::open(&db).unwrap();
+        append_rows(
+            &conn,
+            &[(
+                "s1",
+                "a",
+                assistant_msg(Some("req-b"), ts, "gpt-5", json!({"output_tokens": 500})),
+            )],
+        );
+    }
+    let appended = scanner.scan(30, now, &unpriced_provider, &cancel).unwrap();
+    assert_eq!(scan_tokens(&appended), 2000);
+    assert_eq!(scanner.aggregate_cache_hits_for_test(), 1);
+    assert!(scanner.scan(30, now, &unpriced_provider, &cancel).is_some());
+    assert_eq!(scanner.aggregate_cache_hits_for_test(), 2);
+
+    // A pricing snapshot change also forces a fold, now with priced rows.
+    let mut catalog = std::collections::HashMap::new();
+    catalog.insert("gpt-5".to_string(), ModelRates::new(1.0, 4.0, 1.0, 0.1));
+    let priced = Arc::new(ModelPricing::new(
+        PricingSupplement::default(),
+        PricingCatalog::from_entries(catalog),
+        PricingCatalog::default(),
+        PricingCatalog::default(),
+        None,
+    ));
+    let priced_provider = || Arc::clone(&priced);
+    let repriced = scanner.scan(30, now, &priced_provider, &cancel).unwrap();
+    assert_eq!(scan_tokens(&repriced), 2000);
+    assert!((repriced.series.daily[0].cost_usd.unwrap() - 0.005).abs() < 1e-9);
+    assert_eq!(scanner.aggregate_cache_hits_for_test(), 2);
+    assert!(scanner.scan(30, now, &priced_provider, &cancel).is_some());
+    assert_eq!(scanner.aggregate_cache_hits_for_test(), 3);
+
+    // A narrower window never serves the wider cached fold, and vice versa.
+    let narrow = scanner.scan(1, now, &priced_provider, &cancel).unwrap();
+    assert_eq!(scan_tokens(&narrow), 0);
+    assert_eq!(scanner.aggregate_cache_hits_for_test(), 3);
+    let wide = scanner.scan(30, now, &priced_provider, &cancel).unwrap();
+    assert_eq!(scan_tokens(&wide), 2000);
+    assert_eq!(scanner.aggregate_cache_hits_for_test(), 3);
+}
+
+#[test]
+fn unchanged_transcripts_reuse_priced_aggregate_until_a_file_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let tr = dir.path().join("transcripts");
+    std::fs::create_dir_all(&tr).unwrap();
+    let transcript = tr.join("session.json");
+    let write_transcript = |prompt: i64| {
+        std::fs::write(
+            &transcript,
+            serde_json::to_vec(&json!({
+                "schema_version": "ATIF-v1.7",
+                "agent": { "model_name": "swe-2-max" },
+                "steps": [{
+                    "source": "agent",
+                    "timestamp": "2026-06-10T10:00:00.000Z",
+                    "metrics": { "prompt_tokens": prompt, "completion_tokens": 5, "cached_tokens": 0 }
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    };
+    write_transcript(10);
+    let scanner = DevinTranscriptUsageScanner::new(tr, Some(dir.path().join("missing.db")), None);
+    let now = time::parse_iso8601("2026-06-18T12:00:00Z").unwrap();
+    let cancel = CancelToken::new();
+    let pricing = Arc::new(ModelPricing::default());
+    let provider = || Arc::clone(&pricing);
+
+    let first = scanner.scan(30, now, &provider, &cancel).unwrap();
+    assert_eq!(scan_tokens(&first), 15);
+    assert_eq!(
+        scan_tokens(&scanner.scan(30, now, &provider, &cancel).unwrap()),
+        15
+    );
+    assert_eq!(scanner.aggregate_cache_hits_for_test(), 1);
+
+    write_transcript(100);
+    let changed = scanner.scan(30, now, &provider, &cancel).unwrap();
+    assert_eq!(scan_tokens(&changed), 105);
+    assert_eq!(scanner.aggregate_cache_hits_for_test(), 1);
+    assert_eq!(
+        scan_tokens(&scanner.scan(30, now, &provider, &cancel).unwrap()),
+        105
+    );
+    assert_eq!(scanner.aggregate_cache_hits_for_test(), 2);
+}
+
+#[test]
+fn incremental_band_update_and_winner_delete_are_reflected() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("sessions.db");
+    let cache = dir.path().join("cache");
+    let ts = "2026-06-10T10:00:00.000Z";
+    create_sessions_db(
+        &db,
+        &[
+            (
+                "s1",
+                "a",
+                assistant_msg(
+                    Some("req-a"),
+                    ts,
+                    "swe-2-max",
+                    json!({"input_tokens": 10, "output_tokens": 1}),
+                ),
+            ),
+            (
+                "s1",
+                "a",
+                assistant_msg(Some("req-x"), ts, "swe-2-max", json!({"input_tokens": 100})),
+            ),
+            (
+                "s1",
+                "a",
+                assistant_msg(
+                    Some("req-x"),
+                    ts,
+                    "swe-2-max",
+                    json!({"input_tokens": 7, "output_tokens": 3}),
+                ),
+            ),
+        ],
+    );
+    let total = |entries: &[DevinSessionEntry]| {
+        entries.iter().map(|e| e.tokens.total_tokens()).sum::<i64>()
+    };
+
+    let mut r1 = DevinSessionUsageReader::new(Some(cache.clone()));
+    // req-a contributes 11 and the newest req-x contributes 10. The older copy is superseded.
+    assert_eq!(total(&r1.entries(&db).unwrap()), 21);
+    assert_eq!(r1.last_fold_kind, Some(FoldKind::Full));
+
+    // In-place update of the current req-x winner inside the re-verification band: the
+    // incremental fold must pick up the new metrics without a full rescan.
+    {
+        let conn = Connection::open(&db).unwrap();
+        let updated = serde_json::to_string(&assistant_msg(
+            Some("req-x"),
+            ts,
+            "swe-2-max",
+            json!({"input_tokens": 70}),
+        ))
+        .unwrap();
+        conn.execute(
+            "UPDATE message_nodes SET chat_message = ?1 WHERE row_id = 3",
+            params![updated],
+        )
+        .unwrap();
+    }
+    let mut r2 = DevinSessionUsageReader::new(Some(cache.clone()));
+    assert_eq!(total(&r2.entries(&db).unwrap()), 81);
+    assert_eq!(r2.last_fold_kind, Some(FoldKind::Incremental));
+
+    // The updated winners were persisted: a cold reader adopts them as Verified.
+    let mut r3 = DevinSessionUsageReader::new(Some(cache.clone()));
+    assert_eq!(total(&r3.entries(&db).unwrap()), 81);
+    assert!(r3.adopted_disk_record);
+    assert_eq!(r3.last_fold_kind, Some(FoldKind::Verified));
+
+    // Deleting the winning copy promotes the older req-x row via a full fold.
+    {
+        let conn = Connection::open(&db).unwrap();
+        conn.execute("DELETE FROM message_nodes WHERE row_id = 3", [])
+            .unwrap();
+    }
+    let mut r4 = DevinSessionUsageReader::new(Some(cache));
+    assert_eq!(total(&r4.entries(&db).unwrap()), 111);
+    assert_eq!(r4.last_fold_kind, Some(FoldKind::Full));
+}

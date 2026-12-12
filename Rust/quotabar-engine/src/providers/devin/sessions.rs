@@ -3,7 +3,7 @@
 
 use super::sessions_cache::{
     read_cache_record, revision_for, sorted_entries, write_cache_record, DbRevision, FoldState,
-    StoredWinner, CACHE_SCHEMA,
+    PersistedStamp, StoredWinner,
 };
 pub use super::sessions_cache::{CacheRecord, StoredStamp};
 use crate::model::ModelUsageEntry;
@@ -36,7 +36,7 @@ pub struct DevinSessionUsageReader {
     cache_dir_override: Option<PathBuf>,
     cached: Option<(DbRevision, Arc<Vec<DevinSessionEntry>>)>,
     state: Option<FoldState>,
-    persisted: Option<CacheRecord>,
+    persisted: Option<PersistedStamp>,
     pub last_fold_kind: Option<FoldKind>,
     pub adopted_disk_record: bool,
 }
@@ -86,7 +86,7 @@ impl DevinSessionUsageReader {
                         == before[0].as_ref().map(|s| s.inode)
                 {
                     let rev = [record.revision[0].clone(), record.revision[1].clone()];
-                    self.persisted = Some(record.clone());
+                    self.persisted = PersistedStamp::from_record(&record);
                     self.state = Some(FoldState {
                         watermark: record.watermark,
                         row_count: record.row_count,
@@ -108,11 +108,13 @@ impl DevinSessionUsageReader {
             }
         }
 
-        let same_file_prior = self.state.as_ref().filter(|s| {
+        // Hand the prior fold to the scan by value so an incremental update mutates it in
+        // place instead of cloning every retained winner first.
+        let prior = self.state.take().filter(|s| {
             s.revision[0].as_ref().map(|x| x.inode) == before[0].as_ref().map(|x| x.inode)
         });
 
-        let (new_state, entries, kind) = scan_db(db_path, same_file_prior, &before)?;
+        let (new_state, entries, kind) = scan_db(db_path, prior, &before)?;
         let entries = Arc::new(entries);
         let Some(after) = revision_for(db_path) else {
             self.clear();
@@ -125,17 +127,18 @@ impl DevinSessionUsageReader {
             return Ok(entries);
         }
 
-        let record = CacheRecord {
-            schema: CACHE_SCHEMA,
-            revision: vec![new_state.revision[0].clone(), new_state.revision[1].clone()],
-            watermark: new_state.watermark,
-            row_count: new_state.row_count,
-            row_id_sum: new_state.row_id_sum,
-            winners: new_state.winners.clone(),
-        };
-        if self.persisted.as_ref() != Some(&record) {
-            write_cache_record(&record, db_path, self.cache_dir_override.as_deref());
-            self.persisted = Some(record);
+        let stamp = PersistedStamp::from_state(&new_state);
+        if self.persisted.as_ref() != Some(&stamp) {
+            write_cache_record(
+                &new_state.revision,
+                new_state.watermark,
+                new_state.row_count,
+                new_state.row_id_sum,
+                &new_state.winners,
+                db_path,
+                self.cache_dir_override.as_deref(),
+            );
+            self.persisted = Some(stamp);
         }
         self.state = Some(new_state);
         self.cached = Some((before, entries.clone()));
@@ -146,7 +149,7 @@ impl DevinSessionUsageReader {
 
 fn scan_db(
     db_path: &Path,
-    prior: Option<&FoldState>,
+    prior: Option<FoldState>,
     stamps: &DbRevision,
 ) -> Result<(FoldState, Vec<DevinSessionEntry>, FoldKind), String> {
     let Some(conn) = sqlite::open_read_only(db_path).map_err(|e| e.to_string())? else {
@@ -165,42 +168,41 @@ fn scan_db(
     conn.execute_batch("BEGIN DEFERRED TRANSACTION")
         .map_err(|e| format!("Could not read Devin session usage: {e}"))?;
 
-    let result = (|| -> Result<(FoldState, Vec<DevinSessionEntry>, FoldKind), String> {
-        let watermark = prior.map_or(i64::MAX, |p| p.watermark);
-        let agg = row_id_aggregate(&conn, watermark)?;
-        if let Some(prior) = prior {
-            if agg.prefix_count == prior.row_count && agg.prefix_sum == prior.row_id_sum {
-                if let Some(winners) = incremental_winners(&conn, prior, agg.total)? {
-                    let entries = sorted_entries(&winners);
-                    let state = FoldState {
-                        watermark: agg.maximum,
-                        row_count: agg.total,
-                        row_id_sum: agg.sum,
-                        winners,
-                        revision: stamps.clone(),
-                    };
-                    return Ok((state, entries, FoldKind::Incremental));
-                }
-            }
-        }
-        let mut winners = HashMap::new();
-        fold_rows(&conn, &mut winners)?;
-        let entries = sorted_entries(&winners);
-        let state = FoldState {
-            watermark: agg.maximum,
-            row_count: agg.total,
-            row_id_sum: agg.sum,
-            winners,
-            revision: stamps.clone(),
-        };
-        Ok((state, entries, FoldKind::Full))
-    })();
+    let result = scan_db_inner(&conn, prior, stamps);
 
     let _ = match &result {
         Ok(_) => conn.execute_batch("COMMIT"),
         Err(_) => conn.execute_batch("ROLLBACK"),
     };
     result
+}
+
+fn scan_db_inner(
+    conn: &Connection,
+    prior: Option<FoldState>,
+    stamps: &DbRevision,
+) -> Result<(FoldState, Vec<DevinSessionEntry>, FoldKind), String> {
+    let watermark = prior.as_ref().map_or(i64::MAX, |p| p.watermark);
+    let agg = row_id_aggregate(conn, watermark)?;
+    if let Some(prior) = prior {
+        if agg.prefix_count == prior.row_count && agg.prefix_sum == prior.row_id_sum {
+            if let Some(state) = incremental_winners(conn, prior, &agg, stamps)? {
+                let entries = sorted_entries(&state.winners);
+                return Ok((state, entries, FoldKind::Incremental));
+            }
+        }
+    }
+    let mut winners = HashMap::new();
+    fold_rows(conn, &mut winners)?;
+    let entries = sorted_entries(&winners);
+    let state = FoldState {
+        watermark: agg.maximum,
+        row_count: agg.total,
+        row_id_sum: agg.sum,
+        winners,
+        revision: stamps.clone(),
+    };
+    Ok((state, entries, FoldKind::Full))
 }
 
 struct RowIdAgg {
@@ -337,67 +339,73 @@ fn each_candidate(
 
 fn incremental_winners(
     conn: &Connection,
-    prior: &FoldState,
-    total_rows: i64,
-) -> Result<Option<HashMap<String, StoredWinner>>, String> {
-    let mut winners = prior.winners.clone();
-    if total_rows > prior.row_count {
-        let pred = format!("row_id > {}", prior.watermark);
-        each_candidate(conn, &pred, |key, winner| {
-            if let Some(existing) = winners.get(&key) {
-                if existing.row_id > winner.row_id {
-                    return Ok(());
-                }
-            }
-            winners.insert(key, winner);
-            Ok(())
-        })?;
-    }
-
+    mut prior: FoldState,
+    agg: &RowIdAgg,
+    stamps: &DbRevision,
+) -> Result<Option<FoldState>, String> {
+    // Snapshot the re-verification band from the prior winners before mutating them, so the
+    // fold updates the owned map in place instead of cloning every retained winner.
     let band_floor = prior.watermark - REVERIFY_ROW_SPAN;
-    let mut band: Vec<i64> = prior
+    let mut band: Vec<(i64, String)> = prior
         .winners
-        .values()
-        .filter(|w| w.row_id > band_floor)
-        .map(|w| w.row_id)
+        .iter()
+        .filter(|(_, w)| w.row_id > band_floor)
+        .map(|(k, w)| (w.row_id, k.clone()))
         .collect();
     band.sort_unstable();
-    if band.is_empty() {
-        return Ok(Some(winners));
-    }
     if band.len() > REVERIFY_ROW_LIMIT {
         let start = band.len() - REVERIFY_ROW_LIMIT;
         band = band[start..].to_vec();
     }
-    let mut key_by_row: HashMap<i64, &str> = HashMap::with_capacity(band.len());
-    for (k, w) in &prior.winners {
-        if w.row_id > band_floor {
-            key_by_row.insert(w.row_id, k.as_str());
-        }
+
+    if agg.total > prior.row_count {
+        let pred = format!("row_id > {}", prior.watermark);
+        each_candidate(conn, &pred, |key, winner| {
+            if let Some(existing) = prior.winners.get(&key) {
+                if existing.row_id > winner.row_id {
+                    return Ok(());
+                }
+            }
+            prior.winners.insert(key, winner);
+            Ok(())
+        })?;
     }
-    let mut seen: HashSet<i64> = HashSet::with_capacity(band.len());
-    let in_list = band
-        .iter()
-        .map(i64::to_string)
-        .collect::<Vec<_>>()
-        .join(",");
-    let pred = format!("row_id IN ({in_list})");
+
     let mut consistent = true;
-    each_candidate(conn, &pred, |key, winner| {
-        if key_by_row.get(&winner.row_id).copied() != Some(key.as_str()) {
-            consistent = false;
-            return Ok(());
-        }
-        if winners.get(&key).map(|w| w.row_id) == Some(winner.row_id) {
-            winners.insert(key, winner.clone());
-        }
-        seen.insert(winner.row_id);
-        Ok(())
-    })?;
-    if !consistent || seen.len() != band.len() {
+    if !band.is_empty() {
+        let key_by_row: HashMap<i64, &str> = band
+            .iter()
+            .map(|(row_id, key)| (*row_id, key.as_str()))
+            .collect();
+        let mut seen: HashSet<i64> = HashSet::with_capacity(band.len());
+        let in_list = band
+            .iter()
+            .map(|(row_id, _)| row_id.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let pred = format!("row_id IN ({in_list})");
+        each_candidate(conn, &pred, |key, winner| {
+            if key_by_row.get(&winner.row_id).copied() != Some(key.as_str()) {
+                consistent = false;
+                return Ok(());
+            }
+            let row_id = winner.row_id;
+            if prior.winners.get(&key).map(|w| w.row_id) == Some(row_id) {
+                prior.winners.insert(key, winner);
+            }
+            seen.insert(row_id);
+            Ok(())
+        })?;
+        consistent = consistent && seen.len() == band.len();
+    }
+    if !consistent {
         return Ok(None);
     }
-    Ok(Some(winners))
+    prior.watermark = agg.maximum;
+    prior.row_count = agg.total;
+    prior.row_id_sum = agg.sum;
+    prior.revision = stamps.clone();
+    Ok(Some(prior))
 }
 
 fn read_candidate(row: &rusqlite::Row<'_>) -> Result<(String, StoredWinner), String> {
