@@ -134,9 +134,9 @@ struct HistoryDashboardContent: View {
             .frame(height: Self.chartHeight)
             if peak > 0, let peakDay {
                 HStack {
-                    Text("Avg \(HistoryFormat.compact(average)) a day")
+                    Text("Avg \(HistoryFormat.compact(Double(average))) a day")
                     Spacer(minLength: 8)
-                    Text("Peak \(HistoryFormat.compact(peak)) on \(peakDay.label)")
+                    Text("Peak \(HistoryFormat.compact(Double(peak))) on \(peakDay.label)")
                 }
                 .font(.system(size: density.supportingPointSize - 2))
                 .foregroundStyle(.tertiary)
@@ -173,7 +173,8 @@ enum HistoryFormat {
     }
 
     /// "386M", "1.2B" for captions that already say what they count.
-    static func compact(_ count: Int) -> String {
+    /// Takes a `Double` because a chart axis can tick past `Int.max` when a source's count is saturated.
+    static func compact(_ count: Double) -> String {
         count.formatted(.number.notation(.compactName).precision(.fractionLength(0...1)))
     }
 }

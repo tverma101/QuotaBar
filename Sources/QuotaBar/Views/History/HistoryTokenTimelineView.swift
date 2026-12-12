@@ -312,7 +312,7 @@ struct HistoryTokenTimelineView: View {
 
     private func axisLabel(_ amount: Double) -> String {
         switch metric {
-        case .tokens: HistoryFormat.compact(Int(amount.rounded()))
+        case .tokens: HistoryFormat.compact(amount)
         case .cost: MetricFormatter.number(amount, kind: .dollars, style: .tray)
         }
     }

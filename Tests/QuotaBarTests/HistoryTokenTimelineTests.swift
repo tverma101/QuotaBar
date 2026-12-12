@@ -219,4 +219,11 @@ final class HistoryTokenTimelineTests: XCTestCase {
         XCTAssertEqual(weekly.bucket(at: start, calendar: calendar)?.id, oldest.id)
         XCTAssertEqual(weekly.bucket(at: .distantFuture, calendar: calendar)?.id, weekly.buckets.last?.id)
     }
+
+    func testAxisLabelsSurviveCountsPastIntMax() {
+        // Two saturated providers stack to twice `Int.max`, so the axis ticks beyond what `Int` holds.
+        XCTAssertFalse(HistoryFormat.compact(Double(Int.max) * 2).isEmpty)
+        XCTAssertEqual(HistoryFormat.compact(1_200_000_000), 1_200_000_000.formatted(
+            .number.notation(.compactName).precision(.fractionLength(0...1))))
+    }
 }
