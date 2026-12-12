@@ -168,11 +168,29 @@ fn header_value<'a>(request: &'a str, name: &str) -> Option<&'a str> {
 }
 
 fn origin_is_loopback(origin: &str) -> bool {
-    let lower = origin.to_ascii_lowercase();
-    lower.starts_with("http://127.0.0.1")
-        || lower.starts_with("http://localhost")
-        || lower.starts_with("https://127.0.0.1")
-        || lower.starts_with("https://localhost")
+    let Some((_, rest)) = origin.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    // Strip any userinfo so `http://127.0.0.1@evil.example` reads as the
+    // foreign host it is, then strip the port (bracketed IPv6 included).
+    let hostport = authority.rsplit('@').next().unwrap_or("");
+    let host = if let Some(v6) = hostport.strip_prefix('[') {
+        v6.split(']').next().unwrap_or("")
+    } else {
+        hostport.split(':').next().unwrap_or("")
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if host == "localhost" || host == "::1" {
+        return true;
+    }
+    // Loopback IPv4 literals only: every label numeric and first octet 127,
+    // so `127.0.0.1.evil.example` cannot pass on a prefix match.
+    !host.is_empty()
+        && host.starts_with("127.")
+        && host
+            .split('.')
+            .all(|label| !label.is_empty() && label.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn route(method: &str, path: &str, raw_path: &str) -> String {
@@ -591,6 +609,29 @@ mod tests {
     #[test]
     fn is_browser_cross_origin_request_allows_loopback_origin() {
         let req = "GET /v1/usage HTTP/1.1\r\nHost: 127.0.0.1:6736\r\nOrigin: http://127.0.0.1:3000\r\n\r\n";
+        assert!(!is_browser_cross_origin_request(req));
+    }
+
+    #[test]
+    fn is_browser_cross_origin_request_blocks_loopback_prefixed_foreign_origin() {
+        for origin in [
+            "http://localhost.evil.example",
+            "http://127.0.0.1.evil.example",
+            "http://127.0.0.1@evil.example",
+        ] {
+            let req = format!(
+                "GET /v1/usage HTTP/1.1\r\nHost: 127.0.0.1:6736\r\nOrigin: {origin}\r\n\r\n"
+            );
+            assert!(
+                is_browser_cross_origin_request(&req),
+                "foreign origin with loopback prefix should be blocked: {origin}"
+            );
+        }
+    }
+
+    #[test]
+    fn is_browser_cross_origin_request_allows_ipv6_loopback_origin() {
+        let req = "GET /v1/usage HTTP/1.1\r\nHost: 127.0.0.1:6736\r\nOrigin: http://[::1]:3000\r\n\r\n";
         assert!(!is_browser_cross_origin_request(req));
     }
 
