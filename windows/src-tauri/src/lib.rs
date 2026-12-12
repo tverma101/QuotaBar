@@ -1568,8 +1568,6 @@ pub fn run() {
                     "resource_dir unavailable (common in tauri dev); using dev plugins dir / app data only"
                 );
             }
-            log::debug!("app_data_dir: {:?}", app_data_dir);
-            log::debug!("resource_dir: {:?}", resource_dir);
 
             let (_, plugins) =
                 plugin_engine::initialize_plugins(&app_data_dir, resource_dir.as_deref());

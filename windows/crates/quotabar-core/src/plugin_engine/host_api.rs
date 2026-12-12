@@ -1044,6 +1044,7 @@ fn decode_windows_credential_blob(secret: Vec<u8>) -> Result<String, String> {
 #[cfg(target_os = "windows")]
 fn read_windows_keyring_password(service: &str, account: Option<&str>) -> Result<String, String> {
     let user = account.map(str::trim).filter(|a| !a.is_empty()).unwrap_or("");
+    // These messages reach the log, so they name the service only: the target also holds the user name.
     let mut errors: Vec<String> = Vec::new();
 
     if !user.is_empty() {
@@ -1054,20 +1055,20 @@ fn read_windows_keyring_password(service: &str, account: Option<&str>) -> Result
                 match entry.get_secret() {
                     Ok(secret) => match decode_windows_credential_blob(secret) {
                         Ok(password) => return Ok(password),
-                        Err(e) => errors.push(format!("go-keyring target {go_target} get_secret: {e}")),
+                        Err(e) => errors.push(format!("go-keyring target {service} get_secret: {e}")),
                     },
-                    Err(e) => errors.push(format!("go-keyring target {go_target} get_secret: {e}")),
+                    Err(e) => errors.push(format!("go-keyring target {service} get_secret: {e}")),
                 }
                 // Same target via get_password (UTF-16LE path inside the crate).
                 match entry.get_password() {
                     Ok(password) if !password.trim().is_empty() => return Ok(password),
                     Ok(_) => errors.push(format!(
-                        "go-keyring target {go_target} get_password: empty"
+                        "go-keyring target {service} get_password: empty"
                     )),
-                    Err(e) => errors.push(format!("go-keyring target {go_target} get_password: {e}")),
+                    Err(e) => errors.push(format!("go-keyring target {service} get_password: {e}")),
                 }
             }
-            Err(e) => errors.push(format!("go-keyring target {go_target}: {e}")),
+            Err(e) => errors.push(format!("go-keyring target {service}: {e}")),
         }
     }
 
@@ -3836,6 +3837,15 @@ abc
         assert!(paths[0].starts_with("~/.config/Kiro/"));
         assert!(paths[1].contains("Library/Application Support/Kiro/"));
         assert!(paths[2].contains("AppData/Roaming/Kiro/"));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_keyring_miss_does_not_name_the_user() {
+        let service = "QuotaBar Test Missing Credential";
+        let error = read_windows_keyring_password(service, Some("Jane Doe")).unwrap_err();
+        assert!(error.contains(service), "{error}");
+        assert!(!error.contains("Jane"), "{error}");
     }
 
     #[test]
