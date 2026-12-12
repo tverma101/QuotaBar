@@ -442,10 +442,11 @@ fn redact_google_cookie_pairs(text: &str) -> String {
         .into_owned()
 }
 
-/// Replace absolute filesystem paths (Unix, Windows drive, UNC, WSL) with [PATH].
+/// Replace absolute filesystem paths (Unix, Windows drive, UNC, WSL) with [PATH]. The word boundary
+/// keeps `https://` intact, and the profile folder may contain spaces (`C:\Users\Jane Doe\...`).
 fn redact_absolute_paths(text: &str) -> String {
     if let Ok(path_re) = regex_lite::Regex::new(
-        r#"(/(?:Users|home|opt|private|var|tmp|Applications|mnt)/[^\s"')]+|[A-Za-z]:[\\/][^\s"')]+|\\\\[^\s"')]+)"#,
+        r#"(/(?:Users|home|opt|private|var|tmp|Applications|mnt)/[^\s"')]+|\b[A-Za-z]:[\\/]+(?:(?i:users)[\\/]+[^\\/"'<>|:*?\r\n]+[\\/]+)?[^\s"')]*|\\\\[^\s"')]+)"#,
     ) {
         path_re.replace_all(text, "[PATH]").to_string()
     } else {
@@ -2445,7 +2446,7 @@ fn ls_run_powershell(script: &str) -> Result<String, String> {
     command
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .creation_flags(CREATE_NO_WINDOW);
-    let out = run_command_with_timeout(&mut command, Duration::from_secs(10))
+    let out = run_command_with_timeout(&mut command, Duration::from_secs(20))
         .map_err(|e| format!("powershell failed: {e}"))?;
     if !out.status.success() {
         return Err("powershell returned non-zero".to_string());
@@ -4832,6 +4833,19 @@ abc
             redacted
         );
         assert!(redacted.contains("[PATH]"), "expected path marker, got: {}", redacted);
+    }
+
+    #[test]
+    fn redact_paths_keeps_urls_and_covers_profile_names_with_spaces() {
+        let url = "GET https://api.example.com/v1/usage failed";
+        assert_eq!(redact_absolute_paths(url), url);
+        for path in [
+            r"open C:\Users\Jane Doe\.codex\auth.json failed",
+            r"open C:\\Users\\Jane Doe\\.codex\\auth.json failed",
+            "open c:/users/Jane Doe/.codex/auth.json failed",
+        ] {
+            assert_eq!(redact_absolute_paths(path), "open [PATH] failed", "{path}");
+        }
     }
 
     #[test]

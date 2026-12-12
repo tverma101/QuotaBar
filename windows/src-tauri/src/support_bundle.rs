@@ -23,64 +23,46 @@ const OUT_MAX_CHARS: usize = 72_000;
 
 /// Strip common secret patterns from free-form text (best-effort, not cryptographic).
 pub fn redact_sensitive_text(input: &str) -> String {
-    // Lowercase needles; matching is case-insensitive (log lines use both
-    // `Authorization:` and `authorization:`, `Access_Token`, ...).
-    let mut s = input.to_string();
-    for needle in [
-        "bearer ",
-        "basic ",
-        "sk-ant-",
-        "sk-proj-",
-        "sk-",
-        "xoxb-",
-        "ghp_",
-        "gho_",
-        "github_pat_",
+    // Matching ignores case: logs carry both `Authorization:` and `authorization:`.
+    /// Prefixes whose secret follows immediately.
+    const PREFIXES: [&str; 10] = [
+        "bearer ", "basic ", "sk-ant-", "sk-proj-", "sk-", "xoxb-", "ghp_", "gho_", "github_pat_",
         "session=",
-        "refresh_token",
-        "access_token",
-        "api_key",
-        "apikey",
-        "password",
-        "secret",
-    ] {
-        let mut search_from = 0;
-        loop {
-            // Rebuild the lowercase view after every replacement; ASCII
-            // lowercasing preserves byte indices into `s`.
-            let lower = s.to_ascii_lowercase();
-            let Some(rel_i) = lower[search_from..].find(needle) else {
-                break;
-            };
-            let i = search_from + rel_i;
-            let after_needle = i + needle.len();
-            // Skip the separator run between key and value (`=`, `: `, `":"`)
-            // so JSON and `key=value` forms redact the value, not nothing.
-            let bytes = s.as_bytes();
-            let mut tok_start = after_needle;
-            while tok_start < bytes.len()
-                && matches!(bytes[tok_start], b' ' | b'\t' | b'=' | b':' | b'"' | b'\'')
-            {
-                tok_start += 1;
-            }
-            let mut tok_end = tok_start;
-            while tok_end < bytes.len()
-                && (bytes[tok_end].is_ascii_alphanumeric()
-                    || matches!(
-                        bytes[tok_end],
-                        b'-' | b'_' | b'.' | b'/' | b'+' | b'=' | b'%'
-                    ))
-            {
-                tok_end += 1;
-            }
-            if tok_end == tok_start {
-                search_from = after_needle;
-                continue;
-            }
-            let replacement = format!("{}[REDACTED]", &s[i..after_needle]);
-            s.replace_range(i..tok_end, &replacement);
-            search_from = i + replacement.len();
+    ];
+    /// Key names whose value follows `=` or `:`, so prose such as "password not set" stays readable.
+    const KEYS: [&str; 6] =
+        ["refresh_token", "access_token", "api_key", "apikey", "password", "secret"];
+
+    let mut s = input.to_string();
+    for (needle, is_key) in PREFIXES.iter().map(|n| (*n, false)).chain(KEYS.iter().map(|n| (*n, true))) {
+        let lower = s.to_ascii_lowercase();
+        if !lower.contains(needle) {
+            continue;
         }
+        let bytes = s.as_bytes();
+        let mut out = String::with_capacity(s.len());
+        let mut copied = 0;
+        while let Some(found) = lower[copied..].find(needle) {
+            let value_from = copied + found + needle.len();
+            let mut start = value_from;
+            while start < bytes.len() && matches!(bytes[start], b' ' | b'\t' | b'=' | b':' | b'"' | b'\'' | b'\\') {
+                start += 1;
+            }
+            let assigned = bytes[value_from..start].iter().any(|b| matches!(b, b'=' | b':'));
+            let length = bytes[start..]
+                .iter()
+                .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/' | b'+' | b'=' | b'%' | b'~'))
+                .count();
+            out.push_str(&s[copied..value_from]);
+            copied = value_from;
+            let already_redacted = s[start + length..].starts_with("[REDACTED]");
+            if length > 0 && !already_redacted && (assigned || !is_key) {
+                out.push_str("[REDACTED]");
+                copied = start + length;
+            }
+        }
+        out.push_str(&s[copied..]);
+        s = out;
     }
     s
 }
@@ -352,6 +334,13 @@ mod tests {
             s.contains("[REDACTED]"),
             "expected redaction marker in: {s}"
         );
+    }
+
+    #[test]
+    fn redacts_escaped_json_and_keeps_prose() {
+        let s = redact_sensitive_text(r#"body "{\"client_secret\": \"tokAbC123\"}" password not set"#);
+        assert!(!s.contains("tokAbC123"), "token leaked in: {s}");
+        assert!(s.ends_with("password not set"), "prose changed in: {s}");
     }
 
     #[test]

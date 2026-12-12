@@ -1022,9 +1022,9 @@ async fn codex_claim_reset_credit(
     tauri::async_runtime::spawn_blocking(move || {
         run_codex_claim_reset_credit_blocking(
             plugins,
-            &app_data_dir,
-            &version,
-            &instance_id,
+            app_data_dir,
+            version,
+            instance_id,
             expires_at_iso,
             redeem_request_id,
         )
@@ -1035,13 +1035,12 @@ async fn codex_claim_reset_credit(
 
 fn run_codex_claim_reset_credit_blocking(
     plugins: Vec<plugin_engine::manifest::LoadedPlugin>,
-    app_data_dir: &PathBuf,
-    version: &str,
-    instance_id: &str,
+    app_data_dir: PathBuf,
+    version: String,
+    instance_id: String,
     expires_at_iso: String,
     redeem_request_id: String,
 ) -> Result<String, String> {
-    let instance_id = instance_id.to_string();
     let account = provider_accounts::get_account(&app_data_dir, &instance_id)
         .ok()
         .flatten();

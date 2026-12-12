@@ -168,9 +168,12 @@ fn header_value<'a>(request: &'a str, name: &str) -> Option<&'a str> {
 }
 
 fn origin_is_loopback(origin: &str) -> bool {
-    let Some((_, rest)) = origin.split_once("://") else {
+    let Some((scheme, rest)) = origin.split_once("://") else {
         return false;
     };
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return false;
+    }
     let authority = rest.split('/').next().unwrap_or("");
     // Strip any userinfo so `http://127.0.0.1@evil.example` reads as the
     // foreign host it is, then strip the port (bracketed IPv6 included).
@@ -180,17 +183,8 @@ fn origin_is_loopback(origin: &str) -> bool {
     } else {
         hostport.split(':').next().unwrap_or("")
     };
-    let host = host.trim_end_matches('.').to_ascii_lowercase();
-    if host == "localhost" || host == "::1" {
-        return true;
-    }
-    // Loopback IPv4 literals only: every label numeric and first octet 127,
-    // so `127.0.0.1.evil.example` cannot pass on a prefix match.
-    !host.is_empty()
-        && host.starts_with("127.")
-        && host
-            .split('.')
-            .all(|label| !label.is_empty() && label.bytes().all(|b| b.is_ascii_digit()))
+    host.eq_ignore_ascii_case("localhost")
+        || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
 fn route(method: &str, path: &str, raw_path: &str) -> String {
