@@ -534,7 +534,9 @@ final class AppContainer {
                 MuseHistoryWatcher.didChangeNotification,
             ])
             let scanQueue = HistoryScanQueue()
-            let museWatcher = MuseHistoryWatcher()
+            let museWatcher = MuseHistoryWatcher(isVisible: {
+                transparency.popoverShown || dataStore.closedPanelMuseHistoryIsVisible()
+            })
             let queueObserver = HistoryScanQueue.observeChanges()
             defer { DistributedNotificationCenter.default().removeObserver(queueObserver) }
             do { try scanQueue.recoverInterrupted() }
@@ -609,7 +611,6 @@ final class AppContainer {
 
             var accountingTask: Task<Void, Never>?
             var accountingTaskIsAutomatic = false
-            var lastQueuedScanUptime: TimeInterval?
             var queuedScanCompletion: (claim: HistoryScanQueue.Claim, providerIDs: Set<String>, date: Date)?
             var retryQueueWriteAfter: TimeInterval = 0
             /// Rate limit for trigger-caused passes, and whether a pass must be dropped because the
@@ -654,8 +655,7 @@ final class AppContainer {
                         }
                     }
                 }
-                if accountingTask == nil, queuedScanCompletion == nil,
-                   nowUptime - (lastQueuedScanUptime ?? -.infinity) >= RefreshSetting.ledgerCollectionInterval {
+                if accountingTask == nil, queuedScanCompletion == nil {
                     do {
                         let enabledHistoryIDs = dataStore.enabledHistoryScanProviderIDs
                         try scanQueue.enqueueRouterArchiveBackfill(enabledHistoryIDs: enabledHistoryIDs, mode: scanMode)
@@ -664,11 +664,10 @@ final class AppContainer {
                         )
                         DiagnosticGate.clearFailure("history-scan-queue.claim")
                         if let claim {
-                            lastQueuedScanUptime = nowUptime
                             accountingTaskIsAutomatic = false
                             accountingTask = Task { @MainActor in
                                 let outcomes = await ProviderRefreshContext.$scope.withValue(.panelAccounting) {
-                                    await ProviderRefreshContext.$accountingCPUThrottleEnabled.withValue(true) {
+                                    await ProviderRefreshContext.$accountingCPUThrottleEnabled.withValue(claim.paced) {
                                         await ProviderRefreshContext.$handlesAccountingRetryExternally.withValue(true) {
                                             await dataStore.refreshAllWithOutcomes(
                                                 bypassSnapshotCache: true, bypassFailureBackoff: true,
@@ -880,7 +879,7 @@ final class AppContainer {
                                     await ProviderRefreshContext.$skipModelCatalogRefresh.withValue(
                                         scheduledScope == .localAccounting
                                     ) {
-                                        await ProviderRefreshContext.$accountingCPUThrottleEnabled.withValue(true) {
+                                        await ProviderRefreshContext.$accountingCPUThrottleEnabled.withValue(isAutomaticAccounting) {
                                             await ProviderRefreshContext.$handlesAccountingRetryExternally.withValue(isAutomaticAccounting) {
                                                 await dataStore.refreshAll(
                                                     bypassSnapshotCache: bypassSnapshotCache,
@@ -1032,14 +1031,11 @@ final class AppContainer {
         }
     }
 
-    /// Trims presentation-side memory when the panel closes. Capped accounting parse caches stay
-    /// warm (they are released only under memory pressure), so closing the panel never forces the
-    /// next ledger wake to re-decode unchanged history.
+    /// Trims presentation-side memory when the panel closes. Capped accounting and pricing caches stay
+    /// warm (only memory pressure releases them), so closing the panel never forces the next ledger
+    /// wake to re-decode unchanged history.
     func purgeClosedPanelCaches() {
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            await dataStore.unloadProviderCachesForMemoryPressure()
-            await ModelPricingStore.shared.clearCaches()
+        Task { @MainActor in
             URLCache.shared.removeAllCachedResponses()
             ProcessMemoryBudget.releaseAllocatorFreePages()
         }

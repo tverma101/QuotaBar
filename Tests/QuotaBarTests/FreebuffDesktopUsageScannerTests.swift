@@ -458,6 +458,42 @@ final class FreebuffDesktopUsageScannerTests: XCTestCase {
         XCTAssertEqual(sqlite.calls, callsAfterFirst + 1, "a rename re-reads only the known project database")
     }
 
+    func testResolveLocalSessionsSearchesADatabaseAgainOnlyWhenItChanges() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let paths = ["a.db", "b.db"].map { directory.appendingPathComponent($0).path }
+        for path in paths { try Data("original".utf8).write(to: URL(fileURLWithPath: path)) }
+        let sqlite = SessionChatsSQLite()
+        let scanner = FreebuffDesktopUsageScanner(
+            sqlite: sqlite, databasePaths: { paths },
+            sessionEndsPath: { directory.appendingPathComponent("missing.json").path }
+        )
+        let started = Date(timeIntervalSince1970: 1_800_000_000)
+        let interval = FreebuffDesktopUsageScanner.titleRefreshInterval + 5
+        func session(_ id: String) -> FreebuffActiveSession {
+            FreebuffActiveSession(instanceID: id, expiresAt: started.addingTimeInterval(3600))
+        }
+
+        _ = await scanner.resolveLocalSessions([session("elsewhere")], now: started)
+        XCTAssertEqual(sqlite.calls, 2)
+        _ = await scanner.resolveLocalSessions([session("elsewhere")], now: started.addingTimeInterval(interval))
+        XCTAssertEqual(sqlite.calls, 2, "unchanged databases without a match are not read again")
+
+        _ = await scanner.resolveLocalSessions([session("elsewhere"), session("new")],
+                                               now: started.addingTimeInterval(interval * 2))
+        XCTAssertEqual(sqlite.calls, 4, "a new session is searched for everywhere")
+
+        sqlite.queryResults[paths[1]] = """
+        [{"instanceId":"elsewhere","threadId":"th-1","title":"Found","projectPath":"/Users/test/Project"}]
+        """
+        try Data("a longer, changed database".utf8).write(to: URL(fileURLWithPath: paths[1]))
+        let found = await scanner.resolveLocalSessions([session("elsewhere"), session("new")],
+                                                       now: started.addingTimeInterval(interval * 3))
+        XCTAssertEqual(found[0].chatTitle, "Found")
+        XCTAssertEqual(sqlite.calls, 5, "only the changed database is read")
+    }
+
     func testResolveLocalSessionsPrefersTheSessionEndThreadOverAStaleInstanceRow() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

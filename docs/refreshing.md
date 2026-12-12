@@ -102,7 +102,7 @@ pass lands (so meters are fresh when pace alerts are judged) and, between passes
 30-second cadence — not on every wake of the periodic loop, so pace alerts and the once-a-day
 analytics beat stay timely while idle ticks stay free. (When all notification triggers are off,
 metric resolution is skipped entirely, with just the deduplication state pruned.) Allocator free-page relief runs after an actual accounting pass, not on
-a no-work wake. Routine passes do not evict warm parse caches or clear HTTP responses. Closing the panel releases display caches; OS memory pressure and the memory ceiling release the rest.
+a no-work wake. Routine passes do not evict warm parse caches or clear HTTP responses. Closing the panel releases display caches and keeps accounting and pricing caches warm; OS memory pressure and the memory ceiling release the rest.
 
 ## Caching
 
@@ -230,3 +230,7 @@ Router ledger records with an explicit status of zero are canceled or failed tra
 they do not contribute tokens or invalidate measured history. Successful records that omit all
 measurements retain a coverage flag without forcing a full rescan. Malformed or half-specified
 measurements still prevent publishing an unverified checkpoint.
+
+Queued scans run one at a time, and the next ready job starts as soon as the previous one finishes.
+Scans you request run at full speed. Automatic scans and the one-time archive backfill stay paced,
+and failed jobs keep their retry delays.

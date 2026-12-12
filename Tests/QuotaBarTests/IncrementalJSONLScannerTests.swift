@@ -634,6 +634,21 @@ final class IncrementalJSONLScannerTests: XCTestCase {
         XCTAssertTrue(files.allSatisfy { $0.gatewayAppendWitness != nil && JSONLScanning.fileStillMatches($0) })
     }
 
+    func testMuseDiscoverySkipsDirectoriesThatHoldNoSessions() throws {
+        let directory = try makeDirectory("Muse-Discovery")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        for name in ["turn", "turn/subagent", "turn/tool-outputs", "turn/.msp-view-1", "approval-review", "process-owners"] {
+            let nested = directory.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+            _ = try makeFile(named: "session.jsonl", contents: "{}\n", in: nested, mtime: Date())
+        }
+
+        let files = try XCTUnwrap(MuseUsageScanner.usageFilesIfComplete(under: [directory]))
+
+        let parents = files.map { URL(fileURLWithPath: $0.path).deletingLastPathComponent().lastPathComponent }
+        XCTAssertEqual(parents.sorted(), ["subagent", "turn"])
+    }
+
     func testGatewayDiscoveryStampRejectsRewriteWithRestoredModificationDate() throws {
         let directory = try makeDirectory("Gateway-Rewrite")
         defer { try? FileManager.default.removeItem(at: directory) }

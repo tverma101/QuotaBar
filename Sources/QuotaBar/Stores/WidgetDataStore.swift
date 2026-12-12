@@ -547,6 +547,14 @@ final class WidgetDataStore {
         )
     }
 
+    /// Whether the closed menu bar shows a number that comes from Muse's local history.
+    func closedPanelMuseHistoryIsVisible() -> Bool {
+        MenuBarRefreshFilter.closedPanelMuseHistoryIsVisible(
+            pinnedMetricIDs: pinnedMetricIDs(),
+            descriptorForMetric: { [registry] id in registry.descriptor(id: id) }
+        )
+    }
+
     /// Refresh every enabled provider, concurrently by default — one slow provider never delays the
     /// rest. Callers can cap the first pass with `maxConcurrentProviders` so a cold launch with large
     /// local indexes does not start every parser and network client at once; later periodic passes keep

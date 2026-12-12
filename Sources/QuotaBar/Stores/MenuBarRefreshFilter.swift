@@ -87,4 +87,15 @@ enum MenuBarRefreshFilter {
         }
         return false
     }
+
+    /// Muse's limits come from its CLI; only its spend tiles need a history fold while closed.
+    static func closedPanelMuseHistoryIsVisible(
+        pinnedMetricIDs: Set<String>,
+        descriptorForMetric: (String) -> WidgetDescriptor?
+    ) -> Bool {
+        pinnedMetricIDs.contains { id in
+            guard let descriptor = descriptorForMetric(id) else { return false }
+            return ProviderAccountID.family(of: descriptor.providerID) == "muse" && !descriptor.sample.isBounded
+        }
+    }
 }

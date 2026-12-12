@@ -96,15 +96,35 @@ actor FreebuffHostedUsageScanner {
         var chats: [String: String] = [:]
         var runs: [String: CachedRun] = [:]
     }
+    /// Everything measured in one pass. A failure still carries the chats that were read, so the
+    /// next refresh resumes instead of downloading them again.
+    private struct Fetched: Sendable {
+        var cache: Cache
+        var failure: (any Error)?
+    }
+    private struct ChatWork: Sendable {
+        var chat: Chat
+        /// A finished run whose receipt is due again. It resumes from its cursor without listing
+        /// the chat's runs, because a finished run's details only change with the chat. Nil reads
+        /// the whole chat.
+        var dueRun: CachedRun?
+    }
+    private struct ChatUpdate: Sendable {
+        var chat: Chat
+        var runs: [CachedRun] = []
+        var excludedRunIDs: [String] = []
+        var failure: (any Error)?
+    }
     private struct Pending {
         var id: UUID
         var key: String
-        var task: Task<Cache, Error>
+        var task: Task<Fetched, Error>
     }
 
     private static let metricsVersion = 3
-    static let incompleteReceiptRetryInterval: TimeInterval = 300
-    private static let historicalReceiptRetryInterval: TimeInterval = 24 * 60 * 60
+    static let minimumReceiptRetryInterval: TimeInterval = 300
+    static let maximumReceiptRetryInterval: TimeInterval = 7 * 24 * 60 * 60
+    static let maximumConcurrentReads = 6
     static let maximumRuns = 10_000
     static let maximumCacheBytes = 8 * 1_024 * 1_024
     private let cacheURL: URL?
@@ -177,13 +197,15 @@ actor FreebuffHostedUsageScanner {
             pending = work
         }
         do {
-            let replacement = try await withTaskCancellationHandler {
+            let fetched = try await withTaskCancellationHandler {
                 try await work.task.value
             } onCancel: { work.task.cancel() }
+            let replacement = fetched.cache
             try Task.checkCancellation()
             // An older account's in-flight request must never overwrite the new account's cache.
             guard pending?.id == work.id else {
                 guard cache?.accountKey == key else { throw CancellationError() }
+                if let failure = fetched.failure { throw failure }
                 return Self.receipts(replacement)
             }
             if replacement != cache {
@@ -197,6 +219,7 @@ actor FreebuffHostedUsageScanner {
             }
             cache = replacement
             pending = nil
+            if let failure = fetched.failure { throw failure }
             return Self.receipts(replacement)
         } catch {
             if pending?.id == work.id { pending = nil }
@@ -236,7 +259,7 @@ actor FreebuffHostedUsageScanner {
         }.sorted { $0.id < $1.id }
     }
 
-    private static func fetch(auth: FreebuffAuth, client: FreebuffUsageClient, now: Date, initial: Cache) async throws -> Cache {
+    private static func fetch(auth: FreebuffAuth, client: FreebuffUsageClient, now: Date, initial: Cache) async throws -> Fetched {
         var result = initial
         // Recheck chat lists once so the wider history window can discover older measured receipts.
         if result.windowVersion != 2 {
@@ -252,30 +275,89 @@ actor FreebuffHostedUsageScanner {
         let chats: [Chat] = try await pages(path: "chats", auth: auth, client: client)
         let chatIDs = Set(chats.map(\.id))
         result.chats = result.chats.filter { chatIDs.contains($0.key) }
-        let activeChatIDs = Set(result.runs.values.filter {
-            $0.run.isActive || $0.needsReceiptRefresh(now: now)
-        }.map { $0.run.chatId })
-        for chat in chats {
-            try Task.checkCancellation()
-            let active = chat.latestRun?.isActive == true || activeChatIDs.contains(chat.id)
-            guard result.chats[chat.id] != chat.updatedAt || active else { continue }
-            let runs: [Run] = try await pages(path: "chats/\(chat.id.urlFormEncoded)/runs", auth: auth, client: client)
-            // A hidden/deleted chat or run cannot undo already measured consumption. Keep
-            // accounting-only receipts until the window expires, independently of list visibility.
-            for run in runs where !run.isFreebuff { result.runs.removeValue(forKey: run.id) }
+        let runsByChat = Dictionary(grouping: result.runs.values, by: \.run.chatId)
+        let work = chats.flatMap { chat -> [ChatWork] in
+            let cached = runsByChat[chat.id] ?? []
+            let listsRuns = result.chats[chat.id] != chat.updatedAt || chat.latestRun?.isActive == true
+                || cached.contains { $0.run.isActive }
+            if listsRuns { return [ChatWork(chat: chat)] }
+            return cached.filter { $0.needsReceiptRefresh(now: now) }.map { ChatWork(chat: chat, dueRun: $0) }
+        }
+
+        let known = result.runs
+        var failure: (any Error)?
+        try await withThrowingTaskGroup(of: ChatUpdate.self) { group in
+            var remaining = work.makeIterator()
+            var serviceFailed = false
+            func startNext() {
+                guard !serviceFailed, let next = remaining.next() else { return }
+                group.addTask {
+                    try await readChat(next, known: known, cutoff: cutoff, auth: auth, client: client, now: now)
+                }
+            }
+            for _ in 0..<maximumConcurrentReads { startNext() }
+            while let update = try await group.next() {
+                // A hidden/deleted chat or run cannot undo already measured consumption. Keep
+                // accounting-only receipts until the window expires, independently of list visibility.
+                for id in update.excludedRunIDs { result.runs.removeValue(forKey: id) }
+                for run in update.runs { result.runs[run.run.id] = run }
+                guard result.runs.count <= maximumRuns else { throw FreebuffUsageError.invalidResponse }
+                if let error = update.failure {
+                    failure = failure ?? error
+                    // One unreadable chat must not hold back the others, but an unreachable or
+                    // overloaded service gets no further requests from this pass.
+                    if !isLimitedToOneChat(error) { serviceFailed = true }
+                } else {
+                    result.chats[update.chat.id] = update.chat.updatedAt
+                }
+                startNext()
+            }
+        }
+        return Fetched(cache: result, failure: failure)
+    }
+
+    private static func isLimitedToOneChat(_ error: any Error) -> Bool {
+        switch error {
+        case FreebuffUsageError.invalidResponse, FreebuffUsageError.requestFailed(404), is DecodingError: true
+        default: false
+        }
+    }
+
+    /// Reads one chat's new receipts, or the one run that is due. Runs read before a failure are kept; the chat's revision is
+    /// recorded only when every run succeeded, so the rest are read on the next pass.
+    private static func readChat(
+        _ work: ChatWork, known: [String: CachedRun], cutoff: Date,
+        auth: FreebuffAuth, client: FreebuffUsageClient, now: Date
+    ) async throws -> ChatUpdate {
+        var update = ChatUpdate(chat: work.chat)
+        do {
+            if let due = work.dueRun {
+                update.runs = [try await readRun(due.run, previous: due, auth: auth, client: client, now: now)]
+                return update
+            }
+            let runs: [Run] = try await pages(path: "chats/\(work.chat.id.urlFormEncoded)/runs", auth: auth, client: client)
+            update.excludedRunIDs = runs.filter { !$0.isFreebuff }.map(\.id)
             for run in runs where run.isFreebuff {
                 guard let timestamp = OpenUsageISO8601.date(from: run.finishedAt ?? run.createdAt) else {
                     throw FreebuffUsageError.invalidResponse
                 }
                 guard run.isActive || timestamp >= cutoff else { continue }
-                let previous = result.runs[run.id]
+                let previous = known[run.id]
                 guard previous?.run != run || run.isActive || previous?.needsReceiptRefresh(now: now) == true else { continue }
-                result.runs[run.id] = try await readRun(run, previous: previous, auth: auth, client: client, now: now)
-                guard result.runs.count <= maximumRuns else { throw FreebuffUsageError.invalidResponse }
+                update.runs.append(try await readRun(run, previous: previous, auth: auth, client: client, now: now))
             }
-            result.chats[chat.id] = chat.updatedAt
+        } catch {
+            try ProviderCancellation.rethrowIfCancellation(error)
+            update.failure = error
         }
-        return result
+        return update
+    }
+
+    /// Waits about as long as the run has already gone without a complete receipt. New runs settle
+    /// quickly, while failed runs that never reported usage fall back to a weekly check.
+    private static func receiptRetryInterval(run: Run, date: Date, now: Date) -> TimeInterval {
+        guard !run.isActive else { return minimumReceiptRetryInterval }
+        return min(max(now.timeIntervalSince(date), minimumReceiptRetryInterval), maximumReceiptRetryInterval)
     }
 
     private static func readRun(_ run: Run, previous: CachedRun?, auth: FreebuffAuth,
@@ -322,10 +404,8 @@ actor FreebuffHostedUsageScanner {
                 result.receipt?.model = run.model
                 result.metricsVersion = metricsVersion
                 let metrics = try JSONDecoder().decode(Metrics.self, from: Data(result.receipt!.metricsJSON.utf8))
-                let retryInterval = !run.isActive && now.timeIntervalSince(date) >= historicalReceiptRetryInterval
-                    ? historicalReceiptRetryInterval : incompleteReceiptRetryInterval
                 result.retryAfter = metrics.usage == nil || metrics.usageIncomplete == true
-                    ? now.addingTimeInterval(retryInterval) : nil
+                    ? now.addingTimeInterval(receiptRetryInterval(run: run, date: date, now: now)) : nil
                 return result
             }
             guard seen.insert(next).inserted else { throw FreebuffUsageError.invalidResponse }
