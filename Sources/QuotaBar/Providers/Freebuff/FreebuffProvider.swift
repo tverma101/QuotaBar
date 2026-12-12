@@ -19,6 +19,7 @@ final class FreebuffProvider: ProviderRuntime {
     let historyScanner: FreebuffDesktopUsageScanner
     let hostedScanner: FreebuffHostedUsageScanner
     let modelCatalog: FreebuffModelCatalog
+    let historyTrigger: FreebuffHistoryTrigger
     let defaults: UserDefaults
     let pricing: @Sendable () async -> ModelPricing
     let now: @Sendable () -> Date
@@ -37,6 +38,7 @@ final class FreebuffProvider: ProviderRuntime {
         customQuotaTransport: FreebuffCustomQuotaTransport? = nil,
         now: @escaping @Sendable () -> Date = Date.init,
         modelCatalog: FreebuffModelCatalog = FreebuffModelCatalog(),
+        historyTrigger: FreebuffHistoryTrigger? = nil,
         defaults: UserDefaults = .standard,
         pricing: @escaping @Sendable () async -> ModelPricing = { ModelPricingStore.shared.current() }
     ) {
@@ -47,6 +49,7 @@ final class FreebuffProvider: ProviderRuntime {
         self.customQuotaTransport = customQuotaTransport
         self.now = now
         self.modelCatalog = modelCatalog
+        self.historyTrigger = historyTrigger ?? FreebuffHistoryTrigger()
         self.defaults = defaults
         self.pricing = pricing
     }
@@ -115,7 +118,10 @@ final class FreebuffProvider: ProviderRuntime {
 
     func refresh() async -> ProviderSnapshot {
         guard !Task.isCancelled else { return cancelledRefreshSnapshot(provider: provider) }
-        if ProviderRefreshContext.scope.suppressesLiveQuota {
+        let scope = ProviderRefreshContext.scope
+        // `.localAccounting` only rereads saved receipts, so it doesn't count as a history read.
+        if scope == .panelAccounting || scope == .full { historyTrigger.historyWasFolded(now: now()) }
+        if scope.suppressesLiveQuota {
             return await ScanWorkerClient.shared.foldOnlySnapshot(provider: provider) {
                 await self.refreshInProcess()
             }
@@ -169,6 +175,12 @@ final class FreebuffProvider: ProviderRuntime {
             snapshot = .make(provider: provider, plan: nil, lines: [], refreshedAt: now())
         } else if let auth {
             snapshot = await refreshQuota(client: usageClient, auth: auth)
+            if scope.skipsLocalAccounting, hostedDetailEnabled, let quotaObservation {
+                historyTrigger.quotaWasRead(
+                    quotaObservation, hasActiveSession: snapshot.activeSessions?.isEmpty == false,
+                    accountToken: auth.token, now: now()
+                )
+            }
         } else {
             snapshot = .error(provider: provider, error: authError ?? FreebuffAuthError.notLoggedIn)
         }

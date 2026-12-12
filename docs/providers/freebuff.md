@@ -24,6 +24,11 @@ to the receipt cache limits. Only new or changed chats are read, a few at a time
 can't be read doesn't hold back the others. Incomplete receipts are retried after five minutes at
 first, then less often as the run ages, down to once a week.
 
+Runs in a cloud box leave no files on your Mac. When hosted history is on, the routine quota check
+also notices an active session or new spend, and QuotaBar reads the new receipts at most every
+15 minutes. A run's tokens appear after Freebuff publishes its receipt. With history scans set to
+on-demand, QuotaBar waits for you to refresh.
+
 On macOS, QuotaBar matches an active session to its chat title from the local project databases. If a
 database has no match, QuotaBar searches it again only after it changes.
 
