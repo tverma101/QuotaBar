@@ -442,6 +442,17 @@ fn redact_google_cookie_pairs(text: &str) -> String {
         .into_owned()
 }
 
+/// Replace absolute filesystem paths (Unix, Windows drive, UNC, WSL) with [PATH].
+fn redact_absolute_paths(text: &str) -> String {
+    if let Ok(path_re) = regex_lite::Regex::new(
+        r#"(/(?:Users|home|opt|private|var|tmp|Applications|mnt)/[^\s"')]+|[A-Za-z]:[\\/][^\s"')]+|\\\\[^\s"')]+)"#,
+    ) {
+        path_re.replace_all(text, "[PATH]").to_string()
+    } else {
+        text.to_string()
+    }
+}
+
 /// Redact sensitive patterns in response body for logging
 fn redact_body(body: &str) -> String {
     let mut result = redact_google_cookie_pairs(body);
@@ -543,11 +554,7 @@ fn redact_body(body: &str) -> String {
             .to_string();
     }
 
-    if let Ok(path_re) =
-        regex_lite::Regex::new(r#"(/(?:Users|home|opt|private|var|tmp|Applications)/[^\s"')]+)"#)
-    {
-        result = path_re.replace_all(&result, "[PATH]").to_string();
-    }
+    result = redact_absolute_paths(&result);
 
     result
 }
@@ -595,11 +602,7 @@ fn redact_log_message(msg: &str) -> String {
             })
             .to_string();
     }
-    if let Ok(path_re) =
-        regex_lite::Regex::new(r#"(/(?:Users|home|opt|private|var|tmp|Applications)/[^\s"')]+)"#)
-    {
-        result = path_re.replace_all(&result, "[PATH]").to_string();
-    }
+    result = redact_absolute_paths(&result);
     result
 }
 
@@ -4687,6 +4690,40 @@ abc
             "email should be redacted"
         );
         assert!(redacted.contains("pers....com"));
+    }
+
+    #[test]
+    fn redact_log_message_redacts_windows_paths() {
+        let msg = r"read failed C:\Users\alice\.codex\auth.json and D:/work/secret/notes.txt unc=\\server\share\file";
+        let redacted = redact_log_message(msg);
+        assert!(
+            !redacted.contains("alice"),
+            "windows user dir should be redacted, got: {}",
+            redacted
+        );
+        assert!(
+            !redacted.contains(r"C:\Users"),
+            "drive path should be redacted, got: {}",
+            redacted
+        );
+        assert!(
+            !redacted.contains("D:/work"),
+            "forward-slash drive path should be redacted, got: {}",
+            redacted
+        );
+        assert!(redacted.contains("[PATH]"), "expected path marker, got: {}", redacted);
+    }
+
+    #[test]
+    fn redact_body_redacts_windows_paths() {
+        let body = r#"{"error":"open C:\Users\bob\.claude\config.json failed"}"#;
+        let redacted = redact_body(body);
+        assert!(
+            !redacted.contains("bob"),
+            "windows user dir should be redacted, got: {}",
+            redacted
+        );
+        assert!(redacted.contains("[PATH]"), "expected path marker, got: {}", redacted);
     }
 
     #[test]
