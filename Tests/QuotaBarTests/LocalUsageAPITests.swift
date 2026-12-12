@@ -264,36 +264,45 @@ final class LocalUsageServerLifecycleTests: XCTestCase {
     /// `stop()` — which only reaches the replacement — left the first listener serving
     /// forever. `start()` is now idempotent and `stop()` frees the port.
     @MainActor
-    func testDoubleStartThenStopFreesPort() throws {
+    func testDoubleStartThenStopFreesPort() async throws {
         let testPort: UInt16 = 19847
         let server = LocalUsageServer(port: testPort, state: {
             LocalUsageAPI.State(enabledOrderedIDs: [], knownIDs: [], snapshots: [:])
         })
         server.start()
+        defer { server.stop() }
+        let listening = try await waitUntil { Self.accepts(port: testPort) }
+        XCTAssertTrue(listening)
+
         server.start()
         server.stop()
 
-        let probe = NWConnection(
-            host: NWEndpoint.Host("127.0.0.1"),
-            port: NWEndpoint.Port(rawValue: testPort)!,
-            using: .tcp
-        )
-        defer { probe.cancel() }
-        let becameReady = OSAllocatedUnfairLock<Bool>(initialState: false)
-        let becameFailed = expectation(description: "probe connection refused")
-        probe.stateUpdateHandler = { state in
-            switch state {
-            case .ready:
-                becameReady.withLock { $0 = true }
-                probe.cancel()
-            case .failed:
-                becameFailed.fulfill()
-            default:
-                break
+        let closed = try await waitUntil { !Self.accepts(port: testPort) }
+        XCTAssertTrue(closed, "the port must stop accepting connections after stop()")
+    }
+
+    @MainActor
+    private func waitUntil(_ condition: () -> Bool) async throws -> Bool {
+        for _ in 0..<100 {
+            if condition() { return true }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        return false
+    }
+
+    private static func accepts(port: UInt16) -> Bool {
+        let descriptor = socket(AF_INET, SOCK_STREAM, 0)
+        guard descriptor >= 0 else { return false }
+        defer { close(descriptor) }
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = port.bigEndian
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        return withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
             }
         }
-        probe.start(queue: .global())
-        wait(for: [becameFailed], timeout: 5)
-        XCTAssertFalse(becameReady.withLock { $0 })
     }
 }
