@@ -2351,14 +2351,101 @@ fn ls_listening_ports(process_pid: i32) -> Result<Vec<i32>, String> {
     Ok(ls_parse_port_lines(&ls_run_powershell(&script)?))
 }
 
+/// Drain a pipe on a side thread, keeping at most `cap` bytes in memory
+/// (further output is discarded so a chatty child cannot block on a full
+/// pipe or exhaust memory).
+#[cfg(any(windows, test))]
+fn spawn_capped_reader<R: std::io::Read + Send + 'static>(
+    mut reader: R,
+    cap: u64,
+) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut stored: Vec<u8> = Vec::new();
+        let mut buf = [0u8; 8192];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let room = cap.saturating_sub(stored.len() as u64) as usize;
+                    stored.extend_from_slice(&buf[..n.min(room)]);
+                }
+            }
+        }
+        stored
+    })
+}
+
+/// Run a child with a wall-clock timeout, killing and reaping it on expiry.
+/// Output is capped via side reader threads so a full pipe cannot deadlock
+/// the child before the timeout fires.
+#[cfg(any(windows, test))]
+fn run_command_with_timeout(
+    command: &mut Command,
+    timeout: Duration,
+) -> std::io::Result<std::process::Output> {
+    use std::io::ErrorKind;
+    use std::process::Stdio;
+    const MAX_CAPTURED_BYTES: u64 = 16 * 1024 * 1024;
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn()?;
+    let stdout_reader = child
+        .stdout
+        .take()
+        .map(|pipe| spawn_capped_reader(pipe, MAX_CAPTURED_BYTES));
+    let stderr_reader = child
+        .stderr
+        .take()
+        .map(|pipe| spawn_capped_reader(pipe, MAX_CAPTURED_BYTES));
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if started.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(std::io::Error::new(
+                        ErrorKind::TimedOut,
+                        "process timed out",
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e);
+            }
+        }
+    };
+    let stdout = stdout_reader
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
+    let stderr = stderr_reader
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
 #[cfg(windows)]
 fn ls_run_powershell(script: &str) -> Result<String, String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let out = std::process::Command::new("powershell.exe")
+    // CIM/WMI enumeration can hang for minutes on a wedged WMI service;
+    // bound the wait and kill PowerShell instead of leaking the probe
+    // thread (and a child) on every refresh cycle.
+    let mut command = std::process::Command::new("powershell.exe");
+    command
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
+        .creation_flags(CREATE_NO_WINDOW);
+    let out = run_command_with_timeout(&mut command, Duration::from_secs(10))
         .map_err(|e| format!("powershell failed: {e}"))?;
     if !out.status.success() {
         return Err("powershell returned non-zero".to_string());
@@ -3677,6 +3764,30 @@ mod tests {
             expand_path(r"~\.codex\auth.json"),
             home.join(r".codex\auth.json").to_string_lossy().to_string()
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_command_with_timeout_kills_hung_child() {
+        let started = std::time::Instant::now();
+        let result = run_command_with_timeout(
+            &mut Command::new("sleep").arg("30"),
+            std::time::Duration::from_millis(200),
+        );
+        assert!(result.is_err(), "hung child must time out, got: {:?}", result.map(|o| o.status));
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_command_with_timeout_returns_fast_output() {
+        let out = run_command_with_timeout(
+            &mut Command::new("echo").arg("hello-quotabar"),
+            std::time::Duration::from_secs(10),
+        )
+        .expect("fast child succeeds");
+        assert!(out.status.success());
+        assert!(String::from_utf8_lossy(&out.stdout).contains("hello-quotabar"));
     }
 
     #[test]
