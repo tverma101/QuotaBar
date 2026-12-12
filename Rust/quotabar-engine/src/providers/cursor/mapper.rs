@@ -244,12 +244,17 @@ pub fn map_usage(
                 ProgressFormat::Dollars,
             ));
         } else if let Some(pct) = facts.total_percent_used {
-            lines.push(progress("Total usage", pct, 100.0, ProgressFormat::Percent));
+            lines.push(progress(
+                "Total usage",
+                clamp_percent(pct),
+                100.0,
+                ProgressFormat::Percent,
+            ));
         }
     } else {
         lines.push(progress(
             "Total usage",
-            total_usage_pct,
+            clamp_percent(total_usage_pct),
             100.0,
             ProgressFormat::Percent,
         ));
@@ -258,7 +263,7 @@ pub fn map_usage(
     if let Some(auto_pct) = parse::number(plan_usage.get("autoPercentUsed")) {
         lines.push(progress(
             "Cursor Models",
-            auto_pct,
+            clamp_percent(auto_pct),
             100.0,
             ProgressFormat::Percent,
         ));
@@ -266,7 +271,7 @@ pub fn map_usage(
     if let Some(api_pct) = parse::number(plan_usage.get("apiPercentUsed")) {
         lines.push(progress(
             "Other Models",
-            api_pct,
+            clamp_percent(api_pct),
             100.0,
             ProgressFormat::Percent,
         ));
