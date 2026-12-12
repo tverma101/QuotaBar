@@ -130,7 +130,15 @@ fn play_windows(sound: &str) -> Result<(), String> {
 
 /// Plays the usage-alert sound locally (Linux: paplay; macOS: afplay; Windows: SystemSounds).
 #[tauri::command]
-pub fn play_usage_alert_sound(sound: String) -> Result<(), String> {
+pub async fn play_usage_alert_sound(sound: String) -> Result<(), String> {
+    // Spawning the player (PowerShell on Windows) and waiting for it can
+    // take a second or more; keep that off the main thread.
+    tauri::async_runtime::spawn_blocking(move || play_usage_alert_sound_blocking(sound))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn play_usage_alert_sound_blocking(sound: String) -> Result<(), String> {
     let trimmed = sound.trim();
     if trimmed.is_empty() {
         return Err("empty sound name".to_string());
