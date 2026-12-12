@@ -83,6 +83,15 @@ final class MenuBarSnoozeStore {
         manualSnoozeUntil[providerID] = resetsAt
     }
 
+    /// The soonest upcoming reset among a provider's pinned meters, which a manual snooze lasts until.
+    func nextReset(
+        pinnedMetrics: [WidgetDescriptor],
+        data: (WidgetDescriptor) -> WidgetData,
+        now: Date = Date()
+    ) -> Date? {
+        pinnedMetrics.map(data).filter(\.hasData).compactMap(\.resetsAt).filter { $0 > now }.min()
+    }
+
     func unSnooze(providerID: String) {
         manualSnoozeUntil.removeValue(forKey: providerID)
     }

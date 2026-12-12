@@ -31,6 +31,13 @@ struct CustomizeProviderDetailView: View {
         if let group = layout.customizeDetail(for: providerID) {
             VStack(alignment: .leading, spacing: density.sectionSpacing) {
                 accountSelection
+                if ProviderAccountID.family(of: providerID) == "codex" {
+                    CodexAccountsSection(
+                        accounts: container.codexAccounts,
+                        registration: container.codexAccountRegistration,
+                        autoReset: container.codexAutoReset
+                    )
+                }
                 menuBarVisibilitySection(providerID: group.provider.id)
                 metricSections(group)
                     .simultaneousGesture(metricDragGesture())
@@ -79,37 +86,53 @@ struct CustomizeProviderDetailView: View {
     }
 
     private func menuBarVisibilitySection(providerID: String) -> some View {
-        VStack(alignment: .leading, spacing: density.headerToCardSpacing) {
-            Text("Menu Bar")
-                .microLabel()
-                .accessibilityAddTraits(.isHeader)
-                .groupHeaderInset()
-            VStack(spacing: 0) {
-                Toggle("Show in Menu Bar", isOn: Binding(
-                    get: { layout.isMenuBarProviderVisible(for: providerID) },
-                    set: { layout.setMenuBarProviderVisible($0, for: providerID) }
-                ))
-                .settingsSwitchStyle()
-                .padding(.horizontal, 12)
-                .padding(.vertical, density.controlRowPadding)
-
+        let isCodex = ProviderAccountID.family(of: providerID) == "codex"
+        return SettingsSection("Menu Bar") {
+            SettingsToggleRow(isCodex ? "Show This Account in Menu Bar" : "Show in Menu Bar", isOn: Binding(
+                get: { layout.isMenuBarProviderVisible(for: providerID) },
+                set: { layout.setMenuBarProviderVisible($0, for: providerID) }
+            ))
+            SettingsDivider()
+            SettingsToggleRow("Snooze at the Usage Threshold", isOn: Binding(
+                get: { container.snooze.isSubscriptionEnabled(providerID) },
+                set: { container.snooze.setSubscriptionEnabled(providerID, enabled: $0) }
+            ))
+            snoozeStatus(providerID: providerID)
+            if isCodex {
                 SettingsDivider()
-
-                Toggle("Snooze When Out of Usage", isOn: Binding(
-                    get: { container.snooze.isSubscriptionEnabled(providerID) },
-                    set: { container.snooze.setSubscriptionEnabled(providerID, enabled: $0) }
+                SettingsToggleRow("Hide All Codex Accounts", isOn: Binding(
+                    get: { layout.suppressCodexMenuBar },
+                    set: { layout.setSuppressCodexMenuBar($0) }
                 ))
-                .settingsSwitchStyle()
-                .padding(.horizontal, 12)
-                .padding(.vertical, density.controlRowPadding)
+                if layout.suppressCodexMenuBar {
+                    SettingsCaption("The menu bar uses this override. Each account’s visibility and pins are saved.")
+                }
             }
-            .cardSurface()
-            Text(ProviderAccountID.family(of: providerID) == "codex" && layout.suppressCodexMenuBar
-                 ? "All Codex accounts are hidden in Settings → Codex Accounts. This account's preference is still saved."
-                 : "Shows this provider or account’s icon and pinned usage values.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .groupHeaderInset()
+        }
+    }
+
+    @ViewBuilder
+    private func snoozeStatus(providerID: String) -> some View {
+        let snooze = container.snooze
+        let dataStore = container.dataStore
+        let pinned = layout.pinnedMetrics(for: providerID)
+        let data = { (metric: WidgetDescriptor) in
+            dataStore.widgetDataByDescriptorID[metric.id] ?? dataStore.data(for: metric)
+        }
+        if let status = snooze.statusText(for: providerID, pinnedMetrics: pinned, data: data), status.isSnoozed {
+            SettingsCaption(status.text)
+            if let until = snooze.manualSnoozeUntil[providerID], until > Date() {
+                SettingsActionButton("End Manual Snooze") { snooze.unSnooze(providerID: providerID) }
+            }
+        } else {
+            if !snooze.isEnabled {
+                SettingsCaption("Turn on Snooze Low Usage in Settings → Usage & Menu Bar to use this preference.")
+            }
+            if let resetsAt = snooze.nextReset(pinnedMetrics: pinned, data: data) {
+                SettingsActionButton("Snooze Until Next Reset") {
+                    snooze.snoozeUntilReset(providerID: providerID, resetsAt: resetsAt)
+                }
+            }
         }
     }
 
@@ -133,7 +156,7 @@ struct CustomizeProviderDetailView: View {
                     emptyDropZone(providerID: providerID)
                 } else {
                     ForEach(metrics, id: \.id) { metric in
-                        metricRow(metric, in: providerID)
+                        metricRow(metric, in: providerID, alongside: metrics)
                     }
                 }
             }
@@ -160,7 +183,7 @@ struct CustomizeProviderDetailView: View {
             .accessibilityLabel("Drag metrics here")
     }
 
-    private func metricRow(_ metric: WidgetDescriptor, in providerID: String) -> some View {
+    private func metricRow(_ metric: WidgetDescriptor, in providerID: String, alongside metrics: [WidgetDescriptor]) -> some View {
         let isActive = activeMetricID == metric.id
         return CustomizeMetricRow(
             title: container.dataStore.spendPeriods.selection(for: metric)?.title ?? metric.title,
@@ -182,6 +205,34 @@ struct CustomizeProviderDetailView: View {
         .contentShape(Rectangle())
         .opacity(isActive ? 0 : 1)
         .reorderFrame(id: metric.id, in: frameStore)
+        .contextMenu { metricMoveActions(metric.id, in: providerID, alongside: metrics) }
+        .accessibilityActions { metricMoveActions(metric.id, in: providerID, alongside: metrics) }
+    }
+
+    @ViewBuilder
+    private func metricMoveActions(_ metricID: String, in providerID: String, alongside metrics: [WidgetDescriptor]) -> some View {
+        if let index = metrics.firstIndex(where: { $0.id == metricID }) {
+            if index > metrics.startIndex {
+                Button("Move Up") { layout.reorderMetric(dragged: metricID, target: metrics[index - 1].id, in: providerID) }
+            }
+            if index < metrics.count - 1 {
+                Button("Move Down") { layout.reorderMetric(dragged: metricID, target: metrics[index + 1].id, in: providerID) }
+            }
+        }
+        let isOnDemand = layout.expandedMetricIDs.contains(metricID)
+        Button(isOnDemand ? "Move to Always Visible" : "Move to On Demand") {
+            guard let group = layout.customizeDetail(for: providerID) else { return }
+            let always = group.alwaysShownMetrics.map(\.id).filter { $0 != metricID }
+            let onDemand = group.expandedMetrics.map(\.id).filter { $0 != metricID }
+            let divider = expandedDividerID(for: providerID)
+            let middle = isOnDemand ? [metricID, divider] : [divider, metricID]
+            MenuHostSafeNavigation.afterMenuDismiss {
+                withAnimation(Motion.spring) {
+                    _ = layout.applyMetricDividerOrder(always + middle + onDemand, dragged: metricID,
+                                                       dividerID: divider, in: providerID)
+                }
+            }
+        }
     }
 
     // MARK: - Container drag-reorder

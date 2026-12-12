@@ -35,28 +35,31 @@ struct CustomizeProviderListView: View {
 
     var body: some View {
         let providerGroups = groups
+        let enabled = providerGroups.filter { $0.members.contains(where: \.isEnabled) }
+        let available = providerGroups.filter { !$0.members.contains(where: \.isEnabled) }
         VStack(alignment: .leading, spacing: density.sectionSpacing) {
-            setupDiscoverySummary
-
-            VStack(spacing: 0) {
-                ForEach(providerGroups) { group in
-                    providerRow(group.row, family: group.family, accounts: group.members)
-                }
+            providerSection("Enabled Providers", groups: enabled)
+            if !available.isEmpty {
+                setupDiscoverySummary
+                providerSection("Available Providers", groups: available)
             }
-            .cardSurface()
-            // App behavior/appearance options live on the other screen; catch users who came here
-            // hunting for them once they've scanned past the provider list.
-            ScreenCrossLinkRow(
-                systemImage: "gearshape",
-                title: "Settings",
-                subtitle: "Notifications, appearance and more",
-                destination: .settings
-            )
+            ProviderHealthSection()
         }
         .animation(Motion.spring, value: providerGroups.map(\.id))
         .animation(Motion.spring, value: container.providerSetupDiscovery.isScanning)
         .animation(Motion.spring, value: container.providerSetupDiscovery.foundProviderIDs)
         .onAppear { container.discoverLocalProviderSetups() }
+    }
+
+    @ViewBuilder
+    private func providerSection(_ title: String, groups: [Group]) -> some View {
+        if !groups.isEmpty {
+            SettingsSection(title) {
+                ForEach(groups) { group in
+                    providerRow(group.row, family: group.family, accounts: group.members)
+                }
+            }
+        }
     }
 
     private var setupDiscoverySummary: some View {
@@ -122,6 +125,27 @@ struct CustomizeProviderListView: View {
         )
         .opacity(activeProviderID == row.id ? 0 : 1)
         .reorderFrame(id: row.id, in: frameStore)
+        .contextMenu { providerMoveActions(for: row.id) }
+        .accessibilityActions { providerMoveActions(for: row.id) }
+    }
+
+    @ViewBuilder
+    private func providerMoveActions(for providerID: String) -> some View {
+        let ordered = groups.filter { $0.members.contains(where: \.isEnabled) }.map(\.id)
+        if let index = ordered.firstIndex(of: providerID) {
+            if index > ordered.startIndex {
+                Button("Move Up") { moveProvider(providerID, to: ordered[index - 1]) }
+            }
+            if index < ordered.count - 1 {
+                Button("Move Down") { moveProvider(providerID, to: ordered[index + 1]) }
+            }
+        }
+    }
+
+    private func moveProvider(_ providerID: String, to target: String) {
+        withAnimation(Motion.spring) {
+            _ = layout.reorderAnyProvider(dragged: providerID, target: target, bundleKey: CustomizeAccountFamily.label)
+        }
     }
 
     private func providerDragGesture(for row: ProviderRow, display: Provider, subtitle: String?) -> some Gesture {

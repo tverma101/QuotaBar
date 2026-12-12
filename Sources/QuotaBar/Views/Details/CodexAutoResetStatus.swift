@@ -20,7 +20,7 @@ enum CodexAutoResetStatus: Equatable {
 
     var detail: String {
         switch self {
-        case .off: "Enable in Settings → Usage Display to use eligible credits before they expire."
+        case .off: "Enable in Customize → Codex → Manage Accounts to use eligible credits before they expire."
         case .unverified: "This account's identity could not be verified. Sign in and reload accounts."
         case .checking: "Checking this account's available credits."
         case .monitoring: "Monitoring this account. No reset is currently scheduled."

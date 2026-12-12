@@ -41,25 +41,50 @@ final class PopoverScreenTests: XCTestCase {
     }
 
 
-    func testOptionsMenuToggleTargetLeavesDashboardForCustomizeAndSettings() {
-        XCTAssertEqual(
-            MenuHostSafeNavigation.toggledScreen(current: .dashboard, requested: .customize),
-            .customize
-        )
-        XCTAssertEqual(
-            MenuHostSafeNavigation.toggledScreen(current: .dashboard, requested: .settings),
-            .settings
-        )
-        XCTAssertEqual(
-            MenuHostSafeNavigation.toggledScreen(current: .customize, requested: .customize),
-            .dashboard,
-            "requesting the current screen toggles back home"
-        )
+    func testSettingsBackReturnsToIndexThenOriginatingReport() {
+        let store = makeStore("SettingsBack")
+        store.screen = .history
+        store.toggleSettings()
+        store.settingsPage = .notifications
+
+        XCTAssertTrue(store.navigateBack())
+        XCTAssertEqual(store.screen, .settings)
+        XCTAssertNil(store.settingsPage)
+        XCTAssertTrue(store.navigateBack())
+        XCTAssertEqual(store.screen, .history)
     }
 
-    /// Options ▸ Customize/Settings must not mutate `layout.screen` on the menu-action stack — that
-    /// unmounts the dashboard-only Menu host mid-dismiss. `afterMenuDismiss` schedules onto the next
-    /// main turn so NSMenu can finish closing first (see HeaderView.toggle / WidgetGroupedListView).
+    func testCustomizeBackClearsProviderThenReturnsToSpeed() {
+        let store = makeStore("CustomizeBack")
+        store.screen = .generationSpeed
+        store.screen = .customize
+        store.customizeProviderID = "codex"
+
+        XCTAssertTrue(store.navigateBack())
+        XCTAssertNil(store.customizeProviderID)
+        XCTAssertEqual(store.screen, .customize)
+        XCTAssertTrue(store.navigateBack())
+        XCTAssertEqual(store.screen, .generationSpeed)
+    }
+
+    func testClosingSettingsClearsDetailAndResetsOrigin() {
+        let store = makeStore("CloseSettingsDetail")
+        store.screen = .generationSpeed
+        store.toggleSettings()
+        store.settingsPage = .tools
+        let slideID = store.screenSlideID
+
+        store.resetForPopoverClose()
+        XCTAssertEqual(store.screen, .dashboard)
+        XCTAssertNil(store.settingsPage)
+        XCTAssertEqual(store.screenSlideID, slideID)
+
+        store.presentWithoutSlide(.settings)
+        XCTAssertTrue(store.navigateBack())
+        XCTAssertEqual(store.screen, .dashboard)
+    }
+
+    /// Context-menu navigation must wait until the AppKit menu host has dismissed.
     func testMenuHostSafeNavigationRunsAfterCurrentTurn() async {
         let exp = expectation(description: "deferred menu-host navigation")
         var ran = false
@@ -115,7 +140,7 @@ final class PopoverScreenTests: XCTestCase {
 
     func testGenerationSpeedRouteResetsWithoutStartingSlide() {
         let store = makeStore("CloseGenerationSpeed")
-        store.screen = MenuHostSafeNavigation.toggledScreen(current: .dashboard, requested: .generationSpeed)
+        store.screen = .generationSpeed
         XCTAssertEqual(store.screen, .generationSpeed)
         XCTAssertFalse(store.isEditing)
         let slideID = store.screenSlideID

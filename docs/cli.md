@@ -113,7 +113,7 @@ quotabar accounts remove codex ~/.codex-work
 ```
 
 `add` checks that Codex saved a readable sign-in in that folder before registering it. The CLI never
-reads the Keychain; if the home's sign-in lives only in the Keychain, use **Settings → Codex Accounts →
+reads the Keychain; if the home's sign-in lives only in the Keychain, use **Customize → Codex → Manage Accounts →
 Use Existing Codex Home…** instead. QuotaBar stores only the folder path. A running QuotaBar reloads its
 Codex cards right away. With two or more accounts they share one dashboard card unless **Combine
 Accounts on Dashboard** is off. `remove` only stops tracking the folder; it never deletes Codex files.

@@ -8,17 +8,6 @@ import SwiftUI
 /// the same snapshots the provider cards render. Shown whenever any enabled provider tracks spend
 /// (`LayoutStore.hasSpendCapableProvider`) and the toggle at the top of Settings is on; a period
 /// (or metric) with nothing to show uses a quiet empty state instead of hiding the card.
-/// An item in the spend card's title menu.
-enum TotalSpendMenuChoice: Equatable {
-    case metric(TotalSpendMetric)
-    case tokenSpeed
-
-    /// The screen the choice opens. Switching metrics never leaves the dashboard.
-    var destination: PopoverScreen? {
-        self == .tokenSpeed ? .generationSpeed : nil
-    }
-}
-
 struct TotalSpendCard: View {
 
     @Environment(LayoutStore.self) private var layout
@@ -86,7 +75,7 @@ struct TotalSpendCard: View {
         Menu {
             ForEach(TotalSpendMetric.allCases) { option in
                 Button {
-                    choose(.metric(option))
+                    MenuHostSafeNavigation.afterMenuDismiss { metricRawValue = option.rawValue }
                 } label: {
                     if option == metric {
                         Label(option.title, systemImage: "checkmark")
@@ -95,13 +84,6 @@ struct TotalSpendCard: View {
                     }
                 }
             }
-            Divider()
-            Button {
-                choose(.tokenSpeed)
-            } label: {
-                Label("Token Speed", systemImage: "speedometer")
-            }
-            .keyboardShortcut("3")
         } label: {
             HStack(spacing: 4) {
                 Text(metric.title)
@@ -119,16 +101,6 @@ struct TotalSpendCard: View {
         .menuIndicator(.hidden)
         .accessibilityLabel("Total Spend Metric")
         .accessibilityValue(metric.title)
-    }
-
-    private func choose(_ choice: TotalSpendMenuChoice) {
-        // The menu is NSMenu-hosted; change state only after it dismisses.
-        MenuHostSafeNavigation.afterMenuDismiss {
-            if case .metric(let option) = choice { metricRawValue = option.rawValue }
-            if let destination = choice.destination {
-                withAnimation(Motion.modeSwitch) { layout.screen = destination }
-            }
-        }
     }
 
     /// Names the providers actually feeding the ring — the enabled spend-capable set — instead of a

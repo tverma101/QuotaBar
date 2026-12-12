@@ -29,14 +29,14 @@ QuotaBar reads it from the first place it finds one, in this order:
 
 Keys saved by older builds at `~/.config/openusage/zai.json` keep working.
 
-You can also add and rotate the key from **Settings → API Keys** without touching a file. Either
+You can also add and rotate the key from **Customize → Z.ai → API Key** without touching a file. Either
 way, nothing leaves your Mac except the same API calls Z.ai's own subscription UI makes.
 
 ## Setup
 
 1. [Subscribe to a GLM Coding plan](https://z.ai/subscribe) and get your API key from the
    [Z.ai console](https://z.ai/manage-apikey/apikey-list).
-2. Add the key to QuotaBar via **Settings → API Keys**, **or** export it:
+2. Add the key to QuotaBar via **Customize → Z.ai → API Key**, **or** export it:
 
 ```bash
 export ZAI_API_KEY="YOUR_API_KEY"
@@ -80,7 +80,7 @@ allowance, so that meter is hidden rather than drawn empty.
 
 ## Troubleshooting
 
-- **"No Z.ai API key"** — add a key in Settings → API Keys, or export `ZAI_API_KEY`.
+- **"No Z.ai API key"** — add a key in Customize → Z.ai → API Key, or export `ZAI_API_KEY`.
 - **"Couldn't read the saved Z.ai API key"** — a saved config file exists but QuotaBar can't read it. The API Keys card shows an orange repair state; a valid environment key remains active and is labeled as a fallback. Check file permissions, enter a replacement, or remove the saved file, then refresh.
 - **"Z.ai API key invalid"** — the key was rejected (401/403). Regenerate it in the
   [Z.ai console](https://z.ai/manage-apikey/apikey-list).

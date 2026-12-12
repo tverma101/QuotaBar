@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct ProviderHealthSettingsSection: View {
+struct ProviderHealthSection: View {
     @Environment(LayoutStore.self) private var layout
     @Environment(WidgetDataStore.self) private var dataStore
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
@@ -10,18 +10,17 @@ struct ProviderHealthSettingsSection: View {
             guard layout.isProviderEnabled(id), dataStore.headerNotice(for: id) != nil else { return nil }
             return layout.provider(id: id)
         }
-        SettingsSection("Provider Health") {
-            if providers.isEmpty {
-                SettingsCaption("No provider warnings.")
-            }
-            ForEach(providers) { provider in
-                if provider.id != providers.first?.id { Divider() }
-                if let message = dataStore.headerNotice(for: provider.id) {
-                    Self.row(provider: provider, message: message,
-                             canRetry: dataStore.errorMessage(for: provider.id) != nil,
-                             refreshing: dataStore.refreshingProviderIDs.contains(provider.id),
-                             density: density) {
-                        Task { await dataStore.retryLiveStatus(for: provider.id) }
+        if !providers.isEmpty {
+            SettingsSection("Provider Health") {
+                ForEach(providers) { provider in
+                    if provider.id != providers.first?.id { SettingsDivider() }
+                    if let message = dataStore.headerNotice(for: provider.id) {
+                        Self.row(provider: provider, message: message,
+                                 canRetry: dataStore.errorMessage(for: provider.id) != nil,
+                                 refreshing: dataStore.refreshingProviderIDs.contains(provider.id),
+                                 density: density) {
+                            Task { await dataStore.retryLiveStatus(for: provider.id) }
+                        }
                     }
                 }
             }

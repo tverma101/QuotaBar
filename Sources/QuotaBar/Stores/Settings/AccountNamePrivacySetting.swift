@@ -1,7 +1,7 @@
 import Foundation
 
 /// Whether provider display names mask their account-identifying suffix (“Claude — Acme Corp”)
-/// by default across the popover, share cards, and history. The toggle sits in Settings → Privacy.
+/// by default across the popover, share cards, and history. The toggle sits in Settings → Privacy & Sync.
 /// When on, a masked suffix reveals itself on tap and hides again on a
 /// second tap; per-card reveal state is transient (never persisted).
 enum AccountNamePrivacySetting {

@@ -84,7 +84,7 @@ factory only when there is no typed error, and never return stale or empty data 
 
 Most providers read credentials already on the machine (a companion CLI/app's session, the keychain).
 A provider with nothing local to read — OpenRouter is the first — conforms to `APIKeyManaging` so the
-in-app **Settings → API Keys** card manages its key with no per-provider UI work:
+**API Key** section in the provider's Customize detail manages its key with no per-provider UI work:
 
 - The auth store exposes a four-state `keyStatus()` (`notSet` / `fromEnvironment` / `saved` /
   `overrideActive`), a `currentAPIKey()` for the reveal toggle, and `saveAPIKey(_:)` / `deleteAPIKey()`

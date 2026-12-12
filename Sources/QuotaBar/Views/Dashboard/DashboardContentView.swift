@@ -71,7 +71,7 @@ struct DashboardContentView: View {
                 .padding(.bottom, density.sectionSpacing)
         }
         if groups.isEmpty {
-            Text("Turn on Customize to choose what to show.")
+            Text("Turn on a provider in Customize to see its usage.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

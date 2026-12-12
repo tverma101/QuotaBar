@@ -55,6 +55,7 @@ final class StatusItemController: NSObject {
         var wasVisible: Bool
         var screen: PopoverScreen
         var customizeProviderID: String?
+        var settingsPage: SettingsPage?
     }
 
     private let container: AppContainer
@@ -175,15 +176,22 @@ final class StatusItemController: NSObject {
         ReplacementPresentationState(
             wasVisible: panel.isVisible,
             screen: container.layout.screen,
-            customizeProviderID: container.layout.customizeProviderID
+            customizeProviderID: container.layout.customizeProviderID,
+            settingsPage: container.layout.settingsPage
         )
     }
 
     func restorePresentation(_ state: ReplacementPresentationState) {
         guard state.wasVisible else { return }
-        container.layout.presentWithoutSlide(state.screen)
-        if state.screen == .customize {
-            container.layout.customizeProviderID = state.customizeProviderID
+        let layout = container.layout
+        layout.presentWithoutSlide(state.screen)
+        if state.screen == .customize, let providerID = state.customizeProviderID {
+            let family = ProviderAccountID.family(of: providerID)
+            layout.customizeProviderID = layout.provider(id: providerID)?.id
+                ?? layout.orderedProviderIDs().first { ProviderAccountID.family(of: $0) == family }
+        }
+        if state.screen == .settings {
+            layout.settingsPage = state.settingsPage
         }
         showPopover()
     }

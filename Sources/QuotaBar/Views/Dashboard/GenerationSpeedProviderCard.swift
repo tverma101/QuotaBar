@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// One source's speed analytics: the headline rate with its change against the previous period, the
-/// spread of per-response rates, a trend across the period, and each model's rate.
+/// One source's speed analytics, laid out like a Usage card: each model's rate as a metric row, a
+/// strip of typical-response stats under a hairline, and a compact trend across the period.
 struct GenerationSpeedProviderCard: View {
     @AppStorage(PanelStyleSetting.key) private var panelStyle = PanelStyleSetting.fallback
     let section: GenerationSpeedReport.Section
@@ -14,145 +14,176 @@ struct GenerationSpeedProviderCard: View {
     private static let collapsedModelCount = 3
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        DashboardMetricCard {
             header
-            if !analytics.models.isEmpty { modelList }
-            statsStrip
-            if let streaming = analytics.streaming {
-                streamingStrip(streaming)
+        } rows: {
+            modelList
+            if analytics.distribution != nil || analytics.totals.averageSeconds != nil || analytics.streaming != nil {
+                statStrip
             }
             if analytics.trend.count > 1 {
-                GenerationSpeedTrendBars(points: analytics.trend, period: period, density: density)
+                GenerationSpeedTrendRow(points: analytics.trend, period: period, density: density)
+                    .padding(.horizontal, WidgetRowView.horizontalInset)
+                    .padding(.top, 10)
+                    .padding(.bottom, 12)
+                    .overlay(alignment: .top) { GenerationSpeedRule() }
             }
-            Text(footnote)
-                .font(.system(size: density.supportingPointSize - 2))
-                .foregroundStyle(.tertiary)
-                .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .cardSurface()
         .overlay {
-            Theme.cardShape
+            panelStyle.shape(cornerRadius: Theme.cardCornerRadius)
                 .strokeBorder(Theme.activityInk.opacity(isHighlighted ? 0.8 : 0), lineWidth: 1.5)
                 .allowsHitTesting(false)
         }
         .animation(Motion.spring, value: isHighlighted)
     }
 
-    private var footnote: String {
-        var parts = [section.timing]
-        if let streaming = analytics.streaming {
-            let span = analytics.streamingSpansWeek ? " over 7 days" : ""
-            parts.append("Streaming is estimated from \(streaming.calls) calls\(span) by separating start-up and prompt reading from writing time.")
-        }
-        if section.reading?.issue == .unavailable { parts.append("Some history couldn’t be read.") }
-        return parts.joined(separator: " ")
-    }
-
     // MARK: - Header
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 3) {
-            HStack(alignment: .center, spacing: 8) {
+            HStack(spacing: 7) {
                 GenerationSpeedSourceIcon(section: section)
                     .frame(width: density.headerIconSize, height: density.headerIconSize)
                 Text(section.title)
-                    .font(.system(size: density.headerPointSize, weight: .semibold))
+                    .font(Theme.sectionTitleFont(size: density.headerPointSize))
                     .lineLimit(1)
-                Spacer(minLength: 4)
-                if analytics.models.allSatisfy({ $0.id.isEmpty }), let rate = analytics.rate {
-                    HStack(alignment: .firstTextBaseline, spacing: 3) {
-                        Text(GenerationSpeedFormat.rate(rate, unit: false))
-                            .font(.system(size: density.headerPointSize + 5, weight: .bold, design: .rounded))
-                            .foregroundStyle(Theme.activityInk)
-                            .monospacedDigit()
-                            .contentTransition(.numericText())
-                        Text("tok/s")
-                            .font(.system(size: density.supportingPointSize - 1))
-                            .foregroundStyle(.secondary)
-                    }
+                Spacer(minLength: 8)
+                Text(GenerationSpeedFormat.responses(analytics.totals.samples))
+                    .font(.system(size: density.supportingPointSize - 0.5))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
                     .fixedSize()
-                }
+                Image(systemName: "info.circle")
+                    .font(.system(size: density.supportingPointSize - 0.5))
+                    .foregroundStyle(.tertiary)
+                    .hoverTooltip { timingNote }
+                    .accessibilityLabel("Timing")
+                    .accessibilityValue(timingNote)
             }
-            if analytics.models.allSatisfy({ $0.id.isEmpty }), let change = analytics.change, let label = period.previousLabel {
-                GenerationSpeedChangeBadge(change: change, comparedTo: label, density: density)
-                    .font(.system(size: density.supportingPointSize - 1))
-                    .frame(maxWidth: .infinity, alignment: .trailing)
+            if section.reading?.issue == .unavailable {
+                Text("Some history couldn’t be read.")
+                    .font(.system(size: density.supportingPointSize - 0.5))
+                    .foregroundStyle(Theme.notice)
+                    .padding(.leading, WidgetRowView.horizontalInset - 14)
             }
         }
-        .accessibilityElement(children: .combine)
+        .padding(.horizontal, 14)
+        .padding(.top, 12)
+        .padding(.bottom, 4)
     }
 
-    // MARK: - Stats
-
-    private var statsStrip: some View {
-        HStack(alignment: .top, spacing: 0) {
-            stat("Median", analytics.distribution.map { GenerationSpeedFormat.rate($0.median, unit: false) } ?? "—")
-            stat("Top 10%", analytics.distribution.map { GenerationSpeedFormat.rate($0.p90, unit: false) } ?? "—")
-            stat("Responses", analytics.totals.samples.formatted(.number.notation(.compactName)))
-            stat("Avg Time", analytics.totals.averageSeconds.map(GenerationSpeedFormat.seconds) ?? "—")
-        }
-        .padding(.vertical, 8)
-        .background(.fill.quaternary, in: panelStyle.shape(cornerRadius: 8))
-    }
-
-    /// The estimated writing speed once output starts, beside the delay before it starts.
-    private func streamingStrip(_ streaming: GenerationSpeedReading.StreamingEstimate) -> some View {
-        HStack(alignment: .top, spacing: 0) {
-            stat(analytics.streamingSpansWeek && period != .week ? "Streaming (7-Day Est.)" : "Streaming (Est.)",
-                 GenerationSpeedFormat.rate(streaming.tokensPerSecond))
-            stat("Start Delay (Est.)", GenerationSpeedFormat.seconds(streaming.startSeconds))
-        }
-        .padding(.vertical, 8)
-        .background(.fill.quaternary, in: panelStyle.shape(cornerRadius: 8))
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Estimated streaming speed \(GenerationSpeedFormat.rate(streaming.tokensPerSecond)), "
-            + "estimated start delay \(GenerationSpeedFormat.seconds(streaming.startSeconds))")
-    }
-
-    private func stat(_ title: String, _ value: String) -> some View {
-        VStack(spacing: 2) {
-            Text(value)
-                .font(.system(size: density.supportingPointSize + 1, weight: .semibold))
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-            Text(title)
-                .font(.system(size: density.supportingPointSize - 2, weight: .medium))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity)
-        .accessibilityElement(children: .combine)
+    /// How this source's responses are timed, and what the estimates are drawn from.
+    private var timingNote: String {
+        guard let streaming = analytics.streaming else { return section.timing }
+        let span = analytics.streamingSpansWeek ? " over 7 days" : ""
+        return "\(section.timing) Streaming is estimated from \(streaming.calls) calls\(span) by separating "
+            + "start-up and prompt reading from writing time."
     }
 
     // MARK: - Models
 
     private var modelList: some View {
-        let fastest = analytics.models.compactMap(\.rate).max() ?? 0
-        let visible = showsAllModels ? analytics.models : Array(analytics.models.prefix(Self.collapsedModelCount))
-        return VStack(alignment: .leading, spacing: 8) {
-            ForEach(visible) { model in
-                GenerationSpeedModelRow(model: model, fastestRate: fastest, density: density, comparison: period.previousLabel)
+        let models = analytics.models
+        let fastest = models.compactMap(\.rate).max() ?? 0
+        let visible = showsAllModels ? models : Array(models.prefix(Self.collapsedModelCount))
+        return VStack(spacing: 0) {
+            if models.count > 1 {
+                ForEach(visible) { model in
+                    GenerationSpeedModelRow(
+                        name: model.name, rate: model.rate, isRequested: model.isRequested, change: model.change,
+                        ranking: .init(fastestRate: fastest, responses: model.totals.samples,
+                                       median: model.distribution?.median),
+                        comparison: period.previousLabel, density: density
+                    )
+                }
+            } else {
+                // The header and the stat strip already describe the only model, so its row is the rate.
+                let model = models.first
+                GenerationSpeedModelRow(
+                    name: model?.name ?? "Unattributed", rate: model?.rate ?? analytics.rate,
+                    isRequested: model?.isRequested ?? false,
+                    change: (model?.id ?? "").isEmpty ? analytics.change : model?.change,
+                    ranking: nil, comparison: period.previousLabel, density: density
+                )
             }
-            if analytics.models.count > Self.collapsedModelCount {
+            if models.count > Self.collapsedModelCount {
                 Button {
                     withAnimation(Motion.spring) { showsAllModels.toggle() }
                 } label: {
                     HStack(spacing: 4) {
-                        Text(showsAllModels ? "Show Fewer Models" : "Show All \(analytics.models.count) Models")
-                        Image(systemName: "chevron.down")
-                            .rotationEffect(.degrees(showsAllModels ? 180 : 0))
+                        Text(showsAllModels ? "Fewer Models" : "All \(models.count) Models")
+                            .microLabel(size: 9)
+                        Image(systemName: showsAllModels ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 8, weight: .bold))
+                            .foregroundStyle(.secondary)
                     }
-                    .font(.system(size: density.supportingPointSize - 1, weight: .medium))
-                    .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity)
+                    .padding(.vertical, 7)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
         }
+    }
+
+    // MARK: - Stats
+
+    /// Same cells and rhythm as a Usage card's spend strip.
+    private var statStrip: some View {
+        LazyVGrid(
+            columns: Array(repeating: GridItem(.flexible(), spacing: 10, alignment: .topLeading), count: 3),
+            alignment: .leading,
+            spacing: 12
+        ) {
+            if let distribution = analytics.distribution {
+                stat("Median", GenerationSpeedFormat.rate(distribution.median, unit: false))
+                stat("Top 10%", GenerationSpeedFormat.rate(distribution.p90, unit: false))
+            }
+            if let seconds = analytics.totals.averageSeconds {
+                stat("Avg Time", GenerationSpeedFormat.seconds(seconds))
+            }
+            if let streaming = analytics.streaming {
+                let span = analytics.streamingSpansWeek && period != .week ? "7-day estimate" : "estimate"
+                stat("Streaming", GenerationSpeedFormat.rate(streaming.tokensPerSecond, unit: false), detail: span)
+                stat("Start Delay", GenerationSpeedFormat.seconds(streaming.startSeconds), detail: span)
+            }
+        }
+        .padding(.horizontal, WidgetRowView.horizontalInset)
+        .padding(.vertical, 12)
+        .overlay(alignment: .top) { GenerationSpeedRule() }
+        .padding(.top, 4)
+    }
+
+    private func stat(_ title: String, _ value: String, detail: String? = nil) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title)
+                .microLabel(size: 9)
+                .lineLimit(1)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(value)
+                    .font(.system(size: density.supportingPointSize + 3, weight: .medium))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                if let detail {
+                    Text(detail)
+                        .font(.system(size: density.supportingPointSize - 1.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct GenerationSpeedRule: View {
+    var body: some View {
+        Rectangle()
+            .fill(Theme.hairline)
+            .frame(height: 1)
+            .padding(.horizontal, WidgetRowView.horizontalInset)
     }
 }
 
@@ -171,140 +202,179 @@ struct GenerationSpeedSourceIcon: View {
     }
 }
 
-/// A model's rate with a bar scaled to the fastest model in the same card.
+/// A model's rate, laid out like a Usage meter row. With several models in the card, a line meter
+/// places each against the fastest one.
 private struct GenerationSpeedModelRow: View {
-    let model: GenerationSpeedAnalytics.Model
-    let fastestRate: Double
-    let density: DensitySetting
+    struct Ranking {
+        let fastestRate: Double
+        let responses: Int
+        let median: Double?
+    }
+
+    let name: String
+    let rate: Double?
+    let isRequested: Bool
+    let change: Double?
+    let ranking: Ranking?
     let comparison: String?
+    let density: DensitySetting
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: density.rowInnerSpacing + 3) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(model.name)
-                    .font(.system(size: density.supportingPointSize))
+                Text(name)
+                    .font(.system(size: density.supportingPointSize + 1, weight: .medium))
                     .lineLimit(1)
                     .truncationMode(.middle)
-                Spacer(minLength: 4)
-                if let rate = model.rate {
-                    Text(GenerationSpeedFormat.rate(rate))
-                        .font(.system(size: density.supportingPointSize, weight: .semibold))
+                Spacer(minLength: 8)
+                HStack(alignment: .firstTextBaseline, spacing: 3) {
+                    Text(rate.map { GenerationSpeedFormat.rate($0, unit: false) } ?? "—")
+                        .font(.system(size: density.headlineValuePointSize, weight: .semibold))
                         .monospacedDigit()
-                        .fixedSize()
+                        .contentTransition(.numericText())
+                    if rate != nil {
+                        Text("tok/s")
+                            .font(.system(size: density.supportingPointSize))
+                            .foregroundStyle(.secondary)
+                    }
                 }
+                .fixedSize()
             }
-            HStack(spacing: 8) {
-                GeometryReader { proxy in
-                    Capsule().fill(.quaternary)
-                        .overlay(alignment: .leading) {
-                            if let rate = model.rate, fastestRate > 0 {
-                                Capsule()
-                                    .fill(Theme.activityMark)
-                                    .frame(width: max(4, proxy.size.width * rate / fastestRate))
-                            }
-                        }
-                }
-                .frame(height: 4)
-                Text(detail)
-                    .font(.system(size: density.supportingPointSize - 2))
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-                    .fixedSize()
+            if let ranking {
+                LineMeter(
+                    fraction: ranking.fastestRate > 0 ? (rate ?? 0) / ranking.fastestRate : 0,
+                    hasData: rate != nil,
+                    fill: AnyShapeStyle(Theme.activityMark),
+                    knobSize: density.meterKnobSize
+                )
+                .accessibilityHidden(true)
             }
-            if let comparison, let change = model.change {
-                GenerationSpeedChangeBadge(change: change, comparedTo: comparison, density: density)
-                    .font(.system(size: density.supportingPointSize - 2))
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-            }
+            if ranking != nil || isRequested || shownChange != nil { footer }
         }
+        .padding(.horizontal, WidgetRowView.horizontalInset)
+        .padding(.vertical, ranking == nil ? density.textRowPadding : density.barRowPadding)
         .accessibilityElement(children: .combine)
     }
 
-    private var detail: String {
-        var parts = ["\(model.totals.samples) \(model.totals.samples == 1 ? "response" : "responses")"]
-        if let distribution = model.distribution {
-            parts.append("median \(GenerationSpeedFormat.rate(distribution.median, unit: false))")
+    private var footer: some View {
+        HStack(spacing: 8) {
+            Text([ranking.map { GenerationSpeedFormat.responses($0.responses) }, isRequested ? "requested" : nil]
+                .compactMap { $0 }.joined(separator: " · "))
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            if let median = ranking?.median {
+                Text("median \(GenerationSpeedFormat.rate(median, unit: false))")
+                    .fixedSize()
+            }
+            if let shownChange {
+                GenerationSpeedChangeBadge(change: shownChange.change, comparedTo: shownChange.period,
+                                           isCompact: ranking != nil, density: density)
+            }
         }
-        if model.isRequested { parts.append("requested") }
-        return parts.joined(separator: " · ")
+        .font(.system(size: density.supportingPointSize - 0.5))
+        .monospacedDigit()
+        .foregroundStyle(.secondary)
+    }
+
+    private var shownChange: (change: Double, period: String)? {
+        guard let change, let comparison else { return nil }
+        return (change, comparison)
     }
 }
 
-/// "↑ 12% vs Yesterday", green when faster and orange when slower.
+/// "↑ 12% vs Yesterday", green when faster and orange when slower. Compact drops the period, which
+/// the tooltip and accessibility label keep.
 struct GenerationSpeedChangeBadge: View {
     let change: Double
     let comparedTo: String
+    var isCompact = false
     let density: DensitySetting
 
     var body: some View {
         let percent = Int((abs(change) * 100).rounded())
+        let full = percent == 0 ? "Same as \(comparedTo)" : "\(percent)% vs \(comparedTo)"
         HStack(spacing: 2) {
             if percent > 0 {
                 Image(systemName: change > 0 ? "arrow.up" : "arrow.down")
                     .font(.system(size: density.supportingPointSize - 3, weight: .bold))
             }
-            Text(percent == 0 ? "Same as \(comparedTo)" : "\(percent)% vs \(comparedTo)")
+            Text(isCompact ? (percent == 0 ? "same" : "\(percent)%") : full)
                 .monospacedDigit()
         }
         .foregroundStyle(percent == 0 ? AnyShapeStyle(.secondary) : change > 0 ? Theme.positive : Theme.notice)
         .fixedSize()
+        .hoverTooltip(isCompact ? full : nil)
         .accessibilityLabel(percent == 0
             ? "Same speed as \(comparedTo)"
             : "\(percent) percent \(change > 0 ? "faster" : "slower") than \(comparedTo)")
     }
 }
 
-/// Bars for each hour (single-day periods) or day, heights proportional to that slot's rate.
-struct GenerationSpeedTrendBars: View {
+/// The speed trend, laid out like Usage Trend: a title with the peak, and thin bars for each hour
+/// (single-day periods) or day at the trailing edge. One canvas draws every bar.
+struct GenerationSpeedTrendRow: View {
     let points: [GenerationSpeedAnalytics.TrendPoint]
     let period: GenerationSpeedPeriod
     let density: DensitySetting
-    private static let height: CGFloat = 32
+
+    private static let maxChartWidth: CGFloat = 130
+    private static let maxBarWidth: CGFloat = 10
+    private static let barSpacing: CGFloat = 1
 
     var body: some View {
-        let peak = points.compactMap(\.rate).max() ?? 0
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .bottom, spacing: 2) {
-                ForEach(points) { point in
-                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                        .fill(point.rate == nil ? AnyShapeStyle(.quaternary) : AnyShapeStyle(Theme.activityMark))
-                        .frame(height: barHeight(point.rate, peak: peak))
-                        .frame(maxWidth: .infinity)
-                        .accessibilityLabel(accessibilityLabel(point))
+        let peak = points.filter { $0.rate != nil }.max { ($0.rate ?? 0) < ($1.rate ?? 0) }
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Speed Trend")
+                    .font(.system(size: density.supportingPointSize + 0.5, weight: .medium))
+                if let peak, let rate = peak.rate {
+                    Text("Peak \(GenerationSpeedFormat.rate(rate, unit: false)) \(when(peak.id))")
+                        .font(.system(size: density.supportingPointSize - 0.5))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
                 }
             }
-            .frame(height: Self.height)
-            HStack {
-                Text(label(points.first?.id))
-                Spacer(minLength: 4)
-                if peak > 0 {
-                    Text("Peak \(GenerationSpeedFormat.rate(peak))")
-                }
-                Spacer(minLength: 4)
-                Text(period == .today ? "Now" : label(points.last?.id))
-            }
-            .font(.system(size: density.supportingPointSize - 2))
-            .foregroundStyle(.tertiary)
-            .monospacedDigit()
+            .lineLimit(1)
+            .fixedSize()
+            Spacer(minLength: 0)
+            bars(peak: peak?.rate ?? 0)
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Speed Trend")
+        .accessibilityValue(points.map(reading).joined(separator: ", "))
     }
 
-    private func barHeight(_ rate: Double?, peak: Double) -> CGFloat {
+    private func bars(peak: Double) -> some View {
+        Canvas { context, size in
+            let slot = (size.width + Self.barSpacing) / CGFloat(points.count)
+            for (index, point) in points.enumerated() {
+                let height = barHeight(point.rate, peak: peak, available: size.height)
+                let bar = CGRect(x: CGFloat(index) * slot, y: size.height - height,
+                                 width: max(1, slot - Self.barSpacing), height: height)
+                context.fill(Path(bar), with: .color(point.rate == nil ? Theme.meterTrack : Theme.activityMark))
+            }
+        }
+        .frame(width: min(Self.maxChartWidth, CGFloat(points.count) * (Self.maxBarWidth + Self.barSpacing)),
+               height: density.trendChartHeight + 8)
+    }
+
+    /// Proportional to the peak, with a visible floor; a slot without responses keeps a thin stub.
+    private func barHeight(_ rate: Double?, peak: Double, available: CGFloat) -> CGFloat {
         guard let rate, peak > 0 else { return 2 }
-        return max(3, Self.height * rate / peak)
+        return max(available * 0.18, available * rate / peak)
     }
 
-    private func label(_ date: Date?) -> String {
-        guard let date else { return "" }
-        return period == .week
-            ? date.formatted(.dateTime.weekday(.abbreviated))
-            : date.formatted(.dateTime.hour())
+    private func label(_ date: Date) -> String {
+        period == .week ? date.formatted(.dateTime.weekday(.abbreviated)) : date.formatted(.dateTime.hour())
     }
 
-    private func accessibilityLabel(_ point: GenerationSpeedAnalytics.TrendPoint) -> String {
-        let when = label(point.id)
-        guard let rate = point.rate else { return "\(when): no responses" }
-        return "\(when): \(GenerationSpeedFormat.rate(rate)), \(point.totals.samples) responses"
+    private func when(_ date: Date) -> String {
+        "\(period == .week ? "on" : "at") \(label(date))"
+    }
+
+    private func reading(_ point: GenerationSpeedAnalytics.TrendPoint) -> String {
+        guard let rate = point.rate else { return "\(label(point.id)): no responses" }
+        return "\(label(point.id)): \(GenerationSpeedFormat.rate(rate)), \(GenerationSpeedFormat.responses(point.totals.samples))"
     }
 }
 
@@ -314,6 +384,10 @@ enum GenerationSpeedFormat {
             : value >= 100 ? value.formatted(.number.precision(.fractionLength(0)))
             : value.formatted(.number.precision(.fractionLength(1)))
         return unit ? "\(number) tok/s" : number
+    }
+
+    static func responses(_ count: Int) -> String {
+        "\(count.formatted()) \(count == 1 ? "response" : "responses")"
     }
 
     static func seconds(_ value: Double) -> String {

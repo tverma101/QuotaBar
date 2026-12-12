@@ -1,27 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// The dashboard footer's trailing control: a single **Options ⌄** menu button in Liquid Glass. The
-/// earlier split button ("Customize" + separate chevron) confused people — two tap targets in one
-/// capsule read as one — so everything now lives in one obvious menu: Customize / Settings / Share
-/// Screenshot / About / Quit. Usage History and Generation Speed moved to the top tab bar. Customize leads the menu because it's the screen
-/// users reach for most; Settings stays one click away (and always via ⌘,).
-///
-/// The capsule is a `.buttonStyle(.plain)` `Menu` with one `interactiveGlass(in: Capsule())` treatment
-/// behind it — the system `.buttonStyle(.glass)` renders flat on a `Menu` (its own button chrome wins),
-/// so the treatment goes on the container. Increase Transparency adds an adaptive frosted base beneath
-/// the glass for contrast; macOS 15 uses that frosted capsule as its fallback. The menu renders in its
-/// own `NSMenu`-backed window, which the panel's outside-click policy keeps the popover open for.
-///
-/// Only the dashboard shows this; the Customize and Settings screens carry their own top-leading back
-/// button (`PopoverTopBar`) to return home — the macOS-native place for it — so the footer control
-/// simply drops away there.
-///
-/// Shortcuts survive: ⌘, (Settings), ⌘2 / ⌘3 (Usage History / Token Speed), ⏎ (Customize) and Esc are handled by the always-on
-/// `PopoverKeyReader` monitor, so they fire from every screen (including Settings, whose footer shows
-/// only the identity line — no actions). The menu items only carry their ⌘ key-equivalents as labels
-/// and fire while the menu is open, so the monitor and the items never double-fire. ⌘Q (Quit) is
-/// unowned elsewhere, so it rides its menu item directly.
+/// The Usage footer’s Options menu holds sharing and app commands. The top bar handles navigation.
 struct HeaderView: View {
     @Environment(LayoutStore.self) private var layout
     @Environment(WidgetDataStore.self) private var dataStore
@@ -75,35 +55,8 @@ struct HeaderView: View {
         .fixedSize()
     }
 
-    /// The menu's items, mirroring their in-popover entry points. Customize leads, then Settings.
-    /// Customize and Settings carry their key equivalents so the menu shows the shortcuts: when
-    /// the menu is open the items handle them; when it's closed the `PopoverKeyReader` monitor
-    /// handles (and consumes) them first, so the equivalents can't double-fire. Same split as the Quit
-    /// ⌘Q item below.
     @ViewBuilder
     private var menuItems: some View {
-        Button { toggle(.customize) } label: {
-            Label("Customize", systemImage: "slider.horizontal.3")
-        }
-        .keyboardShortcut(.return, modifiers: [])
-
-        Button { toggle(.history) } label: {
-            Label("Usage History", systemImage: "clock.arrow.circlepath")
-        }
-        .keyboardShortcut("2")
-
-        Button { toggle(.generationSpeed) } label: {
-            Label("Token Speed", systemImage: "speedometer")
-        }
-        .keyboardShortcut("3")
-
-        Button { toggle(.settings) } label: {
-            Label("Settings", systemImage: "gearshape")
-        }
-        .keyboardShortcut(",")
-
-        Divider()
-
         shareScreenshotMenu
 
         Divider()
@@ -163,17 +116,5 @@ struct HeaderView: View {
             layout: layout,
             appearance: colorScheme
         )
-    }
-
-    private func toggle(_ screen: PopoverScreen) {
-        // Capture the destination now, then defer applying it. Options exists only on `.dashboard`;
-        // flipping `layout.screen` here would unmount this Menu mid-NSMenu dismiss and blank/freeze
-        // the panel. Share Screenshot stays on dashboard, so it needs no deferral.
-        let target = MenuHostSafeNavigation.toggledScreen(current: layout.screen, requested: screen)
-        MenuHostSafeNavigation.afterMenuDismiss {
-            withAnimation(Motion.modeSwitch) {
-                layout.screen = target
-            }
-        }
     }
 }

@@ -11,9 +11,8 @@ import AppKit
 ///   popover is dismissed through `MenuBarPopover.dismiss`, the same path a status-item click takes
 ///   — so it stays in sync, reopens in one click, and trips the controller's visibility reset
 ///   (cancelling edit mode + the jiggle).
-/// - **Return**: `onReturn` navigates into or back out of Customize (the same affordance the footer's
-///   Options ▸ Customize item carries). Consuming the key here is also what stops a bare
-///   Return from falling through and dismissing the popover.
+/// - **Return**: `onReturn` opens Customize from Usage. In configuration screens it falls through
+///   to the focused control.
 struct PopoverKeyReader: NSViewRepresentable {
     /// Called first on Esc. Return `true` when the press was handled in-popover (Esc then does
     /// NOT close); return `false` to let the popover dismiss.
@@ -21,10 +20,7 @@ struct PopoverKeyReader: NSViewRepresentable {
     /// Called on plain (unmodified) Return. Return `true` to consume it (e.g. toggling Customize);
     /// `false` lets the key fall through to a focused control.
     var onReturn: @MainActor () -> Bool = { false }
-    /// Called on ⌘, (Settings). Handled on this always-on monitor — the same one as Esc/Return — so it
-    /// works from every screen, including Settings, whose footer has no Settings action. The Options
-    /// menu's Settings item carries ⌘, only as a *label*: while that menu is open the item handles
-    /// it, while it's closed this monitor does, so they never both fire.
+    /// Called on ⌘, to open or close Settings from the popover.
     var onSettings: @MainActor () -> Bool = { false }
     /// Called on plain ⌘Z (undo). Rides this monitor — same reasons as Esc/Return: a hidden SwiftUI
     /// shortcut only fires when the popover is the key window, which the panel isn't always for. By the
@@ -137,7 +133,6 @@ struct PopoverKeyReader: NSViewRepresentable {
                     guard let self, let window = self.window, window.isVisible else { return false }
                     // The key must target the popover — its key window must be the panel, so a key
                     // pressed while a menu / About panel owns focus is left alone (see `keyTargetsPopover`).
-                    // This is also what hands ⌘, to an open Options menu's own item instead of here.
                     guard PopoverKeyReader.keyTargetsPopover(
                         eventWindowID: eventWindowID,
                         popoverWindowID: ObjectIdentifier(window)

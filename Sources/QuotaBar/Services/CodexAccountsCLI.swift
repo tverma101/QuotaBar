@@ -23,7 +23,7 @@ public enum CodexAccountsCLI {
             case .notRegistered(let home):
                 return "\(home) is not registered."
             case .notVerified(let reason):
-                return "\(reason) Run `CODEX_HOME=<home> codex login` first, or use Settings → Codex Accounts."
+                return "\(reason) Run `CODEX_HOME=<home> codex login` first, or use Customize → Codex → Manage Accounts."
             }
         }
     }

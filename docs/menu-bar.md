@@ -18,7 +18,7 @@ being counted as additional named models. When Other has more contributors than 
 scrolls inside the popover. The breakdown stays put while you tap around the panel; it closes once
 the pointer leaves it, another breakdown takes its place, or the panel itself closes.
 
-The dashboard footer's **Options** menu → **Usage History** opens a read-only report built from the same local usage data the spend tiles show, so the two can never disagree:
+The **History** tab opens a read-only report built from the same local usage data the spend tiles show, so the two can never disagree:
 
 - The top card works like the dashboard’s spend card. Its title menu switches between **Tokens** and **Cost**, the ⓘ names the providers it covers, and the copy button copies a screenshot of it. It opens on **All Time**: every retained day, up to 10 years, dated by its earliest month ("Since Mar 2026"). **30 Days** and **90 Days** narrow it. A stacked chart shows daily usage by provider, or weekly totals across long histories. Point at a column to read its totals under the chart; click it to show that day’s or week’s provider breakdown, and click again to go back. Claude, Codex, and Grok fold up to ten years of local logs; sources with shorter scan or retention windows contribute only the history they preserve. Dollars imputed from token counts (subscription logs carry no per-message cost, so they are priced at public API rates) carry an **Est.** mark, and a total with unpriced usage shows its known subtotal as a lower bound (**≥**).
 - **Today / 7 Days** summaries show recorded tokens and cost when available.
@@ -28,7 +28,7 @@ The dashboard footer's **Options** menu → **Usage History** opens a read-only 
 
 ## Token Speed
 
-Click **Tokens** in the dashboard’s spend card or choose **Options → Token Speed** to see recorded
+Open the **Speed** tab to see recorded
 output speed by provider and model. [Token Speed](dashboard.md#token-speed) explains what each
 source measures.
 
@@ -42,7 +42,7 @@ Star a metric from any row's right-click menu, or from the always-visible star b
 
 ## Styles
 
-Settings → Appearance → Icon Style:
+Settings → Usage & Menu Bar → Icon Style:
 
 - **Text** — provider icon plus values. One starred metric renders as a single number; two from the same provider stack as two tight lines, read positionally (`87%` over `32%`) with no label words, so the strip stays as narrow as a percentage-only reading. Multiple Codex accounts share one Codex mark, followed by each account's pinned usage values in order. The mark is kept small so it identifies the provider without eating menu-bar width.
 - **Bars** — a compact glyph containing the first four starred metrics that have a limit (metrics without limits only appear in Text style).
@@ -50,13 +50,13 @@ Settings → Appearance → Icon Style:
 
 ## Hiding usage while screen sharing
 
-Settings → Privacy → **Hide From Screen Share** (off by default). While your screen is being shared or recorded — a Zoom/Meet/Teams share, a screen recording, macOS Screen Sharing — the strip is replaced with the QuotaBar icon and wordmark, so token counts and spend never show up in front of an audience. The moment the capture ends, your starred metrics come right back. Captures you start yourself (a screen recording, for example) count too, so those get the wordmark as well.
+Settings → Privacy & Sync → Privacy → **Hide From Screen Share** (off by default). While your screen is being shared or recorded — a Zoom/Meet/Teams share, a screen recording, macOS Screen Sharing — the strip is replaced with the QuotaBar icon and wordmark, so token counts and spend never show up in front of an audience. The moment the capture ends, your starred metrics come right back. Captures you start yourself (a screen recording, for example) count too, so those get the wordmark as well.
 
 Detection rides the system's own "an app is capturing the screen" signal — the same one that lights the capture indicator in the menu bar — checked the instant it changes and re-checked every few seconds while the setting is on.
 
 ## Snoozing low-usage or exhausted subscriptions
 
-Settings → **Snooze Subscriptions** (off by default) lets you temporarily hide menu bar icons for subscriptions that are out of usage or below a chosen threshold (0%, 5%, 10%, 15%, or 20% remaining). When a subscription's quota resets or recovers, its menu bar icon and values automatically reappear. You can choose which subscriptions auto-snooze or manually snooze a subscription until its next reset from its context menu.
+Settings → Usage & Menu Bar → **Snooze Low Usage** (off by default) lets you temporarily hide menu bar icons for subscriptions that are out of usage or below a chosen threshold (0%, 5%, 10%, 15%, or 20% remaining). When a subscription's quota resets or recovers, its menu bar icon and values automatically reappear. Open a provider in **Customize** to choose whether it snoozes, or to snooze it by hand until its next reset.
 
 ## What the strip shows
 

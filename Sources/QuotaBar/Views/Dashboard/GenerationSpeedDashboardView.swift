@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// The Token Speed screen: output tokens per second from the timing local tools already record.
-/// ← and → step the period (handled by the popover's key monitor); ⌘R rescans from the top bar.
+/// ← and → step the period (handled by the popover's key monitor); ⌘R rescans local timing.
 struct GenerationSpeedDashboardView: View {
     @Environment(AppContainer.self) private var container
     @Environment(LayoutStore.self) private var layout
@@ -14,8 +14,11 @@ struct GenerationSpeedDashboardView: View {
         ScrollViewReader { proxy in
             PopoverScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    PeriodSegmentedControl(periods: GenerationSpeedPeriod.allCases, selection: $period) {
-                        $0.rawValue
+                    HStack(spacing: 8) {
+                        PeriodSegmentedControl(periods: GenerationSpeedPeriod.allCases, selection: $period) {
+                            $0.rawValue
+                        }
+                        GenerationSpeedRefreshButton()
                     }
 
                     GenerationSpeedResults(
@@ -170,26 +173,25 @@ struct GenerationSpeedResults: View {
 
     /// Sources with nothing timed in this period, each with why.
     private func quietSources(_ entries: [Entry]) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 9) {
             ForEach(entries) { entry in
                 HStack(spacing: 8) {
                     GenerationSpeedSourceIcon(section: entry.section)
                         .frame(width: 14, height: 14)
-                        .opacity(0.7)
                     Text(entry.section.title)
-                        .font(.system(size: density.supportingPointSize))
+                        .font(.system(size: density.supportingPointSize + 0.5, weight: .medium))
                         .lineLimit(1)
                     Spacer(minLength: 8)
                     Text(status(entry.section.reading))
-                        .font(.system(size: density.supportingPointSize - 1))
+                        .font(.system(size: density.supportingPointSize - 0.5))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
                 .accessibilityElement(children: .combine)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 11)
+        .padding(.horizontal, WidgetRowView.horizontalInset)
+        .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .cardSurface()
     }
@@ -200,5 +202,33 @@ struct GenerationSpeedResults: View {
         case .unavailable: "Couldn’t Read Timing"
         case nil: reading?.week.samples ?? 0 > 0 ? "None This Period" : "No Timed Responses"
         }
+    }
+}
+
+/// Rescans Token Speed's timing history (⌘R), showing progress in place of the glyph.
+private struct GenerationSpeedRefreshButton: View {
+    private let store = GenerationSpeedStore.shared
+
+    var body: some View {
+        Button {
+            store.requestRefresh()
+        } label: {
+            ZStack {
+                if store.isLoading {
+                    MotionAwareProgressView(controlSize: .mini)
+                } else {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 13, weight: .semibold))
+                }
+            }
+            .frame(width: 16, height: 16)
+            .contentShape(Rectangle())
+        }
+        .panelButtonStyle()
+        .buttonBorderShape(.circle)
+        .controlSize(.large)
+        .keyboardShortcut("r", modifiers: .command)
+        .disabled(store.isLoading)
+        .accessibilityLabel(store.isLoading ? "Reading Local Timing" : "Refresh Token Speed")
     }
 }

@@ -39,7 +39,7 @@ a token is configured at all.
 
 ## Account names on screen
 
-QuotaBar masks account names by default in the dashboard, history, Total Spend legend, shared screenshots, and popover menus. Click an interactive mask to reveal the name temporarily, and click again to hide it. **Hide Account Names** in Settings → Privacy controls the default across launches.
+QuotaBar masks account names by default in the dashboard, history, Total Spend legend, shared screenshots, and popover menus. Click an interactive mask to reveal the name temporarily, and click again to hide it. **Hide Account Names** in Settings → Privacy & Sync controls the default across launches.
 
 ## Credentials stored on this Mac
 
@@ -137,6 +137,6 @@ analytics toggle controls extra PostHog events, not daily activity.
 
 ## Turning extra analytics off
 
-Open **Settings → Privacy** and switch **Help make QuotaBar better by sharing anonymous usage analytics**
+Open **Settings → Privacy & Sync** and switch **Help make QuotaBar better by sharing anonymous usage analytics**
 off. Extra usage analytics stop. Daily activity continues, if a token is configured
 at all. To send nothing whatsoever, build without a token — which is the default.
