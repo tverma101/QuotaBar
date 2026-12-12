@@ -34,7 +34,7 @@ final class ProcessRunnerTests: XCTestCase {
                 timeout: 1
             )
         ) { error in
-            guard case ProcessRunnerError.timedOut(_, _) = error as? ProcessRunnerError else {
+            guard case ProcessRunnerError.timedOut = error else {
                 return XCTFail("expected timedOut, got \(error)")
             }
         }
@@ -51,7 +51,7 @@ final class ProcessRunnerTests: XCTestCase {
             timeout: 10
         )
         XCTAssertTrue(result.succeeded)
-        XCTAssertEqual(result.stdout, payload)
+        XCTAssertEqual(Data(result.stdout.utf8), payload)
     }
 
     /// Regression (same SIGPIPE defect): a child that exits immediately, before consuming a
