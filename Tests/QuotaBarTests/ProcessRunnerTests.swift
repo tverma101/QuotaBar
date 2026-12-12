@@ -17,6 +17,60 @@ final class ProcessRunnerTests: XCTestCase {
         XCTAssertEqual(result.stdout.count, 200_000)
     }
 
+    /// Regression: stdin was written synchronously on the caller's thread, so a >64KB payload to
+    /// a child that never reads it blocked past the deadline — and when the child later exited,
+    /// the blocked write raised SIGPIPE and killed the whole app process. The deadline must now
+    /// fire at ~1s and the process must survive. (Before the fix this test died with SIGPIPE.)
+    func testLargeStdinToChildThatIgnoresItStillTimesOutAtDeadline() {
+        let runner = SystemProcessRunner()
+        let payload = Data(repeating: 0x61, count: 1_000_000)
+        let startedAt = Date()
+        XCTAssertThrowsError(
+            try runner.run(
+                executable: "/bin/sleep",
+                arguments: ["6"],
+                environment: [:],
+                standardInput: payload,
+                timeout: 1
+            )
+        ) { error in
+            guard case ProcessRunnerError.timedOut(_, _) = error as? ProcessRunnerError else {
+                return XCTFail("expected timedOut, got \(error)")
+            }
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(startedAt), 4)
+    }
+
+    func testLargeStdinIsDeliveredToChildThatReadsIt() throws {
+        let payload = Data(repeating: 0x62, count: 1_000_000)
+        let result = try SystemProcessRunner().run(
+            executable: "/bin/cat",
+            arguments: [],
+            environment: [:],
+            standardInput: payload,
+            timeout: 10
+        )
+        XCTAssertTrue(result.succeeded)
+        XCTAssertEqual(result.stdout, payload)
+    }
+
+    /// Regression (same SIGPIPE defect): a child that exits immediately, before consuming a
+    /// payload larger than the pipe buffer, must not kill the host process; its exit status is
+    /// the result. (Before the fix this test died with SIGPIPE.)
+    func testChildExitingEarlyWithLargeStdinDoesNotKillProcess() throws {
+        let payload = Data(repeating: 0x63, count: 1_000_000)
+        let startedAt = Date()
+        let result = try SystemProcessRunner().run(
+            executable: "/usr/bin/true",
+            arguments: [],
+            environment: [:],
+            standardInput: payload,
+            timeout: 10
+        )
+        XCTAssertEqual(result.exitCode, 0)
+        XCTAssertLessThan(Date().timeIntervalSince(startedAt), 4)
+    }
+
     func testCapturesStdoutAndExitCode() throws {
         let runner = SystemProcessRunner()
         let result = try runner.run(executable: "/bin/echo", arguments: ["hello"], environment: [:], timeout: 5)
