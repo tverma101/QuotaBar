@@ -125,9 +125,51 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+    // Unique per call, not just per process: two threads persisting the same
+    // cache file must not share one temp file (interleaved writes would tear
+    // the content, and one rename would steal the other's temp file).
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nonce = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("tmp-{}-{nonce}", std::process::id()));
     std::fs::write(&tmp, bytes)?;
     std::fs::rename(&tmp, path).inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::write_atomic;
+
+    #[test]
+    fn concurrent_writes_to_one_path_never_publish_torn_content() {
+        // Two refresh paths can persist the same cache file at once. Each
+        // writer used the same pid-derived temp name, so their writes could
+        // interleave in one temp file and rename a mixture into place (or
+        // fail the rename when the other writer moved the temp first).
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cache.json");
+        let payloads: Vec<Vec<u8>> = (0..4u8)
+            .map(|byte| vec![b'A' + byte; 256 * 1024])
+            .collect();
+        let mut handles = Vec::new();
+        for payload in &payloads {
+            let path = path.clone();
+            let payload = payload.clone();
+            handles.push(std::thread::spawn(move || {
+                for _ in 0..25 {
+                    write_atomic(&path, &payload).unwrap();
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let final_bytes = std::fs::read(&path).unwrap();
+        assert!(
+            payloads.iter().any(|payload| payload == &final_bytes),
+            "final cache content is a torn mixture of concurrent writes ({} bytes)",
+            final_bytes.len()
+        );
+    }
 }
