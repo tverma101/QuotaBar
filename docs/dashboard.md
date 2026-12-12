@@ -22,7 +22,7 @@ A provider card can also show **quick-link buttons** pinned at the bottom of its
 
 ## Usage History
 
-Open **History** (or press **⌘2**) for lifetime usage retained across this Mac and synced Macs. Choose a month in the activity atlas and select a recorded day to see its tokens and cost. Each provider's model list starts with its highest-token models, including free and unpriced ones. Estimated costs carry an **Est.** label.
+Open **History** (or press **⌘2**) for lifetime usage retained across this Mac and synced Macs. Its top card mirrors the dashboard’s spend card: switch it between **Tokens** and **Cost** from its title, and copy a screenshot from its corner. It opens on all retained history (“Since Jun 2026”), with **30 Days** and **90 Days** beside it, and a stacked chart of daily usage by provider (weekly totals for long histories). Point at a column to read its totals under the chart; click it to show that day’s or week’s provider breakdown, and click again to go back. Each provider's model list starts with its highest-token models, including free and unpriced ones. Estimated costs carry an **Est.** label.
 
 ## Total Spend
 
@@ -172,4 +172,4 @@ Windows opens the Modern dashboard when there’s no saved layout preference. It
 
 In **Customize**, switch a provider on or off, or open its details to choose which metrics appear. Claude and Codex group their accounts into one row with an account or source picker inside. Drag rows between **Always Visible** and **On Demand**, or use the empty section’s drop target. The dashboard arrow reveals On Demand metrics. If all available metrics are On Demand, they stay visible. Press **Ctrl+Z** to undo recent customization edits. **Reset to Default** affects the selected provider, and **Reset All Customization** confirms before restoring the whole layout.
 
-**Usage History** shows estimated spend and token counts from the daily data retained on this PC. It includes today, the last 7 and 30 days, a daily token chart, and totals by provider account. Enable local history in **Settings → Advanced** to collect data.
+**Usage History** shows estimated spend and token counts from the daily data retained on this PC. Its first card totals usage by provider: use its menu to switch between **Tokens** and **Cost**, and the range control to switch between the last 30 days, the last 90 days, and all recorded history (the default, captioned from the first month with usage). Point at a chart column to read its totals under the chart; click it to show that day's or week's provider breakdown, and click again to go back. Cost totals are estimates where a provider records no cost, shown as known subtotals when cost data is incomplete. The screen also shows today, the last 7 and 30 days, and totals by provider account. Enable local history in **Settings → Advanced** to collect data.

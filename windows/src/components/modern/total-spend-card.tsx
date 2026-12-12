@@ -21,7 +21,7 @@ import {
   metricToStored,
   projectTotalSpend,
   spendCapableProviders,
-  totalSpendColor,
+  adaptiveTotalSpendColor,
   type TotalSpendMetric,
   type TotalSpendPeriod,
   type TotalSpendProjectedSlice,
@@ -32,16 +32,6 @@ import { useAppPreferencesStore } from "@/stores/app-preferences-store"
 
 const RING_SIZE = 104
 const MIN_SLICE_SHARE = 0.025
-
-/** Near-black / near-white brand colors (Cursor) follow the label color, like macOS. */
-function adaptiveSliceColor(providerId: string, brandColor?: string): string {
-  const color = totalSpendColor(providerId, brandColor)
-  const hex = /^#([0-9a-f]{6})$/i.exec(color.trim())?.[1]
-  if (!hex) return color
-  const [r, g, b] = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
-  const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
-  return luminance < 0.12 || luminance > 0.92 ? "var(--foreground)" : color
-}
 
 type TotalSpendCardProps = {
   providers: TotalSpendProvider[]
@@ -201,7 +191,7 @@ function TotalSpendRing({
     cursor = end
     return {
       id: slice.provider.id,
-      color: adaptiveSliceColor(slice.provider.id, slice.provider.brandColor),
+      color: adaptiveTotalSpendColor(slice.provider.id, slice.provider.brandColor),
       start,
       end,
       slice,
@@ -248,7 +238,7 @@ function TotalSpendRing({
           <li key={slice.provider.id} className="flex items-center gap-2 text-[13px]">
             <span
               className="h-2 w-2 shrink-0 rounded-full"
-              style={{ backgroundColor: adaptiveSliceColor(slice.provider.id, slice.provider.brandColor) }}
+              style={{ backgroundColor: adaptiveTotalSpendColor(slice.provider.id, slice.provider.brandColor) }}
             />
             <span className="min-w-0 flex-1 truncate">{slice.provider.displayName}</span>
             <span className="shrink-0 font-medium tabular-nums text-foreground/85">

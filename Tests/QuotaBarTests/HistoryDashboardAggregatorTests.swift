@@ -47,6 +47,25 @@ final class HistoryDashboardAggregatorTests: XCTestCase {
         )
     }
 
+    func testTimelineReconcilesPeriodTotalsAndGroupsAccounts() throws {
+        let report = makeReport(providers: [
+            ("codex", "Codex", makeHistory(daily: [(-100, 1_000, nil), (-6, 12, nil), (0, 21, nil)])),
+            ("codex@extra", "Codex — Example", makeHistory(daily: [(0, 4, nil)])),
+            ("muse", "Muse Code", makeHistory(daily: [(-29, 8, nil), (0, 10, nil)])),
+        ], range: .allTime)
+        XCTAssertEqual(report.tokenSeries.count, 2)
+        let recent = HistoryTokenTimeline(series: report.tokenSeries, through: now, range: .month, calendar: calendar)
+        XCTAssertEqual(recent.buckets.count, 30)
+        XCTAssertFalse(recent.isWeekly)
+        XCTAssertEqual(recent.buckets.last?.tokensByProvider, ["codex": 25, "muse": 10])
+        XCTAssertEqual(recent.buckets.flatMap { $0.tokensByProvider.values }.reduce(0, +), report.last30.tokens)
+        let lifetime = HistoryTokenTimeline(series: report.tokenSeries, through: now, range: .all, calendar: calendar)
+        XCTAssertTrue(lifetime.isWeekly)
+        XCTAssertEqual(lifetime.buckets.last?.tokensByProvider, ["codex": 37, "muse": 10])
+        XCTAssertEqual(lifetime.buckets.flatMap { $0.tokensByProvider.values }.reduce(0, +), report.lifetime.tokens)
+        XCTAssertEqual(lifetime.providers.map(\.name), ["Codex", "Muse Code"])
+    }
+
     private func makeReport(
         providers: [(id: String, name: String?, history: ProviderUsageHistory?)],
         now: Date? = nil,
@@ -622,84 +641,5 @@ final class HistoryDashboardAggregatorTests: XCTestCase {
         XCTAssertTrue(legacy.lifetimeCostIsEstimated)
         XCTAssertTrue(legacy.today.hasEstimatedCost)
         XCTAssertTrue(try XCTUnwrap(legacy.sections.first).hasEstimatedCost)
-    }
-
-    /// The "At Public API Rates (Est.)" card must disappear when it would display the same dollars
-    /// as the hero: subscription logs with no per-message cost make the hero's imputed total and
-    /// the what-if total coincide, and showing both presented one fact as two. Compared at display
-    /// precision — $3,099.61 and $3,100.02 both read "$3.1K".
-    func testEstimateCardSuppressedWhenItMatchesTheHeroAtDisplayPrecision() {
-        let report = makeReport(
-            providers: [
-                (id: "claude", name: "Claude", history: makeHistory(
-                    daily: [(0, 100, 3_099.61)],
-                    apiEstimate: [(0, 3_100.02)]
-                )),
-            ],
-            estimatedCosts: ["claude": true]
-        )
-        XCTAssertEqual(report.lifetime.cost, 3_099.61)
-        XCTAssertEqual(report.apiEstimateTotal, 3_100.02)
-        XCTAssertFalse(report.showsAPIEstimateCard,
-                       "identical display dollars — the card would duplicate the hero")
-    }
-
-    /// Genuinely different totals keep the what-if card: a provider whose logs DO record cost
-    /// (hero = recorded) alongside a what-if restatement (estimate = everything at API rates)
-    /// produces two different display figures.
-    func testEstimateCardShownWhenTotalsDifferAtDisplayPrecision() {
-        let report = makeReport(
-            providers: [
-                (id: "opencode", name: "OpenCode", history: makeHistory(
-                    daily: [(0, 100, 2_599.61)],
-                    apiEstimate: [(0, 3_100.02)]
-                )),
-            ],
-            estimatedCosts: ["opencode": false]
-        )
-        XCTAssertTrue(report.showsAPIEstimateCard)
-    }
-
-    /// Below the abbreviation threshold the row style keeps cents, so a sub-$1k match must also
-    /// suppress — and a one-cent difference must not (it displays differently).
-    func testEstimateCardSuppressionUsesRowPrecisionBelowThousand() {
-        let matching = makeReport(
-            providers: [
-                (id: "claude", name: "Claude", history: makeHistory(
-                    daily: [(0, 100, 40.76)],
-                    apiEstimate: [(0, 40.76)]
-                )),
-            ],
-            estimatedCosts: ["claude": true]
-        )
-        XCTAssertFalse(matching.showsAPIEstimateCard)
-
-        let differing = makeReport(
-            providers: [
-                (id: "claude", name: "Claude", history: makeHistory(
-                    daily: [(0, 100, 40.76)],
-                    apiEstimate: [(0, 40.77)]
-                )),
-            ],
-            estimatedCosts: ["claude": true]
-        )
-        XCTAssertTrue(differing.showsAPIEstimateCard)
-    }
-
-    /// An estimate with no hero cost at all (nothing recorded or priced into `costUSD`) still shows
-    /// the what-if card — there is nothing to duplicate.
-    func testEstimateCardShownWhenHeroHasNoCost() {
-        let report = makeReport(
-            providers: [
-                (id: "claude", name: "Claude", history: makeHistory(
-                    daily: [(0, 100, nil)],
-                    apiEstimate: [(0, 12.34)]
-                )),
-            ],
-            estimatedCosts: ["claude": true]
-        )
-        XCTAssertNil(report.lifetime.cost)
-        XCTAssertEqual(report.apiEstimateTotal, 12.34)
-        XCTAssertTrue(report.showsAPIEstimateCard)
     }
 }

@@ -143,6 +143,25 @@ enum ShareCardRenderer {
         return renderAndCopy(view, label: metric.title.lowercased(), layout: layout)
     }
 
+    /// Usage History's counterpart: the card's figure, share bar, and legend for the span on screen
+    /// (a range, or one pinned day or week), titled with that span.
+    @discardableResult
+    static func shareHistoryTimeline(
+        projection: TotalSpendProjection,
+        title: String,
+        span: String,
+        appearance: ColorScheme,
+        layout: LayoutStore
+    ) -> Bool {
+        guard !projection.isEmpty else {
+            signalFailure()
+            return false
+        }
+        let view = TotalSpendShareCardView(projection: projection, title: title, subtitle: span,
+                                           appearance: appearance)
+        return renderAndCopy(view, label: "history \(title.lowercased())", layout: layout)
+    }
+
     /// Shared render→copy pipeline for both share actions. Pins the render to regular density (the rows
     /// read density via `@AppStorage`, so the saved value is swapped to `.regular` for the render and
     /// restored on exit) so the export ignores the user's popover density slider; rasterizes `view`;

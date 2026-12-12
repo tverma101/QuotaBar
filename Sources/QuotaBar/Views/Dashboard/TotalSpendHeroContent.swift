@@ -11,6 +11,9 @@ import SwiftUI
 struct TotalSpendHeroContent<Accessory: View>: View {
     let projection: TotalSpendProjection
     private let allowsAccountDisclosure: Bool
+    /// Caller-supplied colors keyed by provider ID, so a surrounding chart can share this bar's and
+    /// legend's exact colors. Nil keeps the standard per-provider palette.
+    private let paletteOverride: [String: Color]?
     private let accessory: Accessory
 
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
@@ -19,9 +22,11 @@ struct TotalSpendHeroContent<Accessory: View>: View {
     private static var barHeight: CGFloat { 6 }
     private static var gap: CGFloat { 2 }
 
-    init(projection: TotalSpendProjection, allowsAccountDisclosure: Bool = true, @ViewBuilder accessory: () -> Accessory) {
+    init(projection: TotalSpendProjection, allowsAccountDisclosure: Bool = true,
+         paletteOverride: [String: Color]? = nil, @ViewBuilder accessory: () -> Accessory) {
         self.projection = projection
         self.allowsAccountDisclosure = allowsAccountDisclosure
+        self.paletteOverride = paletteOverride
         self.accessory = accessory()
     }
 
@@ -146,6 +151,7 @@ struct TotalSpendHeroContent<Accessory: View>: View {
     // MARK: - Legend
 
     private var paletteMap: [String: Color] {
+        if let paletteOverride { return paletteOverride }
         let ids = projection.slices.map(\.id)
             + projection.accountsByFamily.values.flatMap { $0.map(\.id) }.sorted()
         var seen = Set<String>()
