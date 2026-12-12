@@ -23,6 +23,8 @@ pub const INVALID_CREDENTIALS_MSG: &str =
     "QuotaBar found malformed Copilot editor credentials. Repair or remove the invalid apps.json or hosts.json file, then sign in again with your editor or GitHub CLI.";
 pub const TOKEN_INVALID_MSG: &str =
     "GitHub token invalid or expired. Re-authenticate (gh auth login) and try again.";
+pub const RATE_LIMITED_MSG: &str =
+    "GitHub rate-limited the Copilot usage request. Try again later.";
 pub const ACCESS_DENIED_MSG: &str =
     "GitHub denied access to Copilot usage. Check your Copilot license and organization policy.";
 

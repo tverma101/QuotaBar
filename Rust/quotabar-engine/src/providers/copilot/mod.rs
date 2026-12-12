@@ -13,7 +13,8 @@ use crate::context::RefreshContext;
 use crate::http::{self, HttpClient, HttpError};
 use crate::model::{ErrorCategory, ProviderInfo, ProviderSnapshot};
 use auth::{
-    CopilotAuthError, CopilotAuthStore, ACCESS_DENIED_MSG, ID, NOT_LOGGED_IN_MSG, TOKEN_INVALID_MSG,
+    CopilotAuthError, CopilotAuthStore, ACCESS_DENIED_MSG, ID, NOT_LOGGED_IN_MSG, RATE_LIMITED_MSG,
+    TOKEN_INVALID_MSG,
 };
 use mapper::CopilotUsageError;
 use org::{FileOrgStateStore, OrgStateStore};
@@ -123,6 +124,16 @@ impl ProviderRuntime for CopilotProvider {
             );
         }
         if resp.status == 403 {
+            // GitHub also answers secondary rate limits with 403; those are
+            // transient throttling, not a license or policy refusal.
+            if client::is_rate_limit_response(&resp) {
+                return ProviderSnapshot::error(
+                    &self.info,
+                    RATE_LIMITED_MSG,
+                    ErrorCategory::RateLimited,
+                    ctx.now,
+                );
+            }
             return ProviderSnapshot::error(
                 &self.info,
                 ACCESS_DENIED_MSG,

@@ -331,3 +331,41 @@ fn maps_paid_and_org_managed_seats_and_paginates_org_discovery() {
         org_logins(b"[]"),
     );
 }
+
+#[test]
+fn user_endpoint_403_rate_limit_is_not_reported_as_access_denied() {
+    // GitHub answers secondary rate limits with 403 + Retry-After, not only
+    // 429. The org path already treats those as rate limits; the user usage
+    // endpoint must not tell the user their Copilot license forbids access.
+    let dir = tempfile::tempdir().unwrap();
+    let apps = dir.path().join("apps.json");
+    std::fs::write(&apps, r#"{ "github.com": { "oauth_token": "gho_editor" } }"#).unwrap();
+    let store = CopilotAuthStore {
+        editor_apps_path: apps,
+        editor_hosts_path: dir.path().join("h.json"),
+        gh_hosts_path: dir.path().join("gh.yml"),
+    };
+    let p = CopilotProvider::new(
+        store.clone(),
+        Arc::new(MockClient::new(|_| {
+            Ok(Response {
+                status: 403,
+                headers: vec![("Retry-After".into(), "60".into())],
+                body: br#"{"message":"You have exceeded a secondary rate limit"}"#.to_vec(),
+            })
+        })),
+        Arc::new(MemoryOrgStore::default()),
+    );
+    let snap = p.refresh(&RefreshContext::new(Scope::Full));
+    assert_eq!(
+        snap.error_category,
+        Some(ErrorCategory::RateLimited),
+        "403 rate limit must surface as rate limited, got {:?} / {:?}",
+        snap.error_category,
+        snap.lines.first()
+    );
+    assert!(!matches!(
+        snap.lines.first(),
+        Some(MetricLine::Badge { text, .. }) if text == ACCESS_DENIED_MSG
+    ));
+}
