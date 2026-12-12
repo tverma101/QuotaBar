@@ -56,6 +56,40 @@ pub(super) struct FoldState {
     pub revision: DbRevision,
 }
 
+/// Identity of the disk record last written or adopted by a reader. Comparing stamps instead
+/// of whole records avoids cloning and deep-comparing the winners map on every fold. Any
+/// database mutation changes the revision, so a changed winner always changes the stamp.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct PersistedStamp {
+    pub revision: DbRevision,
+    pub watermark: i64,
+    pub row_count: i64,
+    pub row_id_sum: i64,
+}
+
+impl PersistedStamp {
+    pub(super) fn from_record(record: &CacheRecord) -> Option<Self> {
+        if record.revision.len() != 2 {
+            return None;
+        }
+        Some(PersistedStamp {
+            revision: [record.revision[0].clone(), record.revision[1].clone()],
+            watermark: record.watermark,
+            row_count: record.row_count,
+            row_id_sum: record.row_id_sum,
+        })
+    }
+
+    pub(super) fn from_state(state: &FoldState) -> Self {
+        PersistedStamp {
+            revision: state.revision.clone(),
+            watermark: state.watermark,
+            row_count: state.row_count,
+            row_id_sum: state.row_id_sum,
+        }
+    }
+}
+
 pub(super) fn revision_for(db_path: &Path) -> Option<DbRevision> {
     let db_stamp = to_stored_stamp(Revision::read(db_path).ok()?);
     let mut wal_os = db_path.as_os_str().to_os_string();
@@ -121,13 +155,35 @@ pub(super) fn read_cache_record(
 }
 
 pub(super) fn write_cache_record(
-    record: &CacheRecord,
+    revision: &DbRevision,
+    watermark: i64,
+    row_count: i64,
+    row_id_sum: i64,
+    winners: &HashMap<String, StoredWinner>,
     db_path: &Path,
     dir_override: Option<&Path>,
 ) {
     let url = cache_file_path(db_path, dir_override);
     let fp = stable_fingerprint(&db_path.to_string_lossy());
-    let Ok(bytes) = serde_json::to_vec(record) else {
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RecordRef<'a> {
+        schema: i32,
+        revision: &'a [Option<StoredStamp>],
+        watermark: i64,
+        row_count: i64,
+        row_id_sum: i64,
+        winners: &'a HashMap<String, StoredWinner>,
+    }
+    let record = RecordRef {
+        schema: CACHE_SCHEMA,
+        revision: &revision[..],
+        watermark,
+        row_count,
+        row_id_sum,
+        winners,
+    };
+    let Ok(bytes) = serde_json::to_vec(&record) else {
         return;
     };
     if bytes.len() > MAX_RECORD_BYTES {

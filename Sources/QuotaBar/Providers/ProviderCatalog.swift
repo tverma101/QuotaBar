@@ -71,6 +71,7 @@ enum ProviderCatalog {
                 reloginHome: reloginHome
             )]
         } else {
+            let sharedRoot = codexCards.compactMap(\.attributionSharedHome).first
             codexProviders = codexCards.map { card in
                 let defaultHomePath = CodexAccountRegistrationStore.normalizedHome(
                     "~/.codex", homeDirectory: FileManager.default.homeDirectoryForCurrentUser
@@ -85,14 +86,20 @@ enum ProviderCatalog {
                         .resolvingSymlinksInPath().standardizedFileURL.path
                     return resolvedCardHome == defaultHomePath ? [] : [defaultHomePath]
                 }()
-                let sharedAttribution = card.attributionSharedHome.map {
+                // Router peers have private auth homes but their stamped rollouts also live
+                // in the shared CLI tree. Only the default owner may take untagged records.
+                let routerPeer = card.home.contains("/codex-router/chatgpt-accounts/")
+                let sharedAttribution = (card.attributionSharedHome ?? (routerPeer ? sharedRoot : nil)).map {
                     CodexLogUsageScanner.SharedAttribution(
                         home: $0,
                         identity: card.identityKey,
-                        keepsUnattributed: true
+                        keepsUnattributed: card.attributionSharedHome != nil
                     )
                 }
-                let logHomeList = card.logHomes.isEmpty ? [card.home] : card.logHomes
+                var logHomeList = card.logHomes.isEmpty ? [card.home] : card.logHomes
+                if let root = sharedAttribution?.home, !logHomeList.contains(root) {
+                    logHomeList.append(root)
+                }
                 // Peer homes are identity-only sources: they let a managed card exclude hardlinked
                 // rollout files copied from another account. Keep higher-priority owners in this map
                 // even when their card is disabled; their provider is not refreshed or folded while off.

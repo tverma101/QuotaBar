@@ -15,6 +15,28 @@ final class ProviderCatalogWiringTests: XCTestCase {
         XCTAssertTrue(build.widgetDescriptors.contains { $0.id == "cursor.auto" })
     }
 
+    func testClaudeFolderDoesNotDisqualifySharedSessionsUntilItHasBeenALogin() {
+        let suite = "ClaudeFolder.\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = ProviderAccountsStore(defaults: defaults)
+        func observation(_ key: String, _ kind: ProviderAccountSource.Kind) -> ProviderAccountsStore.Observation {
+            .init(family: "claude", identityKey: key, label: nil,
+                  sources: [.init(kind: kind, anchor: nil, holdsDefaultSource: kind == .defaultHome)])
+        }
+        let main = observation("main|org", .defaultHome)
+        var folder = observation("other|org", .configuredHome)
+        folder.sources[0].anchor = "/isolated"
+        XCTAssertEqual(store.reconcile(with: [main, folder]).filter(\.countsAsClaudeLogin).count, 1)
+        var temporaryDefault = folder
+        temporaryDefault.sources.append(.init(kind: .defaultHome, anchor: "/isolated", holdsDefaultSource: true))
+        _ = store.reconcile(with: [temporaryDefault])
+        XCTAssertEqual(store.reconcile(with: [main, folder]).filter(\.countsAsClaudeLogin).count, 1)
+        XCTAssertEqual(store.reconcile(with: [observation("other|org", .defaultHome)]).filter(\.countsAsClaudeLogin).count, 2)
+        _ = store.reconcile(with: [main, folder])
+        XCTAssertEqual(ProviderAccountsStore(defaults: defaults).records.filter(\.countsAsClaudeLogin).count, 2)
+    }
+
     func testClaudeAdditionalHistoryDoesNotChangeAccountConfiguration() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let projects = root.appendingPathComponent("projects")

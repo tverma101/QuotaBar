@@ -36,12 +36,31 @@ pub struct SharedAttribution {
     pub keeps_unattributed: bool,
 }
 
+/// The last completed priced fold for one shared scanner, served again while the discovered
+/// files, pricing token, zone and window still describe it exactly (the router/proxy scanners
+/// cache the same way). Without it every refresh re-clones every cached event and re-prices the
+/// whole lifetime corpus even when no file changed; with it an unchanged refresh costs discovery
+/// plus this fingerprint check.
+#[derive(Clone, Debug)]
+struct CachedNativeFold {
+    fingerprint: [u8; 32],
+    days_back: usize,
+    pricing_token: String,
+    zone: String,
+    observed_at: f64,
+    /// Earliest event timestamp the fold included; a later, narrower window may only reuse the
+    /// fold while this still lies inside it.
+    oldest_in_window: Option<f64>,
+    result: Option<LogUsageScan>,
+}
+
 pub struct CodexSessionScanner {
     homes: Vec<PathBuf>,
     peer_homes: Vec<PathBuf>,
     default_home: PathBuf,
     shared_attribution: Option<SharedAttribution>,
     scanner: Arc<IncrementalScanner<CodexLineParser>>,
+    fold_cache: Arc<Mutex<Option<CachedNativeFold>>>,
     gateway_cache_key: String,
 }
 
@@ -53,14 +72,43 @@ impl CodexSessionScanner {
         shared_attribution: Option<SharedAttribution>,
     ) -> Self {
         let default_home = home.join(".codex");
-        let partition = partition_key(&homes, &peer_homes);
-        let scanner = shared_scanner(&partition);
+        let partition = partition_key(&homes, &peer_homes, shared_attribution.as_ref());
+        let shared = shared_scanner(&partition);
         CodexSessionScanner {
             homes,
             peer_homes,
             default_home,
             shared_attribution,
-            scanner,
+            scanner: shared.scanner,
+            fold_cache: shared.fold_cache,
+            gateway_cache_key: format!("codex-gateway-v1:{partition}"),
+        }
+    }
+
+    /// Test construction with an in-memory-only parse cache, so scans never touch the shared
+    /// on-disk store. The fold cache still lives behind one `Arc` for the scanner's lifetime,
+    /// which is how the registry shares it across the per-refresh instances production builds.
+    #[cfg(test)]
+    fn in_memory(home: PathBuf, homes: Vec<PathBuf>) -> Self {
+        let default_home = home.join(".codex");
+        let partition = format!(
+            "codex-test:{}",
+            homes
+                .first()
+                .map(|h| h.display().to_string())
+                .unwrap_or_default()
+        );
+        CodexSessionScanner {
+            homes,
+            peer_homes: Vec::new(),
+            default_home,
+            shared_attribution: None,
+            scanner: Arc::new(IncrementalScanner::new(
+                CodexLineParser::default(),
+                partition.clone(),
+                None,
+            )),
+            fold_cache: Arc::new(Mutex::new(None)),
             gateway_cache_key: format!("codex-gateway-v1:{partition}"),
         }
     }
@@ -80,9 +128,45 @@ impl CodexSessionScanner {
         if cancel.is_cancelled() {
             return CodexScanResult::Incomplete;
         }
+        // Serve the last completed fold while nothing it folded has changed. The fingerprint
+        // covers every discovered file's path and revision, so an append, rewrite or new file
+        // misses; the pricing token, zone signature, window width and earliest included event
+        // cover the inputs discovery cannot see. Only complete folds are cached, and a cached
+        // fold passed the future-timestamp guard when it was built, so an unchanged file set is
+        // still inside the guard at any later `now`.
+        let fingerprint = gateway_file_fingerprint(&files);
+        let pricing_token = pricing.aggregate_cache_token().to_string();
+        let zone = crate::providers::claude::util::zone_signature(since, now);
+        {
+            let cache = self.fold_cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(cached) = cache.as_ref() {
+                if cached.fingerprint == fingerprint
+                    && cached.days_back == days_back
+                    && cached.pricing_token == pricing_token
+                    && cached.zone == zone
+                    && now >= cached.observed_at
+                    && cached
+                        .oldest_in_window
+                        .map_or(true, |oldest| oldest >= since)
+                {
+                    return CodexScanResult::Complete(cached.result.clone());
+                }
+            }
+        }
         if files.is_empty() {
             return match self.scanner.scan(&[], None, cancel) {
-                Ok(_) => CodexScanResult::Complete(None),
+                Ok(_) => {
+                    self.store_fold(CachedNativeFold {
+                        fingerprint,
+                        days_back,
+                        pricing_token,
+                        zone,
+                        observed_at: now,
+                        oldest_in_window: None,
+                        result: None,
+                    });
+                    CodexScanResult::Complete(None)
+                }
                 Err(_) => CodexScanResult::Incomplete,
             };
         }
@@ -97,7 +181,29 @@ impl CodexSessionScanner {
             .iter()
             .flat_map(|file| file.items.iter().cloned())
             .collect();
-        CodexScanResult::Complete(Some(aggregate(&events, since, pricing)))
+        if cancel.is_cancelled() {
+            return CodexScanResult::Incomplete;
+        }
+        let oldest_in_window = events
+            .iter()
+            .filter(|event| event.timestamp >= since)
+            .map(|event| event.timestamp)
+            .reduce(f64::min);
+        let result = aggregate(&events, since, pricing);
+        self.store_fold(CachedNativeFold {
+            fingerprint,
+            days_back,
+            pricing_token,
+            zone,
+            observed_at: now,
+            oldest_in_window,
+            result: Some(result.clone()),
+        });
+        CodexScanResult::Complete(Some(result))
+    }
+
+    fn store_fold(&self, fold: CachedNativeFold) {
+        *self.fold_cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(fold);
     }
 
     /// Hosted-gateway turns only (OpenCode Go/Zen), for the OpenCode card's combined fold. The
@@ -312,9 +418,14 @@ fn gateway_file_fingerprint(files: &[DiscoveredFile]) -> [u8; 32] {
     fingerprint.finalize().into()
 }
 
-fn shared_scanner(partition: &str) -> Arc<IncrementalScanner<CodexLineParser>> {
-    static REGISTRY: OnceLock<Mutex<HashMap<String, Arc<IncrementalScanner<CodexLineParser>>>>> =
-        OnceLock::new();
+#[derive(Clone)]
+struct SharedScanner {
+    scanner: Arc<IncrementalScanner<CodexLineParser>>,
+    fold_cache: Arc<Mutex<Option<CachedNativeFold>>>,
+}
+
+fn shared_scanner(partition: &str) -> SharedScanner {
+    static REGISTRY: OnceLock<Mutex<HashMap<String, SharedScanner>>> = OnceLock::new();
     let key = format!("codex:{}", partition);
     let mut registry = REGISTRY
         .get_or_init(|| Mutex::new(HashMap::new()))
@@ -322,17 +433,22 @@ fn shared_scanner(partition: &str) -> Arc<IncrementalScanner<CodexLineParser>> {
         .unwrap_or_else(|e| e.into_inner());
     registry
         .entry(key.clone())
-        .or_insert_with(|| {
-            Arc::new(IncrementalScanner::new(
+        .or_insert_with(|| SharedScanner {
+            scanner: Arc::new(IncrementalScanner::new(
                 CodexLineParser::default(),
                 key,
                 Some(ScanStore::shared()),
-            ))
+            )),
+            fold_cache: Arc::new(Mutex::new(None)),
         })
         .clone()
 }
 
-fn partition_key(homes: &[PathBuf], peers: &[PathBuf]) -> String {
+fn partition_key(
+    homes: &[PathBuf],
+    peers: &[PathBuf],
+    attribution: Option<&SharedAttribution>,
+) -> String {
     let mut hasher = Sha256::new();
     let mut home_paths: Vec<String> = homes
         .iter()
@@ -344,9 +460,28 @@ fn partition_key(homes: &[PathBuf], peers: &[PathBuf]) -> String {
         .map(|h| canonical(h).to_string_lossy().into_owned())
         .collect();
     peer_paths.sort();
+    hasher.update(home_paths.len().to_le_bytes());
     for value in home_paths.iter().chain(peer_paths.iter()) {
         hasher.update(value.as_bytes());
         hasher.update([0]);
+    }
+    // Attribution decides which of the shared home's files enter this scanner's scans. It scopes
+    // the parse cache too: one incremental scanner evicts (and persistently deletes) cached files
+    // outside its latest scan, so cards sharing homes under different identities — or the
+    // identity-less gateway projection beside an attributed card — must not share a partition,
+    // or each refresh evicts the other's rows and pays a full re-parse (archives included).
+    match attribution {
+        None => {
+            hasher.update([1]);
+        }
+        Some(attribution) => {
+            hasher.update([2]);
+            hasher.update(canonical(&attribution.home).to_string_lossy().as_bytes());
+            hasher.update([0]);
+            hasher.update(attribution.identity.to_ascii_lowercase().as_bytes());
+            hasher.update([0]);
+            hasher.update([u8::from(attribution.keeps_unattributed)]);
+        }
     }
     let digest = hasher.finalize();
     digest.iter().map(|b| format!("{b:02x}")).collect()
@@ -761,5 +896,159 @@ mod tests {
             Some(6.0)
         );
         assert!(codex_model_has_no_cache_discount("gpt-5.5-pro-2025-01-01"));
+    }
+
+    #[test]
+    fn partition_key_scopes_the_parse_cache_to_the_attribution() {
+        let home = PathBuf::from("/tmp/quotabar-codex-partition-home");
+        let attributed = |identity: &str, keeps_unattributed: bool| SharedAttribution {
+            home: home.clone(),
+            identity: identity.into(),
+            keeps_unattributed,
+        };
+        let plain = partition_key(std::slice::from_ref(&home), &[], None);
+        let account_a = partition_key(
+            std::slice::from_ref(&home),
+            &[],
+            Some(&attributed("acct-a", true)),
+        );
+        let account_b = partition_key(
+            std::slice::from_ref(&home),
+            &[],
+            Some(&attributed("acct-b", true)),
+        );
+        let unattributed_dropped = partition_key(
+            std::slice::from_ref(&home),
+            &[],
+            Some(&attributed("acct-a", false)),
+        );
+        let account_a_upper = partition_key(
+            std::slice::from_ref(&home),
+            &[],
+            Some(&attributed("ACCT-A", true)),
+        );
+        assert_ne!(plain, account_a);
+        assert_ne!(account_a, account_b);
+        assert_ne!(account_a, unattributed_dropped);
+        assert_eq!(account_a, account_a_upper);
+    }
+
+    fn token_count_line(timestamp: &str, last: (i64, i64, i64), total: (i64, i64, i64)) -> String {
+        let usage = |u: (i64, i64, i64)| {
+            format!(
+                "{{\"input_tokens\":{},\"cached_input_tokens\":{},\"output_tokens\":{},\"reasoning_output_tokens\":0,\"total_tokens\":{}}}",
+                u.0,
+                u.1,
+                u.2,
+                u.0 + u.2
+            )
+        };
+        format!(
+            "{{\"timestamp\":\"{timestamp}\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"token_count\",\"info\":{{\"last_token_usage\":{},\"total_token_usage\":{}}}}}}}\n",
+            usage(last),
+            usage(total)
+        )
+    }
+
+    fn total_tokens(scan: &LogUsageScan) -> i64 {
+        scan.series.daily.iter().map(|day| day.total_tokens).sum()
+    }
+
+    #[test]
+    fn native_fold_cache_serves_unchanged_then_refreshes_on_append_and_window_slide() {
+        use crate::time::parse_iso8601;
+        use std::io::Write;
+
+        let temp = tempfile::tempdir().unwrap();
+        let codex_home = temp.path().join(".codex");
+        let rollouts = codex_home.join("sessions/2026/01/01");
+        std::fs::create_dir_all(&rollouts).unwrap();
+        let rollout = rollouts.join("rollout-fold-cache.jsonl");
+        let first = token_count_line("2026-01-01T12:00:00Z", (10, 2, 5), (10, 2, 5));
+        let second = token_count_line("2026-01-01T12:30:00Z", (20, 4, 7), (30, 6, 12));
+        std::fs::write(&rollout, format!("{first}{second}")).unwrap();
+
+        let scanner =
+            CodexSessionScanner::in_memory(temp.path().to_path_buf(), vec![codex_home.clone()]);
+        let pricing = ModelPricing::default();
+        let cancel = crate::context::CancelToken::new();
+        let now = parse_iso8601("2026-01-02T00:00:00Z").unwrap();
+
+        let CodexScanResult::Complete(Some(scan)) = scanner.scan_result(30, now, &pricing, &cancel)
+        else {
+            panic!("first scan must complete with usage");
+        };
+        assert_eq!(total_tokens(&scan), 42);
+        assert_eq!(scanner.scanner.last_stats().full, 1);
+
+        // Unchanged files: the cached fold is served without touching the incremental scanner,
+        // whose stats therefore still describe the first (full) parse.
+        let CodexScanResult::Complete(Some(again)) =
+            scanner.scan_result(30, now, &pricing, &cancel)
+        else {
+            panic!("unchanged scan must complete with usage");
+        };
+        assert_eq!(again, scan);
+        assert_eq!(scanner.scanner.last_stats().full, 1);
+        assert_eq!(scanner.scanner.last_stats().reused, 0);
+
+        // The window slides past the earliest included turn: the cached fold must not be served.
+        let later = parse_iso8601("2026-01-31T12:00:01Z").unwrap();
+        let CodexScanResult::Complete(Some(narrowed)) =
+            scanner.scan_result(30, later, &pricing, &cancel)
+        else {
+            panic!("narrowed scan must complete with usage");
+        };
+        assert_eq!(total_tokens(&narrowed), 27);
+
+        // An appended turn changes the fingerprint and is counted exactly once.
+        let third = token_count_line("2026-01-01T13:00:00Z", (30, 6, 8), (60, 12, 20));
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&rollout)
+            .unwrap()
+            .write_all(third.as_bytes())
+            .unwrap();
+        let CodexScanResult::Complete(Some(appended)) =
+            scanner.scan_result(30, now + 60.0, &pricing, &cancel)
+        else {
+            panic!("appended scan must complete with usage");
+        };
+        assert_eq!(total_tokens(&appended), 80);
+    }
+
+    #[test]
+    fn native_fold_cache_does_not_stick_on_an_empty_home() {
+        use crate::time::parse_iso8601;
+
+        let temp = tempfile::tempdir().unwrap();
+        let codex_home = temp.path().join(".codex");
+        let scanner =
+            CodexSessionScanner::in_memory(temp.path().to_path_buf(), vec![codex_home.clone()]);
+        let pricing = ModelPricing::default();
+        let cancel = crate::context::CancelToken::new();
+        let now = parse_iso8601("2026-01-02T00:00:00Z").unwrap();
+
+        assert_eq!(
+            scanner.scan_result(30, now, &pricing, &cancel),
+            CodexScanResult::Complete(None)
+        );
+        assert_eq!(
+            scanner.scan_result(30, now, &pricing, &cancel),
+            CodexScanResult::Complete(None)
+        );
+
+        let rollouts = codex_home.join("sessions/2026/01/01");
+        std::fs::create_dir_all(&rollouts).unwrap();
+        std::fs::write(
+            rollouts.join("rollout-late.jsonl"),
+            token_count_line("2026-01-01T12:00:00Z", (10, 2, 5), (10, 2, 5)),
+        )
+        .unwrap();
+        let CodexScanResult::Complete(Some(scan)) = scanner.scan_result(30, now, &pricing, &cancel)
+        else {
+            panic!("scan after the first rollout appears must complete with usage");
+        };
+        assert_eq!(total_tokens(&scan), 15);
     }
 }

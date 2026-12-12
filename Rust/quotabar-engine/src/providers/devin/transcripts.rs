@@ -17,6 +17,7 @@ use crate::time;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 const FUTURE_TIMESTAMP_KEY: &str = "devin.transcripts.future-timestamp";
@@ -28,6 +29,22 @@ pub struct DevinTranscriptUsageScanner {
     session_reader: Mutex<DevinSessionUsageReader>,
     // Shared immutable row vectors: reuse costs one refcount, not a deep copy of a transcript.
     transcript_cache: Mutex<HashMap<PathBuf, (Revision, Arc<Vec<DevinSessionEntry>>)>>,
+    // Last priced fold, reused while source, window, and pricing snapshot are unchanged.
+    // Repricing every retained call on each refresh dominated scan time on large histories.
+    aggregate_cache: Mutex<Option<CachedAggregate>>,
+    aggregate_cache_hits: AtomicUsize,
+}
+
+struct CachedAggregate {
+    source: CachedSource,
+    since_bits: u64,
+    pricing: Arc<ModelPricing>,
+    scan: LogUsageScan,
+}
+
+enum CachedSource {
+    Db(Arc<Vec<DevinSessionEntry>>),
+    Transcripts(Vec<(PathBuf, Revision)>),
 }
 
 impl DevinTranscriptUsageScanner {
@@ -36,6 +53,8 @@ impl DevinTranscriptUsageScanner {
             fixed: None,
             session_reader: Mutex::new(DevinSessionUsageReader::default()),
             transcript_cache: Mutex::new(HashMap::new()),
+            aggregate_cache: Mutex::new(None),
+            aggregate_cache_hits: AtomicUsize::new(0),
         }
     }
 
@@ -48,6 +67,8 @@ impl DevinTranscriptUsageScanner {
             fixed: Some((transcripts_dir, session_db)),
             session_reader: Mutex::new(DevinSessionUsageReader::new(cache_dir_override)),
             transcript_cache: Mutex::new(HashMap::new()),
+            aggregate_cache: Mutex::new(None),
+            aggregate_cache_hits: AtomicUsize::new(0),
         }
     }
 
@@ -60,6 +81,60 @@ impl DevinTranscriptUsageScanner {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
+        *self
+            .aggregate_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    fn cached_aggregate(
+        &self,
+        source: &CachedSource,
+        since: f64,
+        pricing: &Arc<ModelPricing>,
+    ) -> Option<LogUsageScan> {
+        let cache = self
+            .aggregate_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let cached = cache.as_ref()?;
+        let source_matches = match (&cached.source, source) {
+            (CachedSource::Db(cached_entries), CachedSource::Db(entries)) => {
+                Arc::ptr_eq(cached_entries, entries)
+            }
+            (CachedSource::Transcripts(cached_files), CachedSource::Transcripts(files)) => {
+                cached_files == files
+            }
+            _ => false,
+        };
+        if source_matches
+            && cached.since_bits == since.to_bits()
+            && Arc::ptr_eq(&cached.pricing, pricing)
+        {
+            self.aggregate_cache_hits.fetch_add(1, Ordering::Relaxed);
+            Some(cached.scan.clone())
+        } else {
+            None
+        }
+    }
+
+    fn store_aggregate(
+        &self,
+        source: CachedSource,
+        since: f64,
+        pricing: Arc<ModelPricing>,
+        scan: &LogUsageScan,
+    ) {
+        let mut cache = self
+            .aggregate_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *cache = Some(CachedAggregate {
+            source,
+            since_bits: since.to_bits(),
+            pricing,
+            scan: scan.clone(),
+        });
     }
 
     #[cfg(test)]
@@ -72,6 +147,11 @@ impl DevinTranscriptUsageScanner {
             .unwrap_or_else(|e| e.into_inner())
             .get(path)
             .map(|(_, rows)| rows.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn aggregate_cache_hits_for_test(&self) -> usize {
+        self.aggregate_cache_hits.load(Ordering::Relaxed)
     }
 
     fn locations(&self) -> (PathBuf, Option<PathBuf>) {
@@ -127,7 +207,13 @@ impl DevinTranscriptUsageScanner {
                 if !db_entries.is_empty() {
                     diagnostic_gate::clear(FUTURE_TIMESTAMP_KEY);
                     let pricing = pricing_provider();
-                    return Some(aggregate(&db_entries, since, &pricing));
+                    let source = CachedSource::Db(db_entries.clone());
+                    if let Some(cached) = self.cached_aggregate(&source, since, &pricing) {
+                        return Some(cached);
+                    }
+                    let scan = aggregate(&db_entries, since, &pricing);
+                    self.store_aggregate(source, since, pricing, &scan);
+                    return Some(scan);
                 }
             } else {
                 self.session_reader
@@ -156,6 +242,8 @@ impl DevinTranscriptUsageScanner {
         // Keep only cheap shared references while aggregating. Copying every cached transcript
         // into one flat vector duplicated the whole corpus on each fold and dominated allocation
         // churn on large Devin histories.
+        let fingerprint: Vec<(PathBuf, Revision)> =
+            files.iter().map(|f| (f.path.clone(), f.revision)).collect();
         let mut by_file = Vec::new();
         {
             let mut cache = self
@@ -195,11 +283,17 @@ impl DevinTranscriptUsageScanner {
             return None;
         }
         let pricing = pricing_provider();
+        let source = CachedSource::Transcripts(fingerprint);
+        if let Some(cached) = self.cached_aggregate(&source, since, &pricing) {
+            return Some(cached);
+        }
         let mut accumulator = DailyUsageAccumulator::new();
         for entries in &by_file {
             accumulate(&mut accumulator, entries.iter(), since, &pricing);
         }
-        Some(accumulator.build())
+        let scan = accumulator.build();
+        self.store_aggregate(source, since, pricing, &scan);
+        Some(scan)
     }
 }
 
@@ -388,39 +482,31 @@ fn accumulate<'a>(
             let model = native.canonical_name().to_string();
             let estimate = native.estimate(&entry.tokens, entry.timestamp);
             (model.clone(), model, estimate)
-        } else {
-            match entry.model.to_ascii_lowercase().as_str() {
-                "compactor" => {
-                    let estimate =
-                        super::native_pricing::compactor_estimate(&entry.tokens, entry.timestamp);
-                    (entry.model.clone(), "compactor".to_string(), estimate)
-                }
-                "gemini-4-neon" | "gemini-4-neon-xhigh" => {
-                    let route = "google/gemini-4-neon";
-                    let rates = pricing.open_router.find_exact(route).map(|(_, r)| r);
-                    if rates.is_none() {
-                        let _ = pricing.resolve(route);
-                    }
-                    (
-                        "gemini-4-neon".to_string(),
-                        route.to_string(),
-                        rates.map(|r| r.cost_dollars(&entry.tokens, Some(entry.timestamp), false)),
-                    )
-                }
-                _ => {
-                    let model = entry.model.clone();
-                    let canonical = pricing.canonical_name(&model).unwrap_or_else(|| {
-                        pricing::catalog::normalized_key(&model).to_ascii_lowercase()
-                    });
-                    let estimate = pricing.estimated_cost_dollars(
-                        &model,
-                        &entry.tokens,
-                        Some(entry.timestamp),
-                        false,
-                    );
-                    (model, canonical, estimate)
-                }
+        } else if entry.model.eq_ignore_ascii_case("compactor") {
+            let estimate =
+                super::native_pricing::compactor_estimate(&entry.tokens, entry.timestamp);
+            (entry.model.clone(), "compactor".to_string(), estimate)
+        } else if entry.model.eq_ignore_ascii_case("gemini-4-neon")
+            || entry.model.eq_ignore_ascii_case("gemini-4-neon-xhigh")
+        {
+            let route = "google/gemini-4-neon";
+            let rates = pricing.open_router.find_exact(route).map(|(_, r)| r);
+            if rates.is_none() {
+                let _ = pricing.resolve(route);
             }
+            (
+                "gemini-4-neon".to_string(),
+                route.to_string(),
+                rates.map(|r| r.cost_dollars(&entry.tokens, Some(entry.timestamp), false)),
+            )
+        } else {
+            let model = entry.model.clone();
+            let canonical = pricing
+                .canonical_name(&model)
+                .unwrap_or_else(|| pricing::catalog::normalized_key(&model).to_ascii_lowercase());
+            let estimate =
+                pricing.estimated_cost_dollars(&model, &entry.tokens, Some(entry.timestamp), false);
+            (model, canonical, estimate)
         };
         if estimate.is_none() {
             if model == ModelUsageEntry::UNATTRIBUTED {

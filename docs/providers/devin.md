@@ -27,6 +27,10 @@ exports in `~/.local/share/devin/cli/transcripts` — only sessions launched wit
 neither source has usage, the tiles honestly read "No data" rather than inventing totals, and the
 numbers are not a billing statement.
 
+Within a scan worker, QuotaBar reuses totals while the source data, reporting window,
+and model prices stay the same. When the session database grows, QuotaBar updates the
+saved results and rechecks recent entries for corrections.
+
 Tokens are counted per model call. Reasoning levels for SWE-2, SWE-2 Flash, and SWE-2.1 appear under
 one row per model. SWE-2.1 Ultrafast has its own row and rates. These totals sit under the Devin caret.
 
