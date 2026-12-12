@@ -4,7 +4,7 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::io::{BufRead, Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
@@ -33,10 +33,15 @@ pub fn for_each_line(
     }
 }
 
-/// Newest-N file cap per scan pass (upstream #888 bound for large log trees).
+/// Newest-N file cap per scan pass (upstream #888 bound for large log trees). One file per agent
+/// session or message means an ordinary month can hold thousands.
+#[cfg(not(test))]
+pub const LOG_SCAN_MAX_FILES: usize = 20_000;
+#[cfg(test)]
 pub const LOG_SCAN_MAX_FILES: usize = 500;
-/// Soft byte budget for files considered in one pass (always keeps ≥1 file if any).
-pub const LOG_SCAN_MAX_BYTES: u64 = 256 * 1024 * 1024;
+/// Soft byte budget for files considered in one pass (always keeps ≥1 file if any). Files are
+/// streamed line by line, so this bounds time, not memory.
+pub const LOG_SCAN_MAX_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 pub const USAGE_FILE_CACHE_MAX_FILES: usize = 2 * LOG_SCAN_MAX_FILES;
 
 /// Cap JSON token counts so malformed values cannot wrap `i32` (#1172).
@@ -70,6 +75,7 @@ pub fn cap_log_files_by_mtime<T>(
         return;
     }
     files.sort_by(|a, b| mtime(b).cmp(&mtime(a)).then_with(|| size(b).cmp(&size(a))));
+    let found = files.len();
     if files.len() > LOG_SCAN_MAX_FILES {
         files.truncate(LOG_SCAN_MAX_FILES);
     }
@@ -83,7 +89,34 @@ pub fn cap_log_files_by_mtime<T>(
         bytes = bytes.saturating_add(sz);
         kept.push(file);
     }
+    if kept.len() < found {
+        log::warn!("Usage history is too large to read in full: {} of {found} log files read", kept.len());
+    }
     *files = kept;
+}
+
+/// Calls `file` for every `.jsonl` file under `root`. Linked folders are followed, and each real
+/// folder is read once, so a symlink or Windows junction pointing back up the tree cannot repeat it.
+pub fn walk_jsonl(root: &Path, mut file: impl FnMut(PathBuf, u64, SystemTime)) {
+    let mut seen = HashSet::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        let Ok(real) = std::fs::canonicalize(&dir) else { continue };
+        if !seen.insert(real) {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path.extension().is_some_and(|e| e == "jsonl") {
+                if let Ok(meta) = entry.metadata() {
+                    file(path, meta.len(), meta.modified().unwrap_or(SystemTime::UNIX_EPOCH));
+                }
+            }
+        }
+    }
 }
 
 /// Log once per path per process when a usage file cannot be read (#890).
@@ -466,15 +499,46 @@ mod tests {
     #[test]
     fn caps_newest_files_and_byte_budget() {
         let t0 = SystemTime::UNIX_EPOCH;
-        let mut files: Vec<(SystemTime, u64, u32)> = (0u32..600)
+        let newest = LOG_SCAN_MAX_FILES as u32 + 99;
+        let mut files: Vec<(SystemTime, u64, u32)> = (0u32..=newest)
             .map(|i| (t0 + Duration::from_secs(u64::from(i)), 1024u64, i))
             .collect();
         cap_log_files_by_mtime(&mut files, |f| f.0, |f| f.1);
         assert!(files.len() <= LOG_SCAN_MAX_FILES);
         assert_eq!(files.len(), LOG_SCAN_MAX_FILES);
         // Newest ids survive.
-        assert!(files.iter().any(|f| f.2 == 599));
+        assert!(files.iter().any(|f| f.2 == newest));
         assert!(!files.iter().any(|f| f.2 == 0));
+    }
+
+    #[cfg(unix)]
+    fn link_dir(target: &Path, link: &Path) {
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
+
+    #[cfg(windows)]
+    fn link_dir(target: &Path, link: &Path) {
+        // A junction, because creating a symlink needs extra rights on Windows.
+        let status = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(link).arg(target).status();
+        assert!(status.unwrap().success());
+    }
+
+    #[test]
+    fn linked_folders_are_read_once_and_cannot_loop() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let base = temp.path();
+        let root = base.join("projects");
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::fs::create_dir_all(base.join("elsewhere")).unwrap();
+        std::fs::write(root.join("a").join("one.jsonl"), "1").unwrap();
+        std::fs::write(base.join("elsewhere").join("two.jsonl"), "2").unwrap();
+        link_dir(&root, &root.join("a").join("loop"));
+        link_dir(&base.join("elsewhere"), &root.join("moved"));
+
+        let mut names = Vec::new();
+        walk_jsonl(&root, |path, _, _| names.push(path.file_name().unwrap().to_string_lossy().into_owned()));
+        names.sort();
+        assert_eq!(names, ["one.jsonl", "two.jsonl"]);
     }
 
     #[test]
