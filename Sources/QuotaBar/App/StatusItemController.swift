@@ -15,6 +15,15 @@ import SwiftUI
 final class MenuBarPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    func showDashboard(takesFocus: Bool) {
+        if takesFocus {
+            makeKeyAndOrderFront(nil)
+        } else {
+            orderFrontRegardless()
+        }
+        HoverPopoverController.showPending(in: self)
+    }
 }
 
 /// The single QuotaBar menu-bar entry. Its strip is the aggregate of the currently pinned metrics,
@@ -499,12 +508,10 @@ final class StatusItemController: NSObject {
         // Lay the content out first so the panel opens at the right size (no first-frame flash).
         hostingController.view.layoutSubtreeIfNeeded()
 
+        panel.showDashboard(takesFocus: takesFocus)
         if takesFocus {
-            panel.makeKeyAndOrderFront(nil)
             // Start without a stray focus ring even when Full Keyboard Access is enabled.
             clearStrayFocus()
-        } else {
-            panel.orderFrontRegardless()
         }
         highlight(anchor)
         outsideClickMonitor.start()

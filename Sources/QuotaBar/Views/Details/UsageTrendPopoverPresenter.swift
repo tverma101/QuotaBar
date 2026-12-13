@@ -109,6 +109,7 @@ private struct HoverPopoverPresenter<PopoverContent: View>: NSViewRepresentable 
 @MainActor
 final class HoverPopoverController: NSObject, NSPopoverDelegate {
     private static let live = NSHashTable<HoverPopoverController>.weakObjects()
+    private static let awaitingWindow = NSHashTable<HoverPopoverController>.weakObjects()
 
     var isPresented: Binding<Bool>
     private let makePopover: () -> NSPopover
@@ -132,20 +133,14 @@ final class HoverPopoverController: NSObject, NSPopoverDelegate {
     /// expanded rows, claim banners, pending request IDs — would reopen with its previous values.
     private var presentationGeneration = 0
 
-    /// A presentation requested while the anchor had no visible window. `NSPopover.show` silently
-    /// does nothing when the positioning view's window is ordered out (and throws when it has no
-    /// window at all), and ordering the window front afterwards fires neither `viewDidMoveToWindow`
-    /// nor a guaranteed SwiftUI update — so the request is remembered and retried until it lands or
-    /// is dismissed. Content is optional because an `onWindowChange`-driven `synchronize` can arrive
-    /// before any `update` applied one.
+    /// Keep the latest content until its anchor is in a visible window. AppKit drops `show` for
+    /// an ordered-out window, and ordering it front doesn't move the anchor to a different window.
     private struct PendingPresentation {
-        var content: AnyView? = nil
-        var reduceAnimations = false
-        weak var anchor: NSView? = nil
+        let content: AnyView
+        let reduceAnimations: Bool
+        weak var anchor: NSView?
     }
     private var pendingPresentation: PendingPresentation?
-    private var pendingRetryTask: Task<Void, Never>?
-    private var pendingRetryGeneration = 0
 
     init(isPresented: Binding<Bool>, makePopover: @escaping () -> NSPopover = { NSPopover() }) {
         self.isPresented = isPresented
@@ -178,15 +173,12 @@ final class HoverPopoverController: NSObject, NSPopoverDelegate {
             synchronize(with: anchor)
             return
         }
-        let wasShown = createdPopover?.isShown == true
+        if createdPopover?.isShown == true {
+            apply(content: content, reduceAnimations: reduceAnimations, anchor: anchor)
+            return
+        }
         pendingPresentation = PendingPresentation(content: content, reduceAnimations: reduceAnimations, anchor: anchor)
         synchronize(with: anchor)
-        // Deferred (pending still set: the anchor's window is not visible yet) or a content
-        // refresh while already shown — apply here. A show `synchronize` just performed applied
-        // the pending content itself, so it must not apply twice.
-        if pendingPresentation != nil || wasShown {
-            apply(content: content, reduceAnimations: reduceAnimations, anchor: anchor)
-        }
     }
 
     private func apply(content: AnyView, reduceAnimations: Bool, anchor: NSView) {
@@ -234,66 +226,40 @@ final class HoverPopoverController: NSObject, NSPopoverDelegate {
         }
     }
 
+    /// The panel lays out its dashboard before ordering front. AppKit doesn't reliably send a
+    /// visibility notification for this non-activating window, so the show path resumes requests.
+    static func showPending(in window: NSWindow) {
+        for controller in awaitingWindow.allObjects {
+            guard let anchor = controller.pendingPresentation?.anchor else {
+                controller.clearPendingPresentation()
+                continue
+            }
+            if anchor.window === window { controller.synchronize(with: anchor) }
+        }
+    }
+
     func synchronize(with anchor: NSView) {
         guard isPresented.wrappedValue else {
             clearPendingPresentation()
             if let createdPopover, createdPopover.isShown { createdPopover.performClose(nil) }
             return
         }
-        guard createdPopover?.isShown != true else {
-            clearPendingPresentation()
-            return
-        }
+        guard var pending = pendingPresentation else { return }
         guard let window = anchor.window, window.isVisible else {
-            // Not showable yet: `show` here would be silently dropped (hidden window) or throw
-            // (no window). Remember the request and retry once the window is on screen instead
-            // of losing it until the next SwiftUI update that may never come.
-            var pending = pendingPresentation ?? PendingPresentation()
             pending.anchor = anchor
             pendingPresentation = pending
-            startPendingRetryIfNeeded()
+            Self.awaitingWindow.add(self)
             return
         }
-        if let pending = pendingPresentation {
-            clearPendingPresentation()
-            // Re-apply against the now-visible anchor so the height budget measures the real
-            // screen and position instead of the deferred apply's best guess.
-            if let content = pending.content {
-                apply(content: content, reduceAnimations: pending.reduceAnimations, anchor: anchor)
-            }
-        }
+        clearPendingPresentation()
+        apply(content: pending.content, reduceAnimations: pending.reduceAnimations, anchor: anchor)
         ensurePopover().popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
     }
 
-    /// Retries a deferred presentation until it shows or is dismissed. The first hop runs after
-    /// the synchronous stack that requested the show — the status-item controller mounts the
-    /// dashboard and orders its panel front in the same turn, so the deferred show usually lands
-    /// on that hop; later hops cover windows that become visible on their own schedule. The loop
-    /// reads the current pending anchor each time, so an anchor replacement is picked up, and it
-    /// exits on show, dismiss (binding flips), or dismantle (pending cleared).
-    private func startPendingRetryIfNeeded() {
-        guard pendingRetryTask == nil else { return }
-        pendingRetryGeneration += 1
-        let generation = pendingRetryGeneration
-        pendingRetryTask = Task { [weak self] in
-            while !Task.isCancelled {
-                guard let self, pendingPresentation != nil else { break }
-                if let anchor = pendingPresentation?.anchor {
-                    synchronize(with: anchor)
-                }
-                if pendingPresentation == nil { break }
-                try? await Task.sleep(for: .milliseconds(50))
-            }
-            guard let self, pendingRetryGeneration == generation else { return }
-            pendingRetryTask = nil
-        }
-    }
-
     private func clearPendingPresentation() {
+        guard pendingPresentation != nil else { return }
         pendingPresentation = nil
-        pendingRetryGeneration += 1
-        pendingRetryTask?.cancel()
-        pendingRetryTask = nil
+        Self.awaitingWindow.remove(self)
     }
 
     func dismissWithoutUpdatingBinding() {

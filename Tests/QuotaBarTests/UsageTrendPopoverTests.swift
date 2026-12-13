@@ -27,8 +27,11 @@ final class UsageTrendPopoverTests: XCTestCase {
         }
     }
 
-    private func makeHiddenWindow(anchoring anchor: NSView) -> NSWindow {
-        let window = NSWindow(contentRect: anchor.bounds, styleMask: .borderless, backing: .buffered, defer: true)
+    private func makeHiddenWindow(anchoring anchor: NSView) -> MenuBarPanel {
+        let window = MenuBarPanel(
+            contentRect: anchor.bounds, styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered, defer: true
+        )
         // A programmatically created NSWindow releases itself on close, which over-releases it under
         // ARC and crashes the test's autorelease pool drain.
         window.isReleasedWhenClosed = false
@@ -36,9 +39,9 @@ final class UsageTrendPopoverTests: XCTestCase {
         return window
     }
 
-    private func makeVisibleWindow(anchoring anchor: NSView) -> NSWindow {
+    private func makeVisibleWindow(anchoring anchor: NSView) -> MenuBarPanel {
         let window = makeHiddenWindow(anchoring: anchor)
-        window.orderFrontRegardless()
+        window.showDashboard(takesFocus: false)
         XCTAssertTrue(window.isVisible)
         return window
     }
@@ -56,7 +59,7 @@ final class UsageTrendPopoverTests: XCTestCase {
         // Application-owned dismissal: taps elsewhere in the panel must not tear the popover down.
         XCTAssertEqual(controller.popover.behavior, .applicationDefined)
         let anchor = NSView(frame: NSRect(x: 0, y: 0, width: 120, height: 20))
-        let window = makeHiddenWindow(anchoring: anchor)
+        let window = makeVisibleWindow(anchoring: anchor)
         defer { window.close() }
 
         controller.update(
@@ -72,7 +75,6 @@ final class UsageTrendPopoverTests: XCTestCase {
             anchor: anchor
         )
         XCTAssertTrue(controller.popover.animates, "the standard motion setting keeps the fade")
-        XCTAssertFalse(window.isVisible)
     }
 
     func testClosedPopoverSkipsHiddenContentSizing() {
@@ -127,7 +129,7 @@ final class UsageTrendPopoverTests: XCTestCase {
     /// mounts and lays out its rows before it orders front — must not be dropped: real
     /// `NSPopover.show` silently no-ops there, and ordering the window front afterwards fires
     /// no `viewDidMoveToWindow` and no guaranteed SwiftUI update to retry it.
-    func testShowDeferredUntilAnchorWindowBecomesVisible() async {
+    func testShowDeferredUntilAnchorWindowBecomesVisible() {
         var isPresented = true
         let popover = RecordingPopover()
         let controller = HoverPopoverController(
@@ -148,19 +150,16 @@ final class UsageTrendPopoverTests: XCTestCase {
         )
         XCTAssertEqual(popover.showCount, 0, "no show attempt while the anchor window is hidden")
 
-        // The enclosing dashboard opens. No further update arrives — the retry must land it.
-        window.orderFrontRegardless()
-        await waitUntil({ popover.isShown }, timeout: .seconds(2), "deferred show lands once the window is visible")
+        window.showDashboard(takesFocus: false)
+        XCTAssertTrue(popover.isShown, "showing the dashboard presents the pending popover")
         XCTAssertEqual(popover.showCount, 1)
         XCTAssertEqual(popover.position, anchor.bounds)
         XCTAssertEqual(popover.edge, .minY)
     }
 
-    /// A deferred show must respect dismissal: flipping the binding (the hover coordinator's
-    /// close) or dismantling the anchor (`dismissWithoutUpdatingBinding`, which bypasses the
-    /// binding) cancels the pending request instead of showing it when the window opens.
-    func testDeferredShowDoesNotLandAfterDismiss() async {
-        for dismiss in ["binding", "dismantle"] {
+    /// A deferred show must respect the binding, anchor teardown, and dashboard closing.
+    func testDeferredShowDoesNotLandAfterDismiss() {
+        for dismiss in ["binding", "dismantle", "dismissAll"] {
             var isPresented = true
             let popover = RecordingPopover()
             let controller = HoverPopoverController(
@@ -181,13 +180,12 @@ final class UsageTrendPopoverTests: XCTestCase {
             )
             XCTAssertEqual(popover.showCount, 0, "[\(dismiss)] deferred while hidden")
 
-            if dismiss == "binding" {
-                isPresented = false
-            } else {
-                controller.dismissWithoutUpdatingBinding()
+            switch dismiss {
+            case "binding": isPresented = false
+            case "dismantle": controller.dismissWithoutUpdatingBinding()
+            default: HoverPopoverController.dismissAll()
             }
-            window.orderFrontRegardless()
-            try? await Task.sleep(for: .milliseconds(200))
+            window.showDashboard(takesFocus: false)
             XCTAssertEqual(popover.showCount, 0, "[\(dismiss)] a dismissed pending show never lands")
         }
     }
