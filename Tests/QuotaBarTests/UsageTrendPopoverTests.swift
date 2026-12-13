@@ -10,6 +10,7 @@ final class UsageTrendPopoverTests: XCTestCase {
         private var presented = false
         private(set) var position: NSRect?
         private(set) var edge: NSRectEdge?
+        private(set) var showCount = 0
         private(set) var closeCount = 0
         override var isShown: Bool { presented }
 
@@ -17,6 +18,7 @@ final class UsageTrendPopoverTests: XCTestCase {
             position = positioningRect
             edge = preferredEdge
             presented = true
+            showCount += 1
         }
 
         override func performClose(_ sender: Any?) {
@@ -31,6 +33,13 @@ final class UsageTrendPopoverTests: XCTestCase {
         // ARC and crashes the test's autorelease pool drain.
         window.isReleasedWhenClosed = false
         window.contentView = anchor
+        return window
+    }
+
+    private func makeVisibleWindow(anchoring anchor: NSView) -> NSWindow {
+        let window = makeHiddenWindow(anchoring: anchor)
+        window.orderFrontRegardless()
+        XCTAssertTrue(window.isVisible)
         return window
     }
 
@@ -95,7 +104,7 @@ final class UsageTrendPopoverTests: XCTestCase {
             makePopover: { popover }
         )
         let anchor = NSView(frame: NSRect(x: 0, y: 0, width: 120, height: 20))
-        let window = makeHiddenWindow(anchoring: anchor)
+        let window = makeVisibleWindow(anchoring: anchor)
         defer { window.close() }
 
         controller.update(
@@ -112,6 +121,103 @@ final class UsageTrendPopoverTests: XCTestCase {
 
         XCTAssertEqual(popover.closeCount, 1)
         XCTAssertFalse(popover.isShown)
-        XCTAssertFalse(window.isVisible)
+    }
+
+    /// A show requested while the anchor's window is still ordered out — the dashboard panel
+    /// mounts and lays out its rows before it orders front — must not be dropped: real
+    /// `NSPopover.show` silently no-ops there, and ordering the window front afterwards fires
+    /// no `viewDidMoveToWindow` and no guaranteed SwiftUI update to retry it.
+    func testShowDeferredUntilAnchorWindowBecomesVisible() async {
+        var isPresented = true
+        let popover = RecordingPopover()
+        let controller = HoverPopoverController(
+            isPresented: Binding(
+                get: { isPresented },
+                set: { isPresented = $0 }
+            ),
+            makePopover: { popover }
+        )
+        let anchor = NSView(frame: NSRect(x: 0, y: 0, width: 120, height: 20))
+        let window = makeHiddenWindow(anchoring: anchor)
+        defer { window.close() }
+
+        controller.update(
+            content: AnyView(Text("Detail").frame(width: 100, height: 50)),
+            reduceAnimations: true,
+            anchor: anchor
+        )
+        XCTAssertEqual(popover.showCount, 0, "no show attempt while the anchor window is hidden")
+
+        // The enclosing dashboard opens. No further update arrives — the retry must land it.
+        window.orderFrontRegardless()
+        await waitUntil({ popover.isShown }, timeout: .seconds(2), "deferred show lands once the window is visible")
+        XCTAssertEqual(popover.showCount, 1)
+        XCTAssertEqual(popover.position, anchor.bounds)
+        XCTAssertEqual(popover.edge, .minY)
+    }
+
+    /// A deferred show must respect dismissal: flipping the binding (the hover coordinator's
+    /// close) or dismantling the anchor (`dismissWithoutUpdatingBinding`, which bypasses the
+    /// binding) cancels the pending request instead of showing it when the window opens.
+    func testDeferredShowDoesNotLandAfterDismiss() async {
+        for dismiss in ["binding", "dismantle"] {
+            var isPresented = true
+            let popover = RecordingPopover()
+            let controller = HoverPopoverController(
+                isPresented: Binding(
+                    get: { isPresented },
+                    set: { isPresented = $0 }
+                ),
+                makePopover: { popover }
+            )
+            let anchor = NSView(frame: NSRect(x: 0, y: 0, width: 120, height: 20))
+            let window = makeHiddenWindow(anchoring: anchor)
+            defer { window.close() }
+
+            controller.update(
+                content: AnyView(Text("Detail").frame(width: 100, height: 50)),
+                reduceAnimations: true,
+                anchor: anchor
+            )
+            XCTAssertEqual(popover.showCount, 0, "[\(dismiss)] deferred while hidden")
+
+            if dismiss == "binding" {
+                isPresented = false
+            } else {
+                controller.dismissWithoutUpdatingBinding()
+            }
+            window.orderFrontRegardless()
+            try? await Task.sleep(for: .milliseconds(200))
+            XCTAssertEqual(popover.showCount, 0, "[\(dismiss)] a dismissed pending show never lands")
+        }
+    }
+
+    /// A windowless anchor (the representable's first pass, before SwiftUI inserts it) must
+    /// defer without calling `show` — AppKit throws for a windowless positioning view — and
+    /// the pending content applies once the anchor lands in a visible window.
+    func testWindowlessAnchorDefersUntilItLandsInAVisibleWindow() {
+        var isPresented = true
+        let popover = RecordingPopover()
+        let controller = HoverPopoverController(
+            isPresented: Binding(
+                get: { isPresented },
+                set: { isPresented = $0 }
+            ),
+            makePopover: { popover }
+        )
+        let anchor = NSView(frame: NSRect(x: 0, y: 0, width: 120, height: 20))
+
+        controller.update(
+            content: AnyView(Text("Detail").frame(width: 100, height: 50)),
+            reduceAnimations: true,
+            anchor: anchor
+        )
+        XCTAssertEqual(popover.showCount, 0, "no show attempt without a window")
+
+        let window = makeVisibleWindow(anchoring: anchor)
+        defer { window.close() }
+        controller.synchronize(with: anchor)
+        XCTAssertTrue(popover.isShown, "the pending show applies once the anchor is in a visible window")
+        XCTAssertEqual(popover.position, anchor.bounds)
     }
 }
