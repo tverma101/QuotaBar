@@ -16,20 +16,21 @@ When Devin reports your plan name, QuotaBar shows it beside the provider name.
 
 ## Token usage comes from local sessions
 
-Devin's quota API reports percentages, not tokens. Token usage is read from the Devin CLI's local
-session database (`~/.local/share/devin/cli/sessions.db`), which records every model call — so
-ordinary `devin` sessions count without any export flag. The CLI writes a fresh row as a response
-streams; QuotaBar counts each call once.
+Token usage comes from the Devin CLI's local session database (`~/.local/share/devin/cli/sessions.db`)
+and per-session `log.jsonl` files. Ordinary Devin sessions count without an export flag. QuotaBar
+counts each measured request once, including requests recorded in both formats. See the
+[Windows Devin guide](../../windows/docs/providers/devin.md) for Windows paths.
 
-When the database is missing or holds no metered calls, QuotaBar falls back to the ATIF transcript
-exports in `~/.local/share/devin/cli/transcripts` — only sessions launched with `devin --export`
-(or run through Devin Desktop) leave one there. The two sources are never added together. When
-neither source has usage, the tiles honestly read "No data" rather than inventing totals, and the
-numbers are not a billing statement.
+When the session sources hold no measured calls, QuotaBar uses the ATIF transcript exports in
+`~/.local/share/devin/cli/transcripts`. Sessions launched with `devin --export` or run through
+Devin Desktop can leave an export there. The tiles show "No data" when the local sources have no usage.
 
 Within a scan worker, QuotaBar reuses totals while the source data, reporting window,
 and model prices stay the same. When the session database grows, QuotaBar updates the
 saved results and rechecks recent entries for corrections.
+In automatic history mode, changes to the session database or its SQLite write-ahead log
+can refresh Devin's token history between regular sweeps. These local refreshes run at
+most once every 15 minutes and reuse the existing quota figures.
 
 Tokens are counted per model call. Reasoning levels for SWE-2, SWE-2 Flash, and SWE-2.1 appear under
 one row per model. SWE-2.1 Ultrafast has its own row and rates. These totals sit under the Devin caret.

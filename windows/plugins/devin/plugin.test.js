@@ -72,6 +72,37 @@ describe("devin plugin", () => {
     vi.resetModules()
   })
 
+  it("shows local token history when signed out and ingests days outside the card window", async () => {
+    const ctx = makeCtx()
+    ctx.nowIso = new Date(2026, 11, 13, 12).toISOString()
+    const daily = [
+      { date: "2026-12-13", totalTokens: 135 },
+      { date: "2026-12-12", totalTokens: 62 },
+      { date: "2026-11-14", totalTokens: 10 },
+      { date: "2026-11-13", totalTokens: 25 },
+    ]
+    ctx.host.devin = { history: vi.fn(() => JSON.stringify(daily)) }
+    const { lines } = (await loadPlugin()).probe(ctx)
+    expect(lines.find(line => line.label === "Status").text).toMatch(/devin auth login/)
+    expect(lines.find(line => line.label === "Usage Trend").points.map(point => point.value)).toEqual([10, 62, 135])
+    expect(lines.filter(line => line.type === "text").map(line => [line.label, line.value])).toEqual([
+      ["Today", "135 tokens"], ["Yesterday", "62 tokens"], ["Last 30 Days", "207 tokens"],
+    ])
+    expect(ctx.host.usageDaily.ingest).toHaveBeenCalledWith({ displayName: "Devin", daily })
+    expect(ctx.host.http.request).not.toHaveBeenCalled()
+  })
+
+  it("keeps successful quota meters and avoids ingesting an unreadable history", async () => {
+    const ctx = makeCtx()
+    ctx.host.devin = { history: () => "null" }
+    ctx.host.fs.writeText(CREDENTIALS_PATH, makeCredentialsToml())
+    ctx.host.http.request.mockReturnValue({ status: 200, bodyText: JSON.stringify(makeQuotaResponse()) })
+    const { lines } = (await loadPlugin()).probe(ctx)
+    expect(lines).toContainEqual(expect.objectContaining({ label: "Weekly quota", used: 60 }))
+    expect(lines).toContainEqual(expect.objectContaining({ label: "History", text: "Couldn't Read Local Devin Sessions" }))
+    expect(ctx.host.usageDaily.ingest).not.toHaveBeenCalled()
+  })
+
   it("loads CLI credentials first and renders quota lines", async () => {
     const ctx = makeCtx()
     ctx.host.fs.writeText(CREDENTIALS_PATH, makeCredentialsToml())

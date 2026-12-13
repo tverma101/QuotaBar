@@ -360,7 +360,7 @@
     return false
   }
 
-  function probe(ctx) {
+  function probeQuota(ctx) {
     var sawApiKey = false
     var sawAuthFailure = false
     var attempts = []
@@ -391,6 +391,66 @@
     if (sawAuthFailure) throw LOGIN_HINT
     if (sawApiKey) throw QUOTA_HINT
     throw LOGIN_HINT
+  }
+
+  function localDay(date) {
+    return [date.getFullYear(), date.getMonth() + 1, date.getDate()]
+      .map(value => String(value).padStart(2, "0")).join("-")
+  }
+
+  function appendHistory(ctx, output, daily) {
+    const today = new Date(ctx.nowIso || Date.now())
+    const yesterday = new Date(today)
+    const cutoff = new Date(today)
+    yesterday.setDate(today.getDate() - 1)
+    cutoff.setDate(today.getDate() - 29)
+    const todayKey = localDay(today)
+    const yesterdayKey = localDay(yesterday)
+    const cutoffKey = localDay(cutoff)
+    const days = daily.filter(day => day.date <= todayKey)
+    if (!days.length) return
+    ctx.host.usageDaily.ingest({ displayName: "Devin", daily: days })
+    const recent = days.filter(day => day.date >= cutoffKey)
+      .sort((a, b) => a.date.localeCompare(b.date))
+    if (!recent.length) return
+
+    const tokensLabel = count => count.toLocaleString() + " tokens"
+    output.lines.push(ctx.line.barChart({
+      label: "Usage Trend",
+      note: "From Local Devin Sessions",
+      points: recent.map(day => ({
+        label: Number(day.date.slice(5, 7)) + "/" + Number(day.date.slice(8)),
+        value: day.totalTokens,
+        valueLabel: tokensLabel(day.totalTokens),
+      })),
+    }))
+    for (const [label, rows] of [
+      ["Today", recent.filter(day => day.date === todayKey)],
+      ["Yesterday", recent.filter(day => day.date === yesterdayKey)],
+      ["Last 30 Days", recent],
+    ]) {
+      const tokens = rows.reduce((total, day) => total + day.totalTokens, 0)
+      output.lines.push(ctx.line.text({ label, value: tokensLabel(tokens) }))
+    }
+  }
+
+  function probe(ctx) {
+    // The host only exposes machine-local history on the base Devin card.
+    const daily = ctx.host.devin ? ctx.util.tryParseJson(ctx.host.devin.history()) : []
+    let output
+    try {
+      output = probeQuota(ctx)
+    } catch (error) {
+      if (!daily?.length) throw error
+      ctx.host.log.warn("Devin quota refresh failed while local usage was available")
+      output = { plan: null, lines: [ctx.line.badge({ label: "Status", text: String(error), color: "#d69b43" })] }
+    }
+    if (Array.isArray(daily)) {
+      appendHistory(ctx, output, daily)
+    } else {
+      output.lines.push(ctx.line.badge({ label: "History", text: "Couldn't Read Local Devin Sessions", color: "#d69b43" }))
+    }
+    return output
   }
 
   globalThis.__openusage_plugin = { id: "devin", probe: probe }

@@ -2,20 +2,21 @@
 
 use super::auth::ID;
 use super::native_pricing::DevinNativePricing;
+use super::session_logs::SessionLogs;
 use super::sessions::{DevinSessionEntry, DevinSessionUsageReader};
+pub use super::transcript_file::{parse_bytes, parse_file};
 use crate::accounting::{day_key, DailyUsageAccumulator, LogUsageScan, RowOptions};
 use crate::context::CancelToken;
 use crate::host::diagnostic_gate;
 use crate::model::ModelUsageEntry;
 use crate::paths;
-use crate::pricing::{self, ModelPricing, TokenBreakdown};
+use crate::pricing::{self, ModelPricing};
 use crate::providers::claude::util::since_date;
 use crate::qlog;
 use crate::scan::discover::{DiscoveredFile, Revision};
 use crate::scan::incremental::FUTURE_TOLERANCE_SECONDS;
-use crate::time;
-use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -27,6 +28,7 @@ const SESSION_DB_KEY: &str = "devin.sessions.read";
 pub struct DevinTranscriptUsageScanner {
     fixed: Option<(PathBuf, Option<PathBuf>)>,
     session_reader: Mutex<DevinSessionUsageReader>,
+    session_logs: Mutex<SessionLogs>,
     // Shared immutable row vectors: reuse costs one refcount, not a deep copy of a transcript.
     transcript_cache: Mutex<HashMap<PathBuf, (Revision, Arc<Vec<DevinSessionEntry>>)>>,
     // Last priced fold, reused while source, window, and pricing snapshot are unchanged.
@@ -43,7 +45,7 @@ struct CachedAggregate {
 }
 
 enum CachedSource {
-    Db(Arc<Vec<DevinSessionEntry>>),
+    Sessions(Arc<Vec<DevinSessionEntry>>, Arc<Vec<DevinSessionEntry>>),
     Transcripts(Vec<(PathBuf, Revision)>),
 }
 
@@ -52,6 +54,7 @@ impl DevinTranscriptUsageScanner {
         DevinTranscriptUsageScanner {
             fixed: None,
             session_reader: Mutex::new(DevinSessionUsageReader::default()),
+            session_logs: Mutex::default(),
             transcript_cache: Mutex::new(HashMap::new()),
             aggregate_cache: Mutex::new(None),
             aggregate_cache_hits: AtomicUsize::new(0),
@@ -66,6 +69,7 @@ impl DevinTranscriptUsageScanner {
         DevinTranscriptUsageScanner {
             fixed: Some((transcripts_dir, session_db)),
             session_reader: Mutex::new(DevinSessionUsageReader::new(cache_dir_override)),
+            session_logs: Mutex::default(),
             transcript_cache: Mutex::new(HashMap::new()),
             aggregate_cache: Mutex::new(None),
             aggregate_cache_hits: AtomicUsize::new(0),
@@ -77,6 +81,7 @@ impl DevinTranscriptUsageScanner {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
+        *self.session_logs.lock().unwrap_or_else(|e| e.into_inner()) = SessionLogs::default();
         self.transcript_cache
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -99,8 +104,9 @@ impl DevinTranscriptUsageScanner {
             .unwrap_or_else(|e| e.into_inner());
         let cached = cache.as_ref()?;
         let source_matches = match (&cached.source, source) {
-            (CachedSource::Db(cached_entries), CachedSource::Db(entries)) => {
-                Arc::ptr_eq(cached_entries, entries)
+            (CachedSource::Sessions(cached_db, cached_logs), CachedSource::Sessions(db, logs)) => {
+                (Arc::ptr_eq(cached_db, db) || (cached_db.is_empty() && db.is_empty()))
+                    && Arc::ptr_eq(cached_logs, logs)
             }
             (CachedSource::Transcripts(cached_files), CachedSource::Transcripts(files)) => {
                 cached_files == files
@@ -171,15 +177,27 @@ impl DevinTranscriptUsageScanner {
         pricing_provider: &dyn Fn() -> Arc<ModelPricing>,
         cancel: &CancelToken,
     ) -> Option<LogUsageScan> {
+        self.scan_checked(days_back, now, pricing_provider, cancel)
+            .ok()
+            .flatten()
+    }
+
+    pub fn scan_checked(
+        &self,
+        days_back: usize,
+        now: f64,
+        pricing_provider: &dyn Fn() -> Arc<ModelPricing>,
+        cancel: &CancelToken,
+    ) -> io::Result<Option<LogUsageScan>> {
         if cancel.is_cancelled() {
-            return None;
+            return Err(io::ErrorKind::Interrupted.into());
         }
         let since = since_date(days_back, now);
         let max_ts = now + FUTURE_TOLERANCE_SECONDS;
         let (transcripts_dir, session_db) = self.locations();
 
-        if let Some(db_path) = session_db {
-            if db_path.exists() {
+        let db_entries = if let Some(db_path) = session_db {
+            if db_path.try_exists()? {
                 let db_entries = match self
                     .session_reader
                     .lock()
@@ -194,33 +212,77 @@ impl DevinTranscriptUsageScanner {
                         diagnostic_gate::log_once(SESSION_DB_KEY, || {
                             qlog!(Warn, crate::host::plugin_tag(ID), "session database usage could not be read; preserving last-good history: {err}");
                         });
-                        return None;
+                        return Err(io::Error::other(err));
                     }
                 };
                 if cancel.is_cancelled() {
-                    return None;
+                    return Err(io::ErrorKind::Interrupted.into());
                 }
-                if db_entries.iter().any(|e| e.timestamp > max_ts) {
-                    log_future_timestamp();
-                    return None;
-                }
-                if !db_entries.is_empty() {
-                    diagnostic_gate::clear(FUTURE_TIMESTAMP_KEY);
-                    let pricing = pricing_provider();
-                    let source = CachedSource::Db(db_entries.clone());
-                    if let Some(cached) = self.cached_aggregate(&source, since, &pricing) {
-                        return Some(cached);
-                    }
-                    let scan = aggregate(&db_entries, since, &pricing);
-                    self.store_aggregate(source, since, pricing, &scan);
-                    return Some(scan);
-                }
+                db_entries
             } else {
                 self.session_reader
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .clear();
+                Arc::default()
             }
+        } else {
+            Arc::default()
+        };
+
+        let logs = match transcripts_dir.parent() {
+            Some(parent) => self
+                .session_logs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .scan(&parent.join("sessions"), cancel),
+            None => Ok(Arc::default()),
+        }
+        .map_err(|error| {
+            if error.kind() != io::ErrorKind::Interrupted {
+                diagnostic_gate::log_once("devin.session-logs.read", || {
+                    qlog!(
+                        Warn,
+                        crate::host::plugin_tag(ID),
+                        "session logs could not be read; preserving last-good history"
+                    );
+                });
+            }
+            error
+        })?;
+        diagnostic_gate::clear("devin.session-logs.read");
+        if !db_entries.is_empty() || !logs.is_empty() {
+            if db_entries
+                .iter()
+                .chain(logs.iter())
+                .any(|entry| entry.timestamp > max_ts)
+            {
+                log_future_timestamp();
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            diagnostic_gate::clear(FUTURE_TIMESTAMP_KEY);
+            let pricing = pricing_provider();
+            let source = CachedSource::Sessions(db_entries.clone(), logs.clone());
+            if let Some(cached) = self.cached_aggregate(&source, since, &pricing) {
+                return Ok(Some(cached));
+            }
+            let log_requests: HashSet<_> = logs
+                .iter()
+                .filter_map(|e| e.request_id.as_deref())
+                .collect();
+            let entries = db_entries
+                .iter()
+                .filter(|e| {
+                    e.request_id
+                        .as_deref()
+                        .is_none_or(|id| !log_requests.contains(id))
+                })
+                .chain(logs.iter());
+            let mut accumulator = DailyUsageAccumulator::new();
+            accumulate(&mut accumulator, entries, since, &pricing);
+            let scan = accumulator.build();
+            self.store_aggregate(source, since, pricing, &scan);
+            return Ok(Some(scan));
         }
 
         let files = match discover_transcripts(&transcripts_dir) {
@@ -232,11 +294,11 @@ impl DevinTranscriptUsageScanner {
                 diagnostic_gate::log_once(ENUMERATION_KEY, || {
                     qlog!(Warn, crate::host::plugin_tag(ID), "transcript files could not be completely enumerated; preserving last-good history: {err}");
                 });
-                return None;
+                return Err(err);
             }
         };
         if files.is_empty() {
-            return None;
+            return Ok(None);
         }
 
         // Keep only cheap shared references while aggregating. Copying every cached transcript
@@ -252,18 +314,18 @@ impl DevinTranscriptUsageScanner {
                 .unwrap_or_else(|e| e.into_inner());
             for file in files {
                 if cancel.is_cancelled() {
-                    return None;
+                    return Err(io::ErrorKind::Interrupted.into());
                 }
                 let entries = if let Some((rev, cached)) = cache.get(&file.path) {
                     if *rev == file.revision {
                         cached.clone()
                     } else {
-                        let shared = Arc::new(parse_file(&file.path)?);
+                        let shared = read_transcript(&file.path)?;
                         cache.insert(file.path.clone(), (file.revision, shared.clone()));
                         shared
                     }
                 } else {
-                    let shared = Arc::new(parse_file(&file.path)?);
+                    let shared = read_transcript(&file.path)?;
                     cache.insert(file.path.clone(), (file.revision, shared.clone()));
                     shared
                 };
@@ -276,16 +338,16 @@ impl DevinTranscriptUsageScanner {
             .any(|e| e.timestamp > max_ts)
         {
             log_future_timestamp();
-            return None;
+            return Err(io::ErrorKind::InvalidData.into());
         }
         diagnostic_gate::clear(FUTURE_TIMESTAMP_KEY);
         if cancel.is_cancelled() {
-            return None;
+            return Err(io::ErrorKind::Interrupted.into());
         }
         let pricing = pricing_provider();
         let source = CachedSource::Transcripts(fingerprint);
         if let Some(cached) = self.cached_aggregate(&source, since, &pricing) {
-            return Some(cached);
+            return Ok(Some(cached));
         }
         let mut accumulator = DailyUsageAccumulator::new();
         for entries in &by_file {
@@ -293,8 +355,21 @@ impl DevinTranscriptUsageScanner {
         }
         let scan = accumulator.build();
         self.store_aggregate(source, since, pricing, &scan);
-        Some(scan)
+        Ok(Some(scan))
     }
+}
+
+fn read_transcript(path: &Path) -> io::Result<Arc<Vec<DevinSessionEntry>>> {
+    parse_file(path).map(Arc::new).ok_or_else(|| {
+        diagnostic_gate::log_once("devin.transcripts.read", || {
+            qlog!(
+                Warn,
+                crate::host::plugin_tag(ID),
+                "transcript could not be read; preserving last-good history"
+            );
+        });
+        io::ErrorKind::InvalidData.into()
+    })
 }
 
 fn log_future_timestamp() {
@@ -332,124 +407,6 @@ fn discover_transcripts(dir: &Path) -> std::io::Result<Vec<DiscoveredFile>> {
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(files)
-}
-
-pub fn parse_file(path: &Path) -> Option<Vec<DevinSessionEntry>> {
-    let data = std::fs::read(path).ok()?;
-    parse_bytes(&data)
-}
-
-pub fn parse_bytes(data: &[u8]) -> Option<Vec<DevinSessionEntry>> {
-    let Value::Object(root) = serde_json::from_slice::<Value>(data).ok()? else {
-        return None;
-    };
-    let steps = root.get("steps")?.as_array()?;
-    let session_model = root
-        .get("agent")
-        .and_then(Value::as_object)
-        .and_then(|a| a.get("model_name"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("")
-        .to_string();
-
-    let mut out = Vec::new();
-    for step in steps {
-        let obj = step.as_object()?;
-        let Some(metrics) = obj.get("metrics").and_then(Value::as_object) else {
-            if obj.contains_key("metrics") && !obj["metrics"].is_null() {
-                return None;
-            }
-            continue;
-        };
-        let prompt = optional_count(metrics.get("prompt_tokens"))?;
-        let completion = optional_count(metrics.get("completion_tokens"))?;
-        let cached = optional_count(metrics.get("cached_tokens"))?;
-        let (Some(prompt_val), completion_val, cached_val) =
-            (prompt, completion.unwrap_or(0), cached.unwrap_or(0))
-        else {
-            if completion.is_none() && cached.is_none() {
-                continue;
-            }
-            if cached.unwrap_or(0) > 0 {
-                return None;
-            }
-            // completion present without prompt
-            let timestamp = parse_step_timestamp(obj.get("timestamp"))?;
-            let model = step_model_name(obj.get("model_name"), &session_model);
-            let tokens = TokenBreakdown {
-                input: 0,
-                cache_write_5m: 0,
-                cache_write_1h: 0,
-                cache_read: 0,
-                output: completion.unwrap_or(0),
-                is_fast: false,
-            };
-            if tokens.total_tokens() > 0 {
-                out.push(DevinSessionEntry {
-                    timestamp,
-                    model,
-                    tokens,
-                });
-            }
-            continue;
-        };
-        if cached_val > prompt_val {
-            return None;
-        }
-        let timestamp = parse_step_timestamp(obj.get("timestamp"))?;
-        let model = step_model_name(obj.get("model_name"), &session_model);
-        let tokens = TokenBreakdown {
-            input: prompt_val - cached_val,
-            cache_write_5m: 0,
-            cache_write_1h: 0,
-            cache_read: cached_val,
-            output: completion_val,
-            is_fast: false,
-        };
-        if tokens.total_tokens() > 0 {
-            out.push(DevinSessionEntry {
-                timestamp,
-                model,
-                tokens,
-            });
-        }
-    }
-    Some(out)
-}
-
-fn optional_count(val: Option<&Value>) -> Option<Option<i64>> {
-    match val {
-        None | Some(Value::Null) => Some(None),
-        Some(Value::Bool(_)) => None,
-        Some(Value::Number(n)) => {
-            if let Some(i) = n.as_i64() {
-                (0..=1_000_000_000_000_000).contains(&i).then_some(Some(i))
-            } else {
-                let f = n.as_f64()?;
-                (f.is_finite() && f >= 0.0 && f <= 1e15 && f.trunc() == f).then_some(Some(f as i64))
-            }
-        }
-        _ => None,
-    }
-}
-
-fn parse_step_timestamp(val: Option<&Value>) -> Option<f64> {
-    let raw = val.and_then(Value::as_str)?;
-    time::parse_iso8601(raw)
-}
-
-fn step_model_name(val: Option<&Value>, fallback: &str) -> String {
-    let raw = val
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let chosen = raw.unwrap_or(fallback).trim();
-    if chosen.is_empty() {
-        ModelUsageEntry::UNATTRIBUTED.to_string()
-    } else {
-        chosen.to_string()
-    }
 }
 
 pub fn aggregate(

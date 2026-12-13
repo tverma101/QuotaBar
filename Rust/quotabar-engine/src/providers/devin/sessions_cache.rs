@@ -107,10 +107,10 @@ fn to_stored_stamp(rev: Revision) -> StoredStamp {
 }
 
 pub(super) fn sorted_entries(winners: &HashMap<String, StoredWinner>) -> Vec<DevinSessionEntry> {
-    let mut vals: Vec<&StoredWinner> = winners.values().collect();
-    vals.sort_by_key(|w| w.row_id);
+    let mut vals: Vec<_> = winners.iter().collect();
+    vals.sort_by_key(|(_, w)| w.row_id);
     vals.into_iter()
-        .filter_map(|w| {
+        .filter_map(|(key, w)| {
             let tokens = TokenBreakdown {
                 input: w.input,
                 cache_write_5m: w.cache_write_5m,
@@ -123,6 +123,7 @@ pub(super) fn sorted_entries(winners: &HashMap<String, StoredWinner>) -> Vec<Dev
                 timestamp: w.timestamp,
                 model: w.model.clone(),
                 tokens,
+                request_id: key.strip_prefix("r:").map(str::to_owned),
             })
         })
         .collect()

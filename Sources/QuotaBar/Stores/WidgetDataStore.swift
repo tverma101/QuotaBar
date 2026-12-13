@@ -506,10 +506,13 @@ final class WidgetDataStore {
     /// The first launch with accounting admission control can infer a recent pass from local
     /// cached history. Peer history and meter-only refreshes do not seed the budget.
     var latestLocalHistoryRefreshAt: Date? {
-        localSnapshots.values.compactMap { snapshot in
-            guard snapshot.usageHistory != nil, isProviderEnabled(snapshot.providerID) else { return nil }
-            return snapshot.historyRefreshedAt ?? snapshot.refreshedAt
-        }.max()
+        localSnapshots.keys.compactMap(localHistoryRefreshAt(for:)).max()
+    }
+
+    func localHistoryRefreshAt(for providerID: String) -> Date? {
+        guard let snapshot = localSnapshots[providerID], snapshot.usageHistory != nil,
+              isProviderEnabled(providerID) else { return nil }
+        return snapshot.historyRefreshedAt ?? snapshot.refreshedAt
     }
 
     var enabledHistoryScanProviderIDs: Set<String> {

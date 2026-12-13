@@ -853,6 +853,26 @@ pub(crate) fn inject_host_api_with_deadline<'js>(
         })?)?;
         host.set("zcode", zcode)?;
     }
+    // Devin sessions are machine-local. Only the base card owns them, so additional
+    // credential cards cannot count the same tokens again.
+    if base_plugin_id == "devin" && instance_id == base_plugin_id {
+        let devin = Object::new(ctx.clone())?;
+        let cache_dir = plugin_data_dir.join("devin-session-usage");
+        devin.set("history", Function::new(ctx.clone(), move || {
+            let cancel = deadline.expires_at.map_or_else(
+                quotabar_engine::context::CancelToken::new,
+                quotabar_engine::context::CancelToken::with_deadline,
+            );
+            match crate::devin_history::scan(&cache_dir, &cancel) {
+                Ok(rows) => serde_json::to_string(&rows).expect("Devin history contains only token counts"),
+                Err(_) => {
+                    log::warn!("[plugin:devin] Local session history could not be read");
+                    "null".to_string()
+                }
+            }
+        })?)?;
+        host.set("devin", devin)?;
+    }
     inject_cursor_usage_export(ctx, &host, account, deadline)?;
     inject_fireworks(ctx, &host, base_plugin_id)?;
 
