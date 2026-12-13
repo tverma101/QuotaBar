@@ -138,6 +138,90 @@ final class LayoutBootstrapTests: XCTestCase {
         XCTAssertFalse(reloaded.shouldPersistPins, "an explicit unpin of a seeded default must stay removed")
     }
 
+    func testPreviouslyOfferedFamilyDefaultDoesNotOverrideAnAccountUnpin() {
+        let (persistence, _) = makePersistence("AccountDefaultOptOut")
+        let registry = accountRegistry(providerIDs: ["codex", "codex@abc12345"])
+        persistence.savePlaced([PlacedWidget(descriptorID: "codex.session")])
+        persistence.savePins(["codex.session"])
+        persistence.saveSeededAccountPins(["codex@abc12345.session"])
+
+        let state = LayoutBootstrap.load(registry: registry, persistence: persistence, defaults: LayoutDefaultSet(
+            metricIDs: ["codex.session", "codex@abc12345.session"],
+            migrationBaselineMetricIDs: ["codex.session"],
+            pinnedMetricIDs: ["codex.session", "codex@abc12345.session"],
+            migrationBaselinePinnedMetricIDs: ["codex.session"],
+            expandedMetricIDs: []
+        ))
+
+        XCTAssertEqual(state.pinnedMetricIDs, ["codex.session"])
+        XCTAssertFalse(state.shouldPersistPins)
+        XCTAssertEqual(state.seededDefaultPinsToPersist, ["codex.session", "codex@abc12345.session"])
+    }
+
+    func testNewDefaultPinKeepsBothSavedPinsAndDoesNotTakeALaterFreedSlot() {
+        let (persistence, _) = makePersistence("DefaultPinCap")
+        let registry = accountRegistry(providerIDs: ["codex"], metricNames: ["session", "weekly", "new"])
+        persistence.savePlaced([PlacedWidget(descriptorID: "codex.session")])
+        let savedPins: Set<String> = ["codex.session", "codex.weekly"]
+        persistence.savePins(savedPins)
+        let defaults = LayoutDefaultSet(
+            metricIDs: ["codex.session", "codex.weekly", "codex.new"],
+            migrationBaselineMetricIDs: ["codex.session", "codex.weekly"],
+            pinnedMetricIDs: ["codex.session", "codex.new"],
+            migrationBaselinePinnedMetricIDs: ["codex.session", "codex.weekly"],
+            expandedMetricIDs: []
+        )
+
+        let state = LayoutBootstrap.load(registry: registry, persistence: persistence, defaults: defaults)
+        XCTAssertEqual(state.pinnedMetricIDs, savedPins)
+        XCTAssertFalse(state.shouldPersistPins)
+        XCTAssertEqual(state.seededDefaultPinsToPersist, savedPins.union(["codex.new"]))
+
+        persistence.saveSeededDefaultPins(state.seededDefaultPinsToPersist ?? [])
+        persistence.savePins(["codex.session"])
+        let reloaded = LayoutBootstrap.load(registry: registry, persistence: persistence, defaults: defaults)
+        XCTAssertEqual(reloaded.pinnedMetricIDs, ["codex.session"])
+    }
+
+    func testAccountInheritanceKeepsSavedPinsAtTheCap() {
+        let (persistence, _) = makePersistence("AccountPinCap")
+        let registry = accountRegistry(
+            providerIDs: ["codex", "codex@abc12345"], metricNames: ["session", "weekly", "custom"]
+        )
+        let savedPins: Set<String> = ["codex.session", "codex@abc12345.weekly", "codex@abc12345.custom"]
+        persistence.savePins(savedPins)
+
+        let state = LayoutBootstrap.load(registry: registry, persistence: persistence, defaults: makeDefaultSet())
+
+        XCTAssertEqual(state.pinnedMetricIDs, savedPins)
+        XCTAssertFalse(state.shouldPersistPins)
+        XCTAssertTrue(state.seededAccountPinsToPersist?.contains("codex@abc12345.session") == true)
+    }
+
+    func testAccountUnpinSurvivesAnotherAccountBeingDiscoveredWhileItIsUnavailable() {
+        let (persistence, _) = makePersistence("UnavailableAccountPin")
+        let returningPin = "codex@abc12345.session"
+        let newPin = "codex@def67890.session"
+        persistence.savePins(["codex.session"])
+        persistence.saveSeededAccountPins([returningPin])
+
+        let state = LayoutBootstrap.load(
+            registry: accountRegistry(providerIDs: ["codex", "codex@def67890"]),
+            persistence: persistence,
+            defaults: makeDefaultSet()
+        )
+        XCTAssertEqual(state.seededAccountPinsToPersist, [returningPin, newPin])
+        persistence.saveSeededAccountPins(state.seededAccountPinsToPersist ?? [])
+        persistence.savePins(state.pinnedMetricIDs)
+
+        let reloaded = LayoutBootstrap.load(
+            registry: accountRegistry(providerIDs: ["codex", "codex@abc12345", "codex@def67890"]),
+            persistence: persistence,
+            defaults: makeDefaultSet()
+        )
+        XCTAssertEqual(reloaded.pinnedMetricIDs, ["codex.session", newPin])
+    }
+
     func testBaselineDefaultPinsAreNotReSeededOverUserUnpins() {
         let (persistence, _) = makePersistence("DefaultPinBaseline")
         persistence.savePlaced([PlacedWidget(descriptorID: "claude.session")])
@@ -172,26 +256,29 @@ final class LayoutBootstrapTests: XCTestCase {
         let suite = "OpenUsageTests.LayoutBootstrap.\(name).\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defaults.removePersistentDomain(forName: suite)
+        addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
         return (LayoutPersistence(defaults: defaults, storageKey: "layout"), defaults)
     }
 
-    private func accountRegistry(providerIDs: [String]) -> WidgetRegistry {
+    private func accountRegistry(providerIDs: [String], metricNames: [String] = ["session"]) -> WidgetRegistry {
         let providers = providerIDs.map {
             Provider(id: $0, displayName: $0, icon: .providerMark("codex"))
         }
-        let descriptors = providers.map { provider in
-            WidgetDescriptor(
-                id: "\(provider.id).session",
-                providerID: provider.id,
-                metricLabel: "Session",
-                sample: WidgetData(
-                    title: "Session",
-                    icon: provider.icon,
-                    kind: .percent,
-                    used: 50,
-                    limit: 100
+        let descriptors = providers.flatMap { provider in
+            metricNames.map { name in
+                WidgetDescriptor(
+                    id: "\(provider.id).\(name)",
+                    providerID: provider.id,
+                    metricLabel: name,
+                    sample: WidgetData(
+                        title: name,
+                        icon: provider.icon,
+                        kind: .percent,
+                        used: 50,
+                        limit: 100
+                    )
                 )
-            )
+            }
         }
         return WidgetRegistry(providers: providers, descriptors: descriptors)
     }

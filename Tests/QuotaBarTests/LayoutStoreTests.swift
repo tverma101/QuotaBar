@@ -1670,6 +1670,35 @@ extension LayoutStoreTests {
         )
     }
 
+    func testLeavingCustomizeDetailClosesInterruptedDragAndPreservesUndo() {
+        let store = makeStore("CoalescedDetailBack")
+        store.screen = .customize
+        store.customizeProviderID = "claude"
+        let original = store.metricOrder(for: "claude")
+
+        store.beginCoalescedEdit()
+        XCTAssertTrue(store.reorderMetric(dragged: original[0], target: original[1], in: "claude"))
+        XCTAssertTrue(store.navigateBack())
+
+        XCTAssertNil(store.customizeProviderID)
+        XCTAssertFalse(store.isCoalescedEditOpen)
+        XCTAssertTrue(store.undo())
+        XCTAssertEqual(store.metricOrder(for: "claude"), original)
+    }
+
+    func testPopoverCloseClosesInterruptedDragAndPreservesUndo() {
+        let store = makeStore("CoalescedPopoverClose")
+        let original = store.metricOrder(for: "claude")
+        store.beginCoalescedEdit()
+        XCTAssertTrue(store.reorderMetric(dragged: original[0], target: original[1], in: "claude"))
+
+        store.resetForPopoverClose()
+
+        XCTAssertFalse(store.isCoalescedEditOpen)
+        XCTAssertTrue(store.undo())
+        XCTAssertEqual(store.metricOrder(for: "claude"), original)
+    }
+
     /// Undo must refuse while a scope is open: the entry for the in-flight drag has not been pushed yet,
     /// so popping would restore a snapshot from before an unrelated earlier step and discard the work
     /// done since.

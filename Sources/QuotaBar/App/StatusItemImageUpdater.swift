@@ -91,7 +91,7 @@ final class StatusItemImageUpdater {
     /// it only runs while at least one pinned metric actually requests a countdown — every other strip
     /// keeps its existing event-driven renders and costs nothing.
     private func scheduleTimerTickIfNeeded() {
-        guard container.layout.pinnedGroups.contains(where: { group in
+        guard container.layout.showsMenuBarUsage, container.layout.pinnedGroups.contains(where: { group in
             group.metrics.contains { $0.sample.trayStyle.isCountdown }
         }) else {
             timerTickTask?.cancel()
@@ -122,6 +122,10 @@ final class StatusItemImageUpdater {
     /// The pinned-metrics strip in the chosen style, or the app icon when nothing is pinned.
     private func renderButtonImage() -> NSImage {
         autoreleasepool {
+            if !container.layout.showsMenuBarUsage {
+                updateTooltip?("QuotaBar, menu bar metrics are off")
+                return MenuBarIcon.image ?? MenuBarStripRenderer.fallbackIcon
+            }
             // Screen-share privacy: while a capture is active (and the setting is on), the strip is
             // replaced with the wordmark so a shared screen never carries usage numbers. Read inside the
             // observation closure so the render re-arms on capture-state changes too.
@@ -131,23 +135,13 @@ final class StatusItemImageUpdater {
                     ?? MenuBarIcon.image
                     ?? MenuBarStripRenderer.fallbackIcon
             }
-            let now = Date()
             let dataStore = container.dataStore
             let widgetData: (WidgetDescriptor) -> WidgetData = {
                 dataStore.widgetDataByDescriptorID[$0.id] ?? dataStore.data(for: $0)
             }
-            let snoozedIDs = container.snooze.snoozedProviderIDs(
-                groups: container.layout.pinnedGroups,
-                data: widgetData,
-                now: now
-            )
-            let content = MenuBarContentBuilder.build(
-                groups: container.layout.pinnedGroups,
-                hiddenProviderIDs: container.layout.effectiveHiddenMenuBarProviderIDs,
-                snoozedProviderIDs: snoozedIDs,
-                now: now,
-                data: widgetData
-            )
+            let content = MenuBarPresentation(
+                layout: container.layout, snooze: container.snooze, data: widgetData
+            ).content
             let tooltip = content.accessibilityText.isEmpty ? "QuotaBar" : content.accessibilityText
             updateTooltip?(tooltip)
             return MenuBarStripRenderer.image(for: content, style: container.layout.menuBarStyle)

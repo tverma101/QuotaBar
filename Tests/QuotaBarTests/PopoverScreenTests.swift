@@ -224,6 +224,36 @@ final class PopoverScreenTests: XCTestCase {
         XCTAssertEqual(store.screenSlideID, slideID)
     }
 
+    func testOpeningSettingsFromStatusItemExitsProviderReorder() {
+        let store = makeStore("SettingsFromReorder")
+        store.showProviderReorder()
+        store.beginCoalescedEdit()
+        XCTAssertTrue(store.isProviderReorderMode)
+
+        store.presentWithoutSlide(.settings)
+
+        XCTAssertFalse(store.isCoalescedEditOpen)
+        XCTAssertFalse(store.isProviderReorderMode)
+        store.screen = .customize
+        XCTAssertNil(store.customizeProviderID)
+        XCTAssertFalse(store.isProviderReorderMode)
+    }
+
+    func testMenuBarMetricsFromCustomizeGoesBackToCustomize() {
+        let store = makeStore("MenuBarMetricsFromCustomize")
+        store.screen = .history
+        store.screen = .customize
+        store.openMenuBarMetrics()
+
+        XCTAssertEqual(store.screen, .settings)
+        XCTAssertEqual(store.settingsPage, .menuBarMetrics)
+        XCTAssertTrue(store.navigateBack())
+        XCTAssertEqual(store.screen, .customize)
+        XCTAssertNil(store.settingsPage)
+        XCTAssertTrue(store.navigateBack())
+        XCTAssertEqual(store.screen, .history)
+    }
+
     /// EmptyView remount: store slide id is sticky, view starts at animatedSlideID 0 — adoption must
     /// clear the phantom transition so Settings hit-testing and the single-page pager recover.
     func testAdoptedSlideStateAfterRemountClearsPhantomTransition() {

@@ -28,7 +28,8 @@ struct PopoverTopBar: View {
                 }
             } else if let providerID = layout.customizeProviderID {
                 navigationBar(title: customizeTitle, back: goBack) {
-                    resetButton(for: providerID)
+                    ProviderMetricResetButton(layout: layout, providerID: providerID)
+                        .id(providerID)
                 }
             } else {
                 navigationBar(title: customizeTitle, back: goBack) {
@@ -172,22 +173,6 @@ struct PopoverTopBar: View {
         .accessibilityLabel("Back")
     }
 
-    private func resetButton(for providerID: String) -> some View {
-        Button {
-            withAnimation(Motion.spring) { layout.resetProvider(providerID) }
-        } label: {
-            Image(systemName: "arrow.counterclockwise")
-                .font(.system(size: 13, weight: .semibold))
-                .frame(width: 16, height: 16)
-                .contentShape(Rectangle())
-        }
-        .panelButtonStyle()
-        .buttonBorderShape(.circle)
-        .controlSize(.large)
-        .hoverTooltip("Reset \(AccountNamePrivacySetting.displayName(for: layout.provider(id: providerID)?.displayName ?? providerID))")
-        .accessibilityLabel("Reset")
-    }
-
     private var resetAllButton: some View {
         Button {
             isPresentingResetAllConfirm = true
@@ -202,5 +187,35 @@ struct PopoverTopBar: View {
         .controlSize(.large)
         .hoverTooltip("Reset All Customization")
         .accessibilityLabel("Reset All Customization")
+    }
+}
+
+private struct ProviderMetricResetButton: View {
+    let layout: LayoutStore
+    let providerID: String
+    @State private var isConfirming = false
+
+    var body: some View {
+        Button {
+            isConfirming = true
+        } label: {
+            Image(systemName: "arrow.counterclockwise")
+                .font(.system(size: 13, weight: .semibold))
+                .frame(width: 16, height: 16)
+                .contentShape(Rectangle())
+        }
+        .panelButtonStyle()
+        .buttonBorderShape(.circle)
+        .controlSize(.large)
+        .hoverTooltip("Reset Metrics")
+        .accessibilityLabel("Reset Metrics")
+        .alert("Reset Metrics?", isPresented: $isConfirming) {
+            Button("Reset Metrics", role: .destructive) {
+                withAnimation(Motion.spring) { layout.resetProvider(providerID) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Restore the default dashboard metrics, order, and menu bar stars for this selection.")
+        }
     }
 }

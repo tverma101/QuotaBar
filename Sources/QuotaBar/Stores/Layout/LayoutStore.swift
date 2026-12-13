@@ -23,7 +23,7 @@ final class LayoutStore {
     var screen: PopoverScreen {
         get { navigation.screen }
         set {
-            if newValue != .customize { isProviderReorderMode = false }
+            finishEditingBeforePresenting(newValue)
             navigation.screen = newValue
         }
     }
@@ -41,23 +41,34 @@ final class LayoutStore {
     /// Whether the Customize screen is showing — a bridge over `screen` for edit-mode call sites.
     var isEditing: Bool {
         get { navigation.isEditing }
-        set { navigation.isEditing = newValue }
+        set { screen = newValue ? .customize : .dashboard }
     }
     /// The provider whose Customize detail (L2) is showing (nil shows the L1 list).
     var customizeProviderID: String? {
         get { navigation.customizeProviderID }
-        set { navigation.customizeProviderID = newValue }
+        set {
+            if newValue != navigation.customizeProviderID { endCoalescedEdit() }
+            navigation.customizeProviderID = newValue
+        }
     }
     var settingsPage: SettingsPage? {
         get { navigation.settingsPage }
         set { navigation.settingsPage = newValue }
     }
 
+    func openMenuBarMetrics() {
+        finishEditingBeforePresenting(.settings)
+        navigation.openMenuBarMetrics()
+    }
+
     /// One Back step: out of a detail page first, then to the report the user came from. Returns
     /// `false` on the dashboard, where there is nowhere to go back to.
     @discardableResult
     func navigateBack() -> Bool {
-        if navigation.popDetail() { return true }
+        if navigation.popDetail() {
+            endCoalescedEdit()
+            return true
+        }
         guard screen != .dashboard else { return false }
         screen = navigation.backScreen
         return true
@@ -69,12 +80,19 @@ final class LayoutStore {
 
     /// Close-path navigation reset (no screen-slide morph). See `PopoverNavigationStore.resetForPopoverClose`.
     func resetForPopoverClose() {
+        endCoalescedEdit()
         isProviderReorderMode = false
         navigation.resetForPopoverClose()
     }
     /// Cold-open presentation without a screen-slide morph. See `PopoverNavigationStore.presentWithoutSlide`.
     func presentWithoutSlide(_ screen: PopoverScreen) {
+        finishEditingBeforePresenting(screen)
         navigation.presentWithoutSlide(screen)
+    }
+
+    private func finishEditingBeforePresenting(_ screen: PopoverScreen) {
+        if screen != navigation.screen { endCoalescedEdit() }
+        if screen != .customize { isProviderReorderMode = false }
     }
     /// Placed widget being drag-reordered (transient). `PlacedWidget.id`, never persisted.
     var draggingID: UUID?
@@ -102,7 +120,12 @@ final class LayoutStore {
 
     private(set) var suppressCodexMenuBar: Bool
 
+    var showsMenuBarUsage: Bool {
+        didSet { persistence.saveShowsMenuBarUsage(showsMenuBarUsage) }
+    }
+
     var effectiveHiddenMenuBarProviderIDs: Set<String> {
+        guard showsMenuBarUsage else { return Set(registry.providers.map(\.id)) }
         guard suppressCodexMenuBar else { return hiddenMenuBarProviderIDs }
         return hiddenMenuBarProviderIDs.union(registry.providers.lazy.map(\.id).filter {
             ProviderAccountID.family(of: $0) == "codex"
@@ -295,6 +318,7 @@ final class LayoutStore {
         pinnedMetricIDs = initial.pinnedMetricIDs
         hiddenMenuBarProviderIDs = persistence.loadHiddenMenuBarProviderIDs()
         suppressCodexMenuBar = persistence.loadSuppressCodexMenuBar()
+        showsMenuBarUsage = persistence.loadShowsMenuBarUsage()
         expandedMetricIDs = initial.expandedMetricIDs
         expandedProviderIDs = initial.expandedProviderIDs
         defaultExpandedOnEnableIDs = initial.defaultExpandedOnEnableIDs
@@ -682,6 +706,7 @@ final class LayoutStore {
         hiddenMenuBarProviderIDs = []
         persistence.saveHiddenMenuBarProviderIDs(hiddenMenuBarProviderIDs)
         setSuppressCodexMenuBar(false)
+        showsMenuBarUsage = true
         expandedMetricIDs = Set(defaultExpandedMetricIDs.filter { registry.descriptor(id: $0) != nil })
         defaultExpandedOnEnableIDs = []
         // Hand-enabled metrics are part of what "reset to default" means. Leaving them behind makes a

@@ -10,24 +10,32 @@ final class ReviewScreenshotTests: XCTestCase {
         let suiteName = "quotabar.review.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
-        let names = [("claude", "Claude", "2 sources"), ("codex", "Codex", "3 accounts")]
-        let view = VStack(spacing: 0) {
-            ForEach(names, id: \.0) { id, name, subtitle in
+        let groups = [("claude", "Claude", "2 of 2 sources enabled"), ("codex", "Codex", "1 of 3 accounts enabled")]
+        let view = VStack(alignment: .leading, spacing: 12) {
+            SettingsSection("Enabled Providers") {
+                ForEach(groups, id: \.0) { id, name, summary in
+                    ProviderListRow(
+                        provider: Provider(id: id, displayName: name, icon: .providerMark(id)),
+                        isEnabled: true, metricCount: 4, accountSummary: summary, handle: { $0 }
+                    )
+                }
+            }
+            SettingsSection("Available Providers") {
                 ProviderListRow(
-                    provider: Provider(id: id, displayName: name, icon: .providerMark(id)),
-                    isEnabled: true, metricCount: 4, subtitle: subtitle, handle: { $0 }
+                    provider: Provider(id: "devin", displayName: "Devin", icon: .providerMark("devin")),
+                    isEnabled: false, metricCount: 7, hasLocalSetup: true, handle: { $0 }
                 )
             }
         }
-        .cardSurface()
-        .frame(width: 320)
+        .frame(width: 292)
         .padding(14)
         .background(PanelStyleSetting.fallback.trayColor)
         .environment(\.hoverTooltipsDisabled, true)
         .defaultAppStorage(defaults)
         let host = NSHostingView(rootView: view.environment(\.colorScheme, .light))
         host.appearance = NSAppearance(named: .aqua)
-        try capture(host, named: "macos-customize-groups.png", minimumHeight: 85)
+        try capture(host, named: "macos-customize-groups.png", minimumHeight: 130)
+        XCTAssertEqual(host.bounds.width, 320)
     }
 
     func testProviderHealthRendersAWarningAndARetry() throws {
@@ -47,6 +55,38 @@ final class ReviewScreenshotTests: XCTestCase {
         if let dir = ProcessInfo.processInfo.environment["QUOTABAR_REVIEW_IMAGE_DIR"] {
             try png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("provider-health.png"))
         }
+    }
+
+    func testMenuBarMetricsControlsRenderAtPopoverWidth() throws {
+        let suite = "quotabar.review.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let providers = [("freebuff", "Freebuff"), ("codex", "Codex"), ("claude", "Claude")].map { id, name in
+            Provider(id: id, displayName: name, icon: .providerMark(id))
+        }
+        let metrics = providers.map { provider in
+            WidgetDescriptor(
+                id: "\(provider.id).session", providerID: provider.id, metricLabel: "Session",
+                sample: WidgetData(title: "Session", icon: provider.icon, kind: .percent, used: 30, limit: 100)
+            )
+        }
+        let layout = LayoutStore(
+            registry: WidgetRegistry(providers: providers, descriptors: metrics),
+            defaults: defaults,
+            defaultPinnedMetricIDs: metrics.map(\.id),
+            isProviderEnabled: { $0 != "claude" }
+        )
+        layout.setMenuBarProviderVisible(false, for: "codex")
+        let view = MenuBarProviderControls(
+            layout: layout, snooze: MenuBarSnoozeStore(defaults: defaults), concealUsage: false, data: { $0.sample }
+        )
+        .frame(width: 292).padding(14)
+        .background(PanelStyleSetting.fallback.trayColor)
+        .defaultAppStorage(defaults)
+        let host = NSHostingView(rootView: view.environment(\.colorScheme, .dark))
+        host.appearance = NSAppearance(named: .darkAqua)
+        try capture(host, named: "menu-bar-metrics.png", minimumHeight: 220)
+        XCTAssertEqual(host.bounds.width, 320)
     }
 
     func testPooledCodexAccountsDisclosureRendersAllThreeAccounts() throws {

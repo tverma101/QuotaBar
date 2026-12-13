@@ -4,7 +4,13 @@ Star your most important metrics straight into the menu bar strip.
 
 ## Right-clicking the icon
 
-Right-click (or control-click) the QuotaBar menu bar icon for a quick menu with **Settings** and **Quit**. QuotaBar keeps one status item and one shared panel regardless of provider count, so two Codex accounts and Cursor remain together in the same dashboard instead of looking like duplicate apps.
+Right-click (or control-click) QuotaBar and choose **Menu Bar Metrics**. You can also open it from the top of **Customize** or from **Settings**. QuotaBar uses one status item for all providers and accounts.
+
+- Use **Show Usage in Menu Bar** to switch between the usage strip and the QuotaBar icon.
+- Use the switch next to **Freebuff**, **Codex**, or another provider or account to show or hide its metrics. Use **Stars** beside that switch to select the metrics. The row shows the current values or explains why they’re hidden.
+- **Hide All Codex Accounts** hides the entire Codex family. Switching it off restores each account’s saved visibility choice.
+
+These controls preserve dashboard layout and provider enablement. A provider or account that is off on the dashboard still has its menu bar preferences listed here.
 
 ## Usage History
 
@@ -34,19 +40,19 @@ source measures.
 
 ## Starring
 
-Star a metric from any row's right-click menu, or from the always-visible star beside a metric in Customize.
+Star a supported metric from its right-click menu or with its star in Customize. The dashboard switch and menu bar star are independent.
 
 - On first launch the app ships with a default set of stars (Antigravity Session/Weekly, Claude Session/Weekly, Codex Session/Weekly, Cursor Models/Other Models, Freebuff Daily Hours, Copilot Credits, OpenRouter Credits, Z.ai Session/Weekly) so the strip shows numbers right away. Change them anytime; a provider's Reset restores its defaults, and Reset All restores the full set. Only providers that are turned on render in the strip; new installs start with Claude, Codex, Cursor, and Freebuff on, while other providers stay off until you enable them in Customize.
-- At most **2 stars per provider**.
+- Add up to **2 stars per provider or account**. Updates and account setup fill available slots only once. Your saved stars and unstars take precedence.
 - When a star isn't allowed, the star button stays clickable — clicking it shakes and shows the reason in a temporary pill over the bottom of Customize (for example, "Up to 2 stars per provider").
 
 ## Styles
 
-Settings → Usage & Menu Bar → Icon Style:
+Settings → Menu Bar Metrics → Icon Style:
 
 - **Text** — provider icon plus values. One starred metric renders as a single number; two from the same provider stack as two tight lines, read positionally (`87%` over `32%`) with no label words, so the strip stays as narrow as a percentage-only reading. Multiple Codex accounts share one Codex mark, followed by each account's pinned usage values in order. The mark is kept small so it identifies the provider without eating menu-bar width.
 - **Bars** — a compact glyph containing the first four starred metrics that have a limit (metrics without limits only appear in Text style).
-- In each provider or account's Customize detail, **Show in menu bar** controls whether its pinned values appear. The first visible Codex account supplies the shared mark; other accounts keep their own values under it. New providers and accounts default to on. Turning it off removes that provider/account from both Text and Bars styles — and it also stops that provider's live menu-bar refreshes while the panel stays closed, since nothing it produces can be drawn there. Meters refresh again as soon as you show it, because opening the panel refreshes every enabled provider.
+- In **Customize → Menu Bar**, **Show Starred Metrics** controls whether a provider’s stars appear in Text or Bars style. Codex has a switch for the selected account and **Hide All Codex Accounts** for the entire family. The family switch takes precedence and preserves each account’s stars and visibility choice. The first visible Codex account supplies the shared icon. Opening the panel refreshes every enabled provider.
 
 ## Hiding usage while screen sharing
 
@@ -56,7 +62,7 @@ Detection rides the system's own "an app is capturing the screen" signal — the
 
 ## Snoozing low-usage or exhausted subscriptions
 
-Settings → Usage & Menu Bar → **Snooze Low Usage** (off by default) lets you temporarily hide menu bar icons for subscriptions that are out of usage or below a chosen threshold (0%, 5%, 10%, 15%, or 20% remaining). When a subscription's quota resets or recovers, its menu bar icon and values automatically reappear. Open a provider in **Customize** to choose whether it snoozes, or to snooze it by hand until its next reset.
+Settings → Menu Bar Metrics → **Snooze Low Usage** (off by default) lets you temporarily hide menu bar icons for subscriptions that are out of usage or below a chosen threshold (0%, 5%, 10%, 15%, or 20% remaining). When a subscription’s quota resets or recovers, its menu bar icon and values automatically reappear. Open **Menu Bar → Snooze Options** in a provider’s Customize detail to choose whether it snoozes, or to snooze it by hand until its next reset.
 
 ## What the strip shows
 
