@@ -10,10 +10,6 @@ final class ProviderSetupDiscoveryStore {
 
     @ObservationIgnored private var scanTask: Task<Void, Never>?
 
-    var foundProviderFamilyCount: Int {
-        Set(foundProviderIDs.map { ProviderAccountID.family(of: $0) }).count
-    }
-
     func hasLocalSetup(for providerID: String) -> Bool {
         foundProviderIDs.contains(providerID)
             || foundProviderIDs.contains(ProviderAccountID.family(of: providerID))

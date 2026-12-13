@@ -151,6 +151,27 @@ final class WidgetDataStore {
 
     private(set) var historyPresentationRevision: UInt64 = 0
 
+    static let excludedRetainedHistoryKey = "quotabar.excludedRetainedUsage.v1"
+    let retainedHistory: [RetainedProviderHistory]
+    private(set) var excludedRetainedHistoryIDs: Set<String>
+
+    var includedRetainedHistory: [RetainedProviderHistory] {
+        retainedHistory.filter { !excludedRetainedHistoryIDs.contains($0.id) }
+    }
+
+    func setRetainedHistoryIncluded(_ included: Bool, for providerID: String) {
+        guard retainedHistory.contains(where: { $0.id == providerID }),
+              excludedRetainedHistoryIDs.contains(providerID) == included else { return }
+        if included {
+            excludedRetainedHistoryIDs.remove(providerID)
+        } else {
+            excludedRetainedHistoryIDs.insert(providerID)
+        }
+        defaults.set(excludedRetainedHistoryIDs.sorted(), forKey: Self.excludedRetainedHistoryKey)
+        historyPresentationRevision &+= 1
+        rebuildDerivedViewState(now: now())
+    }
+
     func historyAccountIdentity(for providerID: String) -> String? {
         providerIdentityKeys[providerID]
     }
@@ -428,6 +449,7 @@ final class WidgetDataStore {
         notificationSettings: (@MainActor () -> NotificationSettingsStore)? = nil,
         postNotification: (@MainActor (String, String, String, String) async -> Bool)? = nil,
         providerIdentityKeys: [String: String] = [:],
+        savedAccountRecords: [ProviderAccountRecord] = [],
         vmBoxHistoryDirectory: URL? = nil,
         foldBatch: EngineFoldBatchClient? = nil
     ) {
@@ -452,6 +474,7 @@ final class WidgetDataStore {
                 await AppNotifications.shared.post(idPrefix: idPrefix, title: title, subtitle: subtitle, body: body)
             }
         self.providerIdentityKeys = providerIdentityKeys
+        self.excludedRetainedHistoryIDs = Set(defaults.stringArray(forKey: Self.excludedRetainedHistoryKey) ?? [])
         self.vmBoxHistory = vmBoxHistoryDirectory.map(VMBoxUsageHistory.init(directory:))
         self.foldBatch = foldBatch ?? .shared
         self.meterStyle = defaults.enumValue(forKey: Self.meterStyleKey, default: .remaining)
@@ -470,7 +493,12 @@ final class WidgetDataStore {
         let retentionDate = now()
         let lifetimeDayKeys = UsageHistoryWindow.lifetimeDayKeys(through: retentionDate)
         cache.compactHistories(lifetimeDayKeys: lifetimeDayKeys)
-        var loaded = cache.loadSnapshots(providerIDs: registry.providers.map(\.id))
+        let registeredIDs = registry.providers.map(\.id)
+        self.retainedHistory = cache.retainedHistories(
+            registeredIDs: Set(registeredIDs), accountRecords: savedAccountRecords,
+            liveIdentityKeys: providerIdentityKeys
+        )
+        var loaded = cache.loadSnapshots(providerIDs: registeredIDs)
         for cardID in Array(loaded.keys) where cache.hasStaleAccountStamp(
             providerID: cardID,
             currentIdentityKey: providerIdentityKeys[cardID]
@@ -2376,6 +2404,7 @@ final class WidgetDataStore {
 
         let spendCapableIDs = Set(registry.descriptors.filter(\.isSpendTile).map(\.providerID))
         let spendProviders = registry.providers.filter { spendCapableIDs.contains($0.id) }
+            + includedRetainedHistory.map(\.provider)
         let dormantHistories = dormantUsageHistories(for: spendProviders.map(\.id))
         var totals: [TotalSpendPeriod: TotalSpend] = [:]
         for period in TotalSpendPeriod.allCases {
@@ -2764,8 +2793,7 @@ final class WidgetDataStore {
             ? window : nil
     }
 
-    /// The retained local history of providers the user has turned off, keyed by provider ID — the
-    /// dormant half of the Total Spend card's input.
+    /// Saved history for unavailable and turned-off providers, keyed by provider ID.
     ///
     /// Disabling a provider stops its refreshes and hides its card; it deliberately keeps the
     /// already-computed history on disk, because the same records should still count as usage that
@@ -2778,7 +2806,10 @@ final class WidgetDataStore {
     func dormantUsageHistories(for providerIDs: [String]) -> [String: ProviderUsageHistory] {
         var result: [String: ProviderUsageHistory] = [:]
         result.reserveCapacity(providerIDs.count)
-        for providerID in providerIDs where !isProviderEnabled(providerID) {
+        for history in includedRetainedHistory where providerIDs.contains(history.id) {
+            result[history.id] = history.usage
+        }
+        for providerID in providerIDs where result[providerID] == nil && !isProviderEnabled(providerID) {
             result[providerID] = snapshots[providerID]?.usageHistory ?? ProviderUsageHistory(
                 series: DailyUsageSeries(daily: [])
             )

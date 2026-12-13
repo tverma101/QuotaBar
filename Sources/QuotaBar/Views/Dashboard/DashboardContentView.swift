@@ -14,8 +14,6 @@ struct DashboardContentView: View {
     /// target steady mid-scroll instead of resizing under the gesture.
     let onScrollingChanged: (Bool) -> Void
 
-    @Environment(PopoverTransparencyStore.self) private var transparency
-    @State private var scrollPosition = ScrollPosition(edge: .top)
     /// Whether the dashboard is mid-scroll (finger on the trackpad or momentum). Held in an observable
     /// object read only by `PausesHitTestingWhileScrolling`, so a scroll starting or ending re-renders
     /// that one modifier instead of re-running this body and every provider card under it.
@@ -46,27 +44,17 @@ struct DashboardContentView: View {
             // main-thread time in a profiled scroll. Nothing in the content can be hovered or clicked
             // intentionally mid-scroll, so take it out of hit testing until the scroll settles.
             // An active reorder drag keeps its hit testing.
-            .modifier(PausesHitTestingWhileScrolling(activity: scrollActivity, keepsHitTesting: reorderLift != nil))
+            .modifier(PausesHitTestingWhileScrolling(activity: scrollActivity, reorderLift: $reorderLift))
         }
-        .scrollPosition($scrollPosition)
-        .onScrollPhaseChange { _, phase in
-            if scrollActivity.isScrolling != phase.isScrolling { scrollActivity.isScrolling = phase.isScrolling }
-            onScrollingChanged(phase.isScrolling)
-        }
-        .onDisappear {
-            scrollActivity.isScrolling = false
-            onScrollingChanged(false)
-        }
-        .onChange(of: transparency.popoverShown) { _, shown in
-            if !shown { scrollPosition.scrollTo(edge: .top) }
-        }
+        // The scroll view writes its position through the binding on every scroll update. Owning
+        // that binding here would invalidate this body — and with it every mounted provider card —
+        // each frame, so `DashboardScrollBehavior` owns it instead and passes the content through.
+        .modifier(DashboardScrollBehavior(activity: scrollActivity, onScrollingChanged: onScrollingChanged))
     }
 
     @ViewBuilder
     private func widgetContent(groups: [ProviderGroup]) -> some View {
-        // The cross-provider Total Spend ring stays visible whenever the user allows it and an enabled
-        // provider can track spend, even before fresh data arrives or when every metric row is hidden.
-        if showTotalSpend, layout.hasSpendCapableProvider {
+        if showTotalSpend, layout.hasSpendCapableProvider || !container.dataStore.includedRetainedHistory.isEmpty {
             TotalSpendCard()
                 .padding(.bottom, density.sectionSpacing)
         }
@@ -96,12 +84,41 @@ final class DashboardScrollActivity {
 }
 
 /// Takes the dashboard content out of hit testing while it scrolls. Only this modifier observes the
-/// scroll state, so toggling it never re-evaluates the content it wraps.
+/// scroll state and the reorder lift, so toggling either never re-evaluates the content it wraps.
 private struct PausesHitTestingWhileScrolling: ViewModifier {
     let activity: DashboardScrollActivity
-    let keepsHitTesting: Bool
+    @Binding var reorderLift: ReorderLift?
 
     func body(content: Content) -> some View {
-        content.allowsHitTesting(!activity.isScrolling || keepsHitTesting)
+        content.allowsHitTesting(!activity.isScrolling || reorderLift != nil)
+    }
+}
+
+/// Owns the dashboard scroll view's position binding and phase reporting, applied around
+/// `PopoverScrollView`. The scroll view writes the binding as the position changes, so the binding
+/// lives here rather than on `DashboardContentView`: a write re-evaluates only this modifier, which
+/// passes its content through unchanged, instead of this body and every provider card under it.
+/// Internal (not private) so tests can pin the confinement.
+struct DashboardScrollBehavior: ViewModifier {
+    let activity: DashboardScrollActivity
+    let onScrollingChanged: (Bool) -> Void
+
+    @State private var scrollPosition = ScrollPosition(edge: .top)
+    @Environment(PopoverTransparencyStore.self) private var transparency
+
+    func body(content: Content) -> some View {
+        content
+            .scrollPosition($scrollPosition)
+            .onScrollPhaseChange { _, phase in
+                if activity.isScrolling != phase.isScrolling { activity.isScrolling = phase.isScrolling }
+                onScrollingChanged(phase.isScrolling)
+            }
+            .onDisappear {
+                activity.isScrolling = false
+                onScrollingChanged(false)
+            }
+            .onChange(of: transparency.popoverShown) { _, shown in
+                if !shown { scrollPosition.scrollTo(edge: .top) }
+            }
     }
 }

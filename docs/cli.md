@@ -48,6 +48,23 @@ quotabar customize metric <metric-id> <show|hide|always|on-demand|pin|unpin>
 Windows calls the menu bar the system tray. **Always**, **On Demand**, and metric pins control the
 Modern Windows layout. Show and hide apply to provider dashboard metrics in both Windows layouts.
 
+### Retained History and Menu Bar Visibility on macOS
+
+```sh
+quotabar customize history
+quotabar customize history codex exclude
+quotabar customize history codex include
+quotabar customize menu-bar all hide
+quotabar customize menu-bar all show
+quotabar customize menu-bar codex-family hide
+quotabar customize menu-bar codex-family show
+```
+
+`customize history` lists saved usage for providers and accounts whose sources are unavailable.
+It shows the provider ID, day count, token count, and whether the usage counts toward totals.
+Use that ID with `include` or `exclude` while QuotaBar is running. Excluding it preserves the saved data.
+Use the bundled helper at `/Applications/QuotaBar.app/Contents/Helpers/quotabar` if `quotabar` is outside your PATH.
+
 ## History scan mode and queue
 
 ```sh

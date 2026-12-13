@@ -1,8 +1,8 @@
 import SwiftUI
 
 /// The Customize provider list (L1): every known provider as a row, in the user's saved order —
-/// including disabled ones (greyed), so the user can re-enable them or open their detail. Each row
-/// carries an on/off toggle, a metric-count label, and a chevron into the provider's detail (L2).
+/// including disabled ones, so the user can re-enable them or open their detail. Single-provider
+/// rows have a switch. Account families show how many are enabled and open to account controls.
 /// Enabled providers drag-reorder by the leading grip; tapping a row opens
 /// L2 (`layout.customizeProviderID = id`).
 struct CustomizeProviderListView: View {
@@ -38,9 +38,17 @@ struct CustomizeProviderListView: View {
         let enabled = providerGroups.filter { $0.members.contains(where: \.isEnabled) }
         let available = providerGroups.filter { !$0.members.contains(where: \.isEnabled) }
         VStack(alignment: .leading, spacing: density.sectionSpacing) {
+            SettingsPageRow(
+                systemImage: "menubar.rectangle",
+                title: SettingsPage.menuBarMetrics.rawValue,
+                subtitle: "Show, hide, or choose metrics"
+            ) {
+                withAnimation(Motion.modeSwitch) { layout.openMenuBarMetrics() }
+            }
+            .cardSurface()
             providerSection("Enabled Providers", groups: enabled)
             if !available.isEmpty {
-                setupDiscoverySummary
+                setupDiscoverySummary(for: available)
                 providerSection("Available Providers", groups: available)
             }
             ProviderHealthSection()
@@ -62,19 +70,20 @@ struct CustomizeProviderListView: View {
         }
     }
 
-    private var setupDiscoverySummary: some View {
+    private func setupDiscoverySummary(for available: [Group]) -> some View {
         let discovery = container.providerSetupDiscovery
+        let count = available.count { group in
+            group.members.contains { discovery.hasLocalSetup(for: $0.id) }
+        }
         let message: String
         if discovery.isScanning {
             message = "Checking this Mac for supported provider setups…"
         } else if !discovery.hasScanned {
             message = "Provider setups are checked locally when this list opens."
-        } else if discovery.foundProviderFamilyCount > 0 {
-            let count = discovery.foundProviderFamilyCount
-            let noun = count == 1 ? "provider" : "providers"
-            message = "Found setups for \(count) \(noun). Choose which to turn on below."
+        } else if count > 0 {
+            message = count == 1 ? "Found one setup below." : "Found \(count) setups below."
         } else {
-            message = "No local setups found. You can still configure any provider below."
+            message = "No local setups found for available providers."
         }
 
         return HStack(spacing: 10) {
@@ -101,32 +110,60 @@ struct CustomizeProviderListView: View {
         let provider = grouped && family != nil
             ? Provider(id: row.id, displayName: family ?? row.provider.displayName, icon: row.provider.icon)
             : row.provider
-        let countLabel = grouped ? "\(accounts.count) \(family == "Claude" ? "sources" : "accounts")" : nil
+        let enabledCount = accounts.count(where: \.isEnabled)
+        let accountSummary = grouped
+            ? "\(enabledCount) of \(accounts.count) \(family == "Claude" ? "sources" : "accounts") enabled"
+            : nil
+        let hasLocalSetup = accounts.contains { container.providerSetupDiscovery.hasLocalSetup(for: $0.id) }
         return ProviderListRow(
             provider: provider,
             isEnabled: isEnabled,
             metricCount: row.metricCount,
-            hasLocalSetup: accounts.contains { container.providerSetupDiscovery.hasLocalSetup(for: $0.id) },
-            subtitle: countLabel,
+            hasLocalSetup: hasLocalSetup,
+            accountSummary: accountSummary,
             // Active groups can move together by their grip. Every row can open its details.
             handle: { grip in
                 if isEnabled {
-                    AnyView(grip.highPriorityGesture(providerDragGesture(for: row, display: provider, subtitle: countLabel)))
+                    AnyView(grip.highPriorityGesture(providerDragGesture(
+                        for: row, display: provider, accountSummary: accountSummary, hasLocalSetup: hasLocalSetup
+                    )))
                 } else {
                     grip
                 }
             },
-            onToggle: { enabled in
-                for account in accounts where account.isEnabled != enabled {
-                    container.enablement.setEnabled(enabled, for: account.id)
-                }
-            },
+            onToggle: { container.enablement.setEnabled($0, for: row.id) },
             onOpen: { withAnimation(Motion.spring) { layout.customizeProviderID = (accounts.first(where: \.isEnabled) ?? row).id } }
         )
         .opacity(activeProviderID == row.id ? 0 : 1)
         .reorderFrame(id: row.id, in: frameStore)
-        .contextMenu { providerMoveActions(for: row.id) }
-        .accessibilityActions { providerMoveActions(for: row.id) }
+        .contextMenu {
+            accountActions(for: accounts, isClaude: family == "Claude")
+            providerMoveActions(for: row.id)
+        }
+        .accessibilityActions {
+            accountActions(for: accounts, isClaude: family == "Claude")
+            providerMoveActions(for: row.id)
+        }
+    }
+
+    @ViewBuilder
+    private func accountActions(for accounts: [ProviderRow], isClaude: Bool) -> some View {
+        if accounts.count > 1 {
+            if accounts.contains(where: { !$0.isEnabled }) {
+                Button(isClaude ? "Enable All Sources" : "Enable All Accounts") { setEnabled(true, for: accounts) }
+            }
+            if accounts.contains(where: \.isEnabled) {
+                Button(isClaude ? "Disable All Sources" : "Disable All Accounts") { setEnabled(false, for: accounts) }
+            }
+        }
+    }
+
+    private func setEnabled(_ enabled: Bool, for accounts: [ProviderRow]) {
+        MenuHostSafeNavigation.afterMenuDismiss {
+            for account in accounts {
+                container.enablement.setEnabled(enabled, for: account.id)
+            }
+        }
     }
 
     @ViewBuilder
@@ -148,14 +185,26 @@ struct CustomizeProviderListView: View {
         }
     }
 
-    private func providerDragGesture(for row: ProviderRow, display: Provider, subtitle: String?) -> some Gesture {
+    private func providerDragGesture(
+        for row: ProviderRow, display: Provider, accountSummary: String?, hasLocalSetup: Bool
+    ) -> some Gesture {
         reorderDragGesture(
             id: row.id,
             coordinateSpaceName: reorderSpaceName,
             frameStore: frameStore,
             active: $activeProviderID,
             lift: $reorderLift,
-            makeLift: { makeProviderLift(for: row, display: display, subtitle: subtitle, value: $0) },
+            makeLift: { value in
+                ReorderLift.make(
+                    id: row.id,
+                    payload: .customizeProviderRow(
+                        provider: display, isEnabled: true, metricCount: row.metricCount,
+                        hasLocalSetup: hasLocalSetup, accountSummary: accountSummary
+                    ),
+                    value: value,
+                    frameStore: frameStore
+                )
+            },
             orderedIDs: {
                 groups.filter { $0.members.contains(where: \.isEnabled) }.map(\.id)
             },
@@ -164,21 +213,6 @@ struct CustomizeProviderListView: View {
             },
             onEditBegan: { layout.beginCoalescedEdit() },
             onEditEnded: { layout.endCoalescedEdit() }
-        )
-    }
-
-    private func makeProviderLift(for row: ProviderRow, display: Provider, subtitle: String?, value: DragGesture.Value) -> ReorderLift? {
-        ReorderLift.make(
-            id: row.id,
-            payload: .customizeProviderRow(
-                provider: display,
-                isEnabled: true,
-                metricCount: row.metricCount,
-                hasLocalSetup: container.providerSetupDiscovery.hasLocalSetup(for: row.id),
-                subtitle: subtitle
-            ),
-            value: value,
-            frameStore: frameStore
         )
     }
 }

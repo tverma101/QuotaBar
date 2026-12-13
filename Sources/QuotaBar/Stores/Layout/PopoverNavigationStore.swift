@@ -29,7 +29,8 @@ enum PopoverScreen: Hashable, Sendable {
 enum SettingsPage: String, CaseIterable {
     case general = "General"
     case appearance = "Appearance"
-    case usageAndMenuBar = "Usage & Menu Bar"
+    case menuBarMetrics = "Menu Bar Metrics"
+    case usageAndSpend = "Usage & Spend"
     case notifications = "Notifications"
     case privacyAndSync = "Privacy & Sync"
     case tools = "Tools & Support"
@@ -61,7 +62,10 @@ final class PopoverNavigationStore {
             // Leaving Customize drops the L2 detail selection so reopening Customize shows the list,
             // never a stranded detail screen. `resetForPopoverClose` also clears it explicitly.
             if screen != .customize { customizeProviderID = nil }
-            if screen != .settings { settingsPage = nil }
+            if screen != .settings {
+                settingsPage = nil
+                returnsToCustomize = false
+            }
             if screen.isConfiguration && !oldValue.isConfiguration {
                 configurationOrigin = oldValue
             }
@@ -82,9 +86,16 @@ final class PopoverNavigationStore {
     /// Customize (see `screen`'s didSet) and on popover close.
     var customizeProviderID: String?
     var settingsPage: SettingsPage?
+    private var returnsToCustomize = false
     private(set) var configurationOrigin = PopoverScreen.dashboard
 
     var backScreen: PopoverScreen { screen.isConfiguration ? configurationOrigin : .dashboard }
+
+    func openMenuBarMetrics() {
+        returnsToCustomize = screen == .customize
+        screen = .settings
+        settingsPage = .menuBarMetrics
+    }
 
     /// Handle a local Back before the caller switches root screens.
     func popDetail() -> Bool {
@@ -93,7 +104,11 @@ final class PopoverNavigationStore {
             return true
         }
         if settingsPage != nil {
-            settingsPage = nil
+            if settingsPage == .menuBarMetrics && returnsToCustomize {
+                screen = .customize
+            } else {
+                settingsPage = nil
+            }
             return true
         }
         return false
@@ -106,6 +121,7 @@ final class PopoverNavigationStore {
     func resetForPopoverClose() {
         customizeProviderID = nil
         settingsPage = nil
+        returnsToCustomize = false
         configurationOrigin = .dashboard
         guard screen != .dashboard else { return }
         assignScreenWithoutSlide(.dashboard)

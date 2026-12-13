@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Opens one group of app-wide preferences.
-private struct SettingsPageRow: View {
+struct SettingsPageRow: View {
     let systemImage: String
     let title: String
     let subtitle: String
@@ -59,7 +59,8 @@ private extension SettingsPage {
         switch self {
         case .general: ("gearshape", "Launch and keyboard shortcut")
         case .appearance: ("paintbrush", "Theme, density, and motion")
-        case .usageAndMenuBar: ("chart.bar", "Spend periods, meters, and menu bar")
+        case .menuBarMetrics: ("menubar.rectangle", "Show, hide, or choose metrics")
+        case .usageAndSpend: ("chart.bar", "Spend periods and dashboard meters")
         case .notifications: ("bell", "Quota and reset alerts")
         case .privacyAndSync: ("lock", "Visibility, analytics, and iCloud")
         case .tools: ("terminal", "Terminal helper, logs, and reset")

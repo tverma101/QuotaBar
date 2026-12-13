@@ -15,6 +15,15 @@ import SwiftUI
 final class MenuBarPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    func showDashboard(takesFocus: Bool) {
+        if takesFocus {
+            makeKeyAndOrderFront(nil)
+        } else {
+            orderFrontRegardless()
+        }
+        HoverPopoverController.showPending(in: self)
+    }
 }
 
 /// The single QuotaBar menu-bar entry. Its strip is the aggregate of the currently pinned metrics,
@@ -377,8 +386,7 @@ final class StatusItemController: NSObject {
         }
     }
 
-    /// Right-click / control-click on the status item: a native menu mirroring the Settings and Quit
-    /// items in the popover footer's Options menu (same titles, symbols, and ⌘ shortcuts).
+    /// Right-click or control-click the status item to open menu bar controls, Settings, or Quit.
     private func showContextMenu(for entry: MenuBarStatusItem) {
         // The context menu is a distinct gesture from the left-click popover: close an open panel
         // first so the menu opens over a clean state (no leftover button highlight, no live
@@ -386,8 +394,16 @@ final class StatusItemController: NSObject {
         if panel.isVisible { hidePanel() }
 
         let menu = NSMenu()
+        menu.addItem(ClosureMenuItem(title: SettingsPage.menuBarMetrics.rawValue, systemSymbol: "menubar.rectangle") {
+            [weak self] in
+            MenuHostSafeNavigation.afterMenuDismiss {
+                self?.openSettings(.menuBarMetrics, anchoredTo: entry)
+            }
+        })
         menu.addItem(ClosureMenuItem(title: "Settings", systemSymbol: "gearshape", keyEquivalent: ",") { [weak self] in
-            self?.openSettings(anchoredTo: entry)
+            MenuHostSafeNavigation.afterMenuDismiss {
+                self?.openSettings(anchoredTo: entry)
+            }
         })
         menu.addItem(.separator())
         menu.addItem(ClosureMenuItem(title: "Quit QuotaBar", systemSymbol: "power", keyEquivalent: "q") {
@@ -402,8 +418,9 @@ final class StatusItemController: NSObject {
     /// Opens the dashboard popover on the Settings screen — Settings is an in-popover screen, not a
     /// separate window. The screen is set before showing the panel so it opens already sized to Settings,
     /// but **without** bumping `screenSlideID` (EmptyView remount starts `animatedSlideID` at 0).
-    private func openSettings(anchoredTo entry: MenuBarStatusItem? = nil) {
+    private func openSettings(_ page: SettingsPage? = nil, anchoredTo entry: MenuBarStatusItem? = nil) {
         container.layout.presentWithoutSlide(.settings)
+        container.layout.settingsPage = page
         if !panel.isVisible {
             showPanel(below: entry)
         }
@@ -491,12 +508,10 @@ final class StatusItemController: NSObject {
         // Lay the content out first so the panel opens at the right size (no first-frame flash).
         hostingController.view.layoutSubtreeIfNeeded()
 
+        panel.showDashboard(takesFocus: takesFocus)
         if takesFocus {
-            panel.makeKeyAndOrderFront(nil)
             // Start without a stray focus ring even when Full Keyboard Access is enabled.
             clearStrayFocus()
-        } else {
-            panel.orderFrontRegardless()
         }
         highlight(anchor)
         outsideClickMonitor.start()

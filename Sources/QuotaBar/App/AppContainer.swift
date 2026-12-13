@@ -162,6 +162,7 @@ final class AppContainer {
             hiddenMenuBarProviderIDs: { [layout] in layout.effectiveHiddenMenuBarProviderIDs },
             notificationSettings: { notificationSettings },
             providerIdentityKeys: providerIdentityKeys,
+            savedAccountRecords: ProviderAccountsStore().records,
             vmBoxHistoryDirectory: VMBoxUsageHistory.defaultDirectory
         )
         let iCloudSync = ICloudUsageSyncStore(dataStore: dataStore)

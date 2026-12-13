@@ -16,6 +16,7 @@ struct CustomizeView: View {
     @Binding var reorderLift: ReorderLift?
 
     @State private var frameStore = ReorderFrameStore()
+    @State private var scrollPosition = ScrollPosition(edge: .top)
 
     var body: some View {
         PopoverScrollView {
@@ -25,6 +26,9 @@ struct CustomizeView: View {
                 .frame(maxWidth: .infinity)
                 .reorderContent(in: reorderSpaceName, frameStore: frameStore)
         }
+        .scrollPosition($scrollPosition)
+        .onChange(of: layout.customizeProviderID) { _, _ in resetForNavigation() }
+        .onChange(of: layout.isProviderReorderMode) { _, _ in resetForNavigation() }
         // The transient star/denial pill floats above the Customize content — the same capsule style
         // as the dashboard's "Copied to clipboard" share pill. Green for a successful star/unstar,
         // orange for the per-provider cap denial.
@@ -36,6 +40,12 @@ struct CustomizeView: View {
         }
         .animation(Motion.spring, value: layout.customizationNotice)
         .animation(Motion.spring, value: layout.customizationNoticeTrigger)
+    }
+
+    private func resetForNavigation() {
+        scrollPosition.scrollTo(edge: .top)
+        reorderLift = nil
+        layout.clearCustomizationNotice()
     }
 
     private var customizationNoticePill: some View {

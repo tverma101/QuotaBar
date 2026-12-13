@@ -54,9 +54,13 @@ struct SettingsScreen: View {
                                    shortcutFieldGeneration: shortcutFieldGeneration)
         case .appearance:
             AppearanceSettingsSection()
-        case .usageAndMenuBar:
-            UsageSettingsSection()
+        case .menuBarMetrics:
+            MenuBarProviderControls(layout: layout, snooze: container.snooze, concealUsage: container.privacy.concealUsage) {
+                container.dataStore.widgetDataByDescriptorID[$0.id] ?? container.dataStore.data(for: $0)
+            }
             MenuBarSettingsSection(snooze: container.snooze)
+        case .usageAndSpend:
+            UsageSettingsSection()
         case .notifications:
             NotificationsSettingsSection()
         case .privacyAndSync:

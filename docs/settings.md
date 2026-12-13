@@ -23,19 +23,21 @@ Open Settings with the gear in the top bar, with **⌘,** while the popover is s
 | Time Format | Auto / 12-hour / 24-hour | How exact times read (e.g. "Resets today at 6:38 PM" vs "18:38"). Auto follows the system. |
 | Increase Transparency | Off / On | Off (default) keeps the popover a solid panel. On makes it translucent so your desktop shows through, while keeping the numbers and Options control legible with adaptive surfaces. It pauses automatically when you have the macOS **Reduce Transparency** or **Increase Contrast** accessibility setting turned on (a note explains why), so it never works against those preferences. |
 
-## Usage & Menu Bar
+## Menu Bar Metrics
 
-### Menu Bar
+Open this page from Settings, Customize, or QuotaBar’s right-click menu. Every provider and account has a visibility switch. The **Stars** button opens its menu bar metric choices.
 
 | Setting | Options | What it does |
 |---|---|---|
+| Show Usage in Menu Bar | Off / On | Switches between the QuotaBar icon and the usage strip. Saved stars and provider choices stay in place. |
+| Hide All Codex Accounts | Off / On | Hides usage from every Codex account while preserving each account’s visibility choice. |
 | Icon Style | Text / Bars | How starred metrics render in the menu bar. See [Menu bar](menu-bar.md). |
 | Snooze Low Usage | Off / On | Off by default. When on, temporarily hides menu bar icons and pinned metrics for subscriptions that are out of usage or below the threshold until their quota resets. |
 | Threshold | 0% (Out of Usage) / Below 5% / Below 10% / Below 15% / Below 20% | The quota threshold at or below which an eligible subscription's menu bar icon is snoozed. Defaults to 0% (Out of Usage). |
 
-To choose which providers use the snooze threshold, open **Customize → Provider → Menu Bar**.
+To choose which providers use the snooze threshold, open **Customize → Provider → Menu Bar → Snooze Options**.
 
-### Usage & Spend
+## Usage & Spend
 
 | Setting | Options | What it does |
 |---|---|---|

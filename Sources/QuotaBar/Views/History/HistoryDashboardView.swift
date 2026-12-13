@@ -30,8 +30,13 @@ struct HistoryDashboardView: View {
                 estimatedCost: dataStore.historyDescriptorsByProvider[id]?.estimatedCost ?? false
             )
         }
+        let retained = dataStore.includedRetainedHistory
+        let selections = providers + retained.map {
+            ProviderSelection(id: $0.id, name: $0.provider.displayName, identity: $0.identityKey,
+                              estimatedCost: $0.usesEstimatedCost)
+        }
         let request = Request(
-            scope: .init(providers: providers, calendar: calendar, day: calendar.startOfDay(for: now)),
+            scope: .init(providers: selections, calendar: calendar, day: calendar.startOfDay(for: now)),
             revision: dataStore.historyPresentationRevision
         )
         return PopoverScrollView {
@@ -48,13 +53,14 @@ struct HistoryDashboardView: View {
         .task(id: request) {
             guard !Task.isCancelled, prepared?.request != request else { return }
             if prepared?.request.scope != request.scope { prepared = nil }
+            let liveHistories = providers.compactMap { provider in
+                dataStore.snapshots[provider.id]?.usageHistory.map { (provider.id, $0) }
+            }
             let input = HistoryDashboardAggregator.Input(
-                enabledProviderIDs: providers.map(\.id),
-                displayNameByProviderID: Dictionary(uniqueKeysWithValues: providers.map { ($0.id, $0.name) }),
-                historyByProviderID: Dictionary(uniqueKeysWithValues: providers.compactMap { provider in
-                    dataStore.snapshots[provider.id]?.usageHistory.map { (provider.id, $0) }
-                }),
-                estimatedCostByProviderID: Dictionary(uniqueKeysWithValues: providers.map { ($0.id, $0.estimatedCost) })
+                enabledProviderIDs: selections.map(\.id),
+                displayNameByProviderID: Dictionary(uniqueKeysWithValues: selections.map { ($0.id, $0.name) }),
+                historyByProviderID: Dictionary(uniqueKeysWithValues: liveHistories + retained.map { ($0.id, $0.usage) }),
+                estimatedCostByProviderID: Dictionary(uniqueKeysWithValues: selections.map { ($0.id, $0.estimatedCost) })
             )
             guard let report = await HistoryDashboardAggregator.prepareReport(input, now: now, calendar: request.scope.calendar, range: .allTime),
                   !Task.isCancelled else { return }

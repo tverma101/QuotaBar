@@ -73,6 +73,37 @@ struct MenuBarContent: Equatable {
     }
 }
 
+/// The same resolved strip and snooze state used by the status item and its controls.
+@MainActor
+struct MenuBarPresentation {
+    let content: MenuBarContent
+    let snoozedProviderIDs: Set<String>
+
+    init(
+        layout: LayoutStore,
+        snooze: MenuBarSnoozeStore,
+        now: Date = Date(),
+        data: (WidgetDescriptor) -> WidgetData
+    ) {
+        let groups = layout.pinnedGroups
+        snoozedProviderIDs = snooze.snoozedProviderIDs(groups: groups, data: data, now: now)
+        content = MenuBarContentBuilder.build(
+            groups: groups,
+            hiddenProviderIDs: layout.effectiveHiddenMenuBarProviderIDs,
+            snoozedProviderIDs: snoozedProviderIDs,
+            now: now,
+            data: data
+        )
+    }
+
+    func visibleMetrics(for providerID: String, style: MenuBarStyle) -> [MenuBarContent.Metric] {
+        let metrics = content.groups.first { $0.providerID == providerID }?.metrics ?? []
+        if style == .text { return metrics }
+        let barIDs = Set(content.bars.map(\.id))
+        return metrics.filter { barIDs.contains($0.id) }
+    }
+}
+
 @MainActor
 enum MenuBarContentBuilder {
     /// Max bars the compact style renders (matches the original OpenUsage tray).

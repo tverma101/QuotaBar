@@ -36,7 +36,11 @@ struct TotalSpendCard: View {
     /// Turned-off providers are included too: they still recorded the usage being totalled, and are
     /// folded in from their retained history (see `dormantHistories`).
     private var providers: [Provider] {
-        layout.spendCapableProviders + layout.dormantSpendCapableProviders
+        layout.spendCapableProviders + dormantProviders
+    }
+
+    private var dormantProviders: [Provider] {
+        layout.dormantSpendCapableProviders + dataStore.includedRetainedHistory.map(\.provider)
     }
 
     private var total: TotalSpend { total(for: period) }
@@ -44,7 +48,7 @@ struct TotalSpendCard: View {
     private func total(for candidate: TotalSpendPeriod) -> TotalSpend {
         aggregationCache.total(
             for: candidate, providers: providers, snapshots: dataStore.snapshots,
-            dormantHistories: dataStore.dormantUsageHistories(for: layout.dormantSpendCapableProviders.map(\.id)),
+            dormantHistories: dataStore.dormantUsageHistories(for: dormantProviders.map(\.id)),
             selection: dataStore.spendPeriods.selection(for: candidate)
         )
     }

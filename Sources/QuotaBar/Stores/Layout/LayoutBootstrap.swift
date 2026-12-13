@@ -62,7 +62,7 @@ enum LayoutBootstrap {
         // once that happens the old family descriptor is absent from the registry, but its saved pin
         // still needs to migrate to the active account instead of being filtered out first.
         let savedPinIDs = Set(persistence.loadPins() ?? defaults.pinnedMetricIDs)
-        var pinnedMetricIDs = Set(savedPinIDs.filter { registry.descriptor(id: $0) != nil })
+        var pinnedMetricIDs = Set(savedPinIDs.filter { registry.descriptor(id: $0)?.pinnable == true })
         let accountPinMigration = migrateAccountPins(
             pinnedMetricIDs: pinnedMetricIDs,
             savedPinIDs: savedPinIDs,
@@ -164,15 +164,22 @@ enum LayoutBootstrap {
         // Without a marker the user predates pin seeding entirely: every baseline pin was already
         // offered (a fresh install pinned it, an existing install saved or unpinned it), so the
         // marker starts there and only later default additions are seeded.
-        var seeded = Set((loaded ?? defaults.migrationBaselinePinnedMetricIDs)
-            .filter { registry.descriptor(id: $0) != nil })
-        var shouldPersistSeeded = loaded == nil
+        let saved = Set(loaded ?? [])
+        let previouslyOffered = saved.union(defaults.migrationBaselinePinnedMetricIDs)
+        var seeded = previouslyOffered
+        var shouldPersistSeeded = loaded == nil || saved != previouslyOffered
         var nextPins = pinnedMetricIDs
         var addedPin = false
-        for id in defaults.pinnedMetricIDs where registry.descriptor(id: id) != nil {
+        for id in defaults.pinnedMetricIDs {
+            guard let descriptor = registry.descriptor(id: id), descriptor.pinnable else { continue }
             guard seeded.insert(id).inserted else { continue }
             shouldPersistSeeded = true
-            if hasStoredLayout, nextPins.insert(id).inserted {
+            // Account migration owns previously offered family pins. Seeding the same default
+            // again under a scoped ID would bypass a family or account unpin.
+            if let familyID = familyMetricID(for: descriptor), previouslyOffered.contains(familyID) {
+                continue
+            }
+            if hasStoredLayout, insertAutomaticPin(descriptor, into: &nextPins, registry: registry) {
                 addedPin = true
             }
         }
@@ -208,20 +215,13 @@ enum LayoutBootstrap {
     ) -> AccountPinMigrationResult {
         var nextPins = pinnedMetricIDs
         let loadedSeeded = persistence.loadSeededAccountPins()
-        var seeded = Set(
-            (loadedSeeded ?? []).filter { registry.descriptor(id: $0) != nil }
-        )
+        var seeded = Set(loadedSeeded ?? [])
         var shouldPersistSeeded = persistence.hasStoredSeededAccountPins && loadedSeeded == nil
         var addedPin = false
 
         for provider in registry.providers {
-            let family = ProviderAccountID.family(of: provider.id)
-            guard ProviderAccountID.families.contains(family), provider.id != family else { continue }
-
             for descriptor in registry.descriptors(for: provider.id) {
-                guard descriptor.id.hasPrefix(provider.id) else { continue }
-                let suffix = String(descriptor.id.dropFirst(provider.id.count))
-                let familyDescriptorID = family + suffix
+                guard let familyDescriptorID = familyMetricID(for: descriptor) else { continue }
                 // The old family descriptor may no longer be registered after the account's stable
                 // ID changes. A saved family pin is enough evidence to migrate it to this account.
                 guard registry.descriptor(id: familyDescriptorID) != nil
@@ -230,7 +230,8 @@ enum LayoutBootstrap {
                 else { continue }
 
                 shouldPersistSeeded = true
-                if savedPinIDs.contains(familyDescriptorID), nextPins.insert(descriptor.id).inserted {
+                if savedPinIDs.contains(familyDescriptorID) &&
+                    insertAutomaticPin(descriptor, into: &nextPins, registry: registry) {
                     addedPin = true
                 }
             }
@@ -241,6 +242,27 @@ enum LayoutBootstrap {
             shouldPersistPins: addedPin,
             seededAccountPinsToPersist: shouldPersistSeeded ? seeded : nil
         )
+    }
+
+    private static func familyMetricID(for descriptor: WidgetDescriptor) -> String? {
+        let providerID = descriptor.providerID
+        let family = ProviderAccountID.family(of: providerID)
+        guard providerID != family, ProviderAccountID.families.contains(family),
+              descriptor.id.hasPrefix(providerID + ".")
+        else { return nil }
+        return family + descriptor.id.dropFirst(providerID.count)
+    }
+
+    private static func insertAutomaticPin(
+        _ descriptor: WidgetDescriptor,
+        into pins: inout Set<String>,
+        registry: WidgetRegistry
+    ) -> Bool {
+        guard descriptor.pinnable,
+              pins.count(where: { registry.descriptor(id: $0)?.providerID == descriptor.providerID })
+                < LayoutStore.maxPinsPerProvider
+        else { return false }
+        return pins.insert(descriptor.id).inserted
     }
 
     private struct SeededDefaultsResult {

@@ -45,6 +45,36 @@ final class MenuBarContentTests: XCTestCase {
         XCTAssertEqual(StatusItemController.statusItemScopes(), [nil])
     }
 
+    func testMenuBarVisibilityCanBeChangedWithoutRemovingStarsOrDisablingProviders() {
+        let codex = group("codex", percent("codex.session", "Session", 100))
+        let freebuff = group("freebuff", boundedCount("freebuff.freebucksDaily", "Daily Hours", used: 1, limit: 4))
+        let metricIDs = (codex.metrics + freebuff.metrics).map(\.id)
+        let registry = WidgetRegistry(providers: [codex.provider, freebuff.provider], descriptors: codex.metrics + freebuff.metrics)
+        let suite = "OpenUsageTests.MenuBarPresentation.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let layout = LayoutStore(registry: registry, defaults: defaults, defaultPinnedMetricIDs: metricIDs)
+        let snooze = MenuBarSnoozeStore(defaults: defaults)
+        func presentation(_ layout: LayoutStore) -> MenuBarPresentation {
+            MenuBarPresentation(layout: layout, snooze: snooze, data: { $0.sample })
+        }
+
+        XCTAssertEqual(presentation(layout).content.groups.map(\.providerID), ["codex", "freebuff"])
+        layout.setMenuBarProviderVisible(false, for: "codex")
+        XCTAssertEqual(presentation(layout).content.groups.map(\.providerID), ["freebuff"])
+        layout.showsMenuBarUsage = false
+        XCTAssertTrue(presentation(layout).content.isEmpty)
+
+        let reopened = LayoutStore(registry: registry, defaults: defaults, defaultPinnedMetricIDs: metricIDs)
+        XCTAssertFalse(reopened.showsMenuBarUsage)
+        XCTAssertEqual(reopened.pinnedMetricIDs, Set(metricIDs))
+        XCTAssertTrue(reopened.isProviderEnabled("codex"))
+        reopened.showsMenuBarUsage = true
+        XCTAssertEqual(presentation(reopened).content.groups.map(\.providerID), ["freebuff"])
+        reopened.setMenuBarProviderVisible(true, for: "codex")
+        XCTAssertEqual(presentation(reopened).visibleMetrics(for: "codex", style: .text).map(\.id), ["codex.session"])
+    }
+
     func testBarsIncludeBoundedMetricsAndDropUnbounded() {
         // A bounded dollar metric has a fill, so it belongs in Bars. An unbounded value (raw spend,
         // no limit) has no fill and is dropped.

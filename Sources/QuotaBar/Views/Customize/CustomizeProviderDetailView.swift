@@ -30,7 +30,10 @@ struct CustomizeProviderDetailView: View {
     var body: some View {
         if let group = layout.customizeDetail(for: providerID) {
             VStack(alignment: .leading, spacing: density.sectionSpacing) {
-                accountSelection
+                providerSection
+                menuBarVisibilitySection(providerID: group.provider.id)
+                metricSections(group)
+                    .simultaneousGesture(metricDragGesture())
                 if ProviderAccountID.family(of: providerID) == "codex" {
                     CodexAccountsSection(
                         accounts: container.codexAccounts,
@@ -38,9 +41,6 @@ struct CustomizeProviderDetailView: View {
                         autoReset: container.codexAutoReset
                     )
                 }
-                menuBarVisibilitySection(providerID: group.provider.id)
-                metricSections(group)
-                    .simultaneousGesture(metricDragGesture())
                 if let keyProvider = container.apiKeyProviders.first(where: { $0.provider.id == providerID }) {
                     APIKeysSection(provider: keyProvider)
                 }
@@ -50,89 +50,113 @@ struct CustomizeProviderDetailView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .animation(Motion.spring, value: layout.expandedMetricIDs)
+            .onChange(of: providerID) { _, _ in activeMetricID = nil }
         } else {
             // Unknown provider — L1 only lists known providers, so this is unreachable in practice.
             EmptyView()
         }
     }
 
-    @ViewBuilder
-    private var accountSelection: some View {
-        if let family = CustomizeAccountFamily.label(for: providerID) {
-            let accounts = layout.customizeProviderRows.filter { CustomizeAccountFamily.label(for: $0.id) == family }
+    private var providerSection: some View {
+        let family = CustomizeAccountFamily.label(for: providerID)
+        let accounts = family.map { family in
+            layout.customizeProviderRows.filter { CustomizeAccountFamily.label(for: $0.id) == family }
+        } ?? []
+        let subject = family == "Claude" ? "Source" : "Account"
+        return SettingsSection(accounts.count > 1 ? subject : "Provider") {
             if accounts.count > 1 {
-                SettingsSection(family == "Claude" ? "Source" : "Account") {
-                    Picker(family == "Claude" ? "Claude Source" : "Codex Account", selection: Binding(
+                SettingsRow(subject) {
+                    Picker(subject, selection: Binding(
                         get: { providerID },
                         set: { layout.customizeProviderID = $0 }
                     )) {
                         ForEach(Array(accounts.enumerated()), id: \.element.id) { index, row in
-                            let label = "\(family == "Claude" ? "Source" : "Account") \(index + 1)"
+                            let label = "\(subject) \(index + 1)"
                             let historyOnly = container.dataStore.isClaudeHistoryOnly(providerID: row.id)
                             Text(historyOnly ? "\(label) (History Only)" : maskAccountNames ? label : row.provider.displayName)
                                 .tag(row.id)
                         }
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, density.controlRowPadding)
-                    SettingsDivider()
-                    SettingsToggleRow("Show This \(family == "Claude" ? "Source" : "Account")", isOn: Binding(
-                        get: { container.enablement.isEnabled(providerID) },
-                        set: { container.enablement.setEnabled($0, for: providerID) }
-                    ))
+                    .labelsHidden()
                 }
+                SettingsDivider()
             }
+            SettingsToggleRow(accounts.count > 1 ? "Enable This \(subject)" : "Enable Provider", isOn: Binding(
+                get: { container.enablement.isEnabled(providerID) },
+                set: { container.enablement.setEnabled($0, for: providerID) }
+            ))
         }
     }
 
     private func menuBarVisibilitySection(providerID: String) -> some View {
         let isCodex = ProviderAccountID.family(of: providerID) == "codex"
+        let isSuppressed = isCodex && layout.suppressCodexMenuBar
+        let isVisible = layout.isMenuBarProviderVisible(for: providerID)
+        let pinned = layout.pinnedMetrics(for: providerID)
         return SettingsSection("Menu Bar") {
-            SettingsToggleRow(isCodex ? "Show This Account in Menu Bar" : "Show in Menu Bar", isOn: Binding(
-                get: { layout.isMenuBarProviderVisible(for: providerID) },
-                set: { layout.setMenuBarProviderVisible($0, for: providerID) }
-            ))
-            SettingsDivider()
-            SettingsToggleRow("Snooze at the Usage Threshold", isOn: Binding(
-                get: { container.snooze.isSubscriptionEnabled(providerID) },
-                set: { container.snooze.setSubscriptionEnabled(providerID, enabled: $0) }
-            ))
-            snoozeStatus(providerID: providerID)
             if isCodex {
-                SettingsDivider()
                 SettingsToggleRow("Hide All Codex Accounts", isOn: Binding(
                     get: { layout.suppressCodexMenuBar },
                     set: { layout.setSuppressCodexMenuBar($0) }
                 ))
-                if layout.suppressCodexMenuBar {
-                    SettingsCaption("The menu bar uses this override. Each account’s visibility and pins are saved.")
+                SettingsDivider()
+            }
+            SettingsToggleRow(isCodex ? "Show This Account’s Stars" : "Show Starred Metrics", isOn: Binding(
+                get: { layout.isMenuBarProviderVisible(for: providerID) },
+                set: { layout.setMenuBarProviderVisible($0, for: providerID) }
+            ))
+            .disabled(isSuppressed)
+            if isSuppressed {
+                SettingsCaption("All Codex accounts are hidden. This account’s visibility and stars are saved.")
+            } else if isVisible && !container.enablement.isEnabled(providerID) {
+                SettingsCaption("Enable this provider to show its stars in the menu bar.")
+            } else if isVisible && pinned.isEmpty {
+                SettingsCaption("Star up to \(LayoutStore.maxPinsPerProvider) metrics below to show them here.")
+            }
+            SettingsDivider()
+            DisclosureGroup {
+                SettingsToggleRow("Snooze at the Usage Threshold", isOn: Binding(
+                    get: { container.snooze.isSubscriptionEnabled(providerID) },
+                    set: { container.snooze.setSubscriptionEnabled(providerID, enabled: $0) }
+                ))
+                snoozeActions(providerID: providerID, pinned: pinned)
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Snooze Options")
+                    if let status = snoozeStatus(providerID: providerID, pinned: pinned), status.isSnoozed {
+                        Text(status.text)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
+            .padding(.horizontal, 12)
+            .padding(.vertical, density.controlRowPadding)
         }
     }
 
+    private func snoozeStatus(providerID: String, pinned: [WidgetDescriptor]) -> SnoozeStatus? {
+        container.snooze.statusText(for: providerID, pinnedMetrics: pinned, data: menuBarData)
+    }
+
+    private func menuBarData(_ metric: WidgetDescriptor) -> WidgetData {
+        container.dataStore.widgetDataByDescriptorID[metric.id] ?? container.dataStore.data(for: metric)
+    }
+
     @ViewBuilder
-    private func snoozeStatus(providerID: String) -> some View {
+    private func snoozeActions(providerID: String, pinned: [WidgetDescriptor]) -> some View {
         let snooze = container.snooze
-        let dataStore = container.dataStore
-        let pinned = layout.pinnedMetrics(for: providerID)
-        let data = { (metric: WidgetDescriptor) in
-            dataStore.widgetDataByDescriptorID[metric.id] ?? dataStore.data(for: metric)
+        if let until = snooze.manualSnoozeUntil[providerID], until > Date() {
+            SettingsActionButton("End Manual Snooze") {
+                snooze.unSnooze(providerID: providerID)
+            }
+        } else if let resetsAt = snooze.nextReset(pinnedMetrics: pinned, data: menuBarData) {
+            SettingsActionButton("Snooze Until Next Reset") {
+                snooze.snoozeUntilReset(providerID: providerID, resetsAt: resetsAt)
+            }
         }
-        if let status = snooze.statusText(for: providerID, pinnedMetrics: pinned, data: data), status.isSnoozed {
-            SettingsCaption(status.text)
-            if let until = snooze.manualSnoozeUntil[providerID], until > Date() {
-                SettingsActionButton("End Manual Snooze") { snooze.unSnooze(providerID: providerID) }
-            }
-        } else {
-            if !snooze.isEnabled {
-                SettingsCaption("Turn on Snooze Low Usage in Settings → Usage & Menu Bar to use this preference.")
-            }
-            if let resetsAt = snooze.nextReset(pinnedMetrics: pinned, data: data) {
-                SettingsActionButton("Snooze Until Next Reset") {
-                    snooze.snoozeUntilReset(providerID: providerID, resetsAt: resetsAt)
-                }
-            }
+        if !snooze.isEnabled {
+            SettingsCaption("Turn on Snooze Low Usage in Settings → Menu Bar Metrics to snooze automatically.")
         }
     }
 
@@ -195,7 +219,7 @@ struct CustomizeProviderDetailView: View {
             },
             trailing: {
                 StarButton(metric: metric)
-                Toggle("Show \(metric.title)", isOn: Binding(
+                Toggle("Show \(metric.title) on Dashboard", isOn: Binding(
                     get: { layout.isMetricEnabled(metric.id) },
                     set: { layout.setMetricEnabled(metric.id, $0) }
                 ))
