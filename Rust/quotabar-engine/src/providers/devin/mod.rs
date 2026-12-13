@@ -4,8 +4,10 @@ pub mod auth;
 pub mod client;
 pub mod mapper;
 pub mod native_pricing;
+mod session_logs;
 pub mod sessions;
 mod sessions_cache;
+mod transcript_file;
 pub mod transcripts;
 
 #[cfg(test)]

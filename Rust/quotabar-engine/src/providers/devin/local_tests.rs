@@ -209,6 +209,7 @@ fn transcript_parser_and_neon_routing_and_db_precedence() {
     );
     let now = time::parse_iso8601("2026-11-21T12:00:00Z").unwrap();
     let neon = DevinSessionEntry {
+        request_id: None,
         timestamp: now,
         model: "gemini-4-neon-xhigh".into(),
         tokens: TokenBreakdown {
@@ -319,26 +320,31 @@ fn dated_swe_estimates_group_efforts_and_price_each_day_at_its_own_rates() {
     let before_rates = time::parse_iso8601("2026-11-08T20:00:00Z").unwrap();
     let entries = vec![
         DevinSessionEntry {
+            request_id: None,
             timestamp: paid,
             model: "swe-2-1-xhigh".into(),
             tokens,
         },
         DevinSessionEntry {
+            request_id: None,
             timestamp: paid,
             model: "SWE-2.1 (Max)".into(),
             tokens,
         },
         DevinSessionEntry {
+            request_id: None,
             timestamp: paid,
             model: "swe-2.1-ultrafast-high".into(),
             tokens,
         },
         DevinSessionEntry {
+            request_id: None,
             timestamp: later,
             model: "swe-2-1-high".into(),
             tokens,
         },
         DevinSessionEntry {
+            request_id: None,
             timestamp: before_rates,
             model: "swe-2-max".into(),
             tokens,
@@ -477,11 +483,13 @@ fn unknown_models_still_fold_through_the_shared_catalogue() {
     );
     let entries = [
         DevinSessionEntry {
+            request_id: None,
             timestamp,
             model: "gpt-5".into(),
             tokens,
         },
         DevinSessionEntry {
+            request_id: None,
             timestamp,
             model: "totally-unlisted-model".into(),
             tokens,

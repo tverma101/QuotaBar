@@ -24,6 +24,7 @@ mod muse_usage;
 pub use quotabar_engine::providers::muse_history;
 mod hermes_gateway;
 mod zcode_usage;
+mod devin_history;
 pub mod cli_usage_scanners;
 pub mod log_usage_types;
 pub mod model_pricing;

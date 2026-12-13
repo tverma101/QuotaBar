@@ -10,9 +10,16 @@
 - **Auth:** local Devin session token (`devin-session-token$...`)
 - **Quota:** weekly quota percentage
 - **Extra:** overage balance in micros
-- **Requires:** `devin auth login` or a signed-in Devin app
+- **Quota requires:** `devin auth login` or a signed-in Devin app
+- **Token history:** measured requests from local Devin sessions
 
-OpenUsage does not use `api.devin.ai` for this provider. Devin's public API usage and consumption endpoints are enterprise/admin APIs and do not expose the same local account quota shown in the app.
+QuotaBar gets account quota from the same local sign-in used by Devin. Token history comes from local session files and remains available when the quota request fails.
+
+## Token History
+
+The base Devin card shows Usage Trend by default. Expand the card for Today, Yesterday, and Last 30 Days. The same daily token counts appear in Usage History when history collection is enabled. Additional Devin account cards show their account quota, so local tokens are counted once per machine.
+
+QuotaBar checks `%APPDATA%\devin\cli` on Windows, as well as an explicit `XDG_DATA_HOME` and the supported user-profile and Local AppData fallbacks. It reads `sessions.db` and `sessions\*\log.jsonl` when present and counts overlapping requests once. Exported transcripts are used when the session sources have no measured requests. The tiles count recorded local usage. Sessions stored only in Devin's cloud are outside that total.
 
 ## Auth Sources
 
@@ -153,4 +160,4 @@ Expired or implausible reset timestamps are not shown. A positive weekly reset s
 2. Read Devin app SQLite auth if CLI credentials are missing or different.
 3. POST `GetUserStatus` with `ideName: "devin"`.
 4. Build weekly quota and extra balance lines. Show daily quota only if Devin does not mark it hidden.
-5. If auth fails, show: `Run devin auth login or sign in to Devin and try again.`
+5. Read measured local token history and show it on the base card, including when the quota request fails. Show the sign-in or quota error alongside any available local usage.

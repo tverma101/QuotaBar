@@ -23,6 +23,7 @@ pub struct DevinSessionEntry {
     pub timestamp: f64,
     pub model: String,
     pub tokens: TokenBreakdown,
+    pub request_id: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
