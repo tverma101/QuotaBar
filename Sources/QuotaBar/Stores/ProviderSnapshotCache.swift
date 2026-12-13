@@ -252,11 +252,13 @@ struct ProviderSnapshotCache {
         liveIdentityKeys: [String: String]
     ) -> [RetainedProviderHistory] {
         let payload = loadPayload()
+        let retiredIDs = payload.snapshots.keys.filter { !registeredIDs.contains($0) }
+        guard !retiredIDs.isEmpty else { return [] }
         let records = Dictionary(accountRecords.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let liveAccounts = Dictionary(grouping: registeredIDs, by: ProviderAccountID.family)
             .mapValues { ids in Set(ids.compactMap { liveIdentityKeys[$0] }) }
-        return payload.snapshots.keys.sorted().compactMap { id in
-            guard !registeredIDs.contains(id), let snapshot = payload.snapshots[id],
+        return retiredIDs.sorted().compactMap { id in
+            guard let snapshot = payload.snapshots[id],
                   snapshot.providerID == id, let usage = snapshot.usageHistory,
                   !usage.series.daily.isEmpty else { return nil }
 

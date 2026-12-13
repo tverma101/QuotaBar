@@ -2804,10 +2804,11 @@ final class WidgetDataStore {
     /// key's presence is what tells the aggregator "this provider is dormant, do not read its frozen
     /// tiles". A missing entry would let a turned-off provider's stale "Today" tile count as today.
     func dormantUsageHistories(for providerIDs: [String]) -> [String: ProviderUsageHistory] {
-        let requested = Set(providerIDs)
-        var result = Dictionary(uniqueKeysWithValues: includedRetainedHistory
-            .filter { requested.contains($0.id) }.map { ($0.id, $0.usage) })
+        var result: [String: ProviderUsageHistory] = [:]
         result.reserveCapacity(providerIDs.count)
+        for history in includedRetainedHistory where providerIDs.contains(history.id) {
+            result[history.id] = history.usage
+        }
         for providerID in providerIDs where result[providerID] == nil && !isProviderEnabled(providerID) {
             result[providerID] = snapshots[providerID]?.usageHistory ?? ProviderUsageHistory(
                 series: DailyUsageSeries(daily: [])
