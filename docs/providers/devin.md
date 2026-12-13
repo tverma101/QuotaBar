@@ -30,6 +30,9 @@ numbers are not a billing statement.
 Within a scan worker, QuotaBar reuses totals while the source data, reporting window,
 and model prices stay the same. When the session database grows, QuotaBar updates the
 saved results and rechecks recent entries for corrections.
+In automatic history mode, changes to the session database or its SQLite write-ahead log
+can refresh Devin's token history between regular sweeps. These local refreshes run at
+most once every 15 minutes and reuse the existing quota figures.
 
 Tokens are counted per model call. Reasoning levels for SWE-2, SWE-2 Flash, and SWE-2.1 appear under
 one row per model. SWE-2.1 Ultrafast has its own row and rates. These totals sit under the Devin caret.

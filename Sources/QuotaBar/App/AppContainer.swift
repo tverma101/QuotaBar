@@ -591,6 +591,7 @@ final class AppContainer {
                 now: Date(),
                 uptime: ProcessInfo.processInfo.systemUptime
             )
+            var devinHistoryRefresh = DevinHistoryRefreshSchedule()
             @MainActor func ledgerUsageIsVisible() -> Bool {
                 automaticHistoryEnabled && dataStore.hasEnabledProviderFamily("codex")
                     && (transparency.popoverShown || dataStore.closedPanelLedgerWakeAffectsVisibleMetrics())
@@ -701,6 +702,18 @@ final class AppContainer {
                    automaticAccounting.maintenanceWait(at: nowUptime, iCloudSyncEnabled: syncEnabled) == 0 {
                     pendingHistoryAccountingPass = true
                     pendingForcedHistoryAccountingPass = true
+                }
+                if quotaRefreshDue, automaticHistoryEnabled, accountingTask == nil, !pendingHistoryAccountingPass,
+                   dataStore.hasEnabledProviderFamily("devin"),
+                   devinHistoryRefresh.requestIfChanged(
+                       historyRefreshedAt: dataStore.localHistoryRefreshAt(for: "devin"),
+                       now: Date(), uptime: nowUptime
+                   ) {
+                    var group = pendingNarrowResumes[.panelAccounting]
+                        ?? (providerIDs: [], bypassSnapshotCache: false, bypassFailureBackoff: false)
+                    group.providerIDs.insert("devin")
+                    group.bypassSnapshotCache = true
+                    pendingNarrowResumes[.panelAccounting] = group
                 }
                 let ledgerDue = automaticHistoryEnabled && accountingTask == nil
                     && automaticAccounting.ledgerWait(at: nowUptime, iCloudSyncEnabled: syncEnabled) == 0
@@ -897,7 +910,8 @@ final class AppContainer {
                             for resume in narrowResumes {
                                 await ProviderRefreshContext.$scope.withValue(resume.scope) {
                                     await ProviderRefreshContext.$skipModelCatalogRefresh.withValue(
-                                        resume.scope == .localAccounting || resume.providerIDs == ["muse"]
+                                        resume.scope == .localAccounting
+                                            || resume.providerIDs.isSubset(of: ["muse", "devin"])
                                     ) {
                                         await ProviderRefreshContext.$accountingCPUThrottleEnabled.withValue(true) {
                                             await dataStore.refreshAll(
