@@ -8,6 +8,7 @@ import {
   placedIdsFromPluginSettings,
   providerOrderFromPluginSettings,
   type ModernLayoutState,
+  type AccountCardFamily,
 } from "@/lib/modern-layout"
 import { loadModernLayout, saveModernLayout } from "@/lib/settings"
 import type { MetricDescriptor } from "@/lib/metric-registry"
@@ -30,6 +31,7 @@ type ModernLayoutStore = ModernLayoutState & {
   setTrayFocusProvider: (pluginId: string | null) => void
   setTrayProviderVisible: (pluginId: string, visible: boolean) => void
   setSuppressCodexTray: (suppress: boolean) => void
+  setCombineAccounts: (family: AccountCardFamily, combined: boolean) => void
   setMetricOnDemand: (metricIdValue: string, onDemand: boolean) => void
   /** Customize detail drag: new row order plus each row's Always Visible / On Demand section. */
   setProviderArrangement: (pluginId: string, order: string[], onDemandById: Record<string, boolean>) => void
@@ -65,7 +67,7 @@ export const useModernLayoutStore = create<ModernLayoutStore>((set, get) => ({
   pinLimitNotice: null,
 
   setFromPersisted: (state) => {
-    set({ ...EMPTY_MODERN_LAYOUT, ...state, hydrated: true, pinLimitNotice: null })
+    set({ ...EMPTY_MODERN_LAYOUT, combineAccounts: undefined, ...state, hydrated: true, pinLimitNotice: null })
   },
 
   ensureInitialized: (descriptors, pluginSettings, seedPinnedFromTray = []) => {
@@ -93,6 +95,7 @@ export const useModernLayoutStore = create<ModernLayoutStore>((set, get) => ({
       onDemandOverrides: current.onDemandOverrides,
       hiddenTrayProviderIds: current.hiddenTrayProviderIds,
       suppressCodexTray: current.suppressCodexTray,
+      combineAccounts: current.combineAccounts,
       initialized: true,
     }
     set({ ...next, hydrated: true })
@@ -154,6 +157,12 @@ export const useModernLayoutStore = create<ModernLayoutStore>((set, get) => ({
     if (Boolean(get().suppressCodexTray) === suppress) return
     set({ suppressCodexTray: suppress })
     void get().persist()
+  },
+
+  setCombineAccounts: (family, combined) => {
+    if ((get().combineAccounts?.[family] ?? true) === combined) return
+    set((state) => ({ combineAccounts: { ...state.combineAccounts, [family]: combined } }))
+    void get().persist().catch((error) => console.error("Save dashboard account grouping:", error))
   },
 
   setMetricOnDemand: (metricIdValue, onDemand) => {
@@ -295,6 +304,7 @@ export const useModernLayoutStore = create<ModernLayoutStore>((set, get) => ({
       onDemandOverrides,
       hiddenTrayProviderIds,
       suppressCodexTray,
+      combineAccounts,
       initialized,
     } = get()
     await saveModernLayout({
@@ -306,6 +316,7 @@ export const useModernLayoutStore = create<ModernLayoutStore>((set, get) => ({
       onDemandOverrides,
       hiddenTrayProviderIds,
       suppressCodexTray,
+      combineAccounts,
       initialized,
     })
   },

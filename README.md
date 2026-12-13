@@ -26,7 +26,7 @@ Both platforms track the same core usage concepts, but provider support and plat
 
 **macOS 15 or later.** Build QuotaBar from the same release tag. After launching, click the gauge in the menu bar. [macOS source build instructions](#build-from-source)
 
-Claude, Codex, Grok Build, and Freebuff are enabled on a fresh install. Sign in through the corresponding provider tool, then refresh QuotaBar. Open **Options → Customize** to manage additional providers in the macOS or Windows Modern dashboard. Provider and metric availability varies by platform.
+Claude, Codex, Grok Build, and Freebuff are enabled on a fresh install. Sign in through the corresponding provider tool, then refresh QuotaBar. Open **Customize** to manage additional providers in the macOS or Windows Modern dashboard. Provider and metric availability varies by platform.
 
 On Windows, updater-enabled installs check QuotaBar's update feed, download signed updates in the background, and show **Ready to update** when one is ready. Versions before the first updater release need one manual update. Open **About QuotaBar → Downloads and Updates**, quit QuotaBar, and run the newer installer under the same Windows account. On macOS, check out the newer tag and rebuild. [All releases](https://github.com/tverma101/QuotaBar/releases)
 

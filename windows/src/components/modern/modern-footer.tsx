@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
-import { ChevronDown, History, Info, Loader2, Power, Settings, SlidersHorizontal } from "lucide-react"
+import { ChevronDown, Info, Loader2, Power } from "lucide-react"
 import { AboutDialog } from "@/components/about-dialog"
 import { UpdateStatusLabel } from "@/components/update-status-label"
 import type { UpdateStatus } from "@/hooks/use-app-update"
@@ -17,11 +17,8 @@ type ModernFooterProps = {
   showAbout: boolean
   onShowAbout: () => void
   onCloseAbout: () => void
-  /** The Options menu only lives on the dashboard, like the macOS panel. */
+  showStatus: boolean
   showOptions: boolean
-  onOpenCustomize: () => void
-  onOpenHistory: () => void
-  onOpenSettings: () => void
   onQuit: () => void
 }
 
@@ -43,10 +40,8 @@ export function ModernFooter({
   showAbout,
   onShowAbout,
   onCloseAbout,
+  showStatus,
   showOptions,
-  onOpenCustomize,
-  onOpenHistory,
-  onOpenSettings,
   onQuit,
 }: ModernFooterProps) {
   const tickerIntervalMs = countdownTickerIntervalMs(autoUpdateNextAt)
@@ -55,60 +50,53 @@ export function ModernFooter({
 
   return (
     <>
-      <footer className="flex h-[52px] shrink-0 items-center justify-between gap-3 border-t border-hairline bg-chrome pl-[14px] pr-[12px]">
-        <div className="flex min-w-0 flex-col items-start text-[12px] leading-[1.3] text-foreground/80">
-          <UpdateStatusLabel
-            version={version}
-            updateStatus={updateStatus}
-            onUpdateInstall={onUpdateInstall}
-            onUpdateCheck={onUpdateCheck}
-            onShowAbout={onShowAbout}
-          />
-          <button
-            type="button"
-            disabled={refreshing}
-            onClick={(event) => {
-              event.currentTarget.blur()
-              onRefreshAll()
-            }}
-            className="flex items-center gap-1 truncate rounded-[4px] tabular-nums outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default"
-            aria-label={refreshing ? "Updating" : `${countdown}. Refresh now`}
-          >
-            {refreshing ? (
-              <>
-                Updating…
-                <Loader2 className="size-3 animate-spin text-muted-foreground" aria-hidden />
-              </>
-            ) : (
-              countdown
-            )}
-          </button>
-        </div>
-        {showOptions ? (
-          <OptionsMenu
-            onOpenCustomize={onOpenCustomize}
-            onOpenHistory={onOpenHistory}
-            onOpenSettings={onOpenSettings}
-            onShowAbout={onShowAbout}
-            onQuit={onQuit}
-          />
-        ) : null}
-      </footer>
+      {showStatus ? (
+        <footer className="modern-panel-bar flex min-h-[48px] shrink-0 items-center justify-between gap-2 border-t border-hairline bg-chrome px-[14px] py-3">
+          <div className="flex min-w-0 flex-col items-start text-[10px] leading-[12px] text-foreground/80">
+            <UpdateStatusLabel
+              version={version}
+              updateStatus={updateStatus}
+              onUpdateInstall={onUpdateInstall}
+              onUpdateCheck={onUpdateCheck}
+              onShowAbout={onShowAbout}
+            />
+            <button
+              type="button"
+              disabled={refreshing}
+              onClick={(event) => {
+                event.currentTarget.blur()
+                onRefreshAll()
+              }}
+              className="flex items-center gap-1 truncate rounded-[4px] tabular-nums outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default"
+              aria-label={refreshing ? "Updating" : `${countdown}. Refresh now`}
+            >
+              {refreshing ? (
+                <>
+                  Updating…
+                  <Loader2 className="size-3 animate-spin text-muted-foreground" aria-hidden />
+                </>
+              ) : (
+                countdown
+              )}
+            </button>
+          </div>
+          {showOptions ? (
+            <OptionsMenu
+              onShowAbout={onShowAbout}
+              onQuit={onQuit}
+            />
+          ) : null}
+        </footer>
+      ) : <div className="modern-panel-bar h-6 shrink-0 border-t border-hairline bg-chrome" />}
       {showAbout ? <AboutDialog version={version} onClose={onCloseAbout} /> : null}
     </>
   )
 }
 
 function OptionsMenu({
-  onOpenCustomize,
-  onOpenHistory,
-  onOpenSettings,
   onShowAbout,
   onQuit,
 }: {
-  onOpenCustomize: () => void
-  onOpenHistory: () => void
-  onOpenSettings: () => void
   onShowAbout: () => void
   onQuit: () => void
 }) {
@@ -152,7 +140,7 @@ function OptionsMenu({
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
         className={cn(
-          "flex h-[34px] items-center gap-1.5 rounded-full px-[14px] text-[14px] font-semibold outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
+          "modern-panel-button flex h-[24px] items-center gap-1.5 rounded-full px-2 text-[11.5px] font-semibold outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
           open ? "bg-control-hover" : "bg-control hover:bg-control-hover",
         )}
       >
@@ -174,10 +162,6 @@ function OptionsMenu({
           }}
           className="absolute bottom-[calc(100%+6px)] right-0 z-50 w-[220px] origin-bottom-right animate-in fade-in-0 zoom-in-95 rounded-[12px] border border-hairline bg-popover p-1 shadow-[0_10px_30px_rgba(0,0,0,0.35)] duration-100"
         >
-          <MenuItem icon={<SlidersHorizontal />} label="Customize" onSelect={choose(onOpenCustomize)} />
-          <MenuItem icon={<History />} label="Usage History" onSelect={choose(onOpenHistory)} />
-          <MenuItem icon={<Settings />} label="Settings" shortcut="Ctrl+," onSelect={choose(onOpenSettings)} />
-          <div className="mx-[10px] my-[3px] h-px bg-hairline" role="separator" />
           <MenuItem icon={<Info />} label="About QuotaBar" onSelect={choose(onShowAbout)} />
           <MenuItem icon={<Power />} label="Quit QuotaBar" shortcut="Ctrl+Q" onSelect={choose(onQuit)} />
         </div>

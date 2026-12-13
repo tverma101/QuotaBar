@@ -16,6 +16,7 @@ mod notification_windows;
 #[cfg(any(target_os = "windows", test))]
 mod popover_geometry;
 mod codex_registration;
+mod generation_speed;
 mod codex_auto_reset;
 mod local_http_api;
 mod log_path;
@@ -1521,6 +1522,7 @@ pub fn run() {
             codex_registration::sign_in_to_codex,
             codex_registration::cancel_codex_sign_in,
             codex_registration::register_codex_home,
+            generation_speed::read_generation_speed,
             list_provider_accounts,
             save_provider_account,
             delete_provider_account,

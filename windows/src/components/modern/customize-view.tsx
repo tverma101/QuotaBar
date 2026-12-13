@@ -16,7 +16,7 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable"
 import { CSS } from "@dnd-kit/utilities"
-import { ChevronRight, Settings, Star } from "lucide-react"
+import { ChevronRight, Star } from "lucide-react"
 import { useEffect } from "react"
 import { useShallow } from "zustand/react/shallow"
 import { GripLines, GroupCard, MacSwitch, ProviderGlyph, SectionHeader } from "@/components/modern/mac-ui"
@@ -75,7 +75,7 @@ function SortableProviderRow({
       style={{ transform: CSS.Transform.toString(transform), transition }}
       className={cn(
         "relative flex items-center gap-[10px] px-[12px] transition-colors hover:bg-surface-hover",
-        compact ? "py-[4px]" : "py-[6px]",
+        rowPadding(compact),
         isDragging && "z-10 rounded-[10px] bg-surface-hover shadow-lg",
       )}
     >
@@ -98,10 +98,10 @@ function SortableProviderRow({
         )}
         aria-label={`${provider.name} metrics`}
       >
-        <ProviderGlyph iconUrl={provider.iconUrl} size={compact ? 15 : 17} className="text-foreground" />
+        <ProviderGlyph iconUrl={provider.iconUrl} size={18} className="text-foreground" />
         <span className="min-w-0 flex-1">
-          <span className={cn("block truncate font-semibold", compact ? "text-[13px]" : "text-[14px]")}>{provider.name}</span>
-          <span className={cn("block text-muted-foreground", compact ? "text-[11px]" : "text-[12px]")}>
+          <span className={cn("block truncate font-semibold", compact ? "text-[15px] leading-[18px]" : "text-[16px] leading-[19px]")}>{provider.name}</span>
+          <span className={cn("block text-muted-foreground", compact ? "text-[9px] leading-[11px]" : "text-[10px] leading-[12px]")}>
             {(provider.accounts?.length ?? 0) > 1
               ? `${provider.accounts?.length} ${provider.family === "Claude" ? "sources" : "accounts"}`
               : `${provider.metricCount} ${provider.metricCount === 1 ? "metric" : "metrics"}`}
@@ -128,32 +128,37 @@ export function CustomizeProviderList({
   onToggleProvider,
   onReorder,
   onOpenProvider,
-  onOpenSettings,
 }: {
   providers: CustomizeProvider[]
   compact?: boolean
   onToggleProvider: (id: string) => void
   onReorder: (order: string[]) => void
   onOpenProvider: (id: string) => void
-  onOpenSettings: () => void
 }) {
   const sensors = useListSensors()
-  const ids = providers.map((p) => p.id)
+  const enabled = providers.filter((provider) => provider.enabled)
+  const available = providers.filter((provider) => !provider.enabled)
+  const ids = enabled.map((p) => p.id)
   const onDragEnd = (event: DragEndEvent) => {
     const { active, over } = event
     if (!over || active.id === over.id) return
     const from = ids.indexOf(String(active.id))
     const to = ids.indexOf(String(over.id))
-    if (from >= 0 && to >= 0) onReorder(arrayMove(ids, from, to))
+    if (from < 0 || to < 0) return
+    const reordered = arrayMove(ids, from, to)
+    let index = 0
+    onReorder(providers.map((provider) => provider.enabled ? reordered[index++] : provider.id))
   }
 
-  return (
-    <div className={cn("flex flex-col", compact ? "gap-[8px]" : "gap-[14px]")}>
-      <GroupCard className="overflow-hidden py-[4px]">
-        <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
-          <SortableContext items={ids} strategy={verticalListSortingStrategy}>
-            <ul aria-label="Providers">
-              {providers.map((provider) => (
+  function renderSection(title: string, items: CustomizeProvider[]) {
+    if (items.length === 0) return null
+    return (
+      <section aria-label={title}>
+        <SectionHeader>{title}</SectionHeader>
+        <GroupCard className="overflow-hidden">
+          <SortableContext items={items.map(({ id }) => id)} strategy={verticalListSortingStrategy}>
+            <ul className="modern-customize-providers">
+              {items.map((provider) => (
                 <SortableProviderRow
                   key={provider.id}
                   provider={provider}
@@ -164,25 +169,18 @@ export function CustomizeProviderList({
               ))}
             </ul>
           </SortableContext>
-        </DndContext>
-      </GroupCard>
-      <GroupCard>
-        <button
-          type="button"
-          onClick={onOpenSettings}
-          className={cn("flex w-full items-center gap-[12px] rounded-[12px] px-[14px] text-left transition-colors hover:bg-surface-hover", rowPadding(compact))}
-        >
-          <Settings className="size-[18px] shrink-0 text-foreground/80" strokeWidth={1.75} aria-hidden />
-          <span className="min-w-0 flex-1">
-            <span className={cn("block font-semibold", compact ? "text-[13px]" : "text-[14px]")}>Settings</span>
-            <span className={cn("block truncate text-muted-foreground", compact ? "text-[11px]" : "text-[12px]")}>
-              Notifications, appearance and more
-            </span>
-          </span>
-          <ChevronRight className="size-4 shrink-0 text-muted-foreground/70" strokeWidth={2.25} aria-hidden />
-        </button>
-      </GroupCard>
-    </div>
+        </GroupCard>
+      </section>
+    )
+  }
+
+  return (
+    <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
+      <div className={cn("flex flex-col", compact ? "gap-[14px]" : "gap-[22px]")}>
+        {renderSection("Enabled Providers", enabled)}
+        {renderSection("Available Providers", available)}
+      </div>
+    </DndContext>
   )
 }
 
@@ -193,16 +191,12 @@ const EMPTY_ON_DEMAND_ID = "__empty-on-demand__"
 function SortableMetricRow({
   metric,
   compact,
-  roundTop,
-  roundBottom,
   pinned,
   onTogglePin,
   onTogglePlaced,
 }: {
   metric: CustomizeMetric
   compact?: boolean
-  roundTop: boolean
-  roundBottom: boolean
   pinned: boolean
   onTogglePin: () => void
   onTogglePlaced: (placed: boolean) => void
@@ -216,8 +210,6 @@ function SortableMetricRow({
       className={cn(
         "relative flex items-center gap-[10px] px-[12px]",
         rowPadding(compact),
-        roundTop && "rounded-t-[12px] pt-[12px]",
-        roundBottom && "rounded-b-[12px] pb-[12px]",
         isDragging && "z-10 rounded-[10px] bg-surface-hover shadow-lg",
       )}
     >
@@ -255,7 +247,7 @@ function SortableMetricRow({
 function SectionDivider({ compact }: { compact?: boolean }) {
   const { setNodeRef } = useSortable({ id: DIVIDER_ID, disabled: true })
   return (
-    <div ref={setNodeRef} className={compact ? "pt-[8px]" : "pt-[14px]"}>
+    <div ref={setNodeRef} className={compact ? "pt-[14px]" : "pt-[22px]"}>
       <SectionHeader>On Demand</SectionHeader>
     </div>
   )
@@ -370,13 +362,11 @@ export function CustomizeProviderDetail({
       <GroupCard>
         <ul aria-label={section}>
           {items.length === 0 ? <EmptyMetricSection id={emptyId} /> : null}
-          {items.map((metric, index) => (
+          {items.map((metric) => (
             <SortableMetricRow
               key={metric.id}
               metric={metric}
               compact={compact}
-              roundTop={index === 0}
-              roundBottom={index === items.length - 1}
               pinned={pinnedMetricIds.includes(metric.id)}
               onTogglePin={() => (onTogglePin ?? togglePin)(metric.id)}
               onTogglePlaced={(placed) => onTogglePlaced(metric.id, placed)}

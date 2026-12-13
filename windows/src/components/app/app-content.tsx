@@ -1,3 +1,4 @@
+import type { ModernSettingsSection } from "@/components/modern/settings-index"
 import { useShallow } from "zustand/react/shallow"
 import { OverviewPage } from "@/pages/overview"
 import { ProviderDetailPage } from "@/pages/provider-detail"
@@ -75,6 +76,7 @@ export type AppContentProps = AppContentDerivedProps &
   AppContentActionProps & {
     compactSettings?: boolean
     viewOverride?: "home" | "settings"
+    modernSettingsSection?: ModernSettingsSection
   }
 
 export function AppContent({
@@ -119,6 +121,7 @@ export function AppContent({
   cursorRequestsLineAvailable,
   compactSettings = false,
   viewOverride,
+  modernSettingsSection,
 }: AppContentProps) {
   const { activeView } = useAppUiStore(
     useShallow((state) => ({
@@ -199,6 +202,7 @@ export function AppContent({
     return (
       <div key="settings" className="motion-view">
       <SettingsPage
+        modernSection={modernSettingsSection}
         plugins={settingsPlugins}
         onReorder={onReorder}
         onToggle={onToggle}

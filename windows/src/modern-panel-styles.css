@@ -1,6 +1,9 @@
 /* Match the five opaque Mac panel styles. Glass leaves the original Modern surfaces in place. */
 [data-panel-style] {
   --panel-ink: #0a0e0c;
+  --panel-tray: #fff;
+  --panel-control-line: var(--hairline);
+  --meter-halo: #fff;
   --panel-outline: #c5d1ca;
   --panel-soft-fill: #f3f3f1;
   --panel-offset-shadow: #c6f135;
@@ -8,6 +11,10 @@
 
 :root.dark [data-panel-style] {
   --panel-ink: #eff3f0;
+  --panel-tray: #0a0e0c;
+  --meter-halo: #161619;
+  --foreground: #dadada;
+  --muted-foreground: #909291;
   --panel-outline: #34403a;
   --panel-soft-fill: #17181b;
   --panel-offset-shadow: #b4dc2c;
@@ -26,6 +33,7 @@
   border-radius: 0;
   outline: 1px solid var(--panel-ink);
   outline-offset: -1px;
+  background-color: var(--panel-tray);
   box-shadow: 5px 5px var(--panel-offset-shadow);
   margin-inline-end: 5px;
   margin-block-end: 5px;
@@ -44,6 +52,9 @@
   background-color: transparent;
 }
 
+[data-panel-style="flat"] { --panel-tray: #f6f6f4; }
+:root.dark [data-panel-style="flat"] { --panel-tray: #0c0c0e; }
+
 [data-panel-style="flat"] .modern-group-card { background-color: transparent; }
 
 [data-panel-style="soft"] .modern-group-card {
@@ -57,4 +68,81 @@
     outline-offset: -1px;
     box-shadow: none;
   }
+}
+
+.app-panel-surface[data-panel-style] {
+  background: var(--panel-tray);
+  color: var(--foreground);
+}
+
+[data-panel-style] .modern-panel-bar {
+  background: var(--panel-tray);
+  border-color: var(--panel-control-line);
+}
+
+.modern-meter-knob {
+  box-shadow: 0 0 0 2.5px var(--meter-halo, var(--surface));
+}
+
+[data-panel-style="offset"],
+[data-panel-style="ruled"] {
+  --panel-control-line: var(--panel-ink);
+}
+
+[data-panel-style="outlined"] {
+  --panel-control-line: var(--panel-outline);
+}
+
+:is([data-panel-style="offset"], [data-panel-style="outlined"], [data-panel-style="ruled"])
+  :is(.modern-panel-button, .modern-report-tabs, .modern-report-tabs button) {
+  border-radius: 0;
+}
+
+:is([data-panel-style="offset"], [data-panel-style="outlined"], [data-panel-style="ruled"])
+  :is(.modern-panel-button, .modern-report-tabs) {
+  background: var(--panel-tray);
+  outline: 1px solid var(--panel-control-line);
+  outline-offset: -1px;
+}
+
+[data-panel-style="offset"] .modern-panel-button {
+  box-shadow: 2px 2px var(--panel-offset-shadow);
+  margin-inline-end: 2px;
+  margin-block-end: 2px;
+}
+
+[data-panel-style="offset"] .modern-panel-button:active {
+  box-shadow: none;
+  transform: translate(2px, 2px);
+}
+
+[data-panel-style] .modern-report-tabs button[aria-pressed="true"] {
+  background: var(--panel-ink);
+  color: var(--panel-tray);
+}
+
+[data-panel-style] .history-range button[aria-pressed="true"] {
+  background: var(--control);
+  color: var(--foreground);
+}
+
+:is([data-panel-style="offset"], [data-panel-style="outlined"], [data-panel-style="ruled"])
+  .history-range button[aria-pressed="true"] {
+  outline: 1px solid var(--panel-control-line);
+  outline-offset: -1px;
+}
+
+:is(.modern-settings-index-row, .modern-customize-providers > li) + :is(.modern-settings-index-row, li)::before {
+  content: "";
+  position: absolute;
+  inset: 0 12px auto;
+  border-top: 1px solid var(--hairline);
+  pointer-events: none;
+}
+
+[data-panel-style] {
+  --hairline: rgb(0 0 0 / 8%);
+}
+:root.dark [data-panel-style] {
+  --hairline: rgb(255 255 255 / 8%);
 }

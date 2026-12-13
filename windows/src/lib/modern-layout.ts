@@ -4,6 +4,8 @@ import type { MetricDescriptor } from "@/lib/metric-registry"
 import { migrateAntigravityLineLabel } from "@/lib/antigravity-label-migration"
 import { migrateCursorLineLabel } from "@/lib/cursor-label-migration"
 
+export type AccountCardFamily = "claude" | "codex"
+
 export const MAX_PINS_PER_PROVIDER = 2
 
 export type ModernLayoutState = {
@@ -17,6 +19,7 @@ export type ModernLayoutState = {
   onDemandOverrides: Record<string, boolean>
   hiddenTrayProviderIds?: string[]
   suppressCodexTray?: boolean
+  combineAccounts?: Partial<Record<AccountCardFamily, boolean>>
   initialized: boolean
 }
 
@@ -103,7 +106,16 @@ export function normalizeModernLayout(raw: unknown): ModernLayoutState {
       if (typeof v === "boolean") onDemandOverrides[migrateStoredMetricId(k)] = v
     }
   }
+  const combineAccounts: ModernLayoutState["combineAccounts"] = {}
+  if (o.combineAccounts && typeof o.combineAccounts === "object") {
+    const settings = o.combineAccounts as Record<string, unknown>
+    for (const family of ["claude", "codex"] as const) {
+      const enabled = settings[family]
+      if (typeof enabled === "boolean") combineAccounts[family] = enabled
+    }
+  }
   return {
+    ...(Object.keys(combineAccounts).length > 0 ? { combineAccounts } : {}),
     placedMetricIds: metricIdArray(o.placedMetricIds),
     providerOrder: strArray(o.providerOrder),
     metricOrderByProvider: metricOrder,

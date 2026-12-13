@@ -1,3 +1,4 @@
+import type { ModernSettingsSection } from "@/components/modern/settings-index";
 import {
   DndContext,
   closestCenter,
@@ -1232,6 +1233,7 @@ interface SettingsPageProps {
   cursorRequestsLineAvailable: boolean | null;
   onSetTrayReadout: (pluginId: string, lineLabel: string) => void;
   presentation?: "classic" | "modern";
+  modernSection?: ModernSettingsSection;
   compactSettings?: boolean;
 }
 
@@ -1294,6 +1296,7 @@ export function SettingsPage({
   onShowAccountIdentityChange,
   cursorRequestsLineAvailable,
   onSetTrayReadout,
+  modernSection,
   presentation = "classic",
   compactSettings = false,
 }: SettingsPageProps) {
@@ -1311,13 +1314,12 @@ export function SettingsPage({
     modernTabs,
   } = useTranslatedSettingsOptions();
   const isModern = presentation === "modern";
-  const tabbed = isModern || compactSettings;
+  const tabbed = compactSettings && !isModern;
   type ModernSettingsTab = "general" | "tray" | "appearance" | "providers" | "advanced";
   const [modernTab, setModernTab] = useState<ModernSettingsTab>("general");
-  const showModernSection = (tab: ModernSettingsTab | ModernSettingsTab[]) => {
-    if (!tabbed) return true;
-    const tabs = Array.isArray(tab) ? tab : [tab];
-    return tabs.includes(modernTab);
+  const showSection = (compactTab: ModernSettingsTab, section: ModernSettingsSection) => {
+    if (isModern) return section === (modernSection ?? "general");
+    return !tabbed || compactTab === modernTab;
   };
   const [accountForm, setAccountForm] = useState<AccountFormState | null>(null);
   const [devMockSaveNotice, setDevMockSaveNotice] = useState<string | null>(null);
@@ -1526,34 +1528,7 @@ export function SettingsPage({
           {devMockSaveNotice}
         </div>
       ) : null}
-      {isModern ? (
-        <nav
-          className="sticky top-0 z-10 -mx-[14px] -mt-[14px] bg-background px-[14px] pb-[8px] pt-[10px]"
-          aria-label="Settings sections"
-        >
-          <div className="flex rounded-full bg-segment p-[3px]">
-            {modernTabs.map((tab) => {
-              const selected = modernTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  aria-pressed={selected}
-                  className={cn(
-                    "min-w-0 flex-auto truncate rounded-full px-[5px] py-[4px] text-[11.5px] tracking-[-0.01em] transition-colors",
-                    selected
-                      ? "bg-segment-selected font-semibold text-foreground shadow-[0_1px_3px_rgba(0,0,0,0.18)]"
-                      : "font-medium text-muted-foreground hover:text-foreground",
-                  )}
-                  onClick={() => setModernTab(tab.id)}
-                >
-                  {tab.label}
-                </button>
-              );
-            })}
-          </div>
-        </nav>
-      ) : tabbed ? (
+      {tabbed ? (
         <nav
           className="flex flex-wrap gap-1 sticky top-0 z-10 -mx-1 px-1 py-1 bg-background/95 border-b border-border/40"
           aria-label="Settings sections"
@@ -1573,20 +1548,22 @@ export function SettingsPage({
           ))}
         </nav>
       ) : null}
-      {showModernSection("general") ? (
-      <>
-      {isTauri() && plugins.some((plugin) => plugin.id === "codex") ? (
+      {showSection("general", "general") && isTauri() && plugins.some((plugin) => plugin.id === "codex") ? (
         <div className={cn("space-y-1", modernDensity === "compact" && "space-y-0.5")}>
           <h4 className="px-2 text-xs font-semibold text-muted-foreground">Codex Accounts</h4>
           <CodexEnrollment label="" onRegistered={addRegisteredCodexAccount} presentation="settings" />
         </div>
       ) : null}
+      {showSection("general", "general") ? (
       <LanguageRegionSection
         appLocale={appLocale}
         displayCurrency={displayCurrency}
         onAppLocaleChange={onAppLocaleChange}
         onDisplayCurrencyChange={onDisplayCurrencyChange}
       />
+      ) : null}
+      {showSection("general", "usage") ? (
+      <>
       <section>
         <h3 className="text-lg font-semibold mb-0">{t("settings.autoRefresh.title")}</h3>
         <p className="text-sm text-muted-foreground mb-2">
@@ -1721,7 +1698,7 @@ export function SettingsPage({
       </section>
       </>
       ) : null}
-      {showModernSection("tray") ? (
+      {showSection("tray", "usage") ? (
       <section>
         <h3 className="text-lg font-semibold mb-0">{t("settings.trayIcon.title")}</h3>
         {isModern ? (
@@ -1782,7 +1759,7 @@ export function SettingsPage({
         </label>
       </section>
       ) : null}
-      {showModernSection("appearance") ? (
+      {showSection("appearance", "appearance") ? (
       <>
       <section>
         <h3 className="text-lg font-semibold mb-0">{t("settings.uiLayout.title")}</h3>
@@ -1904,7 +1881,7 @@ export function SettingsPage({
       <ReduceAnimationsSection />
       </>
       ) : null}
-      {showModernSection("advanced") ? (
+      {showSection("advanced", "general") ? (
       <>
       <GlobalShortcutSection
         globalShortcut={globalShortcut}
@@ -1944,10 +1921,18 @@ export function SettingsPage({
           Start hidden
         </label>
       </section>
+      </>
+      ) : null}
+      {showSection("advanced", "privacy") ? (
+      <>
       <ScreenShareSection />
-      <DisplayOptionsSection />
+      </>
+      ) : null}
+      {showSection("advanced", "appearance") ? <DisplayOptionsSection /> : null}
+      {showSection("advanced", "privacy") ? <UsageHistorySection key={usageHistorySectionKey} /> : null}
+      {showSection("advanced", "tools") ? (
+      <>
       <LocalApiSection />
-      <UsageHistorySection key={usageHistorySectionKey} />
       <section>
         <h3 className="text-lg font-semibold mb-0">Troubleshooting</h3>
         <p className="text-sm text-muted-foreground mb-2">
@@ -2085,6 +2070,9 @@ export function SettingsPage({
         </div>
       </section>
       <ResetAllSettingsSection onResetComplete={() => setUsageHistorySectionKey((k) => k + 1)} />
+      </>
+      ) : null}
+      {showSection("advanced", "privacy") ? (
       <section>
         <h3 className="text-lg font-semibold mb-0">Account Identity</h3>
         <p className="text-sm text-muted-foreground mb-2">
@@ -2099,6 +2087,8 @@ export function SettingsPage({
           Show account identity
         </label>
       </section>
+      ) : null}
+      {showSection("advanced", "notifications") ? (
       <section>
         <h3 className="text-lg font-semibold mb-0">Usage Alerts</h3>
         <p className="text-sm text-muted-foreground mb-2">
@@ -2249,9 +2239,8 @@ export function SettingsPage({
           </div>
         )}
       </section>
-      </>
       ) : null}
-      {showModernSection("providers") ? (
+      {showSection("providers", "tools") ? (
       <section>
         <h3 className="text-lg font-semibold mb-0">Plugins</h3>
         <p className="text-sm text-muted-foreground mb-2">

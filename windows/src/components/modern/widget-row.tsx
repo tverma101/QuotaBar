@@ -46,6 +46,8 @@ type WidgetRowProps = {
   /** Used/Left framing of the meter fill (Settings → Show Usage As). */
   displayMode?: DisplayMode
   nowMs?: number
+  onToggleDisplayMode?: () => void
+  onToggleResetMode?: () => void
   /** A text row directly under another text row pulls up so spend rows read as one cluster. */
   condensedTop?: boolean
 }
@@ -170,22 +172,28 @@ function Meter({
   tick: number | null
   compact?: boolean
 }) {
+  const diameter = compact ? 8 : 10
+  const position = (value: number) => `calc(${value * 100}% + ${(0.5 - value) * diameter}px)`
+
   return (
-    <div
-      className={cn("relative w-full overflow-hidden rounded-full bg-track", compact ? "h-[4px]" : "h-[5px]")}
-      data-severity={severity ?? "none"}
-    >
+    <div className="relative w-full" style={{ height: diameter }} data-severity={severity ?? "none"} aria-hidden>
+      <div className="absolute inset-x-0 top-1/2 h-0.5 -translate-y-1/2 rounded-full bg-track" />
       {severity ? (
         <div
-          className={cn("h-full rounded-full transition-[width] duration-300 ease-out", SEVERITY_FILL[severity])}
-          style={{ width: `${Math.round(fraction * 1000) / 10}%` }}
+          className={cn("absolute left-0 top-1/2 h-0.5 -translate-y-1/2 rounded-full transition-[width] duration-300 ease-out", SEVERITY_FILL[severity])}
+          style={{ width: position(fraction) }}
         />
       ) : null}
       {tick != null ? (
         <span
-          aria-hidden
-          className="absolute inset-y-0 w-[2px] -translate-x-1/2 bg-surface"
-          style={{ left: `${Math.round(tick * 1000) / 10}%` }}
+          className="absolute top-1/2 w-0.5 -translate-1/2 rounded-full bg-muted-foreground"
+          style={{ height: diameter * 0.8, left: position(tick) }}
+        />
+      ) : null}
+      {severity ? (
+        <span
+          className={cn("modern-meter-knob absolute top-1/2 -translate-1/2 rounded-full transition-[left] duration-300 ease-out", SEVERITY_FILL[severity])}
+          style={{ width: diameter, height: diameter, left: position(fraction) }}
         />
       ) : null}
     </div>
@@ -199,15 +207,17 @@ export function WidgetRow({
   onRefreshPlugin,
   displayMode = "left",
   nowMs = Date.now(),
+  onToggleDisplayMode,
+  onToggleResetMode,
   condensedTop,
 }: WidgetRowProps) {
   const label = displayMetricLabel(data.label)
-  const labelClass = cn("min-w-0 truncate font-semibold", compact ? "text-[12px]" : "text-[13px]")
+  const labelClass = cn("min-w-0 truncate font-medium", compact ? "text-[12px]" : "text-[13px]")
   const supportClass = compact ? "text-[11px]" : "text-[12px]"
 
   if (data.kind === "barChart" && data.barChartPoints?.length) {
     return (
-      <div className={cn("px-[14px]", compact ? "py-[4px]" : "py-[6px]", className)}>
+      <div className={cn("px-4", compact ? "py-[4px]" : "py-[6px]", className)}>
         <UsageSparkline
           label={label}
           points={data.barChartPoints}
@@ -229,25 +239,51 @@ export function WidgetRow({
       ? (data.textSecondary ?? (data.format && data.format !== "percent" && data.limitText ? `${data.limitText} limit` : null))
       : "No data"
     const flame = state.kind === "spent" || state.kind === "runningOut"
+    const value = hasReading ? data.textValue?.replace(/ left$/, "") : undefined
+    const reading = (
+      <>
+        <span className={cn(
+          "font-semibold",
+          compact ? "text-[13.5px] leading-[16px]" : "text-[15px] leading-[18px]",
+          severity === "critical" && SEVERITY_TEXT.critical,
+        )}>
+          {value ? <MotionNumber value={value} className="motion-number" /> : "—"}
+        </span>
+        {value ? <span className={cn("text-muted-foreground", supportClass)}>{displayMode}</span> : null}
+      </>
+    )
+    const readingClass = "flex shrink-0 items-baseline gap-[3px] tabular-nums"
+    const reset = trailing && data.resetsAt && onToggleResetMode
     return (
-      <div className={cn("px-[14px]", compact ? "py-[5px]" : "py-[10px]", className)} data-metric-row="bounded">
-        <div className={cn("flex flex-col", compact ? "gap-[3px]" : "gap-[4px]")}>
-          <div className="flex items-center gap-2">
-            <span className={cn(labelClass, "flex-1")}>{label}</span>
-            {warning || flame ? (
-              <span className={cn("flex shrink-0 items-center gap-1 text-muted-foreground", supportClass)}>
-                {flame && severity ? <Flame className={cn("size-3 fill-current", SEVERITY_TEXT[severity])} aria-hidden /> : null}
-                {warning}
-              </span>
-            ) : null}
+      <div className={cn("px-4", compact ? "py-[6px]" : "py-[9px]", className)} data-metric-row="bounded">
+        <div className={cn("flex flex-col", compact ? "gap-[6px]" : "gap-[7px]")}>
+          <div className="flex items-baseline justify-between gap-2">
+            <span className={cn(labelClass, compact ? "leading-4" : "leading-[19px]")}>{label}</span>
+            {value && onToggleDisplayMode ? (
+              <button
+                type="button"
+                onClick={onToggleDisplayMode}
+                aria-label={`${label}: ${value} ${displayMode}. Switch to ${displayMode === "used" ? "left" : "used"}.`}
+                className={readingClass}
+              >
+                {reading}
+              </button>
+            ) : <span className={readingClass}>{reading}</span>}
           </div>
           <Meter fraction={meterFillFraction(data, displayMode)} severity={severity} tick={tick} compact={compact} />
-          <div className={cn("flex items-baseline justify-between gap-3 tabular-nums", supportClass)}>
-            <span className="shrink-0 text-foreground">
-              {hasReading && data.textValue ? <MotionNumber value={data.textValue} className="motion-number" /> : "—"}
-            </span>
-            {trailing ? <span className="min-w-0 truncate text-muted-foreground">{trailing}</span> : null}
-          </div>
+          {warning || flame || trailing ? (
+            <div className={cn("flex items-baseline justify-between gap-2 tabular-nums text-muted-foreground", compact ? "text-[10.5px]" : "text-[11.5px]")}>
+              <span className="flex min-w-0 items-center gap-1">
+                {flame && severity ? <Flame className={cn("size-3 shrink-0 fill-current", SEVERITY_TEXT[severity])} aria-hidden /> : null}
+                <span className="truncate">{warning}</span>
+              </span>
+              {reset ? (
+                <button type="button" onClick={onToggleResetMode} className="min-w-0 truncate text-right">
+                  {trailing}
+                </button>
+              ) : trailing ? <span className="min-w-0 truncate">{trailing}</span> : null}
+            </div>
+          ) : null}
         </div>
       </div>
     )
@@ -257,7 +293,7 @@ export function WidgetRow({
   return (
     <div
       className={cn(
-        "flex items-center justify-between gap-3 px-[14px]",
+        "flex items-center justify-between gap-3 px-4",
         condensedTop
           ? compact ? "pt-[1px] pb-[4px]" : "pt-[2px] pb-[6px]"
           : compact ? "py-[4px]" : "py-[6px]",

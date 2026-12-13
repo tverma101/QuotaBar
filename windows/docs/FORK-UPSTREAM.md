@@ -61,4 +61,4 @@ Lists plugins whose `plugin.js` differs between `HEAD` and `upstream/swift` (ove
 
 ## Dual UI (Classic + Modern)
 
-Both layouts are available in **Settings → Look → UI layout**. Windows defaults to **Modern** and honors saved layout choices. Other platforms using this frontend default to **Classic**. See [the Modern layout spec](./OPENUSAGE-0.7-UI-SPEC.md).
+Both layouts are available in **Settings → Appearance → UI layout** in Modern. Windows defaults to **Modern** and honors saved layout choices. Other platforms using this frontend default to **Classic**. See [the Modern layout spec](./OPENUSAGE-0.7-UI-SPEC.md).

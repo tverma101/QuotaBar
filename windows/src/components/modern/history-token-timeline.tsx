@@ -158,6 +158,15 @@ export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day
     columnRefs.current[clamped]?.focus()
   }
 
+  const scaleMax = max * 1.08
+  const approximateStep = scaleMax / 3
+  const magnitude = 10 ** Math.floor(Math.log10(approximateStep))
+  const step = [1, 2, 2.5, 5, 10].find((step) => step >= approximateStep / magnitude) ?? 10
+  const tickStep = Math.max(metric === "tokens" ? 1 : 0.01, step * magnitude)
+  const axisTicks = Array.from({ length: 1 + Math.floor(scaleMax / tickStep) }, (_, index) => index * tickStep)
+  const axisDates = timeline.buckets.length < 4 ? timeline.buckets
+    : [timeline.buckets[0], timeline.buckets[Math.floor(timeline.buckets.length / 2)], timeline.buckets[last]]
+
   const includedNames = rangeSpan.entries.map((entry) => entry.name)
   const info =
     includedNames.length > 0
@@ -179,18 +188,18 @@ export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day
         : `${span.costIsLowerBound ? "≥" : ""}${formatMoney(span.costUsd, { sourceCurrency: "USD" })}`
 
   return (
-    <section className="space-y-[4px]">
-      <header className="flex items-center gap-1.5 px-[8px]">
+    <GroupCard className="space-y-[10px] p-4">
+      <header className="flex h-6 items-center gap-1.5">
         <div className="relative">
           <button
             type="button"
-            className="flex items-center gap-1 rounded-[6px] font-mono text-[10px] font-semibold uppercase tracking-[0.1em] text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="flex items-center gap-1 rounded-[6px] font-mono text-[9.5px] font-semibold uppercase tracking-[0.1em] text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
             aria-label={`Metric: ${TOKEN_TIMELINE_METRIC_TITLE[metric]}`}
             aria-expanded={metricMenuOpen}
             onClick={() => setMetricMenuOpen((o) => !o)}
           >
             {TOKEN_TIMELINE_METRIC_MICRO[metric]}
-            <ChevronDown className="size-3.5 text-muted-foreground" strokeWidth={2.5} aria-hidden />
+            <ChevronDown className="size-2.5 text-muted-foreground" strokeWidth={2.5} aria-hidden />
           </button>
           {metricMenuOpen ? (
             <div className="absolute left-0 top-full z-20 mt-1 min-w-[10rem] rounded-[10px] border border-hairline bg-popover p-[5px] shadow-[0_10px_30px_rgba(0,0,0,0.3)]">
@@ -212,7 +221,7 @@ export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day
           <TooltipTrigger
             render={(props) => (
               <span {...props} className="flex cursor-default text-muted-foreground" aria-label="Token Activity info">
-                <Info className="size-4" strokeWidth={1.75} />
+                <Info className="size-3" strokeWidth={1.75} />
               </span>
             )}
           />
@@ -221,42 +230,51 @@ export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day
           </TooltipContent>
         </Tooltip>
       </header>
-      <GroupCard className="px-[14px] py-[12px]">
-        {!empty ? (
-          <p className="mb-[10px] flex items-baseline gap-2 leading-tight">
-            <span className="text-[28px] font-light tabular-nums">{figureMain}</span>
-            {metric === "tokens" ? <span className="text-[13px] text-muted-foreground">tokens</span> : null}
-          </p>
-        ) : null}
-        <div className="mb-3 flex rounded-full bg-segment p-[3px]" role="group" aria-label="Period">
-          {TOKEN_TIMELINE_RANGES.map((choice) => {
-            const selected = range === choice
-            return (
-              <button
-                key={choice}
-                type="button"
-                aria-pressed={selected}
-                className={cn(
-                  "flex-1 rounded-full px-2 py-[5px] text-[13px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                  selected
-                    ? "bg-segment-selected font-semibold text-foreground shadow-[0_1px_3px_rgba(0,0,0,0.18)]"
-                    : "font-medium text-muted-foreground hover:text-foreground",
-                )}
-                onClick={() => changeRange(choice)}
-              >
-                {choice}
-              </button>
-            )
-          })}
-        </div>
-        {empty ? (
-          <p className="py-6 text-center text-[13px] text-muted-foreground">{TOKEN_TIMELINE_METRIC_EMPTY[metric]}</p>
-        ) : (
-          <>
+      {!empty ? (
+        <p className="flex items-baseline gap-[5px] leading-[1.15]">
+          <output aria-label="Selected Period Total" className="text-[38px] font-light tabular-nums">{figureMain}</output>
+          {metric === "tokens" ? <span className="text-[13px] text-muted-foreground">tokens</span> : null}
+        </p>
+      ) : null}
+      <div className="modern-report-tabs history-range flex rounded-full bg-segment p-[2px]" role="group" aria-label="Period">
+        {TOKEN_TIMELINE_RANGES.map((choice) => {
+          const selected = range === choice
+          return (
+            <button
+              key={choice}
+              type="button"
+              aria-pressed={selected}
+              className={cn(
+                "flex-1 rounded-full px-2 py-[4px] text-[11.5px] leading-[14px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                selected
+                  ? "bg-segment-selected font-semibold text-foreground"
+                  : "font-medium text-muted-foreground hover:text-foreground",
+              )}
+              onClick={() => changeRange(choice)}
+            >
+              {choice}
+            </button>
+          )
+        })}
+      </div>
+      {empty ? (
+        <p className="py-6 text-center text-[13px] text-muted-foreground">{TOKEN_TIMELINE_METRIC_EMPTY[metric]}</p>
+      ) : (
+        <>
+          <div className="relative" style={{ paddingLeft: metric === "tokens" ? 27 : 33 }}>
+            {axisTicks.map((amount) => (
+              <div key={amount} className="pointer-events-none absolute inset-x-0 flex items-center" aria-hidden
+                style={{ bottom: `calc(15px + ${(amount / scaleMax) * 90}px)` }}>
+                <span className="w-7 shrink-0 pr-1 text-right text-[9px] text-muted-foreground tabular-nums">
+                  {metric === "tokens" ? formatCompactTokens(amount) : formatCompactMoney(amount)}
+                </span>
+                <span className="h-px flex-1 bg-hairline/50" />
+              </div>
+            ))}
             <div
               role="group"
               aria-label={metric === "tokens" ? (timeline.weekly ? "Weekly token activity" : "Daily token activity") : timeline.weekly ? "Weekly cost activity" : "Daily cost activity"}
-              className="flex h-[96px] gap-[2px]"
+              className="relative flex h-[90px] gap-px px-[2px]"
             >
               {timeline.buckets.map((bucket, index) => {
                 const total = bucketMetricTotal(bucket)
@@ -306,15 +324,15 @@ export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day
                     }}
                   >
                     {total > 0 ? (
-                      <span className="flex w-full flex-col-reverse overflow-hidden rounded-[2px]" style={{ height: `${(total / max) * 100}%` }}>
+                      <span className="flex w-full flex-col-reverse" style={{ height: `${(total / scaleMax) * 100}%` }}>
                         {orderedProviders.map((provider) => {
                           const value = metric === "tokens" ? (bucket.values.get(provider.id) ?? 0) : (bucket.costValues.get(provider.id) ?? 0)
                           if (value <= 0) return null
                           return (
                             <span
                               key={provider.id}
-                              className="block w-full"
-                              style={{ height: `${(value / total) * 100}%`, minHeight: 2, backgroundColor: colors.get(provider.id) }}
+                              className="block w-full min-h-px rounded-[2px]"
+                              style={{ height: `${(value / total) * 100}%`, backgroundColor: colors.get(provider.id) }}
                             />
                           )
                         })}
@@ -326,57 +344,62 @@ export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day
                 )
               })}
             </div>
-            <div className="mt-2 flex items-baseline justify-between gap-2 whitespace-nowrap text-[12px]">
-              {hoverReadout && hoverIndex != null ? (
-                <>
-                  <span className="font-semibold">{bucketLabel(timeline.buckets[hoverIndex])}</span>
-                  <span className="shrink-0 tabular-nums text-muted-foreground">
-                    {[
-                      metric === "tokens" ? tokensText(hoverReadout) : costText(hoverReadout),
-                      metric === "tokens" ? costText(hoverReadout) : tokensText(hoverReadout),
-                    ]
-                      .filter((part): part is string => part != null)
-                      .join(" · ")}
-                  </span>
-                </>
-              ) : (
-                <>
-                  <span className="font-semibold">{activeBucket ? bucketLabel(activeBucket) : rangeCaption}</span>
-                  {metric === "tokens" ? (
-                    costText(span) != null ? (
-                      <span className="shrink-0 tabular-nums text-muted-foreground">{costText(span)}</span>
-                    ) : null
-                  ) : (
-                    <span className="shrink-0 tabular-nums text-muted-foreground">{tokensText(span)}</span>
-                  )}
-                </>
-              )}
-            </div>
-            <ShareBar
-              className="mt-[10px]"
-              slices={span.entries.map((entry) => ({
-                id: entry.id,
-                color: colors.get(entry.id) ?? adaptiveTotalSpendColor(entry.id),
-                value: metric === "tokens" ? entry.tokens : (entry.costUsd ?? 0),
-              }))}
-            />
-            <ul className="mt-[10px] space-y-[6px]">
-              {span.entries.map((entry) => (
-                <li key={entry.id} className="flex items-center gap-2 text-[13px]">
-                  <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: colors.get(entry.id) ?? adaptiveTotalSpendColor(entry.id) }} />
-                  <span className="min-w-0 flex-1 truncate">{entry.name}</span>
-                  <span className="w-[76px] shrink-0 text-right font-medium tabular-nums text-foreground/85">
-                    {metric === "tokens"
-                      ? `${entry.saturated ? "≥" : ""}${formatCompactTokens(entry.tokens)}`
-                      : `${entry.costIsLowerBound ? "≥" : ""}${entry.costUsd == null ? "—" : formatCompactMoney(entry.costUsd)}`}
-                  </span>
-                  <span className="w-[36px] shrink-0 text-right tabular-nums text-muted-foreground">{formatPercent(entry.percent)}</span>
-                </li>
+            <div className="flex justify-between gap-1 text-[9px] leading-[15px] text-muted-foreground" aria-hidden>
+              {axisDates.filter(Boolean).map((bucket, index) => (
+                <span key={timelineDayKey(bucket.date)}>{dateLabel.format(index === axisDates.length - 1 ? bucket.end : bucket.date)}</span>
               ))}
-            </ul>
-          </>
-        )}
-      </GroupCard>
-    </section>
+            </div>
+          </div>
+          <div aria-label="Activity Period" role="group" className="flex items-baseline justify-between gap-2 whitespace-nowrap text-[11.5px]">
+            {hoverReadout && hoverIndex != null ? (
+              <>
+                <span className="font-semibold">{bucketLabel(timeline.buckets[hoverIndex])}</span>
+                <span className="shrink-0 tabular-nums text-muted-foreground">
+                  {[
+                    metric === "tokens" ? tokensText(hoverReadout) : costText(hoverReadout),
+                    metric === "tokens" ? costText(hoverReadout) : tokensText(hoverReadout),
+                  ]
+                    .filter((part): part is string => part != null)
+                    .join(" · ")}
+                </span>
+              </>
+            ) : (
+              <>
+                <span className="font-semibold">{activeBucket ? bucketLabel(activeBucket) : rangeCaption}</span>
+                {metric === "tokens" ? (
+                  costText(span) != null ? (
+                    <span className="shrink-0 tabular-nums text-muted-foreground">{costText(span)}</span>
+                  ) : null
+                ) : (
+                  <span className="shrink-0 tabular-nums text-muted-foreground">{tokensText(span)}</span>
+                )}
+              </>
+            )}
+          </div>
+          <ShareBar
+            className="mt-[4px]"
+            slices={span.entries.map((entry) => ({
+              id: entry.id,
+              color: colors.get(entry.id) ?? adaptiveTotalSpendColor(entry.id),
+              value: metric === "tokens" ? entry.tokens : (entry.costUsd ?? 0),
+            }))}
+          />
+          <ul className="space-y-[7px]">
+            {span.entries.map((entry) => (
+              <li key={entry.id} className="flex items-center gap-2 text-[12px] leading-4">
+                <span className="h-2 w-2 shrink-0 rounded-[2px]" style={{ backgroundColor: colors.get(entry.id) ?? adaptiveTotalSpendColor(entry.id) }} />
+                <span className="min-w-0 flex-1 truncate text-muted-foreground">{entry.name}</span>
+                <span className="w-[76px] shrink-0 text-right font-medium tabular-nums text-foreground">
+                  {metric === "tokens"
+                    ? `${entry.saturated ? "≥" : ""}${formatCompactTokens(entry.tokens)}`
+                    : `${entry.costIsLowerBound ? "≥" : ""}${entry.costUsd == null ? "—" : formatCompactMoney(entry.costUsd)}`}
+                </span>
+                <span className="w-[32px] shrink-0 text-right tabular-nums text-muted-foreground/70">{formatPercent(entry.percent)}</span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </GroupCard>
   )
 }

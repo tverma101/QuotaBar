@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react"
+import { fireEvent, render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { expect, it } from "vitest"
 import { HistoryTokenTimeline } from "./history-token-timeline"
@@ -25,7 +25,7 @@ const rows = [
 ]
 
 function figureText(container: HTMLElement): string {
-  return container.querySelector("span[class*='text-[28px]']")?.textContent ?? ""
+  return within(container).getByRole("status", { name: "Selected Period Total" }).textContent ?? ""
 }
 
 it("defaults to All Time tokens with the Since caption, ranked legend, share bar, and cost caption", () => {
@@ -57,7 +57,7 @@ it("hover only highlights a column and reads it out in the caption; click pins i
   expect(figureText(container)).toBe("700")
   expect(legend()).toEqual(["Codex40057%", "muse30043%"])
   expect(dec11.className).toContain("bg-foreground/[0.08]")
-  expect(screen.getByText("Dec 11")).toBeInTheDocument()
+  expect(within(screen.getByRole("group", { name: "Activity Period" })).getByText("Dec 11")).toBeInTheDocument()
   expect(screen.getByText("400 tokens · $3.00 Est.")).toBeInTheDocument()
   await user.unhover(dec11)
   expect(dec11.className).not.toContain("bg-foreground/[0.08]")
@@ -67,7 +67,7 @@ it("hover only highlights a column and reads it out in the caption; click pins i
   expect(dec10).toHaveAttribute("aria-pressed", "true")
   expect(figureText(container)).toBe("300")
   expect(legend()).toEqual(["muse20067%", "Codex10033%"])
-  expect(screen.getByText("Dec 10")).toBeInTheDocument()
+  expect(within(screen.getByRole("group", { name: "Activity Period" })).getByText("Dec 10")).toBeInTheDocument()
   expect(screen.getByText("≥$0.50 Est.")).toBeInTheDocument()
 
   // Pointing at another column while pinned leaves the pinned figure alone.
@@ -75,7 +75,7 @@ it("hover only highlights a column and reads it out in the caption; click pins i
   expect(figureText(container)).toBe("300")
   expect(screen.getByText("400 tokens · $3.00 Est.")).toBeInTheDocument()
   await user.unhover(dec11)
-  expect(screen.getByText("Dec 10")).toBeInTheDocument()
+  expect(within(screen.getByRole("group", { name: "Activity Period" })).getByText("Dec 10")).toBeInTheDocument()
 
   await user.click(dec10)
   expect(dec10).toHaveAttribute("aria-pressed", "false")
@@ -112,7 +112,7 @@ it("steps buckets with arrow keys, pins with Enter, and clears the pin on range 
 
   fireEvent.blur(dec11)
   expect(figureText(container)).toBe("300")
-  expect(screen.getByText("Dec 10")).toBeInTheDocument()
+  expect(within(screen.getByRole("group", { name: "Activity Period" })).getByText("Dec 10")).toBeInTheDocument()
 
   await user.click(screen.getByRole("button", { name: "30 Days" }))
   expect(figureText(container)).toBe("700")

@@ -196,7 +196,7 @@
   /* macOS panel surfaces */
   --surface: #f7f7f7;
   --surface-hover: #efefef;
-  --track: #e0e0e0;
+  --track: #e8e8e4;
   --meter-normal: #0088ff;
   --meter-warning: #ffcc00;
   --meter-critical: #ff3b30;
@@ -253,7 +253,7 @@
 
   --surface: #242424;
   --surface-hover: #2b2b2b;
-  --track: #393939;
+  --track: #27272c;
   --meter-normal: #0091ff;
   --meter-warning: #ffd600;
   --meter-critical: #ff453a;

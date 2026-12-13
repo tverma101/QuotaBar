@@ -1,6 +1,13 @@
 import { useEffect, useRef, type RefObject } from "react"
 import { invoke, isTauri } from "@tauri-apps/api/core"
 import { listen } from "@tauri-apps/api/event"
+import type { ReportScreen } from "@/components/modern/report-nav"
+
+const REPORT_SHORTCUTS: Partial<Record<string, ReportScreen>> = {
+  "1": "dashboard",
+  "2": "history",
+  "3": "speed",
+}
 
 type UseModernPanelArgs = {
   panelRef: RefObject<HTMLDivElement | null>
@@ -15,6 +22,8 @@ type UseModernPanelArgs = {
   onShowAbout: (show: boolean) => void
   onUndo: () => void
   onCustomizeShortcut: () => void
+  onReportShortcut: (screen: ReportScreen) => void
+  onRefreshShortcut: () => void
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -41,9 +50,11 @@ export function useModernPanel({
   onShowAbout,
   onUndo,
   onCustomizeShortcut,
+  onReportShortcut,
+  onRefreshShortcut,
 }: UseModernPanelArgs) {
-  const handlers = useRef({ onBack, onHome, onOpenSettings, onShowAbout, onUndo, onCustomizeShortcut })
-  handlers.current = { onBack, onHome, onOpenSettings, onShowAbout, onUndo, onCustomizeShortcut }
+  const handlers = useRef({ onBack, onHome, onOpenSettings, onShowAbout, onUndo, onCustomizeShortcut, onReportShortcut, onRefreshShortcut })
+  handlers.current = { onBack, onHome, onOpenSettings, onShowAbout, onUndo, onCustomizeShortcut, onReportShortcut, onRefreshShortcut }
 
   useEffect(() => {
     if (!isTauri()) return
@@ -68,7 +79,14 @@ export function useModernPanel({
         return
       }
       if (!event.ctrlKey || event.altKey || event.metaKey) return
-      if (event.key === ",") {
+      const report = REPORT_SHORTCUTS[event.key]
+      if (report) {
+        event.preventDefault()
+        handlers.current.onReportShortcut(report)
+      } else if (event.key.toLowerCase() === "r") {
+        event.preventDefault()
+        handlers.current.onRefreshShortcut()
+      } else if (event.key === ",") {
         event.preventDefault()
         handlers.current.onOpenSettings()
       } else if (event.key.toLowerCase() === "z" && !event.shiftKey) {
@@ -112,7 +130,8 @@ export function useModernPanel({
   }, [])
 
   useEffect(() => {
-    contentRef.current?.parentElement?.scrollTo({ top: 0 })
+    const scroll = contentRef.current?.parentElement
+    if (scroll) scroll.scrollTop = 0
   }, [screenKey, contentRef])
 
   useEffect(() => {
