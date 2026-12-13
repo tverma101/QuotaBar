@@ -64,9 +64,7 @@ struct DashboardContentView: View {
 
     @ViewBuilder
     private func widgetContent(groups: [ProviderGroup]) -> some View {
-        // The cross-provider Total Spend ring stays visible whenever the user allows it and an enabled
-        // provider can track spend, even before fresh data arrives or when every metric row is hidden.
-        if showTotalSpend, layout.hasSpendCapableProvider {
+        if showTotalSpend, layout.hasSpendCapableProvider || !container.dataStore.includedRetainedHistory.isEmpty {
             TotalSpendCard()
                 .padding(.bottom, density.sectionSpacing)
         }

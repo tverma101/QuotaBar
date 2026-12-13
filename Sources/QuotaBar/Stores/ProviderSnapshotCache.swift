@@ -245,6 +245,32 @@ struct ProviderSnapshotCache {
         return loaded
     }
 
+    /// Account data must match its permanent record. Skip identities already represented by a live card.
+    func retainedHistories(
+        registeredIDs: Set<String>,
+        accountRecords: [ProviderAccountRecord],
+        liveIdentityKeys: [String: String]
+    ) -> [RetainedProviderHistory] {
+        let payload = loadPayload()
+        let records = Dictionary(accountRecords.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let liveAccounts = Dictionary(grouping: registeredIDs, by: ProviderAccountID.family)
+            .mapValues { ids in Set(ids.compactMap { liveIdentityKeys[$0] }) }
+        return payload.snapshots.keys.sorted().compactMap { id in
+            guard !registeredIDs.contains(id), let snapshot = payload.snapshots[id],
+                  snapshot.providerID == id, let usage = snapshot.usageHistory,
+                  !usage.series.daily.isEmpty else { return nil }
+
+            let family = ProviderAccountID.family(of: id)
+            let identity = payload.producedByIdentityKeys[id]
+            if ProviderAccountID.families.contains(family) || family != id {
+                guard let record = records[id], record.family == family, record.identityKey == identity,
+                      liveAccounts[family]?.contains(record.identityKey) != true else { return nil }
+            }
+            let provider = Provider(id: id, displayName: snapshot.displayName, icon: .providerMark(family))
+            return RetainedProviderHistory(provider: provider, identityKey: identity, usage: usage)
+        }
+    }
+
     /// Trim persisted usage history without treating the old provider values as freshly fetched.
     /// Startup uses one bulk rewrite so detail older than the lifetime window does not remain in the shared
     /// UserDefaults blob or get re-decoded on every later launch.

@@ -9,7 +9,9 @@ public enum ProviderCustomizationCLI {
            quotabar customize show <provider-id>
            quotabar customize enable <provider-id>
            quotabar customize disable <provider-id>
-           quotabar customize menu-bar <provider-id> <show|hide>
+           quotabar customize menu-bar <provider-id|all|codex-family> <show|hide>
+           quotabar customize history
+           quotabar customize history <provider-id> <include|exclude>
            quotabar customize metric <metric-id> <show|hide|always|on-demand|pin|unpin>
 
     Open QuotaBar before running these commands. Use the IDs returned by list and show.
@@ -28,6 +30,8 @@ public enum ProviderCustomizationCLI {
             case ("list", 0...1): break
             case ("show", 2), ("enable", 2), ("disable", 2): break
             case ("menu-bar", 3) where ["show", "hide"].contains(value ?? ""): break
+            case ("history", 1): break
+            case ("history", 3) where ["include", "exclude"].contains(value ?? ""): break
             case ("metric", 3) where ["show", "hide", "always", "on-demand", "pin", "unpin"].contains(value ?? ""): break
             default: throw Failure("Use 'quotabar customize --help' for available commands.")
             }
@@ -62,9 +66,19 @@ public enum ProviderCustomizationCLI {
     }
 
     struct Response: Codable {
+        struct HistoryState: Codable {
+            let id: String
+            let included: Bool
+            let days: Int
+            let totalTokens: Int
+        }
+
         static let version = "quotabar.customize.v1"
         var schema = Self.version
         var providers: [ProviderState] = []
+        var retainedHistory: [HistoryState]?
+        var menuBarUsageShown: Bool?
+        var allCodexAccountsHidden: Bool?
         var error: String?
     }
 
@@ -100,7 +114,7 @@ public enum ProviderCustomizationCLI {
     @MainActor
     static func observe(
         bundleIdentifier: String,
-        apply: @escaping @MainActor @Sendable (Request) throws -> [ProviderState]
+        apply: @escaping @MainActor @Sendable (Request) throws -> Response
     ) -> any NSObjectProtocol {
         DistributedNotificationCenter.default().addObserver(forName: signal, object: bundleIdentifier, queue: .main) { note in
             guard let text = note.userInfo?["id"] as? String, let id = UUID(uuidString: text) else { return }
@@ -113,7 +127,7 @@ public enum ProviderCustomizationCLI {
     }
 
     @MainActor
-    private static func respond(_ id: UUID, apply: (Request) throws -> [ProviderState]) {
+    private static func respond(_ id: UUID, apply: (Request) throws -> Response) {
         let directory = requestDirectory(id)
         let files = FileManager.default
         guard let attrs = try? files.attributesOfItem(atPath: directory.path),
@@ -131,7 +145,7 @@ public enum ProviderCustomizationCLI {
             let request = try JSONDecoder().decode(Request.self, from: data)
             let valid = try Request.parse([request.action, request.id, request.value].compactMap { $0 })
             guard valid == request else { throw Failure("Invalid customization request.") }
-            response = Response(providers: try apply(request))
+            response = try apply(request)
         } catch {
             response = Response(error: error.localizedDescription)
         }
@@ -142,6 +156,34 @@ public enum ProviderCustomizationCLI {
         } catch {
             AppLog.warn(.config, "Could not return the CLI customization response")
         }
+    }
+
+    @MainActor
+    static func applyForCLI(
+        _ request: Request, registry: WidgetRegistry, layout: LayoutStore,
+        enablement: ProviderEnablementStore, dataStore: WidgetDataStore
+    ) throws -> Response {
+        if request.action == "history" {
+            if let id = request.id {
+                guard dataStore.retainedHistory.contains(where: { $0.id == id }) else {
+                    throw Failure("No retained history for that provider ID. Run 'quotabar customize history'.")
+                }
+                dataStore.setRetainedHistoryIncluded(request.value == "include", for: id)
+            }
+            let rows = dataStore.retainedHistory.map { history in
+                Response.HistoryState(
+                    id: history.id, included: !dataStore.excludedRetainedHistoryIDs.contains(history.id),
+                    days: history.usage.series.daily.count,
+                    totalTokens: history.usage.series.daily.reduce(0) {
+                        ProviderParse.addingSaturating($0, $1.totalTokens)
+                    }
+                )
+            }
+            return Response(retainedHistory: rows)
+        }
+        let providers = try apply(request, registry: registry, layout: layout, enablement: enablement)
+        return Response(providers: providers, menuBarUsageShown: layout.showsMenuBarUsage,
+                        allCodexAccountsHidden: layout.suppressCodexMenuBar)
     }
 
     @MainActor
@@ -163,6 +205,14 @@ public enum ProviderCustomizationCLI {
             return registry.orderedProviderIDs(savedOrder: layout.providerOrder).compactMap {
                 registry.provider(id: $0).map { describe($0, includeMetrics: false) }
             }
+        }
+        if request.action == "menu-bar", request.id == "all" || request.id == "codex-family" {
+            if request.id == "all" {
+                layout.showsMenuBarUsage = request.value == "show"
+            } else {
+                layout.setSuppressCodexMenuBar(request.value == "hide")
+            }
+            return []
         }
         if request.action == "metric" {
             guard let id = request.id, let metric = registry.descriptor(id: id),

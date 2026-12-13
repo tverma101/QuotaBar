@@ -111,8 +111,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let container = self?.container else {
                     throw ProviderCustomizationCLI.Failure("QuotaBar is opening. Try again in a moment.")
                 }
-                return try ProviderCustomizationCLI.apply(request, registry: container.registry, layout: container.layout,
-                                                          enablement: container.enablement)
+                return try ProviderCustomizationCLI.applyForCLI(
+                    request, registry: container.registry, layout: container.layout,
+                    enablement: container.enablement, dataStore: container.dataStore
+                )
             }
         }
         let rawRegisteredHomes = UserDefaults.standard.stringArray(
