@@ -20,6 +20,14 @@ QuotaBar ships as two native desktop implementations:
 
 Both platforms track the same core usage concepts, but provider support and platform-specific shell features can differ.
 
+## Screenshots
+
+| macOS menu bar | Windows system tray |
+| :---: | :---: |
+| <img src="docs/windows-port/reference/macos/dashboard-dark-default@2x.png" width="300" alt="macOS QuotaBar dashboard with provider usage meters and reset timers"> | <img src="docs/assets/screenshots/windows-dashboard.png" width="300" alt="Windows Modern dashboard with Usage, History and Speed tabs and provider quota cards"> |
+
+Screenshots use sample data. See the [Windows guide](windows/README.md#modern-dashboard) for Usage History and Customize.
+
 ## Download and Set Up
 
 **Windows 11 x64.** Run the setup program, open **QuotaBar** from Start, then click the gauge in the taskbar notification area. Check the hidden icons if needed. The installer has no Windows publisher signature, so Windows may show a SmartScreen warning. [Download v0.7.10-beta.6](https://github.com/tverma101/QuotaBar/releases/download/v0.7.10-beta.6/QuotaBar_0.7.10-beta.6_x64-setup.exe) · [Release notes and checksum](https://github.com/tverma101/QuotaBar/releases/tag/v0.7.10-beta.6)

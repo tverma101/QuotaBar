@@ -1,6 +1,6 @@
 import crypto from "node:crypto"
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
-import { makeCtx } from "../test-helpers.js"
+import { localDateDaysAgo, makeCtx } from "../test-helpers.js"
 
 // Helpers for keychain hash regression tests.
 const expectedHash = (path) =>
@@ -21,6 +21,13 @@ beforeEach(() => {
 })
 
 const loadPlugin = async () => plugin
+
+function localDayKey(date) {
+  const year = date.getFullYear()
+  const month = String(date.getMonth() + 1).padStart(2, "0")
+  const day = String(date.getDate()).padStart(2, "0")
+  return year + "-" + month + "-" + day
+}
 
 function usageRequestCount(ctx) {
   return ctx.host.http.request.mock.calls.filter((call) => {
@@ -87,7 +94,7 @@ describe("claude plugin", () => {
       status: "ok",
       data: {
         daily: [
-          { date: "2026-02-01", totalTokens: 1200, totalCost: 0.12 },
+          { date: localDayKey(localDateDaysAgo(2)), totalTokens: 1200, totalCost: 0.12 },
         ],
       },
     }))
@@ -504,7 +511,7 @@ describe("claude plugin", () => {
       data: {
         daily: [
           {
-            date: "2024-01-01",
+            date: localDayKey(localDateDaysAgo(2)),
             inputTokens: 100,
             outputTokens: 50,
             cacheCreationTokens: 0,
@@ -1774,13 +1781,6 @@ describe("claude plugin", () => {
       return { status: "ok", data: { daily: daily } }
     }
 
-    function localDayKey(date) {
-      const year = date.getFullYear()
-      const month = String(date.getMonth() + 1).padStart(2, "0")
-      const day = String(date.getDate()).padStart(2, "0")
-      return year + "-" + month + "-" + day
-    }
-
     function localCompactDayKey(date) {
       const year = String(date.getFullYear())
       const month = String(date.getMonth() + 1).padStart(2, "0")
@@ -1931,12 +1931,12 @@ describe("claude plugin", () => {
       }
     })
 
-    it("adds Last 30 Days line summing all daily entries", async () => {
+    it("adds Last 30 Days line summing daily entries in the window", async () => {
       const todayKey = localDayKey(new Date())
       const ctx = makeProbeCtx({
         ccusageResult: okUsage([
             { date: todayKey, inputTokens: 100, outputTokens: 50, cacheCreationTokens: 0, cacheReadTokens: 0, totalTokens: 150, totalCost: 0.5 },
-            { date: "2026-02-01", inputTokens: 200, outputTokens: 100, cacheCreationTokens: 0, cacheReadTokens: 0, totalTokens: 300, totalCost: 1.0 },
+            { date: localDayKey(localDateDaysAgo(2)), inputTokens: 200, outputTokens: 100, cacheCreationTokens: 0, cacheReadTokens: 0, totalTokens: 300, totalCost: 1.0 },
           ]),
       })
       const plugin = await loadPlugin()
@@ -1950,7 +1950,7 @@ describe("claude plugin", () => {
     it("shows empty Today/Yesterday and Last 30 Days when today has no entry", async () => {
       const ctx = makeProbeCtx({
         ccusageResult: okUsage([
-            { date: "2026-02-01", inputTokens: 500, outputTokens: 100, cacheCreationTokens: 0, cacheReadTokens: 0, totalTokens: 600, totalCost: 2.0 },
+            { date: localDayKey(localDateDaysAgo(2)), inputTokens: 500, outputTokens: 100, cacheCreationTokens: 0, cacheReadTokens: 0, totalTokens: 600, totalCost: 2.0 },
           ]),
       })
       const plugin = await loadPlugin()
@@ -2114,7 +2114,7 @@ describe("claude plugin", () => {
             totalCost: 0.5,
           },
           {
-            date: "2026-02-01",
+            date: localDayKey(localDateDaysAgo(2)),
             inputTokens: 0,
             outputTokens: 0,
             cacheCreationTokens: 0,
