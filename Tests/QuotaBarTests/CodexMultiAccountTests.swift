@@ -1,14 +1,11 @@
+import Observation
 import XCTest
 @testable import QuotaBar
 
 @MainActor
 final class CodexMultiAccountTests: XCTestCase {
     private func makeScratchDefaults() -> UserDefaults {
-        let suiteName = "OpenUsageTests.CodexMultiAccount.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defaults.removePersistentDomain(forName: suiteName)
-        addTeardownBlock { defaults.removePersistentDomain(forName: suiteName) }
-        return defaults
+        TestUserDefaults()
     }
 
     private func codexAuth(accountID: String, accessToken: String) -> String {
@@ -206,6 +203,53 @@ final class CodexMultiAccountTests: XCTestCase {
         XCTAssertEqual(reloaded.registeredHomes, ["/Users/dev/codex-a"])
     }
 
+    func testCodexRegistrationUsesLatestSharedFileAcrossStaleInstances() throws {
+        let defaults = TestUserDefaults()
+        let file = URL(fileURLWithPath: defaults.suiteName).deletingLastPathComponent()
+            .appendingPathComponent("registered-homes.json")
+        let original = "/Users/dev/codex-original"
+        let cliHome = "/Users/dev/codex-cli"
+        let settingsHome = "/Users/dev/codex-settings"
+        defaults.set([original], forKey: CodexAccountRegistrationStore.storageKey)
+        let cli = CodexAccountRegistrationStore(defaults: defaults.reopen(), storageFile: file)
+        let settings = CodexAccountRegistrationStore(defaults: defaults, storageFile: file)
+
+        XCTAssertTrue(try cli.register(normalizedAbsoluteHome: cliHome))
+        XCTAssertTrue(try settings.register(normalizedAbsoluteHome: settingsHome))
+        XCTAssertEqual(settings.registeredHomes, [original, cliHome, settingsHome])
+        XCTAssertTrue(try cli.remove(home: original))
+        XCTAssertFalse(try settings.register(normalizedAbsoluteHome: cliHome))
+        XCTAssertEqual(settings.registeredHomes, [cliHome, settingsHome])
+        XCTAssertEqual(defaults.stringArray(forKey: CodexAccountRegistrationStore.storageKey), [original])
+    }
+
+    func testCodexRegistrationKeepsExistingFileWhenItCannotBeRead() throws {
+        let defaults = TestUserDefaults()
+        let file = URL(fileURLWithPath: defaults.suiteName).deletingLastPathComponent()
+            .appendingPathComponent("registered-homes.json")
+        let store = CodexAccountRegistrationStore(defaults: defaults, storageFile: file)
+        let corrupt = Data("{broken".utf8)
+        try corrupt.write(to: file)
+
+        XCTAssertThrowsError(try store.register(normalizedAbsoluteHome: "/Users/dev/codex-fixture"))
+        XCTAssertEqual(try Data(contentsOf: file), corrupt)
+        XCTAssertTrue(store.registeredHomes.isEmpty)
+    }
+
+    func testRemovingCodexRegistrationSignalsCatalogRefreshExactlyOnce() throws {
+        let accounts = CodexAccountRegistrationStore(defaults: makeScratchDefaults())
+        let service = CodexAccountRegistrationService(accounts: accounts)
+        let home = "/Users/dev/codex-removed"
+        XCTAssertTrue(accounts.register(home: home))
+        var updates = 0
+        service.onAccountRegistered = { updates += 1 }
+
+        XCTAssertTrue(try service.removeRegisteredHome(home))
+        XCTAssertFalse(try service.removeRegisteredHome(home))
+        XCTAssertEqual(updates, 1)
+        XCTAssertTrue(accounts.registeredHomes.isEmpty)
+    }
+
     func testRegisteredHomeFeedsAccountAssembly() {
         let defaults = makeScratchDefaults()
         let accounts = ProviderAccountsStore(defaults: defaults)
@@ -388,10 +432,14 @@ final class CodexMultiAccountTests: XCTestCase {
         service.onAccountRegistered = { reloadCount += 1 }
 
         try service.beginLogin()
-        for _ in 0..<50 where !service.canRetryCredentialCheck {
-            try await Task.sleep(nanoseconds: 20_000_000)
+        let readyToRetry = expectation(description: "synthetic login finished its initial credential check")
+        withObservationTracking {
+            _ = service.canRetryCredentialCheck
+        } onChange: {
+            readyToRetry.fulfill()
         }
-        XCTAssertTrue(service.canRetryCredentialCheck)
+        await fulfillment(of: [readyToRetry], timeout: 10)
+        guard service.canRetryCredentialCheck else { return XCTFail("The login did not reach credential retry") }
         XCTAssertTrue(accounts.registeredHomes.isEmpty)
 
         await service.retryCredentialCheck()
@@ -463,7 +511,7 @@ final class CodexMultiAccountTests: XCTestCase {
         let unboundHome = root.appendingPathComponent("unbound", isDirectory: true)
         try FileManager.default.createDirectory(at: unboundHome, withIntermediateDirectories: true)
         let normalizedUnboundHome = unboundHome.resolvingSymlinksInPath().standardizedFileURL.path
-        XCTAssertTrue(accounts.register(normalizedAbsoluteHome: normalizedUnboundHome))
+        XCTAssertTrue(try accounts.register(normalizedAbsoluteHome: normalizedUnboundHome))
         let deniedKeychain = ExactScopedCodexKeychain(
             exactAccount: exactAccount,
             value: keychain.value,

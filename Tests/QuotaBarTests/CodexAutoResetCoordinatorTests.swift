@@ -137,7 +137,7 @@ final class CodexAutoResetCoordinatorTests: XCTestCase {
     }
 
     private func defaults(enabled: Bool = true) -> UserDefaults {
-        let defaults = UserDefaults(suiteName: "CodexAutoResetTests-\(UUID().uuidString)")!
+        let defaults = TestUserDefaults()
         defaults.set(enabled, forKey: CodexAutoResetCoordinator.enabledKey)
         return defaults
     }

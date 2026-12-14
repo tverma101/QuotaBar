@@ -5,14 +5,12 @@ import XCTest
 final class MenuBarSnoozeStoreTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
-    private func makeDefaults() -> (UserDefaults, String) {
-        let suite = "MenuBarSnoozeStoreTests.\(UUID().uuidString)"
-        return (UserDefaults(suiteName: suite)!, suite)
+    private func makeDefaults() -> UserDefaults {
+        TestUserDefaults()
     }
 
     func testDefaultValues() {
-        let (defaults, suite) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = makeDefaults()
         let store = MenuBarSnoozeStore(defaults: defaults)
         XCTAssertFalse(store.isEnabled)
         XCTAssertEqual(store.threshold, .outOfUsage)
@@ -21,8 +19,7 @@ final class MenuBarSnoozeStoreTests: XCTestCase {
     }
 
     func testAutoSnoozeDisabledDoesNotSnooze() {
-        let (defaults, suite) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = makeDefaults()
         let store = MenuBarSnoozeStore(defaults: defaults)
         store.isEnabled = false
 
@@ -45,8 +42,7 @@ final class MenuBarSnoozeStoreTests: XCTestCase {
     }
 
     func testAutoSnoozeWhenOutOfUsage() {
-        let (defaults, suite) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = makeDefaults()
         let store = MenuBarSnoozeStore(defaults: defaults)
         store.isEnabled = true
         store.threshold = .outOfUsage
@@ -90,8 +86,7 @@ final class MenuBarSnoozeStoreTests: XCTestCase {
     }
 
     func testThresholdBands() {
-        let (defaults, suite) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = makeDefaults()
         let store = MenuBarSnoozeStore(defaults: defaults)
         store.isEnabled = true
 
@@ -119,8 +114,7 @@ final class MenuBarSnoozeStoreTests: XCTestCase {
     }
 
     func testPerSubscriptionEnableDisable() {
-        let (defaults, suite) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = makeDefaults()
         let store = MenuBarSnoozeStore(defaults: defaults)
         store.isEnabled = true
         store.threshold = .outOfUsage
@@ -149,8 +143,7 @@ final class MenuBarSnoozeStoreTests: XCTestCase {
     }
 
     func testManualSnoozeUntilReset() {
-        let (defaults, suite) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = makeDefaults()
         let store = MenuBarSnoozeStore(defaults: defaults)
         store.isEnabled = false // Auto-snooze disabled
 
@@ -175,8 +168,7 @@ final class MenuBarSnoozeStoreTests: XCTestCase {
     }
 
     func testActiveSessionCountdownsAreNotAutoSnoozed() {
-        let (defaults, suite) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = makeDefaults()
         let store = MenuBarSnoozeStore(defaults: defaults)
         store.isEnabled = true
         store.threshold = .twentyPercent
@@ -198,8 +190,7 @@ final class MenuBarSnoozeStoreTests: XCTestCase {
     }
 
     func testResetToDefaults() {
-        let (defaults, suite) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = makeDefaults()
         let store = MenuBarSnoozeStore(defaults: defaults)
         store.isEnabled = true
         store.threshold = .twentyPercent
@@ -243,8 +234,7 @@ final class MenuBarSnoozeStoreTests: XCTestCase {
     }
 
     func testManualSnoozeLastsUntilTheSoonestUpcomingReset() {
-        let (defaults, suite) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = makeDefaults()
         let store = MenuBarSnoozeStore(defaults: defaults)
         let provider = Provider(id: "codex", displayName: "Codex", icon: .providerMark("codex"))
         let metrics = ["past", "weekly", "session"].map {

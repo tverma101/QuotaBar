@@ -34,7 +34,9 @@ use crate::model::{
     ErrorCategory, MetricLine, ProviderInfo, ProviderSnapshot, ProviderUsageHistory,
 };
 use crate::pricing;
+use crate::qlog;
 use client::{attempt, Attempt, Failure};
+use std::io;
 use std::sync::Arc;
 use std::time::Instant;
 use transcripts::DevinTranscriptUsageScanner;
@@ -173,37 +175,74 @@ impl DevinProvider {
     }
 
     fn finish_snapshot(&self, mapped: MappedUsage, ctx: &RefreshContext) -> ProviderSnapshot {
-        let mut lines = mapped.lines;
-        let history = if !ctx.scope.skips_local_accounting() {
-            self.append_local_usage(&mut lines, ctx)
-        } else {
-            None
-        };
-        ProviderSnapshot::new(&self.info, Some(mapped.plan), lines, ctx.now)
-            .with_usage_history(history)
+        if ctx.scope.skips_local_accounting() {
+            return ProviderSnapshot::new(&self.info, Some(mapped.plan), mapped.lines, ctx.now);
+        }
+        self.with_local_usage(Some(mapped.plan), mapped.lines, ctx)
     }
 
     fn local_only_snapshot(&self, ctx: &RefreshContext) -> ProviderSnapshot {
-        let mut lines = Vec::new();
-        let history = self.append_local_usage(&mut lines, ctx);
-        MetricLine::append_no_data_if_needed(&mut lines);
-        ProviderSnapshot::new(&self.info, None, lines, ctx.now).with_usage_history(history)
+        self.with_local_usage(None, Vec::new(), ctx)
+    }
+
+    fn with_local_usage(
+        &self,
+        plan: Option<String>,
+        mut lines: Vec<MetricLine>,
+        ctx: &RefreshContext,
+    ) -> ProviderSnapshot {
+        match self.append_local_usage(&mut lines, ctx) {
+            Ok(history) => {
+                if ctx.scope.suppresses_live_quota() {
+                    MetricLine::append_no_data_if_needed(&mut lines);
+                }
+                ProviderSnapshot::new(&self.info, plan, lines, ctx.now).with_usage_history(history)
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                cancelled_snapshot(&self.info, ctx)
+            }
+            Err(error) => {
+                let message = "Devin usage history couldn't be refreshed.";
+                let category = match error.kind() {
+                    io::ErrorKind::InvalidData => ErrorCategory::Decoding,
+                    _ => ErrorCategory::Other,
+                };
+                crate::host::diagnostic_gate::log_once("devin.local-history.failed", || {
+                    qlog!(
+                        Warn,
+                        crate::host::plugin_tag(ID),
+                        "local accounting did not finish ({:?})",
+                        error.kind()
+                    );
+                });
+                if ctx.scope.suppresses_live_quota() {
+                    return ProviderSnapshot::error(&self.info, message, category, ctx.now);
+                }
+                let mut snapshot = ProviderSnapshot::new(&self.info, plan, lines, ctx.now);
+                snapshot.history_warning = Some(message.into());
+                snapshot
+            }
+        }
     }
 
     fn append_local_usage(
         &self,
         lines: &mut Vec<MetricLine>,
         ctx: &RefreshContext,
-    ) -> Option<ProviderUsageHistory> {
+    ) -> io::Result<Option<ProviderUsageHistory>> {
         if ctx.is_cancelled() {
-            return None;
+            return Err(io::ErrorKind::Interrupted.into());
         }
         let days_back = UsageHistoryWindow::lifetime_days(ctx.now, DayZone::Local);
         let skip = ctx.skip_model_catalog_refresh;
         let pricing_fn = || pricing::shared().current(skip);
         let scan = self
             .local_scanner
-            .scan(days_back, ctx.now, &pricing_fn, &ctx.cancel)?;
+            .scan_checked(days_back, ctx.now, &pricing_fn, &ctx.cancel)?;
+        crate::host::diagnostic_gate::clear("devin.local-history.failed");
+        let Some(scan) = scan else {
+            return Ok(None);
+        };
         let opts = TokenUsageOptions {
             estimated: true,
             unknown_models_by_day: scan.unknown_models_by_day.clone(),
@@ -222,7 +261,7 @@ impl DevinProvider {
             &Default::default(),
             None,
         );
-        Some(ProviderUsageHistory {
+        Ok(Some(ProviderUsageHistory {
             series: scan.series,
             model_usage: scan.model_usage,
             unknown_models_by_day: scan.unknown_models_by_day,
@@ -230,7 +269,7 @@ impl DevinProvider {
             api_estimate_incomplete_days: scan.api_estimate_incomplete_days,
             partial_days: None,
             estimated_cost_days: scan.estimated_cost_days,
-        })
+        }))
     }
 }
 

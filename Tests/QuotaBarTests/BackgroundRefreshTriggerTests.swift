@@ -267,10 +267,7 @@ final class BackgroundRefreshTriggerTests: XCTestCase {
                 )
             )
         }
-        let suiteName = "OpenUsageTests.bg-trigger.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defaults.removePersistentDomain(forName: suiteName)
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = TestUserDefaults()
         let store = WidgetDataStore(
             registry: WidgetRegistry(providers: [codex, opencode, cursor], descriptors: descriptors),
             providers: runtimes,

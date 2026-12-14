@@ -193,7 +193,7 @@ final class FreebuffSessionTimerTests: XCTestCase {
         let descriptors = provider.widgetDescriptors
         let daily = try XCTUnwrap(descriptors.first { $0.id == "freebuff.freebucksDaily" })
         let balance = try XCTUnwrap(descriptors.first { $0.id == "freebuff.freebucksBalance" })
-        let defaults = UserDefaults(suiteName: "FreebuffSessionTimerTests.\(UUID())")!
+        let defaults = TestUserDefaults()
         let store = WidgetDataStore(
             registry: WidgetRegistry(providers: [provider.provider], descriptors: descriptors),
             providers: [],

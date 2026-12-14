@@ -16,6 +16,8 @@ struct HeadlessProviderAssembly {
     let settingsDomainName: String
     let providers: [ProviderRuntime]
     let registry: WidgetRegistry
+    let enablement: ProviderEnablementStore
+    let isHistorySourceEnabled: @MainActor (String) -> Bool
     /// Keys resolved during assembly. When `identityKeyProviderIDs` narrowed the build, the keys
     /// that need their own credential probe stayed deferred — `providerIdentityKey(for:)` resolves
     /// either source to the same value, so consumers never have to know which happened.
@@ -51,6 +53,7 @@ struct HeadlessProviderAssembly {
                 "Provider settings could not be updated safely. Launch QuotaBar and try again."
             )
         }
+        let enablement = ProviderEnablementStore(defaults: defaults)
 
         // A Muse-only history worker has no account-scoped snapshot key. Its parent can supply the
         // two local history paths directly. Standalone workers resolve those paths on demand.
@@ -65,6 +68,8 @@ struct HeadlessProviderAssembly {
                 settingsDomainName: settingsDomainName,
                 providers: providers,
                 registry: WidgetRegistry.from(providers),
+                enablement: enablement,
+                isHistorySourceEnabled: { $0 == "muse" },
                 providerIdentityKeys: [:],
                 deferredIdentityKeyLoaders: [:]
             )
@@ -92,8 +97,9 @@ struct HeadlessProviderAssembly {
                 }.value
             }
         }
-        let registeredCodexHomes = CodexAccountRegistrationStore(defaults: defaults).registeredHomes
-        let enablement = ProviderEnablementStore(defaults: defaults)
+        let registeredCodexHomes = CodexAccountRegistrationStore.savedHomes(
+            defaults: defaults, file: CodexAccountRegistrationStore.file(for: settingsDomainName)
+        )
         let discoverClaudeDesktopOrganizations = enablement.hasEnabledProviderFamily("claude")
             || forceEnabledFamilies.contains("claude")
         // Account discovery reads provider auth files and performs silent Keychain metadata
@@ -107,7 +113,9 @@ struct HeadlessProviderAssembly {
         }
         let accountAssembly = ProviderAccountAssembly.make(
             observer: DefaultAccountObserver(),
-            accountsStore: ProviderAccountsStore(defaults: defaults),
+            accountsStore: ProviderAccountsStore(
+                defaults: defaults, storageFile: ProviderAccountsStore.file(for: settingsDomainName)
+            ),
             precomputedDiscovery: discovery
         )
         if !accountAssembly.claudeCards.isEmpty,
@@ -125,6 +133,10 @@ struct HeadlessProviderAssembly {
         } else {
             openCodeAccountInventory = nil
         }
+        // Build the provider's actual source scope separately from the caller's list of cards to refresh.
+        let isHistorySourceEnabled: @MainActor (String) -> Bool = { id in
+            enablement.isEnabled(id) || forceEnabledFamilies.contains(ProviderAccountID.family(of: id))
+        }
         let providers = ProviderCatalog.make(
             defaults: defaults,
             claudeCards: accountAssembly.claudeCards,
@@ -136,13 +148,7 @@ struct HeadlessProviderAssembly {
             codexLogHomes: registeredCodexHomes,
             openCodeGoAccountInventory: openCodeAccountInventory,
             openCodeAccountInventoryDeferred: !shouldDiscoverOpenCodeAccounts,
-            // A requested family's cards are built (and their local sources readable) for this
-            // action even when saved enablement turned them off; the caller refreshes only the
-            // providers it actually wants.
-            isProviderEnabled: { id in
-                enablement.isEnabled(id)
-                    || forceEnabledFamilies.contains(ProviderAccountID.family(of: id))
-            }
+            isProviderEnabled: isHistorySourceEnabled
         )
         var providerIdentityKeys = accountAssembly.identityKeysByCard
         var deferredIdentityKeyLoaders: [String: @Sendable () async -> String] = [:]
@@ -175,6 +181,8 @@ struct HeadlessProviderAssembly {
             settingsDomainName: settingsDomainName,
             providers: providers,
             registry: registry,
+            enablement: enablement,
+            isHistorySourceEnabled: isHistorySourceEnabled,
             providerIdentityKeys: providerIdentityKeys,
             deferredIdentityKeyLoaders: deferredIdentityKeyLoaders
         )

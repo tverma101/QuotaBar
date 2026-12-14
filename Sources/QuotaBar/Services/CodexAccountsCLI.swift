@@ -29,15 +29,21 @@ public enum CodexAccountsCLI {
     }
 
     @MainActor
-    public static func list(defaults: UserDefaults) throws -> Data {
-        let homes = CodexAccountRegistrationStore(defaults: defaults).registeredHomes
+    public static func list(defaults: UserDefaults, settingsDomainName: String? = nil) throws -> Data {
+        let homes = try CodexAccountRegistrationStore.readHomes(
+            defaults: defaults, file: settingsDomainName.flatMap(CodexAccountRegistrationStore.file(for:))
+        )
         return try encode(["codex": ["registeredHomes": homes]])
     }
 
     @MainActor
-    public static func add(home rawHome: String, defaults: UserDefaults) async throws -> Data {
+    public static func add(
+        home rawHome: String, defaults: UserDefaults, settingsDomainName: String? = nil
+    ) async throws -> Data {
         guard let home = CodexAccountRegistrationStore.normalizedHome(rawHome) else { throw Failure.invalidPath }
-        let store = CodexAccountRegistrationStore(defaults: defaults)
+        let store = CodexAccountRegistrationStore(
+            defaults: defaults, storageFile: settingsDomainName.flatMap(CodexAccountRegistrationStore.file(for:))
+        )
         guard !store.registeredHomes.contains(home) else { throw Failure.alreadyRegistered(home) }
         let credential = await loadOffMainActor {
             DefaultAccountObserver().inspectCodexHome(home, allowKeychain: false)
@@ -45,7 +51,7 @@ public enum CodexAccountsCLI {
         guard case .verified(_, let label) = credential else {
             throw Failure.notVerified(credential.recoveryMessage ?? "Codex did not save a readable sign-in in this home.")
         }
-        store.register(normalizedAbsoluteHome: home)
+        guard try store.register(normalizedAbsoluteHome: home) else { throw Failure.alreadyRegistered(home) }
         notifyRunningApp()
         var reply: [String: String] = ["registered": home]
         if let label { reply["account"] = label }
@@ -53,11 +59,14 @@ public enum CodexAccountsCLI {
     }
 
     @MainActor
-    public static func remove(home rawHome: String, defaults: UserDefaults) throws -> Data {
+    public static func remove(
+        home rawHome: String, defaults: UserDefaults, settingsDomainName: String? = nil
+    ) throws -> Data {
         guard let home = CodexAccountRegistrationStore.normalizedHome(rawHome) else { throw Failure.invalidPath }
-        let store = CodexAccountRegistrationStore(defaults: defaults)
-        guard store.registeredHomes.contains(home) else { throw Failure.notRegistered(home) }
-        store.remove(home: home)
+        let store = CodexAccountRegistrationStore(
+            defaults: defaults, storageFile: settingsDomainName.flatMap(CodexAccountRegistrationStore.file(for:))
+        )
+        guard try store.remove(home: home) else { throw Failure.notRegistered(home) }
         notifyRunningApp()
         return try encode(["removed": home])
     }

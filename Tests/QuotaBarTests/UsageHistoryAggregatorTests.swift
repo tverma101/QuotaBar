@@ -410,9 +410,7 @@ final class UsageHistoryAggregatorTests: XCTestCase {
 
     @MainActor
     func testCloudExportUsesLegacySchemaUntilAnOwnedClaudeAccountCardExists() throws {
-        let suiteName = "UsageHistoryAggregatorTests.Export.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = TestUserDefaults()
         let personal = Provider(id: "claude", displayName: "Claude", icon: .providerMark("claude"))
         let work = Provider(id: "claude@1234abcd", displayName: "Claude Work", icon: .providerMark("claude"))
         let codex = Provider(id: "codex", displayName: "Codex", icon: .providerMark("codex"))
@@ -475,9 +473,7 @@ final class UsageHistoryAggregatorTests: XCTestCase {
 
     @MainActor
     func testCloudExportKeepsLifetimeTotalsAndModelDetails() throws {
-        let suiteName = "UsageHistoryAggregatorTests.ExportWindow.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = TestUserDefaults()
         let now = localDay(2026, 7, 13)
         let oldDate = Calendar.current.date(byAdding: .day, value: -90, to: now)!
         let oldKey = DailyUsageAccumulator.dayKey(from: oldDate)
@@ -726,9 +722,7 @@ final class UsageHistoryAggregatorTests: XCTestCase {
 
     @MainActor
     func testRenderedSnapshotExposesLifetimePeerHistoryWithoutChangingLocalExport() throws {
-        let suiteName = "UsageHistoryAggregatorTests.RenderedPeers.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = TestUserDefaults()
         let now = localDay(2026, 7, 13)
         let oldDate = Calendar.current.date(byAdding: .day, value: -3_300, to: now)!
         let oldKey = DailyUsageAccumulator.dayKey(from: oldDate)
@@ -776,9 +770,7 @@ final class UsageHistoryAggregatorTests: XCTestCase {
 
     @MainActor
     func testClaudeDashboardHistorySnapshotCombinesOnlyHostAndNestedSources() throws {
-        let suiteName = "UsageHistoryAggregatorTests.ClaudeDashboard.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = TestUserDefaults()
         let now = localDay(2026, 7, 13)
         let session: MetricLine = .progress(label: "Session", used: 42, limit: 100, format: .percent)
         let hostHistory = ProviderUsageHistory(series: DailyUsageSeries(daily: [

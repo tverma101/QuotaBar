@@ -262,3 +262,64 @@ fn scans_v1_and_v2_rows_once_during_migration() {
     assert_eq!(scan.log_scan.series.daily.len(), 1);
     assert_eq!(scan.log_scan.series.daily[0].total_tokens, 100);
 }
+
+#[test]
+fn future_native_database_row_holds_history_until_the_clock_catches_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("opencode.db");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch("CREATE TABLE message (id TEXT PRIMARY KEY, time_created INTEGER, data TEXT)")
+        .unwrap();
+    let now = 1_780_000_100.0;
+    let data = r#"{"role":"assistant","cost":1.0,"tokens":{"total":100},"modelID":"m","providerID":"opencode-go"}"#;
+    for (id, timestamp) in [("already-completed", now - 60.0), ("clock-ahead", now + 600.0)] {
+        conn.execute("INSERT INTO message VALUES (?1, ?2, ?3)", rusqlite::params![id, (timestamp * 1_000.0) as i64, data])
+            .unwrap();
+    }
+    let scan_at = |now| scanner::scan(
+        std::slice::from_ref(&path), 30, now, Arc::new(ModelPricing::default()),
+        &FoldSources::default(), &CancelToken::new(),
+    );
+    assert!(matches!(scan_at(now), Err(scanner::ScanError::Incomplete(_))));
+    let recovered = scan_at(now + 600.0).unwrap().unwrap();
+    assert_eq!(recovered.log_scan.series.daily.iter().map(|day| day.total_tokens).sum::<i64>(), 200);
+}
+
+#[test]
+fn partially_migrated_message_keeps_legacy_usage_until_v2_records_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("opencode.db");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE message (id TEXT PRIMARY KEY, time_created INTEGER, data TEXT);
+         CREATE TABLE session_message (id TEXT PRIMARY KEY, type TEXT, time_created INTEGER, data TEXT);",
+    ).unwrap();
+    let usage = r#"{"role":"assistant","cost":1.0,"tokens":{"total":100},"modelID":"m","providerID":"opencode-go"}"#;
+    conn.execute("INSERT INTO message VALUES ('migrating', 1780000000000, ?1)", [usage]).unwrap();
+    let placeholder = r#"{"model":{"id":"m","providerID":"opencode-go"}}"#;
+    conn.execute("INSERT INTO session_message VALUES ('migrating', 'assistant', 1780000000000, ?1)", [placeholder]).unwrap();
+    let fold = || scanner::scan(
+        std::slice::from_ref(&path), 30, 1_780_000_100.0, Arc::new(ModelPricing::default()),
+        &FoldSources::default(), &CancelToken::new(),
+    ).unwrap().unwrap().log_scan.series.daily.into_iter().map(|day| day.total_tokens).sum::<i64>();
+
+    assert_eq!(fold(), 100, "the v2 placeholder does not own the accounting yet");
+    conn.execute("UPDATE session_message SET data = ?1 WHERE id = 'migrating'", [usage]).unwrap();
+    assert_eq!(fold(), 100, "fully migrated records are counted once");
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_database_names_in_the_primary_profile_count_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let database = temp.path().join("opencode.db");
+    create_v2_database(&database);
+    std::fs::hard_link(&database, temp.path().join("opencode-link.db")).unwrap();
+    let databases = auth::history_databases(temp.path(), &[]).unwrap();
+
+    let scan = scanner::scan(
+        &databases, 30, 1_780_000_100.0, Arc::new(ModelPricing::default()),
+        &FoldSources::default(), &CancelToken::new(),
+    ).unwrap().unwrap();
+    assert_eq!(scan.log_scan.series.daily[0].total_tokens, 1_500);
+}

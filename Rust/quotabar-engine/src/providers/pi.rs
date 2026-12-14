@@ -13,8 +13,8 @@ use crate::paths;
 use crate::pricing::{ModelPricing, TokenBreakdown};
 use crate::qlog;
 use crate::scan::{
-    discover, first_future_dated, Extensions, FileItems, IncrementalScanner, LineError, LineParser,
-    Reader, Record, ScanError, ScanStore, Writer,
+    discover, Extensions, FileItems, IncrementalScanner, LineError, LineParser, Reader, Record,
+    ScanError, ScanStore, Writer, FUTURE_TOLERANCE_SECONDS,
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -372,11 +372,29 @@ impl PiUsageScanner {
                 return PiScanResult::Incomplete;
             }
         };
+        let entries = dedup(
+            scanned
+                .iter()
+                .flat_map(FileItems::iter)
+                .filter(|entry| {
+                    entry.card_id.as_ref() == card_id
+                        && entry.timestamp >= since
+                        && (entry.reported_total_tokens > 0
+                            || entry.carried_cost.unwrap_or(0.0) > 0.0)
+                })
+                .cloned(),
+        );
+        if cancel.is_cancelled() {
+            return PiScanResult::Incomplete;
+        }
         let gate = format!(
-            "pi.sessions.future-timestamp.{}",
+            "pi.sessions.future-timestamp.{}.{card_id}",
             stable_fingerprint(&identity)
         );
-        if first_future_dated(&scanned, now).is_some() {
+        if entries
+            .iter()
+            .any(|entry| entry.timestamp > now + FUTURE_TOLERANCE_SECONDS)
+        {
             diagnostic_gate::log_once(&gate, || {
                 qlog!(
                     Warn,
@@ -387,19 +405,10 @@ impl PiUsageScanner {
             return PiScanResult::Incomplete;
         }
         diagnostic_gate::clear(&gate);
-        let entries = dedup(scanned.iter().flat_map(|f| f.iter().cloned()));
-        let filtered: Vec<PiEntry> = entries
-            .into_iter()
-            .filter(|e| {
-                e.card_id.as_ref() == card_id
-                    && e.timestamp >= since
-                    && (e.reported_total_tokens > 0 || e.carried_cost.unwrap_or(0.0) > 0.0)
-            })
-            .collect();
-        if filtered.is_empty() {
+        if entries.is_empty() {
             return PiScanResult::Complete(None);
         }
-        PiScanResult::Complete(Some(aggregate(&filtered, card_id, since, pricing)))
+        PiScanResult::Complete(Some(aggregate(&entries, card_id, since, pricing)))
     }
 
     fn scanner_for(&self, identity: &str) -> Arc<IncrementalScanner<PiLineParser>> {
@@ -582,5 +591,54 @@ mod tests {
             ),
             PiScanResult::Complete(None)
         );
+    }
+
+    #[test]
+    fn future_usage_only_blocks_its_own_provider() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join(".pi/agent/sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let mut future: Value = serde_json::from_slice(&sample_line(
+            "codex-entry",
+            "openai-codex",
+            "gpt-5",
+            None,
+            0,
+            0,
+        ))
+        .unwrap();
+        future["timestamp"] = serde_json::json!("2026-07-12T10:30:00Z");
+        let current = String::from_utf8(sample_line(
+            "claude-entry",
+            "anthropic",
+            "claude-opus-4-8",
+            None,
+            0,
+            0,
+        ))
+        .unwrap();
+        std::fs::write(
+            sessions.join("shared.jsonl"),
+            format!("{future}\n{current}\n"),
+        )
+        .unwrap();
+        let scanner = PiUsageScanner::new(
+            dir.path().to_path_buf(),
+            Arc::new(|_| None),
+            Some(Arc::new(IncrementalScanner::new(
+                PiLineParser,
+                "test-pi-scope",
+                None,
+            ))),
+        );
+        let now = crate::time::parse_iso8601("2026-07-12T10:00:00Z").unwrap();
+        let pricing = ModelPricing::default();
+        let cancel = CancelToken::new();
+        assert_eq!(
+            scanner.scan_result("codex", 30, now, &pricing, &cancel),
+            PiScanResult::Incomplete
+        );
+        let claude = scanner.scan("claude", 30, now, &pricing, &cancel).unwrap();
+        assert_eq!(claude.series.daily[0].total_tokens, 150);
     }
 }

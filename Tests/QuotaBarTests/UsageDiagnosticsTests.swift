@@ -5,7 +5,7 @@ import XCTest
 final class UsageDiagnosticsTests: XCTestCase {
     private let now = TestLocalInstant.date(2026, 11, 2, 12)
 
-    private func defaults() -> UserDefaults { UserDefaults(suiteName: "UsageDiagnosticsTests.\(UUID())")! }
+    private func defaults() -> UserDefaults { TestUserDefaults() }
 
     func testBackendReportUsesProductionWidgetAndSessionResolversWithoutOpeningAWindow() throws {
         let provider = FreebuffProvider()

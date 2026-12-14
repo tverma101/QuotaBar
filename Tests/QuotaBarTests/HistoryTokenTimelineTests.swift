@@ -23,6 +23,28 @@ final class HistoryTokenTimelineTests: XCTestCase {
         )
     }
 
+    func testPreparedRangesKeepLongHistoryAndSelectEveryWeeklyBoundary() async throws {
+        let days = 3_650
+        let providers = 8
+        let ledger = Dictionary(uniqueKeysWithValues: (0..<days).map { (dayKey(offsetFromToday: -$0), 100) })
+        let series = (0..<providers).map { index in
+            HistoryTokenSeries(id: "provider-\(index)", name: "Fixture \(index)", tokensByDay: ledger)
+        }
+
+        let prepared = await HistoryTokenTimeline.prepareRanges(series: series, through: now, calendar: calendar)
+        let ranges = try XCTUnwrap(prepared)
+        XCTAssertEqual(ranges[.month]?.total.totalTokens, 30 * providers * 100)
+        XCTAssertEqual(ranges[.quarter]?.total.totalTokens, 90 * providers * 100)
+        let allTime = try XCTUnwrap(ranges[.all])
+        XCTAssertEqual(allTime.total.totalTokens, days * providers * 100)
+        XCTAssertTrue(allTime.isWeekly)
+        for (index, bucket) in allTime.buckets.enumerated() {
+            let boundary = allTime.columnEnd(of: bucket, calendar: calendar)
+            let next = allTime.buckets[min(index + 1, allTime.buckets.count - 1)]
+            XCTAssertEqual(allTime.bucket(at: boundary, calendar: calendar)?.id, next.id)
+        }
+    }
+
     func testRangeProjectionRanksByTokensAndSumsToCenter() {
         let timeline = HistoryTokenTimeline(series: [
             series("codex", "Codex", days: [(0, 100), (-1, 50)]),

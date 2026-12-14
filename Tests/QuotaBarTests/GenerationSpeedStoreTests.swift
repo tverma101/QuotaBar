@@ -43,7 +43,7 @@ final class GenerationSpeedStoreTests: XCTestCase {
     }
 
     func testReadAheadWaitsForSomeoneWhoHasUsedTokenSpeed() async {
-        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        let defaults = TestUserDefaults()
         let store = GenerationSpeedStore()
         var scans = 0
         store.readAhead(defaults: defaults) {
@@ -69,7 +69,7 @@ final class GenerationSpeedStoreTests: XCTestCase {
     }
 
     func testReopeningThePopoverKeepsARecentReportWithoutRescanning() async {
-        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        let defaults = TestUserDefaults()
         defaults.set(true, forKey: GenerationSpeedStore.visitedKey)
         let store = GenerationSpeedStore()
         let now = Date()

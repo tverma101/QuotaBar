@@ -233,7 +233,8 @@ struct TotalSpendHeroContent<Accessory: View>: View {
                     .font(.system(size: density.supportingPointSize - 0.5))
                     .monospacedDigit()
                     .foregroundStyle(.tertiary)
-                    .frame(width: 32, alignment: .trailing)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .frame(minWidth: 32, alignment: .trailing)
             }
         }
     }

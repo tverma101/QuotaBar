@@ -9,8 +9,7 @@ final class FreebuffHostedUsageScannerTests: XCTestCase {
     /// the hosted path inject an isolated suite with the flag set.
     @MainActor
     private func hostedDefaults(_ enabled: Bool = true) -> UserDefaults {
-        let suite = "QuotaBarTests.HostedDetail.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
+        let defaults = TestUserDefaults()
         defaults.set(enabled, forKey: FreebuffProvider.hostedDetailDefaultsKey)
         return defaults
     }
@@ -280,6 +279,8 @@ final class FreebuffHostedUsageScannerTests: XCTestCase {
         let scanner = FreebuffHostedUsageScanner(cacheURL: url)
         let first = try await scanner.scan(auth: auth, client: FreebuffUsageClient(http: http), now: now)
         let file = try String(contentsOf: url, encoding: .utf8)
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        XCTAssertEqual(attributes[.posixPermissions] as? NSNumber, 0o600)
         XCTAssertFalse(file.contains(auth.token))
         XCTAssertFalse(file.contains("PRIVATE"))
         await scanner.unloadCachesForMemoryPressure()
@@ -312,6 +313,71 @@ final class FreebuffHostedUsageScannerTests: XCTestCase {
         } catch { XCTAssertEqual(error as? FreebuffUsageError, .requestFailed(503)) }
         let cached = try await scanner.cachedReceipts(auth: auth)
         XCTAssertEqual(cached, initial)
+    }
+
+    func testOverlappingScansKeepBothWritersReceipts() async throws {
+        try await checkOverlappingScans(secondAccount: auth)
+    }
+
+    func testLateScanFromOldAccountDoesNotReplaceNewAccountsReceipts() async throws {
+        try await checkOverlappingScans(secondAccount: FreebuffAuth(token: "other-fixture-token"))
+    }
+
+    private func checkOverlappingScans(secondAccount: FreebuffAuth) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let url = directory.appendingPathComponent("receipts.json")
+        defer {
+            let trash = Process()
+            trash.executableURL = URL(fileURLWithPath: "/usr/bin/trash")
+            trash.arguments = ["-v", directory.path]
+            try? trash.run()
+            trash.waitUntilExit()
+        }
+
+        let entered = XCTestExpectation(description: "first scanner read the cache and requested the chats")
+        let (release, resumeFirst) = AsyncStream<Void>.makeStream()
+        let firstHTTP = HostedHTTP([
+            prefix + "chats": [try chats(run())],
+            prefix + "chats/chat-1/runs": [try page([run()])],
+            prefix + "runs/run-1/events": [try page([metric(100)], end: "1")]
+        ], beforeResponse: { path in
+            guard path.hasSuffix("/chats") else { return }
+            entered.fulfill()
+            for await _ in release { break }
+        })
+        var otherRun = run(status: "completed")
+        otherRun["id"] = "run-2"
+        otherRun["chatId"] = "chat-2"
+        let secondHTTP = HostedHTTP([
+            prefix + "chats": [try page([["id": "chat-2", "updatedAt": "a", "latestRun": otherRun]])],
+            prefix + "chats/chat-2/runs": [try page([otherRun])],
+            prefix + "runs/run-2/events": [try page([metric(200)], end: "1")]
+        ])
+        let first = FreebuffHostedUsageScanner(cacheURL: url)
+        let second = FreebuffHostedUsageScanner(cacheURL: url)
+        let lateFetch = Task { [auth, now] in
+            try await first.scan(auth: auth, client: FreebuffUsageClient(http: firstHTTP), now: now)
+        }
+        defer { resumeFirst.finish() }
+        let started = await XCTWaiter.fulfillment(of: [entered], timeout: 5)
+        XCTAssertEqual(started, .completed)
+        _ = try await second.scan(auth: secondAccount, client: FreebuffUsageClient(http: secondHTTP), now: now)
+        resumeFirst.finish()
+        if auth.token == secondAccount.token {
+            let published = try await lateFetch.value
+            XCTAssertEqual(published.map(\.id), ["cloud:run-1", "cloud:run-2"])
+        } else {
+            do {
+                _ = try await lateFetch.value
+                XCTFail("a superseded scan returned a successful refresh for the old account")
+            } catch is CancellationError {
+                let stale = try await first.cachedReceipts(auth: auth)
+                XCTAssertTrue(stale.isEmpty)
+            }
+        }
+        let restored = FreebuffHostedUsageScanner(cacheURL: url)
+        let saved = try await restored.cachedReceipts(auth: secondAccount)
+        XCTAssertEqual(saved.map(\.id), auth.token == secondAccount.token ? ["cloud:run-1", "cloud:run-2"] : ["cloud:run-2"])
     }
 
     private func manyChats(_ count: Int) throws -> [String: [HTTPResponse]] {
@@ -621,9 +687,14 @@ private actor HostedHTTP: HTTPClient {
     private(set) var peak = 0
     private var inFlight = 0
     private let delay: Duration?
-    init(_ responses: [String: [HTTPResponse]], delay: Duration? = nil) {
+    private let beforeResponse: @Sendable (String) async -> Void
+    init(
+        _ responses: [String: [HTTPResponse]], delay: Duration? = nil,
+        beforeResponse: @escaping @Sendable (String) async -> Void = { _ in }
+    ) {
         self.responses = responses
         self.delay = delay
+        self.beforeResponse = beforeResponse
     }
     func send(_ request: HTTPRequest) async throws -> HTTPResponse {
         requests.append(request)
@@ -631,6 +702,7 @@ private actor HostedHTTP: HTTPClient {
         peak = max(peak, inFlight)
         defer { inFlight -= 1 }
         if let delay { try await Task.sleep(for: delay) }
+        await beforeResponse(request.url.path)
         XCTAssertEqual(request.method, "GET")
         XCTAssertEqual(request.url.host, "freebuff.invalid")
         XCTAssertNil(request.body)

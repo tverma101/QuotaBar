@@ -27,6 +27,7 @@ Today / Yesterday / Last 30 Days are computed **locally** from completed Grok CL
 - **"Session expired" / auth errors** — run `grok login` again, then refresh.
 - **"Grok billing request failed"** — check your connection and refresh later. A temporary network or server error while rotating a token does not by itself mean you need to sign in again.
 - **"QuotaBar couldn't read Grok CLI credentials"** — check that `~/.grok/auth.json` is readable by your Mac account, then refresh.
+- **"Grok CLI usage history couldn't be refreshed"** — the local scan could not finish. QuotaBar keeps the last complete history and displays available quota results.
 - **"Grok auth invalid"** — `~/.grok/auth.json` is malformed or has no usable login. Run `grok login` again, then refresh.
 - **Weekly shows "No data"** — your account still reports a monthly (non-weekly) period, meaning it hasn't been migrated to Grok's unified weekly billing yet.
 - **Spend tiles show "No data"** — they need completed Grok CLI turns under `~/.grok/sessions/`; a turn that is still running has not been recorded yet. Finish a Grok CLI session, then refresh.

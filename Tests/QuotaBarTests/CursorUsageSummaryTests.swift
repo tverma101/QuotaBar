@@ -320,10 +320,7 @@ final class CursorEnterpriseProviderTests: XCTestCase {
     }
 
     private func isolatedDefaults(_ name: String) -> UserDefaults {
-        let suiteName = "OpenUsageTests.CursorEnterprise.\(name).\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defaults.removePersistentDomain(forName: suiteName)
-        return defaults
+        TestUserDefaults(name)
     }
 
     private func isolatedCache(_ defaults: UserDefaults) -> ProviderSnapshotCache {

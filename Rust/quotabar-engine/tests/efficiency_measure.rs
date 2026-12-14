@@ -11,6 +11,7 @@ use quotabar_engine::engine::Engine;
 use quotabar_engine::paths::{self, Paths};
 use quotabar_engine::pricing::ModelPricing;
 use quotabar_engine::providers;
+use quotabar_engine::providers::cursor::csv::parse_usage_csv;
 use quotabar_engine::providers::opencode::scanner::{self, FoldSources};
 use serde_json::json;
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -63,7 +64,7 @@ struct Sample {
     reply_bytes: usize,
 }
 
-fn sample(reply: String, started: Instant) -> Sample {
+fn sample(reply: &str, started: Instant) -> Sample {
     let (allocations, allocated_bytes) = allocations();
     Sample {
         wall_ms: started.elapsed().as_secs_f64() * 1000.0,
@@ -71,6 +72,32 @@ fn sample(reply: String, started: Instant) -> Sample {
         allocated_bytes,
         reply_bytes: reply.len(),
     }
+}
+
+fn batch_snapshots(reply: &str) -> serde_json::Map<String, serde_json::Value> {
+    let mut response: serde_json::Value = serde_json::from_str(reply).unwrap();
+    let outcome = &mut response["ok"];
+    assert_eq!(
+        outcome["errors"],
+        json!({}),
+        "transport completed every batch member"
+    );
+    match outcome["snapshots"].take() {
+        serde_json::Value::Object(snapshots) => snapshots,
+        _ => panic!("engine did not return batch snapshots"),
+    }
+}
+
+fn assert_opencode_tokens(reply: &str, expected: i64) {
+    let snapshots = batch_snapshots(reply);
+    let days = snapshots["opencode"]["usageHistory"]["series"]["daily"]
+        .as_array()
+        .unwrap();
+    let actual: i64 = days
+        .iter()
+        .map(|day| day["totalTokens"].as_i64().unwrap())
+        .sum();
+    assert_eq!(actual, expected);
 }
 
 fn configure_temp_engine(dir: &tempfile::TempDir) {
@@ -86,6 +113,39 @@ fn opencode_row(index: usize) -> String {
     format!(
         r#"{{"role":"assistant","cost":0.001,"tokens":{{"total":150}},"model":{{"id":"gpt-5.5","providerID":"opencode-go"}},"index":{index}}}"#
     )
+}
+
+#[test]
+#[ignore = "opt-in offline measurement"]
+fn measure_cursor_export_offline() {
+    let row = "2026-12-10T15:30:00Z,grok-bot-chat,0,110,25,15,Included\r\n";
+    let count = 125_000;
+    let mut csv = String::from(
+        "Date,Model,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Cost\r\n",
+    );
+    csv.push_str(&row.repeat(count));
+    let pricing = ModelPricing::default();
+    let cancel = CancelToken::new();
+
+    reset_allocations();
+    let started = Instant::now();
+    let parsed = parse_usage_csv(&csv, &pricing, 1_800_000_000.0, &cancel).unwrap();
+    let elapsed = started.elapsed();
+    let (allocations, bytes) = allocations();
+    assert_eq!(parsed.rows.len(), count);
+    assert_eq!(parsed.rejected_row_count, 0);
+    assert_eq!(
+        parsed
+            .rows
+            .iter()
+            .map(|row| row.tokens.total_tokens())
+            .sum::<i64>(),
+        18_750_000
+    );
+    println!(
+        "Grok Build {count} CSV rows: {:.2} ms, {allocations} allocations, {bytes} allocated bytes",
+        elapsed.as_secs_f64() * 1000.0
+    );
 }
 
 #[test]
@@ -222,13 +282,15 @@ fn measure_full_batch_and_opencode_scan() {
     reset_allocations();
     let started = Instant::now();
     let all_reply = engine.call(&all_request);
-    let all = sample(all_reply, started);
+    let all = sample(&all_reply, started);
+    assert_eq!(batch_snapshots(&all_reply).len(), all_ids.len());
     let mut all_warm = Vec::new();
     for _ in 0..iterations {
         reset_allocations();
         let started = Instant::now();
         let reply = engine.call(&all_request);
-        all_warm.push(sample(reply, started));
+        all_warm.push(sample(&reply, started));
+        assert_eq!(batch_snapshots(&reply).len(), all_ids.len());
     }
     let warm = |select: fn(&Sample) -> f64| {
         all_warm.iter().map(select).sum::<f64>() / all_warm.len().max(1) as f64
@@ -250,7 +312,8 @@ fn measure_full_batch_and_opencode_scan() {
         reset_allocations();
         let started = Instant::now();
         let reply = engine.call(&all_fold_request);
-        fold_warm.push(sample(reply, started));
+        fold_warm.push(sample(&reply, started));
+        assert_eq!(batch_snapshots(&reply).len(), all_ids.len());
     }
     println!(
         "BENCH batch_all_providers scope=localAccounting providers={} warm_wall_ms={:.2} warm_allocations={:.1} warm_allocated_bytes={:.0} reply_bytes={}",
@@ -286,11 +349,13 @@ fn measure_full_batch_and_opencode_scan() {
         reset_allocations();
         let started = Instant::now();
         let reply = engine.call(&opencode_request);
-        cold_samples.push(sample(reply, started));
+        cold_samples.push(sample(&reply, started));
+        assert_opencode_tokens(&reply, rows as i64 * 150);
         reset_allocations();
         let started = Instant::now();
         let reply = engine.call(&opencode_request);
-        warm_samples.push(sample(reply, started));
+        warm_samples.push(sample(&reply, started));
+        assert_opencode_tokens(&reply, rows as i64 * 150);
     }
     let average_ms = |samples: &[Sample]| {
         samples.iter().map(|s| s.wall_ms).sum::<f64>() / samples.len().max(1) as f64

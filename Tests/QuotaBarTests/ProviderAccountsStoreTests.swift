@@ -4,11 +4,7 @@ import XCTest
 @MainActor
 final class ProviderAccountsStoreTests: XCTestCase {
     private func makeScratchDefaults() -> UserDefaults {
-        let suiteName = "OpenUsageTests.ProviderAccounts.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defaults.removePersistentDomain(forName: suiteName)
-        addTeardownBlock { defaults.removePersistentDomain(forName: suiteName) }
-        return defaults
+        TestUserDefaults()
     }
 
     private func defaultHomeObservation(
@@ -117,6 +113,20 @@ final class ProviderAccountsStoreTests: XCTestCase {
         defaults.set(Data("not json".utf8), forKey: ProviderAccountsStore.storageKey)
 
         XCTAssertTrue(ProviderAccountsStore(defaults: defaults).records.isEmpty)
+    }
+
+    func testAccountDiscoveredDuringAnOverlappingReadKeepsItsCardID() {
+        let defaults = TestUserDefaults()
+        let url = URL(fileURLWithPath: defaults.suiteName).appendingPathExtension("accounts.json")
+        let first = ProviderAccountsStore(defaults: defaults, storageFile: url)
+        let second = ProviderAccountsStore(defaults: defaults.reopen(), storageFile: url)
+        first.reconcile(with: [defaultHomeObservation(family: "codex", identityKey: "account-one", label: "First")])
+        second.reconcile(with: [defaultHomeObservation(family: "codex", identityKey: "account-two", label: "Second")])
+
+        let reopened = ProviderAccountsStore(defaults: defaults.reopen(), storageFile: url)
+        XCTAssertEqual(reopened.records.map(\.id), ["codex", ProviderAccountID.make(family: "codex", identityKey: "account-two")])
+        XCTAssertEqual(reopened.records.first?.identityKey, "account-one")
+        XCTAssertEqual(reopened.defaultBadgeHolder(family: "codex")?.identityKey, "account-two")
     }
 
     func testFamilyHelperSplitsCardIDs() {

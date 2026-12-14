@@ -83,6 +83,8 @@ The UI reads from a few observable stores:
 Refresh runs on a timer in `AppContainer`; each pass respects the cache, so the network is only hit once a
 snapshot has actually expired.
 
+The macOS app and its command-line helper share snapshot, refresh-order, and provider-account files under `~/Library/Application Support/QuotaBar`. Each write reads the latest file under the shared lock and replaces it atomically. The first write can start from the previous preference payload, which stays available to an older build.
+
 The AppKit panel remains mounted after it is ordered out, but time-driven SwiftUI content does not run in
 the background: `VisibilityGatedPeriodicTimeline` structurally mounts low-frequency countdown/age clocks
 only while `PopoverTransparencyStore.popoverShown` is true. Continuous easter-egg animation uses the same

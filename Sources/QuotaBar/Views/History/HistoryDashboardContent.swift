@@ -8,6 +8,7 @@ import SwiftUI
 struct HistoryDashboardContent: View {
     let report: HistoryReport
     var calendar: Calendar = .current
+    var timelines: [HistoryTimelineRange: HistoryTokenTimeline] = [:]
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
 
     var body: some View {
@@ -16,7 +17,7 @@ struct HistoryDashboardContent: View {
                 emptyState
             } else {
                 if report.range == .allTime {
-                    HistoryTokenTimelineView(report: report, density: density, calendar: calendar)
+                    HistoryTokenTimelineView(report: report, density: density, calendar: calendar, timelines: timelines)
                     periodCard
                 } else {
                     periodCard

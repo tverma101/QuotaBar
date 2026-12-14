@@ -62,6 +62,7 @@ final class WidgetDataStore {
     /// Whether a provider is currently enabled. Injected so the store consults the single
     /// `ProviderEnablementStore` without owning it; defaults to "all enabled" for tests and previews.
     private let isProviderEnabled: @MainActor (String) -> Bool
+    private let isHistorySourceEnabled: @MainActor (String) -> Bool
     /// Overridable for tests: the batched fold delegation point for accounting passes. Production
     /// always uses `EngineFoldBatchClient.shared`.
     var foldBatch: EngineFoldBatchClient
@@ -438,6 +439,7 @@ final class WidgetDataStore {
         cache: ProviderSnapshotCache = ProviderSnapshotCache(),
         defaults: UserDefaults = .standard,
         isProviderEnabled: @escaping @MainActor (String) -> Bool = { _ in true },
+        isHistorySourceEnabled: (@MainActor (String) -> Bool)? = nil,
         orderedDescriptors: (@MainActor () -> [WidgetDescriptor])? = nil,
         pinnedMetricIDs: (@MainActor () -> Set<String>)? = nil,
         hiddenMenuBarProviderIDs: (@MainActor () -> Set<String>)? = nil,
@@ -460,6 +462,7 @@ final class WidgetDataStore {
         self.cache = cache
         self.defaults = defaults
         self.isProviderEnabled = isProviderEnabled
+        self.isHistorySourceEnabled = isHistorySourceEnabled ?? isProviderEnabled
         self.orderedDescriptors = orderedDescriptors ?? { registry.descriptors }
         self.pinnedMetricIDs = pinnedMetricIDs ?? { [] }
         self.hiddenMenuBarProviderIDs = hiddenMenuBarProviderIDs ?? { [] }
@@ -491,18 +494,14 @@ final class WidgetDataStore {
         // OpenCode and Antigravity quota belong to credentials, while their usage history is
         // machine-local. Account changes clear plan/progress but keep local history.
         let retentionDate = now()
-        let lifetimeDayKeys = UsageHistoryWindow.lifetimeDayKeys(through: retentionDate)
-        cache.compactHistories(lifetimeDayKeys: lifetimeDayKeys)
-        let registeredIDs = registry.providers.map(\.id)
-        self.retainedHistory = cache.retainedHistories(
-            registeredIDs: Set(registeredIDs), accountRecords: savedAccountRecords,
+        cache.compactHistories(through: retentionDate)
+        let launch = cache.loadForLaunch(
+            registeredIDs: Set(registry.providers.map(\.id)), accountRecords: savedAccountRecords,
             liveIdentityKeys: providerIdentityKeys
         )
-        var loaded = cache.loadSnapshots(providerIDs: registeredIDs)
-        for cardID in Array(loaded.keys) where cache.hasStaleAccountStamp(
-            providerID: cardID,
-            currentIdentityKey: providerIdentityKeys[cardID]
-        ) {
+        self.retainedHistory = launch.retained
+        var loaded = launch.snapshots
+        for cardID in launch.mismatchedIDs {
             guard let snapshot = loaded[cardID] else { continue }
             AppLog.info(.cache, "stale account cache filtered for \(cardID)")
             if cardID == "opencode" || cardID == "antigravity" {
@@ -531,10 +530,12 @@ final class WidgetDataStore {
         vmBoxHistoryTask?.cancel()
     }
 
-    /// The first launch with accounting admission control can infer a recent pass from local
-    /// cached history. Peer history and meter-only refreshes do not seed the budget.
-    var latestLocalHistoryRefreshAt: Date? {
-        localSnapshots.keys.compactMap(localHistoryRefreshAt(for:)).max()
+    /// Before the first recorded sweep, the oldest enabled history decides when all providers
+    /// need scanning. A recent one-provider scan still belongs to the shared worker cooldown.
+    var cachedAccountingStarts: (full: Date?, worker: Date?) {
+        let providers = enabledHistoryScanProviderIDs
+        let starts = providers.compactMap(localHistoryRefreshAt(for:))
+        return (starts.count == providers.count ? starts.min() : nil, starts.max())
     }
 
     func localHistoryRefreshAt(for providerID: String) -> Date? {
@@ -826,9 +827,9 @@ final class WidgetDataStore {
                 let retryAfter = failureRetryAfter[FailureBackoffKey(providerID: id, domain: .accounting)]
                 guard force || bypassFailureBackoff || retryAfter.map({ $0 <= prefetchTime }) != false
                 else { return false }
-                return force || bypassSnapshotCache
-                    || cache.hasStaleAccountStamp(providerID: id, currentIdentityKey: providerIdentityKeys[id])
-                    || cache.snapshot(providerID: id, freshnessInterval: nil, includeMeterFreshness: false) == nil
+                return force || bypassSnapshotCache || cache.snapshot(
+                    providerID: id, currentIdentityKey: providerIdentityKeys[id], includeMeterFreshness: false
+                ) == nil
             }
             staleIDs.sort()
             if !staleIDs.isEmpty {
@@ -1446,16 +1447,13 @@ final class WidgetDataStore {
         // A TTL-fresh entry that provably belongs to another account (swap since it was written) must
         // not short-circuit the refresh — under persisted freshness (the one-shot CLI) it would copy
         // the previous account's snapshot back in. Treat it as a miss so the fetch overwrites it.
-        let staleAccountStamp = cache.hasStaleAccountStamp(
-            providerID: providerID,
-            currentIdentityKey: providerIdentityKeys[providerID]
-        )
         let freshnessInterval = ProviderRefreshContext.scope.skipsLocalAccounting
             ? RefreshSetting.quotaCacheInterval
             : nil
-        if !force, !bypassSnapshotCache, !staleAccountStamp,
+        if !force, !bypassSnapshotCache,
            let cachedSnapshot = cache.snapshot(
             providerID: providerID,
+            currentIdentityKey: providerIdentityKeys[providerID],
             freshnessInterval: freshnessInterval,
             includeMeterFreshness: !ProviderRefreshContext.scope.suppressesLiveQuota
         ) {
@@ -1785,11 +1783,8 @@ final class WidgetDataStore {
         var snapshotForCache = snapshot
         // A provider can refresh its live limits successfully while its optional local log/CSV scan
         // produces no result. Keep only the last-good normalized history in that case; the new plan,
-        // limits, warnings, and timestamp still win. A non-nil empty history remains authoritative and
-        // clears the old rows, because it proves the scan completed and found no usage.
-        // Full-scope refreshes replace the snapshot. Menu-bar, panel-meter, and fold-only scopes
-        // merge their partial result even when forced: `force` bypasses cache/in-flight policy, while
-        // the scope still controls which parts of this snapshot were actually recomputed.
+        // limits, warnings, and timestamp still win. A completed history scan, including an empty
+        // one, reconciles with the saved daily totals in the cache under its write lock.
         if ProviderRefreshContext.scope != .full {
             // Meters-only pass: keep prior spend/token/chart lines and usageHistory so the panel
             // does not blank those rows between opens. Fresh meters still win on label collision;
@@ -1834,6 +1829,7 @@ final class WidgetDataStore {
             refreshOrder: cacheRefreshOrder,
             scope: scope,
             historyDescriptor: registry.historyDescriptorsByProvider[providerID],
+            historySourceIDs: historySourceIDs(for: providerID),
             panelMetersIncludesHistory: providersByID[providerID]?.panelMetersRefreshIncludesHistory == true,
             now: now()
         )
@@ -1891,6 +1887,22 @@ final class WidgetDataStore {
         AppLog.info(.refresh, "\(providerID) ok (\(durationMs)ms)")
         onRefreshOutcome?(providerID, .refreshed, nil, force)
         return .refreshed
+    }
+
+    /// These folds can move usage between cards when the enabled account or gateway inputs change.
+    private func historySourceIDs(for providerID: String) -> [String] {
+        let family = ProviderAccountID.family(of: providerID)
+        switch family {
+        case "claude", "codex":
+            return providersByID.keys.filter { ProviderAccountID.family(of: $0) == family }.sorted()
+        case "opencode":
+            let gatewayFamilies: Set<String> = ["claude", "codex", "hermes", "muse"]
+            return providersByID.keys.filter {
+                gatewayFamilies.contains(ProviderAccountID.family(of: $0)) && isHistorySourceEnabled($0)
+            }.sorted()
+        default:
+            return []
+        }
     }
 
     /// A provider can still produce useful local usage history while its quota API is unavailable.
@@ -1953,6 +1965,7 @@ final class WidgetDataStore {
             refreshOrder: refreshOrder,
             scope: .panelAccounting,
             historyDescriptor: descriptor,
+            historySourceIDs: historySourceIDs(for: providerID),
             now: now()
         )
         var persistedToBlob = true
@@ -2488,6 +2501,10 @@ final class WidgetDataStore {
         providerErrors[providerID]
     }
 
+    var grokBuildNeedsKeychainAccess: Bool {
+        errorMessage(for: "cursor") == CursorAuthError.credentialPermissionRequired.errorDescription
+    }
+
     /// The category attached to the latest rendered provider failure. Views use this only for
     /// provider-specific empty-state presentation; the localized message remains the user-facing copy.
     func errorCategory(for providerID: String) -> ErrorCategory? {
@@ -2597,14 +2614,18 @@ final class WidgetDataStore {
             return true
         }
 
-        if providerID == "antigravity" {
+        if providerID == "antigravity" || providerID == "opencode" {
             guard clearPriorQuotaState(for: providerID, refreshOrder: refreshOrder) else { return false }
             providerIdentityKeys[providerID] = currentIdentityKey
-            AppLog.info(.cache, "account identity changed during refresh; cleared prior quota state for antigravity")
+            AppLog.info(.cache, "account identity changed during refresh; cleared prior quota state for \(providerID)")
             return true
         }
 
-        guard cache.removeSnapshot(providerID: providerID, refreshOrder: refreshOrder) else {
+        let accountIsUnverified = providerID == "cursor"
+            && currentIdentityKey.hasPrefix(CursorAuthStore.unresolvedCacheIdentityPrefix)
+        guard cache.invalidateAccountSnapshot(
+            providerID: providerID, refreshOrder: refreshOrder, preserveStoredSnapshot: accountIsUnverified
+        ) else {
             return false
         }
 
@@ -2615,7 +2636,11 @@ final class WidgetDataStore {
             localHistoryRevision &+= 1
             invalidateMergedHistoryCache()
         }
-        AppLog.info(.cache, "account identity changed during refresh; cleared prior snapshot for \(providerID)")
+        if accountIsUnverified {
+            AppLog.info(.cache, "Grok Build account could not be verified; saved history withheld")
+        } else {
+            AppLog.info(.cache, "account identity changed during refresh; cleared prior snapshot for \(providerID)")
+        }
         rebuildRenderedSnapshots()
         if notifyHistoryChange, historyChanged { onLocalHistoryChanged?() }
         return true

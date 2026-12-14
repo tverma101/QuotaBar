@@ -11,10 +11,12 @@ use crate::paths;
 use crate::scan::incremental::FUTURE_TOLERANCE_SECONDS;
 use crate::sqlite::{self, SourceSignature};
 use chrono::{Datelike, Days, FixedOffset, Local, LocalResult, NaiveDate, TimeZone, Utc};
+use rusqlite::OptionalExtension;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Duration;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HermesScanError {
@@ -72,9 +74,6 @@ impl HermesUsageScanner {
             return Err(HermesScanError::Cancelled);
         }
         let path = self.effective_path();
-        if !path.exists() {
-            return Ok(None);
-        }
         let signature = sqlite::source_signature(&path);
         {
             let guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
@@ -89,8 +88,40 @@ impl HermesUsageScanner {
             }
         }
 
+        let connection = sqlite::open_read_only_with_wal_retry(&path, Duration::from_secs(40), cancel);
+        if cancel.is_stopped() { return Err(HermesScanError::Cancelled); }
+        let Some(mut connection) = connection.map_err(|error| HermesScanError::DatabaseUnreadable(error.to_string()))?
+        else {
+            return Ok(None);
+        };
+        let read = connection.transaction().map_err(database_error)?;
+        let result = self.scan_snapshot(&read, now, cancel);
+        if cancel.is_stopped() { return Err(HermesScanError::Cancelled); }
+        let (result, today_date) = result?;
+        read.commit().map_err(database_error)?;
+        if cancel.is_cancelled() {
+            return Err(HermesScanError::Cancelled);
+        }
+        if let Some(valid_until) = next_midnight(today_date, self.zone) {
+            *self.cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(CachedScan {
+                path,
+                signature,
+                scanned_at: now,
+                valid_until,
+                result: result.clone(),
+            });
+        }
+        Ok(Some(result))
+    }
+
+    pub(super) fn scan_snapshot(
+        &self,
+        read: &rusqlite::Transaction<'_>,
+        now: Timestamp,
+        cancel: &CancelToken,
+    ) -> Result<(HermesUsageScan, NaiveDate), HermesScanError> {
         let max_ts = now + FUTURE_TOLERANCE_SECONDS;
-        let has_model_table = query(&path, model_table_probe_sql())?.is_some();
+        let has_model_table = query(read, model_table_probe_sql())?.is_some();
         if cancel.is_cancelled() {
             return Err(HermesScanError::Cancelled);
         }
@@ -102,7 +133,7 @@ impl HermesUsageScanner {
             if cancel.is_cancelled() {
                 return Err(HermesScanError::Cancelled);
             }
-            let sum_json = query(&path, &period_sql(start, Some(max_ts)))?.ok_or_else(|| {
+            let sum_json = query(read, &period_sql(start, Some(max_ts)))?.ok_or_else(|| {
                 HermesScanError::DatabaseUnreadable("period query returned no result".into())
             })?;
             let parsed_period = parse_period(&sum_json).ok_or_else(|| {
@@ -120,7 +151,7 @@ impl HermesUsageScanner {
             if cancel.is_cancelled() {
                 return Err(HermesScanError::Cancelled);
             }
-            let models_json = query(&path, &models_sql(start, has_model_table, Some(max_ts)))?
+            let models_json = query(read, &models_sql(start, has_model_table, Some(max_ts)))?
                 .ok_or_else(|| {
                     HermesScanError::DatabaseUnreadable("model query returned no result".into())
                 })?;
@@ -145,7 +176,7 @@ impl HermesUsageScanner {
         if cancel.is_cancelled() {
             return Err(HermesScanError::Cancelled);
         }
-        let daily_json = query(&path, &daily_sql(cutoff, Some(max_ts)))?.ok_or_else(|| {
+        let daily_json = query(read, &daily_sql(cutoff, Some(max_ts)))?.ok_or_else(|| {
             HermesScanError::DatabaseUnreadable("daily query returned no result".into())
         })?;
         let (series, partial_days) = parse_daily(&daily_json).ok_or_else(|| {
@@ -160,16 +191,7 @@ impl HermesUsageScanner {
             model_usage_by_period,
             partial_days,
         };
-        if let Some(valid_until) = next_midnight(today_date, self.zone) {
-            *self.cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(CachedScan {
-                path,
-                signature,
-                scanned_at: now,
-                valid_until,
-                result: result.clone(),
-            });
-        }
-        Ok(Some(result))
+        Ok((result, today_date))
     }
 }
 
@@ -188,9 +210,14 @@ pub fn default_state_db_path() -> PathBuf {
     state_db_path_for(&paths::home(), &host::env_var)
 }
 
-fn query(path: &Path, sql: &str) -> Result<Option<String>, HermesScanError> {
-    sqlite::query_text(path, sql, true)
-        .map_err(|err| HermesScanError::DatabaseUnreadable(err.to_string()))
+fn query(read: &rusqlite::Transaction<'_>, sql: &str) -> Result<Option<String>, HermesScanError> {
+    read.query_row(sql, [], |row| row.get(0))
+        .optional()
+        .map_err(database_error)
+}
+
+fn database_error(error: rusqlite::Error) -> HermesScanError {
+    HermesScanError::DatabaseUnreadable(error.to_string())
 }
 
 fn period_starts(now: Timestamp, zone: DayZone) -> [(HermesPeriod, Timestamp); 3] {
@@ -257,27 +284,21 @@ pub fn period_sql(start: Timestamp, max_timestamp: Option<Timestamp>) -> String 
 }
 
 pub fn models_sql(start: Timestamp, detailed: bool, max_timestamp: Option<Timestamp>) -> String {
-    let model_expr = if detailed { "smu.model" } else { "model" };
-    let tok = token_sum_expr(detailed.then_some("smu"));
-    let cost_expr = if detailed {
-        "smu.estimated_cost_usd"
-    } else {
-        "estimated_cost_usd"
-    };
-    let comp = cost_completeness_expr(&tok, cost_expr);
-    let invalid = invalid_rows_expr(
-        detailed.then_some("smu"),
-        detailed.then_some("s"),
-        max_timestamp,
-    );
-    let active = if detailed {
-        "CASE WHEN SUM(CASE WHEN s.ended_at IS NULL THEN 1 ELSE 0 END) > 0 THEN 1 ELSE 0 END"
-    } else {
-        "CASE WHEN SUM(CASE WHEN ended_at IS NULL THEN 1 ELSE 0 END) > 0 THEN 1 ELSE 0 END"
-    };
+    let tok = token_sum_expr(None);
+    let comp = cost_completeness_expr(&tok, "estimated_cost_usd");
+    let invalid = invalid_rows_expr(None, None, max_timestamp);
+    let active =
+        "CASE WHEN SUM(CASE WHEN ended_at IS NULL THEN 1 ELSE 0 END) > 0 THEN 1 ELSE 0 END";
     let source = if detailed {
+        let columns = ["model", "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens", "estimated_cost_usd"]
+            .into_iter()
+            .map(|column| format!("CASE WHEN smu.session_id IS NULL THEN s.{column} ELSE smu.{column} END AS {column}"))
+            .collect::<Vec<_>>()
+            .join(", ");
         format!(
-            "FROM session_model_usage smu JOIN sessions s ON s.id = smu.session_id WHERE s.started_at >= {} AND {}",
+            "FROM (SELECT {columns}, s.started_at, s.ended_at, s.api_call_count
+                   FROM sessions s LEFT JOIN session_model_usage smu ON s.id = smu.session_id
+                   WHERE s.started_at >= {} AND {})",
             literal(start),
             non_opencode_billing_predicate(Some("s"))
         )
@@ -289,7 +310,7 @@ pub fn models_sql(start: Timestamp, detailed: bool, max_timestamp: Option<Timest
         )
     };
     format!(
-        "SELECT json_group_array(json_array(model, tokens, cost, cost_is_complete, invalid_rows, active_sessions)) FROM (SELECT {model_expr} AS model, CAST(SUM({tok}) AS REAL) AS tokens, COALESCE(SUM({cost_expr}),0) AS cost, {comp} AS cost_is_complete, {invalid} AS invalid_rows, {active} AS active_sessions {source} GROUP BY {model_expr});"
+        "SELECT json_group_array(json_array(model, tokens, cost, cost_is_complete, invalid_rows, active_sessions)) FROM (SELECT model, CAST(SUM({tok}) AS REAL) AS tokens, COALESCE(SUM(estimated_cost_usd),0) AS cost, {comp} AS cost_is_complete, {invalid} AS invalid_rows, {active} AS active_sessions {source} GROUP BY model);"
     )
 }
 

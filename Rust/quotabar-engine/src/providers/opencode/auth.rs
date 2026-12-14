@@ -101,14 +101,11 @@ pub fn database_files(data_directory: &Path) -> Result<Vec<PathBuf>, AuthError> 
     Ok(files)
 }
 
-/// Keep one entry per database even if multiple profile directories link to it.
+/// Keep one entry per database, including linked names within a single profile.
 pub(super) fn history_databases(
     primary: &Path,
     additional: &[PathBuf],
 ) -> Result<Vec<PathBuf>, AuthError> {
-    if additional.is_empty() {
-        return database_files(primary);
-    }
     if additional.iter().any(|path| !path.is_absolute()) {
         return Err(AuthError::CredentialsUnreadable(
             "OpenCode history directories must be absolute paths".into(),

@@ -493,6 +493,7 @@ impl CodexRouterScanner {
         days_back: usize,
         now: f64,
         cancel: &CancelToken,
+        includes_account: impl Fn(&RouterEvent) -> bool,
     ) -> Option<Vec<RouterEvent>> {
         let ledgers = self.ledgers();
         let Some(files) = discover_ledgers(&ledgers, self.optional_default_ledger.as_deref())
@@ -513,19 +514,26 @@ impl CodexRouterScanner {
                 if cancel.is_cancelled() {
                     return None;
                 }
+                let is_opencode = is_opencode_served(event);
+                if !is_opencode && event.valid_provider && event.valid_model {
+                    continue;
+                }
+                if !includes_account(event) {
+                    continue;
+                }
                 if event.is_malformed() {
                     return None;
                 }
-                if !event.is_success() || event.timestamp > now + 300.0 {
-                    continue;
-                }
-                if event.timestamp < since || !is_opencode_served(event) {
+                if !event.is_success() || event.timestamp < since {
                     continue;
                 }
                 if event.opencode_measured_total().unwrap_or(0) <= 0
                     && event.estimated_input.unwrap_or(0) <= 0
                 {
                     continue;
+                }
+                if event.timestamp > now + crate::scan::FUTURE_TOLERANCE_SECONDS {
+                    return None;
                 }
                 events.push(event.clone());
             }
@@ -608,13 +616,15 @@ impl CodexRouterScanner {
                     return CodexRouterScanResult::Incomplete;
                 }
                 if event.is_malformed() {
-                    if !belongs_to_account(
-                        event,
-                        expected_fingerprint.as_deref(),
-                        expected_account_id,
-                        &aliases,
-                        allows_unscoped_events,
-                    ) {
+                    if is_opencode_served(event)
+                        || !belongs_to_account(
+                            event,
+                            expected_fingerprint.as_deref(),
+                            expected_account_id,
+                            &aliases,
+                            allows_unscoped_events,
+                        )
+                    {
                         continue;
                     }
                     return CodexRouterScanResult::Incomplete;
@@ -645,9 +655,6 @@ impl CodexRouterScanner {
                         .map_or(event.timestamp, |oldest: f64| oldest.min(event.timestamp)),
                 );
                 if is_opencode_served(event) {
-                    continue;
-                }
-                if is_hosted_gateway_model(&event.model) {
                     continue;
                 }
                 let Some(total) = event.measured_total() else {
@@ -1397,7 +1404,9 @@ mod tests {
         assert_eq!(scan(Some("account-a")), 133);
         assert_eq!(scan(Some("account-b")), 50);
         assert_eq!(scan(None), 223);
-        let gateway = scanner.opencode_events(7, current, &cancel).unwrap();
+        let gateway = scanner
+            .opencode_events(7, current, &cancel, |_| true)
+            .unwrap();
         assert_eq!(
             gateway
                 .iter()
@@ -1412,11 +1421,83 @@ mod tests {
         let pending = coordination.join(".prune-transaction-fixture.json");
         std::fs::write(&pending, "{}").unwrap();
         assert_eq!(scan(Some("account-a")), -1);
-        assert!(scanner.opencode_events(7, current, &cancel).is_none());
+        assert!(scanner
+            .opencode_events(7, current, &cancel, |_| true)
+            .is_none());
         std::fs::remove_file(pending).unwrap();
         contents.truncate(contents.len() - 1);
         std::fs::write(&archive, &contents).unwrap();
         assert_eq!(scan(Some("account-a")), -1);
+    }
+
+    #[test]
+    fn known_routing_keeps_an_independent_provider_visible_on_a_bad_row() {
+        let fixture = tempfile::tempdir().unwrap();
+        let ledger = fixture.path().join("usage-events.jsonl");
+        let now = Utc::now().timestamp() as f64;
+        let native = router_jsonl(now - 2.0, 90, 10);
+        let mut broken: Value = serde_json::from_str(&native).unwrap();
+        broken["inputTokens"] = json!("missing");
+        let mut gateway: Value = serde_json::from_str(&native).unwrap();
+        gateway["provider"] = json!("opencode-go");
+        std::fs::write(&ledger, format!("{broken}\n{gateway}\n")).unwrap();
+        let mut scanner =
+            CodexRouterScanner::new(fixture.path().to_path_buf(), vec![ledger.clone()], vec![]);
+        scanner.test_scanner = Some(Arc::new(IncrementalScanner::new(
+            RouterParser { since: 0.0 },
+            "test-router-bad-lane",
+            None,
+        )));
+        let cancel = CancelToken::new();
+        let pricing = ModelPricing::default();
+        assert_eq!(
+            scanner.scan_result(None, true, 7, now, &pricing, &cancel),
+            CodexRouterScanResult::Incomplete
+        );
+        let exported = scanner.opencode_events(7, now, &cancel, |_| true).unwrap();
+        assert_eq!(exported[0].opencode_measured_total(), Some(100));
+
+        broken["provider"] = json!("opencode-go");
+        std::fs::write(&ledger, format!("{native}{broken}\n")).unwrap();
+        assert_eq!(
+            total_tokens(&scanner.scan_result(None, true, 7, now, &pricing, &cancel)),
+            100
+        );
+        assert!(scanner.opencode_events(7, now, &cancel, |_| true).is_none());
+    }
+
+    #[test]
+    fn future_dated_gateway_tokens_withhold_the_partial_export() {
+        let fixture = tempfile::tempdir().unwrap();
+        let ledger = fixture.path().join("usage-events.jsonl");
+        let now = Utc::now().timestamp() as f64;
+        let row = |at, tokens: i64| {
+            router_jsonl(at, tokens - 1, 1).replace("\"openai\"", "\"opencode-go\"")
+        };
+        std::fs::write(&ledger, row(now - 10.0, 100) + &row(now + 600.0, 200)).unwrap();
+        let mut scanner =
+            CodexRouterScanner::new(fixture.path().to_path_buf(), vec![ledger], vec![]);
+        scanner.test_scanner = Some(Arc::new(IncrementalScanner::new(
+            RouterParser { since: 0.0 },
+            "test-router-future-gateway",
+            None,
+        )));
+        let cancel = CancelToken::new();
+        assert!(scanner.opencode_events(7, now, &cancel, |_| true).is_none());
+        let enabled_only = scanner
+            .opencode_events(7, now, &cancel, |event| event.input == 99)
+            .unwrap();
+        assert_eq!(enabled_only[0].opencode_measured_total(), Some(100));
+        let events = scanner
+            .opencode_events(7, now + 600.0, &cancel, |_| true)
+            .unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .map(|row| row.opencode_measured_total().unwrap())
+                .sum::<i64>(),
+            300
+        );
     }
 
     #[test]

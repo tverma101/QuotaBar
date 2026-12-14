@@ -32,7 +32,7 @@ struct QuotaBarCLI {
                 guard let defaults = UserDefaults(suiteName: app.bundleIdentifier) else {
                     throw CLIError.appDefaultsUnavailable
                 }
-                try await command.run(defaults: defaults)
+                try await command.run(defaults: defaults, settingsDomainName: app.bundleIdentifier)
                 return
             }
             let arguments = try CLIArguments.parse(commandLine)
@@ -51,7 +51,9 @@ struct QuotaBarCLI {
                 throw CLIError.appDefaultsUnavailable
             }
             if arguments.diagnoseTPS {
-                let report = try await GenerationSpeedDiagnostics.read(defaults: defaults, warmCache: arguments.warmCache)
+                let report = try await GenerationSpeedDiagnostics.read(
+                    defaults: defaults, warmCache: arguments.warmCache, settingsDomainName: app.bundleIdentifier
+                )
                 FileHandle.standardOutput.write(report + Data([10]))
                 return
             }

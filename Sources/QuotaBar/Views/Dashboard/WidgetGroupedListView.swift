@@ -110,16 +110,19 @@ struct ProviderSectionView: View {
         let resolved = resolveRows(in: projection, isPoolingCodex: !pooledCodex.isEmpty, history: combinedHistory)
         let refreshing = projection.isRefreshing
         let staleness = dataStore.stalenessHint(from: snapshot)
+        let requestsKeychainAccess = providerID == "cursor" && dataStore.grokBuildNeedsKeychainAccess
         let showSection = ProviderSectionVisibility.shouldRender(
             hasVisibleMetric: resolved.hasVisibleRow || !pooledCodex.isEmpty || needsCodexSignIn,
             hasPlan: snapshot?.plan != nil,
             isRefreshing: refreshing,
-            hasStaleness: staleness != nil
+            hasStaleness: staleness != nil,
+            hasRecoveryAction: requestsKeychainAccess
         )
         if showSection {
             // A pooled card covers several accounts, so one account's plan would mislabel it.
             sectionBody(resolved, plan: codexPoolIDs.isEmpty ? snapshot?.plan : nil, refreshing: refreshing, staleness: staleness,
-                        pooledCodex: pooledCodex, needsCodexSignIn: needsCodexSignIn, codexRequiresBrowser: codexRequiresBrowser, codexNotice: codexNotice)
+                        pooledCodex: pooledCodex, needsCodexSignIn: needsCodexSignIn, codexRequiresBrowser: codexRequiresBrowser,
+                        codexNotice: codexNotice, requestsKeychainAccess: requestsKeychainAccess)
         }
     }
 
@@ -131,7 +134,8 @@ struct ProviderSectionView: View {
         pooledCodex: [PooledAccountQuota],
         needsCodexSignIn: Bool,
         codexRequiresBrowser: Bool,
-        codexNotice: String
+        codexNotice: String,
+        requestsKeychainAccess: Bool
     ) -> some View {
         // The header sits inside the card, so the card renders even when only the header shows.
         ProviderSectionSurface(providerID: group.provider.id) {
@@ -143,7 +147,9 @@ struct ProviderSectionView: View {
                 pooledCodex: pooledCodex,
                 needsCodexSignIn: needsCodexSignIn,
                 codexRequiresBrowser: codexRequiresBrowser,
-                codexNotice: codexNotice
+                codexNotice: codexNotice,
+                requestsKeychainAccess: requestsKeychainAccess,
+                refreshing: refreshing
             ) {
                 ProviderSectionHoverReader { hovered in
                     header(plan: plan, refreshing: refreshing, staleness: staleness, cardIsHovered: hovered)
@@ -331,12 +337,17 @@ struct ProviderSectionView: View {
         needsCodexSignIn: Bool,
         codexRequiresBrowser: Bool,
         codexNotice: String,
+        requestsKeychainAccess: Bool,
+        refreshing: Bool,
         @ViewBuilder header: () -> Header
     ) -> some View {
         // Same card builder the lifted preview uses, so the floating chip can't drift from the live card.
         DashboardMetricCard {
             header()
         } rows: {
+            if requestsKeychainAccess {
+                grokBuildKeychainAccessRow(refreshing: refreshing)
+            }
             if needsCodexSignIn {
                 CodexSignInRow(providerID: providerID, accountName: group.provider.displayName,
                                notice: codexNotice, requiresBrowser: codexRequiresBrowser)

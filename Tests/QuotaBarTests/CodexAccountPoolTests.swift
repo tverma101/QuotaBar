@@ -36,9 +36,7 @@ final class CodexAccountPoolTests: XCTestCase {
                 showsResetExpiries: true
             )
         }
-        let suiteName = "CodexAccountPoolTests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defaults.removePersistentDomain(forName: suiteName)
+        let defaults = TestUserDefaults()
         let store = WidgetDataStore(
             registry: WidgetRegistry(providers: providers, descriptors: descriptors),
             providers: [],

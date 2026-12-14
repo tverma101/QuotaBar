@@ -31,15 +31,10 @@ use mapper::{
     should_use_request_based_fallback, CursorMappedUsage,
 };
 use serde_json::{Map, Value};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 pub const ID: &str = "cursor";
 const DISPLAY_NAME: &str = "Grok Build";
-
-#[derive(Clone, Default)]
-struct SpendCache {
-    usage_history: Option<crate::model::ProviderUsageHistory>,
-}
 
 pub struct CursorProvider {
     pub(super) info: ProviderInfo,
@@ -47,7 +42,6 @@ pub struct CursorProvider {
     pub(super) http: Arc<dyn HttpClient>,
     pricing_override: Option<Arc<ModelPricing>>,
     unresolved_identity_key: String,
-    spend_cache: Mutex<SpendCache>,
 }
 
 impl CursorProvider {
@@ -61,7 +55,6 @@ impl CursorProvider {
             http: http::shared(),
             pricing_override: None,
             unresolved_identity_key: new_unresolved_identity_key(),
-            spend_cache: Mutex::new(SpendCache::default()),
         }
     }
 
@@ -75,7 +68,6 @@ impl CursorProvider {
             http,
             pricing_override: None,
             unresolved_identity_key: new_unresolved_identity_key(),
-            spend_cache: Mutex::new(SpendCache::default()),
         }
     }
 
@@ -103,7 +95,7 @@ impl CursorProvider {
                     plan: None,
                     lines: Vec::new(),
                 },
-                &auth_state.access_token,
+                &mut auth_state,
                 ctx,
             );
         }
@@ -249,13 +241,13 @@ impl CursorProvider {
         if optional::append_grok_bot_usage(self, &current_token, &mut mapped.lines, ctx).is_err() {
             return cancelled_snapshot(&self.info, ctx);
         }
-        self.finish_with_optional_spend(mapped, &current_token, ctx)
+        self.finish_with_optional_spend(mapped, &mut auth_state, ctx)
     }
 
     fn finish_with_optional_spend(
         &self,
         mut mapped: CursorMappedUsage,
-        access_token: &str,
+        auth_state: &mut CursorAuthState,
         ctx: &RefreshContext,
     ) -> ProviderSnapshot {
         if ctx.scope.skips_local_accounting() {
@@ -272,15 +264,34 @@ impl CursorProvider {
                 "window",
                 "usage CSV calendar window could not be determined",
             );
-            return ProviderSnapshot::new(&self.info, mapped.plan, mapped.lines, ctx.now);
+            return self.unavailable_history(mapped, ctx, ErrorCategory::Other);
         };
-        let resp = match client::fetch_usage_csv(
-            self.http.as_ref(),
-            access_token,
-            start,
-            end,
-            &ctx.cancel,
-        ) {
+        let fetch = |access_token: &str| {
+            client::fetch_usage_csv(self.http.as_ref(), access_token, start, end, &ctx.cancel)
+        };
+        let mut response = fetch(&auth_state.access_token);
+        if matches!(&response, Ok(Some(result)) if result.status == 401) {
+            if let Err(error) = self.rotate_token(auth_state, ctx, true) {
+                if ctx.scope.suppresses_live_quota()
+                    || error.error_category == Some(ErrorCategory::Cancelled)
+                {
+                    return error;
+                }
+                optional::log_optional_warning(
+                    "csv",
+                    "usage-csv",
+                    "auth",
+                    "usage CSV token could not be refreshed",
+                );
+                return self.unavailable_history(
+                    mapped,
+                    ctx,
+                    error.error_category.unwrap_or(ErrorCategory::AuthExpired),
+                );
+            }
+            response = fetch(&auth_state.access_token);
+        }
+        let resp = match response {
             Ok(Some(r)) if r.is_success() => r,
             Err(HttpError::Cancelled) => return cancelled_snapshot(&self.info, ctx),
             Ok(Some(r)) => {
@@ -290,10 +301,25 @@ impl CursorProvider {
                     &format!("http.{}", r.status),
                     &format!("optional usage CSV request returned HTTP {}", r.status),
                 );
-                return ProviderSnapshot::new(&self.info, mapped.plan, mapped.lines, ctx.now);
+                return self.unavailable_history(mapped, ctx, ErrorCategory::http(r.status));
             }
-            Ok(None) | Err(_) => {
-                return ProviderSnapshot::new(&self.info, mapped.plan, mapped.lines, ctx.now)
+            Ok(None) => {
+                optional::log_optional_warning(
+                    "csv",
+                    "usage-csv",
+                    "unprepared",
+                    "Could not prepare the usage CSV request",
+                );
+                return self.unavailable_history(mapped, ctx, ErrorCategory::AuthInvalid);
+            }
+            Err(_) => {
+                optional::log_optional_warning(
+                    "csv",
+                    "usage-csv",
+                    "transport",
+                    "Could not reach the usage CSV endpoint",
+                );
+                return self.unavailable_history(mapped, ctx, ErrorCategory::Network);
             }
         };
         if ctx.is_cancelled() {
@@ -306,7 +332,7 @@ impl CursorProvider {
                 "utf8",
                 "usage CSV response was not valid UTF-8",
             );
-            return ProviderSnapshot::new(&self.info, mapped.plan, mapped.lines, ctx.now);
+            return self.unavailable_history(mapped, ctx, ErrorCategory::Decoding);
         };
         let owned_pricing;
         let pricing = match self.pricing_override.as_deref() {
@@ -323,6 +349,7 @@ impl CursorProvider {
             &ctx.cancel,
         ) {
             Ok(p) => p,
+            Err(_) if ctx.is_cancelled() => return cancelled_snapshot(&self.info, ctx),
             Err(_) => {
                 optional::log_optional_warning(
                     "csv",
@@ -330,7 +357,7 @@ impl CursorProvider {
                     "malformed",
                     "optional usage CSV response could not be parsed",
                 );
-                return ProviderSnapshot::new(&self.info, mapped.plan, mapped.lines, ctx.now);
+                return self.unavailable_history(mapped, ctx, ErrorCategory::Decoding);
             }
         };
         if ctx.is_cancelled() {
@@ -343,7 +370,7 @@ impl CursorProvider {
                 "partial",
                 "withheld partial usage CSV with invalid rows",
             );
-            return ProviderSnapshot::new(&self.info, mapped.plan, mapped.lines, ctx.now);
+            return self.unavailable_history(mapped, ctx, ErrorCategory::Decoding);
         }
         if parsed.unpriced_grok_bot_row_count > 0 {
             let n = parsed.unpriced_grok_bot_row_count;
@@ -357,15 +384,34 @@ impl CursorProvider {
         optional::clear_optional_warnings(
             "csv",
             "usage-csv",
-            &["malformed", "partial", "utf8", "window"],
+            &[
+                "malformed",
+                "partial",
+                "utf8",
+                "window",
+                "unprepared",
+                "transport",
+                "auth",
+            ],
         );
         let history = append_spend_lines(&parsed.rows, end, pricing, &mut mapped.lines);
-        self.spend_cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .usage_history = Some(history.clone());
         ProviderSnapshot::new(&self.info, mapped.plan, mapped.lines, ctx.now)
             .with_usage_history(Some(history))
+    }
+
+    fn unavailable_history(
+        &self,
+        mapped: CursorMappedUsage,
+        ctx: &RefreshContext,
+        category: ErrorCategory,
+    ) -> ProviderSnapshot {
+        let message = "Grok Build usage history couldn't be refreshed.";
+        if ctx.scope.suppresses_live_quota() {
+            return ProviderSnapshot::error(&self.info, message, category, ctx.now);
+        }
+        let mut snapshot = ProviderSnapshot::new(&self.info, mapped.plan, mapped.lines, ctx.now);
+        snapshot.history_warning = Some(message.into());
+        snapshot
     }
 
     fn rotate_token(
@@ -483,13 +529,6 @@ impl ProviderRuntime for CursorProvider {
 
     fn has_local_credentials(&self) -> bool {
         self.auth.has_local_credentials()
-    }
-
-    fn unload_caches(&self) {
-        self.spend_cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .usage_history = None;
     }
 
     fn refresh(&self, ctx: &RefreshContext) -> ProviderSnapshot {

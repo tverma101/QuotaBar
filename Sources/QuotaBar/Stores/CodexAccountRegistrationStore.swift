@@ -13,59 +13,95 @@ final class CodexAccountRegistrationStore {
     static let storageKey = "openusage.codexRegisteredHomes.v1"
 
     private let defaults: UserDefaults
+    private let storage: ProviderCacheStorage
     private let homeDirectory: URL
     private(set) var registeredHomes: [String]
 
     init(
         defaults: UserDefaults = .standard,
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
-        preNormalizedHomes: [String]? = nil
+        preNormalizedHomes: [String]? = nil,
+        storageFile: URL? = nil
     ) {
         self.defaults = defaults
+        let defaultDomain = defaults === UserDefaults.standard ? Bundle.main.bundleIdentifier : nil
+        let storage = ProviderCacheStorage(
+            defaults: defaults, key: Self.storageKey, file: storageFile ?? defaultDomain.flatMap(Self.file(for:))
+        )
+        self.storage = storage
         self.homeDirectory = homeDirectory
-        let saved = defaults.stringArray(forKey: Self.storageKey) ?? []
-        self.registeredHomes = preNormalizedHomes
-            ?? Self.normalizedUniqueHomes(saved, homeDirectory: homeDirectory)
-        if self.registeredHomes != saved {
-            persist()
+        if let preNormalizedHomes {
+            self.registeredHomes = preNormalizedHomes
+        } else {
+            self.registeredHomes = Self.normalizedUniqueHomes(
+                Self.savedHomes(defaults: defaults, file: storage.file), homeDirectory: homeDirectory
+            )
         }
+    }
+
+    static func file(for domain: String) -> URL? {
+        ProviderCacheStorage.file(for: domain, named: "codex-registered-homes")
+    }
+
+    static func savedHomes(defaults: UserDefaults, file: URL?) -> [String] {
+        do {
+            return try readHomes(defaults: defaults, file: file)
+        } catch {
+            AppLog.error(.config, "could not read Codex registrations: \(error.localizedDescription)")
+            return []
+        }
+    }
+
+    static func readHomes(defaults: UserDefaults, file: URL?) throws -> [String] {
+        let storage = ProviderCacheStorage(defaults: defaults, key: storageKey, file: file)
+        if let data = try storage.read() {
+            return try JSONDecoder().decode([String].self, from: data)
+        }
+        return defaults.stringArray(forKey: storageKey) ?? []
     }
 
     /// Add one explicit Codex home. Returns `false` when the path is empty or already registered.
     @discardableResult
     func register(home: String) -> Bool {
-        guard let normalized = Self.normalizedHome(home, homeDirectory: homeDirectory),
-              !registeredHomes.contains(normalized)
-        else { return false }
-        return register(normalizedAbsoluteHome: normalized)
+        guard let normalized = Self.normalizedHome(home, homeDirectory: homeDirectory) else { return false }
+        return (try? register(normalizedAbsoluteHome: normalized)) == true
     }
 
     /// Persist a path that has already been canonicalized off the MainActor. This avoids repeating
     /// the filesystem-backed symlink lookup after an account identity read returns to Settings.
     @discardableResult
-    func register(normalizedAbsoluteHome home: String) -> Bool {
-        guard home.hasPrefix("/"), !registeredHomes.contains(home) else { return false }
-        registeredHomes.append(home)
-        persist()
+    func register(normalizedAbsoluteHome home: String) throws -> Bool {
+        guard home.hasPrefix("/"), try updateHomes({ homes in
+            guard !homes.contains(home) else { return false }
+            homes.append(home)
+            return true
+        }) else { return false }
         AppLog.info(.config, "registered Codex home (\(displayPath(home)))")
         return true
     }
 
     /// Remove the QuotaBar registration only. The Codex home and its credentials remain untouched.
-    func remove(home: String) {
+    @discardableResult
+    func remove(home: String) throws -> Bool {
         guard let normalized = Self.normalizedHome(home, homeDirectory: homeDirectory),
-              let index = registeredHomes.firstIndex(of: normalized)
-        else { return }
-        registeredHomes.remove(at: index)
-        persist()
+              try updateHomes({ homes in
+                  guard let index = homes.firstIndex(of: normalized) else { return false }
+                  homes.remove(at: index)
+                  return true
+              })
+        else { return false }
         AppLog.info(.config, "unregistered Codex home (\(displayPath(normalized)))")
+        return true
     }
 
     /// Reset removes QuotaBar's path registrations without deleting any Codex data.
     func reset() {
-        guard !registeredHomes.isEmpty else { return }
-        registeredHomes.removeAll()
-        persist()
+        let didReset = try? updateHomes { homes in
+            guard !homes.isEmpty else { return false }
+            homes.removeAll()
+            return true
+        }
+        guard didReset == true else { return }
         AppLog.info(.config, "cleared registered Codex homes")
     }
 
@@ -103,8 +139,35 @@ final class CodexAccountRegistrationStore {
             .filter { seen.insert($0).inserted }
     }
 
-    private func persist() {
-        defaults.set(registeredHomes, forKey: Self.storageKey)
+    private func updateHomes(_ body: (inout [String]) -> Bool) throws -> Bool {
+        func update() throws -> Bool {
+            var current = Self.normalizedUniqueHomes(
+                try Self.readHomes(defaults: defaults, file: storage.file), homeDirectory: homeDirectory
+            )
+            guard body(&current) else {
+                registeredHomes = current
+                return false
+            }
+            if storage.file == nil {
+                defaults.set(current, forKey: Self.storageKey)
+            } else {
+                try storage.write(JSONEncoder().encode(current))
+            }
+            registeredHomes = current
+            return true
+        }
+
+        do {
+            if storage.file == nil { return try update() }
+            var result: Result<Bool, any Error>?
+            guard PersistentStoreLock.withLock({ result = Result { try update() } }), let result else {
+                throw CocoaError(.fileLocking)
+            }
+            return try result.get()
+        } catch {
+            AppLog.error(.config, "could not update Codex registrations: \(error.localizedDescription)")
+            throw error
+        }
     }
 
     private func displayPath(_ path: String) -> String {

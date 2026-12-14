@@ -16,9 +16,7 @@ final class ProviderCatalogWiringTests: XCTestCase {
     }
 
     func testClaudeFolderDoesNotDisqualifySharedSessionsUntilItHasBeenALogin() {
-        let suite = "ClaudeFolder.\(UUID())"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = TestUserDefaults()
         let store = ProviderAccountsStore(defaults: defaults)
         func observation(_ key: String, _ kind: ProviderAccountSource.Kind) -> ProviderAccountsStore.Observation {
             .init(family: "claude", identityKey: key, label: nil,

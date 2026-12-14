@@ -260,11 +260,15 @@ pub fn scan(
             fold
         }
     };
+    if native.latest_timestamp.is_some_and(|timestamp| timestamp > maximum_timestamp) {
+        return Err(ScanError::Incomplete("OpenCode's local database contains a future-dated message".into()));
+    }
     let NativeFold {
         accumulator,
         rates,
         go_costs,
         anchor_ms,
+        ..
     } = native;
     let mut state = FoldState {
         since,
@@ -340,15 +344,9 @@ fn fold_native(
             row_sets.push(rows);
             continue;
         }
-        let schema = match detect_schema(path) {
-            Ok(schema) => schema,
-            Err(error) => {
-                failures.push(format!("{}: {error}", path.display()));
-                continue;
-            }
-        };
-        let parsed = match query_rows(path, schema, since) {
-            Ok(parsed) => parsed,
+        let (parsed, anchor) = match query_database(path, since, cancel) {
+            Ok(inputs) => inputs,
+            Err(_) if cancel.is_cancelled() => return Err(ScanError::Cancelled),
             Err(error) => {
                 failures.push(format!("{}: {error}", path.display()));
                 continue;
@@ -357,7 +355,6 @@ fn fold_native(
         if cancel.is_cancelled() {
             return Err(ScanError::Cancelled);
         }
-        let anchor = query_anchor(path, schema);
         let cacheable = anchor.is_ok();
         all_anchors_verified &= cacheable;
         let anchor = anchor.unwrap_or_else(|error| {
@@ -413,10 +410,13 @@ fn fold_native(
     let rates = effective_rates(row_sets.iter().flat_map(|rows| rows.iter()), tile_since);
     let mut accumulator = DailyUsageAccumulator::new();
     let mut go_costs = Vec::new();
+    let mut latest_timestamp: Option<f64> = None;
     for row in row_sets.iter().flat_map(|rows| rows.iter()) {
-        if row.ms / 1000.0 < since {
+        let timestamp = row.ms / 1000.0;
+        if timestamp < since {
             continue;
         }
+        latest_timestamp = Some(latest_timestamp.map_or(timestamp, |latest| latest.max(timestamp)));
         accumulator.add_with(
             &row.day,
             row.tokens,
@@ -439,6 +439,7 @@ fn fold_native(
             rates,
             go_costs,
             anchor_ms,
+            latest_timestamp,
         },
         all_anchors_verified,
     ))
@@ -536,9 +537,9 @@ impl Schema {
     }
 }
 
-fn detect_schema(path: &Path) -> Result<Schema, String> {
+fn detect_schema(read: &rusqlite::Connection) -> Result<Schema, String> {
     let sql = "SELECT group_concat(name) FROM sqlite_master WHERE type='table' AND name IN ('message','session_message');";
-    let output = sqlite::query_value(path, sql).map_err(|error| error.to_string())?;
+    let output = sqlite::query_value_in(read, sql).map_err(|error| error.to_string())?;
     let names: BTreeSet<&str> = output
         .as_deref()
         .unwrap_or("")
@@ -576,19 +577,32 @@ pub fn clear_database_cache() {
         .clear();
 }
 
-fn query_rows(path: &Path, schema: Schema, since: f64) -> Result<Vec<Row>, String> {
+fn query_database(
+    path: &Path,
+    since: f64,
+    cancel: &CancelToken,
+) -> Result<(Vec<Row>, Result<Option<f64>, String>), String> {
+    let mut connection = sqlite::open_read_only_with_wal_retry(path, std::time::Duration::from_secs(40), cancel)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "database disappeared before the scan completed".to_string())?;
+    let read = connection.transaction().map_err(|error| error.to_string())?;
+    let schema = detect_schema(&read)?;
+    let rows = query_rows(&read, schema, since)?;
+    if cancel.is_cancelled() {
+        return Err("scan cancelled".into());
+    }
+    // The window anchor and its usage rows must come from the same WAL snapshot.
+    let anchor = query_anchor(&read, schema);
+    Ok((rows, anchor))
+}
+
+fn query_rows(read: &rusqlite::Connection, schema: Schema, since: f64) -> Result<Vec<Row>, String> {
     let cutoff_ms = (since * 1000.0).floor() as i64;
     let sql = data_sql(schema.effective(), cutoff_ms);
     let mut rows = Vec::new();
     let mut strings = RowStrings::default();
-    sqlite::for_each_row_within(
-        path,
-        &sql,
-        true,
-        std::time::Duration::from_secs(30),
-        |row| parse_row(row, &mut rows, &mut strings),
-    )
-    .map_err(|error| error.to_string())?;
+    sqlite::for_each_row(read, &sql, |row| parse_row(row, &mut rows, &mut strings))
+        .map_err(|error| error.to_string())?;
     rows.shrink_to_fit();
     Ok(rows)
 }
@@ -713,7 +727,7 @@ fn parse_rows(text: &str) -> Result<Vec<Row>, String> {
     Ok(rows)
 }
 
-fn query_anchor(path: &Path, schema: Schema) -> Result<Option<f64>, String> {
+fn query_anchor(read: &rusqlite::Connection, schema: Schema) -> Result<Option<f64>, String> {
     let branches = {
         let mut parts = Vec::new();
         if schema.effective().reads_v2() {
@@ -733,7 +747,7 @@ fn query_anchor(path: &Path, schema: Schema) -> Result<Option<f64>, String> {
         parts.join(" UNION ALL ")
     };
     let sql = format!("SELECT MIN(time_created) FROM ({branches});");
-    let value = sqlite::query_value(path, &sql).map_err(|error| error.to_string())?;
+    let value = sqlite::query_value_in(read, &sql).map_err(|error| error.to_string())?;
     Ok(value.and_then(|text| text.trim().parse::<f64>().ok()))
 }
 
@@ -789,9 +803,17 @@ fn data_sql(schema: Schema, cutoff_ms: i64) -> String {
     }
     if schema.reads_legacy() {
         let dedupe = if schema == Schema::Mixed {
-            "AND NOT EXISTS (SELECT 1 FROM session_message AS migrated WHERE migrated.id = message.id)"
+            format!(
+                "AND NOT EXISTS (SELECT 1 FROM session_message AS migrated\n\
+                   WHERE migrated.id = message.id AND migrated.type = 'assistant'\n\
+                     AND migrated.time_created >= {cutoff_ms}\n\
+                     AND CASE WHEN json_valid(migrated.data) THEN\n\
+                       COALESCE(json_extract(migrated.data,'$.model.providerID'),\n\
+                                json_extract(migrated.data,'$.providerID')) IN {providers}\n\
+                       AND json_type(migrated.data,'$.tokens') = 'object' ELSE 0 END)"
+            )
         } else {
-            ""
+            String::new()
         };
         branches.push(format!(
             r#"
@@ -1094,12 +1116,8 @@ fn collect_router_events(
         Vec::new(),
     );
     let days = UsageHistoryWindow::lifetime_days(now, crate::accounting::DayZone::Local);
-    let Some(events) = scanner.opencode_events(days, now, cancel) else {
-        return Err(ScanError::Incomplete("Router ledger".into()));
-    };
-    Ok(events
-        .into_iter()
-        .filter(|event| {
+    scanner
+        .opencode_events(days, now, cancel, |event| {
             let Some(enabled) = &sources.enabled_codex_identity_keys else {
                 return true;
             };
@@ -1107,7 +1125,7 @@ fn collect_router_events(
                 .map(|identity| enabled.contains(&identity))
                 .unwrap_or(true)
         })
-        .collect())
+        .ok_or_else(|| ScanError::Incomplete("Router ledger".into()))
 }
 
 fn complete_router_coverage(
@@ -1497,6 +1515,33 @@ mod tests {
         assert!(Arc::ptr_eq(&rows[0].provider, &rows[1].provider));
         assert_ne!(rows[0].day, rows[2].day);
         assert_ne!(rows[0].provider, rows[2].provider);
+    }
+
+    #[test]
+    fn quota_anchor_and_usage_share_one_wal_generation() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("opencode.db");
+        let writer = rusqlite::Connection::open(&path).unwrap();
+        writer.execute_batch(
+            "PRAGMA journal_mode=WAL;\n\
+             CREATE TABLE message (id TEXT PRIMARY KEY, time_created INTEGER, data TEXT);",
+        ).unwrap();
+        let data = r#"{"role":"assistant","cost":1.0,"tokens":{"total":100},"modelID":"m","providerID":"opencode-go"}"#;
+        let original_ms = 1_780_000_200_000_i64;
+        let earlier_ms = original_ms - 60_000;
+        writer.execute("INSERT INTO message VALUES ('original', ?1, ?2)", rusqlite::params![original_ms, data]).unwrap();
+
+        let mut reader = sqlite::open_read_only(&path).unwrap().unwrap();
+        let read = reader.transaction().unwrap();
+        let rows = query_rows(&read, Schema::Legacy, 1_780_000_000.0).unwrap();
+        writer.execute("INSERT INTO message VALUES ('earlier', ?1, ?2)", rusqlite::params![earlier_ms, data]).unwrap();
+        let anchor = query_anchor(&read, Schema::Legacy).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(anchor, Some(original_ms as f64));
+        drop(read);
+        let (rows, anchor) = query_database(&path, 1_780_000_000.0, &CancelToken::new()).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(anchor.unwrap(), Some(earlier_ms as f64));
     }
 
     #[test]

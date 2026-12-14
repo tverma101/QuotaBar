@@ -1465,10 +1465,7 @@ final class LayoutStoreTests: XCTestCase {
     }
 
     private func makeDefaults(_ name: String) -> UserDefaults {
-        let suiteName = "OpenUsageTests.LayoutStore.\(name).\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defaults.removePersistentDomain(forName: suiteName)
-        return defaults
+        TestUserDefaults(name)
     }
 
     private func saveStored<T: Encodable>(_ value: T, forKey key: String, in defaults: UserDefaults) {
@@ -1775,10 +1772,7 @@ extension LayoutStoreTests {
     /// Pruning must be written back, or the blob keeps every dead id it ever accumulated and the
     /// in-memory filter just hides the growth.
     func testPrunedOptInsArePersistedBack() throws {
-        let suiteName = "OpenUsageTests.LayoutStore.OptInPrunedPersist.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defaults.removePersistentDomain(forName: suiteName)
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = TestUserDefaults()
         let key = "layout.explicitlyEnabledMetrics"
         defaults.set(["totally.gone.metric", "claude.extra"], forKey: key)
 

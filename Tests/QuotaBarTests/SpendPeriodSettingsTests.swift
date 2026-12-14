@@ -6,7 +6,7 @@ import XCTest
 @MainActor
 final class SpendPeriodSettingsTests: XCTestCase {
     func testRendersAllSpendPeriodControlsHeadlessly() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "QuotaBarTests.SpendPeriods.UI.\(UUID())"))
+        let defaults = TestUserDefaults()
         let store = WidgetDataStore(
             registry: .init(providers: [], descriptors: []), providers: [], defaults: defaults
         )
@@ -33,7 +33,7 @@ final class SpendPeriodSettingsTests: XCTestCase {
     }
 
     func testDashboardAndTotalSpendUseTheSameWindowAndPreserveTheMetricID() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "QuotaBarTests.SpendPeriods.\(UUID())"))
+        let defaults = TestUserDefaults()
         let now = TestLocalInstant.date(2026, 11, 25, 12)
         let provider = Provider(id: "devin", displayName: "Devin", icon: .providerMark("devin"))
         let descriptors = WidgetDescriptor.spendTiles(provider: provider)
@@ -77,7 +77,7 @@ final class SpendPeriodSettingsTests: XCTestCase {
     }
 
     func testCustomPeriodNeverRelabelsAnUnrelatedLegacySnapshot() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "QuotaBarTests.SpendPeriods.Legacy.\(UUID())"))
+        let defaults = TestUserDefaults()
         let provider = Provider(id: "devin", displayName: "Devin", icon: .providerMark("devin"))
         let descriptors = WidgetDescriptor.spendTiles(provider: provider)
         let registry = WidgetRegistry(providers: [provider], descriptors: descriptors)
@@ -94,9 +94,7 @@ final class SpendPeriodSettingsTests: XCTestCase {
     }
 
     func testCachedDailySpendRollsOverWithoutRescanning() throws {
-        let name = "QuotaBarTests.SpendPeriods.Rollover.\(UUID())"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
+        let defaults = TestUserDefaults()
         var now = TestLocalInstant.date(2026, 11, 25, 23)
         let provider = Provider(id: "devin", displayName: "Devin", icon: .providerMark("devin"))
         let registry = WidgetRegistry(providers: [provider], descriptors: WidgetDescriptor.spendTiles(provider: provider))

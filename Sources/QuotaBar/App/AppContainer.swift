@@ -156,6 +156,9 @@ final class AppContainer {
         let dataStore = WidgetDataStore(
             registry: registry,
             providers: providers,
+            cache: ProviderSnapshotCache(storageFile: Bundle.main.bundleIdentifier.flatMap {
+                ProviderCacheStorage.snapshotFile(for: $0)
+            }),
             isProviderEnabled: { [enablement] in enablement.isEnabled($0) },
             orderedDescriptors: { [layout] in layout.visiblePlaced.compactMap { layout.descriptor(for: $0) } },
             pinnedMetricIDs: { [layout] in layout.pinnedMetricIDs },
@@ -586,9 +589,11 @@ final class AppContainer {
             /// Detect manual meter attempts made outside this loop so their already-fresh cache
             /// does not make the next due tick postpone the real fetch by another full interval.
             var lastObservedLiveQuotaRefreshUptime = dataStore.lastLiveQuotaRefreshUptime
+            let cachedAccountingStarts = dataStore.cachedAccountingStarts
             var automaticAccounting = AutomaticAccountingSchedule(
                 defaults: .standard,
-                cachedHistoryAt: dataStore.latestLocalHistoryRefreshAt,
+                cachedFullStart: cachedAccountingStarts.full,
+                cachedWorkerStart: cachedAccountingStarts.worker,
                 now: Date(),
                 uptime: ProcessInfo.processInfo.systemUptime
             )

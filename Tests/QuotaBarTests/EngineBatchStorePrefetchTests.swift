@@ -98,9 +98,7 @@ final class EngineBatchStorePrefetchTests: XCTestCase {
         seededIdentityKey: String? = nil,
         engineConfigs: [String: EngineProviderConfig] = [:]
     ) -> (WidgetDataStore, [String: RecordingRuntime], ProviderSnapshotCache) {
-        let suiteName = "OpenUsageTests.Prefetch.\(UUID().uuidString)"
-        let suite = UserDefaults(suiteName: suiteName)!
-        suite.removePersistentDomain(forName: suiteName)
+        let suite = TestUserDefaults()
         let runtimes = Dictionary(uniqueKeysWithValues: runtimeIDs.map { id in
             (id, RecordingRuntime(id: id, planMarker: "in-process-\(id)", engineConfig: engineConfigs[id]))
         })

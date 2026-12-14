@@ -117,9 +117,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 )
             }
         }
-        let rawRegisteredHomes = UserDefaults.standard.stringArray(
-            forKey: CodexAccountRegistrationStore.storageKey
-        ) ?? []
+        let rawRegisteredHomes = CodexAccountRegistrationStore.savedHomes(
+            defaults: .standard, file: Bundle.main.bundleIdentifier.flatMap(CodexAccountRegistrationStore.file(for:))
+        )
         let shouldDiscoverOpenCodeAccounts = ProviderEnablementStore()
             .hasEnabledProviderFamily("opencode")
         let discoverClaudeDesktopOrganizations = ProviderEnablementStore()

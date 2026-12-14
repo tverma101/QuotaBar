@@ -16,10 +16,13 @@ use crate::accounting::{
 use crate::context::RefreshContext;
 use crate::host::{auth_tag, diagnostic_gate, plugin_tag};
 use crate::http::{self, HttpClient, HttpError};
-use crate::model::{MetricLine, ProviderInfo, ProviderSnapshot, ProviderUsageHistory};
+use crate::model::{
+    ErrorCategory, MetricLine, ProviderInfo, ProviderSnapshot, ProviderUsageHistory,
+};
 use crate::pricing;
 use crate::providers::claude::util::stable_fingerprint;
 use crate::qlog;
+use crate::scan::ScanError;
 use crate::time;
 use auth::{GrokAuthError, GrokAuthState, GrokAuthStore, ID};
 use logs::GrokLogUsageScanner;
@@ -320,15 +323,44 @@ impl GrokProvider {
             return Ok(ProviderSnapshot::new(&self.info, plan, lines, ctx.now));
         }
 
-        let history = self.append_local_usage(&mut lines, ctx);
-        Ok(ProviderSnapshot::new(&self.info, plan, lines, ctx.now).with_usage_history(history))
+        Ok(self.with_local_usage(plan, lines, ctx))
+    }
+
+    fn with_local_usage(
+        &self,
+        plan: Option<String>,
+        mut lines: Vec<MetricLine>,
+        ctx: &RefreshContext,
+    ) -> ProviderSnapshot {
+        match self.append_local_usage(&mut lines, ctx) {
+            Ok(history) => {
+                if ctx.scope.suppresses_live_quota() {
+                    MetricLine::append_no_data_if_needed(&mut lines);
+                }
+                ProviderSnapshot::new(&self.info, plan, lines, ctx.now).with_usage_history(history)
+            }
+            Err(ScanError::Cancelled) => cancelled_snapshot(&self.info, ctx),
+            Err(error) => {
+                let message = "Grok CLI usage history couldn't be refreshed.";
+                if ctx.scope.suppresses_live_quota() {
+                    let category = match error {
+                        ScanError::Malformed { .. } => ErrorCategory::Decoding,
+                        _ => ErrorCategory::Other,
+                    };
+                    return ProviderSnapshot::error(&self.info, message, category, ctx.now);
+                }
+                let mut snapshot = ProviderSnapshot::new(&self.info, plan, lines, ctx.now);
+                snapshot.history_warning = Some(message.into());
+                snapshot
+            }
+        }
     }
 
     fn append_local_usage(
         &self,
         lines: &mut Vec<MetricLine>,
         ctx: &RefreshContext,
-    ) -> Option<ProviderUsageHistory> {
+    ) -> Result<Option<ProviderUsageHistory>, ScanError> {
         let days_back = UsageHistoryWindow::lifetime_days(ctx.now, DayZone::Local);
         let skip = ctx.skip_model_catalog_refresh;
         let pricing_fn = || pricing::shared().current(skip);
@@ -340,7 +372,9 @@ impl GrokProvider {
                 &live_scanner
             }
         };
-        let scan = scanner.scan(days_back, ctx.now, &pricing_fn, &ctx.cancel)?;
+        let Some(scan) = scanner.scan(days_back, ctx.now, &pricing_fn, &ctx.cancel)? else {
+            return Ok(None);
+        };
         let opts = TokenUsageOptions {
             estimated: true,
             unknown_models_by_day: scan.unknown_models_by_day.clone(),
@@ -359,7 +393,7 @@ impl GrokProvider {
             &Default::default(),
             None,
         );
-        Some(ProviderUsageHistory {
+        Ok(Some(ProviderUsageHistory {
             series: scan.series,
             model_usage: scan.model_usage,
             unknown_models_by_day: scan.unknown_models_by_day,
@@ -367,7 +401,7 @@ impl GrokProvider {
             api_estimate_incomplete_days: scan.api_estimate_incomplete_days,
             partial_days: None,
             estimated_cost_days: scan.estimated_cost_days,
-        })
+        }))
     }
 }
 
@@ -406,11 +440,7 @@ impl ProviderRuntime for GrokProvider {
 
     fn refresh(&self, ctx: &RefreshContext) -> ProviderSnapshot {
         if ctx.scope.suppresses_live_quota() {
-            let mut lines = Vec::new();
-            let history = self.append_local_usage(&mut lines, ctx);
-            MetricLine::append_no_data_if_needed(&mut lines);
-            return ProviderSnapshot::new(&self.info, None, lines, ctx.now)
-                .with_usage_history(history);
+            return self.with_local_usage(None, Vec::new(), ctx);
         }
 
         let store = self.effective_auth();

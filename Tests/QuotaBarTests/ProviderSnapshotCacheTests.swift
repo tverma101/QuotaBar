@@ -4,9 +4,8 @@ import XCTest
 /// Guards the in-memory write-through mirror: reads must reflect writes, a second store must not drop
 /// the first, and the mirror must stay a cache over real persistence (a fresh instance reads from disk).
 final class ProviderSnapshotCacheTests: XCTestCase {
-    private func makeDefaults() -> (UserDefaults, String) {
-        let suite = "providerSnapshotCache.test.\(UUID().uuidString)"
-        return (UserDefaults(suiteName: suite)!, suite)
+    private func makeDefaults() -> UserDefaults {
+        TestUserDefaults()
     }
 
     private func snapshot(_ id: String, used: Double, now: Date) -> ProviderSnapshot {
@@ -19,8 +18,7 @@ final class ProviderSnapshotCacheTests: XCTestCase {
     }
 
     func testStoreAccumulatesAcrossProvidersAndReadsReflectWrites() {
-        let (defaults, suite) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = makeDefaults()
         let now = Date()
         let cache = ProviderSnapshotCache(userDefaults: defaults, storageKey: "k", ttl: 9_999, now: { now })
 
@@ -41,8 +39,7 @@ final class ProviderSnapshotCacheTests: XCTestCase {
     /// entries that still decode and drops only the corrupt one; the next save rewrites the
     /// blob healed. (Before the fix, both providers vanished.)
     func testOneCorruptEntryDoesNotDiscardOtherProvidersSnapshots() throws {
-        let (defaults, suite) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = makeDefaults()
         let now = Date()
         let cache = ProviderSnapshotCache(userDefaults: defaults, storageKey: "k", ttl: 9_999, now: { now })
         cache.store(snapshot("alpha", used: 10, now: now))
@@ -72,13 +69,42 @@ final class ProviderSnapshotCacheTests: XCTestCase {
         XCTAssertEqual(Set(healed.loadSnapshots(providerIDs: ["alpha", "beta"]).keys), ["alpha", "beta"])
     }
 
+    func testNewerMetricFormatDoesNotDiscardSavedTokenHistory() throws {
+        let defaults = TestUserDefaults()
+        let now = Date()
+        let cache = ProviderSnapshotCache(userDefaults: defaults, storageKey: "k", now: { now })
+        var previous = snapshot("cursor", used: 12, now: now)
+        previous.usageHistory = ProviderUsageHistory(series: DailyUsageSeries(daily: [
+            DailyUsageEntry(date: DailyUsageAccumulator.dayKey(from: now), totalTokens: 100, costUSD: nil)
+        ]))
+        cache.store(previous, producedByIdentityKey: "verified-account")
+
+        let blob = try XCTUnwrap(defaults.data(forKey: "k"))
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: blob) as? [String: Any])
+        var snapshots = try XCTUnwrap(object["snapshots"] as? [String: Any])
+        var stored = try XCTUnwrap(snapshots["cursor"] as? [String: Any])
+        var lines = try XCTUnwrap(stored["lines"] as? [Any])
+        lines.append(["type": "future-format", "label": "New Metric"])
+        lines.append("invalid metric")
+        stored["lines"] = lines
+        snapshots["cursor"] = stored
+        object["snapshots"] = snapshots
+        defaults.set(try JSONSerialization.data(withJSONObject: object), forKey: "k")
+
+        let restored = ProviderSnapshotCache(userDefaults: defaults.reopen(), storageKey: "k", now: { now })
+        let recovered = try XCTUnwrap(restored.loadSnapshots(providerIDs: ["cursor"])["cursor"])
+        XCTAssertEqual(recovered.usageHistory, previous.usageHistory)
+        XCTAssertEqual(recovered.lines, previous.lines)
+        XCTAssertEqual(recovered.quotaRefreshedAt, .distantPast)
+        XCTAssertFalse(restored.hasStaleAccountStamp(providerID: "cursor", currentIdentityKey: "verified-account"))
+    }
+
     /// #697 core guarantee: a snapshot persisted by a *previous* session and reloaded on launch must not
     /// satisfy the refresh gate, even when its `refreshedAt` is still well within TTL — otherwise the app
     /// would wait out the previous session's remaining interval before refetching. It must still *display*
     /// (instant paint), so `loadSnapshots` returns it.
     func testRelaunchLoadedSnapshotIsStaleEvenWithinTTL() {
-        let (defaults, suite) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = makeDefaults()
         let now = Date()
         // Session 1 writes a snapshot 1s ago — comfortably inside the 9_999s TTL.
         ProviderSnapshotCache(userDefaults: defaults, storageKey: "k", ttl: 9_999, now: { now })
@@ -97,8 +123,7 @@ final class ProviderSnapshotCacheTests: XCTestCase {
     /// refetching on the normal cadence (the session-write flag widens freshness on launch, it doesn't
     /// pin a snapshot fresh forever).
     func testSnapshotWrittenThisSessionExpiresAfterTTL() {
-        let (defaults, suite) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = makeDefaults()
         var now = Date()
         let cache = ProviderSnapshotCache(userDefaults: defaults, storageKey: "k", ttl: 100, now: { now })
 
@@ -110,8 +135,7 @@ final class ProviderSnapshotCacheTests: XCTestCase {
     /// A snapshot stamped in the future (clock corrected backwards, or restored from another Mac)
     /// must not satisfy the freshness gate until the wall clock catches up.
     func testSnapshotStampedInTheFutureIsStaleNotFresh() {
-        let (defaults, suite) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = makeDefaults()
         let now = Date()
         let future = now.addingTimeInterval(3_600)
         let cache = ProviderSnapshotCache(userDefaults: defaults, storageKey: "k", ttl: 100, now: { now })
@@ -121,8 +145,7 @@ final class ProviderSnapshotCacheTests: XCTestCase {
     }
 
     func testFullRefreshFreshnessIncludesHistoryStampButMeterOnlyFreshnessDoesNot() {
-        let (defaults, suite) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = makeDefaults()
         let now = Date(timeIntervalSince1970: 1_900_000_000)
         let oldHistory = now.addingTimeInterval(-14_400)
         let cache = ProviderSnapshotCache(userDefaults: defaults, storageKey: "k", ttl: 9_999, now: { now })
@@ -145,8 +168,7 @@ final class ProviderSnapshotCacheTests: XCTestCase {
     }
 
     func testInvalidateSessionFreshnessForcesCacheMiss() {
-        let (defaults, suite) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = makeDefaults()
         let now = Date()
         var cache = ProviderSnapshotCache(userDefaults: defaults, storageKey: "k", ttl: 9_999, now: { now })
         cache.store(snapshot("codex", used: 10, now: now))
@@ -162,8 +184,7 @@ final class ProviderSnapshotCacheTests: XCTestCase {
     }
 
     func testFullIncompleteQuotaRefreshRetainsOmittedMetersAndIndependentHistoryStamp() {
-        let (defaults, suite) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = makeDefaults()
         let now = Date(timeIntervalSince1970: 1_900_000_000)
         let old = now.addingTimeInterval(-3 * 60 * 60)
         let cache = ProviderSnapshotCache(userDefaults: defaults, storageKey: "k", ttl: 9_999, now: { now })
@@ -210,8 +231,7 @@ final class ProviderSnapshotCacheTests: XCTestCase {
     }
 
     func testFoldOnlyFreshnessIgnoresRecoveredMeterStamp() {
-        let (defaults, suite) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = makeDefaults()
         let now = Date(timeIntervalSince1970: 1_900_000_000)
         let cache = ProviderSnapshotCache(userDefaults: defaults, storageKey: "k", ttl: 300, now: { now })
         let history = ProviderUsageHistory(series: DailyUsageSeries(daily: []), unknownModelsByDay: [:])
@@ -233,8 +253,7 @@ final class ProviderSnapshotCacheTests: XCTestCase {
     }
 
     func testPanelMeterCacheMergeKeepsCarriedHistoryMarkedForPanelRefold() {
-        let (defaults, suite) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = makeDefaults()
         let now = Date(timeIntervalSince1970: 1_900_000_000)
         let old = now.addingTimeInterval(-30)
         let cache = ProviderSnapshotCache(userDefaults: defaults, storageKey: "k", ttl: 9_999, now: { now })
@@ -284,8 +303,7 @@ final class ProviderSnapshotCacheTests: XCTestCase {
     }
 
     func testPanelAccountingWarningPersistsWithoutRefreshingEitherDataDomain() throws {
-        let (defaults, suite) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = makeDefaults()
         let now = Date(timeIntervalSince1970: 1_900_000_000)
         let old = now.addingTimeInterval(-600)
         let cache = ProviderSnapshotCache(userDefaults: defaults, storageKey: "k", ttl: 9_999, now: { now })
@@ -337,8 +355,7 @@ final class ProviderSnapshotCacheTests: XCTestCase {
     }
 
     func testAntigravityAccountSwitchUsesNewQuotaAndKeepsMachineLocalHistory() throws {
-        let (defaults, suite) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = makeDefaults()
         let now = Date(timeIntervalSince1970: 1_900_000_000)
         let cache = ProviderSnapshotCache(userDefaults: defaults, storageKey: "k", ttl: 9_999, now: { now })
         let provider = Provider(id: "antigravity", displayName: "Antigravity", icon: .providerMark("antigravity"))

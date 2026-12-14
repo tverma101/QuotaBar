@@ -7,9 +7,7 @@ import XCTest
 @MainActor
 final class ReviewScreenshotTests: XCTestCase {
     func testCustomizeGroupsRenderForReview() throws {
-        let suiteName = "quotabar.review.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = TestUserDefaults()
         let groups = [("claude", "Claude", "2 of 2 sources enabled"), ("codex", "Codex", "1 of 3 accounts enabled")]
         let view = VStack(alignment: .leading, spacing: 12) {
             SettingsSection("Enabled Providers") {
@@ -57,10 +55,27 @@ final class ReviewScreenshotTests: XCTestCase {
         }
     }
 
+    func testProviderHealthRendersTheGrokBuildKeychainRequest() throws {
+        let provider = Provider(id: "cursor", displayName: "Grok Build", icon: .providerMark("cursor"))
+        let view = SettingsSection("Provider Health") {
+            ProviderHealthSection.row(
+                provider: provider,
+                message: CursorAuthError.credentialPermissionRequired.localizedDescription,
+                canRetry: true, refreshing: false, density: .regular,
+                retryTitle: "Request Keychain Access", retry: {}
+            )
+        }
+        .frame(width: 292)
+        .padding(14)
+        .background(PanelStyleSetting.fallback.trayColor)
+        .environment(\.colorScheme, .dark)
+        let host = NSHostingView(rootView: view)
+        host.appearance = NSAppearance(named: .darkAqua)
+        try capture(host, named: "grok-build-keychain.png", minimumHeight: 92)
+    }
+
     func testMenuBarMetricsControlsRenderAtPopoverWidth() throws {
-        let suite = "quotabar.review.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = TestUserDefaults()
         let providers = [("freebuff", "Freebuff"), ("codex", "Codex"), ("claude", "Claude")].map { id, name in
             Provider(id: id, displayName: name, icon: .providerMark(id))
         }
@@ -119,9 +134,7 @@ final class ReviewScreenshotTests: XCTestCase {
     }
 
     func testHistoryTimelineMatchesHistoryCardsForReview() throws {
-        let suiteName = "quotabar.review.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = TestUserDefaults()
         let layout = LayoutStore(registry: WidgetRegistry(providers: [], descriptors: []), defaults: defaults)
         let now = TestLocalInstant.date(2026, 12, 11, 12)
         let calendar = Calendar.current
@@ -199,9 +212,7 @@ final class ReviewScreenshotTests: XCTestCase {
     }
 
     func testReconciledHistoryAndProviderCardsRenderForReview() throws {
-        let suiteName = "quotabar.review.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = TestUserDefaults()
         let layout = LayoutStore(registry: WidgetRegistry(providers: [], descriptors: []), defaults: defaults)
         let now = TestLocalInstant.date(2026, 10, 5, 12)
         let day = DailyUsageAccumulator.dayKey(from: now)
@@ -257,7 +268,7 @@ final class ReviewScreenshotTests: XCTestCase {
     }
 
     func testClaudeBillingCurrencyRendersForReview() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "quotabar.review.\(UUID().uuidString)"))
+        let defaults = TestUserDefaults()
         let provider = Provider(id: "claude", displayName: "Claude", icon: .providerMark("claude"))
         var row = WidgetData(title: "Extra Usage", icon: provider.icon, kind: .dollars, used: 12.34, limit: 50)
         row.currencyCode = "EUR"
@@ -277,7 +288,7 @@ final class ReviewScreenshotTests: XCTestCase {
     }
 
     func testSnoozeAndSessionStripRenderWithSyntheticData() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "quotabar.review.\(UUID().uuidString)"))
+        let defaults = TestUserDefaults()
         let snooze = MenuBarSnoozeStore(defaults: defaults)
         snooze.isEnabled = true
         snooze.threshold = .tenPercent
@@ -330,7 +341,7 @@ final class ReviewScreenshotTests: XCTestCase {
 extension ReviewScreenshotTests {
     func testAccountNameBlurRendersForReview() throws {
         func card(_ suite: String, blurred: Bool) throws -> NSImage {
-            let defaults = try XCTUnwrap(UserDefaults(suiteName: "quotabar.review.\(UUID().uuidString)"))
+            let defaults = TestUserDefaults()
             defaults.removeObject(forKey: AccountNamePrivacySetting.key)
             if !blurred { defaults.set(false, forKey: AccountNamePrivacySetting.key) }
             let provider = Provider(id: "codex", displayName: "Codex — alice@example.com",
@@ -359,7 +370,7 @@ extension ReviewScreenshotTests {
     }
 
     func testGenerationSpeedCardsRenderForReview() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "quotabar.review.\(UUID().uuidString)"))
+        let defaults = TestUserDefaults()
         let now = TestLocalInstant.date(2026, 10, 5, 12)
         let start = Int64(Calendar.current.startOfDay(for: now).timeIntervalSince1970 * 1_000)
         let points = [48, 65, 85, 112, 140, 178].enumerated().map { index, tokens in

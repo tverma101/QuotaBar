@@ -154,9 +154,15 @@ struct CodexAccountsSection: View {
             }
             Spacer(minLength: 8)
             Button {
-                accounts.remove(home: home)
                 actionError = nil
-                actionNotice = "Registration removed. Codex files were left untouched."
+                actionNotice = nil
+                do {
+                    if try registration.removeRegisteredHome(home) {
+                        actionNotice = "Registration removed. Codex files were left untouched."
+                    }
+                } catch {
+                    actionError = error.localizedDescription
+                }
             } label: {
                 Image(systemName: "minus.circle")
             }

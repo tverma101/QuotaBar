@@ -40,6 +40,7 @@ final class CodexAccountRegistrationService {
     enum RegistrationError: Error, LocalizedError, Equatable {
         case alreadyRunning
         case alreadyRegistered
+        case couldNotSaveRegistration
         case couldNotCreateHome(String)
         case couldNotStartCodex(String)
         case existingHomeMissingAuth
@@ -55,6 +56,8 @@ final class CodexAccountRegistrationService {
                 return "A Codex sign-in is already in progress."
             case .alreadyRegistered:
                 return "That Codex home is already registered."
+            case .couldNotSaveRegistration:
+                return "QuotaBar couldn't update its Codex registrations. Try again in a moment."
             case .couldNotCreateHome:
                 return "QuotaBar couldn't create a private Codex account home."
             case .couldNotStartCodex:
@@ -202,9 +205,7 @@ final class CodexAccountRegistrationService {
         }
         switch inspection.credential {
         case .verified(_, let label):
-            guard accounts.register(normalizedAbsoluteHome: inspection.home.path) else {
-                throw RegistrationError.alreadyRegistered
-            }
+            try saveRegistration(home: inspection.home.path)
             onAccountRegistered?()
             return label
         case .missing:
@@ -216,6 +217,27 @@ final class CodexAccountRegistrationService {
         case .keychainPermission:
             throw RegistrationError.keychainPermission
         }
+    }
+
+    func removeRegisteredHome(_ home: String) throws -> Bool {
+        let removed: Bool
+        do {
+            removed = try accounts.remove(home: home)
+        } catch {
+            throw RegistrationError.couldNotSaveRegistration
+        }
+        if removed { onAccountRegistered?() }
+        return removed
+    }
+
+    private func saveRegistration(home: String) throws {
+        let added: Bool
+        do {
+            added = try accounts.register(normalizedAbsoluteHome: home)
+        } catch {
+            throw RegistrationError.couldNotSaveRegistration
+        }
+        guard added else { throw RegistrationError.alreadyRegistered }
     }
 
     /// Pure command construction seam. This deliberately invokes the real Codex CLI login command;
@@ -268,12 +290,16 @@ final class CodexAccountRegistrationService {
 
         switch inspection.credential {
         case .verified(_, let label):
-            pendingHome = nil
-            canRetryCredentialCheck = false
-            guard accounts.register(normalizedAbsoluteHome: inspection.home.path) else {
-                state = .failed(RegistrationError.alreadyRegistered.localizedDescription)
+            do {
+                try saveRegistration(home: inspection.home.path)
+            } catch {
+                canRetryCredentialCheck = (error as? RegistrationError) == .couldNotSaveRegistration
+                if !canRetryCredentialCheck { pendingHome = nil }
+                state = .failed(error.localizedDescription)
                 return
             }
+            pendingHome = nil
+            canRetryCredentialCheck = false
             state = .signedIn(label: label)
             AppLog.info(.config, "official Codex browser sign-in completed (exit \(exitCode))")
             onAccountRegistered?()

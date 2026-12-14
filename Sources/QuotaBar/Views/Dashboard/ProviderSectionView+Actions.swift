@@ -23,4 +23,21 @@ extension ProviderSectionView {
             }
         }
     }
+
+    func grokBuildKeychainAccessRow(refreshing: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Allow QuotaBar in the macOS prompt to load your Grok Build usage.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Request Keychain Access") {
+                Task { await dataStore.retryLiveStatus(for: group.provider.id) }
+            }
+            .controlSize(.small)
+            .disabled(refreshing)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, WidgetRowView.horizontalInset)
+        .padding(.vertical, 6)
+    }
 }

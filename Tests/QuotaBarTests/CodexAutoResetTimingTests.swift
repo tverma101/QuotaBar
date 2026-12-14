@@ -8,7 +8,7 @@ final class CodexAutoResetTimingTests: XCTestCase {
     private let base = Date(timeIntervalSince1970: 1_800_000_000)
 
     private func defaults() -> UserDefaults {
-        let store = UserDefaults(suiteName: "CodexResetTiming-\(UUID().uuidString)")!
+        let store = TestUserDefaults()
         store.set(true, forKey: CodexAutoResetCoordinator.enabledKey)
         return store
     }
