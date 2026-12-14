@@ -140,37 +140,42 @@
     return CURSOR_STATE_DB_FALLBACK
   }
 
-  function readStateValue(ctx, key) {
+  function readStateAuth(ctx) {
+    const values = Object.create(null)
+    let path
     try {
-      const dbPath = getCursorDbPath(ctx)
+      path = getCursorDbPath(ctx)
       const sql =
-        "SELECT value FROM ItemTable WHERE key = '" + key + "' LIMIT 1;"
-      const json = ctx.host.sqlite.query(dbPath, sql)
+        "SELECT key, CAST(value AS TEXT) AS value FROM ItemTable " +
+        "WHERE key IN ('cursorAuth/accessToken', 'cursorAuth/refreshToken', 'cursorAuth/stripeMembershipType');"
+      const json = ctx.host.sqlite.query(path, sql)
       const rows = ctx.util.tryParseJson(json)
       if (!Array.isArray(rows)) {
         throw new Error("sqlite returned invalid json")
       }
-      if (rows.length > 0 && rows[0].value) {
-        return rows[0].value
+      for (const row of rows) {
+        if (row && typeof row.value === "string") values[row.key] = row.value
       }
     } catch (e) {
-      ctx.host.log.warn("sqlite read failed for " + key + ": " + String(e))
+      ctx.host.log.warn("sqlite read failed for desktop sign-in: " + String(e))
     }
-    return null
+    return { path, values }
   }
 
-  function writeStateValue(ctx, key, value) {
+  function writeStateAccessToken(ctx, state, token) {
     try {
-      const dbPath = getCursorDbPath(ctx)
-      // Escape single quotes in value for SQL
-      const escaped = String(value).replace(/'/g, "''")
+      const quote = (value) => "'" + String(value).replace(/'/g, "''") + "'"
+      const previousAccess = quote(state.values["cursorAuth/accessToken"] || "")
+      const previousRefresh = quote(state.values["cursorAuth/refreshToken"])
       const sql =
-        "INSERT OR REPLACE INTO ItemTable (key, value) VALUES ('" +
-        key +
-        "', '" +
-        escaped +
-        "');"
-      ctx.host.sqlite.exec(dbPath, sql)
+        "INSERT OR REPLACE INTO ItemTable (key, value) " +
+        "SELECT 'cursorAuth/accessToken', " + quote(token) + " " +
+        "WHERE COALESCE((SELECT CAST(value AS TEXT) FROM ItemTable " +
+        "WHERE key = 'cursorAuth/accessToken'), '') = " + previousAccess + " " +
+        "AND (SELECT CAST(value AS TEXT) FROM ItemTable " +
+        "WHERE key = 'cursorAuth/refreshToken') = " + previousRefresh + ";"
+      if (!(ctx.host.sqlite.exec(state.path, sql) > 0)) return false
+      state.values["cursorAuth/accessToken"] = token
       return true
     } catch (e) {
       ctx.host.log.warn("sqlite write failed for " + key + ": " + String(e))
@@ -259,26 +264,26 @@
     const injected = readInjectedCredential(ctx)
     if (injected) return injected
 
-    let sqliteAccessToken = readStateValue(ctx, "cursorAuth/accessToken")
-    let sqliteRefreshToken = readStateValue(ctx, "cursorAuth/refreshToken")
+    const sqliteState = readStateAuth(ctx)
+    const sqliteAuth = sqliteState.values
+    let sqliteAccessToken = sqliteAuth["cursorAuth/accessToken"]?.trim() || null
+    let sqliteRefreshToken = sqliteAuth["cursorAuth/refreshToken"]?.trim() || null
     const encryptedAtRest = isEncryptedAuthValue(sqliteAccessToken) || isEncryptedAuthValue(sqliteRefreshToken)
     if (isEncryptedAuthValue(sqliteAccessToken)) sqliteAccessToken = null
     if (isEncryptedAuthValue(sqliteRefreshToken)) sqliteRefreshToken = null
     if (encryptedAtRest) ctx.host.log.info("state.vscdb auth is encrypted at rest; ignoring it")
-    const sqliteMembershipTypeRaw = readStateValue(ctx, "cursorAuth/stripeMembershipType")
-    const sqliteMembershipType = typeof sqliteMembershipTypeRaw === "string"
-      ? sqliteMembershipTypeRaw.trim().toLowerCase()
-      : null
+    const sqliteMembershipType = sqliteAuth["cursorAuth/stripeMembershipType"]?.trim().toLowerCase()
 
-    const keychainAccessToken = readKeychainValue(ctx, KEYCHAIN_ACCESS_TOKEN_SERVICE)
-    const keychainRefreshToken = readKeychainValue(ctx, KEYCHAIN_REFRESH_TOKEN_SERVICE)
-
+    const sqliteHasTokens = !!(sqliteAccessToken || sqliteRefreshToken)
     const sqliteSubject = getTokenSubject(ctx, sqliteAccessToken)
+    const sqliteLooksFree = sqliteMembershipType === "free"
+    const needsKeychain = !sqliteHasTokens || (sqliteLooksFree && !!sqliteSubject)
+    const keychainAccessToken = needsKeychain ? readKeychainValue(ctx, KEYCHAIN_ACCESS_TOKEN_SERVICE) : null
+    const keychainRefreshToken = needsKeychain ? readKeychainValue(ctx, KEYCHAIN_REFRESH_TOKEN_SERVICE) : null
     const keychainSubject = getTokenSubject(ctx, keychainAccessToken)
     const hasDifferentSubjects = !!sqliteSubject && !!keychainSubject && sqliteSubject !== keychainSubject
-    const sqliteLooksFree = sqliteMembershipType === "free"
 
-    if (sqliteAccessToken || sqliteRefreshToken) {
+    if (sqliteHasTokens) {
       if ((keychainAccessToken || keychainRefreshToken) && sqliteLooksFree && hasDifferentSubjects) {
         ctx.host.log.info("sqlite auth looks free and differs from keychain account; preferring keychain token")
         return {
@@ -292,6 +297,7 @@
         accessToken: sqliteAccessToken,
         refreshToken: sqliteRefreshToken,
         source: "sqlite",
+        writableState: encryptedAtRest ? null : sqliteState,
       }
     }
 
@@ -415,7 +421,8 @@
     return subject || null
   }
 
-  function persistAccessToken(ctx, source, accessToken) {
+  function persistAccessToken(ctx, authState, accessToken) {
+    const source = authState.source
     if (source === "provider-account") {
       try {
         if (ctx.host.credentials && typeof ctx.host.credentials.update === "function") {
@@ -435,7 +442,7 @@
       // The CLI owns this file; keep a refreshed token in memory only.
       return false
     }
-    return writeStateValue(ctx, "cursorAuth/accessToken", accessToken)
+    return !!authState.writableState && writeStateAccessToken(ctx, authState.writableState, accessToken)
   }
 
   function getTokenExpiration(ctx, token) {
@@ -454,7 +461,8 @@
     })
   }
 
-  function refreshToken(ctx, refreshTokenValue, source) {
+  function refreshToken(ctx, authState) {
+    const refreshTokenValue = authState.refreshToken
     if (!refreshTokenValue) {
       ctx.host.log.warn("refresh skipped: no refresh token")
       return null
@@ -509,8 +517,8 @@
       }
 
       // Persist updated access token to source where auth was loaded from.
-      persistAccessToken(ctx, source, newAccessToken)
-      ctx.host.log.info("refresh succeeded, token persisted")
+      const persisted = persistAccessToken(ctx, authState, newAccessToken)
+      ctx.host.log.info(persisted ? "refresh succeeded; token persisted" : "refresh succeeded for this request")
 
       // Note: Cursor refresh returns access_token which is used as both
       // access and refresh token in some flows
@@ -1368,6 +1376,9 @@
   }
 
   function queryCursorTranscriptDaily(ctx) {
+    if (cursorBaseProviderId(ctx) !== "cursor" || (ctx.account?.instanceId && ctx.account.instanceId !== "cursor")) {
+      return null
+    }
     if (!ctx.host.cursorLogs || typeof ctx.host.cursorLogs.queryDaily !== "function") return null
     try {
       var resp = ctx.host.cursorLogs.queryDaily({ since: cursorSince31DaysAgo() })
@@ -1379,42 +1390,38 @@
     }
   }
 
-  function collectCursorActivityChartPoints(daily) {
-    var points = []
+  function collectCursorActivityChartPoints(daily, estimated) {
+    var totals = Object.create(null)
     for (var i = 0; i < daily.length; i++) {
       var day = daily[i]
       var tokens = Number(day && (day.totalTokens != null ? day.totalTokens : day.total_tokens))
       if (!Number.isFinite(tokens) || tokens <= 0) continue
       var key = dayKeyFromCursorDate(day.date)
       if (!key) continue
-      points.push({
-        key: key,
-        label: cursorActivityDayLabel(day.date),
-        value: tokens,
-        valueLabel: fmtCursorTokens(tokens) + " tok (est.)",
-      })
+      totals[key] = (totals[key] || 0) + tokens
     }
-    return points
-      .sort(function (a, b) { return a.key.localeCompare(b.key) })
+    return Object.keys(totals)
+      .sort()
       .slice(-31)
-      .map(function (point) {
+      .map(function (key) {
         return {
-          label: point.label,
-          value: point.value,
-          valueLabel: point.valueLabel,
+          label: cursorActivityDayLabel(key),
+          value: totals[key],
+          valueLabel: fmtCursorTokens(totals[key]) + (estimated ? " tok (est.)" : " tok"),
         }
       })
   }
 
-  function pushCursorActivityChartLine(lines, ctx, daily) {
-    var points = collectCursorActivityChartPoints(daily)
-    if (points.length === 0) return
+  function pushCursorActivityChartLine(lines, ctx, daily, estimated) {
+    var points = collectCursorActivityChartPoints(daily, estimated)
+    if (points.length === 0) return false
     lines.push(ctx.line.barChart({
       label: "Activity trend",
       points: points,
-      note: "Estimated from local Cursor agent transcripts (not billing usage).",
+      note: estimated ? "Estimated from local agent transcripts." : "Measured tokens from Grok Build usage exports.",
       color: "#6B7280",
     }))
+    return true
   }
 
   function persistCursorUsageDaily(ctx, daily, displayName) {
@@ -1451,18 +1458,39 @@
     return { prefix: "", subtitle: hasCost ? "From Grok Build usage export" : null }
   }
 
-  function attachCursorMtdUsage(ctx, result) {
+  function cursorMonthToDateFromExport(billing) {
+    var month = billing.until.slice(0, 6)
+    var totals = { totalTokens: 0, inputTokens: 0, outputTokens: 0, costUsd: 0, source: billing.source }
+    for (var row of billing.daily) {
+      var key = cursorDayKey(row.date)
+      if (!key.startsWith(month) || key > billing.until) continue
+      var input = Number(row.inputTokens) || 0
+      var output = Number(row.outputTokens) || 0
+      totals.totalTokens += row.totalTokens != null ? Number(row.totalTokens) || 0 : input + output
+      totals.inputTokens += input
+      totals.outputTokens += output
+      totals.costUsd += Number(row.costUsd) || 0
+    }
+    return totals
+  }
+
+  function attachCursorMtdUsage(ctx, result, accessToken, billing) {
     if (!result || !Array.isArray(result.lines)) return result
-    if (!ctx.host.cursorUsageExport || typeof ctx.host.cursorUsageExport.queryMtd !== "function") return result
     try {
-      var resp = ctx.host.cursorUsageExport.queryMtd({})
-      if (!resp || resp.status !== "ok" || !resp.data) {
-        if (resp && resp.status && resp.status !== "ok") {
-          ctx.host.log.warn("usage export MTD query failed: status=" + String(resp.status))
+      var d
+      if (billing) {
+        d = cursorMonthToDateFromExport(billing)
+      } else {
+        if (!ctx.host.cursorUsageExport || typeof ctx.host.cursorUsageExport.queryMtd !== "function") return result
+        var resp = ctx.host.cursorUsageExport.queryMtd({}, accessToken)
+        if (!resp || resp.status !== "ok" || !resp.data) {
+          if (resp && resp.status && resp.status !== "ok") {
+            ctx.host.log.warn("usage export MTD query failed: status=" + String(resp.status))
+          }
+          return result
         }
-        return result
+        d = resp.data
       }
-      var d = resp.data
       var inputTok = Number(d.inputTokens) || 0
       var outputTok = Number(d.outputTokens) || 0
       var total = d.totalTokens != null ? d.totalTokens : inputTok + outputTok
@@ -1487,13 +1515,14 @@
     return result
   }
 
-  function persistCursorBillingDaily(ctx, displayName) {
+  function persistCursorBillingDaily(ctx, displayName, accessToken) {
     if (!ctx.host.cursorUsageExport || typeof ctx.host.cursorUsageExport.queryDaily !== "function") return null
     try {
+      var until = cursorUntilToday()
       var resp = ctx.host.cursorUsageExport.queryDaily({
         since: cursorSince31DaysAgo(),
-        until: cursorUntilToday(),
-      })
+        until: until,
+      }, accessToken)
       if (!resp || resp.status !== "ok" || !resp.data || !Array.isArray(resp.data.daily)) {
         if (resp && resp.status && resp.status !== "ok") {
           ctx.host.log.warn("usage export daily query failed: status=" + String(resp.status))
@@ -1511,13 +1540,14 @@
         }
       })
       if (ctx.host.usageDaily && typeof ctx.host.usageDaily.ingest === "function") {
+        var source = resp.data.source
         ctx.host.usageDaily.ingest({
           displayName: displayName,
-          source: "cursor_billing",
+          source: source === "csv" ? "cursor_csv" : source === "events" ? "cursor_events" : "cursor_billing",
           daily: daily,
         })
       }
-      return { daily: daily, source: resp.data.source || null }
+      return { daily: daily, source: resp.data.source || null, until: until }
     } catch (e) {
       // Log only — never clear primary Connect usage (#948).
       ctx.host.log.warn("cursor billing daily ingest failed: " + String(e))
@@ -1536,8 +1566,8 @@
     return digits.length >= 8 ? digits.slice(0, 8) : digits
   }
 
-  function cursorYesterdayYyyymmdd() {
-    var d = new Date()
+  function cursorYesterdayYyyymmdd(now) {
+    var d = new Date(now)
     d.setDate(d.getDate() - 1)
     return cursorYyyymmdd(d)
   }
@@ -1557,17 +1587,22 @@
     var byDate = {}
     var overallCost = 0
     var hasCost = false
+    var now = new Date()
+    var today = cursorYyyymmdd(now)
+    var oldest = new Date(now)
+    oldest.setDate(oldest.getDate() - 29)
+    var firstDay = cursorYyyymmdd(oldest)
     for (var i = 0; i < daily.length; i += 1) {
       var row = daily[i]
       if (!row) continue
       var cost = Number(row.costUsd)
       if (!Number.isFinite(cost)) cost = 0
-      if (cost > 0) hasCost = true
-
       var key = cursorDayKey(row.date)
+      if (key.length !== 8 || key < firstDay || key > today) continue
       // The export may split a date across models — accumulate, don't replace.
-      if (key) byDate[key] = (byDate[key] || 0) + cost
+      byDate[key] = (byDate[key] || 0) + cost
       overallCost += cost
+      if (cost > 0) hasCost = true
     }
 
     // On the billing-CSV path these are real charges: costUsd drops to $0.00 once
@@ -1576,8 +1611,8 @@
     // price-table estimate, so the framing says so.
     var framing = cursorSpendFraming(source, hasCost)
     var days = [
-      { label: "Today", cost: byDate[cursorYyyymmdd(new Date())] },
-      { label: "Yesterday", cost: byDate[cursorYesterdayYyyymmdd()] },
+      { label: "Today", cost: byDate[today] },
+      { label: "Yesterday", cost: byDate[cursorYesterdayYyyymmdd(now)] },
     ]
     for (var d = 0; d < days.length; d += 1) {
       lines.push(ctx.line.text({
@@ -1594,23 +1629,24 @@
     }))
   }
 
-  function attachCursorTranscriptActivity(ctx, result) {
+  function attachCursorActivity(ctx, result, billing) {
     if (!result || !Array.isArray(result.lines)) return result
+    if (billing && pushCursorActivityChartLine(result.lines, ctx, billing.daily, false)) return result
     var daily = queryCursorTranscriptDaily(ctx)
     if (!daily || !daily.length) return result
     var displayName = cursorAccountDisplayName(ctx)
     persistCursorUsageDaily(ctx, daily, displayName)
-    pushCursorActivityChartLine(result.lines, ctx, daily)
+    pushCursorActivityChartLine(result.lines, ctx, daily, true)
     return result
   }
 
-  function attachCursorBillingDaily(ctx, result) {
-    if (!result) return result
-    var billing = persistCursorBillingDaily(ctx, cursorAccountDisplayName(ctx))
+  function attachCursorBillingDaily(ctx, result, accessToken) {
+    if (!result) return null
+    var billing = persistCursorBillingDaily(ctx, cursorAccountDisplayName(ctx), accessToken)
     if (billing && Array.isArray(result.lines)) {
       pushCursorDailyCostLines(result.lines, ctx, billing.daily, billing.source)
     }
-    return result
+    return billing
   }
 
   function clampGrokBotPercent(value) {
@@ -1727,7 +1763,7 @@
       ctx.host.log.info("token needs refresh (expired or expiring soon)")
       let refreshed = null
       try {
-        refreshed = refreshToken(ctx, refreshTokenValue, authSource)
+        refreshed = refreshToken(ctx, authState)
       } catch (e) {
         // If refresh fails but we have an access token, try it anyway
         ctx.host.log.warn("refresh failed but have access token, will try: " + String(e))
@@ -1761,7 +1797,7 @@
         refresh: () => {
           ctx.host.log.info("usage returned 401, attempting refresh")
           didRefresh = true
-          const refreshed = refreshToken(ctx, refreshTokenValue, authSource)
+          const refreshed = refreshToken(ctx, authState)
           if (refreshed) {
             accessToken = refreshed
             lastProbeAccessToken = accessToken
@@ -1978,9 +2014,9 @@
     var result = probeImpl(ctx)
     if (lastProbeWasDevMock) return result
     result = attachGrokBotUsage(ctx, result, lastProbeAccessToken)
-    result = attachCursorTranscriptActivity(ctx, result)
-    result = attachCursorBillingDaily(ctx, result)
-    return attachCursorMtdUsage(ctx, result)
+    var billing = attachCursorBillingDaily(ctx, result, lastProbeAccessToken)
+    result = attachCursorActivity(ctx, result, billing)
+    return attachCursorMtdUsage(ctx, result, lastProbeAccessToken, billing)
   }
 
   var pluginId = globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ || "cursor"

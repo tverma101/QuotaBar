@@ -64,9 +64,9 @@ function dayRange(rows: UsageDailyRow[]): { from: string | null; to: string | nu
 }
 
 function sourceNote(source: string): string {
-  if (source === "cursor_billing") {
-    return "Cursor dashboard billing CSV (includes cost USD)"
-  }
+  if (source === "cursor_csv") return "from Grok Build billing CSV"
+  if (source === "cursor_events") return "estimated at API rates"
+  if (source === "cursor_billing") return "older Grok Build export with unspecified cost source"
   if (source === "cursor_transcripts") {
     return "local transcript token estimate only; refresh Cursor to pull billing rows"
   }
@@ -121,13 +121,14 @@ export function buildDailyTokensCsv(rows: UsageDailyRow[]): string {
       `note,provider column matches Quota over time chart; account_key is internal (cursor, cursor:work)`,
     ),
     commentLine(
-      `note,cost_usd comes from cursor_billing rows after a successful Cursor refresh`,
+      `note,cost_usd may include estimates; see the source and notes columns`,
     ),
     commentLine(`libreoffice_hint,Data → Text to Columns → Separated by → Comma`),
     "",
   ]
   const dataLines = rows.map((r) => {
-    const notes = r.costUsd == null ? sourceNote(r.source) : ""
+    const showProvenance = r.source === "cursor_csv" || r.source === "cursor_events" || r.source === "cursor_billing"
+    const notes = showProvenance || r.costUsd == null ? sourceNote(r.source) : ""
     return [
       csvEscape(r.dayKey),
       csvEscape(r.displayName),
@@ -193,11 +194,14 @@ export function buildExportSummary(
   if (from && to) lines.push(`Daily date range: ${from} to ${to}`)
   lines.push(`Total tokens (daily file): ${totalTokens.toLocaleString("en-US")}`)
   if (totalCost != null) {
-    lines.push(`Total cost USD (daily file): $${totalCost.toFixed(2)}`)
+    const includesEstimates = dailyRows.some((r) =>
+      r.costUsd != null && (r.source === "cursor_events" || r.source === "cursor_billing")
+    )
+    lines.push(`Total cost USD (daily file): $${totalCost.toFixed(2)}${includesEstimates ? " (includes API-rate estimates or older costs with unspecified sources)" : ""}`)
   } else if (dailyRows.some((r) => r.source === "cursor_transcripts")) {
     lines.push(
       "Total cost USD: missing — only transcript estimates saved so far.",
-      "Refresh Cursor in QuotaBar, then export again (billing rows use source=cursor_billing).",
+      "Refresh Grok Build in QuotaBar, then export again (billing rows use source=cursor_csv).",
     )
   }
   lines.push("", `Quota snapshot rows: ${quotaRows.length}`)

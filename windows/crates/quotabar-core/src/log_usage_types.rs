@@ -256,6 +256,18 @@ impl<T> UsageFileCache<T> {
         mtime: SystemTime,
         parse: impl FnOnce() -> Vec<T>,
     ) -> Arc<Vec<T>> {
+        self.get_or_parse_cached(&path.to_string_lossy(), path, size, mtime, || {
+            Ok::<_, std::convert::Infallible>(parse())
+        }).unwrap()
+    }
+
+    pub fn try_get_or_parse<E>(
+        &mut self,
+        path: &Path,
+        size: u64,
+        mtime: SystemTime,
+        parse: impl FnOnce() -> Result<Vec<T>, E>,
+    ) -> Result<Arc<Vec<T>>, E> {
         self.get_or_parse_cached(&path.to_string_lossy(), path, size, mtime, parse)
     }
 
@@ -268,26 +280,26 @@ impl<T> UsageFileCache<T> {
         mtime: SystemTime,
         parse: impl FnOnce() -> Vec<T>,
     ) -> Arc<Vec<T>> {
-        self.get_or_parse_cached(&key, path, size, mtime, parse)
+        self.get_or_parse_cached(&key, path, size, mtime, || Ok::<_, std::convert::Infallible>(parse())).unwrap()
     }
 
-    fn get_or_parse_cached(
+    fn get_or_parse_cached<E>(
         &mut self,
         key: &str,
         path: &Path,
         size: u64,
         mtime: SystemTime,
-        parse: impl FnOnce() -> Vec<T>,
-    ) -> Arc<Vec<T>> {
+        parse: impl FnOnce() -> Result<Vec<T>, E>,
+    ) -> Result<Arc<Vec<T>>, E> {
         let fingerprint = usage_file_fingerprint(path, size);
         if let Some(cached) = self.files.get(key) {
             if cached.size == size && cached.mtime == mtime && cached.fingerprint == fingerprint {
-                return Arc::clone(&cached.entries);
+                return Ok(Arc::clone(&cached.entries));
             }
             self.remove(key);
         }
 
-        let entries = Arc::new(parse());
+        let entries = Arc::new(parse()?);
         let fixed = std::mem::size_of::<CachedUsageFile<T>>()
             + std::mem::size_of::<(SystemTime, Arc<str>)>()
             + std::mem::size_of::<Vec<T>>();
@@ -303,7 +315,7 @@ impl<T> UsageFileCache<T> {
             }
         }
         if bytes > self.max_bytes {
-            return entries;
+            return Ok(entries);
         }
 
         // An older overflow file still contributes to this scan. Keep newer parses warm
@@ -323,7 +335,7 @@ impl<T> UsageFileCache<T> {
             evictions += 1;
         }
         if available < bytes || slots == 0 {
-            return entries;
+            return Ok(entries);
         }
         for _ in 0..evictions {
             self.remove_oldest();
@@ -342,7 +354,7 @@ impl<T> UsageFileCache<T> {
                 bytes,
             },
         );
-        entries
+        Ok(entries)
     }
 
     fn remove(&mut self, key: &str) {
@@ -643,11 +655,11 @@ impl TokenBreakdown {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelDayUsage {
-    pub input_tokens: i32,
-    pub output_tokens: i32,
-    pub cache_creation_tokens: i32,
-    pub cache_read_tokens: i32,
-    pub total_tokens: i32,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_creation_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub total_tokens: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub total_cost: Option<f64>,
 }
@@ -656,11 +668,11 @@ pub struct ModelDayUsage {
 #[serde(rename_all = "camelCase")]
 pub struct DailyUsageRow {
     pub date: String,
-    pub input_tokens: i32,
-    pub output_tokens: i32,
-    pub cache_creation_tokens: i32,
-    pub cache_read_tokens: i32,
-    pub total_tokens: i32,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_creation_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub total_tokens: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub total_cost: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -673,6 +685,7 @@ pub struct DailyUsageRow {
 pub enum LogScanStatus {
     Ok,
     NoData,
+    Incomplete,
 }
 
 /// Calendar date in `offset` (`YYYY-MM-DD`). Unix/`Z` timestamps are UTC; plugins
@@ -687,8 +700,33 @@ pub fn local_day_key_from_offset(dt: &chrono::DateTime<chrono::Utc>) -> String {
 }
 
 pub fn since_local_midnight(days_back: i32) -> chrono::DateTime<chrono::Utc> {
-    let date = chrono::Utc::now().date_naive() - chrono::Duration::days(days_back as i64);
-    date.and_hms_opt(0, 0, 0).expect("midnight").and_utc()
+    let date = chrono::Local::now().date_naive() - chrono::Duration::days(i64::from(days_back));
+    local_day_start(date)
+}
+
+pub fn log_scan_start(since: &str) -> chrono::DateTime<chrono::Utc> {
+    let digits: String = since.chars().filter(char::is_ascii_digit).take(8).collect();
+    if digits.len() != 8 {
+        return since_local_midnight(30);
+    }
+    chrono::NaiveDate::parse_from_str(&digits, "%Y%m%d")
+        .map(local_day_start)
+        .unwrap_or_else(|_| since_local_midnight(30))
+}
+
+pub fn local_day_start(date: chrono::NaiveDate) -> chrono::DateTime<chrono::Utc> {
+    use chrono::{Duration, Local, NaiveTime, TimeZone, Utc};
+
+    let midnight = date.and_time(NaiveTime::MIN);
+    // A calendar offset change can skip midnight or the entire date. Find the first valid
+    // local minute, keeping the earlier occurrence when the clock moves backward.
+    for minutes in 0..=24 * 60 {
+        let Some(candidate) = midnight.checked_add_signed(Duration::minutes(minutes)) else { break };
+        if let Some(local) = Local.from_local_datetime(&candidate).earliest() {
+            return local.with_timezone(&Utc);
+        }
+    }
+    midnight.and_utc()
 }
 
 pub fn expand_tilde(path: &str) -> std::path::PathBuf {
@@ -711,6 +749,7 @@ pub fn host_query_response(status: LogScanStatus, daily: Vec<DailyUsageRow>) -> 
     let status_str = match status {
         LogScanStatus::Ok => "ok",
         LogScanStatus::NoData => "no_data",
+        LogScanStatus::Incomplete => "incomplete",
     };
     serde_json::json!({
         "status": status_str,

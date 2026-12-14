@@ -34,6 +34,20 @@ If a confirmed Team plan reports only its used percentage, QuotaBar shows it wit
 
 **Team detection**: an account is treated as "team" when `planName` is `"Team"`, or `spendLimitUsage.limitType` is `"team"`, or `spendLimitUsage.pooledLimit` is greater than `0`. Team accounts display Total usage in dollars; individual accounts display it as a percentage.
 
+For each day, History prefers measured token counts from the Grok Build usage export over local transcript estimates. The Last 30 Days tile includes today and the preceding 29 calendar days. Older export dates remain available in History.
+Transcript estimates follow the PC's local calendar. Linked copies of a transcript folder within a project count once.
+The Activity Trend uses measured export tokens whenever an export is available. Only the default Grok Build card uses the machine's local transcript estimates as a fallback.
+If a usable desktop sign-in is already available, QuotaBar skips credential-store lookups unless it needs to check for a different account on a free desktop plan.
+If the desktop app changes accounts during a token refresh, QuotaBar leaves the newly selected sign-in intact.
+When the desktop keeps an access token encrypted, a refresh can use a readable refresh token in memory without replacing the desktop's encrypted login.
+Usage export caches follow the signed-in account. Signing out or switching accounts prevents the old account's month-to-date totals from being reused.
+Daily and month-to-date exports use the same sign-in as the quota meters, including when the sign-in comes from the OS credential store.
+Usage exports include the whole last local day, including subsecond events. They use the first valid local time when a clock change skips midnight.
+Month-to-date input tokens include cache reads and cache writes.
+When the daily export covers the current month, QuotaBar uses it to calculate month-to-date usage without requesting the same usage again.
+History and exports label API-rate cost estimates separately from recorded billing. A billing export stays authoritative when an event scan finds the same token total for that day.
+The app and CLI merge separately fetched days into the same saved export. Malformed events do not mark a day complete. QuotaBar can use a valid CSV export while the event history is repaired.
+
 ## Endpoints
 
 ### POST /aiserver.v1.DashboardService/GetCurrentPeriodUsage

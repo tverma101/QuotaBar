@@ -105,4 +105,34 @@ describe("claude plugin native log usage trend", () => {
     expect(result.lines.find((line) => line.label === "Session")).toBeTruthy()
     expect(result.lines.find((line) => line.label === "Today")).toBeUndefined()
   })
+
+  it("keeps live quota visible and explains an incomplete token log", async () => {
+    const ctx = makeProbeCtx({ claudeLogsResult: { status: "incomplete", data: { daily: [] } } })
+    const result = (await loadPlugin()).probe(ctx)
+
+    expect(result.lines.find((line) => line.label === "Session")).toBeTruthy()
+    expect(result.lines.find((line) => line.label === "Today")).toBeUndefined()
+    expect(result.warning).toContain("Claude token history could not be read in full")
+  })
+
+  it("limits the spend tile to 30 local days and retains the older History row", async () => {
+    const date = (daysAgo) => {
+      const d = new Date()
+      d.setDate(d.getDate() - daysAgo)
+      return localDayKey(d)
+    }
+    const daily = [
+      { date: date(0), totalTokens: 100, totalCost: 1 },
+      { date: date(29), totalTokens: 200, totalCost: 2 },
+      { date: date(30), totalTokens: 900, totalCost: 9 },
+    ]
+    const ctx = makeProbeCtx({ claudeLogsResult: okUsage(daily) })
+    const result = (await loadPlugin()).probe(ctx)
+
+    const value = result.lines.find((line) => line.label === "Last 30 Days").value
+    expect(value).toBe("$3.00 · 300 tokens")
+    expect(ctx.host.usageDaily.ingest).toHaveBeenCalledWith(expect.objectContaining({
+      daily: expect.arrayContaining([expect.objectContaining({ date: date(30), totalTokens: 900 })]),
+    }))
+  })
 })

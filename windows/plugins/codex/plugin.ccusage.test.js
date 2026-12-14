@@ -100,4 +100,46 @@ describe("codex plugin native log usage trend", () => {
     expect(result.lines.find((line) => line.label === "Session")).toBeTruthy()
     expect(result.lines.find((line) => line.label === "Today")).toBeUndefined()
   })
+
+  it("keeps quota visible when a token log is incomplete", async () => {
+    const ctx = makeCtx()
+    ctx.host.fs.writeText("~/.codex/auth.json", JSON.stringify({
+      tokens: { access_token: "token" },
+      last_refresh: new Date().toISOString(),
+    }))
+    ctx.host.http.request.mockReturnValue({
+      status: 200,
+      headers: { "x-codex-primary-used-percent": "10" },
+      bodyText: "{}",
+    })
+    ctx.host.codexLogs.queryDaily.mockReturnValue({ status: "incomplete", data: { daily: [] } })
+
+    const result = (await loadPlugin()).probe(ctx)
+    expect(result.lines.find((line) => line.label === "Session")).toBeTruthy()
+    expect(result.lines.find((line) => line.label === "Today")).toBeUndefined()
+    expect(result.warning).toContain("Codex token history could not be read in full")
+  })
+
+  it("limits the spend tile to 30 local calendar days", async () => {
+    const ctx = makeCtx()
+    ctx.host.fs.writeText("~/.codex/auth.json", JSON.stringify({
+      tokens: { access_token: "token" },
+      last_refresh: new Date().toISOString(),
+    }))
+    ctx.host.http.request.mockReturnValue({
+      status: 200,
+      headers: { "x-codex-primary-used-percent": "10" },
+      bodyText: "{}",
+    })
+    ctx.host.codexLogs.queryDaily.mockReturnValue({ status: "ok", data: { daily: [
+      { date: dayKey(0), totalTokens: 100, totalCost: 1 },
+      { date: dayKey(29), totalTokens: 200, totalCost: 2 },
+      { date: dayKey(30), totalTokens: 900, totalCost: 9 },
+    ] } })
+    const result = (await loadPlugin()).probe(ctx)
+
+    const value = result.lines.find((line) => line.label === "Last 30 Days").value
+    expect(value).toBe("$3.00 · 300 tokens")
+    expect(ctx.host.codexLogs.queryDaily).toHaveBeenCalledWith({ since: dayKey(30).replaceAll("-", "") })
+  })
 })

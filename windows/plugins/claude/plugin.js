@@ -1077,9 +1077,8 @@
     }))
   }
 
-  function appendLocalSpendLines(lines, ctx, homePath, opts) {
+  function appendLocalSpendLines(lines, ctx, usageResult, opts) {
     const requireUsage = !!(opts && opts.requireUsage)
-    const usageResult = queryTokenUsage(ctx, homePath)
     if (usageResult.status !== "ok" || !usageResult.data || !Array.isArray(usageResult.data.daily)) {
       return false
     }
@@ -1089,6 +1088,13 @@
     const usage = usageResult.data
     const now = new Date()
     const todayKey = dayKeyFromDate(now)
+    const periodStart = new Date(now.getTime())
+    periodStart.setDate(periodStart.getDate() - 29)
+    const firstPeriodDay = dayKeyFromDate(periodStart)
+    const periodDays = usage.daily.filter((day) => {
+      const key = dayKeyFromUsageDate(day.date)
+      return key >= firstPeriodDay && key <= todayKey
+    })
     const yesterday = new Date(now.getTime())
     yesterday.setDate(yesterday.getDate() - 1)
     const yesterdayKey = dayKeyFromDate(yesterday)
@@ -1112,8 +1118,8 @@
     let totalTokens = 0
     let totalCostNanos = 0
     let hasCost = false
-    for (let i = 0; i < usage.daily.length; i++) {
-      const day = usage.daily[i]
+    for (let i = 0; i < periodDays.length; i++) {
+      const day = periodDays[i]
       const dayTokens = Number(day.totalTokens)
       if (Number.isFinite(dayTokens)) {
         totalTokens += dayTokens
@@ -1128,7 +1134,7 @@
       lines.push(ctx.line.text({
         label: "Last 30 Days",
         value: costAndTokensLabel({ tokens: totalTokens, costUSD: hasCost ? totalCostNanos / 1e9 : null }),
-        modelBreakdown: modelBreakdownForPeriod(usage.daily),
+        modelBreakdown: modelBreakdownForPeriod(periodDays),
       }))
     }
 
@@ -1171,7 +1177,7 @@
     const creds = loadCredentials(ctx)
     if (!creds || !creds.oauth || !creds.oauth.accessToken || !creds.oauth.accessToken.trim()) {
       const lines = []
-      if (!extraAccount && appendLocalSpendLines(lines, ctx, homePath, { requireUsage: true })) {
+      if (!extraAccount && appendLocalSpendLines(lines, ctx, queryTokenUsage(ctx, homePath), { requireUsage: true })) {
         ctx.host.log.info("no OAuth credentials; showing local spend tiles")
         return { plan: null, lines: lines, warning: "Not logged in" }
       }
@@ -1384,7 +1390,13 @@
       }
     }
 
-    if (!extraAccount) appendLocalSpendLines(lines, ctx, homePath)
+    if (!extraAccount) {
+      const localUsage = queryTokenUsage(ctx, homePath)
+      appendLocalSpendLines(lines, ctx, localUsage)
+      if (localUsage.status === "incomplete") {
+        warning = "Claude token history could not be read in full. Try refreshing again."
+      }
+    }
 
     if (rateLimited) {
       const retryText = retryAfterSeconds !== null

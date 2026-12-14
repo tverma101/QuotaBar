@@ -4,11 +4,11 @@
 use crate::claude_usage_scanner::parse_iso_timestamp;
 use crate::log_usage_types::{
     DailyUsageRow, LogScanStatus, ModelDayUsage, TokenBreakdown, cap_log_files_by_mtime,
-    expand_tilde, host_query_response, local_day_key_from_offset, since_local_midnight,
+    contains_bytes, expand_tilde, host_query_response, local_day_key_from_offset, log_scan_start,
     warn_unreadable_usage_file, usage_scan_file_token, usage_scan_result_key, ScanResultCache, UsageFileCache, USAGE_FILE_CACHE_MAX_FILES,
 };
 use crate::model_pricing::{ModelPricing, default_pricing};
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
 
-/// Cap before i32 conversion. Swift uses 1e12; DailyUsageRow tokens are i32.
+/// Bound input fields before pricing an individual turn.
 const MAXIMUM_PLAUSIBLE_TOKENS: i32 = 1_000_000_000;
 const COST_TICKS_PER_USD: f64 = 10_000_000_000.0;
 
@@ -44,12 +44,11 @@ pub fn query_daily_since(
     since_compact: &str,
     home_path: Option<&str>,
 ) -> (LogScanStatus, Vec<DailyUsageRow>) {
-    let since = parse_since(since_compact);
-    let rows = scan(days_back_from_since(since), home_path, default_pricing()).unwrap_or_default();
-    if rows.is_empty() {
-        (LogScanStatus::NoData, vec![])
-    } else {
-        (LogScanStatus::Ok, rows)
+    let since = log_scan_start(since_compact);
+    match scan(since, home_path, default_pricing()) {
+        Ok(rows) if rows.is_empty() => (LogScanStatus::NoData, rows),
+        Ok(rows) => (LogScanStatus::Ok, rows),
+        Err(()) => (LogScanStatus::Incomplete, vec![]),
     }
 }
 
@@ -61,36 +60,14 @@ pub fn query_daily_host_json(opts_json: &str) -> String {
     host_query_response(status, daily)
 }
 
-fn parse_since(since: &str) -> DateTime<Utc> {
-    let digits: String = since.chars().filter(|c| c.is_ascii_digit()).collect();
-    if digits.len() >= 8 {
-        if let (Ok(y), Ok(m), Ok(d)) = (
-            digits[0..4].parse::<i32>(),
-            digits[4..6].parse::<u32>(),
-            digits[6..8].parse::<u32>(),
-        ) {
-            if let Some(date) = NaiveDate::from_ymd_opt(y, m, d) {
-                return date.and_hms_opt(0, 0, 0).expect("midnight").and_utc();
-            }
-        }
-    }
-    since_local_midnight(30)
-}
-
-fn days_back_from_since(since: DateTime<Utc>) -> i32 {
-    let now = Utc::now();
-    ((now.date_naive() - since.date_naive()).num_days().max(0) + 1) as i32
-}
-
 fn scan(
-    days_back: i32,
+    since: DateTime<Utc>,
     home_path: Option<&str>,
     pricing: &ModelPricing,
-) -> Option<Vec<DailyUsageRow>> {
-    let since = since_local_midnight(days_back);
-    let files = session_files(&grok_home(home_path), since);
+) -> Result<Vec<DailyUsageRow>, ()> {
+    let files = session_files(&grok_home(home_path), since)?;
     if files.is_empty() {
-        return None;
+        return Ok(vec![]);
     }
     let result_key = usage_scan_result_key(
         since,
@@ -100,10 +77,11 @@ fn scan(
         }),
     );
     if let Some(rows) = ScanResultCache::lookup(&SCAN_RESULT_CACHE, &result_key) {
-        return Some(rows);
+        return Ok(rows);
     }
     let mut cached_entry_files = Vec::new();
-    if let Ok(mut guard) = FILE_CACHE.lock() {
+    {
+        let mut guard = FILE_CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let cache = guard.get_or_insert_with(|| {
             UsageFileCache::with_heap_bytes(|entry| {
                 entry.model.capacity()
@@ -113,9 +91,12 @@ fn scan(
         let mut scanned_paths = HashSet::new();
         for file in &files {
             scanned_paths.insert(file.path.to_string_lossy().to_string());
-            let file_entries = cache.get_or_parse(&file.path, file.size, file.mtime, || {
-                parse_file(&file.path)
-            });
+            let file_entries = cache.try_get_or_parse(&file.path, file.size, file.mtime, || {
+                parse_file(&file.path).map_err(|err| {
+                    warn_unreadable_usage_file(&file.path);
+                    log::debug!("Grok ledger scan incomplete: {}", err.kind());
+                })
+            })?;
             cached_entry_files.push(file_entries);
         }
         cache.finish_scan(
@@ -124,12 +105,25 @@ fn scan(
             USAGE_FILE_CACHE_MAX_FILES,
         );
     }
+    let max_timestamp = Utc::now() + chrono::Duration::seconds(
+        quotabar_engine::scan::FUTURE_TOLERANCE_SECONDS as i64,
+    );
+    let mut found_future_turn = false;
     let entries = cached_entry_files
         .iter()
-        .flat_map(|entries| entries.iter().filter(|entry| entry.timestamp >= since));
+        .flat_map(|entries| entries.iter().filter(|entry| entry.timestamp >= since))
+        .filter(|entry| {
+            let future = entry.timestamp > max_timestamp;
+            found_future_turn |= future;
+            !future
+        });
     let rows = aggregate(dedup(entries), pricing);
+    if found_future_turn {
+        log::warn!("Grok CLI history contains a completed turn more than five minutes ahead of the clock");
+        return Err(());
+    }
     ScanResultCache::store(&SCAN_RESULT_CACHE, result_key, &rows);
-    Some(rows)
+    Ok(rows)
 }
 
 fn grok_home(home_path: Option<&str>) -> PathBuf {
@@ -145,54 +139,69 @@ fn grok_home(home_path: Option<&str>) -> PathBuf {
         .join(".grok")
 }
 
-fn session_files(home: &Path, since: DateTime<Utc>) -> Vec<DiscoveredFile> {
+fn session_files(home: &Path, since: DateTime<Utc>) -> Result<Vec<DiscoveredFile>, ()> {
+    let root = home.join("sessions");
+    let entries = match fs::read_dir(&root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(_) => {
+            warn_unreadable_usage_file(&root);
+            return Err(());
+        }
+    };
+    let mut candidates = Vec::new();
+    collect_updates(entries, &mut candidates).inspect_err(|_| warn_unreadable_usage_file(&root))
+        .map_err(|_| ())?;
     let mut files = Vec::new();
-    collect_updates(&home.join("sessions"), &mut files);
-    files.retain(|file| !file_mtime_before(&file.mtime, since) && is_coordinator_session(&file.path));
-    cap_log_files_by_mtime(&mut files, |f| f.mtime, |f| f.size);
-    files.sort_by(|a, b| a.path.cmp(&b.path));
-    files
-}
-
-fn collect_updates(dir: &Path, out: &mut Vec<DiscoveredFile>) {
-    let Ok(rd) = fs::read_dir(dir) else { return };
-    for entry in rd.flatten() {
-        let Ok(kind) = entry.file_type() else { continue };
-        if kind.is_dir() {
-            collect_updates(&entry.path(), out);
-        } else if kind.is_file() && entry.file_name() == "updates.jsonl" {
-            if let Ok(meta) = entry.metadata() {
-                out.push(DiscoveredFile {
-                    path: entry.path(),
-                    size: meta.len(),
-                    mtime: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-                });
-            }
+    for file in candidates {
+        if !file_mtime_before(&file.mtime, since) && is_coordinator_session(&file.path)? {
+            files.push(file);
         }
     }
+    cap_log_files_by_mtime(&mut files, |f| f.mtime, |f| f.size);
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(files)
 }
 
-fn is_coordinator_session(updates: &Path) -> bool {
+fn collect_updates(entries: fs::ReadDir, out: &mut Vec<DiscoveredFile>) -> std::io::Result<()> {
+    for entry in entries {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            collect_updates(fs::read_dir(entry.path())?, out)?;
+        } else if kind.is_file() && entry.file_name() == "updates.jsonl" {
+            let meta = entry.metadata()?;
+            out.push(DiscoveredFile {
+                path: entry.path(),
+                size: meta.len(),
+                mtime: meta.modified()?,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn is_coordinator_session(updates: &Path) -> Result<bool, ()> {
     let summary = updates.with_file_name("summary.json");
     let body = match fs::read_to_string(&summary) {
         Ok(body) => body,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return true,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(true),
         Err(_) => {
             warn_unreadable_usage_file(&summary);
-            return false;
+            return Err(());
         }
     };
     if let Ok(Value::Object(summary_fields)) = serde_json::from_str::<Value>(&body) {
         match summary_fields.get("session_kind") {
-            None => return true,
+            None => return Ok(true),
             Some(Value::String(kind)) => {
-                return !kind.trim().to_ascii_lowercase().starts_with("subagent");
+                return Ok(!kind.trim().to_ascii_lowercase().starts_with("subagent"));
             }
             _ => {}
         }
     }
     warn_unreadable_usage_file(&summary);
-    false
+    Err(())
 }
 
 fn file_mtime_before(mtime: &SystemTime, since: DateTime<Utc>) -> bool {
@@ -205,46 +214,46 @@ fn file_mtime_before(mtime: &SystemTime, since: DateTime<Utc>) -> bool {
     file_dt < since
 }
 
-fn parse_file(path: &Path) -> Vec<Entry> {
-    let reader = match fs::File::open(path) {
-        Ok(file) => Some(BufReader::new(file)),
-        Err(_) => {
-            warn_unreadable_usage_file(path);
-            None
+fn parse_file(path: &Path) -> std::io::Result<Vec<Entry>> {
+    let mut reader = BufReader::new(fs::File::open(path)?);
+    let mut entries = Vec::new();
+    let mut line = Vec::new();
+    while reader.read_until(b'\n', &mut line)? != 0 {
+        if contains_bytes(&line, b"turn_completed") {
+            let value: Value = serde_json::from_slice(&line).map_err(|_| {
+                std::io::Error::new(std::io::ErrorKind::InvalidData, "malformed Grok completed turn")
+            })?;
+            let parsed = parse_completed_turn(&value).ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::InvalidData, "unreadable Grok accounting fields")
+            })?;
+            entries.extend(parsed);
         }
-    };
-    reader
-        .into_iter()
-        .flat_map(|reader| reader.split(b'\n').map_while(Result::ok))
-        .filter_map(|line| {
-            let text = std::str::from_utf8(&line).ok()?;
-            if !text.contains("turn_completed") {
-                return None;
-            }
-            serde_json::from_str::<Value>(text).ok()
-        })
-        .flat_map(|value| parse_completed_turn(&value))
-        .collect()
+        line.clear();
+    }
+    Ok(entries)
 }
 
-fn parse_completed_turn(object: &Value) -> Vec<Entry> {
+fn parse_completed_turn(object: &Value) -> Option<Vec<Entry>> {
     let params = object.get("params");
     let update = params
         .and_then(|p| p.get("update"))
         .or_else(|| object.get("update"));
-    let Some(update) = update else { return vec![] };
+    let Some(update) = update else { return Some(vec![]) };
     if update.get("sessionUpdate").and_then(|s| s.as_str()) != Some("turn_completed") {
-        return vec![];
+        return Some(vec![]);
     }
-    let Some(usage) = update.get("usage") else {
-        return vec![];
+    let Some(usage) = update.get("usage").filter(|v| !v.is_null()) else {
+        return Some(vec![]);
     };
-    let Some(model_usage) = usage.get("modelUsage").and_then(|m| m.as_object()) else {
-        return vec![];
+    let usage = usage.as_object()?;
+    let Some(model_usage) = usage.get("modelUsage").filter(|v| !v.is_null()) else {
+        return Some(vec![]);
     };
-    let Some(timestamp) = timestamp_in(object, params) else {
-        return vec![];
-    };
+    let model_usage = model_usage.as_object()?;
+    if model_usage.is_empty() {
+        return Some(vec![]);
+    }
+    let timestamp = timestamp_in(object, params)?;
     let event_id = params
         .and_then(|p| p.get("_meta"))
         .or_else(|| object.get("_meta"))
@@ -253,28 +262,23 @@ fn parse_completed_turn(object: &Value) -> Vec<Entry> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
-    let top_level_ticks = json_number(usage.get("costUsdTicks"));
+    let top_level_ticks = cost_ticks(usage.get("costUsdTicks"))?;
     let model_count = model_usage.len();
     let mut entries = Vec::new();
     for (raw_model, raw_usage) in model_usage {
         let model = raw_model.trim();
-        let Some(values) = raw_usage.as_object() else {
-            continue;
-        };
-        let Some(input_value) = json_number(values.get("inputTokens")) else {
-            continue;
-        };
-        if model.is_empty() || input_value < 0.0 {
-            continue;
+        if model.is_empty() {
+            return None;
         }
-        let input = bounded_token_count(Some(input_value));
+        let values = raw_usage.as_object()?;
+        let input = bounded_token_count(values.get("inputTokens"), None)?;
         let cache_read =
-            bounded_token_count(json_number(values.get("cachedReadTokens"))).min(input);
-        let cache_write = bounded_token_count(json_number(values.get("cacheCreationTokens")))
+            bounded_token_count(values.get("cachedReadTokens"), Some(0.0))?.min(input);
+        let cache_write = bounded_token_count(values.get("cacheCreationTokens"), Some(0.0))?
             .min(input.saturating_sub(cache_read));
-        let output = bounded_token_count(json_number(values.get("outputTokens")));
-        let ticks = json_number(values.get("costUsdTicks"))
-            .or_else(|| (model_count == 1).then_some(top_level_ticks).flatten());
+        let output = bounded_token_count(values.get("outputTokens"), Some(0.0))?;
+        let ticks = cost_ticks(values.get("costUsdTicks"))?
+            .or(if model_count == 1 { top_level_ticks } else { None });
         entries.push(Entry {
             event_id: event_id.clone(),
             timestamp,
@@ -287,26 +291,33 @@ fn parse_completed_turn(object: &Value) -> Vec<Entry> {
                 output,
                 is_fast: false,
             },
-            carried_cost: ticks.and_then(|t| (t >= 0.0).then_some(t / COST_TICKS_PER_USD)),
+            carried_cost: ticks.map(|t| t / COST_TICKS_PER_USD),
         });
     }
-    entries
+    Some(entries)
 }
 
-fn bounded_token_count(value: Option<f64>) -> i32 {
-    match value {
-        Some(n) if n > f64::from(MAXIMUM_PLAUSIBLE_TOKENS) => MAXIMUM_PLAUSIBLE_TOKENS,
-        Some(n) if n > 0.0 => n as i32,
-        _ => 0,
+fn bounded_token_count(value: Option<&Value>, default: Option<f64>) -> Option<i32> {
+    let number = match value.filter(|v| !v.is_null()) {
+        Some(v) => json_number(Some(v)),
+        None => default,
+    }?;
+    (number >= 0.0 && number.fract() == 0.0)
+        .then(|| number.min(f64::from(MAXIMUM_PLAUSIBLE_TOKENS)) as i32)
+}
+
+fn cost_ticks(value: Option<&Value>) -> Option<Option<f64>> {
+    match value.filter(|v| !v.is_null()) {
+        Some(v) => json_number(Some(v)).filter(|n| *n >= 0.0).map(Some),
+        None => Some(None),
     }
 }
 
 fn json_number(v: Option<&Value>) -> Option<f64> {
     let v = v?;
     v.as_f64()
-        .or_else(|| v.as_i64().map(|i| i as f64))
-        .or_else(|| v.as_u64().map(|i| i as f64))
         .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+        .filter(|n| n.is_finite())
 }
 
 fn timestamp_in(object: &Value, params: Option<&Value>) -> Option<DateTime<Utc>> {
@@ -337,13 +348,13 @@ fn dedup<'a>(entries: impl Iterator<Item = &'a Entry>) -> impl Iterator<Item = &
 }
 
 struct DayAcc {
-    tokens: i32,
+    tokens: i64,
     cost: Option<f64>,
-    input: i32,
-    output: i32,
-    cache_create: i32,
-    cache_read: i32,
-    models: BTreeMap<String, (i32, Option<f64>)>,
+    input: i64,
+    output: i64,
+    cache_create: i64,
+    cache_read: i64,
+    models: BTreeMap<String, (i64, Option<f64>)>,
 }
 
 fn aggregate<'a>(
@@ -356,7 +367,7 @@ fn aggregate<'a>(
             .carried_cost
             .or_else(|| pricing.estimated_cost_dollars_at(&entry.model, &entry.tokens, entry.timestamp));
 
-        let total = entry.tokens.total_tokens();
+        let total = i64::from(entry.tokens.total_tokens());
         let acc = days
             .entry(local_day_key_from_offset(&entry.timestamp))
             .or_insert(DayAcc {
@@ -369,10 +380,10 @@ fn aggregate<'a>(
                 models: BTreeMap::new(),
             });
         acc.tokens = acc.tokens.saturating_add(total);
-        acc.input = acc.input.saturating_add(entry.tokens.input);
-        acc.output = acc.output.saturating_add(entry.tokens.output);
-        acc.cache_create = acc.cache_create.saturating_add(entry.tokens.cache_write5m);
-        acc.cache_read = acc.cache_read.saturating_add(entry.tokens.cache_read);
+        acc.input = acc.input.saturating_add(i64::from(entry.tokens.input));
+        acc.output = acc.output.saturating_add(i64::from(entry.tokens.output));
+        acc.cache_create = acc.cache_create.saturating_add(i64::from(entry.tokens.cache_write5m));
+        acc.cache_read = acc.cache_read.saturating_add(i64::from(entry.tokens.cache_read));
         let m = acc.models.entry(entry.model.clone()).or_insert((0, None));
         m.0 = m.0.saturating_add(total);
         if let Some(cost) = cost {
@@ -415,6 +426,8 @@ fn aggregate<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::log_usage_types::local_day_start;
+    use chrono::{Days, Local, NaiveDate};
 
     fn turn(
         model: &str,
@@ -451,7 +464,7 @@ mod tests {
             50_000.0,
             2_357_158_800.0,
             Some("turn-1"),
-        ))[0];
+        )).unwrap()[0];
         assert_eq!(e.tokens.input, 300_000);
         assert_eq!(e.tokens.cache_read, 700_000);
         assert_eq!(e.tokens.output, 50_000);
@@ -461,7 +474,7 @@ mod tests {
 
     #[test]
     fn clamps_implausible_token_counts() {
-        let e = &parse_completed_turn(&turn("grok-4.6-build", 1e20, 1e20, 1e20, 0.0, None))[0];
+        let e = &parse_completed_turn(&turn("grok-4.6-build", 1e20, 1e20, 1e20, 0.0, None)).unwrap()[0];
         assert_eq!(e.tokens.cache_read, MAXIMUM_PLAUSIBLE_TOKENS);
         assert_eq!(e.tokens.output, MAXIMUM_PLAUSIBLE_TOKENS);
         assert_eq!(e.tokens.input, 0);
@@ -472,8 +485,8 @@ mod tests {
     fn dedups_by_event_id_and_model() {
         let a = turn("grok-build", 1000.0, 0.0, 0.0, 0.0, Some("dup"));
         let b = turn("grok-other", 200.0, 0.0, 0.0, 0.0, Some("dup"));
-        let first = parse_completed_turn(&a);
-        let second = parse_completed_turn(&b);
+        let first = parse_completed_turn(&a).unwrap();
+        let second = parse_completed_turn(&b).unwrap();
         assert_eq!(dedup(first.iter().chain(first.iter())).count(), 1);
         assert_eq!(dedup(first.iter().chain(second.iter())).count(), 2);
     }
@@ -487,11 +500,93 @@ mod tests {
                 "usage": { "modelUsage": { "unknown-grok-fixture-model": { "inputTokens": 100 } } }
             } }
         });
-        let entries = parse_completed_turn(&value);
+        let entries = parse_completed_turn(&value).unwrap();
         let rows = aggregate(entries.iter(), default_pricing());
         assert_eq!(rows[0].total_tokens, 100);
         assert_eq!(rows[0].total_cost, None);
         assert_eq!(rows[0].models["unknown-grok-fixture-model"].total_cost, None);
+    }
+
+    #[test]
+    fn daily_and_model_totals_keep_more_than_two_billion_tokens() {
+        let entries: Vec<_> = (0..3)
+            .flat_map(|_| parse_completed_turn(&turn("grok-4.6-build", 800_000_000.0, 0.0, 1.0, 0.0, None)).unwrap())
+            .collect();
+        let rows = aggregate(entries.iter(), default_pricing());
+        assert_eq!(rows[0].total_tokens, 2_400_000_003);
+        assert_eq!(rows[0].input_tokens, 2_400_000_000);
+        assert_eq!(rows[0].models["grok-4.6-build"].total_tokens, 2_400_000_003);
+    }
+
+    #[test]
+    fn malformed_completed_record_holds_the_fold_until_repaired() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let session = tmp.path().join("sessions/conversation");
+        fs::create_dir_all(&session).unwrap();
+        let path = session.join("updates.jsonl");
+        let first = turn("grok-4.6-build", 100.0, 0.0, 10.0, 0.0, Some("one"));
+        let second = turn("grok-4.6-build", 200.0, 0.0, 20.0, 0.0, Some("two"));
+        let opts = serde_json::json!({"since": "20260609", "homePath": tmp.path()}).to_string();
+        let query = || serde_json::from_str::<Value>(&query_daily_host_json(&opts)).unwrap();
+
+        fs::write(&path, format!("{first}\n{{\"sessionUpdate\":\"turn_completed\"\n{second}\n")).unwrap();
+        let partial = query();
+        assert_eq!(partial["status"], "incomplete");
+        assert_eq!(partial["data"]["daily"], serde_json::json!([]));
+
+        fs::write(&path, format!("{first}\n{second}\n")).unwrap();
+        let repaired = query();
+        assert_eq!(repaired["status"], "ok");
+        assert_eq!(repaired["data"]["daily"][0]["totalTokens"], 330);
+    }
+
+    #[test]
+    fn completed_record_with_unreadable_accounting_holds_the_previous_fold() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let session = tmp.path().join("sessions/conversation");
+        fs::create_dir_all(&session).unwrap();
+        let path = session.join("updates.jsonl");
+        let first = turn("grok-4.6-build", 100.0, 0.0, 10.0, 0.0, Some("one"));
+        let second = turn("grok-4.6-build", 200.0, 0.0, 20.0, 0.0, Some("two"));
+        let mut unreadable = second.clone();
+        unreadable["params"]["update"]["usage"]["modelUsage"]["grok-4.6-build"]["outputTokens"] =
+            serde_json::json!("pending");
+        let opts = serde_json::json!({"since": "20260609", "homePath": tmp.path()}).to_string();
+        let query = || serde_json::from_str::<Value>(&query_daily_host_json(&opts)).unwrap();
+
+        fs::write(&path, format!("{first}\n{unreadable}\n")).unwrap();
+        assert_eq!(query()["status"], "incomplete");
+        fs::write(&path, format!("{first}\n{second}\n")).unwrap();
+        assert_eq!(query()["data"]["daily"][0]["totalTokens"], 330);
+    }
+
+    #[test]
+    fn future_dated_turn_waits_for_a_corrected_clock() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let session = tmp.path().join("sessions/conversation");
+        fs::create_dir_all(&session).unwrap();
+        let path = session.join("updates.jsonl");
+        let opts = serde_json::json!({"since": "20260601", "homePath": tmp.path()}).to_string();
+        let query = || serde_json::from_str::<Value>(&query_daily_host_json(&opts)).unwrap();
+        let mut row = turn("grok-build", 100.0, 0.0, 10.0, 0.0, Some("skewed-clock"));
+        row["timestamp"] = serde_json::json!((Utc::now() + chrono::Duration::minutes(10)).to_rfc3339());
+        fs::write(&path, row.to_string()).unwrap();
+        assert_eq!(query()["status"], "incomplete");
+
+        row["timestamp"] = serde_json::json!((Utc::now() - chrono::Duration::minutes(1)).to_rfc3339());
+        fs::write(&path, row.to_string()).unwrap();
+        assert_eq!(query()["data"]["daily"][0]["totalTokens"], 110);
+    }
+
+    #[test]
+    fn unreadable_session_root_is_incomplete_and_missing_root_is_empty() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let opts = serde_json::json!({"since": "20260601", "homePath": tmp.path()}).to_string();
+        let query = || serde_json::from_str::<Value>(&query_daily_host_json(&opts)).unwrap();
+        assert_eq!(query()["status"], "no_data");
+
+        fs::write(tmp.path().join("sessions"), b"replacement left by a sync conflict").unwrap();
+        assert_eq!(query()["status"], "incomplete");
     }
 
     #[test]
@@ -517,7 +612,7 @@ mod tests {
             .unwrap();
         }
 
-        let files = session_files(tmp.path(), Utc::now() - chrono::Duration::hours(1));
+        let files = session_files(tmp.path(), Utc::now() - chrono::Duration::hours(1)).unwrap();
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].path, ledger);
     }
@@ -544,10 +639,36 @@ mod tests {
                 fs::write(dir.join("summary.json"), s).unwrap();
             }
         }
-        let rows = scan(1, Some(&tmp.path().to_string_lossy()), default_pricing()).unwrap();
+        let first_day = Local::now().date_naive() - Days::new(1);
+        let scan = || scan(local_day_start(first_day), Some(&tmp.path().to_string_lossy()), default_pricing());
+        assert!(scan().is_err(), "a partial summary must not publish an undercounted day");
+        fs::write(sessions.join("bad/summary.json"), r#"{"session_kind":"coordinator"}"#).unwrap();
+        let rows = scan().unwrap();
         assert_eq!(
-            rows[0].total_tokens, 200,
-            "coordinator and legacy only"
+            rows[0].total_tokens, 300,
+            "both coordinators and the legacy ledger, without subagents"
         );
+    }
+
+    #[test]
+    fn requested_day_excludes_the_previous_local_evening() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let session = tmp.path().join("sessions/coordinator");
+        fs::create_dir_all(&session).unwrap();
+        let requested = NaiveDate::from_ymd_opt(2026, 7, 16).unwrap();
+        let row = |day: NaiveDate, hour, tokens| {
+            let timestamp = day.and_hms_opt(hour, 30, 0).unwrap()
+                .and_local_timezone(Local).earliest().unwrap().to_rfc3339();
+            let mut value = turn("grok-build", tokens, 0.0, 0.0, 1.0, None);
+            value["timestamp"] = serde_json::json!(timestamp);
+            value.to_string()
+        };
+        fs::write(session.join("updates.jsonl"), format!("{}\n{}\n",
+            row(requested - Days::new(1), 23, 100.0), row(requested, 0, 200.0))).unwrap();
+
+        let (_, rows) = query_daily_since("20260716", Some(&tmp.path().to_string_lossy()));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].date, "2026-07-16");
+        assert_eq!(rows[0].total_tokens, 200);
     }
 }

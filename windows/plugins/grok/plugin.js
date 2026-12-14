@@ -324,8 +324,10 @@
       if (native && native.status === "ok" && native.data && Array.isArray(native.data.daily)) {
         return native
       }
+      if (native && native.status === "incomplete") return native
     } catch (e) {
       ctx.host.log.warn("grokLogs scan failed: " + String(e))
+      return { status: "incomplete", data: { daily: [] } }
     }
     return { status: "no_data", data: { daily: [] } }
   }
@@ -582,6 +584,9 @@
 
   function probe(ctx) {
     const usageResult = queryGrokLogs(ctx)
+    const historyWarning = usageResult.status === "incomplete"
+      ? "Grok history couldn't be read in full. Try refreshing again."
+      : undefined
     const authResult = tryLoadAuth(ctx)
     if (!authResult.ok) {
       if (dailyHasUsage(usageResult.data && usageResult.data.daily)) {
@@ -589,7 +594,7 @@
         appendSpendLines(lines, ctx, usageResult)
         return { plan: null, lines }
       }
-      throw authResult.error
+      throw historyWarning || authResult.error
     }
 
     const auth = authResult.auth
@@ -608,7 +613,7 @@
       return {
         plan: fetchPlanName(ctx, auth.token),
         lines,
-        warning: "Team accounts have no personal quota. Spend below is still from your Grok logs.",
+        warning: historyWarning || "Team accounts have no personal quota. Spend below is still from your Grok logs.",
       }
     }
 
@@ -646,7 +651,7 @@
     }))
     appendSpendLines(lines, ctx, usageResult)
 
-    return { plan: fetchPlanName(ctx, auth.token), lines }
+    return { plan: fetchPlanName(ctx, auth.token), lines, warning: historyWarning }
   }
 
   globalThis.__openusage_plugin = { id: "grok", probe }

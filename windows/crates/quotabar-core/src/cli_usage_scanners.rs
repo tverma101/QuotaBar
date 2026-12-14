@@ -517,28 +517,24 @@ fn aggregate_entries<'a>(
         .rev()
         .map(|(day_date, day)| {
             let date = day_date.format("%Y-%m-%d").to_string();
-            let input_tokens = bounded_token_count(day.input);
-            let output_tokens = bounded_token_count(day.output);
-            let cache_creation_tokens = bounded_token_count(day.cache_write);
-            let cache_read_tokens = bounded_token_count(day.cache_read);
-            let total_tokens = bounded_token_count(
-                day.input + day.output + day.cache_write + day.cache_read,
-            );
+            let input_tokens = day.input;
+            let output_tokens = day.output;
+            let cache_creation_tokens = day.cache_write;
+            let cache_read_tokens = day.cache_read;
+            let total_tokens = day.input + day.output + day.cache_write + day.cache_read;
             let total_cost = day.has_cost.then_some(day.cost);
             let models = day
                 .models
                 .into_iter()
                 .map(|(name, m)| {
-                    let mt = bounded_token_count(
-                        m.input + m.output + m.cache_write + m.cache_read,
-                    );
+                    let mt = m.input + m.output + m.cache_write + m.cache_read;
                     (
                         name,
                         ModelDayUsage {
-                            input_tokens: bounded_token_count(m.input),
-                            output_tokens: bounded_token_count(m.output),
-                            cache_creation_tokens: bounded_token_count(m.cache_write),
-                            cache_read_tokens: bounded_token_count(m.cache_read),
+                            input_tokens: m.input,
+                            output_tokens: m.output,
+                            cache_creation_tokens: m.cache_write,
+                            cache_read_tokens: m.cache_read,
                             total_tokens: mt,
                             total_cost: m.has_cost.then_some(m.cost),
                         },
@@ -1886,8 +1882,8 @@ mod tests {
         );
         assert_eq!(cold_rows.len(), warm_rows.len());
         assert_eq!(
-            cold_rows.iter().map(|row| row.total_tokens).sum::<i32>(),
-            warm_rows.iter().map(|row| row.total_tokens).sum::<i32>()
+            cold_rows.iter().map(|row| row.total_tokens).sum::<i64>(),
+            warm_rows.iter().map(|row| row.total_tokens).sum::<i64>()
         );
         let _ = fs::remove_dir_all(&dir);
     }

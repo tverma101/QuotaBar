@@ -1,6 +1,6 @@
 # Grok
 
-Tracks Grok Build credit usage from the local Grok CLI login.
+The Grok card tracks credit usage from the local Grok CLI login. The Grok Build card uses the separate desktop login.
 
 > Reverse-engineered, undocumented API. May change without notice.
 
@@ -26,7 +26,9 @@ grok login
 
 QuotaBar normally uses the local Grok CLI auth file. For an explicitly saved account, token rotation updates that account only; it does not modify the CLI login. If CLI refresh fails, run `grok login` again.
 
-The Weekly meter uses the reported billing window and is not shown for legacy monthly-only plans. Local spend counts completed coordinator turns, deduplicates replayed events, and excludes subagent ledgers from the scan budget so child usage is not charged twice or counted in place of older coordinator logs. If no price is known for a model, its tokens still count without inventing a cost.
+The Weekly meter uses the reported billing window and is not shown for legacy monthly-only plans. Local spend counts completed coordinator turns from the first requested day in the PC's time zone, deduplicates replayed events, and excludes subagent ledgers from the scan budget so child usage is not charged twice or counted in place of older coordinator logs. If no price is known for a model, its tokens still count without inventing a cost.
+If the sessions folder, a completed turn, or its session summary cannot be read, the card shows a history warning and keeps any live quota it could verify. Malformed counters in a completed turn keep the last complete history until a later scan can read them.
+Turns dated more than five minutes ahead hold the local history update until the recorded time is within range.
 
 ## Endpoint
 

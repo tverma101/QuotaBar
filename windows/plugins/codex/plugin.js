@@ -1334,6 +1334,13 @@
         const tokenUsage = tokenUsageResult.data
         const now = new Date()
         const todayKey = dayKeyFromDate(now)
+        const periodStart = new Date(now.getTime())
+        periodStart.setDate(periodStart.getDate() - 29)
+        const firstPeriodDay = dayKeyFromDate(periodStart)
+        const periodDays = tokenUsage.daily.filter((day) => {
+          const key = dayKeyFromUsageDate(day.date)
+          return key >= firstPeriodDay && key <= todayKey
+        })
         const yesterday = new Date(now.getTime())
         yesterday.setDate(yesterday.getDate() - 1)
         const yesterdayKey = dayKeyFromDate(yesterday)
@@ -1357,8 +1364,8 @@
         let totalTokens = 0
         let totalCostNanos = 0
         let hasCost = false
-        for (let i = 0; i < tokenUsage.daily.length; i++) {
-          const day = tokenUsage.daily[i]
+        for (let i = 0; i < periodDays.length; i++) {
+          const day = periodDays[i]
           const dayTokens = Number(day.totalTokens)
           if (Number.isFinite(dayTokens)) {
             totalTokens += dayTokens
@@ -1375,7 +1382,7 @@
           lines.push(ctx.line.text({
             label: "Last 30 Days",
             value: costAndTokensLabel({ tokens: totalTokens, costUSD: hasCost ? totalCostNanos / 1e9 : null }),
-            modelBreakdown: modelBreakdownForPeriod(tokenUsage.daily),
+            modelBreakdown: modelBreakdownForPeriod(periodDays),
           }))
         }
 
@@ -1388,6 +1395,9 @@
       }
 
       const result = { plan: plan, lines: lines }
+      if (tokenUsageResult.status === "incomplete") {
+        result.warning = "Codex token history could not be read in full. Try refreshing again."
+      }
       const historyIdentity = verifiedHistoryIdentity(ctx, auth.tokens, accountId, data)
       if (historyIdentity) result.verifiedHistoryIdentity = historyIdentity
       return result

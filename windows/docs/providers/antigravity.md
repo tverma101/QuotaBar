@@ -8,6 +8,7 @@
 > `~/.config/antigravity/conversations`). They never read the app/IDE or `agy` login, contact Google, or probe the
 > local language server; the plugin host blocks those calls too
 > (`crates/quotabar-core/src/google_terms.rs`). Extra accounts are not available in public builds.
+> Local history includes measured tokens even when a model has no known price.
 > Everything below describes private builds compiled with `QUOTABAR_GOOGLE_PRIVATE_ACCESS=1`.
 
 > Reverse-engineered from app bundle and language server binary. May change without notice.

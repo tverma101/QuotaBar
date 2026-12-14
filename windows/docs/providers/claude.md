@@ -1,5 +1,8 @@
 # Claude Code
 
+An unfinished local usage record can pause a token-history update. Quota meters stay available, and History keeps saved totals until a complete scan succeeds.
+The Last 30 Days tile covers today and the previous 29 local days. Earlier scanned days stay available in History.
+
 > Reverse-engineered, undocumented API. May change without notice.
 
 ## Overview

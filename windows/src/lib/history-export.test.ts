@@ -46,6 +46,22 @@ describe("history-export", () => {
     expect(csv).toContain(',"Pro"')
   })
 
+  it("marks event pricing as estimated in the daily export and summary", () => {
+    const rows: UsageDailyRow[] = [{
+      instanceId: "cursor",
+      dayKey: "2026-06-06",
+      displayName: "Grok Build",
+      totalTokens: 100,
+      inputTokens: 80,
+      outputTokens: 20,
+      costUsd: 1.25,
+      source: "cursor_events",
+      ingestedAtMs: 1,
+    }]
+    expect(buildDailyTokensCsv(rows)).toContain("cursor_events,estimated at API rates")
+    expect(buildExportSummary([], rows)).toContain("includes API-rate estimates")
+  })
+
   it("rounds long usage percent floats and quotes cells", () => {
     expect(formatUsagePercent(20.6866666666667)).toBe("20.7")
     const csv = buildQuotaHistoryCsv([
@@ -77,7 +93,7 @@ describe("history-export", () => {
         },
       ],
     )
-    expect(summary).toContain("cursor_billing")
+    expect(summary).toContain("cursor_csv")
     expect(summary).toContain("Text to Columns")
   })
 })

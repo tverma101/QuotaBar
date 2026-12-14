@@ -5,7 +5,7 @@ use aes_gcm::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use crate::provider_accounts::{self, ProviderAccountContext, ProviderCredential};
-use rquickjs::{function::Rest, Ctx, Exception, Function, Object};
+use rquickjs::{function::{Opt, Rest}, Ctx, Exception, Function, Object};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Map, Value as JsonValue};
 use sha1::Sha1;
@@ -873,7 +873,8 @@ pub(crate) fn inject_host_api_with_deadline<'js>(
         })?)?;
         host.set("devin", devin)?;
     }
-    inject_cursor_usage_export(ctx, &host, account, deadline)?;
+    let cursor_scope = matches!(base_plugin_id, "cursor" | "cursor-nightly").then_some(instance_id);
+    inject_cursor_usage_export(ctx, &host, account, cursor_scope, deadline)?;
     inject_fireworks(ctx, &host, base_plugin_id)?;
 
     probe_ctx.set("host", host)?;
@@ -2671,17 +2672,37 @@ fn inject_grok_logs<'js>(ctx: &Ctx<'js>, host: &Object<'js>, deadline: ProbeDead
     Ok(())
 }
 
+fn cursor_export_account(
+    account: Option<&ProviderAccountContext>,
+    probe_scope: Option<&str>,
+    selected_access: Option<String>,
+) -> Option<crate::cursor_usage_export::CursorExportAccount> {
+    use crate::cursor_usage_export::CursorExportAccount;
+    if let Some((scope, token)) = probe_scope.zip(selected_access) {
+        // Use the credential already accepted by this probe. Native rediscovery could read a
+        // different desktop account or miss the Keychain credential selected by the plugin.
+        return Some(CursorExportAccount {
+            instance_id: scope.to_owned(),
+            credential: ProviderCredential { access_token: Some(token), ..Default::default() },
+            store_path: None,
+        });
+    }
+    account.and_then(CursorExportAccount::from_provider_account)
+}
+
 fn inject_cursor_usage_export<'js>(
     ctx: &Ctx<'js>,
     host: &Object<'js>,
     account: Option<&ProviderAccountContext>,
+    cursor_scope: Option<&str>,
     deadline: ProbeDeadline,
 ) -> rquickjs::Result<()> {
     let export_obj = Object::new(ctx.clone())?;
     let account_for_mtd = account.cloned();
+    let mtd_scope = cursor_scope.map(str::to_owned);
     export_obj.set(
         "_queryMtdRaw",
-        Function::new(ctx.clone(), move |_ctx_inner: Ctx<'_>, opts: String| -> rquickjs::Result<String> {
+        Function::new(ctx.clone(), move |_ctx_inner: Ctx<'_>, opts: String, access: Opt<String>| -> rquickjs::Result<String> {
             if deadline.has_elapsed() {
                 return Ok(serde_json::json!({
                     "status": "error",
@@ -2689,9 +2710,7 @@ fn inject_cursor_usage_export<'js>(
                 })
                 .to_string());
             }
-            let export_account = account_for_mtd
-                .as_ref()
-                .and_then(crate::cursor_usage_export::CursorExportAccount::from_provider_account);
+            let export_account = cursor_export_account(account_for_mtd.as_ref(), mtd_scope.as_deref(), access.0);
             Ok(crate::cursor_usage_export::query_mtd_host_json_for_account(
                 &opts,
                 export_account.as_ref(),
@@ -2719,9 +2738,10 @@ fn inject_cursor_usage_export<'js>(
         })?,
     )?;
     let account_for_daily = account.cloned();
+    let daily_scope = cursor_scope.map(str::to_owned);
     export_obj.set(
         "_queryDailyRaw",
-        Function::new(ctx.clone(), move |_ctx_inner: Ctx<'_>, opts: String| -> rquickjs::Result<String> {
+        Function::new(ctx.clone(), move |_ctx_inner: Ctx<'_>, opts: String, access: Opt<String>| -> rquickjs::Result<String> {
             if deadline.has_elapsed() {
                 return Ok(serde_json::json!({
                     "status": "error",
@@ -2729,9 +2749,7 @@ fn inject_cursor_usage_export<'js>(
                 })
                 .to_string());
             }
-            let export_account = account_for_daily
-                .as_ref()
-                .and_then(crate::cursor_usage_export::CursorExportAccount::from_provider_account);
+            let export_account = cursor_export_account(account_for_daily.as_ref(), daily_scope.as_deref(), access.0);
             Ok(crate::cursor_usage_export::query_daily_billing_host_json_for_account(
                 &opts,
                 export_account.as_ref(),
@@ -2754,8 +2772,9 @@ pub fn patch_cursor_usage_export_wrapper(ctx: &rquickjs::Ctx<'_>) -> rquickjs::R
                 return JSON.stringify(o);
             }
             var rawFn = __openusage_ctx.host.cursorUsageExport._queryMtdRaw;
-            __openusage_ctx.host.cursorUsageExport.queryMtd = function(opts) {
-                var result = rawFn(cursorExportOpts(opts));
+            __openusage_ctx.host.cursorUsageExport.queryMtd = function(opts, accessToken) {
+                var request = cursorExportOpts(opts);
+                var result = typeof accessToken === "string" ? rawFn(request, accessToken) : rawFn(request);
                 try {
                     var parsed = JSON.parse(result);
                     if (parsed && typeof parsed === "object" && typeof parsed.status === "string") {
@@ -2776,8 +2795,9 @@ pub fn patch_cursor_usage_export_wrapper(ctx: &rquickjs::Ctx<'_>) -> rquickjs::R
                 return { status: "error", message: "invalid usage stats response" };
             };
             var dailyRawFn = __openusage_ctx.host.cursorUsageExport._queryDailyRaw;
-            __openusage_ctx.host.cursorUsageExport.queryDaily = function(opts) {
-                var result = dailyRawFn(cursorExportOpts(opts));
+            __openusage_ctx.host.cursorUsageExport.queryDaily = function(opts, accessToken) {
+                var request = cursorExportOpts(opts);
+                var result = typeof accessToken === "string" ? dailyRawFn(request, accessToken) : dailyRawFn(request);
                 try {
                     var parsed = JSON.parse(result);
                     if (parsed && typeof parsed === "object" && typeof parsed.status === "string") {
@@ -3628,10 +3648,10 @@ fn sqlite_query_impl(expanded: &str, sql: &str) -> Result<String, String> {
     serde_json::to_string(&arr).map_err(|e| e.to_string())
 }
 
-fn sqlite_exec_impl(expanded: &str, sql: &str) -> Result<(), String> {
+fn sqlite_exec_impl(expanded: &str, sql: &str) -> Result<u64, String> {
     let conn = Connection::open(expanded).map_err(|e| e.to_string())?;
     conn.execute_batch(sql).map_err(|e| e.to_string())?;
-    Ok(())
+    Ok(conn.changes())
 }
 
 fn inject_sqlite<'js>(ctx: &Ctx<'js>, host: &Object<'js>) -> rquickjs::Result<()> {
@@ -3659,7 +3679,7 @@ fn inject_sqlite<'js>(ctx: &Ctx<'js>, host: &Object<'js>) -> rquickjs::Result<()
         "exec",
         Function::new(
             ctx.clone(),
-            move |ctx_inner: Ctx<'_>, db_path: String, sql: String| -> rquickjs::Result<()> {
+            move |ctx_inner: Ctx<'_>, db_path: String, sql: String| -> rquickjs::Result<u64> {
                 reject_path_traversal(&ctx_inner, &db_path)?;
                 if sql.lines().any(|line| line.trim_start().starts_with('.')) {
                     return Err(Exception::throw_message(

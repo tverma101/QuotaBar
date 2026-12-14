@@ -4,6 +4,7 @@ import { isTauri } from "@tauri-apps/api/core"
 import type { UsageDailyRow } from "@/lib/usage-daily"
 import {
   computeRollingRollup,
+  rollingWindowDays,
   type WeeklyRollupResult,
 } from "@/lib/weekly-rollup"
 
@@ -21,12 +22,17 @@ export function useWeeklyRollup(persistEnabled: boolean) {
       return
     }
     try {
-      const rows = await invoke<UsageDailyRow[]>("list_usage_daily", { limit: 120 })
+      const now = new Date()
+      const { current, prior } = rollingWindowDays(30, now)
+      const rows = await invoke<UsageDailyRow[]>("list_usage_daily_window", {
+        firstDay: prior.startDay,
+        lastDay: current.endDay,
+      })
       setDailyRows(rows)
-      setRollup(computeRollingRollup(rows, 7))
-      setRollup30(computeRollingRollup(rows, 30))
+      setRollup(computeRollingRollup(rows, 7, now))
+      setRollup30(computeRollingRollup(rows, 30, now))
     } catch (e) {
-      console.error("list_usage_daily:", e)
+      console.error("list_usage_daily_window:", e)
       setDailyRows([])
       setRollup(null)
       setRollup30(null)
