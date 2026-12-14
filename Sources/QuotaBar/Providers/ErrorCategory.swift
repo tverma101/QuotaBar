@@ -140,6 +140,7 @@ extension FreebuffUsageError: CategorizedError {
         case .requestFailed(let status): ErrorCategory.http(status)
         case .quotaUnavailable: .notAvailable
         case .localHistoryUnreadable: .decoding
+        case .hostedCacheUnavailable: .other
         case .liveAccessUnavailable: .notAvailable
         }
     }

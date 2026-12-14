@@ -32,6 +32,7 @@ The pooled card flags an exhausted Weekly limit even when that account's Session
 With two or more Router account homes, each account scans the shared `~/.codex` tree for rollouts tagged with its own creator ID. Only the default login includes untagged files. This includes direct sessions that bypass Router, even when their account has no rollouts in its private folder.
 
 Registered homes are included even when login-shell environment capture is temporarily unavailable, so a cold or failed shell capture does not hide an account registered here.
+Settings and `quotabar accounts` update the same saved registrations. Concurrent changes preserve each other's additions, and removals refresh the running app's account list.
 
 If you already authenticated a custom Codex home, use **Use Existing Codex Home…** and select the directory containing its `auth.json`. The existing `OPENUSAGE_CODEX_HOMES` environment variable remains supported for scripted setups. Registered homes and environment homes are merged and normalized, while PR 92's identity checks still collapse duplicate homes for the same account and reject unattributed credentials.
 

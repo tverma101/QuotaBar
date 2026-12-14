@@ -95,7 +95,7 @@ final class FreebuffQuotaRegressionTests: XCTestCase {
         let mapped = try FreebuffUsageMapper.map(response: response([
             "balance": 633, "daily": daily, "wallet": ["balance": 368]
         ]))
-        let store = WidgetDataStore(registry: registry, providers: [], defaults: UserDefaults(suiteName: "FreebuffCard.\(UUID())")!)
+        let store = WidgetDataStore(registry: registry, providers: [], defaults: TestUserDefaults())
         store.snapshots["freebuff"] = .make(provider: provider.provider, plan: "Fixture", lines: mapped.lines,
                                           refreshedAt: TestLocalInstant.date(2026, 11, 2, 12))
         let rows = registry.descriptors(for: "freebuff")

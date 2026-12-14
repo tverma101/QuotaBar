@@ -22,16 +22,30 @@ into the Grok CLI is not required.
 
 ## Where credentials come from
 
-Just be signed into the Cursor app. QuotaBar reads Cursor's local state database for session tokens and uses Keychain as a fallback. When the database already has a usable token, optional Keychain reads are skipped, except when a free-plan account's token subject is needed to select the correct credential. Rotated Keychain tokens are saved under the current-user account and read back before legacy service-only entries. Nothing extra to install or configure.
+Sign in to the desktop app. QuotaBar reads Cursor's local state database for session tokens and uses Keychain as a fallback. A free-plan login in the database may belong to a different account from the Keychain login. Scheduled refreshes read Keychain silently. Rotated Keychain tokens are saved under the current-user account and read back before legacy service-only entries.
+The database tokens and plan are read together so a desktop account switch cannot combine details from two logins during refresh.
+
+QuotaBar uses a valid access token for normal refreshes. If the token has no account subject, QuotaBar can silently use an already-readable refresh item to keep the same history identity as access tokens rotate. Rotation can request permission when the token expires or the service rejects it.
+If macOS blocks the lookup needed to tell two accounts apart, QuotaBar shows the permission error and keeps the previously recorded history for the verified account.
 
 A newer **Refresh Now** supersedes credential reads still queued by an older refresh, so they cannot
 raise a late Keychain dialog or undo the newer action's grant.
+When macOS blocks access to the Keychain sign-in, click **Request Keychain Access** on the Grok Build
+card or in **Customize → Provider Health**. Choose **Always Allow** in the macOS dialog. If a second
+Keychain item needs access, click the button again after the first request finishes.
+
+<img src="../assets/screenshots/macos-grok-build-keychain.png" width="320" alt="Provider Health showing Request Keychain Access beside Grok Build">
 
 ## Spend history
 
 Today, Yesterday, Last 30 Days, and Usage Trend come from Cursor's usage export. QuotaBar requests its current 30-day CSV window, so Usage History can include only the rows Cursor returns in that export. Cached history is stamped with a one-way hash of the selected Cursor account subject or credential; when launch cannot verify the account, QuotaBar withholds that history. A refresh that verifies the same account can recover its cached history. QuotaBar uses exported token counts and shared model pricing to estimate cost locally. Daily estimates keep sub-cent precision as they roll up into longer periods. Only displayed amounts are rounded. Cursor may label Grok Bot work as a product (`grok-bot-*` or legacy `sand-*`) without naming its serving model. QuotaBar keeps those rows in measured token totals, folds them into one **Grok Bot** row in the model breakdown, and does not guess which model ran: their cost stays unpriced, the period's dollar figure shows a lower-bound (≥) marker, and no unknown-model warning fires because the product name is known — only the price is missing. If a future export names the actual model, that model's row is priced normally. A model row no source can price at all still raises the unknown-model warning. The separate Grok Bot quota meter is unaffected. Genuine model rows such as `grok-4.7` continue to count and price normally. Cursor's export may occasionally arrive late, so the newest figures can lag behind current activity. If any row is malformed or contains a token count above 1 quadrillion, QuotaBar withholds that refresh's spend export rather than publishing a partial subtotal. A failed download, invalid export schema, or broken CSV structure likewise leaves spend history unavailable for that refresh. Each failure is recorded in the diagnostic log without including the exported usage data.
 
 In Usage History, Reported Only uses dollar amounts supplied in the export's Cost column and leaves missing amounts blank. Local estimates remain separate.
+
+If a refresh temporarily cannot find the Grok Build login, QuotaBar hides that account's usage and keeps its saved history. Once a refresh verifies the same account, its earlier days appear again, including days outside the current CSV export.
+Switching to a different Grok Build login keeps the previous account's history separate. It reappears when a later refresh verifies that account again.
+If the history export rejects the access token, QuotaBar refreshes it and retries the export once. If the export still fails, Provider Health shows the failure while successful live quota results remain available. Queued scans retry failed history exports.
+A successful empty export still includes its column headers. A blank response is treated as a failed export.
 
 ## Enterprise and team plans
 
@@ -51,7 +65,7 @@ leaves the remaining rows unchanged.
 
 ## Under the hood
 
-The CSV reader scans UTF-8 bytes and decodes each field once. Quoted commas, embedded newlines,
+The CSV reader processes one raw row at a time and accepts a UTF-8 byte-order mark before a quoted header. Quoted commas, embedded newlines,
 escaped quotes, and Unicode text keep their original values; malformed exports still preserve the
 previous history.
 

@@ -26,11 +26,15 @@ the pointer leaves it, another breakdown takes its place, or the panel itself cl
 
 The **History** tab opens a read-only report built from the same local usage data the spend tiles show, so the two can never disagree:
 
-- The top card works like the dashboard’s spend card. Its title menu switches between **Tokens** and **Cost**, the ⓘ names the providers it covers, and the copy button copies a screenshot of it. It opens on **All Time**: every retained day, up to 10 years, dated by its earliest month ("Since Mar 2026"). **30 Days** and **90 Days** narrow it. A stacked chart shows daily usage by provider, or weekly totals across long histories. Point at a column to read its totals under the chart; click it to show that day’s or week’s provider breakdown, and click again to go back. Claude, Codex, and Grok fold up to ten years of local logs; sources with shorter scan or retention windows contribute only the history they preserve. Dollars imputed from token counts (subscription logs carry no per-message cost, so they are priced at public API rates) carry an **Est.** mark, and a total with unpriced usage shows its known subtotal as a lower bound (**≥**).
+- The top card works like the dashboard’s spend card. Its title menu switches between **Tokens** and **Cost**, the ⓘ names the providers it covers, and the copy button copies a screenshot of it. It opens on **All Time**: every retained day, up to 10 years, dated by its earliest month ("Since Mar 2026"). **30 Days** and **90 Days** narrow it. A stacked chart shows daily usage by provider, or weekly totals across long histories. Point at a column to read its totals under the chart; click it to show that day’s or week’s provider breakdown, and click again to go back. Claude, Codex, and Grok fold up to ten years of local logs. Shorter scans add to the days QuotaBar has already recorded, even after the original logs roll off. Dollars imputed from token counts (subscription logs carry no per-message cost, so they are priced at public API rates) carry an **Est.** mark, and a total with unpriced usage shows its known subtotal as a lower bound (**≥**).
 - **Today / 7 Days** summaries show recorded tokens and cost when available.
 - One section per enabled provider ranks **per-model rows** by lifetime token usage. QuotaBar keeps
   model detail as far back as the retained daily totals. Older model detail becomes available when
   the provider can scan its original logs again.
+
+When a saved dashboard metric uses an unreadable format, QuotaBar keeps the provider's readable history and refreshes its quota.
+The **All Time** summary and chart use the same retained date range through the current local day.
+When the computer changes time zones, maintenance preserves recently recorded dates from their original time zone.
 
 ## Token Speed
 

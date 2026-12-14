@@ -9,12 +9,38 @@ import XCTest
 /// cache (behavior identical to before the guard), and non-account providers are untouched.
 @MainActor
 final class WidgetDataStoreAccountCacheTests: XCTestCase {
+    func testStartupChecksAllAccountStampsWithOneSnapshotRead() {
+        let defaults = TestUserDefaults()
+        let providers = (0..<24).map { index in
+            SequenceProviderRuntime(
+                provider: Provider(id: "codex@fixture-\(index)", displayName: "Fixture", icon: .providerMark("codex")),
+                descriptors: [], snapshots: []
+            )
+        }
+        let metrics = ProviderSnapshotCacheMetrics()
+        let cache = ProviderSnapshotCache(userDefaults: defaults, metrics: metrics)
+        var identities: [String: String] = [:]
+        for (index, runtime) in providers.enumerated() {
+            let id = runtime.provider.id
+            let identity = "fixture-account-\(index)"
+            identities[id] = index == 0 ? "switched-account" : identity
+            _ = cache.store(ProviderSnapshot(providerID: id, displayName: "Fixture", lines: [
+                .progress(label: "Weekly", used: Double(index), limit: 100, format: .percent)
+            ], refreshedAt: Date()), producedByIdentityKey: identity)
+        }
+        let readsBefore = metrics.reads
+        let store = WidgetDataStore(
+            registry: WidgetRegistry.from(providers), providers: providers, cache: cache,
+            defaults: defaults, providerIdentityKeys: identities
+        )
+
+        XCTAssertNil(store.snapshots[providers[0].provider.id])
+        XCTAssertEqual(store.snapshots.count, 23)
+        XCTAssertEqual(metrics.reads - readsBefore, 2, "One read for compaction and one for the launch view")
+    }
+
     private func makeUserDefaults(_ name: String) -> UserDefaults {
-        let suiteName = "WidgetDataStoreAccountCacheTests.\(name).\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defaults.removePersistentDomain(forName: suiteName)
-        addTeardownBlock { defaults.removePersistentDomain(forName: suiteName) }
-        return defaults
+        TestUserDefaults(name)
     }
 
     private func provider(_ id: String) -> Provider {
@@ -77,7 +103,7 @@ final class WidgetDataStoreAccountCacheTests: XCTestCase {
             cache.store(previous, producedByIdentityKey: "cursor-account-A")
             var meters = snapshot("cursor", used: 60)
             meters.refreshedAt = day
-            let provider = VerifiedCursorProvider(snapshot: meters, identity: verifiedAccount)
+            let provider = IdentityReportingProvider(snapshot: meters, identity: verifiedAccount)
             let store = WidgetDataStore(
                 registry: WidgetRegistry(providers: [provider.provider], descriptors: []),
                 providers: [provider],
@@ -96,6 +122,79 @@ final class WidgetDataStoreAccountCacheTests: XCTestCase {
             XCTAssertEqual(store.snapshots["cursor"]?.usageHistory, verifiedAccount == "cursor-account-A" ? history : nil)
             XCTAssertEqual(cache.producedByIdentityKey(providerID: "cursor"), verifiedAccount)
         }
+    }
+
+    func testCursorSignInMissKeepsSavedHistoryUntilSameAccountReturns() async {
+        let day = TestLocalInstant.date(2026, 11, 28, 12)
+        let defaults = makeUserDefaults("cursor-temporary-login-miss")
+        let cache = ProviderSnapshotCache(userDefaults: defaults, storageKey: "snapshots", now: { day })
+        let history = ProviderUsageHistory(series: DailyUsageSeries(daily: [
+            DailyUsageEntry(date: "2026-11-28", totalTokens: 500, costUSD: 1)
+        ]))
+        var previous = snapshot("cursor", used: 40)
+        previous.usageHistory = history
+        cache.store(previous, producedByIdentityKey: "cursor-account-A")
+        let cursor = provider("cursor")
+        let runtime = IdentityReportingProvider(
+            snapshot: .error(provider: cursor, message: "Sign-in unavailable"),
+            identity: CursorAuthStore.unresolvedCacheIdentityPrefix + "probe"
+        )
+        let store = WidgetDataStore(
+            registry: WidgetRegistry(providers: [cursor], descriptors: []),
+            providers: [runtime], cache: cache, defaults: defaults, now: { day },
+            providerIdentityKeys: ["cursor": "cursor-account-A"]
+        )
+
+        XCTAssertEqual(store.snapshots["cursor"]?.usageHistory, history)
+        _ = await store.refresh(providerID: "cursor", force: true)
+        XCTAssertNil(store.snapshots["cursor"])
+        XCTAssertEqual(cache.producedByIdentityKey(providerID: "cursor"), "cursor-account-A")
+        XCTAssertEqual(cache.loadSnapshots(providerIDs: ["cursor"])["cursor"]?.usageHistory, history)
+
+        runtime.identity = "cursor-account-A"
+        runtime.snapshot = snapshot("cursor", used: 60)
+        _ = await store.refresh(providerID: "cursor", force: true)
+        XCTAssertEqual(store.snapshots["cursor"]?.usageHistory, history)
+        XCTAssertEqual(store.snapshots["cursor"]?.line(label: "Session"), runtime.snapshot.line(label: "Session"))
+    }
+
+    func testCursorSwitchAndRelaunchRecoversOnlyTheReturningAccountsHistory() async {
+        let now = TestLocalInstant.date(2026, 11, 28, 12)
+        let defaults = TestUserDefaults()
+        let file = URL(fileURLWithPath: defaults.suiteName).deletingLastPathComponent()
+            .appendingPathComponent("snapshots.json")
+        let cache = ProviderSnapshotCache(userDefaults: defaults, storageFile: file, now: { now })
+        let accountA = "cursor-account-A"
+        let accountB = "cursor-account-B"
+        var recorded = snapshot("cursor", used: 40)
+        recorded.usageHistory = ProviderUsageHistory(series: .init(daily: [
+            DailyUsageEntry(date: "2026-09-01", totalTokens: 500, costUSD: nil)
+        ]))
+        cache.store(recorded, producedByIdentityKey: accountA)
+        let runtime = IdentityReportingProvider(snapshot: snapshot("cursor", used: 50), identity: accountB)
+        let registry = WidgetRegistry(providers: [runtime.provider], descriptors: [])
+        let store = WidgetDataStore(
+            registry: registry, providers: [runtime], cache: cache, defaults: defaults,
+            now: { now }, providerIdentityKeys: ["cursor": accountA]
+        )
+        await ProviderRefreshContext.$scope.withValue(.panelMeters) {
+            _ = await store.refresh(providerID: "cursor", force: true)
+        }
+        XCTAssertNil(store.snapshots["cursor"]?.usageHistory, "The active account B cannot see A's history")
+
+        runtime.identity = accountA
+        runtime.snapshot = snapshot("cursor", used: 60)
+        let reopenedCache = ProviderSnapshotCache(userDefaults: defaults, storageFile: file, now: { now })
+        let reopened = WidgetDataStore(
+            registry: registry, providers: [runtime], cache: reopenedCache, defaults: defaults,
+            now: { now }, providerIdentityKeys: ["cursor": accountB]
+        )
+        await ProviderRefreshContext.$scope.withValue(.panelMeters) {
+            _ = await reopened.refresh(providerID: "cursor", force: true)
+        }
+        XCTAssertEqual(reopened.snapshots["cursor"]?.usageHistory, recorded.usageHistory)
+        XCTAssertEqual(reopened.snapshots["cursor"]?.line(label: "Session"), runtime.snapshot.line(label: "Session"))
+        XCTAssertEqual(reopenedCache.producedByIdentityKey(providerID: "cursor"), accountA)
     }
 
     /// OpenCode's Go caps belong to its credential inventory, while its local spend history belongs
@@ -141,6 +240,35 @@ final class WidgetDataStoreAccountCacheTests: XCTestCase {
         )
         XCTAssertEqual(sameAccount.snapshots["opencode"]?.plan, "Go")
         XCTAssertNotNil(sameAccount.snapshots["opencode"]?.line(label: "Session"))
+    }
+
+    func testOpenCodeRefreshKeepsHistoryWhenGoKeyRotates() async {
+        let now = TestLocalInstant.date(2026, 11, 28, 12)
+        let defaults = makeUserDefaults("opencode-key-rotation")
+        let cache = ProviderSnapshotCache(userDefaults: defaults, storageKey: "snapshots")
+        let openCode = provider("opencode")
+        let history = ProviderUsageHistory(series: DailyUsageSeries(daily: [
+            DailyUsageEntry(date: "2026-11-28", totalTokens: 700, costUSD: 2)
+        ]))
+        var previous = snapshot("opencode", used: 70)
+        previous.usageHistory = history
+        previous.lines.append(.progress(label: "Weekly", used: 80, limit: 100, format: .percent))
+        cache.store(previous, producedByIdentityKey: "opencode-key-K1")
+        let runtime = IdentityReportingProvider(
+            provider: openCode, snapshot: snapshot("opencode", used: 40), identity: "opencode-key-K2"
+        )
+        let store = WidgetDataStore(
+            registry: WidgetRegistry(providers: [openCode], descriptors: []), providers: [runtime],
+            cache: cache, defaults: defaults, now: { now }, providerIdentityKeys: ["opencode": "opencode-key-K1"]
+        )
+
+        _ = await store.refresh(providerID: "opencode", force: true)
+
+        XCTAssertEqual(store.snapshots["opencode"]?.usageHistory, history)
+        XCTAssertEqual(store.snapshots["opencode"]?.line(label: "Session"), runtime.snapshot.line(label: "Session"))
+        XCTAssertNil(store.snapshots["opencode"]?.line(label: "Weekly"))
+        XCTAssertEqual(cache.producedByIdentityKey(providerID: "opencode"), "opencode-key-K2")
+        XCTAssertEqual(cache.loadSnapshots(providerIDs: ["opencode"])["opencode"]?.usageHistory, history)
     }
 
     #if !QUOTABAR_GOOGLE_PRIVATE_ACCESS
@@ -386,13 +514,18 @@ final class WidgetDataStoreAccountCacheTests: XCTestCase {
 }
 
 @MainActor
-private final class VerifiedCursorProvider: ProviderRuntime {
-    let provider = Provider(id: "cursor", displayName: "Cursor", icon: .providerMark("cursor"))
+private final class IdentityReportingProvider: ProviderRuntime {
+    let provider: Provider
     let widgetDescriptors: [WidgetDescriptor] = []
-    let snapshot: ProviderSnapshot
-    let identity: String
+    var snapshot: ProviderSnapshot
+    var identity: String
 
-    init(snapshot: ProviderSnapshot, identity: String) {
+    init(
+        provider: Provider = Provider(id: "cursor", displayName: "Cursor", icon: .providerMark("cursor")),
+        snapshot: ProviderSnapshot,
+        identity: String
+    ) {
+        self.provider = provider
         self.snapshot = snapshot
         self.identity = identity
     }

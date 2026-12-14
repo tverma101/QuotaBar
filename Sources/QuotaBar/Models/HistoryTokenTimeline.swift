@@ -17,7 +17,7 @@ struct HistoryTokenSeries: Equatable, Sendable, Identifiable {
     var estimatedCostDays: Set<String> = []
 }
 
-enum HistoryTimelineRange: String, CaseIterable {
+enum HistoryTimelineRange: String, CaseIterable, Sendable {
     case month = "30 Days"
     case quarter = "90 Days"
     case all = "All Time"
@@ -52,8 +52,8 @@ enum HistoryTimelineMetric: String, CaseIterable, Identifiable {
     var title: String { spendMetric.title }
 }
 
-struct HistoryTokenTimeline {
-    struct Bucket: Identifiable {
+struct HistoryTokenTimeline: Sendable {
+    struct Bucket: Identifiable, Sendable {
         let date: Date
         var end: Date
         var tokensByProvider: [String: Int] = [:]
@@ -112,18 +112,27 @@ struct HistoryTokenTimeline {
     /// The whole span folded into one bucket: per-provider totals and their lower-bound flags.
     let total: Bucket
 
+    @concurrent
+    static func prepareRanges(
+        series: [HistoryTokenSeries], through now: Date, calendar: Calendar
+    ) async -> [HistoryTimelineRange: Self]? {
+        var timelines: [HistoryTimelineRange: Self] = [:]
+        for range in HistoryTimelineRange.allCases {
+            guard !Task.isCancelled else { return nil }
+            timelines[range] = Self(series: series, through: now, range: range, calendar: calendar)
+        }
+        return Task.isCancelled ? nil : timelines
+    }
+
     init(series: [HistoryTokenSeries], through now: Date, range: HistoryTimelineRange, calendar: Calendar) {
+        let calendar = UsageHistoryWindow.gregorianCalendar(for: calendar)
         let today = calendar.startOfDay(for: now)
         let todayKey = DailyUsageAccumulator.dayKey(from: today, calendar: calendar)
         let firstKey = series.lazy
             .flatMap { Array($0.tokensByDay.keys) + Array($0.costByDay.keys) }
             .filter { $0 <= todayKey }
             .min()
-        let first = firstKey.flatMap { key -> Date? in
-            let parts = key.split(separator: "-").compactMap { Int($0) }
-            guard parts.count == 3 else { return nil }
-            return calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))
-        } ?? today
+        let first = firstKey.flatMap { UsageHistoryWindow.date(forDayKey: $0, calendar: calendar) } ?? today
         let start = range.days.flatMap { calendar.date(byAdding: .day, value: 1 - $0, to: today) } ?? first
         let length = calendar.dateComponents([.day], from: start, to: today).day ?? 0
         // Weekly columns only for All Time, once it reaches 90 days (inclusive). The fixed ranges stay
@@ -211,9 +220,18 @@ struct HistoryTokenTimeline {
 
     /// The bucket whose column is under `date`, clamped to the first or last column outside them.
     func bucket(at date: Date, calendar: Calendar) -> Bucket? {
-        guard let first = buckets.first, let last = buckets.last else { return nil }
-        if date < columnStart(of: first, calendar: calendar) { return first }
-        return buckets.first { date < columnEnd(of: $0, calendar: calendar) } ?? last
+        guard !buckets.isEmpty else { return nil }
+        var lower = 0
+        var upper = buckets.count - 1
+        while lower < upper {
+            let middle = lower + (upper - lower) / 2
+            if date < columnEnd(of: buckets[middle], calendar: calendar) {
+                upper = middle
+            } else {
+                lower = middle + 1
+            }
+        }
+        return buckets[lower]
     }
 
     static func dayLabel(_ date: Date, calendar: Calendar) -> String {

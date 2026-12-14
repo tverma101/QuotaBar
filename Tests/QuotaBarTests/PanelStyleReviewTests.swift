@@ -77,7 +77,7 @@ final class PanelStyleReviewTests: XCTestCase {
     }
 
     func testEveryPanelStyleRenders() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "quotabar.review.\(UUID().uuidString)"))
+        let defaults = TestUserDefaults()
         let dir = ProcessInfo.processInfo.environment["QUOTABAR_REVIEW_IMAGE_DIR"]
         for (suffix, appearanceName, scheme) in [("light", NSAppearance.Name.aqua, ColorScheme.light),
                                                  ("dark", NSAppearance.Name.darkAqua, ColorScheme.dark)] {

@@ -70,11 +70,15 @@ impl CancelToken {
         if self.is_stopped() {
             return true;
         }
-        let waited = crate::cpu_budget::checkpoint(self.background, || self.is_stopped());
+        let waited = self.checkpoint();
         !waited.is_zero() && self.is_stopped()
     }
 
-    fn is_stopped(&self) -> bool {
+    pub(crate) fn checkpoint(&self) -> std::time::Duration {
+        crate::cpu_budget::checkpoint(self.background, || self.is_stopped())
+    }
+
+    pub(crate) fn is_stopped(&self) -> bool {
         self.cancelled.load(Ordering::Relaxed)
             || self
                 .deadline

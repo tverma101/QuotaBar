@@ -117,7 +117,8 @@ actor FreebuffHostedUsageScanner {
     }
     private struct Pending {
         var id: UUID
-        var key: String
+        var initial: Cache
+        var fileStamp: String?
         var task: Task<Fetched, Error>
     }
 
@@ -138,9 +139,9 @@ actor FreebuffHostedUsageScanner {
     init(cacheURL: URL? = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/QuotaBar/freebuff-hosted-usage-v1.json")) {
         self.cacheURL = cacheURL
+        cacheFileStamp = Self.fileStamp(cacheURL)
         do { cache = try Self.loadCache(cacheURL) }
         catch { Self.logCacheReadFailure() }
-        cacheFileStamp = Self.fileStamp(cacheURL)
     }
 
     private static func fileStamp(_ url: URL?) -> String? {
@@ -149,13 +150,14 @@ actor FreebuffHostedUsageScanner {
         else { return nil }
         let size = (attributes[.size] as? NSNumber)?.int64Value ?? 0
         let modified = (attributes[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
-        return "\(size)|\(modified)"
+        let inode = (attributes[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
+        return "\(inode)|\(size)|\(modified)"
     }
 
     /// Pick up a write from another process before merging or publishing receipts.
     private func reloadIfChangedOnDisk() {
         let stamp = Self.fileStamp(cacheURL)
-        guard stamp != cacheFileStamp else { return }
+        guard stamp != cacheFileStamp || (stamp != nil && cache == nil) else { return }
         cacheFileStamp = stamp
         guard let url = cacheURL, FileManager.default.fileExists(atPath: url.path) else {
             cache = nil
@@ -181,17 +183,13 @@ actor FreebuffHostedUsageScanner {
     func scan(auth: FreebuffAuth, client: FreebuffUsageClient, now: Date) async throws -> [FreebuffUsageReceipt] {
         let key = Self.accountKey(auth)
         reloadIfChangedOnDisk()
-        if cache == nil {
-            do { cache = try Self.loadCache(cacheURL) }
-            catch { Self.logCacheReadFailure() }
-        }
         let work: Pending
-        if let pending, pending.key == key {
+        if let pending, pending.initial.accountKey == key {
             work = pending
         } else {
             pending?.task.cancel()
             let initial = cache?.accountKey == key ? cache! : Cache(accountKey: key)
-            work = Pending(id: UUID(), key: key, task: Task {
+            work = Pending(id: UUID(), initial: initial, fileStamp: cacheFileStamp, task: Task {
                 try await Self.fetch(auth: auth, client: client, now: now, initial: initial)
             })
             pending = work
@@ -200,23 +198,14 @@ actor FreebuffHostedUsageScanner {
             let fetched = try await withTaskCancellationHandler {
                 try await work.task.value
             } onCancel: { work.task.cancel() }
-            let replacement = fetched.cache
             try Task.checkCancellation()
             // An older account's in-flight request must never overwrite the new account's cache.
             guard pending?.id == work.id else {
-                guard cache?.accountKey == key else { throw CancellationError() }
+                guard let cache, cache.accountKey == key, pending == nil else { throw CancellationError() }
                 if let failure = fetched.failure { throw failure }
-                return Self.receipts(replacement)
+                return Self.receipts(cache)
             }
-            if replacement != cache {
-                let data = try JSONEncoder().encode(replacement)
-                guard data.count <= Self.maximumCacheBytes else { throw FreebuffUsageError.invalidResponse }
-                if let cacheURL {
-                    try FileManager.default.createDirectory(at: cacheURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    try data.write(to: cacheURL, options: [.atomic, .completeFileProtectionUnlessOpen])
-                    cacheFileStamp = Self.fileStamp(cacheURL)
-                }
-            }
+            let replacement = try commit(fetched.cache, work: work)
             cache = replacement
             pending = nil
             if let failure = fetched.failure { throw failure }
@@ -227,13 +216,63 @@ actor FreebuffHostedUsageScanner {
         }
     }
 
+    private func commit(_ fetched: Cache, work: Pending) throws -> Cache {
+        guard let cacheURL else { return fetched }
+        var result: Result<Cache, any Error>?
+        guard PersistentStoreLock.withLock({
+            result = Result {
+                let stamp = Self.fileStamp(cacheURL)
+                let latest = stamp == cacheFileStamp ? cache : try Self.loadCache(cacheURL)
+                var replacement = fetched
+                if stamp != work.fileStamp, let latest {
+                    guard latest.accountKey == fetched.accountKey else { throw CancellationError() }
+                    replacement = Self.merging(fetched, from: work.initial, into: latest)
+                }
+                if replacement != latest {
+                    guard replacement.runs.count <= Self.maximumRuns else { throw FreebuffUsageError.invalidResponse }
+                    let data = try JSONEncoder().encode(replacement)
+                    guard data.count <= Self.maximumCacheBytes else { throw FreebuffUsageError.invalidResponse }
+                    try FileManager.default.createDirectory(
+                        at: cacheURL.deletingLastPathComponent(), withIntermediateDirectories: true,
+                        attributes: [.posixPermissions: 0o700]
+                    )
+                    // Scheduled refreshes must be able to reopen the owner-only receipt file while locked.
+                    try data.write(to: cacheURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+                    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: cacheURL.path)
+                }
+                cacheFileStamp = Self.fileStamp(cacheURL)
+                return replacement
+            }
+        }), let result else { throw FreebuffUsageError.hostedCacheUnavailable }
+        return try result.get()
+    }
+
+    /// Apply only this fetch's changes to rows the other writer hasn't changed.
+    private static func merging(_ fetched: Cache, from initial: Cache, into latest: Cache) -> Cache {
+        var merged = latest
+        if latest.windowVersion == initial.windowVersion { merged.windowVersion = fetched.windowVersion }
+        for id in Set(initial.chats.keys).union(fetched.chats.keys)
+        where fetched.chats[id] != initial.chats[id] && latest.chats[id] == initial.chats[id] {
+            merged.chats[id] = fetched.chats[id]
+        }
+        for id in Set(initial.runs.keys).union(fetched.runs.keys) where fetched.runs[id] != initial.runs[id] {
+            if latest.runs[id] == initial.runs[id] {
+                merged.runs[id] = fetched.runs[id]
+            } else if latest.runs[id] != fetched.runs[id],
+                      let chatID = latest.runs[id]?.run.chatId ?? fetched.runs[id]?.run.chatId {
+                // Keep the saved receipt and resolve competing changes from the next chat fetch.
+                merged.chats.removeValue(forKey: chatID)
+            }
+        }
+        return merged
+    }
+
     func cachedReceipts(auth: FreebuffAuth) throws -> [FreebuffUsageReceipt] {
         // Memory pressure drops the decoded mirror, not the persisted accounting evidence.
         // An offline/local fold must restore it before publishing totals without hosted usage.
         // A corrupt cache file must not poison the local fold — the offline path only ever
         // needs the receipts it can actually decode.
         reloadIfChangedOnDisk()
-        if cache == nil { cache = try? Self.loadCache(cacheURL) }
         guard let cache, cache.accountKey == Self.accountKey(auth) else { return [] }
         return Self.receipts(cache)
     }

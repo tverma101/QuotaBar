@@ -31,9 +31,7 @@ final class AccountNameTextTests: XCTestCase {
 
     @MainActor
     func testPrivacyMaskRendersDifferentlyWithoutResizingTheHeader() throws {
-        let suite = "QuotaBarTests.AccountNameText.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = TestUserDefaults()
         func render(masked: Bool) throws -> CGImage {
             defaults.set(masked, forKey: AccountNamePrivacySetting.key)
             let renderer = ImageRenderer(

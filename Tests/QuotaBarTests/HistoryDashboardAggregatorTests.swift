@@ -303,6 +303,16 @@ final class HistoryDashboardAggregatorTests: XCTestCase {
         XCTAssertNil(report.apiEstimateTotal)
     }
 
+    func testAllTimeSummaryAndChartUseTheSameCalendarLimits() {
+        let history = makeHistory(daily: [(0, 100, 1), (1, 200, 2)])
+        let report = makeReport(providers: [("claude", "Claude", history)], range: .allTime)
+
+        XCTAssertEqual(report.lifetime.tokens, 100)
+        XCTAssertEqual(report.lifetime.cost, 1)
+        XCTAssertEqual(report.sections.first?.tokens, report.lifetime.tokens)
+        XCTAssertEqual(report.days.map(\.tokens), [100])
+    }
+
     // MARK: - API estimates
 
     func testAPIEstimateTotalsComeFromFoldTimeDayEstimates() {

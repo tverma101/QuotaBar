@@ -6,7 +6,7 @@ import XCTest
 @MainActor
 final class ProviderSectionVisibilityTests: XCTestCase {
     func testShortDashboardViewportReadsOnlyNearbyProviderSnapshots() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "QuotaBarTests.LazyDashboard.\(UUID())"))
+        let defaults = TestUserDefaults()
         let providers = (0..<100).map {
             Provider(id: "fixture-\($0)", displayName: "Provider \($0)", icon: .providerMark("codex"))
         }
@@ -142,10 +142,7 @@ final class ProviderSectionVisibilityTests: XCTestCase {
             snapshots: [activePlan, noPlan, unknownLimits]
         )
         let registry = WidgetRegistry.from([runtime])
-        let suiteName = "QuotaBarTests.ZAINoPlanVisibility.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defaults.removePersistentDomain(forName: suiteName)
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = TestUserDefaults()
         let dataStore = WidgetDataStore(
             registry: registry,
             providers: [runtime],

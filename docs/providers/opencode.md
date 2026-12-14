@@ -32,7 +32,8 @@ QuotaBar fingerprints the complete inventory of Go keys, including when there is
 At launch, if a key rotated under the same label or the inventory could not be read, cached Go caps
 are hidden until the complete inventory is readable and the current key answers. During a refresh,
 an unreadable source withholds new Go quota requests and clears caps whose owner cannot be verified.
-Machine-local spend and token history remains visible across the change.
+Machine-local spend and token history remains visible across the change, even when the first refresh
+with the new key has no updated history to publish.
 
 ## Multiple keys
 
@@ -67,7 +68,7 @@ The keys are used only in the request to OpenCode's usage endpoint and are never
 
 On macOS, set `QUOTABAR_OPENCODE_HISTORY_DIRS` to a comma-separated list of absolute
 data directories to include additional local OpenCode profiles in history. QuotaBar
-counts linked copies of the same database once. The primary data directory and saved
+counts linked copies of the same database once, even when both names are in the primary profile. The primary data directory and saved
 QuotaBar keys still determine the Go account meters.
 
 ## The meters and spend tiles
@@ -152,7 +153,7 @@ sample) and DeepSeek V4 Pro (cache-mix mismatch) use the catalog card, and Space
 now, so the supplement's GO card prices its folds.
 
 Go and Zen observations stay separate even when they use the same model, since the two products can
-bill at different rates. A hosted database row dated more than five minutes in the future makes the
+bill at different rates. A row in the local OpenCode database dated more than five minutes in the future makes the
 scan incomplete, so QuotaBar keeps the last complete spend history instead of adding a future-day total.
 CodexRouter rows for enabled or unresolved accounts follow the same bound. A future row positively
 identified as belonging to a disabled Codex account does not block other enabled accounts; QuotaBar keeps
@@ -218,8 +219,9 @@ its own row instead of being listed twice, once as Other and again under it.
 ## Under the hood
 
 QuotaBar reads both the legacy `message` table and the newer `session_message` table. During
-migration it combines them by message ID, preferring the newer copy so a turn counts once. The
-usage probe and Go cycle anchor use the same schema detection. Provider-reported zero cost stays
+migration it combines them by message ID. The newer copy takes over once it contains native usage,
+so a turn keeps its recorded tokens and counts once. The
+usage probe and Go cycle anchor read the same database snapshot. Provider-reported zero cost stays
 zero, including free models; missing costs keep measured tokens with incomplete cost.
 
 QuotaBar reads the assistant-message `cost` and token fields from every `opencode*.db` in the data
@@ -234,6 +236,8 @@ with `anthropic/opencode_go/` or `anthropic/opencode/` for Claude/Codex, `billin
 except the authenticated usage request.
 
 ## Codex Router turns
+
+An unreadable usage value affects only the provider it can be attributed to. If QuotaBar cannot identify the provider, it keeps the previous combined history.
 
 CodexRouter meters every turn it routes, including the ones it hands to an OpenCode-hosted account
 (`opencode-go`, `opencode`, `opencode-free`). Those turns never reach `opencode*.db` — a free Zen model can

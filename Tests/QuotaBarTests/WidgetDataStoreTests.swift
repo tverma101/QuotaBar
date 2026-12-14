@@ -1833,6 +1833,39 @@ final class WidgetDataStoreTests: XCTestCase {
         XCTAssertEqual(runtime.refreshCount, 0)
     }
 
+    func testGrokBuildKeychainPermissionOffersAManualMeterRetryWithoutMetrics() async {
+        let provider = CursorProvider().provider
+        let runtime = RefreshContextRecordingProviderRuntime(
+            provider: provider, descriptors: [],
+            snapshot: .error(provider: provider, error: CursorAuthError.credentialPermissionRequired)
+        )
+        let defaults = makeUserDefaults("grok-build-keychain-recovery")
+        let store = WidgetDataStore(
+            registry: WidgetRegistry.from([runtime]), providers: [runtime],
+            cache: ProviderSnapshotCache(userDefaults: defaults), defaults: defaults
+        )
+
+        await store.refresh(providerID: provider.id, force: true)
+        XCTAssertFalse(runtime.observedIsManual)
+        XCTAssertNil(runtime.observedInteractionGate)
+        XCTAssertTrue(store.grokBuildNeedsKeychainAccess)
+        XCTAssertTrue(ProviderSectionVisibility.shouldRender(
+            hasVisibleMetric: false, hasPlan: false, isRefreshing: false, hasStaleness: false,
+            hasRecoveryAction: store.grokBuildNeedsKeychainAccess
+        ))
+
+        runtime.snapshot = .make(provider: provider, plan: "Pro", lines: [], refreshedAt: Date())
+        await store.retryLiveStatus(for: provider.id)
+        XCTAssertTrue(runtime.observedIsManual)
+        XCTAssertNotNil(runtime.observedInteractionGate)
+        XCTAssertEqual(runtime.observedScope, .panelMeters)
+        XCTAssertFalse(store.grokBuildNeedsKeychainAccess)
+
+        runtime.snapshot = .error(provider: provider, error: CursorAuthError.credentialsUnreadable)
+        await store.refresh(providerID: provider.id, force: true)
+        XCTAssertFalse(store.grokBuildNeedsKeychainAccess, "a failed read does not imply a Keychain prompt")
+    }
+
     func testVisibleHistoryRetryPreservesManualCredentialContextAndCPUThrottle() async throws {
         let provider = Provider(id: "claude", displayName: "Claude", icon: .providerMark("claude"))
         let historyDescriptor = WidgetDescriptor.usageTrend(provider: provider).exportingHistory(
@@ -2555,10 +2588,7 @@ final class WidgetDataStoreTests: XCTestCase {
     }
 
     private func makeUserDefaults(_ name: String) -> UserDefaults {
-        let suiteName = "OpenUsageTests.\(name).\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defaults.removePersistentDomain(forName: suiteName)
-        return defaults
+        TestUserDefaults(name)
     }
 }
 
@@ -2727,7 +2757,7 @@ private final class TestConcurrencyProviderRuntime: ProviderRuntime {
 private final class RefreshContextRecordingProviderRuntime: ProviderRuntime {
     let provider: Provider
     let widgetDescriptors: [WidgetDescriptor]
-    private let snapshot: ProviderSnapshot
+    var snapshot: ProviderSnapshot
 
     private(set) var observedScope: ProviderRefreshContext.Scope?
     private(set) var observedIsManual = false

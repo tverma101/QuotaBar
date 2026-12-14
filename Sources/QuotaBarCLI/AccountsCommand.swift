@@ -24,18 +24,18 @@ enum AccountsCommand: Equatable {
     }
 
     @MainActor
-    func run(defaults: UserDefaults) async throws {
+    func run(defaults: UserDefaults, settingsDomainName: String? = nil) async throws {
         let data: Data
         switch self {
         case .help:
             print(Self.usage)
             return
         case .list:
-            data = try CodexAccountsCLI.list(defaults: defaults)
+            data = try CodexAccountsCLI.list(defaults: defaults, settingsDomainName: settingsDomainName)
         case .add(let home):
-            data = try await CodexAccountsCLI.add(home: home, defaults: defaults)
+            data = try await CodexAccountsCLI.add(home: home, defaults: defaults, settingsDomainName: settingsDomainName)
         case .remove(let home):
-            data = try CodexAccountsCLI.remove(home: home, defaults: defaults)
+            data = try CodexAccountsCLI.remove(home: home, defaults: defaults, settingsDomainName: settingsDomainName)
         }
         FileHandle.standardOutput.write(data + Data([10]))
     }

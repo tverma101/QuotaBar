@@ -50,9 +50,7 @@ final class MenuBarContentTests: XCTestCase {
         let freebuff = group("freebuff", boundedCount("freebuff.freebucksDaily", "Daily Hours", used: 1, limit: 4))
         let metricIDs = (codex.metrics + freebuff.metrics).map(\.id)
         let registry = WidgetRegistry(providers: [codex.provider, freebuff.provider], descriptors: codex.metrics + freebuff.metrics)
-        let suite = "OpenUsageTests.MenuBarPresentation.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = TestUserDefaults()
         let layout = LayoutStore(registry: registry, defaults: defaults, defaultPinnedMetricIDs: metricIDs)
         let snooze = MenuBarSnoozeStore(defaults: defaults)
         func presentation(_ layout: LayoutStore) -> MenuBarPresentation {

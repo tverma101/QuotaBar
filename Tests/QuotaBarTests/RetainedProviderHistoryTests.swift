@@ -4,9 +4,7 @@ import XCTest
 final class RetainedProviderHistoryTests: XCTestCase {
     @MainActor
     func testUnavailableSourcesKeepVerifiedHistoryAndHonorCLITotals() throws {
-        let suite = "RetainedProviderHistoryTests.\(UUID())"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = TestUserDefaults()
         let now = Date(timeIntervalSince1970: 1_797_189_000)
         let day = DailyUsageAccumulator.dayKey(from: now)
         let cache = ProviderSnapshotCache(userDefaults: defaults, now: { now })

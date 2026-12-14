@@ -7,6 +7,8 @@
 //! - a cheap *source signature* over the database and its `-wal` / `-journal` siblings, so callers can
 //!   skip an unchanged database entirely instead of querying it on every refresh.
 
+use crate::context::CancelToken;
+use crate::scan::Revision;
 use rusqlite::{Connection, ErrorCode, OpenFlags};
 use std::fmt::Write;
 use std::io::{Read, Seek, SeekFrom};
@@ -38,7 +40,7 @@ impl From<rusqlite::Error> for SqliteError {
 /// Open `path` read-only. `Ok(None)` when the file does not exist (a truly absent source).
 ///
 pub fn open_read_only(path: &Path) -> Result<Option<Connection>, SqliteError> {
-    open_for_query(path, false, deadline_in(QUERY_TIMEOUT))
+    open_for_query(path, false, deadline_in(QUERY_TIMEOUT), None)
 }
 
 const QUERY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -52,13 +54,24 @@ pub fn open_read_only_within(
     timeout: Duration,
 ) -> Result<Option<Connection>, SqliteError> {
     let timeout = timeout.clamp(Duration::from_millis(100), MAX_QUERY_TIMEOUT);
-    open_for_query(path, false, deadline_in(timeout))
+    open_for_query(path, false, deadline_in(timeout), None)
+}
+
+/// Open one query-only connection for a sequence of related reads from an active WAL database.
+pub(crate) fn open_read_only_with_wal_retry(
+    path: &Path,
+    timeout: Duration,
+    cancel: &CancelToken,
+) -> Result<Option<Connection>, SqliteError> {
+    let timeout = timeout.clamp(Duration::from_millis(100), MAX_QUERY_TIMEOUT);
+    open_for_query(path, true, deadline_in(timeout), Some(cancel))
 }
 
 fn open_for_query(
     path: &Path,
     allow_wal_retry: bool,
     deadline: Instant,
+    cancel: Option<&CancelToken>,
 ) -> Result<Option<Connection>, SqliteError> {
     match path.metadata() {
         Ok(metadata) if metadata.is_file() => {}
@@ -73,7 +86,7 @@ fn open_for_query(
     let immutable = is_closed_wal(path)?;
     let open = |name: &Path, access| -> rusqlite::Result<Connection> {
         let conn = Connection::open_with_flags(name, access | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
-        bound_query(&conn, deadline)?;
+        bound_query(&conn, deadline, cancel.cloned())?;
         conn.pragma_update(None, "query_only", true)?;
         crate::sqlite_sha3::register(&conn)?;
         // Touch the schema now so WAL open failures surface inside the retry boundary.
@@ -139,15 +152,18 @@ fn deadline_in(timeout: Duration) -> Instant {
 
 /// Stop a query at `deadline` and charge its CPU time to the scan allowance. Time spent waiting for
 /// that allowance does not count against the query.
-fn bound_query(conn: &Connection, mut deadline: Instant) -> rusqlite::Result<()> {
+fn bound_query(conn: &Connection, mut deadline: Instant, cancel: Option<CancelToken>) -> rusqlite::Result<()> {
     conn.busy_timeout(
         Duration::from_secs(1).min(deadline.saturating_duration_since(Instant::now())),
     )?;
     conn.progress_handler(
         1000,
         Some(move || {
-            deadline += crate::cpu_budget::checkpoint_inherited();
-            Instant::now() >= deadline
+            if cancel.as_ref().is_some_and(CancelToken::is_stopped) {
+                return true;
+            }
+            deadline += cancel.as_ref().map_or_else(crate::cpu_budget::checkpoint_inherited, CancelToken::checkpoint);
+            cancel.as_ref().is_some_and(CancelToken::is_stopped) || Instant::now() >= deadline
         }),
     );
     Ok(())
@@ -184,7 +200,7 @@ pub(crate) fn query_text_with_options(
     memory_map_bytes: Option<u64>,
 ) -> Result<Option<String>, SqliteError> {
     let timeout = timeout.clamp(Duration::from_millis(100), MAX_QUERY_TIMEOUT);
-    let Some(conn) = open_for_query(path, allow_wal_retry, deadline_in(timeout))? else {
+    let Some(conn) = open_for_query(path, allow_wal_retry, deadline_in(timeout), None)? else {
         return Ok(None);
     };
     if let Some(bytes) = memory_map_bytes {
@@ -232,15 +248,23 @@ pub(crate) fn for_each_row_within<F>(
     sql: &str,
     allow_wal_retry: bool,
     timeout: Duration,
-    mut visit: F,
+    visit: F,
 ) -> Result<(), SqliteError>
 where
     F: FnMut(&rusqlite::Row<'_>) -> Result<(), String>,
 {
     let timeout = timeout.clamp(Duration::from_millis(100), MAX_QUERY_TIMEOUT);
-    let Some(conn) = open_for_query(path, allow_wal_retry, deadline_in(timeout))? else {
+    let Some(conn) = open_for_query(path, allow_wal_retry, deadline_in(timeout), None)? else {
         return Ok(());
     };
+    for_each_row(&conn, sql, visit)
+}
+
+pub(crate) fn for_each_row(
+    conn: &Connection,
+    sql: &str,
+    mut visit: impl FnMut(&rusqlite::Row<'_>) -> Result<(), String>,
+) -> Result<(), SqliteError> {
     let mut statement = conn.prepare(sql)?;
     if !statement.readonly() {
         return Err(SqliteError::Unreadable(
@@ -262,7 +286,7 @@ pub fn execute(path: &Path, sql: &str) -> Result<(), SqliteError> {
         | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     (|| {
         let conn = Connection::open_with_flags(path, flags)?;
-        bound_query(&conn, deadline_in(QUERY_TIMEOUT))?;
+        bound_query(&conn, deadline_in(QUERY_TIMEOUT), None)?;
         conn.execute_batch(sql)
     })()
     .map_err(|error| {
@@ -278,6 +302,10 @@ pub fn query_value(path: &Path, sql: &str) -> Result<Option<String>, SqliteError
     let Some(conn) = open_read_only(path)? else {
         return Ok(None);
     };
+    query_value_in(&conn, sql)
+}
+
+pub(crate) fn query_value_in(conn: &Connection, sql: &str) -> Result<Option<String>, SqliteError> {
     let mut statement = conn.prepare(sql)?;
     let mut rows = statement.query([])?;
     match rows.next()? {
@@ -308,11 +336,14 @@ pub fn value_as_text(value: rusqlite::types::ValueRef<'_>) -> Option<String> {
     }
 }
 
-/// Size + modification time (ns) of one file, `None` when absent.
+/// Size, modification time and file identity. Relying on size and mtime alone would reuse stale
+/// rows when a backup restore preserves both.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct FileStamp {
     pub len: u64,
     pub mtime_ns: i128,
+    #[serde(default)]
+    revision: Option<Revision>,
 }
 
 pub fn file_stamp(path: &Path) -> Option<FileStamp> {
@@ -328,6 +359,7 @@ pub fn file_stamp(path: &Path) -> Option<FileStamp> {
     Some(FileStamp {
         len: meta.len(),
         mtime_ns,
+        revision: Some(Revision::of(&meta)),
     })
 }
 
@@ -404,10 +436,10 @@ pub fn with_recovered_sidecarless_database<T>(
             &snapshot,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
-        bound_query(&rw, deadline_in(QUERY_TIMEOUT))?;
+        bound_query(&rw, deadline_in(QUERY_TIMEOUT), None)?;
         rw.execute_batch("PRAGMA journal_mode=DELETE;")?;
     }
-    let ro = open_for_query(&snapshot, false, deadline_in(QUERY_TIMEOUT))?
+    let ro = open_for_query(&snapshot, false, deadline_in(QUERY_TIMEOUT), None)?
         .ok_or_else(|| SqliteError::Unreadable("Recovered snapshot missing.".into()))?;
     op(&ro)
 }
@@ -482,6 +514,29 @@ fn clone_or_copy_pinned(source: &mut std::fs::File, dst: &Path) -> Result<(), Sq
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stopping_a_provider_interrupts_an_in_flight_sqlite_query() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.db");
+        Connection::open(&path).unwrap().execute_batch("CREATE TABLE history (id INTEGER)").unwrap();
+        let cancel = crate::context::CancelToken::new();
+        let conn = open_read_only_with_wal_retry(&path, Duration::from_secs(5), &cancel).unwrap().unwrap();
+        let signal = cancel.clone();
+        conn.create_scalar_function(
+            "stop_provider", 0, rusqlite::functions::FunctionFlags::SQLITE_UTF8,
+            move |_| {
+                signal.cancel();
+                Ok(1)
+            },
+        ).unwrap();
+        let value = conn.query_row(
+            "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 10000)\n\
+             SELECT sum(stop_provider()) FROM n", [], |row| row.get::<_, i64>(0),
+        );
+        assert!(cancel.is_cancelled());
+        assert_eq!(value.unwrap_err().sqlite_error_code(), Some(ErrorCode::OperationInterrupted));
+    }
 
     #[test]
     fn missing_database_is_absent_not_an_error() {

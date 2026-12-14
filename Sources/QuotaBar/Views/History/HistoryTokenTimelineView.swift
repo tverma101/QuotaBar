@@ -11,6 +11,7 @@ struct HistoryTokenTimelineView: View {
     let report: HistoryReport
     let density: DensitySetting
     let calendar: Calendar
+    let timelines: [HistoryTimelineRange: HistoryTokenTimeline]
 
     @Environment(LayoutStore.self) private var layout
     @Environment(\.colorScheme) private var colorScheme
@@ -23,18 +24,21 @@ struct HistoryTokenTimelineView: View {
     @State private var pinnedBucketID: Date?
 
     init(report: HistoryReport, density: DensitySetting, calendar: Calendar,
+         timelines: [HistoryTimelineRange: HistoryTokenTimeline] = [:],
          metric: HistoryTimelineMetric = .tokens) {
         self.report = report
         self.density = density
         self.calendar = calendar
+        self.timelines = timelines
         _metric = State(initialValue: metric)
     }
 
     private var motionEnabled: Bool { !reduceAnimations && !systemReduceMotion }
 
     var body: some View {
-        let timeline = HistoryTokenTimeline(series: report.tokenSeries, through: report.generatedAt,
-                                            range: range, calendar: calendar)
+        let timeline = timelines[range] ?? HistoryTokenTimeline(
+            series: report.tokenSeries, through: report.generatedAt, range: range, calendar: calendar
+        )
         let rangeProjection = timeline.projection(metric: metric)
         // One palette over the range's ranked providers, shared by the chart and the hero's bar
         // and legend so a provider's color is identical everywhere in the card.
@@ -73,13 +77,14 @@ struct HistoryTokenTimelineView: View {
         .onChange(of: metric) { clearSelection() }
         // A refresh keeps a pin whose column still exists. Weekly boundaries can move, and a pin keyed
         // to a boundary that's gone is dropped so it can't resurface when they realign.
-        .onChange(of: report.generatedAt) {
-            hoveredBucketID = nil
-            let fresh = HistoryTokenTimeline(series: report.tokenSeries, through: report.generatedAt,
-                                             range: range, calendar: calendar)
-            if let pin = pinnedBucketID, !fresh.buckets.contains(where: { $0.id == pin }) {
-                pinnedBucketID = nil
-            }
+        .onChange(of: timeline.buckets.first?.date) { reconcileSelection(in: timeline) }
+        .onChange(of: timeline.buckets.last?.date) { reconcileSelection(in: timeline) }
+    }
+
+    private func reconcileSelection(in timeline: HistoryTokenTimeline) {
+        hoveredBucketID = nil
+        if let pin = pinnedBucketID, !timeline.buckets.contains(where: { $0.id == pin }) {
+            pinnedBucketID = nil
         }
     }
 

@@ -36,6 +36,7 @@ pub(super) struct NativeFold {
     pub rates: HashMap<(String, String), f64>,
     pub go_costs: Vec<(f64, f64)>,
     pub anchor_ms: Option<f64>,
+    pub latest_timestamp: Option<f64>,
 }
 
 // JSON objects require string keys. Keep the model/provider pair as two typed values.
@@ -72,7 +73,7 @@ impl FoldCheckpoint {
             revisions.push(database_revision(path)?);
         }
         Some(Self {
-            key: format!("opencode-native-v1:{:x}", key.finalize()),
+            key: format!("opencode-native-v2:{:x}", key.finalize()),
             fingerprint: serde_json::to_vec(&(
                 since,
                 tile_since,
@@ -123,6 +124,7 @@ mod tests {
             )]),
             go_costs: vec![(now * 1_000.0, 0.008)],
             anchor_ms: Some(now * 1_000.0),
+            latest_timestamp: Some(now),
         };
 
         checkpoint().unwrap().save_if_current(
@@ -136,6 +138,7 @@ mod tests {
         assert_eq!(cached.rates, fold.rates);
         assert_eq!(cached.go_costs, fold.go_costs);
         assert_eq!(cached.anchor_ms, fold.anchor_ms);
+        assert_eq!(cached.latest_timestamp, fold.latest_timestamp);
         assert!(
             FoldCheckpoint::new(&source_paths, since, tile_since + 86_400.0, now)
                 .unwrap()

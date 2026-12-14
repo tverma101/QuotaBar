@@ -32,7 +32,7 @@ enum CursorAuthError: Error, LocalizedError, Equatable {
         case .notLoggedIn:
             return "Not logged in. Sign in via Cursor app or run `agent login`."
         case .credentialPermissionRequired:
-            return "macOS needs permission to read your Cursor Keychain item. Refresh to be asked once, then choose Always Allow."
+            return "macOS needs permission to read the Grok Build sign-in. Select Request Keychain Access, then choose Always Allow."
         case .credentialsUnreadable:
             return "QuotaBar couldn't read Cursor's local credential data. Check access to Cursor's state database and login Keychain, then refresh again."
         case .sessionExpired:

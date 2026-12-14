@@ -8,10 +8,7 @@ import XCTest
 @MainActor
 final class CrossProviderAccountIsolationContractTests: XCTestCase {
     func testClaudeAccountAAndCodexAccountBRemainSeparateCardIdentities() throws {
-        let suiteName = "OpenUsageTests.CrossProviderAccountIsolation.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defaults.removePersistentDomain(forName: suiteName)
-        addTeardownBlock { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = TestUserDefaults()
 
         let store = ProviderAccountsStore(defaults: defaults)
         let observer = DefaultAccountObserver(
@@ -34,10 +31,7 @@ final class CrossProviderAccountIsolationContractTests: XCTestCase {
     }
 
     func testSameRawAccountIDAcrossClaudeAndCodexStillLivesInSeparateFamilies() throws {
-        let suiteName = "OpenUsageTests.CrossProviderSameID.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defaults.removePersistentDomain(forName: suiteName)
-        addTeardownBlock { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = TestUserDefaults()
 
         let store = ProviderAccountsStore(defaults: defaults)
         let observer = DefaultAccountObserver(

@@ -62,6 +62,7 @@ If the CLI credentials fail but the app is signed in with a different account, t
 - **"Devin's service returned an error (HTTP …)"** — Devin's API answered with an error status. QuotaBar logs the status; try again in a moment.
 - **"Devin returned quota data QuotaBar couldn't read"** — the response no longer matches the expected shape. QuotaBar logs this so the change can be diagnosed.
 - **"Couldn't reach Devin"** — the request never completed. Check the connection and try again.
+- **"Devin usage history couldn't be refreshed"** — QuotaBar keeps the last complete local history when a scan fails and continues to show available quota results.
 - **Weekly shows the daily figure** — only when Devin reports neither a weekly percentage nor a usable weekly reset does the daily quota fill the Weekly row (with no reset time of its own). A valid weekly reset with an absent percentage instead means the weekly window is exhausted, so the row reads 100% used.
 
 ## Under the hood

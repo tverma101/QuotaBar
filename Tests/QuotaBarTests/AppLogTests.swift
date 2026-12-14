@@ -97,9 +97,7 @@ final class AppLogTests: XCTestCase {
             descriptors: [],
             snapshot: ProviderSnapshot(providerID: provider.id, displayName: provider.displayName, lines: [])
         )
-        let defaultsName = "OpenUsageTests.AppLog.slow.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
-        defer { defaults.removePersistentDomain(forName: defaultsName) }
+        let defaults = TestUserDefaults()
         var ticks = [100.0, 112.5]
         let store = WidgetDataStore(
             registry: WidgetRegistry(providers: [provider], descriptors: []),
@@ -138,9 +136,7 @@ final class AppLogTests: XCTestCase {
             descriptors: [],
             snapshots: [failure, failure, failure, recovered, failure]
         )
-        let suiteName = "OpenUsageTests.AppLog.keychainSpam.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = TestUserDefaults()
         var now = Date(timeIntervalSince1970: 1_800_000_000)
         let registry = WidgetRegistry(providers: [provider], descriptors: [])
         let store = WidgetDataStore(
@@ -178,9 +174,7 @@ final class AppLogTests: XCTestCase {
             descriptors: [],
             snapshot: ProviderSnapshot.error(provider: provider, message: message, category: .network)
         )
-        let suiteName = "OpenUsageTests.AppLog.networkRetry.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = TestUserDefaults()
         let store = WidgetDataStore(
             registry: WidgetRegistry(providers: [provider], descriptors: []),
             providers: [runtime],
@@ -213,9 +207,7 @@ final class AppLogTests: XCTestCase {
             descriptors: [],
             snapshots: [failure, failure, failure]
         )
-        let suiteName = "OpenUsageTests.AppLog.notLoggedInSpam.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = TestUserDefaults()
         let store = WidgetDataStore(
             registry: WidgetRegistry(providers: [provider], descriptors: []),
             providers: [runtime],
@@ -264,9 +256,7 @@ final class AppLogTests: XCTestCase {
             descriptors: [meter, history],
             snapshots: [accountingFailure, credentialFailure, recoveredMeters, credentialFailure]
         )
-        let suiteName = "OpenUsageTests.AppLog.domainLogLatch.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = TestUserDefaults()
         let store = WidgetDataStore(
             registry: WidgetRegistry(providers: [provider], descriptors: [meter, history]),
             providers: [runtime],

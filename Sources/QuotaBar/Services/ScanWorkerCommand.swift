@@ -184,7 +184,11 @@ public enum ScanWorkerCommand {
                     publish: publish
                 )
             } else {
-                let cache = ProviderSnapshotCache(userDefaults: defaults, allowsPersistedFreshness: true)
+                let cache = ProviderSnapshotCache(
+                    userDefaults: defaults,
+                    storageFile: ProviderCacheStorage.snapshotFile(for: defaultsDomain),
+                    allowsPersistedFreshness: true
+                )
                 // Assembly deferred every per-provider identity probe: resolve only the cards this
                 // child was asked to fold so a narrow batch pays only its own credential reads.
                 var providerIdentityKeys = assembly.providerIdentityKeys
@@ -205,6 +209,7 @@ public enum ScanWorkerCommand {
                     isProviderEnabled: { id in
                         requestedFamilies.contains(ProviderAccountID.family(of: id))
                     },
+                    isHistorySourceEnabled: assembly.isHistorySourceEnabled,
                     providerIdentityKeys: providerIdentityKeys
                 )
                 // Fold-only scope: local corpora recompute, no live quota APIs. Closed-panel background

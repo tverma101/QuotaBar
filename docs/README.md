@@ -2,6 +2,10 @@
 
 Most behavior pages cover the macOS menu-bar app. For the Windows installer, tray dashboard, and local data locations, start with [QuotaBar for Windows](../windows/README.md). For shipped changes and downloads, see the [changelog](../CHANGELOG.md) and [GitHub Releases](https://github.com/tverma101/QuotaBar/releases).
 
+<img src="assets/screenshots/macos-all-time-history.png" width="304" alt="macOS Usage History with All Time selected and tokens from two recorded days">
+
+All Time in [Usage History](dashboard.md#usage-history), shown with sample data.
+
 ## Using QuotaBar
 
 - [Dashboard](dashboard.md) — the popover: rows, toggles, reordering, keyboard shortcuts

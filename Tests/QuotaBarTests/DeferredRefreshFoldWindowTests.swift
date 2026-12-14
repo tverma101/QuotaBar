@@ -87,12 +87,7 @@ final class DeferredRefreshFoldWindowTests: XCTestCase {
         runtimes: [RecordingRuntime],
         identityKeys: [String: String] = [:]
     ) -> WidgetDataStore {
-        let suiteName = "OpenUsageTests.FoldWindow.\(UUID().uuidString)"
-        let suite = UserDefaults(suiteName: suiteName)!
-        suite.removePersistentDomain(forName: suiteName)
-        addTeardownBlock {
-            UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
-        }
+        let suite = TestUserDefaults()
         return WidgetDataStore(
             registry: WidgetRegistry(
                 providers: runtimes.map(\.provider),

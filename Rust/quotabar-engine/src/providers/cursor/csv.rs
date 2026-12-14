@@ -72,7 +72,14 @@ pub fn for_each_record(
         csv,
         cancel,
         |_| Ok(()),
-        |pairs, headers| on_record(pairs, headers),
+        |row, headers| {
+            let pairs: Vec<_> = headers
+                .iter()
+                .map(String::as_str)
+                .zip(row.iter().cloned())
+                .collect();
+            on_record(&pairs, headers);
+        },
     )
 }
 
@@ -80,7 +87,7 @@ fn for_each_record_with_header(
     csv: &str,
     cancel: &CancelToken,
     on_header: impl FnOnce(&[String]) -> Result<(), CursorUsageCSVError>,
-    mut on_record: impl FnMut(&[(&str, String)], &[String]),
+    mut on_record: impl FnMut(&[String], &[String]),
 ) -> Result<CSVScanSummary, CursorUsageCSVError> {
     if cancel.is_cancelled() {
         return Ok(CSVScanSummary {
@@ -89,64 +96,38 @@ fn for_each_record_with_header(
             rejected_record_count: 0,
         });
     }
-    let mut rows = parse_raw_rows(csv, cancel)?;
-    if cancel.is_cancelled() {
-        return Ok(CSVScanSummary {
-            is_structurally_complete: false,
-            was_cancelled: true,
-            rejected_record_count: 0,
-        });
-    }
-    if rows.is_empty() {
-        return Ok(CSVScanSummary {
-            is_structurally_complete: true,
-            was_cancelled: false,
-            rejected_record_count: 0,
-        });
-    }
-
-    let mut headers = rows.remove(0);
-    if let Some(first) = headers.first_mut() {
-        if let Some(stripped) = first.strip_prefix('\u{FEFF}') {
-            *first = stripped.to_string();
-        }
-    }
-    let trimmed_headers: Vec<String> = headers.iter().map(|h| h.trim().to_string()).collect();
-    let mut seen = HashSet::new();
-    for h in &trimmed_headers {
-        if !seen.insert(h.as_str()) {
-            return Err(CursorUsageCSVError::MalformedCSV);
-        }
-    }
-    on_header(&trimmed_headers)?;
-
+    let mut on_header = Some(on_header);
+    let mut headers = Vec::new();
     let mut rejected_record_count = 0usize;
-    let mut pairs: Vec<(&str, String)> = Vec::with_capacity(trimmed_headers.len());
-    for (idx, row) in rows.into_iter().enumerate() {
-        if idx.is_multiple_of(256) && cancel.is_cancelled() {
-            return Ok(CSVScanSummary {
-                is_structurally_complete: false,
-                was_cancelled: true,
-                rejected_record_count,
-            });
+    parse_raw_rows(csv.strip_prefix('\u{FEFF}').unwrap_or(csv), cancel, |row| {
+        if let Some(read_header) = on_header.take() {
+            headers.extend(row.iter().map(|field| field.trim().to_string()));
+            if let Some(first) = headers.first_mut() {
+                if let Some(stripped) = first.strip_prefix('\u{FEFF}') {
+                    *first = stripped.trim().to_string();
+                }
+            }
+            let mut seen = HashSet::new();
+            if headers.iter().any(|name| !seen.insert(name.as_str())) {
+                return Err(CursorUsageCSVError::MalformedCSV);
+            }
+            return read_header(&headers);
         }
-        if row.len() == 1 && row[0].is_empty() && trimmed_headers.len() > 1 {
-            continue;
+        if row.len() == 1 && row[0].is_empty() && headers.len() > 1 {
+            return Ok(());
         }
-        if row.len() != trimmed_headers.len() {
+        if row.len() == headers.len() {
+            on_record(row, &headers);
+        } else {
             rejected_record_count += 1;
-            continue;
         }
-        pairs.clear();
-        for (k, v) in trimmed_headers.iter().zip(row.into_iter()) {
-            pairs.push((k.as_str(), v));
-        }
-        on_record(&pairs, &trimmed_headers);
-    }
+        Ok(())
+    })?;
 
+    let was_cancelled = cancel.is_cancelled();
     Ok(CSVScanSummary {
-        is_structurally_complete: true,
-        was_cancelled: false,
+        is_structurally_complete: !was_cancelled,
+        was_cancelled,
         rejected_record_count,
     })
 }
@@ -154,9 +135,9 @@ fn for_each_record_with_header(
 fn parse_raw_rows(
     csv: &str,
     cancel: &CancelToken,
-) -> Result<Vec<Vec<String>>, CursorUsageCSVError> {
+    mut on_row: impl FnMut(&[String]) -> Result<(), CursorUsageCSVError>,
+) -> Result<(), CursorUsageCSVError> {
     let bytes = csv.as_bytes();
-    let mut rows: Vec<Vec<String>> = Vec::new();
     let mut current_row: Vec<String> = Vec::new();
     let mut field = Vec::<u8>::new();
     let mut in_quotes = false;
@@ -168,7 +149,7 @@ fn parse_raw_rows(
     while idx < bytes.len() {
         steps += 1;
         if steps.is_multiple_of(8192) && cancel.is_cancelled() {
-            return Ok(Vec::new());
+            return Ok(());
         }
         let b = bytes[idx];
         if in_quotes {
@@ -201,7 +182,8 @@ fn parse_raw_rows(
                 b'\r' => {
                     current_row.push(String::from_utf8_lossy(&field).into_owned());
                     field.clear();
-                    rows.push(std::mem::take(&mut current_row));
+                    on_row(&current_row)?;
+                    current_row.clear();
                     at_field_start = true;
                     just_closed_quote = false;
                     idx += if idx + 1 < bytes.len() && bytes[idx + 1] == b'\n' {
@@ -214,7 +196,8 @@ fn parse_raw_rows(
                 b'\n' => {
                     current_row.push(String::from_utf8_lossy(&field).into_owned());
                     field.clear();
-                    rows.push(std::mem::take(&mut current_row));
+                    on_row(&current_row)?;
+                    current_row.clear();
                     at_field_start = true;
                     just_closed_quote = false;
                     idx += 1;
@@ -242,7 +225,8 @@ fn parse_raw_rows(
             b'\r' => {
                 current_row.push(String::from_utf8_lossy(&field).into_owned());
                 field.clear();
-                rows.push(std::mem::take(&mut current_row));
+                on_row(&current_row)?;
+                current_row.clear();
                 at_field_start = true;
                 idx += if idx + 1 < bytes.len() && bytes[idx + 1] == b'\n' {
                     2
@@ -253,7 +237,8 @@ fn parse_raw_rows(
             b'\n' => {
                 current_row.push(String::from_utf8_lossy(&field).into_owned());
                 field.clear();
-                rows.push(std::mem::take(&mut current_row));
+                on_row(&current_row)?;
+                current_row.clear();
                 at_field_start = true;
                 idx += 1;
             }
@@ -270,9 +255,9 @@ fn parse_raw_rows(
     }
     if !field.is_empty() || !current_row.is_empty() {
         current_row.push(String::from_utf8_lossy(&field).into_owned());
-        rows.push(current_row);
+        on_row(&current_row)?;
     }
-    Ok(rows)
+    Ok(())
 }
 
 pub fn parse_usage_csv(
@@ -281,6 +266,14 @@ pub fn parse_usage_csv(
     maximum_timestamp: f64,
     cancel: &CancelToken,
 ) -> Result<CursorUsageCSVParseResult, CursorUsageCSVError> {
+    if csv.trim_start_matches('\u{FEFF}').trim().is_empty() {
+        return Err(CursorUsageCSVError::MissingColumns(
+            REQUIRED_COLUMNS
+                .iter()
+                .map(|column| (*column).to_owned())
+                .collect(),
+        ));
+    }
     let mut rows = Vec::new();
     let mut rejected_row_count = 0usize;
     let mut has_future_timestamp = false;
@@ -300,8 +293,12 @@ pub fn parse_usage_csv(
             }
             Ok(())
         },
-        |pairs, _| {
-            let map: HashMap<&str, &str> = pairs.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        |row, headers| {
+            let map: HashMap<&str, &str> = headers
+                .iter()
+                .map(String::as_str)
+                .zip(row.iter().map(String::as_str))
+                .collect();
             let Some(date_str) = map.get("Date").map(|s| s.trim()).filter(|s| !s.is_empty()) else {
                 rejected_row_count += 1;
                 return;

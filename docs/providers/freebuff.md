@@ -18,6 +18,8 @@ Previously saved hosted receipts are used when they match the existing local Fre
 login. QuotaBar checks that match locally. A missing login or incomplete receipt leaves the
 displayed usage a lower bound. Usage estimates apply public API prices to measured tokens;
 Freebuff's actual allowance and charges use Freebucks.
+The saved receipt file remains available to scheduled scans while the Mac is locked after the first login.
+When the app and CLI refresh together, each scan contributes its measured receipts to the same account's history.
 
 Opted-in hosted history shares the local history window of up to ten years and is subject
 to the receipt cache limits. Only new or changed chats are read, a few at a time, and a chat that

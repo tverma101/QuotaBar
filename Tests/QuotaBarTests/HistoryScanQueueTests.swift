@@ -51,9 +51,7 @@ final class HistoryScanQueueTests: XCTestCase {
 
     @MainActor
     func testRouterBackfillPublishesOlderUsageIntoAllTimeReport() async throws {
-        let name = "QuotaBarTests.RouterArchiveBackfill.\(UUID())"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
+        let defaults = TestUserDefaults()
         let day = Calendar.current.date(byAdding: .day, value: -60, to: now)!
         let date = DailyUsageAccumulator.dayKey(from: day)
         let codex = CodexProvider()
@@ -181,9 +179,7 @@ final class HistoryScanQueueTests: XCTestCase {
 
     @MainActor
     func testQueuedHermesHistoryRunsInAccountingScopeAndCompletesFromItsPublishedOutcome() async throws {
-        let name = "QuotaBarTests.QueuedHermes.\(UUID())"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
+        let defaults = TestUserDefaults()
         let provider = HermesProvider()
         let snapshot = ProviderSnapshot(
             providerID: provider.provider.id, displayName: provider.provider.displayName,

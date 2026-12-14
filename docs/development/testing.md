@@ -14,6 +14,14 @@ bash script/test_suites.sh --build
 
 The default is two Swift build/test jobs, with indexing disabled to lower peak memory use on smaller Macs. Override concurrency with `QUOTABAR_TEST_JOBS=1 bash script/test_suites.sh` if needed. Lower concurrency reduces memory pressure; it does not fix a real compiler or assertion failure.
 
+## Preferences in Swift tests
+
+Use `TestUserDefaults()` instead of `UserDefaults(suiteName:)` for isolated test
+preferences. It uses real macOS persistence in a temporary directory rather than
+writing into `~/Library/Preferences`. Use `defaults.reopen()` when checking that a
+second instance sees the same state. The fixture removes its temporary directory
+when the last instance is released.
+
 ## macOS CI routing
 
 Pull requests whose entire diff is documentation, Markdown, Windows code, or the Windows CI workflow skip the macOS build and test job. Changes to macOS or shared inputs still run the full macOS suite. Manual macOS dispatch and the dedicated benchmark branch remain available. Windows CI inspects the full Git diff for changes to Windows, the shared Rust engine, bundled pricing catalogs, or updater workflows. An unavailable comparison baseline runs the affected platform's suite. Windows release tags and manual runs always build the installer.

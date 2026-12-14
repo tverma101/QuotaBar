@@ -146,11 +146,7 @@ final class ShellEnvironmentSnapshotTests: XCTestCase {
     }
 
     private func makeScratchDefaults() -> UserDefaults {
-        let suiteName = "OpenUsageTests.ShellEnvironmentSnapshot.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defaults.removePersistentDomain(forName: suiteName)
-        addTeardownBlock { defaults.removePersistentDomain(forName: suiteName) }
-        return defaults
+        TestUserDefaults()
     }
 }
 

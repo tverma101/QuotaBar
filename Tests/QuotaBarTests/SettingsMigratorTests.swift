@@ -8,7 +8,6 @@ final class SettingsMigratorTests: XCTestCase {
     /// stores seed their own current-shape defaults afterward.
     func testFreshInstallStampsCurrentAndRunsNothing() {
         let (defaults, domain) = makeDefaults("Fresh")
-        defer { defaults.removePersistentDomain(forName: domain) }
 
         let result = SettingsMigrator.migrate(
             defaults: defaults, domainName: domain, current: 3, migrations: recording(1, 2, 3)
@@ -29,7 +28,6 @@ final class SettingsMigratorTests: XCTestCase {
     /// from v0 — every step runs, in order, and existing settings are kept.
     func testLegacyInstallMigratesFromZeroAndKeepsSettings() {
         let (defaults, domain) = makeDefaults("Legacy")
-        defer { defaults.removePersistentDomain(forName: domain) }
         defaults.set("custom", forKey: "openusage.layout.v1")  // pre-existing settings, no schema version
 
         let result = SettingsMigrator.migrate(
@@ -46,7 +44,6 @@ final class SettingsMigratorTests: XCTestCase {
     /// A version jump runs only the pending intermediate steps in ascending order.
     func testCascadeRunsAllIntermediateStepsInOrder() {
         let (defaults, domain) = makeDefaults("Cascade")
-        defer { defaults.removePersistentDomain(forName: domain) }
         defaults.set(1, forKey: SettingsMigrator.schemaVersionKey)
 
         let result = SettingsMigrator.migrate(
@@ -61,7 +58,6 @@ final class SettingsMigratorTests: XCTestCase {
     /// Migrations declared out of order are still applied by ascending version.
     func testStepsApplyInAscendingOrderRegardlessOfDeclaration() {
         let (defaults, domain) = makeDefaults("Order")
-        defer { defaults.removePersistentDomain(forName: domain) }
         defaults.set(0, forKey: SettingsMigrator.schemaVersionKey)
 
         SettingsMigrator.migrate(
@@ -75,7 +71,6 @@ final class SettingsMigratorTests: XCTestCase {
     func testCurrentAndNewerVersionsNeverReplayMigrations() {
         for storedVersion in [3, 5] {
             let (defaults, domain) = makeDefaults("NoReplay\(storedVersion)")
-            defer { defaults.removePersistentDomain(forName: domain) }
             defaults.set(storedVersion, forKey: SettingsMigrator.schemaVersionKey)
 
             let result = SettingsMigrator.migrate(
@@ -92,7 +87,6 @@ final class SettingsMigratorTests: XCTestCase {
     /// cascade isn't re-evaluated every launch.
     func testReachesCurrentEvenWhenTopVersionsHaveNoStep() {
         let (defaults, domain) = makeDefaults("Gap")
-        defer { defaults.removePersistentDomain(forName: domain) }
         defaults.set(0, forKey: SettingsMigrator.schemaVersionKey)
 
         let result = SettingsMigrator.migrate(
@@ -110,7 +104,6 @@ final class SettingsMigratorTests: XCTestCase {
     /// success so the next launch resumes instead of replaying completed steps.
     func testFailureStopsCascadeAndResumesNextLaunch() {
         let (defaults, domain) = makeDefaults("Failure")
-        defer { defaults.removePersistentDomain(forName: domain) }
         defaults.set(0, forKey: SettingsMigrator.schemaVersionKey)
 
         let result = SettingsMigrator.migrate(
@@ -137,7 +130,6 @@ final class SettingsMigratorTests: XCTestCase {
     /// migrator must NEVER discard settings — an up-to-date install keeps every key untouched.
     func testMigrateNeverWipesExistingSettings() {
         let (defaults, domain) = makeDefaults("NoWipe")
-        defer { defaults.removePersistentDomain(forName: domain) }
         defaults.set(true, forKey: "betaUpdatesEnabled")
         defaults.set("custom", forKey: "openusage.layout.v1")
         defaults.set(720.0, forKey: "openusage.panelHeight")
@@ -153,7 +145,6 @@ final class SettingsMigratorTests: XCTestCase {
     /// A legacy install (no schema version) running the real shipped schema keeps unrelated settings.
     func testLegacyInstallKeepsSettingsUnderShippedSchema() {
         let (defaults, domain) = makeDefaults("LegacyReal")
-        defer { defaults.removePersistentDomain(forName: domain) }
         defaults.set(true, forKey: "betaUpdatesEnabled")
 
         let result = SettingsMigrator.migrate(defaults: defaults, domainName: domain)
@@ -170,7 +161,6 @@ final class SettingsMigratorTests: XCTestCase {
     @MainActor  // `ProviderEnablementStore` (used to verify the migrated shape) is main-actor.
     func testV2ConvertsLegacyDisabledListToEnabledList() {
         let (defaults, domain) = makeDefaults("V2Legacy")
-        defer { defaults.removePersistentDomain(forName: domain) }
         defaults.set(1, forKey: SettingsMigrator.schemaVersionKey)
         defaults.set(["devin", "grok"], forKey: "openusage.disabledProviders.v1")
 
@@ -203,7 +193,6 @@ final class SettingsMigratorTests: XCTestCase {
     /// providers enabled, including OpenCode and Hermes omitted from v2's original frozen list.
     func testV2ConvertsAllOnLegacyInstall() {
         let (defaults, domain) = makeDefaults("V2AllOn")
-        defer { defaults.removePersistentDomain(forName: domain) }
         defaults.set(1, forKey: SettingsMigrator.schemaVersionKey)
         defaults.set("custom", forKey: "openusage.layout.v1")  // some settings, so not a fresh install
 
@@ -219,7 +208,6 @@ final class SettingsMigratorTests: XCTestCase {
     /// providers that were already shipped when the migration first went live.
     func testV2LeavesExistingEnabledListAloneAndExtendsKnownSet() {
         let (defaults, domain) = makeDefaults("V2EnabledList")
-        defer { defaults.removePersistentDomain(forName: domain) }
         defaults.set(1, forKey: SettingsMigrator.schemaVersionKey)
         defaults.set(["claude", "cursor"], forKey: "openusage.enabledProviders.v1")
         defaults.set(["claude", "cursor"], forKey: "openusage.knownProviders.v1")
@@ -244,7 +232,6 @@ final class SettingsMigratorTests: XCTestCase {
     @MainActor
     func testMigrationKeepsPreviouslyDisabledProviderChoicesOff() async {
         let (defaults, domain) = makeDefaults("preserve-disabled")
-        defer { defaults.removePersistentDomain(forName: domain) }
         defaults.set(1, forKey: SettingsMigrator.schemaVersionKey)
         let disabled = ["opencode", "hermes", "codex@account-a"]
         defaults.set(disabled, forKey: "openusage.disabledProviders.v1")
@@ -270,7 +257,6 @@ final class SettingsMigratorTests: XCTestCase {
     @MainActor
     func testLegacyDisabledListKeepsPreviouslyShippedOmittedProvidersEnabled() {
         let (defaults, domain) = makeDefaults("preserve-omitted-enabled")
-        defer { defaults.removePersistentDomain(forName: domain) }
         defaults.set(1, forKey: SettingsMigrator.schemaVersionKey)
         defaults.set(["devin"], forKey: "openusage.disabledProviders.v1")
 
@@ -288,7 +274,6 @@ final class SettingsMigratorTests: XCTestCase {
     @MainActor
     func testV3PreservesEmptyKnownSetSentinelWithoutReenablingDisabledChoices() async {
         let (defaults, domain) = makeDefaults("v2-empty-known")
-        defer { defaults.removePersistentDomain(forName: domain) }
         defaults.set(2, forKey: SettingsMigrator.schemaVersionKey)
         defaults.set(["cursor"], forKey: "openusage.enabledProviders.v1")
         defaults.set([String](), forKey: "openusage.knownProviders.v1")
@@ -311,7 +296,6 @@ final class SettingsMigratorTests: XCTestCase {
     @MainActor
     func testV1MigrationPreservesEmptyKnownSentinelWithoutCredentialProbes() async {
         let (defaults, domain) = makeDefaults("v1-empty-known")
-        defer { defaults.removePersistentDomain(forName: domain) }
         defaults.set(1, forKey: SettingsMigrator.schemaVersionKey)
         defaults.set(["cursor"], forKey: "openusage.enabledProviders.v1")
         defaults.set([String](), forKey: "openusage.knownProviders.v1")
@@ -331,7 +315,6 @@ final class SettingsMigratorTests: XCTestCase {
     /// Re-running the v2 step (an interrupted upgrade replays it) changes nothing.
     func testV2IsIdempotent() {
         let (defaults, domain) = makeDefaults("V2Idempotent")
-        defer { defaults.removePersistentDomain(forName: domain) }
         defaults.set(1, forKey: SettingsMigrator.schemaVersionKey)
         defaults.set(["codex"], forKey: "openusage.disabledProviders.v1")
 
@@ -345,7 +328,6 @@ final class SettingsMigratorTests: XCTestCase {
 
     func testLegacyDisabledChoicesSurviveRetryAfterEnabledListWasWritten() {
         let (defaults, domain) = makeDefaults("V2InterruptedAfterEnabledWrite")
-        defer { defaults.removePersistentDomain(forName: domain) }
         defaults.set(1, forKey: SettingsMigrator.schemaVersionKey)
         let disabled = ["antigravity", "freebuff"]
         defaults.set(
@@ -367,7 +349,6 @@ final class SettingsMigratorTests: XCTestCase {
 
     func testInterruptedLegacyConversionAddsFreebuffWhenOnlyAnotherProviderWasDisabled() {
         let (defaults, domain) = makeDefaults("V2InterruptedWithUnrelatedDisabledProvider")
-        defer { defaults.removePersistentDomain(forName: domain) }
         defaults.set(1, forKey: SettingsMigrator.schemaVersionKey)
         defaults.set(
             Set(SettingsSchema.v2ProviderIDs).union(SettingsSchema.v3PreviouslyShippedProviderIDs)
@@ -388,7 +369,6 @@ final class SettingsMigratorTests: XCTestCase {
 
     func testInterruptedLegacyConversionRecoversRegisteredCodexCardsAndKeepsExplicitOff() throws {
         let (defaults, domain) = makeDefaults("V2InterruptedCodexRecovery")
-        defer { defaults.removePersistentDomain(forName: domain) }
         defaults.set(1, forKey: SettingsMigrator.schemaVersionKey)
         defaults.set(
             Set(SettingsSchema.v2ProviderIDs).union(SettingsSchema.v3PreviouslyShippedProviderIDs)
@@ -416,7 +396,6 @@ final class SettingsMigratorTests: XCTestCase {
 
     func testLegacyConversionPreservesFreebuffExplicitlyTurnedBackOn() {
         let (defaults, domain) = makeDefaults("LegacyFreebuffOn")
-        defer { defaults.removePersistentDomain(forName: domain) }
         defaults.set(1, forKey: SettingsMigrator.schemaVersionKey)
         defaults.set(["devin"], forKey: "openusage.disabledProviders.v1")
         // The old store records an ID after either toggle direction. The disabled-list is authoritative.
@@ -432,7 +411,6 @@ final class SettingsMigratorTests: XCTestCase {
 
     func testInterruptedLegacyRetryUsesDisabledListForCodexDirection() throws {
         let (defaults, domain) = makeDefaults("V2InterruptedCodexDirection")
-        defer { defaults.removePersistentDomain(forName: domain) }
         defaults.set(1, forKey: SettingsMigrator.schemaVersionKey)
         defaults.set(
             Set(SettingsSchema.v2ProviderIDs).union(SettingsSchema.v3PreviouslyShippedProviderIDs)
@@ -456,7 +434,6 @@ final class SettingsMigratorTests: XCTestCase {
 
     func testPendingManualEnableIsRecoveredBeforeOptionalProviderMigration() {
         let (defaults, domain) = makeDefaults("RecoverPendingManualEnable")
-        defer { defaults.removePersistentDomain(forName: domain) }
         defaults.set(3, forKey: SettingsMigrator.schemaVersionKey)
         defaults.set(["claude", "codex", "cursor"], forKey: "openusage.enabledProviders.v1")
         defaults.set(
@@ -477,7 +454,6 @@ final class SettingsMigratorTests: XCTestCase {
     @MainActor
     func testV4PreservesManualChoicesAndDefaultsWhileDisablingDetectedOptionalProviders() {
         let (defaults, domain) = makeDefaults("V4ManualProviders")
-        defer { defaults.removePersistentDomain(forName: domain) }
         defaults.set(3, forKey: SettingsMigrator.schemaVersionKey)
         defaults.set(
             ["claude", "cursor", "freebuff", "codex@account-a", "copilot", "antigravity", "grok", "opencode"],
@@ -510,7 +486,6 @@ final class SettingsMigratorTests: XCTestCase {
     @MainActor
     func testV4AddsFreebuffAndPreservesRegisteredCodexCardsFromLegacyDisabledList() throws {
         let (defaults, domain) = makeDefaults("legacy-codex-cards")
-        defer { defaults.removePersistentDomain(forName: domain) }
         defaults.set(1, forKey: SettingsMigrator.schemaVersionKey)
         defaults.set(["devin", "codex@account-b"], forKey: "openusage.disabledProviders.v1")
         defaults.set(try JSONSerialization.data(withJSONObject: [
@@ -534,7 +509,6 @@ final class SettingsMigratorTests: XCTestCase {
 
     func testV4DoesNotReenableAbsentCoreProvidersWithoutRecordedChoice() {
         let (defaults, domain) = makeDefaults("do-not-reenable-core")
-        defer { defaults.removePersistentDomain(forName: domain) }
         defaults.set(3, forKey: SettingsMigrator.schemaVersionKey)
         defaults.set(["claude"], forKey: "openusage.enabledProviders.v1")
         defaults.set(["claude", "codex", "cursor"], forKey: "openusage.knownProviders.v1")
@@ -547,7 +521,6 @@ final class SettingsMigratorTests: XCTestCase {
     @MainActor
     func testV4RecoversOnlyUnambiguousCodexCardsFromReleasedMigration() throws {
         let (defaults, domain) = makeDefaults("recover-codex-account-cards")
-        defer { defaults.removePersistentDomain(forName: domain) }
         defaults.set(3, forKey: SettingsMigrator.schemaVersionKey)
         defaults.set(["claude", "codex", "cursor"], forKey: "openusage.enabledProviders.v1")
         defaults.set(SettingsSchema.v2ProviderIDs + SettingsSchema.v3PreviouslyShippedProviderIDs + ["codex@legacy-off"],
@@ -586,7 +559,6 @@ final class SettingsMigratorTests: XCTestCase {
             SettingsMigrator.migrate(defaults: defaults, domainName: domain)
 
             XCTAssertEqual(Set(defaults.stringArray(forKey: "openusage.enabledProviders.v1") ?? []), Set(expected), label)
-            defaults.removePersistentDomain(forName: domain)
         }
     }
 
@@ -632,10 +604,8 @@ private final class MigrationCredentialProvider: ProviderRuntime {
     private static let ranKey = "test.ran"
 
     private func makeDefaults(_ name: String) -> (UserDefaults, String) {
-        let suite = "OpenUsageTests.SettingsMigrator.\(name).\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defaults.removePersistentDomain(forName: suite)
-        return (defaults, suite)
+        let defaults = TestUserDefaults(name)
+        return (defaults, defaults.suiteName)
     }
 
     /// A migration that appends its version to a list in `defaults`, so a test can assert exactly which

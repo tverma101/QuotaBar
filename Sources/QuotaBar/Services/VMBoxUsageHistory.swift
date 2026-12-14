@@ -73,13 +73,37 @@ final class VMBoxUsageHistory {
                         }
                         return date
                     }
-                    let document = try decoder.decode(UsageHistoryDocument.self, from: data)
+                    var document = try decoder.decode(UsageHistoryDocument.self, from: data)
                     try document.validate()
                     guard document.deviceID.hasPrefix("vmbox-"), document.updatedAt <= now.addingTimeInterval(300) else {
                         throw CocoaError(.fileReadCorruptFile)
                     }
-                    cache[file] = Cached(stamp: stamp, document: document,
-                                         metadata: try decoder.decode(Metadata.self, from: data))
+                    if var saved = cache[file], saved.document.deviceID == document.deviceID,
+                       saved.document.updatedAt > document.updatedAt {
+                        AppLog.warn(.config, "VM Box accounting file predates the last received receipt")
+                        saved.stamp = stamp
+                        cache[file] = saved
+                        continue
+                    }
+                    var metadata = try decoder.decode(Metadata.self, from: data)
+                    if let warnings = metadata.vmboxWarnings, !warnings.isEmpty,
+                       let saved = cache[file], saved.document.deviceID == document.deviceID {
+                        var fetchedAt = metadata.vmboxFetchedAt ?? [:]
+                        for family in warnings.keys {
+                            guard let history = saved.document.providers[family] else { continue }
+                            if family == "claude" || family == "codex" {
+                                guard let account = metadata.vmboxAccounts?[family], !account.isEmpty,
+                                      let savedAccount = saved.metadata.vmboxAccounts?[family],
+                                      account.caseInsensitiveCompare(savedAccount) == .orderedSame
+                                else { continue }
+                            }
+                            document.providers[family] = history
+                            fetchedAt[family] = saved.metadata.vmboxFetchedAt?[family]
+                                ?? OpenUsageISO8601.string(from: saved.document.updatedAt)
+                        }
+                        if !fetchedAt.isEmpty { metadata.vmboxFetchedAt = fetchedAt }
+                    }
+                    cache[file] = Cached(stamp: stamp, document: document, metadata: metadata)
                 }
             } catch {
                 // Atomic writers leave no partial file; an unreadable replacement still cannot

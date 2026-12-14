@@ -15,6 +15,7 @@ from Hermes' own local session database. Nothing is sent anywhere.
 Each period row shows cost and tokens together (`$0.42 · 9,250 tokens`). Hover a row for the per-model
 breakdown — which model used how many tokens — from Hermes' own attribution table. A period with no
 usage reads "No data".
+Older sessions without per-model records contribute under the model saved for the session.
 
 The token counts come straight from Hermes' accounting (`input_tokens`, `output_tokens`,
 `cache_read_tokens`, `cache_write_tokens`, `reasoning_tokens`), so they include cached and reasoning
@@ -49,6 +50,5 @@ counters, and billing metadata in. Read-only: QuotaBar never writes to it, and n
 
 ## Under the hood
 
-QuotaBar queries the `sessions` table (period totals, daily series) and `session_model_usage` (the
-per-model breakdown) with the same read-only sqlite access every other local provider uses. Days are
-grouped in your Mac's local time zone, so they line up with your own calendar.
+QuotaBar reads period totals, model breakdowns, and daily history in one read-only SQLite transaction. A running session can update between refreshes while the values within each refresh stay consistent. Days follow your Mac's local calendar.
+Replacing the database with a backup causes a fresh scan even when the backup preserves the original file size and modification date.

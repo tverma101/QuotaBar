@@ -9,7 +9,6 @@ use crate::parse;
 use crate::{paths, qlog};
 use rusqlite::{Connection, OpenFlags};
 use sha2::{Digest, Sha256};
-#[cfg(test)]
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -25,7 +24,6 @@ pub const KEYCHAIN_ACCESS_SERVICE: &str = "cursor-access-token";
 pub const KEYCHAIN_REFRESH_SERVICE: &str = "cursor-refresh-token";
 
 const STATE_DB_RELATIVE: &str = "Cursor/User/globalStorage/state.vscdb";
-const REFRESH_LEEWAY_SECS: f64 = 300.0;
 
 static UNRESOLVED_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -74,7 +72,7 @@ impl CursorAuthError {
         match self {
             CursorAuthError::NotLoggedIn => "Not logged in. Sign in to the Grok Build desktop app.",
             CursorAuthError::CredentialPermissionRequired => {
-                "macOS needs permission to read your Cursor Keychain item. Refresh to be asked once, then choose Always Allow."
+                "macOS needs permission to read the Grok Build sign-in. Select Request Keychain Access, then choose Always Allow."
             }
             CursorAuthError::CredentialsUnreadable => {
                 "QuotaBar couldn't read Cursor's local credential data. Check access to Cursor's state database and login Keychain, then refresh again."
@@ -88,6 +86,15 @@ impl CursorAuthError {
 
 pub trait SqlBackend: Send + Sync {
     fn query_item(&self, key: &str) -> Result<Option<String>, String>;
+    fn query_items(&self, keys: &[&str]) -> Result<HashMap<String, String>, String> {
+        let mut values = HashMap::new();
+        for key in keys {
+            if let Some(value) = self.query_item(key)? {
+                values.insert((*key).to_owned(), value);
+            }
+        }
+        Ok(values)
+    }
     fn write_access_token(&self, value: &str) -> Result<(), String>;
 }
 
@@ -108,10 +115,29 @@ struct LiveSqlBackend {
 
 impl SqlBackend for LiveSqlBackend {
     fn query_item(&self, key: &str) -> Result<Option<String>, String> {
-        let escaped = key.replace('\'', "''");
-        let sql = format!("SELECT value FROM ItemTable WHERE key = '{escaped}' LIMIT 1;");
-        crate::sqlite::query_value_tolerating_missing_table(&self.path, &sql)
-            .map_err(|e| e.to_string())
+        self.query_items(&[key]).map(|mut items| items.remove(key))
+    }
+
+    fn query_items(&self, keys: &[&str]) -> Result<HashMap<String, String>, String> {
+        let mut items = HashMap::new();
+        let Some(connection) = crate::sqlite::open_read_only(&self.path).map_err(|error| error.to_string())?
+        else { return Ok(items) };
+        let placeholders = vec!["?"; keys.len()].join(", ");
+        let sql = format!("SELECT key, value FROM ItemTable WHERE key IN ({placeholders})");
+        let mut statement = match connection.prepare(&sql) {
+            Ok(statement) => statement,
+            Err(err) if err.to_string().contains("no such table") => return Ok(items),
+            Err(err) => return Err(err.to_string()),
+        };
+        let mut rows = statement.query(rusqlite::params_from_iter(keys)).map_err(|error| error.to_string())?;
+        while let Some(row) = rows.next().map_err(|error| error.to_string())? {
+            let key: String = row.get(0).map_err(|error| error.to_string())?;
+            let field = row.get_ref(1).map_err(|error| error.to_string())?;
+            if let Some(value) = crate::sqlite::value_as_text(field) {
+                items.insert(key, value);
+            }
+        }
+        Ok(items)
     }
 
     fn write_access_token(&self, value: &str) -> Result<(), String> {
@@ -195,8 +221,8 @@ impl CursorAuthStore {
 
     pub fn has_local_credentials(&self) -> bool {
         match self.read_sqlite_snapshot() {
-            Ok(Some(_)) | Err(()) => return true,
-            Ok(None) => {}
+            Ok((Some(_), _)) | Err(()) => return true,
+            Ok((None, _)) => {}
         }
         match self.read_keychain_item(KEYCHAIN_ACCESS_SERVICE, None) {
             Ok(Some(_))
@@ -216,14 +242,17 @@ impl CursorAuthStore {
     ) -> Result<Option<CursorAuthState>, CursorAuthError> {
         let sqlite_result = self.read_sqlite_snapshot();
         let sqlite_unreadable = sqlite_result.is_err();
-        let sqlite_state = sqlite_result.ok().flatten();
+        let (sqlite_state, membership) = sqlite_result.unwrap_or_default();
 
-        let membership = self.read_membership_type();
         let sqlite_can_auth = sqlite_state.as_ref().is_some_and(|s| {
             (!s.access_token.is_empty() && !is_token_expired(&s.access_token, now))
                 || s.refresh_token.is_some()
         });
         let sqlite_looks_free = membership.as_deref() == Some("free");
+        let sqlite_subject = sqlite_state
+            .as_ref()
+            .and_then(|s| token_subject(&s.access_token));
+        let needs_keychain_for_selection = sqlite_looks_free && sqlite_subject.is_some();
 
         if sqlite_can_auth && !sqlite_looks_free {
             return Ok(sqlite_state.map(|mut s| {
@@ -232,12 +261,18 @@ impl CursorAuthStore {
             }));
         }
 
-        let kc_ctx = if sqlite_state.is_some() { None } else { ctx };
+        // When SQLite can still authenticate, checking Keychain is optional and stays silent.
+        // An expired SQLite token without a refresh token needs the manual retry's permission.
+        let kc_ctx = if sqlite_can_auth && !needs_keychain_for_selection {
+            None
+        } else {
+            ctx
+        };
         let kc_access = match self.read_keychain_item(KEYCHAIN_ACCESS_SERVICE, kc_ctx) {
             Ok(tok) => tok,
             Err(CursorAuthError::Cancelled) => return Err(CursorAuthError::Cancelled),
             Err(CursorAuthError::CredentialPermissionRequired) => {
-                if sqlite_can_auth {
+                if sqlite_can_auth && !needs_keychain_for_selection {
                     return Ok(sqlite_state.map(|mut s| {
                         s.membership_type = membership;
                         s
@@ -245,12 +280,10 @@ impl CursorAuthStore {
                 }
                 return Err(CursorAuthError::CredentialPermissionRequired);
             }
+            Err(err) if !sqlite_can_auth || needs_keychain_for_selection => return Err(err),
             Err(_) => None,
         };
 
-        let sqlite_subject = sqlite_state
-            .as_ref()
-            .and_then(|s| token_subject(&s.access_token));
         let kc_subject = kc_access.as_deref().and_then(token_subject);
         let subjects_differ = sqlite_looks_free
             && kc_access.is_some()
@@ -259,17 +292,19 @@ impl CursorAuthStore {
 
         if !sqlite_can_auth || subjects_differ {
             if let Some(kc_tok) = kc_access {
-                let rotation_needed = force_keychain_refresh_read || needs_refresh(&kc_tok, now);
-                let kc_refresh = if rotation_needed {
-                    match self.read_keychain_item(KEYCHAIN_REFRESH_SERVICE, kc_ctx) {
-                        Ok(r) => r,
+                let rotation_required =
+                    force_keychain_refresh_read || is_token_expired(&kc_tok, now);
+                let kc_refresh = if rotation_required {
+                    // The selected Keychain account needs its own refresh token when the access
+                    // token has expired, even if a different free account remains valid in SQLite.
+                    self.read_keychain_item(KEYCHAIN_REFRESH_SERVICE, ctx)?
+                } else if kc_subject.is_none() {
+                    // An opaque access token can change on rotation without changing accounts.
+                    // Reuse the refresh-item identity when it is already readable without a prompt.
+                    match self.read_keychain_item(KEYCHAIN_REFRESH_SERVICE, None) {
+                        Ok(token) => token,
                         Err(CursorAuthError::Cancelled) => return Err(CursorAuthError::Cancelled),
-                        Err(err) => {
-                            if force_keychain_refresh_read || is_token_expired(&kc_tok, now) {
-                                return Err(err);
-                            }
-                            None
-                        }
+                        Err(_) => None,
                     }
                 } else {
                     None
@@ -361,67 +396,36 @@ impl CursorAuthStore {
     }
 
     fn launch_identity_key(&self, now: f64) -> Option<String> {
-        let read = |key: &str| -> Result<Option<String>, String> {
-            Ok(self
-                .sql
-                .query_item(key)?
-                .map(|v| v.trim().to_string())
-                .filter(|v| !v.is_empty()))
-        };
-        let membership = read(MEMBERSHIP_TYPE_KEY).ok()?.map(|m| m.to_lowercase());
+        let (state, membership) = self.read_sqlite_snapshot().ok()?;
         if membership.as_deref() == Some("free") {
             return None;
         }
-        let access = read(ACCESS_TOKEN_KEY).ok()?;
-        let refresh = read(REFRESH_TOKEN_KEY).ok()?;
-        let can_authenticate = refresh.is_some()
-            || access
-                .as_deref()
-                .is_some_and(|token| !is_token_expired(token, now));
-        if !can_authenticate {
+        let state = state?;
+        if state.refresh_token.is_none() && is_token_expired(&state.access_token, now) {
             return None;
         }
-        if let Some(sub) = access.as_deref().and_then(token_subject) {
-            return Some(format!("cursor-{}", sha256_hex(sub.as_bytes())));
-        }
-        let credential = refresh.or(access)?;
-        Some(format!(
-            "cursor-credential-{}",
-            sha256_hex(credential.as_bytes())
-        ))
+        cache_identity_key(&state)
     }
 
-    fn read_sqlite_snapshot(&self) -> Result<Option<CursorAuthState>, ()> {
-        let access = self
-            .sql
-            .query_item(ACCESS_TOKEN_KEY)
-            .map_err(|_| ())?
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
-        let refresh_token = self
-            .sql
-            .query_item(REFRESH_TOKEN_KEY)
-            .map_err(|_| ())?
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
+    fn read_sqlite_snapshot(&self) -> Result<(Option<CursorAuthState>, Option<String>), ()> {
+        let mut values = self.sql.query_items(&[ACCESS_TOKEN_KEY, REFRESH_TOKEN_KEY, MEMBERSHIP_TYPE_KEY])
+            .map_err(|_| ())?;
+        let mut take = |key: &str| {
+            values.remove(key).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+        };
+        let access = take(ACCESS_TOKEN_KEY);
+        let refresh_token = take(REFRESH_TOKEN_KEY);
+        let membership = take(MEMBERSHIP_TYPE_KEY).map(|value| value.to_ascii_lowercase());
         if access.is_none() && refresh_token.is_none() {
-            return Ok(None);
+            return Ok((None, membership));
         }
-        Ok(Some(CursorAuthState {
+        let auth = CursorAuthState {
             access_token: access.unwrap_or_default(),
             refresh_token,
             membership_type: None,
             source: CursorAuthSource::Sqlite,
-        }))
-    }
-
-    fn read_membership_type(&self) -> Option<String> {
-        self.sql
-            .query_item(MEMBERSHIP_TYPE_KEY)
-            .ok()
-            .flatten()
-            .map(|s| s.trim().to_ascii_lowercase())
-            .filter(|s| !s.is_empty())
+        };
+        Ok((Some(auth), membership))
     }
 
     fn read_keychain_item(
@@ -429,17 +433,23 @@ impl CursorAuthStore {
         service: &str,
         ctx: Option<&RefreshContext>,
     ) -> Result<Option<String>, CursorAuthError> {
-        match self
+        let first_failure = match self
             .keychain
             .read_item(service, SecureAccount::CurrentUser, ctx)
         {
             Ok(Some(val)) => return Ok(Some(val)),
-            Ok(None) => {}
+            Ok(None) => None,
             Err(CursorAuthError::Cancelled) => return Err(CursorAuthError::Cancelled),
             Err(err @ CursorAuthError::CredentialPermissionRequired) => return Err(err),
-            Err(_) => {}
+            Err(err) => Some(err),
+        };
+        match (
+            self.keychain.read_item(service, SecureAccount::Any, ctx),
+            first_failure,
+        ) {
+            (Ok(None), Some(err)) => Err(err),
+            (result, _) => result,
         }
-        self.keychain.read_item(service, SecureAccount::Any, ctx)
     }
 }
 
@@ -455,10 +465,6 @@ pub fn token_expiry(token: &str) -> Option<f64> {
 
 pub fn is_token_expired(token: &str, now: f64) -> bool {
     token_expiry(token).is_some_and(|exp| exp <= now)
-}
-
-pub fn needs_refresh(token: &str, now: f64) -> bool {
-    token_expiry(token).is_some_and(|exp| exp <= now + REFRESH_LEEWAY_SECS)
 }
 
 pub fn cache_identity_key(state: &CursorAuthState) -> Option<String> {

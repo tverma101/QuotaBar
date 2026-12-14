@@ -4,9 +4,7 @@ import XCTest
 final class ProviderCustomizationTests: XCTestCase {
     @MainActor
     func testCustomizationUsesTheRegisteredProvidersAndTheirSavedLayout() async throws {
-        let name = "ProviderCustomizationTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
+        let defaults = TestUserDefaults()
         let muse = MuseProvider()
         let factory = FactoryProvider()
         let registry = WidgetRegistry.from([muse, factory])

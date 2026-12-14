@@ -73,21 +73,25 @@ struct ProviderAccountRecord: Codable, Equatable, Sendable {
 final class ProviderAccountsStore {
     static let storageKey = "openusage.providerAccounts.v1"
 
-    private let defaults: UserDefaults
+    private let storage: ProviderCacheStorage
     private(set) var records: [ProviderAccountRecord]
 
-    init(defaults: UserDefaults = .standard) {
-        self.defaults = defaults
-        if let data = defaults.data(forKey: Self.storageKey) {
-            do {
-                self.records = try JSONDecoder().decode([ProviderAccountRecord].self, from: data)
-            } catch {
-                AppLog.error(.config, "provider-account records were undecodable; starting a fresh registry: \(error.localizedDescription)")
-                self.records = []
-            }
-        } else {
+    init(defaults: UserDefaults = .standard, storageFile: URL? = nil) {
+        let appDomain = defaults === UserDefaults.standard ? Bundle.main.bundleIdentifier : nil
+        self.storage = ProviderCacheStorage(
+            defaults: defaults, key: Self.storageKey,
+            file: storageFile ?? appDomain.flatMap(Self.file(for:))
+        )
+        do {
+            self.records = try Self.readRecords(from: storage)
+        } catch {
+            AppLog.error(.config, "provider-account records could not be read: \(error.localizedDescription)")
             self.records = []
         }
+    }
+
+    static func file(for domain: String) -> URL? {
+        ProviderCacheStorage.file(for: domain, named: "provider-accounts")
     }
 
     /// One account observed this launch, before reconciliation assigns (or re-finds) its record id.
@@ -105,8 +109,31 @@ final class ProviderAccountsStore {
     /// takes the default badge off every sibling.
     @discardableResult
     func reconcile(with observations: [Observation]) -> [ProviderAccountRecord] {
-        var updated = records
-        var changed = false
+        if storage.file == nil {
+            reconcileLatest(with: observations)
+        } else {
+            PersistentStoreLock.withLock { reconcileLatest(with: observations) }
+        }
+        return records
+    }
+
+    private func reconcileLatest(with observations: [Observation]) {
+        do {
+            let saved = try Self.readRecords(from: storage)
+            let updated = Self.reconciledRecords(saved, with: observations)
+            if updated != saved {
+                try storage.write(JSONEncoder().encode(updated))
+            }
+            records = updated
+        } catch {
+            AppLog.error(.config, "could not update provider-account records: \(error.localizedDescription)")
+        }
+    }
+
+    private static func reconciledRecords(
+        _ saved: [ProviderAccountRecord], with observations: [Observation]
+    ) -> [ProviderAccountRecord] {
+        var updated = saved
 
         for observation in observations {
             let index = updated.firstIndex {
@@ -121,10 +148,7 @@ final class ProviderAccountsStore {
                 if wasSharedLogin && !record.countsAsClaudeLogin {
                     record.hadSharedClaudeLogin = true
                 }
-                if record != updated[index] {
-                    updated[index] = record
-                    changed = true
-                }
+                updated[index] = record
             } else {
                 updated.append(ProviderAccountRecord(
                     id: Self.availableID(for: observation, in: updated),
@@ -133,7 +157,6 @@ final class ProviderAccountsStore {
                     label: observation.label,
                     sources: observation.sources
                 ))
-                changed = true
             }
 
             // The default badge is exclusive per family: when this observation holds it, strip it
@@ -149,16 +172,11 @@ final class ProviderAccountsStore {
                         source.holdsDefaultSource = false
                         return source
                     }
-                    changed = true
                 }
             }
         }
 
-        if changed {
-            records = updated
-            persist()
-        }
-        return records
+        return updated
     }
 
     /// The record currently holding a family's default badge, if any.
@@ -188,11 +206,8 @@ final class ProviderAccountsStore {
         }
     }
 
-    private func persist() {
-        guard let data = try? JSONEncoder().encode(records) else {
-            AppLog.error(.config, "failed to encode provider-account records; keeping previous persisted state")
-            return
-        }
-        defaults.set(data, forKey: Self.storageKey)
+    private static func readRecords(from storage: ProviderCacheStorage) throws -> [ProviderAccountRecord] {
+        guard let data = try storage.read() else { return [] }
+        return try JSONDecoder().decode([ProviderAccountRecord].self, from: data)
     }
 }

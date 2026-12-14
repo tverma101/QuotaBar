@@ -8,7 +8,7 @@ struct HistoryDashboardView: View {
     @Environment(\.timeZone) private var timeZone
 
     @State private var scrollPosition = ScrollPosition(edge: .top)
-    @State private var prepared: (request: Request, report: HistoryReport)?
+    @State private var prepared: (request: Request, report: HistoryReport, timelines: [HistoryTimelineRange: HistoryTokenTimeline])?
 
     var body: some View {
         TimelineView(.everyMinute) { context in
@@ -41,7 +41,9 @@ struct HistoryDashboardView: View {
         )
         return PopoverScrollView {
             if let prepared, prepared.request.scope == request.scope {
-                HistoryDashboardContent(report: prepared.report, calendar: request.scope.calendar)
+                HistoryDashboardContent(
+                    report: prepared.report, calendar: request.scope.calendar, timelines: prepared.timelines
+                )
             } else {
                 ProgressView()
                     .controlSize(.small)
@@ -63,8 +65,11 @@ struct HistoryDashboardView: View {
                 estimatedCostByProviderID: Dictionary(uniqueKeysWithValues: selections.map { ($0.id, $0.estimatedCost) })
             )
             guard let report = await HistoryDashboardAggregator.prepareReport(input, now: now, calendar: request.scope.calendar, range: .allTime),
+                  let timelines = await HistoryTokenTimeline.prepareRanges(
+                    series: report.tokenSeries, through: report.generatedAt, calendar: request.scope.calendar
+                  ),
                   !Task.isCancelled else { return }
-            prepared = (request, report)
+            prepared = (request, report, timelines)
         }
     }
 

@@ -18,7 +18,9 @@ struct ProviderHealthSection: View {
                         Self.row(provider: provider, message: message,
                                  canRetry: dataStore.errorMessage(for: provider.id) != nil,
                                  refreshing: dataStore.refreshingProviderIDs.contains(provider.id),
-                                 density: density) {
+                                 density: density,
+                                 retryTitle: provider.id == "cursor" && dataStore.grokBuildNeedsKeychainAccess
+                                     ? "Request Keychain Access" : "Retry") {
                             Task { await dataStore.retryLiveStatus(for: provider.id) }
                         }
                     }
@@ -29,7 +31,7 @@ struct ProviderHealthSection: View {
 
     static func row(
         provider: Provider, message: String, canRetry: Bool, refreshing: Bool,
-        density: DensitySetting, retry: @escaping () -> Void
+        density: DensitySetting, retryTitle: String = "Retry", retry: @escaping () -> Void
     ) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 7) {
@@ -44,7 +46,7 @@ struct ProviderHealthSection: View {
                         .accessibilityLabel("Refreshing")
                 }
                 if canRetry {
-                    Button("Retry", action: retry)
+                    Button(retryTitle, action: retry)
                         .controlSize(.small)
                         .disabled(refreshing)
                 }

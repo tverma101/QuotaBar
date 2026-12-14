@@ -530,9 +530,9 @@ final class MenuBarRefreshFilterTests: XCTestCase {
             MetricValue(number: 77, kind: .count, label: "tokens"),
         ]))
         XCTAssertEqual(
-            snap?.usageHistory,
-            history,
-            "force must not leave the panel on menuBar-merged stale history"
+            snap?.usageHistory?.series.daily,
+            history.series.daily + (seeded.usageHistory?.series.daily ?? []),
+            "force must publish the fresh day alongside earlier saved usage"
         )
         XCTAssertEqual(runtime.refreshCount, 3, "seed + menuBar + force")
     }
@@ -548,10 +548,7 @@ final class MenuBarRefreshFilterTests: XCTestCase {
     }
 
     private func makeUserDefaults(_ name: String) -> UserDefaults {
-        let suite = "openusage.tests.\(name).\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defaults.removePersistentDomain(forName: suite)
-        return defaults
+        TestUserDefaults(name)
     }
 }
 

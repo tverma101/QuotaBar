@@ -46,8 +46,12 @@ struct GenerationSpeedScanner: Sendable {
 /// Headless local-only view of the same data the TPS panel renders.
 public enum GenerationSpeedDiagnostics {
     @MainActor
-    public static func read(defaults: UserDefaults, warmCache: Bool) async throws -> Data {
-        let homes = defaults.stringArray(forKey: CodexAccountRegistrationStore.storageKey) ?? []
+    public static func read(
+        defaults: UserDefaults, warmCache: Bool, settingsDomainName: String? = nil
+    ) async throws -> Data {
+        let homes = try CodexAccountRegistrationStore.readHomes(
+            defaults: defaults, file: settingsDomainName.flatMap(CodexAccountRegistrationStore.file(for:))
+        )
         let scanner = GenerationSpeedScanner(codexHomes: homes)
         let now = Date()
         if warmCache {
