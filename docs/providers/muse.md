@@ -16,7 +16,9 @@ with no folders to clear the list. The usual Muse and T3 Code discovery keeps wo
 In automatic history mode, changes to Muse session logs queue a Muse-only history refresh at
 most once a minute while the panel is open or a Muse spend metric is pinned to the menu bar. Behind
 a closed panel the refresh runs at most every 15 minutes, and opening the panel picks up waiting
-changes within a minute. Scans skip Muse's tool output, review logs, and hidden index folders.
+changes within a minute. Tool output, review logs, and hidden index folders do not trigger or enter
+history scans. On macOS, large session logs can resume from their last completed line across refresh
+workers. QuotaBar checks the file's identity and samples its earlier contents before resuming.
 QuotaBar also catches up once when it starts or when you enable Muse. On-demand mode keeps history scans manual. These scans leave any saved quota meters in place.
 
 Usage from the OpenCode app stays with OpenCode. If you run a separate Muse-to-OpenCode Go bridge,

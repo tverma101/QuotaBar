@@ -93,6 +93,11 @@ Shared engine infrastructure:
   parse memory that a long-lived allocator cannot reliably return. The engine's `refreshBatch` remains
   the lower-level batched-fold API and test path; if a worker member is missing or the worker cannot
   run, the store falls back to that provider's ordinary Rust-backed runtime refresh.
+- CPU limits for scans (`cpu_budget.rs`). `CancelToken::is_cancelled` and SQLite's progress hook charge
+  the calling thread's CPU time to one shared allowance and wait when it is spent. Inside a scan
+  worker the app enforces the limit instead (`ScanCPUGovernor`), and the engine does not wait again.
+- Scan progress (`scan/progress.rs`). Parsed files reach the on-disk cache during a scan, not only at
+  the end, so a cancelled scan continues on the next pass.
 
 Swift owns the UI, account discovery and identity selection, the Keychain/environment host
 callbacks, and iCloud history reconciliation. Freebuff keeps its receipt and model-identity

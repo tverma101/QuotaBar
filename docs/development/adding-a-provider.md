@@ -72,6 +72,16 @@ factory only when there is no typed error, and never return stale or empty data 
 - Match the metric labels and units the provider's own dashboard uses, so numbers are recognizable.
 - Declare the provider's **quick links** on its `Provider` value (`links:`). Each link is a `ProviderLink(label:url:)` rendered as a button in the card's expanded area that opens the URL in the default browser. Ship the provider's own Status / Console / Dashboard pages where they exist; leave `links` off (it defaults to empty) for providers without any. Cap at **two** links per provider (standard labels: Status, Dashboard, API Keys, or Usage). Only `http(s)` URLs with a non-empty label render.
 
+## Local scans
+
+A scan needs no pacing code. The [CPU limits](../refreshing.md#cpu-limits-for-scans) apply to whatever
+runs in the scan worker.
+
+- Check the cancel token inside every loop over files, lines or rows. In the Rust engine that check is
+  also what limits a scan running inside the app.
+- Read JSONL through `IncrementalScanner`, which reuses unchanged files and continues an interrupted
+  scan.
+
 ## Keychain credential reads
 
 - Use `readGenericPasswordForRefresh` (or its current-user variant) on every refresh path. Keep the flagless `readGenericPassword` overloads out of refresh code; they cannot reliably suppress Keychain UI.

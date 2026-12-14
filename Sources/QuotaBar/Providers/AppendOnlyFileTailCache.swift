@@ -16,7 +16,7 @@ struct AppendOnlyFileModificationTimes: Codable, Equatable, Sendable {
     var ctimeNanoseconds: Int64
 }
 
-struct AppendOnlyFileStamp: Equatable, Sendable {
+struct AppendOnlyFileStamp: Codable, Equatable, Sendable {
     var revision: AppendOnlyFileRevision
     var modificationTimes: AppendOnlyFileModificationTimes
 }

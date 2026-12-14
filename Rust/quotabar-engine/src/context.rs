@@ -44,7 +44,8 @@ impl Scope {
 pub struct CancelToken {
     cancelled: Arc<AtomicBool>,
     deadline: Option<Instant>,
-    pub(crate) serial_scan: bool,
+    /// Scheduled work: one file at a time, on the background CPU allowance.
+    pub(crate) background: bool,
 }
 
 impl CancelToken {
@@ -63,7 +64,17 @@ impl CancelToken {
         self.cancelled.store(true, Ordering::SeqCst);
     }
 
+    /// Every scan loop asks this, which makes it the one place that can also hold a scan to its CPU
+    /// allowance: the call may wait before it answers (see [`crate::cpu_budget`]).
     pub fn is_cancelled(&self) -> bool {
+        if self.is_stopped() {
+            return true;
+        }
+        let waited = crate::cpu_budget::checkpoint(self.background, || self.is_stopped());
+        !waited.is_zero() && self.is_stopped()
+    }
+
+    fn is_stopped(&self) -> bool {
         self.cancelled.load(Ordering::Relaxed)
             || self
                 .deadline
@@ -99,7 +110,7 @@ pub struct RefreshContext {
     pub cancel: CancelToken,
     /// Skip network pricing-catalog refreshes (the host already refreshed recently).
     pub skip_model_catalog_refresh: bool,
-    /// Background folds limit scan concurrency to reduce CPU and memory spikes.
+    /// Background folds scan one file at a time and keep to the background CPU allowance.
     pub paced: bool,
     /// The host's id for this refresh; forwarded with host callbacks (Keychain prompt budgets).
     pub request_id: Option<u64>,

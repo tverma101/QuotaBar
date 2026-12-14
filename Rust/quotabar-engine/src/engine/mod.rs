@@ -131,7 +131,7 @@ impl Engine {
         let provider = self.provider_for_card(id, ctx.config.as_ref())?;
         ctx.request_id = request_id;
         self.register_token(request_id, &mut ctx.cancel);
-        ctx.cancel.serial_scan = ctx.paced;
+        ctx.cancel.background = ctx.paced;
         let started = Instant::now();
         let snapshot = provider.refresh(&ctx);
         self.finish_token(request_id);

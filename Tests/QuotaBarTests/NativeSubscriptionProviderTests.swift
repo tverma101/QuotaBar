@@ -164,6 +164,70 @@ final class NativeSubscriptionProviderTests: XCTestCase {
     }
 
     @MainActor
+    func testMuseWorkerInheritsOnlyHistoryPathsAndKnowsWhenAnOverrideIsUnset() throws {
+        let supplied = MuseHistoryEnvironment.workerOverrides(from: FakeEnvironment([
+            "XDG_DATA_HOME": "/fixture/data",
+            "MUSE_AUTH_PATH": "/fixture/auth.json"
+        ]))
+        let worker = try XCTUnwrap(MuseHistoryEnvironment(workerEnvironment: supplied))
+        XCTAssertEqual(worker.value(for: "XDG_DATA_HOME"), "/fixture/data")
+        XCTAssertNil(worker.value(for: "QUOTABAR_OPENCODE_MUSE_SESSIONS"))
+        XCTAssertNil(worker.value(for: "MUSE_AUTH_PATH"))
+        XCTAssertNil(MuseHistoryEnvironment(workerEnvironment: [:]))
+    }
+
+    @MainActor
+    func testMuseLargeSessionResumesPartialLineAndInvalidatesRewrites() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let directory = MusePaths.sessionsDirectory(homeDirectory: home).appendingPathComponent("turn")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let session = directory.appendingPathComponent("session.jsonl")
+        let now = Date(timeIntervalSince1970: 1_790_000_000)
+        func record(_ id: String, tokens: Int) -> String {
+            """
+            {"schema_version":1,"record_type":"event","payload_type":"runtime.session","payload_schema_version":1,"id":"\(id)","recorded_at":1790000000000000,"stream":{"kind":"session"},"payload":{"event":{"kind":"model_completed","model":"example","usage":{"input_tokens":\(tokens),"output_tokens":0}}}}
+            """
+        }
+        // Use a sparse range with no markers to cross the production checkpoint threshold.
+        let first = record("first", tokens: 10)
+        let second = record("second", tokens: 20)
+        try Data((first + "\n").utf8).write(to: session)
+        let handle = try FileHandle(forWritingTo: session)
+        defer { try? handle.close() }
+        try handle.seek(toOffset: 8 * 1_024 * 1_024)
+        try handle.write(contentsOf: Data(("\n" + second.dropLast()).utf8))
+
+        let history = MuseLocalHistory(environment: FakeEnvironment(), home: home, tailCacheDirectory: home)
+        let partial = await history.scan(now: now)
+        XCTAssertEqual(partial?.series.daily.first?.totalTokens, 10)
+        let caches = try FileManager.default.contentsOfDirectory(atPath: home.appendingPathComponent("completed-usage").path)
+        XCTAssertEqual(caches.count, 1)
+
+        try handle.write(contentsOf: Data("}\n".utf8))
+        let appended = await history.scan(now: now)
+        XCTAssertEqual(appended?.series.daily.first?.totalTokens, 30)
+
+        // Keep the inode and change the cached prefix, then append past the old EOF.
+        try handle.seek(toOffset: 0)
+        try handle.write(contentsOf: Data((record("first", tokens: 40) + "\n").utf8))
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data((record("third", tokens: 10) + "\n").utf8))
+        let rewritten = await history.scan(now: now)
+        XCTAssertEqual(rewritten?.series.daily.first?.totalTokens, 70)
+
+        try Data((record("replacement", tokens: 50) + "\n").utf8).write(to: session, options: .atomic)
+        let replaced = await history.scan(now: now)
+        XCTAssertEqual(replaced?.series.daily.first?.totalTokens, 50)
+
+        let malformed = record("malformed", tokens: 50)
+            .replacingOccurrences(of: "\"input_tokens\":50", with: "\"input_tokens\":\"unknown\"")
+        try Data((malformed + "\n").utf8).write(to: session, options: .atomic)
+        let incomplete = await history.scan(now: now)
+        XCTAssertNil(incomplete)
+    }
+
+    @MainActor
     func testMuseCountsSeparateReminderAndCompactionReceiptsOnce() async throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: home) }
@@ -247,6 +311,9 @@ final class NativeSubscriptionProviderTests: XCTestCase {
         XCTAssertTrue(sources.containsSession(at: root.path + "/project/turn/session.jsonl", directoryChanged: false))
         XCTAssertTrue(sources.containsSession(at: root.path + "/project/turn", directoryChanged: true))
         XCTAssertFalse(sources.containsSession(at: root.path + "/bridge/turn/session.jsonl", directoryChanged: false))
+        XCTAssertFalse(sources.containsSession(at: root.path + "/project/tool-outputs/new", directoryChanged: true))
+        XCTAssertFalse(sources.containsSession(at: root.path + "/project/.msp-view-index", directoryChanged: true))
+        XCTAssertFalse(sources.containsSession(at: root.path + "/project/approval-review/session.jsonl", directoryChanged: false))
         XCTAssertFalse(sources.containsSession(at: root.path + "/project/review.jsonl", directoryChanged: false))
         XCTAssertTrue(sources.containsConfiguration(at: settings.path, directoryChanged: false))
         XCTAssertTrue(sources.containsConfiguration(at: t3Cache.path, directoryChanged: false))

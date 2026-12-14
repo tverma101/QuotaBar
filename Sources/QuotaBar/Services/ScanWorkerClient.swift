@@ -22,6 +22,8 @@ private struct ScanWorkerSchemaError: LocalizedError {
 /// allowance belongs to the process that handles the manual action.
 ///
 /// The child stops collecting before its deadline so completed providers can publish.
+///
+/// The child and anything it starts share one CPU budget, enforced from this side (`ScanCPUGovernor`).
 @MainActor
 final class ScanWorkerClient {
     static let shared = ScanWorkerClient()
@@ -63,6 +65,21 @@ final class ScanWorkerClient {
 
     var isAvailable: Bool { workerExecutableURL != nil }
 
+    /// Every scan process is limited from here, whichever scanners run inside it.
+    private func limitedRunner(paced: Bool) -> any ProcessRunning {
+        runner.limited(to: paced ? .background : .interactive)
+    }
+
+    nonisolated private static func childEnvironment(providerIDs: [String]) -> [String: String] {
+        var overrides = ["QUOTABAR_IN_SCAN_WORKER": "1"]
+        if providerIDs == ["muse"] {
+            overrides.merge(MuseHistoryEnvironment.workerOverrides(from: QuotaBarEnvironmentReader())) { _, inherited in
+                inherited
+            }
+        }
+        return overrides
+    }
+
     /// Run the provider's fold-only refresh in a child. Returns the child's snapshot on success,
     /// an error snapshot when the child reported a refresh failure (the caller surfaces it like
     /// any failed refresh — no rescan), or the fallback snapshot's result when the worker is
@@ -94,13 +111,14 @@ final class ScanWorkerClient {
         do {
             // The runner blocks its calling thread for the child's whole lifetime; keep that wait
             // off the main actor (see `loadOffMainActor`).
-            let result = try await loadOffMainActor { [runner, timeout] in
+            let runner = limitedRunner(paced: paced)
+            let result = try await loadOffMainActor { [timeout] in
                 try runner.run(
                     executable: executableURL.path,
                     arguments: arguments,
                     // Merged over the inherited environment by the runner; the flag makes the
                     // child's own fold paths run their scanners in-process.
-                    environment: ["QUOTABAR_IN_SCAN_WORKER": "1"],
+                    environment: Self.childEnvironment(providerIDs: [provider.id]),
                     timeout: timeout
                 )
             }
@@ -194,14 +212,16 @@ final class ScanWorkerClient {
         ] + (paced ? ["--paced"] : [])
           + (ProviderRefreshContext.skipModelCatalogRefresh ? ["--skip-model-catalog-refresh"] : [])
         let (lines, continuation) = AsyncStream<Data>.makeStream()
+        let runner = limitedRunner(paced: paced)
+        let timeout = ScanWorkerCommand.batchProcessTimeout(paced: paced)
         let worker = Task {
             defer { continuation.finish() }
-            return try await loadOffMainActor { [runner] in
+            return try await loadOffMainActor {
                 try runner.run(
                     executable: executableURL.path,
                     arguments: arguments,
-                    environment: ["QUOTABAR_IN_SCAN_WORKER": "1"],
-                    timeout: ScanWorkerCommand.batchProcessTimeout,
+                    environment: Self.childEnvironment(providerIDs: providerIDs),
+                    timeout: timeout,
                     onStdoutLine: { line in continuation.yield(line) }
                 )
             }
@@ -258,7 +278,7 @@ final class ScanWorkerClient {
             }
             return result
         } catch ProcessRunnerError.timedOut {
-            let seconds = Int(ScanWorkerCommand.batchProcessTimeout)
+            let seconds = Int(timeout)
             AppLog.warn(.refresh, "batched scan worker timed out after \(seconds)s for \(providerIDs.joined(separator: ","))")
             fillUnfinished(with: "Refresh timed out after \(seconds)s")
             return result

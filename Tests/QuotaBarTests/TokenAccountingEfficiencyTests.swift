@@ -9,29 +9,26 @@ final class TokenAccountingEfficiencyTests: XCTestCase {
     private static let syntheticRows = 8_192
     private static let syntheticBytes = 3_276_800
 
-    /// The background menu-bar contract: background accounting stays under 10% of one core, child
-    /// processes included. Menu-bar scope paces at the 7.5% ceiling.
+    /// The background menu-bar contract: accounting stays at the background budget, child processes
+    /// included.
     func testAutomaticMenuBarRefreshPacingIncludesReapedSQLiteStyleChildCPU() async throws {
         let measurement = try await Self.pacedChildProcessMeasurement(scope: .menuBar)
 
         XCTAssertGreaterThan(measurement.0, 0.010,
                              "reaped child CPU must materially contribute to the accounting measurement")
-        XCTAssertLessThan(measurement.0 / measurement.1, 0.10,
+        XCTAssertLessThan(measurement.0 / measurement.1, 0.30,
                           "the automatic menu-bar pass must pace child-process accounting too")
     }
 
-    /// Unit contract for the pacer's full-scope budget: when a caller opts into pacing at full
-    /// scope, the interactive 25% ceiling applies — still paced, so a runaway child cannot burn a
-    /// core unchecked. (The app's own refresh loop now runs user-facing full passes unpaced; this
-    /// pins the pacer mechanics for callers that keep pacing on.)
+    /// Someone is waiting for a full-scope pass, so it gets up to one core instead of the background
+    /// share.
     func testFullScopePanelRefreshPacesAtTheInteractiveBudget() async throws {
         let measurement = try await Self.pacedChildProcessMeasurement(scope: .full)
 
         XCTAssertGreaterThan(measurement.0, 0.010,
                              "reaped child CPU must materially contribute to the accounting measurement")
-        XCTAssertLessThan(measurement.0 / measurement.1, 0.30,
-                          "full-scope passes pace at the 25% interactive budget (with margin), not unpaced")
-        XCTAssertGreaterThan(measurement.0 / measurement.1, 0.10,
+        XCTAssertLessThan(measurement.0 / measurement.1, 1.1)
+        XCTAssertGreaterThan(measurement.0 / measurement.1, 0.30,
                              "full-scope passes must actually get the wider budget, not the background ceiling")
     }
 

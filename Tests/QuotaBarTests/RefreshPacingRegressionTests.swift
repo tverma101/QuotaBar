@@ -8,29 +8,29 @@ import XCTest
 /// cards froze with stale data. These pin the layers that prevent a repeat: the scope-aware
 /// ceiling, the refresh loop's unpaced-full-pass wiring, and the pacer's disabled fast path.
 final class RefreshPacingRegressionTests: XCTestCase {
-    /// The pacer's ceiling must follow the scope: 25% when the user is actively waiting (full scope —
-    /// panel open, manual refresh, CLI), 7.5% only for background menu-bar ticks. The regression was a
+    /// The pacer's ceiling must follow the scope: the interactive budget when the user is actively
+    /// waiting (full scope, manual refresh, CLI), the background one for menu-bar ticks. The regression was a
     /// single hard-coded 0.075, which paced a ~40-100s cold fold into a >120s wall and tripped the
     /// provider deadline on every pass.
     func testTargetCPUFractionFollowsScope() {
         ProviderRefreshContext.$scope.withValue(.full) {
             XCTAssertEqual(
-                JSONLAccountingWorkPacer.targetCPUFraction, 0.25,
+                JSONLAccountingWorkPacer.targetCPUFraction, ScanCPUBudget.interactive.coreFraction,
                 accuracy: 0.0001,
-                "full-scope passes must get the 25% interactive budget, not the background ceiling"
+                "full-scope passes must get the interactive budget, not the background ceiling"
             )
         }
         ProviderRefreshContext.$scope.withValue(.menuBar) {
             XCTAssertEqual(
-                JSONLAccountingWorkPacer.targetCPUFraction, 0.075,
+                JSONLAccountingWorkPacer.targetCPUFraction, ScanCPUBudget.background.coreFraction,
                 accuracy: 0.0001,
-                "background menu-bar ticks keep the 7.5% battery ceiling"
+                "background menu-bar ticks share the scan worker's background budget"
             )
         }
         ProviderRefreshContext.$scope.withValue(.panelAccounting) {
             ProviderRefreshContext.$isManual.withValue(true) {
                 XCTAssertEqual(
-                    JSONLAccountingWorkPacer.targetCPUFraction, 0.25,
+                    JSONLAccountingWorkPacer.targetCPUFraction, ScanCPUBudget.interactive.coreFraction,
                     accuracy: 0.0001,
                     "manual retry folds use the interactive budget despite their narrower accounting scope"
                 )
@@ -53,7 +53,7 @@ final class RefreshPacingRegressionTests: XCTestCase {
         XCTAssertEqual(context.0, .panelMeters)
         XCTAssertTrue(context.1)
         XCTAssertTrue(context.2)
-        XCTAssertEqual(context.3, 0.25, accuracy: 0.0001)
+        XCTAssertEqual(context.3, ScanCPUBudget.interactive.coreFraction, accuracy: 0.0001)
     }
 
     func testSilentSupersessionRetryUsesInteractiveBudgetWithoutManualKeychainPermission() async {
@@ -73,7 +73,7 @@ final class RefreshPacingRegressionTests: XCTestCase {
 
         XCTAssertFalse(context.0, "silent recovery must not inherit Keychain interaction permission")
         XCTAssertTrue(context.1)
-        XCTAssertEqual(context.2, 0.25, accuracy: 0.0001)
+        XCTAssertEqual(context.2, ScanCPUBudget.interactive.coreFraction, accuracy: 0.0001)
     }
 
     func testDetachedProviderWorkPreservesSilentInteractiveBudget() async {
@@ -98,7 +98,7 @@ final class RefreshPacingRegressionTests: XCTestCase {
 
         XCTAssertFalse(observed.0)
         XCTAssertTrue(observed.1)
-        XCTAssertEqual(observed.2, 0.25, accuracy: 0.0001)
+        XCTAssertEqual(observed.2, ScanCPUBudget.interactive.coreFraction, accuracy: 0.0001)
     }
 
     func testMeterPassDoesNotRunBeforeQuotaIsDue() {

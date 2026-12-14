@@ -4,12 +4,14 @@
 //! - `reader`: stream lines with bounded memory, plain or zstd-compressed (pure Rust, no `zstd`
 //!   executable needed), and fingerprint an append-only prefix.
 //! - `incremental`: per-file parse cache with append-resume and resumable parser state.
+//! - `progress`: saves parsed files during a scan, so an interrupted one continues.
 //! - `store`: the on-disk cache (one SQLite file) so a cold start does not re-parse gigabytes.
 //! - `codec`: the compact record encoding the store uses.
 
 pub mod codec;
 pub mod discover;
 pub mod incremental;
+mod progress;
 pub mod reader;
 pub mod store;
 

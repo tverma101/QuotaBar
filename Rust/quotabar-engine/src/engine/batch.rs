@@ -203,7 +203,7 @@ fn run_item(
     ctx.is_manual = is_manual;
     ctx.skip_model_catalog_refresh = skip_model_catalog_refresh;
     ctx.paced = paced;
-    ctx.cancel.serial_scan = paced;
+    ctx.cancel.background = paced;
     ctx.now = now;
     ctx.config = item.config.clone();
     // Host credential reads need the batch's registered request id to recover the caller's manual

@@ -82,14 +82,13 @@ struct QuotaBarEnvironmentReader: EnvironmentReading {
     }
 
     func value(for name: String) -> String? {
-        let orcaUserDataPath = base.value(for: "ORCA_USER_DATA_PATH")?.nilIfEmpty
         switch name {
         case "CODEX_HOME":
             guard let candidate = base.value(for: name)?.nilIfEmpty else {
                 return nil
             }
             if base.value(for: "ORCA_CODEX_HOME")?.nilIfEmpty != nil
-                || OrcaCodexHomeBoundary.isManaged(candidate, orcaUserDataPath: orcaUserDataPath)
+                || OrcaCodexHomeBoundary.isManaged(candidate, orcaUserDataPath: base.value(for: "ORCA_USER_DATA_PATH"))
             {
                 return nil
             }
@@ -101,6 +100,7 @@ struct QuotaBarEnvironmentReader: EnvironmentReading {
             // scoped card. Otherwise one leaked list can silently merge Orca rollouts into the
             // default accounting card.
             guard let raw = base.value(for: name)?.nilIfEmpty else { return nil }
+            let orcaUserDataPath = base.value(for: "ORCA_USER_DATA_PATH")?.nilIfEmpty
             let homes = raw
                 .split(whereSeparator: { $0 == "," || $0 == "\n" })
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
