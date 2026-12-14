@@ -115,13 +115,15 @@ final class NativeSubscriptionProviderTests: XCTestCase {
             environment: FakeEnvironment(["QUOTABAR_OPENCODE_MUSE_SESSIONS": bridge.appendingPathComponent("sessions").path]),
             home: home
         )
-        let fallback = await history.scan(now: now)
+        let fallback = await history.scan(now: now, pricing: TestPricing.bundled)
         XCTAssertEqual(fallback?.series.daily.first?.totalTokens, 150)
         XCTAssertEqual(fallback?.modelUsage?.daily.first?.models.first?.model, "muse-ember-1.1")
-        XCTAssertNil(fallback?.series.daily.first?.costUSD)
+        // 70 uncached + 50 cached input and 30 output tokens at Muse Ember 1.1's list price.
+        XCTAssertEqual(try XCTUnwrap(fallback?.series.daily.first?.costUSD),
+                       (70 * 0.07 + 50 * 0.002 + 30 * 0.35) / 1_000_000, accuracy: 1e-12)
 
         try write(native, subdirectory: "one", lines: [record("native", original: "native", input: 80)])
-        let primary = await history.scan(now: now)
+        let primary = await history.scan(now: now, pricing: TestPricing.bundled)
         XCTAssertEqual(primary?.series.daily.first?.totalTokens, 110, "the T3 fallback does not supplement native history")
 
         let session = native.appendingPathComponent("one/session.jsonl")
@@ -130,10 +132,10 @@ final class NativeSubscriptionProviderTests: XCTestCase {
         try handle.seekToEnd()
         let next = record("next", original: "next", input: 20)
         try handle.write(contentsOf: Data(next.dropLast().utf8))
-        let partial = await history.scan(now: now)
+        let partial = await history.scan(now: now, pricing: TestPricing.bundled)
         XCTAssertEqual(partial?.series.daily.first?.totalTokens, 110)
         try handle.write(contentsOf: Data("}\n".utf8))
-        let updated = await history.scan(now: now)
+        let updated = await history.scan(now: now, pricing: TestPricing.bundled)
         XCTAssertEqual(updated?.series.daily.first?.totalTokens, 160)
 
         let extra = home.appendingPathComponent("archive with spaces/sessions")
@@ -151,15 +153,15 @@ final class NativeSubscriptionProviderTests: XCTestCase {
         XCTAssertEqual(try sources.directories().count, 2)
         XCTAssertTrue(history.watchSources.containsSession(at: extra.resolvingSymlinksInPath().path
             + "/additional/session.jsonl", directoryChanged: false))
-        let withExtra = await history.scan(now: now)
+        let withExtra = await history.scan(now: now, pricing: TestPricing.bundled)
         XCTAssertEqual(withExtra?.series.daily.first?.totalTokens, 240)
 
         // Extra folders supplement the normal source even when that source is the T3 fallback.
         try FileManager.default.moveItem(at: native, to: home.appendingPathComponent("moved-native"))
-        let fallbackWithExtra = await history.scan(now: now)
+        let fallbackWithExtra = await history.scan(now: now, pricing: TestPricing.bundled)
         XCTAssertEqual(fallbackWithExtra?.series.daily.first?.totalTokens, 340)
         try sources.setDirectories([])
-        let cleared = await history.scan(now: now)
+        let cleared = await history.scan(now: now, pricing: TestPricing.bundled)
         XCTAssertEqual(cleared?.series.daily.first?.totalTokens, 150)
     }
 
@@ -199,13 +201,13 @@ final class NativeSubscriptionProviderTests: XCTestCase {
         try handle.write(contentsOf: Data(("\n" + second.dropLast()).utf8))
 
         let history = MuseLocalHistory(environment: FakeEnvironment(), home: home, tailCacheDirectory: home)
-        let partial = await history.scan(now: now)
+        let partial = await history.scan(now: now, pricing: TestPricing.bundled)
         XCTAssertEqual(partial?.series.daily.first?.totalTokens, 10)
         let caches = try FileManager.default.contentsOfDirectory(atPath: home.appendingPathComponent("completed-usage").path)
         XCTAssertEqual(caches.count, 1)
 
         try handle.write(contentsOf: Data("}\n".utf8))
-        let appended = await history.scan(now: now)
+        let appended = await history.scan(now: now, pricing: TestPricing.bundled)
         XCTAssertEqual(appended?.series.daily.first?.totalTokens, 30)
 
         // Keep the inode and change the cached prefix, then append past the old EOF.
@@ -213,17 +215,17 @@ final class NativeSubscriptionProviderTests: XCTestCase {
         try handle.write(contentsOf: Data((record("first", tokens: 40) + "\n").utf8))
         try handle.seekToEnd()
         try handle.write(contentsOf: Data((record("third", tokens: 10) + "\n").utf8))
-        let rewritten = await history.scan(now: now)
+        let rewritten = await history.scan(now: now, pricing: TestPricing.bundled)
         XCTAssertEqual(rewritten?.series.daily.first?.totalTokens, 70)
 
         try Data((record("replacement", tokens: 50) + "\n").utf8).write(to: session, options: .atomic)
-        let replaced = await history.scan(now: now)
+        let replaced = await history.scan(now: now, pricing: TestPricing.bundled)
         XCTAssertEqual(replaced?.series.daily.first?.totalTokens, 50)
 
         let malformed = record("malformed", tokens: 50)
             .replacingOccurrences(of: "\"input_tokens\":50", with: "\"input_tokens\":\"unknown\"")
         try Data((malformed + "\n").utf8).write(to: session, options: .atomic)
-        let incomplete = await history.scan(now: now)
+        let incomplete = await history.scan(now: now, pricing: TestPricing.bundled)
         XCTAssertNil(incomplete)
     }
 
@@ -267,7 +269,7 @@ final class NativeSubscriptionProviderTests: XCTestCase {
         ])
 
         let history = MuseLocalHistory(environment: FakeEnvironment(), home: home)
-        let scanned = await history.scan(now: now)
+        let scanned = await history.scan(now: now, pricing: TestPricing.bundled)
         let result = try XCTUnwrap(scanned)
         let todayKey = DailyUsageAccumulator.dayKey(from: now)
         let yesterdayKey = DailyUsageAccumulator.dayKey(from: yesterday)
@@ -276,6 +278,44 @@ final class NativeSubscriptionProviderTests: XCTestCase {
         let models = try XCTUnwrap(result.modelUsage?.daily.first { $0.date == todayKey }?.models)
         XCTAssertEqual(Dictionary(uniqueKeysWithValues: models.map { ($0.model, $0.totalTokens) }),
                        ["example": 150, ModelUsageEntry.unattributedModelName: 35])
+    }
+
+    @MainActor
+    func testMusePricesEachRequestOnItsOwnPromptSize() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let session = MusePaths.sessionsDirectory(homeDirectory: home).appendingPathComponent("fixture")
+        try FileManager.default.createDirectory(at: session, withIntermediateDirectories: true)
+        func completion(_ id: String, model: String, usage: String) -> String {
+            """
+            {"schema_version":1,"record_type":"event","payload_type":"runtime.session","payload_schema_version":1,"id":"\(id)","recorded_at":1790000000000000,"stream":{"kind":"session"},"payload":{"event":{"kind":"model_completed","model":"\(model)","usage":{\(usage)}}}}
+            """
+        }
+        // Two 150K prompts stay on the base rate even though their sum passes Ember 1.0's 200K tier.
+        // Cached tokens above the input count are clamped to it.
+        let rows = [
+            completion("a", model: "muse-ember-1.0", usage: #""input_tokens":150000,"output_tokens":0"#),
+            completion("b", model: "muse-ember-1.0", usage: #""input_tokens":150000,"output_tokens":0"#),
+            completion("c", model: "muse-ember-1.0",
+                       usage: #""input_tokens":250000,"output_tokens":1000,"cache_read_tokens":200000"#),
+            completion("d", model: "muse-ember-1.1", usage: #""input_tokens":100,"output_tokens":0,"cached_tokens":900"#),
+            completion("e", model: "muse-private-codename", usage: #""input_tokens":10,"output_tokens":0"#)
+        ]
+        try (rows.joined(separator: "\n") + "\n").write(
+            to: session.appendingPathComponent("session.jsonl"), atomically: true, encoding: .utf8
+        )
+        let scanned = await MuseLocalHistory(environment: FakeEnvironment(), home: home)
+            .scan(now: Date(timeIntervalSince1970: 1_790_000_000), pricing: TestPricing.bundled)
+        let scan = try XCTUnwrap(scanned)
+        let models = Dictionary(uniqueKeysWithValues: try XCTUnwrap(scan.modelUsage?.daily.first?.models)
+            .map { ($0.model, $0) })
+        let base = 300_000 * 0.1
+        let long = 50_000 * 0.3 + 200_000 * 0.012 + 1000 * 1.5
+        XCTAssertEqual(try XCTUnwrap(models["muse-ember-1.0"]?.costUSD), (base + long) / 1_000_000, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(models["muse-ember-1.1"]?.costUSD), 100 * 0.002 / 1_000_000, accuracy: 1e-12)
+        XCTAssertNil(models["muse-private-codename"]?.costUSD)
+        XCTAssertEqual(scan.unknownModelsByDay.values.first, ["muse-private-codename"])
+        XCTAssertEqual(scan.estimatedCostDays?.count, 1)
     }
 
     @MainActor
@@ -293,6 +333,7 @@ final class NativeSubscriptionProviderTests: XCTestCase {
             isExecutable: { $0 == "/fixture/muse" }
         )
         let provider = MuseProvider(command: command, history: MuseLocalHistory(environment: FakeEnvironment(), home: home),
+                                    pricing: { TestPricing.bundled },
                                     now: { Date(timeIntervalSince1970: 1_790_000_000) })
         let snapshot = await provider.refresh()
         XCTAssertEqual(snapshot.usageHistory?.series.daily.first?.totalTokens, 150)

@@ -4,7 +4,7 @@
 //! `pricing_supplement.json` and refreshed from the feed so entries update without a release.
 
 use super::catalog::normalized_key;
-use super::rates::{ModelRates, PromptRateTier};
+use super::rates::{ModelRates, PromptRateTier, UtcPriceRateOverride};
 use crate::qlog;
 use crate::time;
 use fancy_regex::Regex;
@@ -267,6 +267,7 @@ impl PricingSupplement {
                 );
                 rates.cache_write_1h_per_million = e.cache_write_1h_per_million;
                 rates.prompt_rate_tiers = tiers;
+                rates.utc_price_overrides = e.utc_price_overrides;
                 rates.cache_read_is_explicit = explicit;
                 // Scanners that flag fast mode on the request price the base slug, never `-fast`.
                 rates.fast_multiplier = fast.get(&model).copied().unwrap_or(1.0);
@@ -351,6 +352,8 @@ struct EntryFile {
     cache_read_per_million: Option<f64>,
     cache_write_1h_per_million: Option<f64>,
     prompt_rate_tiers: Option<Vec<PromptRateTier>>,
+    /// Time-of-day prices in UTC, for providers that publish peak and off-peak rates.
+    utc_price_overrides: Option<Vec<UtcPriceRateOverride>>,
 }
 
 #[derive(Deserialize)]

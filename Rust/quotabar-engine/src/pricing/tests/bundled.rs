@@ -7,7 +7,7 @@ use crate::pricing::gateway_identity;
 use crate::pricing::store::{bundled_data, SourceId};
 use std::sync::{Arc, OnceLock};
 
-fn pricing() -> &'static ModelPricing {
+pub(super) fn pricing() -> &'static ModelPricing {
     static BUNDLED: OnceLock<ModelPricing> = OnceLock::new();
     BUNDLED.get_or_init(|| {
         let supplement = PricingSupplement::decode(
@@ -30,7 +30,7 @@ fn pricing() -> &'static ModelPricing {
     })
 }
 
-fn r(model: &str) -> Option<Arc<ModelRates>> {
+pub(super) fn r(model: &str) -> Option<Arc<ModelRates>> {
     pricing().resolve(model)
 }
 
@@ -108,8 +108,8 @@ fn known_cursor_slugs_price_correctly() {
         ("claude-4.6-opus-max-thinking", 5.0),
         ("claude-4.6-opus-max-thinking-fast", 30.0),
         ("gpt-5.5-xhigh-fast", 12.5),
-        ("gpt-5.6-sol-ultra", 4.0),
-        ("gpt-5.6-sol-ultra-fast", 8.0),
+        ("gpt-5.6-sol-ultra", 5.0),
+        ("gpt-5.6-sol-ultra-fast", 10.0),
         ("gpt-5.6-terra-high", 2.0),
         ("gpt-5.6-terra-high-fast", 4.0),
         ("gpt-5.6-luna", 0.2),
@@ -374,8 +374,8 @@ fn cursor_router_labels_price_as_the_routed_model() {
 #[test]
 fn gpt_5_6_pricing_and_aliases() {
     let expected = [
-        ("gpt-5.6-sol-ultra", [4.0, 5.0, 0.4, 20.0]),
-        ("gpt-5.6-sol-ultra-fast", [8.0, 10.0, 0.8, 40.0]),
+        ("gpt-5.6-sol-ultra", [5.0, 6.25, 0.5, 30.0]),
+        ("gpt-5.6-sol-ultra-fast", [10.0, 12.5, 1.0, 60.0]),
         ("gpt-5.6-terra-high", [2.0, 2.5, 0.2, 12.0]),
         ("gpt-5.6-terra-high-fast", [4.0, 5.0, 0.4, 24.0]),
         ("gpt-5.6-luna", [0.2, 0.25, 0.02, 1.2]),
@@ -562,9 +562,9 @@ fn new_cursor_model_labels_resolve_to_verified_current_rates() {
         (
             "Gemini 4 Argon (Auto Balanced)",
             "gemini-4-argon",
-            2.0,
-            0.1,
-            10.0,
+            4.0,
+            0.2,
+            20.0,
         ),
         (
             "Gemini 3.8 Flash (Auto)",
@@ -858,14 +858,11 @@ fn deepseek_v4_pro_rates_match_official_pricing() {
     for model in ["deepseek/deepseek-v4-pro", "deepseek-v4-pro"] {
         let rates =
             r(model).unwrap_or_else(|| panic!("{model} V4 Pro resolves against no pricing source"));
-        assert_eq!(rates.input_per_million, 0.435, "V4 Pro input rate");
-        assert_eq!(rates.output_per_million, 0.87, "V4 Pro output rate");
+        assert_eq!(rates.input_per_million, 0.66, "V4 Pro input rate");
+        assert_eq!(rates.output_per_million, 1.98, "V4 Pro output rate");
+        assert_eq!(rates.cache_read_per_million, 0.022, "V4 Pro cache-hit rate");
         assert_eq!(
-            rates.cache_read_per_million, 0.003625,
-            "V4 Pro cache-hit rate"
-        );
-        assert_eq!(
-            rates.cache_write_per_million, 0.435,
+            rates.cache_write_per_million, 0.66,
             "V4 Pro cache-write rate"
         );
     }
@@ -967,8 +964,8 @@ fn cursor_deepseek_effort_slugs_price_from_the_shipped_supplement() {
         let c = cursor_cost(slug, &t, false).unwrap_or_else(|| {
             panic!("{slug} must price from the shipped supplement, not only the live catalogue")
         });
-        // $0.15 input + $0.60 output per million.
-        assert_close(c, 0.75, 1e-9, slug);
+        // Cursor bills $0.30 input + $1.20 output per million at all hours.
+        assert_close(c, 1.5, 1e-9, slug);
     }
 }
 
@@ -980,9 +977,14 @@ fn deepseek_effort_slugs_keep_the_dated_route_distinct_from_the_base() {
             .as_deref(),
         Some("deepseek-v4.1-flash")
     );
-    let dated = r("deepseek-v4.1-flash-1017").unwrap();
-    let base = r("deepseek-v4.1-flash").unwrap();
-    assert_ne!(dated.output_per_million, base.output_per_million);
+    // Both routes cost the same today, so only their identity tells them apart.
+    assert_eq!(
+        pricing()
+            .canonical_name("deepseek-v41-flash-1017-high")
+            .as_deref(),
+        Some("deepseek-v4.1-flash-1017")
+    );
+    assert!(r("deepseek-v4.1-flash-1017").is_some() && r("deepseek-v4.1-flash").is_some());
 }
 
 #[test]

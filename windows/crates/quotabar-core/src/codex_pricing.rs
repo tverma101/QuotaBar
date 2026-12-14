@@ -11,7 +11,7 @@ pub struct CodexCostInput<'a> {
     pub output: i32,
     pub reasoning: i32,
     pub is_fast: bool,
-    /// Codex Ultrafast service tier. GPT-6 Astra prices this at 6x, not the 2x fast tier.
+    /// Codex Ultrafast service tier, priced above the 2x fast tier on the models that offer it.
     pub is_ultrafast: bool,
 }
 
@@ -32,6 +32,22 @@ fn codex_priority_multiplier(model: &str, rates: &ModelRates) -> f64 {
     }
 }
 
+/// GPT-6.2's promotional Ultrafast price ends when March 1, 2027 starts in Pacific time.
+const GPT62_ULTRAFAST_PROMOTION_END: i64 = 1_803_888_000;
+
+/// Ultrafast multipliers from https://developers.openai.com/api/docs/pricing. Rows without a
+/// timestamp use the price in force today.
+fn codex_ultrafast_multiplier(model: &str, timestamp: Option<DateTime<Utc>>) -> Option<f64> {
+    match dated_base_model(model).as_str() {
+        "gpt-6.1-sol" | "gpt-6-astra" => Some(6.0),
+        "gpt-6.2-sol" | "gpt-6.2-astra" => {
+            let at = timestamp.unwrap_or_else(Utc::now).timestamp();
+            Some(if at < GPT62_ULTRAFAST_PROMOTION_END { 3.0 } else { 6.0 })
+        }
+        _ => None,
+    }
+}
+
 fn codex_model_has_no_cache_discount(model: &str) -> bool {
     matches!(
         dated_base_model(model).as_str(),
@@ -45,7 +61,7 @@ fn codex_long_context_rates(model: &str) -> Option<(f64, f64, f64)> {
         "gpt-5.4-pro" => Some((60.0, 270.0, 60.0)),
         "gpt-5.5" => Some((10.0, 45.0, 1.0)),
         "gpt-5.5-pro" => Some((60.0, 270.0, 60.0)),
-        "gpt-5.6-sol" => Some((8.0, 30.0, 0.8)),
+        "gpt-5.6-sol" => Some((10.0, 45.0, 1.0)),
         "gpt-5.6-terra" => Some((4.0, 18.0, 0.4)),
         "gpt-5.6-luna" => Some((0.4, 1.8, 0.04)),
         // Above 272k: 2x input and cache, 1.5x output.
@@ -99,11 +115,12 @@ pub fn estimated_cost_dollars_at(
         rates.cache_read_per_million = rates.input_per_million;
         rates.cache_read_above_200k = rates.input_above_200k;
     }
-    rates.fast_multiplier = if event.is_ultrafast && dated_base_model(&rate_model) == "gpt-6-astra" {
-        6.0
+    let ultrafast = if event.is_ultrafast {
+        codex_ultrafast_multiplier(&rate_model, timestamp)
     } else {
-        codex_priority_multiplier(&rate_model, &rates)
+        None
     };
+    rates.fast_multiplier = ultrafast.unwrap_or_else(|| codex_priority_multiplier(&rate_model, &rates));
 
     let non_cached = (event.input - event.cached).max(0);
     let tokens = TokenBreakdown {
@@ -173,7 +190,17 @@ mod tests {
     }
 
     #[test]
-    fn sol_promo_long_context_is_two_times_input_and_1_5_output() {
+    fn ultrafast_multipliers_follow_the_published_schedule() {
+        let at = |seconds| DateTime::from_timestamp(seconds, 0);
+        let end = GPT62_ULTRAFAST_PROMOTION_END;
+        assert_eq!(codex_ultrafast_multiplier("gpt-6.1-sol", at(end - 1)), Some(6.0));
+        assert_eq!(codex_ultrafast_multiplier("gpt-6.2-astra", at(end - 1)), Some(3.0));
+        assert_eq!(codex_ultrafast_multiplier("gpt-6.2-sol", at(end)), Some(6.0));
+        assert_eq!(codex_ultrafast_multiplier("gpt-6.1-terra", at(end)), None);
+    }
+
+    #[test]
+    fn sol_long_context_is_two_times_input_and_1_5_output() {
         let pricing = ModelPricing::from_bundled();
         let short = estimated_cost_dollars(
             &pricing,
@@ -188,8 +215,8 @@ mod tests {
             },
         )
         .expect("short");
-        // Promo base 4 / 20 → 100k in + 100k out = $2.40
-        assert!((short - 2.4).abs() < 0.01, "short {short}");
+        // Base 5 / 30: 100k in + 100k out = $3.50
+        assert!((short - 3.5).abs() < 0.01, "short {short}");
 
         let long = estimated_cost_dollars(
             &pricing,
@@ -204,8 +231,8 @@ mod tests {
             },
         )
         .expect("long");
-        // Above 272k: 2x input (8) and 1.5x output (30)
-        let expected = 273_000.0 * (8.0 + 30.0) / 1_000_000.0;
+        // Above 272k: 2x input (10) and 1.5x output (45)
+        let expected = 273_000.0 * (10.0 + 45.0) / 1_000_000.0;
         assert!((long - expected).abs() < 0.01, "long {long} expected {expected}");
     }
 }

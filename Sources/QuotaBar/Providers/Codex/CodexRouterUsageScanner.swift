@@ -615,7 +615,8 @@ actor CodexRouterUsageScanner {
             let isPriorityTier = event.serviceTier == "fast" || event.serviceTier == "priority"
             let serviceTierMultiplier = CodexLogUsageScanner.codexServiceTierMultiplier(
                 for: resolvedPricing.pricingModel,
-                serviceTier: event.serviceTier
+                serviceTier: event.serviceTier,
+                at: event.timestamp
             )
             let appliesServiceTier = serviceTierMultiplier != nil
             let logEvent = CodexLogUsageScanner.Event(
@@ -1946,7 +1947,8 @@ actor CodexRouterUsageScanner {
             let isPriorityTier = event.serviceTier == "fast" || event.serviceTier == "priority"
             let serviceTierMultiplier = CodexLogUsageScanner.codexServiceTierMultiplier(
                 for: resolvedPricing.pricingModel,
-                serviceTier: event.serviceTier
+                serviceTier: event.serviceTier,
+                at: event.timestamp
             )
             let appliesServiceTier = serviceTierMultiplier != nil
             let logEvent = CodexLogUsageScanner.Event(

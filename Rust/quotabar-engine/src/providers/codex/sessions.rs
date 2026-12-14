@@ -638,8 +638,11 @@ pub fn aggregate(events: &[Event], since: f64, pricing: &ModelPricing) -> LogUsa
         } else {
             event.is_fast
         };
-        let service_multiplier =
-            codex_service_tier_multiplier(&rate_model, event.service_tier.as_deref());
+        let service_multiplier = codex_service_tier_multiplier(
+            &rate_model,
+            event.service_tier.as_deref(),
+            event.timestamp,
+        );
         let multiplier =
             service_multiplier.unwrap_or_else(|| codex_priority_multiplier(&rate_model, &rates));
         let event_cost = if event.has_complete_cost_breakdown {
@@ -725,9 +728,15 @@ pub(crate) fn codex_priority_multiplier(model: &str, rates: &ModelRates) -> f64 
     }
 }
 
+/// GPT-6.2's promotional Ultrafast price ends when March 1, 2027 starts in Pacific time.
+const GPT62_ULTRAFAST_PROMOTION_END: f64 = 1_803_888_000.0;
+
+/// OpenAI publishes service-tier multipliers for the models that offer Ultrafast
+/// (https://developers.openai.com/api/docs/pricing); other models and unknown tiers stay standard.
 pub(crate) fn codex_service_tier_multiplier(
     model: &str,
     service_tier: Option<&str>,
+    timestamp: f64,
 ) -> Option<f64> {
     let base = dated_base_model(model);
     let slug = base
@@ -735,13 +744,16 @@ pub(crate) fn codex_service_tier_multiplier(
         .filter(|s| !s.is_empty())
         .next_back()
         .unwrap_or(&base);
-    if slug != "gpt-6.1-sol" {
-        return None;
-    }
+    let ultrafast = match slug {
+        "gpt-6.1-sol" | "gpt-6-astra" => 6.0,
+        "gpt-6.2-sol" | "gpt-6.2-astra" if timestamp < GPT62_ULTRAFAST_PROMOTION_END => 3.0,
+        "gpt-6.2-sol" | "gpt-6.2-astra" => 6.0,
+        _ => return None,
+    };
     match service_tier?.to_lowercase().as_str() {
         "fast" | "priority" => Some(2.0),
         "flex" | "batch" => Some(0.5),
-        "ultrafast" => Some(6.0),
+        "ultrafast" => Some(ultrafast),
         _ => None,
     }
 }
@@ -759,7 +771,7 @@ fn codex_long_context_rates(model: &str) -> Option<(f64, f64, f64)> {
         "gpt-5.4-pro" => Some((60.0, 270.0, 60.0)),
         "gpt-5.5" => Some((10.0, 45.0, 1.0)),
         "gpt-5.5-pro" => Some((60.0, 270.0, 60.0)),
-        "gpt-5.6-sol" => Some((8.0, 30.0, 0.8)),
+        "gpt-5.6-sol" => Some((10.0, 45.0, 1.0)),
         "gpt-5.6-terra" | "gpt-6-terra" => Some((4.0, 18.0, 0.4)),
         "gpt-5.6-luna" => Some((0.4, 1.8, 0.04)),
         "gpt-6-sol" => Some((4.0, 15.0, 0.4)),
@@ -891,10 +903,16 @@ mod tests {
             codex_long_context_rates("gpt-5.4-2025-08-07"),
             Some((5.0, 22.5, 0.5))
         );
-        assert_eq!(
-            codex_service_tier_multiplier("gpt-6.1-sol", Some("ultrafast")),
-            Some(6.0)
+        let tier = |model, at| codex_service_tier_multiplier(model, Some("ultrafast"), at);
+        let (before, after) = (
+            GPT62_ULTRAFAST_PROMOTION_END - 1.0,
+            GPT62_ULTRAFAST_PROMOTION_END,
         );
+        assert_eq!(tier("gpt-6.1-sol", before), Some(6.0));
+        assert_eq!(tier("openai/gpt-6-astra", before), Some(6.0));
+        assert_eq!(tier("gpt-6.2-astra", before), Some(3.0));
+        assert_eq!(tier("gpt-6.2-sol", after), Some(6.0));
+        assert_eq!(tier("gpt-6.1-terra", before), None);
         assert!(codex_model_has_no_cache_discount("gpt-5.5-pro-2025-01-01"));
     }
 

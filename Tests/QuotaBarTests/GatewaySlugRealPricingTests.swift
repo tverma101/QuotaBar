@@ -43,21 +43,24 @@ final class GatewaySlugRealPricingTests: XCTestCase {
                 ),
                 "\(slug) must price from the shipped supplement, not only the live catalogue"
             )
-            // $0.15 input + $0.60 output per million.
-            XCTAssertEqual(cost, 0.75, accuracy: 1e-9, slug)
+            // Cursor bills $0.30 input + $1.20 output per million at all hours.
+            XCTAssertEqual(cost, 1.5, accuracy: 1e-9, slug)
         }
     }
 
     /// The undated spelling maps to its own route, and the dated rule wins for the dated spelling —
-    /// otherwise a snapshot-specific slug would silently inherit the base route's different rates.
+    /// otherwise a snapshot-specific slug would silently merge into the base route.
     func testDeepSeekEffortSlugsKeepTheDatedRouteDistinctFromTheBase() throws {
         let pricing = TestPricing.bundled
         XCTAssertEqual(
             pricing.canonicalName(for: "deepseek-v41-flash-high"), "deepseek-v4.1-flash"
         )
-        let dated = try XCTUnwrap(pricing.resolve(model: "deepseek-v4.1-flash-1017"))
-        let base = try XCTUnwrap(pricing.resolve(model: "deepseek-v4.1-flash"))
-        XCTAssertNotEqual(dated.outputPerMillion, base.outputPerMillion)
+        // Both routes cost the same today, so only their identity tells them apart.
+        XCTAssertEqual(
+            pricing.canonicalName(for: "deepseek-v41-flash-1017-high"), "deepseek-v4.1-flash-1017"
+        )
+        XCTAssertNotNil(pricing.resolve(model: "deepseek-v4.1-flash-1017"))
+        XCTAssertNotNil(pricing.resolve(model: "deepseek-v4.1-flash"))
     }
 
     /// The pricing was never wrong: every model prices, and the tagged and bare spellings price

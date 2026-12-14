@@ -63,6 +63,13 @@ struct SupplementRates {
     cache_write_per_million: Option<f64>,
     #[serde(default)]
     cache_read_per_million: Option<f64>,
+    #[serde(default)]
+    cache_write_1h_per_million: Option<f64>,
+    #[serde(default)]
+    prompt_rate_tiers: Vec<PromptRateTier>,
+    /// Time-of-day prices in UTC, for providers that publish peak and off-peak rates.
+    #[serde(default)]
+    utc_price_overrides: Vec<UtcRateOverride>,
 }
 
 #[derive(Deserialize)]
@@ -420,9 +427,9 @@ fn build_supplement(mut file: SupplementFile) -> PricingSupplement {
                 cache_read_per_million: entry
                     .cache_read_per_million
                     .unwrap_or(entry.input_per_million * 0.1),
-                cache_write_1h_per_million: None,
-                prompt_rate_tiers: Vec::new(),
-                utc_rate_overrides: Vec::new(),
+                cache_write_1h_per_million: entry.cache_write_1h_per_million,
+                prompt_rate_tiers: entry.prompt_rate_tiers,
+                utc_rate_overrides: entry.utc_price_overrides,
                 input_above_200k: None,
                 output_above_200k: None,
                 cache_write_above_200k: None,
