@@ -233,6 +233,7 @@ extension PricingSupplement {
                     cacheReadPerMillion: entry.cacheReadPerMillion ?? entry.inputPerMillion,
                     cacheWrite1hPerMillion: entry.cacheWrite1hPerMillion,
                     promptRateTiers: entry.promptRateTiers ?? [],
+                    utcPriceOverrides: entry.utcPriceOverrides,
                     cacheReadIsExplicit: entry.cacheReadPerMillion != nil,
                     // Carry the declared multiplier onto the entry itself: scanners that flag fast mode
                     // on the request (Claude's `speed` field) price the base slug, never a `-fast` one.
@@ -286,6 +287,8 @@ extension PricingSupplement {
             var cacheReadPerMillion: Double?
             var cacheWrite1hPerMillion: Double?
             var promptRateTiers: [PromptRateTier]?
+            /// Time-of-day prices in UTC, for providers that publish peak and off-peak rates.
+            var utcPriceOverrides: [UTCPriceRateOverride]?
 
             enum CodingKeys: String, CodingKey {
                 case inputPerMillion = "input_per_million"
@@ -294,6 +297,7 @@ extension PricingSupplement {
                 case cacheReadPerMillion = "cache_read_per_million"
                 case cacheWrite1hPerMillion = "cache_write_1h_per_million"
                 case promptRateTiers = "prompt_rate_tiers"
+                case utcPriceOverrides = "utc_price_overrides"
             }
         }
 

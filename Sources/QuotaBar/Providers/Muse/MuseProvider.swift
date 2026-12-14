@@ -118,12 +118,18 @@ final class MuseProvider: ProviderRuntime {
     let provider = Provider(id: "muse", displayName: "Muse Code", icon: .providerMark("muse"))
     private let command: MuseUsageCommand
     private let history: MuseLocalHistory
+    private let pricing: @Sendable () async -> ModelPricing
     private let now: @Sendable () -> Date
 
+    private static let historySourceNote =
+        "From local Muse Code sessions; estimated at Meta's public API rates"
+
     init(command: MuseUsageCommand = .init(), history: MuseLocalHistory? = nil,
+         pricing: @escaping @Sendable () async -> ModelPricing = { ModelPricingStore.shared.current() },
          now: @escaping @Sendable () -> Date = Date.init) {
         self.command = command
         self.history = history ?? MuseLocalHistory(environment: command.environment)
+        self.pricing = pricing
         self.now = now
     }
 
@@ -134,8 +140,8 @@ final class MuseProvider: ProviderRuntime {
             .percent(id: "muse.weekly", provider: provider, title: "Weekly")
                 .exportingLimit("weekly", unit: "percent").hidingWhenEmpty(),
             .usageTrend(provider: provider)
-                .exportingHistory(scope: .machineLocal, estimatedCost: false,
-                                  sourceNote: "From local Muse Code sessions; billing is not reported")
+                .exportingHistory(scope: .machineLocal, estimatedCost: true,
+                                  sourceNote: Self.historySourceNote)
         ] + WidgetDescriptor.spendTiles(provider: provider)
     }
 
@@ -151,15 +157,24 @@ final class MuseProvider: ProviderRuntime {
         let scope = ProviderRefreshContext.scope
         let date = now()
         let history = history
-        async let local = scope.skipsLocalAccounting ? nil : history.scan(now: date)
+        let pricing = pricing
+        async let local = scope.skipsLocalAccounting ? nil : history.scan(now: date, pricing: pricing())
         var snapshot = scope.suppressesLiveQuota
             ? .make(provider: provider, plan: nil, lines: [], refreshedAt: date)
             : await refreshQuota(at: date)
         if let local = await local {
-            SpendTileMapper.appendTokenUsage(local.series, to: &snapshot.lines, now: date, estimated: false,
-                                             modelUsage: local.modelUsage, modelSourceNote: "From local Muse Code sessions")
+            SpendTileMapper.appendTokenUsage(local.series, to: &snapshot.lines, now: date, estimated: true,
+                                             unknownModelsByDay: local.unknownModelsByDay,
+                                             modelUsage: local.modelUsage, modelSourceNote: Self.historySourceNote,
+                                             apiEstimateByDay: local.apiEstimateByDay,
+                                             estimatedCostDays: local.estimatedCostDays)
             SpendTileMapper.appendUsageTrend(local.series, to: &snapshot.lines, now: date, note: "Local Muse Code tokens")
-            snapshot.usageHistory = ProviderUsageHistory(series: local.series, modelUsage: local.modelUsage)
+            snapshot.usageHistory = ProviderUsageHistory(
+                series: local.series, modelUsage: local.modelUsage,
+                unknownModelsByDay: local.unknownModelsByDay, apiEstimateByDay: local.apiEstimateByDay,
+                apiEstimateIncompleteDays: local.apiEstimateIncompleteDays,
+                estimatedCostDays: local.estimatedCostDays
+            )
             snapshot.historyRefreshedAt = date
         } else if !scope.skipsLocalAccounting && !Task.isCancelled {
             snapshot.historyWarning = "Muse Code history could not be read. QuotaBar will retry."

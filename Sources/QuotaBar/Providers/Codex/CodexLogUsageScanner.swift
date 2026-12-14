@@ -2526,7 +2526,8 @@ actor CodexLogUsageScanner {
         let appliesCodexFastTier = isFastAlias ? baseRates != nil : event.isFast
         let serviceTierMultiplier = codexServiceTierMultiplier(
             for: rateModel,
-            serviceTier: event.serviceTier
+            serviceTier: event.serviceTier,
+            at: event.timestamp
         )
         let eventCost = event.hasCompleteCostBreakdown ? cost(
             rates: rates,
@@ -2608,16 +2609,28 @@ actor CodexLogUsageScanner {
         }
     }
 
-    /// OpenAI publishes the named GPT-6.1 Sol service-tier multipliers. Keep these exact-model
-    /// overrides scoped to that published schedule; unknown tiers and sibling models stay standard.
-    static func codexServiceTierMultiplier(for model: String, serviceTier: String?) -> Double? {
+    /// GPT-6.2's promotional Ultrafast price ends when March 1, 2027 starts in Pacific time.
+    private static let gpt62UltrafastPromotionEnd = Date(timeIntervalSince1970: 1_803_888_000)
+
+    /// OpenAI publishes service-tier multipliers for the models that offer Ultrafast
+    /// (https://developers.openai.com/api/docs/pricing). Keep these exact-model overrides scoped to
+    /// that published schedule; unknown tiers and sibling models stay standard.
+    static func codexServiceTierMultiplier(
+        for model: String, serviceTier: String?, at timestamp: Date
+    ) -> Double? {
+        guard let serviceTier = serviceTier?.lowercased() else { return nil }
         let base = datedBaseModel(model)
         let slug = base.split(separator: "/").last.map(String.init) ?? base
-        guard slug == "gpt-6.1-sol", let serviceTier = serviceTier?.lowercased() else { return nil }
+        let ultrafast: Double
+        switch slug {
+        case "gpt-6.1-sol", "gpt-6-astra": ultrafast = 6
+        case "gpt-6.2-sol", "gpt-6.2-astra": ultrafast = timestamp < gpt62UltrafastPromotionEnd ? 3 : 6
+        default: return nil
+        }
         switch serviceTier {
         case "fast", "priority": return 2
         case "flex", "batch": return 0.5
-        case "ultrafast": return 6
+        case "ultrafast": return ultrafast
         default: return nil
         }
     }
@@ -2638,7 +2651,7 @@ actor CodexLogUsageScanner {
         case "gpt-5.4-pro": return (60, 270, 60)
         case "gpt-5.5": return (10, 45, 1)
         case "gpt-5.5-pro": return (60, 270, 60)
-        case "gpt-5.6-sol": return (8, 30, 0.8)
+        case "gpt-5.6-sol": return (10, 45, 1)
         case "gpt-5.6-terra", "gpt-6-terra": return (4, 18, 0.4)
         case "gpt-5.6-luna": return (0.4, 1.8, 0.04)
         case "gpt-6-sol": return (4, 15, 0.4)

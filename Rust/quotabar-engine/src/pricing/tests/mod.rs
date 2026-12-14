@@ -3,6 +3,7 @@
 
 mod bundled;
 mod codecs;
+mod official_rates;
 mod resolution;
 mod store_refresh;
 

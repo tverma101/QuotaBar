@@ -184,7 +184,17 @@ final class CodexLogUsageScannerTests: XCTestCase {
         XCTAssertEqual(cost("flex"), 0.11375, accuracy: 0.000_000_1)
         XCTAssertEqual(cost("batch"), 0.11375, accuracy: 0.000_000_1)
         XCTAssertEqual(cost("ultrafast"), 1.365, accuracy: 0.000_000_1)
-        XCTAssertNil(CodexLogUsageScanner.codexServiceTierMultiplier(for: "gpt-6.1-terra", serviceTier: "ultrafast"))
+
+        func ultrafast(_ model: String, _ iso: String) -> Double? {
+            CodexLogUsageScanner.codexServiceTierMultiplier(
+                for: model, serviceTier: "ultrafast", at: OpenUsageISO8601.date(from: iso)!
+            )
+        }
+        XCTAssertNil(ultrafast("gpt-6.1-terra", "2026-12-13T00:00:00Z"))
+        XCTAssertEqual(ultrafast("openai/gpt-6-astra", "2026-12-13T00:00:00Z"), 6)
+        // GPT-6.2 Ultrafast is 3x Standard until March 1, 2027 Pacific time, then 6x.
+        XCTAssertEqual(ultrafast("gpt-6.2-astra", "2027-03-01T07:59:59Z"), 3)
+        XCTAssertEqual(ultrafast("gpt-6.2-sol", "2027-03-01T08:00:00Z"), 6)
     }
 
     func testCachedTokensCapAtInputTokens() {
@@ -613,7 +623,7 @@ final class CodexLogUsageScannerTests: XCTestCase {
             ("gpt-5.4-pro-2026-03-05", 20.7),
             ("gpt-5.5", 2.55),
             ("gpt-5.5-pro-20260423", 20.7),
-            ("gpt-5.6-sol", 1.98),
+            ("gpt-5.6-sol", 2.55),
             ("gpt-5.6-terra", 1.02),
             ("gpt-5.6-luna", 0.102),
             ("gpt-6-luna", 0.0495),
@@ -762,12 +772,12 @@ final class CodexLogUsageScannerTests: XCTestCase {
         // `short` stays under the 272k long-context threshold, so it prices at the base rates:
         // (100k/1M * 5) + (10k/1M * 30) = 0.8, doubled to 1.6.
         //
-        // `long` is 310k total, so it takes gpt-5.6-sol's long-context tier of (8, 30, 0.8):
-        // (200k/1M * 8) + (10k/1M * 30) + (100k/1M * 0.8) = 1.98, doubled to 3.96. That 1.98 is the
+        // `long` is 310k total, so it takes gpt-5.6-sol's long-context tier of (10, 45, 1):
+        // (200k/1M * 10) + (10k/1M * 45) + (100k/1M * 1) = 2.55, doubled to 5.1. That 2.55 is the
         // same figure `testCodexLongContextRatesCoverSupportedModels` asserts for this model and
         // event, which is what pins the expectation here — the two must not drift apart.
         XCTAssertEqual(short.series.daily.first?.costUSD ?? 0, 1.6, accuracy: 0.000_001)
-        XCTAssertEqual(long.series.daily.first?.costUSD ?? 0, 3.96, accuracy: 0.000_001)
+        XCTAssertEqual(long.series.daily.first?.costUSD ?? 0, 5.1, accuracy: 0.000_001)
     }
 
     func testAggregateUnknownModelCountsTokensButDashesCost() {

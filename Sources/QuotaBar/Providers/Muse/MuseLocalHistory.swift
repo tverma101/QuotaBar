@@ -45,7 +45,12 @@ struct MuseLocalHistory: Sendable {
         let id: ID
         let timestamp: Date
         let model: String
-        let tokens: Int
+        /// Uncached input, including cache writes: Meta publishes no separate write price.
+        let input: Int
+        let cacheRead: Int
+        let output: Int
+
+        var usage: TokenBreakdown { TokenBreakdown(input: input, cacheRead: cacheRead, output: output) }
     }
 
     private struct TailCheckpoint: Codable, Sendable {
@@ -77,17 +82,19 @@ struct MuseLocalHistory: Sendable {
     private struct TokenTotal {
         var tokens = 0
         var saturated = false
+        var cost = 0.0
 
-        mutating func add(_ value: Int) {
-            let (sum, overflow) = tokens.addingReportingOverflow(value)
+        mutating func add(_ usage: TokenBreakdown, cost: Double?) {
+            let (sum, overflow) = tokens.addingReportingOverflow(usage.totalTokens)
             tokens = overflow ? Int.max : sum
             saturated = saturated || overflow
+            self.cost += cost ?? 0
         }
     }
 
     private static let scanner = IncrementalJSONLScanner<Receipt>(
         retainResidentItems: false, logTag: LogTag.plugin("muse"),
-        persistence: JSONLScanCachePersistence(namespace: "muse-native", schemaVersion: 2)
+        persistence: JSONLScanCachePersistence(namespace: "muse-native", schemaVersion: 3)
     )
 
     static func flushPersistentCacheWrites() async { await scanner.flushPendingWrites() }
@@ -165,7 +172,7 @@ struct MuseLocalHistory: Sendable {
         }).subtracting([nativeRoot]).sorted { $0.path < $1.path }
     }
 
-    func scan(now: Date) async -> LogUsageScan? {
+    func scan(now: Date, pricing: ModelPricing) async -> LogUsageScan? {
         let since = JSONLScanning.sinceDate(daysBack: 33, now: now)
         let maximum = JSONLScanning.maximumTimestamp(now: now)
         let bridge = Self.bridgeRoot(environment: environment)
@@ -200,17 +207,37 @@ struct MuseLocalHistory: Sendable {
         var counted = Set<Receipt.ID>()
         var days = DayLookup(calendar: .current)
         var totals: [String: [String: TokenTotal]] = [:]
+        // One lookup per model. Each request is still priced on its own prompt size and time.
+        var rates: [String: ModelRates?] = [:]
         guard JSONLAccountingWorkPacer.shared.forEach(rows, { row in
             if counted.insert(row.id).inserted {
                 let day = days.key(for: row.timestamp)
-                totals[day, default: [:]][row.model, default: TokenTotal()].add(row.tokens)
+                let modelRates = rates[row.model] ?? {
+                    let resolved = row.model == ModelUsageEntry.unattributedModelName
+                        ? nil : pricing.resolve(model: row.model)
+                    rates[row.model] = .some(resolved)
+                    return resolved
+                }()
+                let usage = row.usage
+                totals[day, default: [:]][row.model, default: TokenTotal()]
+                    .add(usage, cost: modelRates?.costDollars(for: usage, at: row.timestamp))
             }
         }) else { return nil }
         var result = DailyUsageAccumulator()
         for (day, models) in totals {
             for (model, total) in models {
-                result.add(day: day, tokens: total.tokens, cost: nil, model: model, costIsComplete: false,
-                           tokenCountSaturated: total.saturated)
+                let cost = rates[model].flatMap { $0 } == nil ? nil : total.cost
+                result.add(day: day, tokens: total.tokens, cost: cost, model: model,
+                           costIsComplete: cost != nil, tokenCountSaturated: total.saturated)
+                result.recordApiEstimate(day: day, cost: cost, tokens: total.tokens)
+                if cost != nil {
+                    result.markEstimatedCost(day: day)
+                } else if model == ModelUsageEntry.unattributedModelName {
+                    // Muse names no model for reminders and compaction, so the gap is explained.
+                    result.addNamedUnpricedModel(day: day, model: model)
+                } else {
+                    result.addUnknownModel(day: day, model: model)
+                }
             }
         }
         return result.build()
@@ -298,7 +325,7 @@ struct MuseLocalHistory: Sendable {
     private static func tailCache(for url: URL, in directory: URL) -> CompletedUsageCache<TailCheckpoint> {
         CompletedUsageCache(
             directory: directory,
-            namespace: "muse-native-tails-v1",
+            namespace: "muse-native-tails-v2",
             identity: String(JSONLScanCachePaths.stableFingerprint(url.path).suffix(1)),
             validationKey: url.path
         )
@@ -341,6 +368,8 @@ struct MuseLocalHistory: Sendable {
             struct Usage: Decodable {
                 let input_tokens: Int?
                 let output_tokens: Int?
+                let cached_tokens: Int?
+                let cache_read_tokens: Int?
             }
             let model: String
             let usage: Usage
@@ -416,9 +445,13 @@ struct MuseLocalHistory: Sendable {
             let payload = try Detail(from: decoder).payload
             let id = payload.source_run_record_id ?? envelope.id
             guard !id.isEmpty, !payload.event.model.isEmpty,
-                  let tokens = tokenTotal(input: payload.event.usage.input_tokens,
-                                          output: payload.event.usage.output_tokens) else { return nil }
-            return Receipt(id: .completion(id), timestamp: timestamp, model: payload.event.model, tokens: tokens)
+                  let tokens = measuredTokens(input: payload.event.usage.input_tokens,
+                                              output: payload.event.usage.output_tokens) else { return nil }
+            let usage = payload.event.usage
+            // Cached tokens are a part of input, billed at their own rate.
+            let cached = min(max(usage.cached_tokens ?? usage.cache_read_tokens ?? 0, 0), tokens.input)
+            return Receipt(id: .completion(id), timestamp: timestamp, model: payload.event.model,
+                           input: tokens.input - cached, cacheRead: cached, output: tokens.output)
         case "goal_usage_attribution":
             let record = try AttributionEnvelope(from: decoder).payload.event.record
             // Ordinary model calls, including native child calls, also emit attributions.
@@ -427,20 +460,21 @@ struct MuseLocalHistory: Sendable {
                 || (record.usage_family == "provider" && record.owner?.owner_type == "reminder_child")
             guard isAuxiliary, record.schema_version == 1, !record.usage_id.isEmpty,
                   record.quantity.reported, record.quantity.unit == "tokens",
-                  let tokens = tokenTotal(input: record.quantity.input_tokens,
-                                          output: record.quantity.output_tokens) else { return nil }
+                  let tokens = measuredTokens(input: record.quantity.input_tokens,
+                                              output: record.quantity.output_tokens) else { return nil }
             return Receipt(id: .attribution(record.usage_id), timestamp: timestamp,
-                           model: ModelUsageEntry.unattributedModelName, tokens: tokens)
+                           model: ModelUsageEntry.unattributedModelName,
+                           input: tokens.input, cacheRead: 0, output: tokens.output)
         default:
             return nil
         }
     }
 
-    private static func tokenTotal(input: Int?, output: Int?) -> Int? {
+    private static func measuredTokens(input: Int?, output: Int?) -> (input: Int, output: Int)? {
         let input = input ?? 0
         let output = output ?? 0
         // Cache tokens are already included in input; reasoning is already included in output.
         guard input >= 0, output >= 0, input > 0 || output > 0 else { return nil }
-        return ProviderParse.addingSaturating(input, output)
+        return (input, output)
     }
 }

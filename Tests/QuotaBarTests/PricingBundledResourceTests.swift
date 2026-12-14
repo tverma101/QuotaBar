@@ -56,7 +56,7 @@ final class PricingBundledResourceTests: XCTestCase {
             ("auto", 1.25), ("claude-4.5-sonnet-thinking", 3),
             ("claude-4.6-opus-max-thinking", 5), ("claude-4.6-opus-max-thinking-fast", 30),
             ("gpt-5.5-xhigh-fast", 12.5),
-            ("gpt-5.6-sol-ultra", 4), ("gpt-5.6-sol-ultra-fast", 8),
+            ("gpt-5.6-sol-ultra", 5), ("gpt-5.6-sol-ultra-fast", 10),
             ("gpt-5.6-terra-high", 2), ("gpt-5.6-terra-high-fast", 4),
             ("gpt-5.6-luna", 0.2), ("gpt-5.6-luna-fast", 0.4),
             ("gemini-3.6-flash-high", 1.5), ("gemini-3.7-flash-high", 0.75),
@@ -294,8 +294,8 @@ final class PricingBundledResourceTests: XCTestCase {
     func testGPT56PricingAndAliases() throws {
         let pricing = Self.pricing
         let expectedRates: [(String, [Double])] = [
-            ("gpt-5.6-sol-ultra", [4, 5, 0.4, 20]),
-            ("gpt-5.6-sol-ultra-fast", [8, 10, 0.8, 40]),
+            ("gpt-5.6-sol-ultra", [5, 6.25, 0.5, 30]),
+            ("gpt-5.6-sol-ultra-fast", [10, 12.5, 1, 60]),
             ("gpt-5.6-terra-high", [2, 2.5, 0.2, 12]),
             ("gpt-5.6-terra-high-fast", [4, 5, 0.4, 24]),
             ("gpt-5.6-luna", [0.2, 0.25, 0.02, 1.2]),
@@ -430,7 +430,7 @@ final class PricingBundledResourceTests: XCTestCase {
             ("Claude Opus 5.5 (Auto)", "claude-opus-5-5", 4, 0.2, 20),
             ("Claude Opus 5.5 Fast (Auto)", "claude-opus-5-5-fast", 8, 0.4, 40),
             ("Claude Sonnet 5.5 (Auto)", "claude-sonnet-5-5", 2, 0.1, 10),
-            ("Gemini 4 Argon (Auto Balanced)", "gemini-4-argon", 2, 0.1, 10),
+            ("Gemini 4 Argon (Auto Balanced)", "gemini-4-argon", 4, 0.2, 20),
             ("Gemini 3.8 Flash (Auto)", "gemini-3.8-flash", 0.75, 0.075, 3.75),
             ("Muse Spark 1.3 (Auto)", "muse-spark-1.3", 1.25, 0.15, 4.25)
         ]
@@ -623,9 +623,8 @@ final class PricingBundledResourceTests: XCTestCase {
         XCTAssertEqual(pricing.resolve(model: "deepseek-v4-flash-free")?.outputPerMillion, 0)
     }
     /// DeepSeek V4 Pro is the premium tier on the OpenCode gateway. Official API rates
-    /// (api-docs.deepseek.com/quick_start/pricing, verified 2026-08-12 against OpenRouter and
-    /// deepseek.ai): $0.435 input, $0.87 output, $0.003625 cache-hit input — the 31 May 2026 cut
-    /// from $1.74/$3.48 (75% off). The bundled LiteLLM snapshot omits the cache-write lane
+    /// (api-docs.deepseek.com/quick_start/pricing, verified 2026-12-13): $0.66 input, $1.98 output,
+    /// $0.022 cache-hit input off-peak, doubled in weekday peak hours. The bundled LiteLLM snapshot omits the cache-write lane
     /// (resolves $0) and models.dev's capitalized deepseek-ai/DeepSeek-V4-Pro entry still carries
     /// the pre-cut rates, so the supplement pins the full card. Both the canonical id and the
     /// bare gateway-stripped name must resolve identically.
@@ -634,10 +633,10 @@ final class PricingBundledResourceTests: XCTestCase {
         for model in ["deepseek/deepseek-v4-pro", "deepseek-v4-pro"] {
             let rates = pricing.resolve(model: model)
             XCTAssertNotNil(rates, "V4 Pro resolves against no pricing source")
-            XCTAssertEqual(rates?.inputPerMillion, 0.435, "V4 Pro input rate")
-            XCTAssertEqual(rates?.outputPerMillion, 0.87, "V4 Pro output rate")
-            XCTAssertEqual(rates?.cacheReadPerMillion, 0.003625, "V4 Pro cache-hit rate")
-            XCTAssertEqual(rates?.cacheWritePerMillion, 0.435, "V4 Pro cache-write rate")
+            XCTAssertEqual(rates?.inputPerMillion, 0.66, "V4 Pro input rate")
+            XCTAssertEqual(rates?.outputPerMillion, 1.98, "V4 Pro output rate")
+            XCTAssertEqual(rates?.cacheReadPerMillion, 0.022, "V4 Pro cache-hit rate")
+            XCTAssertEqual(rates?.cacheWritePerMillion, 0.66, "V4 Pro cache-write rate")
         }
     }
     /// Xiaomi MiMo-V2.5 family: official overseas rates (mimo.mi.com/docs/price/pay-as-you-go,

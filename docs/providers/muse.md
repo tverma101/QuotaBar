@@ -4,9 +4,23 @@ QuotaBar reads local Muse Code completions and separately reported memory remind
 compaction tokens. The same receipt counts once, and usage with no recorded model appears under
 **Unattributed**. QuotaBar starts with the standard Muse data directory
 (`$XDG_DATA_HOME/muse/sessions` or `~/.local/share/muse/sessions`). If that directory has no recent
-usage, it checks the Muse homes in T3 Code's local cache. The History tab and Muse metrics in
-Customize show these measured token counts without a cost estimate. Muse already
-includes reasoning in its output count, so QuotaBar doesn't add it again.
+usage, it checks the Muse homes in T3 Code's local cache. Muse already includes reasoning in its
+output count, so QuotaBar doesn't add it again.
+
+On macOS, the card also estimates what those tokens are worth at
+[Meta's public API prices](https://dev.meta.ai/docs/pricing-rate-limits):
+
+| Model | Input | Cached input | Output |
+| --- | --- | --- | --- |
+| Muse Ember 1.1 | $0.07 | $0.002 | $0.35 |
+| Muse Ember 1.0 | $0.10 | $0.004 | $0.50 |
+| Muse Ember 1.0, prompts over 200K tokens | $0.30 | $0.012 | $1.50 |
+
+Prices are per million tokens. Each request is priced on its own prompt size, and a long prompt bills
+at the higher price for the whole request. Meta serves Muse Ember 1.1 free through December 15, 2026
+(Pacific time). QuotaBar uses the normal price for those days too, so the estimate shows what the
+usage is worth, not what Meta charged. Unattributed tokens have no model, so they stay unpriced and
+the day's cost is shown as a partial amount.
 
 Use `quotabar scan muse-folders set <sessions-folder> ...` to add other Muse Code session folders.
 QuotaBar saves the list in your local settings and counts copied receipts once across sources.
@@ -36,6 +50,6 @@ On macOS, Customize marks Muse Code as set up when you are signed in to the CLI 
 session history.
 
 On macOS, Session, Weekly, Today, and 30 Days are enabled by default. On Windows, the Muse Code
-card shows local token history for Today, Yesterday, and 30 Days. Enable the Windows card with
-`quotabar-cli.exe customize enable muse`, and configure additional local sessions with
+card shows local token history for Today, Yesterday, and 30 Days, without a cost estimate. Enable
+the Windows card with `quotabar-cli.exe customize enable muse`, and configure additional local sessions with
 `quotabar-cli.exe scan muse-folders set <sessions-folder> ...`.

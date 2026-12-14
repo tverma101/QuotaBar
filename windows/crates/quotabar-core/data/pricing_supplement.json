@@ -1,6 +1,6 @@
 {
   "$comment": "OpenUsage pricing supplement. Prices Cursor-native models that no public catalog carries, supplies fast-variant multipliers the catalogs omit, and maps provider log/CSV model slugs to canonical pricing keys (LiteLLM keys, models.dev ids, or entries in this file). Cursor Router rows name the routed model in prose instead of a slug ('Opus 5 (Auto Balanced)'), so those labels get alias rules too. Published to gh-pages by .github/workflows/pricing-supplement.yml on every change, so installed apps pick edits up within about an hour - no release needed. Rates are USD per million tokens. Sources: https://cursor.com/docs/models-and-pricing.md for Cursor-native entries; https://platform.claude.com/docs/en/about-claude/pricing for Claude Fable 5.1; https://developers.openai.com/api/docs/models/daybreak-blue-latest and https://developers.openai.com/api/docs/pricing for Daybreak aliases and rates; https://docs.z.ai/guides/overview/pricing for GLM 5.3.",
-  "updated_at": "2026-10-12T00:00:00Z",
+  "updated_at": "2026-12-14T04:00:00Z",
   "pricing": {
     "auto": {
       "input_per_million": 1.25,
@@ -147,29 +147,65 @@
       "output_per_million": 22.5
     },
     "gpt-5.6-sol": {
-      "$comment": "OpenAI GPT-5.6 Sol promotional rates from https://developers.openai.com/api/docs/pricing, available at least through November 21, 2026.",
-      "input_per_million": 4.0,
-      "cache_write_per_million": 5.0,
-      "cache_read_per_million": 0.4,
-      "output_per_million": 20.0
+      "$comment": "OpenAI GPT-5.6 Sol Standard rates (https://developers.openai.com/api/docs/pricing, read 2026-12-13). The $4/$20 promotional price ended on 2026-11-21. Long context (>272K) uses 2x input/cache and 1.5x output.",
+      "input_per_million": 5.0,
+      "cache_write_per_million": 6.25,
+      "cache_read_per_million": 0.5,
+      "output_per_million": 30.0,
+      "prompt_rate_tiers": [
+        {
+          "threshold_prompt_tokens": 272000,
+          "input_per_million": 10.0,
+          "output_per_million": 45.0,
+          "cache_write_per_million": 12.5,
+          "cache_read_per_million": 1.0
+        }
+      ]
     },
     "gpt-6-astra": {
-      "$comment": "OpenAI GPT-6 Astra official rates (developers.openai.com/api/docs/models/gpt-6-astra). Cache write is 1.25x input; cache read is 0.1x. Fast mode is 2x. Public catalogs have not added it yet.",
+      "$comment": "OpenAI GPT-6 Astra official Standard rates. Long context (>272k) uses 2x input/cache and 1.5x output (developers.openai.com/api/docs/models/gpt-6-astra). Fast mode is 2x.",
       "input_per_million": 10.0,
       "cache_write_per_million": 12.5,
       "cache_read_per_million": 1.0,
-      "output_per_million": 50.0
+      "output_per_million": 50.0,
+      "prompt_rate_tiers": [
+        {
+          "threshold_prompt_tokens": 272000,
+          "input_per_million": 20.0,
+          "output_per_million": 75.0,
+          "cache_write_per_million": 25.0,
+          "cache_read_per_million": 2.0
+        }
+      ]
     },
     "gpt-5.6-terra": {
-      "input_per_million": 2.0,
-      "cache_write_per_million": 2.5,
+      "prompt_rate_tiers": [
+        {
+          "threshold_prompt_tokens": 272000,
+          "input_per_million": 4.0,
+          "output_per_million": 18.0,
+          "cache_write_per_million": 5.0,
+          "cache_read_per_million": 0.4
+        }
+      ],
       "cache_read_per_million": 0.2,
+      "cache_write_per_million": 2.5,
+      "input_per_million": 2.0,
       "output_per_million": 12.0
     },
     "gpt-5.6-luna": {
-      "input_per_million": 0.2,
-      "cache_write_per_million": 0.25,
+      "prompt_rate_tiers": [
+        {
+          "threshold_prompt_tokens": 272000,
+          "input_per_million": 0.4,
+          "output_per_million": 1.8,
+          "cache_write_per_million": 0.5,
+          "cache_read_per_million": 0.04
+        }
+      ],
       "cache_read_per_million": 0.02,
+      "cache_write_per_million": 0.25,
+      "input_per_million": 0.2,
       "output_per_million": 1.2
     },
     "gemini-3.6-flash": {
@@ -235,32 +271,402 @@
       "output_per_million": 40.0
     },
     "claude-sonnet-5-5": {
-      "$comment": "Claude Sonnet 5.5 rates from https://www.anthropic.com/claude-sonnet-5-5: same per-token prices as Sonnet 5 ($2 input, $10 output, $2.50 5-minute cache write, $0.20 cache read). Public catalogs had not added it at launch.",
-      "input_per_million": 2.0,
+      "$comment": "Cursor's current published Sonnet 5.5 rate lists cache reads at $0.10 per million; the original Anthropic announcement listed $0.20 before its October 2026 update. Source: https://cursor.com/docs/models-and-pricing.md.",
+      "cache_read_per_million": 0.1,
       "cache_write_per_million": 2.5,
-      "cache_read_per_million": 0.2,
+      "input_per_million": 2.0,
       "output_per_million": 10.0
     },
     "gpt-6.1-sol": {
-      "$comment": "OpenAI GPT-6.1 Sol official rates from https://developers.openai.com/api/docs/pricing. Cache write is 1.25x input; cache read is 0.05x. Public catalogs have not added it yet.",
+      "$comment": "OpenAI GPT-6.1 Sol Standard rates (https://developers.openai.com/api/docs/pricing, read 2026-12-13). Pinned because OpenRouter's exact route omits the >272K long-context tier.",
       "input_per_million": 2.0,
       "cache_write_per_million": 2.5,
       "cache_read_per_million": 0.1,
-      "output_per_million": 10.0
+      "output_per_million": 10.0,
+      "prompt_rate_tiers": [
+        {
+          "threshold_prompt_tokens": 272000,
+          "input_per_million": 4.0,
+          "output_per_million": 15.0,
+          "cache_write_per_million": 5.0,
+          "cache_read_per_million": 0.2
+        }
+      ]
     },
     "gpt-6-sol": {
-      "$comment": "OpenAI GPT-6 Sol official rates from https://developers.openai.com/api/docs/pricing. Cache write is 1.25x input; cache read is 0.1x. Public catalogs have not added it yet.",
+      "$comment": "OpenAI GPT-6 Sol official Standard rates. Long context (>272k) uses 2x input/cache and 1.5x output (developers.openai.com/api/docs/models/gpt-6-sol). Fast mode is 2x.",
       "input_per_million": 2.0,
       "cache_write_per_million": 2.5,
       "cache_read_per_million": 0.2,
-      "output_per_million": 10.0
+      "output_per_million": 10.0,
+      "prompt_rate_tiers": [
+        {
+          "threshold_prompt_tokens": 272000,
+          "input_per_million": 4.0,
+          "output_per_million": 15.0,
+          "cache_write_per_million": 5.0,
+          "cache_read_per_million": 0.4
+        }
+      ]
     },
     "gpt-6-luna": {
-      "$comment": "OpenAI GPT-6 Luna official rates from https://developers.openai.com/api/docs/pricing. Cache write is 1.25x input; cache read is 0.1x. Public catalogs have not added it yet.",
+      "$comment": "OpenAI GPT-6 Luna official Standard rates. Long context (>272k) uses 2x input/cache and 1.5x output (developers.openai.com/api/docs/models/gpt-6-luna). Fast mode is 2x.",
       "input_per_million": 0.1,
       "cache_write_per_million": 0.125,
       "cache_read_per_million": 0.01,
+      "output_per_million": 0.5,
+      "prompt_rate_tiers": [
+        {
+          "threshold_prompt_tokens": 272000,
+          "input_per_million": 0.2,
+          "output_per_million": 0.75,
+          "cache_write_per_million": 0.25,
+          "cache_read_per_million": 0.02
+        }
+      ]
+    },
+    "muse-ember-1.1": {
+      "$comment": "Meta Muse Ember 1.1 list price at any prompt length (https://dev.meta.ai/docs/pricing-rate-limits, read 2026-12-13). Meta serves it free through 2026-12-15 Pacific and charges this rate from then on. The list price is used for every day so that free days still show what the usage is worth. Without this pin OpenRouter's :free route prices it at $0. Meta lists no cache-write fee, so writes bill as input.",
+      "input_per_million": 0.07,
+      "cache_write_per_million": 0.07,
+      "cache_read_per_million": 0.002,
+      "output_per_million": 0.35
+    },
+    "meta/muse-ember-1.1": {
+      "$comment": "Meta Muse Ember 1.1 list price at any prompt length (https://dev.meta.ai/docs/pricing-rate-limits, read 2026-12-13). Meta serves it free through 2026-12-15 Pacific and charges this rate from then on. The list price is used for every day so that free days still show what the usage is worth. Without this pin OpenRouter's :free route prices it at $0. Meta lists no cache-write fee, so writes bill as input.",
+      "input_per_million": 0.07,
+      "cache_write_per_million": 0.07,
+      "cache_read_per_million": 0.002,
+      "output_per_million": 0.35
+    },
+    "muse-ember-1.0": {
+      "$comment": "Meta Muse Ember 1.0 (https://dev.meta.ai/docs/pricing-rate-limits, read 2026-12-13). Requests over 200K input tokens bill entirely at the higher tier. Meta lists no cache-write fee.",
+      "input_per_million": 0.1,
+      "cache_write_per_million": 0.1,
+      "cache_read_per_million": 0.004,
+      "output_per_million": 0.5,
+      "prompt_rate_tiers": [
+        {
+          "threshold_prompt_tokens": 200000,
+          "input_per_million": 0.3,
+          "output_per_million": 1.5,
+          "cache_write_per_million": 0.3,
+          "cache_read_per_million": 0.012
+        }
+      ]
+    },
+    "meta/muse-ember-1.0": {
+      "$comment": "Meta Muse Ember 1.0 (https://dev.meta.ai/docs/pricing-rate-limits, read 2026-12-13). Requests over 200K input tokens bill entirely at the higher tier. Meta lists no cache-write fee.",
+      "input_per_million": 0.1,
+      "cache_write_per_million": 0.1,
+      "cache_read_per_million": 0.004,
+      "output_per_million": 0.5,
+      "prompt_rate_tiers": [
+        {
+          "threshold_prompt_tokens": 200000,
+          "input_per_million": 0.3,
+          "output_per_million": 1.5,
+          "cache_write_per_million": 0.3,
+          "cache_read_per_million": 0.012
+        }
+      ]
+    },
+    "deepseek-v4.1-flash-1017": {
+      "$comment": "DeepSeek's own Flash price (https://api-docs.deepseek.com/quick_start/pricing, read 2026-12-13). The base rate is off-peak; weekday peak hours (01:00-04:00 and 06:00-10:00 UTC) cost double. Rows without a timestamp use the off-peak rate. Chinese public holidays are off-peak all day, which the schedule cannot express.",
+      "input_per_million": 0.15,
+      "cache_write_per_million": 0.15,
+      "cache_read_per_million": 0.003,
+      "output_per_million": 0.6,
+      "utc_price_overrides": [
+        {
+          "utcDays": [
+            "monday",
+            "tuesday",
+            "wednesday",
+            "thursday",
+            "friday"
+          ],
+          "utcStartMinute": 60,
+          "utcEndMinute": 240,
+          "inputPerMillion": 0.3,
+          "outputPerMillion": 1.2,
+          "cacheWritePerMillion": 0.3,
+          "cacheReadPerMillion": 0.006
+        },
+        {
+          "utcDays": [
+            "monday",
+            "tuesday",
+            "wednesday",
+            "thursday",
+            "friday"
+          ],
+          "utcStartMinute": 360,
+          "utcEndMinute": 600,
+          "inputPerMillion": 0.3,
+          "outputPerMillion": 1.2,
+          "cacheWritePerMillion": 0.3,
+          "cacheReadPerMillion": 0.006
+        }
+      ]
+    },
+    "deepseek-v4.1-flash": {
+      "$comment": "DeepSeek's own Flash price (https://api-docs.deepseek.com/quick_start/pricing, read 2026-12-13). The base rate is off-peak; weekday peak hours (01:00-04:00 and 06:00-10:00 UTC) cost double. Rows without a timestamp use the off-peak rate. Chinese public holidays are off-peak all day, which the schedule cannot express.",
+      "input_per_million": 0.15,
+      "cache_write_per_million": 0.15,
+      "cache_read_per_million": 0.003,
+      "output_per_million": 0.6,
+      "utc_price_overrides": [
+        {
+          "utcDays": [
+            "monday",
+            "tuesday",
+            "wednesday",
+            "thursday",
+            "friday"
+          ],
+          "utcStartMinute": 60,
+          "utcEndMinute": 240,
+          "inputPerMillion": 0.3,
+          "outputPerMillion": 1.2,
+          "cacheWritePerMillion": 0.3,
+          "cacheReadPerMillion": 0.006
+        },
+        {
+          "utcDays": [
+            "monday",
+            "tuesday",
+            "wednesday",
+            "thursday",
+            "friday"
+          ],
+          "utcStartMinute": 360,
+          "utcEndMinute": 600,
+          "inputPerMillion": 0.3,
+          "outputPerMillion": 1.2,
+          "cacheWritePerMillion": 0.3,
+          "cacheReadPerMillion": 0.006
+        }
+      ]
+    },
+    "deepseek-v4-pro": {
+      "$comment": "DeepSeek V4 Pro (0813) price (https://api-docs.deepseek.com/quick_start/pricing, read 2026-12-13): off-peak base rate, doubled in weekday peak hours (01:00-04:00 and 06:00-10:00 UTC).",
+      "input_per_million": 0.66,
+      "cache_write_per_million": 0.66,
+      "cache_read_per_million": 0.022,
+      "output_per_million": 1.98,
+      "utc_price_overrides": [
+        {
+          "utcDays": [
+            "monday",
+            "tuesday",
+            "wednesday",
+            "thursday",
+            "friday"
+          ],
+          "utcStartMinute": 60,
+          "utcEndMinute": 240,
+          "inputPerMillion": 1.32,
+          "outputPerMillion": 3.96,
+          "cacheWritePerMillion": 1.32,
+          "cacheReadPerMillion": 0.044
+        },
+        {
+          "utcDays": [
+            "monday",
+            "tuesday",
+            "wednesday",
+            "thursday",
+            "friday"
+          ],
+          "utcStartMinute": 360,
+          "utcEndMinute": 600,
+          "inputPerMillion": 1.32,
+          "outputPerMillion": 3.96,
+          "cacheWritePerMillion": 1.32,
+          "cacheReadPerMillion": 0.044
+        }
+      ]
+    },
+    "deepseek/deepseek-v4-pro": {
+      "$comment": "DeepSeek V4 Pro (0813) price (https://api-docs.deepseek.com/quick_start/pricing, read 2026-12-13): off-peak base rate, doubled in weekday peak hours (01:00-04:00 and 06:00-10:00 UTC).",
+      "input_per_million": 0.66,
+      "cache_write_per_million": 0.66,
+      "cache_read_per_million": 0.022,
+      "output_per_million": 1.98,
+      "utc_price_overrides": [
+        {
+          "utcDays": [
+            "monday",
+            "tuesday",
+            "wednesday",
+            "thursday",
+            "friday"
+          ],
+          "utcStartMinute": 60,
+          "utcEndMinute": 240,
+          "inputPerMillion": 1.32,
+          "outputPerMillion": 3.96,
+          "cacheWritePerMillion": 1.32,
+          "cacheReadPerMillion": 0.044
+        },
+        {
+          "utcDays": [
+            "monday",
+            "tuesday",
+            "wednesday",
+            "thursday",
+            "friday"
+          ],
+          "utcStartMinute": 360,
+          "utcEndMinute": 600,
+          "inputPerMillion": 1.32,
+          "outputPerMillion": 3.96,
+          "cacheWritePerMillion": 1.32,
+          "cacheReadPerMillion": 0.044
+        }
+      ]
+    },
+    "gpt-6.2-sol": {
+      "$comment": "OpenAI gpt-6.2-sol Standard rates (https://developers.openai.com/api/docs/pricing, read 2026-12-13). Long context (>272K) uses 2x input/cache and 1.5x output.",
+      "input_per_million": 2.0,
+      "cache_write_per_million": 2.5,
+      "cache_read_per_million": 0.1,
+      "output_per_million": 10.0,
+      "prompt_rate_tiers": [
+        {
+          "threshold_prompt_tokens": 272000,
+          "input_per_million": 4.0,
+          "output_per_million": 15.0,
+          "cache_write_per_million": 5.0,
+          "cache_read_per_million": 0.2
+        }
+      ]
+    },
+    "gpt-6.1-terra": {
+      "$comment": "OpenAI gpt-6.1-terra Standard rates (https://developers.openai.com/api/docs/pricing, read 2026-12-13). Long context (>272K) uses 2x input/cache and 1.5x output.",
+      "input_per_million": 1.0,
+      "cache_write_per_million": 1.25,
+      "cache_read_per_million": 0.05,
+      "output_per_million": 5.0,
+      "prompt_rate_tiers": [
+        {
+          "threshold_prompt_tokens": 272000,
+          "input_per_million": 2.0,
+          "output_per_million": 7.5,
+          "cache_write_per_million": 2.5,
+          "cache_read_per_million": 0.1
+        }
+      ]
+    },
+    "gpt-6.2-astra": {
+      "$comment": "OpenAI gpt-6.2-astra Standard rates (https://developers.openai.com/api/docs/pricing, read 2026-12-13). Long context (>272K) uses 2x input/cache and 1.5x output.",
+      "input_per_million": 8.0,
+      "cache_write_per_million": 10.0,
+      "cache_read_per_million": 0.4,
+      "output_per_million": 40.0,
+      "prompt_rate_tiers": [
+        {
+          "threshold_prompt_tokens": 272000,
+          "input_per_million": 16.0,
+          "output_per_million": 60.0,
+          "cache_write_per_million": 20.0,
+          "cache_read_per_million": 0.8
+        }
+      ]
+    },
+    "gpt-6.3-astra": {
+      "$comment": "OpenAI gpt-6.3-astra Standard rates (https://developers.openai.com/api/docs/pricing, read 2026-12-13). Long context (>272K) uses 2x input/cache and 1.5x output.",
+      "input_per_million": 8.0,
+      "cache_write_per_million": 10.0,
+      "cache_read_per_million": 0.4,
+      "output_per_million": 40.0,
+      "prompt_rate_tiers": [
+        {
+          "threshold_prompt_tokens": 272000,
+          "input_per_million": 16.0,
+          "output_per_million": 60.0,
+          "cache_write_per_million": 20.0,
+          "cache_read_per_million": 0.8
+        }
+      ]
+    },
+    "claude-fable-5-2": {
+      "$comment": "Anthropic rates (https://platform.claude.com/docs/en/about-claude/pricing, read 2026-12-13). Cache reads bill at 0.025x input.",
+      "input_per_million": 8.0,
+      "cache_write_per_million": 10.0,
+      "cache_read_per_million": 0.2,
+      "output_per_million": 40.0,
+      "cache_write_1h_per_million": 16.0
+    },
+    "claude-mythos-5-2": {
+      "$comment": "Anthropic rates (https://platform.claude.com/docs/en/about-claude/pricing, read 2026-12-13). Cache reads bill at 0.025x input.",
+      "input_per_million": 8.0,
+      "cache_write_per_million": 10.0,
+      "cache_read_per_million": 0.2,
+      "output_per_million": 40.0,
+      "cache_write_1h_per_million": 16.0
+    },
+    "gemini-4-carbon": {
+      "$comment": "Google Standard rates (https://ai.google.dev/gemini-api/docs/pricing, read 2026-12-13). Cache writes bill as input until 2027-01-12, when Google starts charging 1.25x.",
+      "input_per_million": 4.0,
+      "cache_write_per_million": 4.0,
+      "cache_read_per_million": 0.2,
+      "output_per_million": 20.0
+    },
+    "gemini-4-neon": {
+      "$comment": "Google Standard rates (https://ai.google.dev/gemini-api/docs/pricing, read 2026-12-13). Cache writes bill as input until 2027-01-12, when Google starts charging 1.25x.",
+      "input_per_million": 3.0,
+      "cache_write_per_million": 3.0,
+      "cache_read_per_million": 0.15,
+      "output_per_million": 15.0
+    },
+    "gemini-4-hydrogen": {
+      "$comment": "Google Standard rates (https://ai.google.dev/gemini-api/docs/pricing, read 2026-12-13). Cache writes bill as input until 2027-01-12, when Google starts charging 1.25x.",
+      "input_per_million": 1.5,
+      "cache_write_per_million": 1.5,
+      "cache_read_per_million": 0.075,
+      "output_per_million": 7.5
+    },
+    "kimi-k3.1-pro": {
+      "$comment": "Kimi K3.1 Pro (https://platform.kimi.ai/docs/pricing/chat, read 2026-12-13). Public catalogues carry reseller rates for this id.",
+      "input_per_million": 2.0,
+      "cache_write_per_million": 2.0,
+      "cache_read_per_million": 0.2,
+      "output_per_million": 10.0,
+      "cache_write_1h_per_million": 4.0
+    },
+    "kimi-k3.1-pro-highspeed": {
+      "$comment": "Kimi K3.1 Pro Highspeed (https://platform.kimi.ai/docs/pricing/chat, read 2026-12-13).",
+      "input_per_million": 4.0,
+      "cache_write_per_million": 4.0,
+      "cache_read_per_million": 0.2,
+      "output_per_million": 20.0,
+      "cache_write_1h_per_million": 8.0
+    },
+    "glm-5.3-flash": {
+      "$comment": "Cursor rates verified 2026-10-04 at https://cursor.com/docs/models/glm-5-3-flash. Cursor CSV uses glm-5p3-flash with effort suffixes. Cache reads differ from the OpenRouter route; cache writes have no separate fee and default to input.",
+      "cache_read_per_million": 0.029,
+      "input_per_million": 0.15,
       "output_per_million": 0.5
+    },
+    "claude-haiku-5-5": {
+      "$comment": "Anthropic Haiku 5.5 standard pricing; prompts over 100k tokens use the published 5x tier. Source: https://www.anthropic.com/claude-haiku-5-5.",
+      "cache_read_per_million": 0.01,
+      "cache_write_per_million": 0.125,
+      "cache_write_1h_per_million": 0.2,
+      "input_per_million": 0.1,
+      "output_per_million": 0.5,
+      "prompt_rate_tiers": [
+        {
+          "threshold_prompt_tokens": 100000,
+          "input_per_million": 0.5,
+          "output_per_million": 2.5,
+          "cache_write_per_million": 0.625,
+          "cache_read_per_million": 0.05,
+          "cache_write_1h_per_million": 1.0
+        }
+      ]
     }
   },
   "fast_multipliers": {
@@ -280,9 +686,124 @@
     "claude-opus-5-5": 2.0,
     "gpt-6.1-sol": 2.0,
     "gpt-6-sol": 2.0,
-    "gpt-6-luna": 2.0
+    "gpt-6-luna": 2.0,
+    "claude-fable-5-2": 2.0,
+    "claude-mythos-5-2": 2.0,
+    "claude-opus-4-8": 2.0,
+    "gpt-6.2-sol": 2.0,
+    "gpt-6.1-terra": 2.0,
+    "gpt-6.2-astra": 2.0,
+    "gpt-6.3-astra": 2.0
   },
   "alias_rules": [
+    {
+      "pattern": "^(?:(?:anthropic/)?openai/)?gpt-6[.-]1-sol(?:-(?:none|low|medium|high|xhigh|max|ultra))?-fast$",
+      "canonical": "gpt-6.1-sol-fast"
+    },
+    {
+      "pattern": "^(?:(?:anthropic/)?openai/)?gpt-6[.-]1-sol(?:-(?:none|low|medium|high|xhigh|max|ultra))?$",
+      "canonical": "gpt-6.1-sol"
+    },
+    {
+      "pattern": "^(?:(?:anthropic/)?openai/)?gpt-6[.-]2-sol(?:-(?:none|low|medium|high|xhigh|max|ultra))?-fast$",
+      "canonical": "gpt-6.2-sol-fast"
+    },
+    {
+      "pattern": "^(?:(?:anthropic/)?openai/)?gpt-6[.-]2-sol(?:-(?:none|low|medium|high|xhigh|max|ultra))?$",
+      "canonical": "gpt-6.2-sol"
+    },
+    {
+      "pattern": "^(?:(?:anthropic/)?openai/)?gpt-6[.-]1-terra(?:-(?:none|low|medium|high|xhigh|max|ultra))?-fast$",
+      "canonical": "gpt-6.1-terra-fast"
+    },
+    {
+      "pattern": "^(?:(?:anthropic/)?openai/)?gpt-6[.-]1-terra(?:-(?:none|low|medium|high|xhigh|max|ultra))?$",
+      "canonical": "gpt-6.1-terra"
+    },
+    {
+      "pattern": "^(?:(?:anthropic/)?openai/)?gpt-6[.-]2-astra(?:-(?:none|low|medium|high|xhigh|max|ultra))?-fast$",
+      "canonical": "gpt-6.2-astra-fast"
+    },
+    {
+      "pattern": "^(?:(?:anthropic/)?openai/)?gpt-6[.-]2-astra(?:-(?:none|low|medium|high|xhigh|max|ultra))?$",
+      "canonical": "gpt-6.2-astra"
+    },
+    {
+      "pattern": "^(?:(?:anthropic/)?openai/)?gpt-6[.-]3-astra(?:-(?:none|low|medium|high|xhigh|max|ultra))?-fast$",
+      "canonical": "gpt-6.3-astra-fast"
+    },
+    {
+      "pattern": "^(?:(?:anthropic/)?openai/)?gpt-6[.-]3-astra(?:-(?:none|low|medium|high|xhigh|max|ultra))?$",
+      "canonical": "gpt-6.3-astra"
+    },
+    {
+      "pattern": "^(?:meta/)?muse-ember-1[.-]1(?:-(?:minimal|low|medium|high|xhigh|max))?$",
+      "canonical": "muse-ember-1.1"
+    },
+    {
+      "pattern": "^(?:meta/)?muse-ember-1[.-]0(?:-(?:minimal|low|medium|high|xhigh|max))?$",
+      "canonical": "muse-ember-1.0"
+    },
+    {
+      "pattern": "^(?:moonshotai/)?kimi-k3(?:[.-]|p)1-pro-highspeed(?:-(?:low|medium|high|xhigh|max))?$",
+      "canonical": "kimi-k3.1-pro-highspeed"
+    },
+    {
+      "pattern": "^(?:moonshotai/)?kimi-k3(?:[.-]|p)1-pro(?:-(?:low|medium|high|xhigh|max))?$",
+      "canonical": "kimi-k3.1-pro"
+    },
+    {
+      "pattern": "^(?:deepseek/)?deepseek-flash$",
+      "canonical": "deepseek-v4.1-flash-1017"
+    },
+    {
+      "pattern": "^gemini-pro-orchestrator-neon$",
+      "canonical": "gemini-4-neon"
+    },
+    {
+      "pattern": "^gemini-pro-orchestrator$",
+      "canonical": "gemini-4-carbon"
+    },
+    {
+      "pattern": "^gemini-pro-orchestrator-(?:argon|g1-pro)$",
+      "canonical": "gemini-4-argon"
+    },
+    {
+      "pattern": "^gemini-flash-worker-agy$",
+      "canonical": "gemini-4-hydrogen"
+    },
+    {
+      "pattern": "(?i)^Gemini 4 Hydrogen \\(Orchestrator\\)$",
+      "canonical": "gemini-4-hydrogen"
+    },
+    {
+      "pattern": "^gemini-4-hydrogen-tiered(?:-(?:none|low|medium|high|xhigh))?$",
+      "canonical": "gemini-4-hydrogen"
+    },
+    {
+      "pattern": "^(?:openai/)?gpt-oss-120b-(?:low|medium|high)$",
+      "canonical": "gpt-oss-120b"
+    },
+    {
+      "pattern": "^cursor-subscription/claude-haiku-5-5(?:-[0-9a-f]{12})?$",
+      "canonical": "claude-haiku-5-5"
+    },
+    {
+      "pattern": "^cursor-subscription/claude-opus-5-5(?:-[0-9a-f]{12})?$",
+      "canonical": "claude-opus-5-5"
+    },
+    {
+      "pattern": "^cursor-subscription/claude-sonnet-5-5(?:-[0-9a-f]{12})?$",
+      "canonical": "claude-sonnet-5-5"
+    },
+    {
+      "pattern": "^cursor-subscription/claude-opus-4-8(?:-[0-9a-f]{12})?$",
+      "canonical": "claude-opus-4-8"
+    },
+    {
+      "pattern": "^cursor-subscription/glm-5p3-flash(?:-[0-9a-f]{12})?$",
+      "canonical": "glm-5.3-flash"
+    },
     {
       "pattern": "^agent_review$",
       "canonical": "gpt-5.4"

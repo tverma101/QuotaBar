@@ -169,6 +169,43 @@ fn v0711_v0712_pricing_aliases_and_rates() {
     assert!((spark.input_per_million - 1.25).abs() < 0.01);
 }
 
+/// Rates checked against the vendors' price pages on 2026-12-13.
+#[test]
+fn official_rates_tiers_and_peak_hours_resolve_from_the_bundle() {
+    let p = ModelPricing::from_bundled();
+    for (model, input, cache_read, output) in [
+        ("muse-ember-1.1", 0.07, 0.002, 0.35),
+        ("meta/muse-ember-1.1", 0.07, 0.002, 0.35),
+        ("muse-ember-1.0", 0.1, 0.004, 0.5),
+        ("gpt-5.6-sol", 5.0, 0.5, 30.0),
+        ("gpt-6.2-sol-high", 2.0, 0.1, 10.0),
+        ("gpt-6.3-astra-fast", 16.0, 0.8, 80.0),
+        ("kimi-k3.1-pro", 2.0, 0.2, 10.0),
+        ("claude-sonnet-5-5", 2.0, 0.1, 10.0),
+        ("deepseek-v4-pro", 0.66, 0.022, 1.98),
+    ] {
+        let rates = p.resolve(model).unwrap_or_else(|| panic!("{model} must price"));
+        for (actual, want) in [
+            (rates.input_per_million, input),
+            (rates.cache_read_per_million, cache_read),
+            (rates.output_per_million, output),
+        ] {
+            assert!((actual - want).abs() < 1e-9, "{model}: {actual} != {want}");
+        }
+    }
+    let tokens = |input| TokenBreakdown {
+        input, cache_write5m: 0, cache_write1h: 0, cache_read: 0, output: 0, is_fast: false,
+    };
+    let ember = p.resolve("muse-ember-1.0").unwrap();
+    assert!((ember.cost_dollars(&tokens(200_000)) - 0.02).abs() < 1e-9);
+    assert!((ember.cost_dollars(&tokens(200_001)) - 0.060_000_3).abs() < 1e-9);
+    // Monday 2026-12-14: 02:00 UTC is a DeepSeek peak hour, 05:00 is not.
+    let flash = p.resolve("deepseek-v4.1-flash-1017").unwrap();
+    let at = |seconds| chrono::DateTime::from_timestamp(seconds, 0);
+    assert!((flash.cost_dollars_at(&tokens(1_000_000), at(1_797_213_600), true) - 0.3).abs() < 1e-9);
+    assert!((flash.cost_dollars_at(&tokens(1_000_000), at(1_797_224_400), true) - 0.15).abs() < 1e-9);
+}
+
 #[test]
 fn v0715_gemini_none_shorthand_aliases() {
     let p = ModelPricing::from_bundled();

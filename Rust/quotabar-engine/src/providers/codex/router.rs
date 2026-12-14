@@ -708,6 +708,7 @@ impl CodexRouterScanner {
                 let service_multiplier = codex_service_tier_multiplier(
                     &resolution.pricing_model,
                     event.service_tier.as_deref(),
+                    event.timestamp,
                 );
                 let log_event = Event {
                     timestamp: event.timestamp,
