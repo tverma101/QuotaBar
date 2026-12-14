@@ -52,6 +52,24 @@ struct HeadlessProviderAssembly {
             )
         }
 
+        // A Muse-only history worker has no account-scoped snapshot key. Its parent can supply the
+        // two local history paths directly. Standalone workers resolve those paths on demand.
+        if identityKeyProviderIDs == ["muse"] {
+            let environment: (any EnvironmentReading)? = MuseHistoryEnvironment(
+                workerEnvironment: ProcessInfo.processInfo.environment
+            )
+            let command = MuseUsageCommand(environment: environment ?? QuotaBarEnvironmentReader())
+            let providers = [MuseProvider(command: command)]
+            return HeadlessProviderAssembly(
+                defaults: defaults,
+                settingsDomainName: settingsDomainName,
+                providers: providers,
+                registry: WidgetRegistry.from(providers),
+                providerIdentityKeys: [:],
+                deferredIdentityKeyLoaders: [:]
+            )
+        }
+
         // Warm the login-shell capture FIRST (off-main, one bounded subprocess). Identity-relevant
         // keys are pinned to the persisted shell-environment snapshot, but a headless process
         // spawned without the user's shell exports AND without a snapshot (the app never ran here)

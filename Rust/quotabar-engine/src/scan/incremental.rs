@@ -9,11 +9,13 @@
 //!
 //! A scan is one publication unit: if any changed file cannot be read or holds a malformed record,
 //! the scan fails and the previous cache stays as it was, so a transient error never looks like
-//! usage disappearing. A trailing line without a newline is provisional — its rows are returned but
+//! usage disappearing. Files parsed before the failure stay cached, and a cancelled file keeps the
+//! lines already read, so the next scan continues from there (see `progress`). A trailing line without a newline is provisional — its rows are returned but
 //! re-read next time, so a row still being written is counted once, when complete.
 
 use super::codec::{self, Record};
 use super::discover::{DiscoveredFile, Revision};
+use super::progress::Progress;
 use super::reader;
 use super::store::{ScanStore, StoredFile};
 use crate::context::CancelToken;
@@ -132,7 +134,7 @@ pub fn first_future_dated<T>(files: &[FileItems<T>], now: f64) -> Option<&FileIt
     files.iter().find(|f| f.is_future_dated(now))
 }
 
-struct Cached<P: LineParser> {
+pub(super) struct Cached<P: LineParser> {
     revision: Revision,
     committed_end: u64,
     fragment_len: u64,
@@ -172,8 +174,8 @@ pub struct ScanStats {
 
 pub struct IncrementalScanner<P: LineParser> {
     parser: P,
-    partition: String,
-    store: Option<&'static ScanStore>,
+    pub(super) partition: String,
+    pub(super) store: Option<&'static ScanStore>,
     state: Mutex<Partition<P>>,
 }
 
@@ -241,11 +243,23 @@ impl<P: LineParser> IncrementalScanner<P> {
                 cached => Plan::Parse(cached.cloned()),
             })
             .collect();
-        let parsed = self.parse_changed(&in_window, &plans, cancel)?;
-        cancel.check().map_err(|_| ScanError::Cancelled)?;
+        let progress = Progress::new(self);
+        let (parsed, failure) = self.parse_changed(&in_window, &plans, cancel, &progress);
+        let (unsaved, interrupted) = progress.finish();
+        let failure = failure.or_else(|| cancel.check().is_err().then_some(ScanError::Cancelled));
+        if let Some(failure) = failure {
+            let finished = in_window
+                .iter()
+                .zip(parsed)
+                .filter_map(|(file, outcome)| Some((file.path.clone(), outcome?.cached)));
+            partition.files.extend(finished.chain(interrupted));
+            if let Some(store) = self.store {
+                store.commit(&self.partition, P::LAYOUT, &unsaved, &[]);
+            }
+            return Err(failure);
+        }
 
         let mut stats = ScanStats::default();
-        let mut changed = Vec::new();
         let mut results = Vec::with_capacity(in_window.len());
         for ((file, plan), outcome) in in_window.iter().zip(plans).zip(parsed) {
             let entry = match (plan, outcome) {
@@ -267,9 +281,6 @@ impl<P: LineParser> IncrementalScanner<P> {
                         stats.full += 1;
                     }
                     stats.bytes_read += bytes_read;
-                    if self.store.is_some() {
-                        changed.push(self.encode(&file.path, &cached));
-                    }
                     partition.files.insert(file.path.clone(), cached.clone());
                     cached
                 }
@@ -301,18 +312,20 @@ impl<P: LineParser> IncrementalScanner<P> {
                 .iter()
                 .map(|p| p.to_string_lossy().into_owned())
                 .collect();
-            store.commit(&self.partition, P::LAYOUT, &changed, &removed);
+            store.commit(&self.partition, P::LAYOUT, &unsaved, &removed);
         }
         partition.last_stats = stats;
         Ok(results)
     }
 
+    /// Parse every planned file. After a failure the files already parsed are still returned.
     fn parse_changed(
         &self,
         files: &[&DiscoveredFile],
         plans: &[Plan<P>],
         cancel: &CancelToken,
-    ) -> Result<Vec<Option<Parsed<P>>>, ScanError> {
+        progress: &Progress<'_, P>,
+    ) -> (Vec<Option<Parsed<P>>>, Option<ScanError>) {
         let jobs: Vec<usize> = plans
             .iter()
             .enumerate()
@@ -320,14 +333,17 @@ impl<P: LineParser> IncrementalScanner<P> {
             .map(|(i, _)| i)
             .collect();
         let mut results: Vec<Option<Parsed<P>>> = (0..files.len()).map(|_| None).collect();
-        if cancel.serial_scan || jobs.len() <= 1 {
+        if cancel.background || jobs.len() <= 1 {
             for index in jobs {
                 let Plan::Parse(base) = &plans[index] else {
                     unreachable!("only planned parses are scheduled");
                 };
-                results[index] = Some(self.parse_file(files[index], base.as_ref(), cancel)?);
+                match self.parse_file(files[index], base.as_ref(), cancel, progress) {
+                    Ok(parsed) => results[index] = Some(parsed),
+                    Err(error) => return (results, Some(error)),
+                }
             }
-            return Ok(results);
+            return (results, None);
         }
         let workers = std::thread::available_parallelism()
             .map_or(2, |n| n.get())
@@ -345,7 +361,7 @@ impl<P: LineParser> IncrementalScanner<P> {
                         Plan::Parse(base) => base.as_ref(),
                         Plan::Reuse(_) => unreachable!(),
                     };
-                    let outcome = self.parse_file(files[index], base, cancel);
+                    let outcome = self.parse_file(files[index], base, cancel, progress);
                     let failed = outcome.is_err();
                     slots
                         .lock()
@@ -361,19 +377,14 @@ impl<P: LineParser> IncrementalScanner<P> {
         });
         let mut outcomes = slots.into_inner().unwrap_or_else(|e| e.into_inner());
         outcomes.sort_by_key(|(index, _)| *index);
+        let mut failure = None;
         for (index, outcome) in outcomes {
-            results[index] = Some(outcome?);
+            match outcome {
+                Ok(parsed) => results[index] = Some(parsed),
+                Err(error) => failure = failure.or(Some(error)),
+            }
         }
-        if results
-            .iter()
-            .zip(plans)
-            .any(|(r, p)| matches!(p, Plan::Parse(_)) && r.is_none())
-        {
-            // A worker stopped early after another failed; the failure was returned above, so this is
-            // only reachable through cancellation.
-            return Err(ScanError::Cancelled);
-        }
-        Ok(results)
+        (results, failure)
     }
 
     fn parse_file(
@@ -381,6 +392,19 @@ impl<P: LineParser> IncrementalScanner<P> {
         file: &DiscoveredFile,
         base: Option<&Cached<P>>,
         cancel: &CancelToken,
+        progress: &Progress<'_, P>,
+    ) -> Result<Parsed<P>, ScanError> {
+        let parsed = self.read_file(file, base, cancel, progress)?;
+        progress.parsed(&file.path, &parsed.cached, parsed.bytes_read);
+        Ok(parsed)
+    }
+
+    fn read_file(
+        &self,
+        file: &DiscoveredFile,
+        base: Option<&Cached<P>>,
+        cancel: &CancelToken,
+        progress: &Progress<'_, P>,
     ) -> Result<Parsed<P>, ScanError> {
         cancel.check().map_err(|_| ScanError::Cancelled)?;
         let read_err = |error| ScanError::Read {
@@ -400,16 +424,23 @@ impl<P: LineParser> IncrementalScanner<P> {
         };
         let mut items = Vec::new();
         let mut failure: Option<ScanError> = None;
-        let summary = reader::read_lines(&file.path, start, file.revision.size, |line| {
+        // Just past the last line taken into `state` and `items`.
+        let mut consumed = start;
+        let mut summary = reader::read_lines(&file.path, start, file.revision.size, |line| {
             if cancel.is_cancelled() {
                 failure = Some(ScanError::Cancelled);
                 return false;
             }
+            let next = consumed + line.len() as u64 + 1;
             if !self.parser.wants(line) {
+                consumed = next;
                 return true;
             }
             match self.parser.parse(&mut state, line, &mut items) {
-                Ok(()) => true,
+                Ok(()) => {
+                    consumed = next;
+                    true
+                }
                 Err(LineError(reason)) => {
                     failure = Some(ScanError::Malformed {
                         path: file.path.clone(),
@@ -420,8 +451,15 @@ impl<P: LineParser> IncrementalScanner<P> {
             }
         })
         .map_err(read_err)?;
-        if let Some(failure) = failure {
-            return Err(failure);
+        let interrupted = match failure {
+            None => false,
+            Some(ScanError::Cancelled) if consumed > start => true,
+            Some(failure) => return Err(failure),
+        };
+        let mut revision = file.revision;
+        if interrupted {
+            revision.size = consumed;
+            summary.committed_end = consumed;
         }
         // The trailing unterminated line: its rows are provisional and its state is discarded. If it
         // does not parse yet, a writer is mid-line; it is re-read once the newline lands.
@@ -465,9 +503,9 @@ impl<P: LineParser> IncrementalScanner<P> {
             Some(base) => base.items.clone(),
             None => Arc::new(items),
         };
-        Ok(Parsed {
+        let parsed = Parsed {
             cached: Cached {
-                revision: file.revision,
+                revision,
                 committed_end: summary.committed_end,
                 fragment_len: summary.fragment.len() as u64,
                 anchor: Some(anchor),
@@ -479,7 +517,12 @@ impl<P: LineParser> IncrementalScanner<P> {
             },
             appended: resume.is_some(),
             bytes_read: summary.bytes_read,
-        })
+        };
+        if interrupted {
+            progress.interrupted(&file.path, parsed.cached, parsed.bytes_read);
+            return Err(ScanError::Cancelled);
+        }
+        Ok(parsed)
     }
 
     /// The cached prefix still describes the file: same inode, grown (never shrunk or same-size
@@ -555,7 +598,7 @@ impl<P: LineParser> IncrementalScanner<P> {
         })
     }
 
-    fn encode(&self, path: &Path, cached: &Cached<P>) -> StoredFile {
+    pub(super) fn encode(&self, path: &Path, cached: &Cached<P>) -> StoredFile {
         StoredFile {
             path: path.to_string_lossy().into_owned(),
             revision: cached.revision,

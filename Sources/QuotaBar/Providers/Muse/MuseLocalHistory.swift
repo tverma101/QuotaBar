@@ -1,10 +1,40 @@
+import Darwin
 import Foundation
 import os
+
+/// Local history reads just two non-secret shell paths. A Muse-only child inherits their resolved
+/// values from the app, including known absences, so it needn't launch another login shell.
+struct MuseHistoryEnvironment: EnvironmentReading {
+    private static let prefix = "QUOTABAR_WORKER_MUSE_"
+    private static let dataHome = "XDG_DATA_HOME"
+    private static let bridge = "QUOTABAR_OPENCODE_MUSE_SESSIONS"
+    private static let keys = [dataHome, bridge]
+
+    private let values: [String: String]
+
+    init?(workerEnvironment: [String: String]) {
+        var values: [String: String] = [:]
+        for key in Self.keys {
+            guard let value = workerEnvironment[Self.prefix + key] else { return nil }
+            values[key] = value
+        }
+        self.values = values
+    }
+
+    func value(for name: String) -> String? { values[name]?.nilIfEmpty }
+
+    static func workerOverrides(from environment: any EnvironmentReading) -> [String: String] {
+        Dictionary(uniqueKeysWithValues: keys.map { key in
+            (prefix + key, environment.value(for: key) ?? "")
+        })
+    }
+}
 
 /// Native Muse usage is distinct from the optional OpenCode Go bridge.
 struct MuseLocalHistory: Sendable {
     var environment: any EnvironmentReading = QuotaBarEnvironmentReader()
     var home = FileManager.default.homeDirectoryForCurrentUser
+    var tailCacheDirectory = JSONLScanCachePaths.defaultDirectory
 
     private struct Receipt: Codable, Sendable {
         enum ID: Codable, Hashable, Sendable {
@@ -18,15 +48,43 @@ struct MuseLocalHistory: Sendable {
         let tokens: Int
     }
 
-    private static let completionMarkers = [
-        Data("\"model_completed\"".utf8),
-        Data("\"automated_review_completed\"".utf8)
-    ]
-    private static let attributionMarker = Data("\"goal_usage_attribution\"".utf8)
-    private static let auxiliaryMarkers = [
-        Data("\"reminder_child\"".utf8),
-        Data("\"compaction\"".utf8)
-    ]
+    private struct TailCheckpoint: Codable, Sendable {
+        let stamp: AppendOnlyFileStamp
+        let anchor: Data
+        let completeLineOffset: UInt64
+        let rows: [Receipt]
+    }
+
+    /// Fast lookups for both chronological and interleaved session files. Only the first receipt
+    /// on a local day needs the shared day formatter. Use real calendar intervals across DST.
+    private struct DayLookup {
+        let calendar: Calendar
+        var intervals: [(bounds: DateInterval, key: String)] = []
+
+        mutating func key(for date: Date) -> String {
+            if let index = intervals.firstIndex(where: { date >= $0.bounds.start && date < $0.bounds.end }) {
+                if index != 0 { intervals.swapAt(index, 0) }
+                return intervals[0].key
+            }
+            let key = DailyUsageAccumulator.dayKey(from: date, calendar: calendar)
+            if let day = calendar.dateInterval(of: .day, for: date) {
+                intervals.insert((day, key), at: 0)
+            }
+            return key
+        }
+    }
+
+    private struct TokenTotal {
+        var tokens = 0
+        var saturated = false
+
+        mutating func add(_ value: Int) {
+            let (sum, overflow) = tokens.addingReportingOverflow(value)
+            tokens = overflow ? Int.max : sum
+            saturated = saturated || overflow
+        }
+    }
+
     private static let scanner = IncrementalJSONLScanner<Receipt>(
         retainResidentItems: false, logTag: LogTag.plugin("muse"),
         persistence: JSONLScanCachePersistence(namespace: "muse-native", schemaVersion: 2)
@@ -121,7 +179,6 @@ struct MuseLocalHistory: Sendable {
             }
             return nil
         }
-        var result = DailyUsageAccumulator()
         let nativeRoots = [nativeRoot]
         guard let native = await receipts(under: nativeRoots, excluding: bridge, since: since) else { return nil }
         let inWindow = native.filter { $0.timestamp >= since && $0.timestamp <= maximum }
@@ -141,9 +198,20 @@ struct MuseLocalHistory: Sendable {
         guard let extras = await receipts(under: extraRoots, excluding: bridge, since: since) else { return nil }
         rows.append(contentsOf: extras.filter { $0.timestamp >= since && $0.timestamp <= maximum })
         var counted = Set<Receipt.ID>()
-        for row in rows where counted.insert(row.id).inserted {
-            result.add(day: DailyUsageAccumulator.dayKey(from: row.timestamp), tokens: row.tokens,
-                       cost: nil, model: row.model, costIsComplete: false)
+        var days = DayLookup(calendar: .current)
+        var totals: [String: [String: TokenTotal]] = [:]
+        guard JSONLAccountingWorkPacer.shared.forEach(rows, { row in
+            if counted.insert(row.id).inserted {
+                let day = days.key(for: row.timestamp)
+                totals[day, default: [:]][row.model, default: TokenTotal()].add(row.tokens)
+            }
+        }) else { return nil }
+        var result = DailyUsageAccumulator()
+        for (day, models) in totals {
+            for (model, total) in models {
+                result.add(day: day, tokens: total.tokens, cost: nil, model: model, costIsComplete: false,
+                           tokenCountSaturated: total.saturated)
+            }
         }
         return result.build()
     }
@@ -167,7 +235,8 @@ struct MuseLocalHistory: Sendable {
         let cacheIdentity = (allowedRoots.map(\.absoluteString).sorted() + [bridge?.absoluteString ?? ""])
             .joined(separator: "\n")
         let complete = await Self.scanner.foldItems(
-            from: files, since: since, cacheIdentity: cacheIdentity, parseFile: Self.read,
+            from: files, since: since, cacheIdentity: cacheIdentity,
+            parseFile: { [tailCacheDirectory] in Self.read($0, tailCacheDirectory: tailCacheDirectory) },
             visit: { row in rows.withLock { $0.append(row) } },
             toleratesGatewayAppends: true
         )
@@ -180,21 +249,70 @@ struct MuseLocalHistory: Sendable {
         path == root || path.hasPrefix(root == "/" ? "/" : root + "/")
     }
 
-    private static func read(_ url: URL) -> [Receipt]? {
-        var rows: [Receipt] = []
+    private static func read(_ url: URL, tailCacheDirectory: URL) -> [Receipt]? {
+        guard let stamp = AppendOnlyFileProbe.stamp(at: url) else { return nil }
+        // Small changed files are cheap to re-read. Use a fixed number of disk slots for large
+        // ones so short-lived workers can resume active logs without accumulating stale files.
+        let cache = stamp.revision.size >= 8 * 1_024 * 1_024 ? tailCache(for: url, in: tailCacheDirectory) : nil
+        let anchor = cache == nil ? nil : AppendOnlyFileProbe.anchor(at: url, endingAt: stamp.revision.size)
+        let checkpoint = cache?.read().flatMap { saved -> TailCheckpoint? in
+            let prior = saved.stamp.revision
+            guard prior.device == stamp.revision.device, prior.inode == stamp.revision.inode,
+                  saved.completeLineOffset <= prior.size, stamp.revision.size > prior.size,
+                  AppendOnlyFileProbe.anchor(at: url, endingAt: prior.size) == saved.anchor
+            else { return nil }
+            return saved
+        }
+        let offset = checkpoint?.completeLineOffset ?? 0
+        var rows = checkpoint?.rows ?? []
         var malformed = false
-        // The last unterminated line may be a write in progress; count it after Muse adds the newline.
-        let read = JSONLFileReader.readLines(at: url, chunkSize: 128 * 1024, deliverFinalPartial: false) { line in
-            guard completionMarkers.contains(where: { line.range(of: $0) != nil })
-                || (line.range(of: attributionMarker) != nil
-                    && auxiliaryMarkers.contains(where: { line.range(of: $0) != nil })) else { return }
+        // Read to the captured EOF. Start before any prior unfinished line, which becomes eligible
+        // only when Muse writes the newline. A busy session can keep appending while we read.
+        let read = JSONLFileReader.readLines(at: url, chunkSize: 128 * 1024, startOffset: offset,
+                                             endOffset: stamp.revision.size, deliverFinalPartial: false) { line in
+            guard isReceiptCandidate(line) else { return }
             do {
                 if let row = try parse(line) { rows.append(row) }
             } catch {
                 malformed = true
             }
         }
-        return read.isComplete && !malformed ? rows : nil
+        guard read.isComplete, !malformed, !Task.isCancelled,
+              let after = AppendOnlyFileProbe.stamp(at: url),
+              after.revision.device == stamp.revision.device,
+              after.revision.inode == stamp.revision.inode else { return nil }
+        if after != stamp {
+            guard after.revision.size > stamp.revision.size else { return nil }
+            if let anchor, AppendOnlyFileProbe.anchor(at: url, endingAt: stamp.revision.size) != anchor {
+                return nil
+            }
+        }
+        if let cache, let anchor {
+            cache.write(TailCheckpoint(stamp: stamp, anchor: anchor,
+                                       completeLineOffset: stamp.revision.size - UInt64(read.finalPartial.count),
+                                       rows: rows))
+        }
+        return rows
+    }
+
+    private static func tailCache(for url: URL, in directory: URL) -> CompletedUsageCache<TailCheckpoint> {
+        CompletedUsageCache(
+            directory: directory,
+            namespace: "muse-native-tails-v1",
+            identity: String(JSONLScanCachePaths.stableFingerprint(url.path).suffix(1)),
+            validationKey: url.path
+        )
+    }
+
+    private static func isReceiptCandidate(_ line: Data) -> Bool {
+        line.withUnsafeBytes { bytes in
+            guard let base = bytes.baseAddress else { return false }
+            func contains(_ marker: StaticString) -> Bool {
+                memmem(base, bytes.count, marker.utf8Start, marker.utf8CodeUnitCount) != nil
+            }
+            return contains("\"model_completed\"") || contains("\"automated_review_completed\"")
+                || (contains("\"goal_usage_attribution\"") && (contains("\"reminder_child\"") || contains("\"compaction\"")))
+        }
     }
 
     private struct Envelope: Decodable {
@@ -269,10 +387,25 @@ struct MuseLocalHistory: Sendable {
         let payload: AttributionPayload
     }
 
+    /// Decode the envelope and selected detail through one decoder, sharing its parsed input.
+    /// Invalid JSON and non-receipt envelopes are skipped, as before; a known receipt with
+    /// malformed usage details still makes the source incomplete.
+    private struct ParsedReceipt: Decodable {
+        let result: Result<Receipt?, any Error>
+
+        init(from decoder: Decoder) {
+            result = Result { try MuseLocalHistory.parseReceipt(from: decoder) }
+        }
+    }
+
     private static func parse(_ data: Data) throws -> Receipt? {
-        let decoder = JSONDecoder()
+        guard let parsed = try? JSONDecoder().decode(ParsedReceipt.self, from: data) else { return nil }
+        return try parsed.result.get()
+    }
+
+    private static func parseReceipt(from decoder: Decoder) throws -> Receipt? {
         // The byte filter can also find markers in copied text or in a run-stream record.
-        guard let envelope = try? decoder.decode(Envelope.self, from: data),
+        guard let envelope = try? Envelope(from: decoder),
               envelope.schema_version == 1, envelope.record_type == "event",
               envelope.payload_type == "runtime.session", [1, 3].contains(envelope.payload_schema_version),
               envelope.stream.kind == "session",
@@ -280,14 +413,14 @@ struct MuseLocalHistory: Sendable {
         let timestamp = Date(timeIntervalSince1970: Double(envelope.recorded_at) / 1_000_000)
         switch envelope.payload.event.kind {
         case "model_completed", "automated_review_completed":
-            let payload = try decoder.decode(Detail.self, from: data).payload
+            let payload = try Detail(from: decoder).payload
             let id = payload.source_run_record_id ?? envelope.id
             guard !id.isEmpty, !payload.event.model.isEmpty,
                   let tokens = tokenTotal(input: payload.event.usage.input_tokens,
                                           output: payload.event.usage.output_tokens) else { return nil }
             return Receipt(id: .completion(id), timestamp: timestamp, model: payload.event.model, tokens: tokens)
         case "goal_usage_attribution":
-            let record = try decoder.decode(AttributionEnvelope.self, from: data).payload.event.record
+            let record = try AttributionEnvelope(from: decoder).payload.event.record
             // Ordinary model calls, including native child calls, also emit attributions.
             // Reminder and compaction usage is recorded only in separate attribution receipts.
             let isAuxiliary = record.usage_family == "compaction"

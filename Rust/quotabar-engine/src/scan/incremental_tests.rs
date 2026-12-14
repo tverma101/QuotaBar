@@ -327,3 +327,103 @@ fn latest_contributing_timestamp_tracks_appends_and_fragments() {
     std::fs::write(&path, "n=100\nn=-5\nn=90\n").unwrap();
     assert_eq!(scan_stamp(&scanner)[0].latest_timestamp, Some(100.0));
 }
+
+/// Cancels the scan while it parses the line `n=<self.after>`.
+struct CancellingParser {
+    after: i64,
+    cancel: CancelToken,
+}
+
+impl LineParser for CancellingParser {
+    type Item = Row;
+    type State = Count;
+    const LAYOUT: u32 = 1;
+
+    fn wants(&self, line: &[u8]) -> bool {
+        CountingParser.wants(line)
+    }
+
+    fn parse(&self, state: &mut Count, line: &[u8], out: &mut Vec<Row>) -> Result<(), LineError> {
+        CountingParser.parse(state, line, out)?;
+        if out.last().is_some_and(|row| row.n == self.after) {
+            self.cancel.cancel();
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn a_cancelled_scan_continues_where_it_stopped_even_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let logs = dir.path().join("logs");
+    std::fs::create_dir(&logs).unwrap();
+    std::fs::write(logs.join("a.jsonl"), "n=1\nn=2\n").unwrap();
+    std::fs::write(logs.join("b.jsonl"), "n=3\nskip\nn=4\nn=5\nn=6\n").unwrap();
+    std::fs::write(logs.join("c.jsonl"), "n=7\n").unwrap();
+    let files = discover(&logs, Extensions::Jsonl).unwrap();
+    let store: &'static ScanStore =
+        Box::leak(Box::new(ScanStore::at(dir.path().join("cache.sqlite"))));
+
+    let mut cancel = CancelToken::new();
+    cancel.background = true;
+    let parser = CancellingParser {
+        after: 4,
+        cancel: cancel.clone(),
+    };
+    let interrupted = IncrementalScanner::new(parser, "p", Some(store));
+    assert!(matches!(
+        interrupted.scan(&files, None, &cancel),
+        Err(ScanError::Cancelled)
+    ));
+
+    let expected = [(1, 1), (2, 2), (3, 1), (4, 2), (5, 3), (6, 4), (7, 1)];
+    let resumed = ScanStats {
+        reused: 1,
+        appended: 1,
+        full: 1,
+        // The last two lines of `b` and all of `c`.
+        bytes_read: 12,
+    };
+    // The same process continues from memory.
+    let same = interrupted.scan(&files, None, &CancelToken::new());
+    assert_eq!(values(&same.unwrap()), expected);
+    assert_eq!(interrupted.last_stats(), resumed);
+
+    // A new process continues from disk. (Rebuild the store as the cancelled scan left it.)
+    let store: &'static ScanStore =
+        Box::leak(Box::new(ScanStore::at(dir.path().join("second.sqlite"))));
+    let mut cancel = CancelToken::new();
+    cancel.background = true;
+    let parser = CancellingParser {
+        after: 4,
+        cancel: cancel.clone(),
+    };
+    let _ = IncrementalScanner::new(parser, "p", Some(store)).scan(&files, None, &cancel);
+    let restarted = IncrementalScanner::new(CountingParser, "p", Some(store));
+    assert_eq!(
+        values(&scan(&restarted, &logs).unwrap()),
+        expected,
+        "no row may be lost or counted twice"
+    );
+    assert_eq!(restarted.last_stats(), resumed);
+}
+
+#[test]
+fn a_partly_read_file_that_is_rewritten_is_read_again_from_the_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.jsonl");
+    std::fs::write(&path, "n=1\nn=2\nn=3\n").unwrap();
+    let files = discover(dir.path(), Extensions::Jsonl).unwrap();
+    let cancel = CancelToken::new();
+    let parser = CancellingParser {
+        after: 1,
+        cancel: cancel.clone(),
+    };
+    let scanner = IncrementalScanner::new(parser, "p", None);
+    assert!(scanner.scan(&files, None, &cancel).is_err());
+
+    std::fs::write(&path, "n=7\nn=8\nn=9\nn=10\n").unwrap();
+    let files = discover(dir.path(), Extensions::Jsonl).unwrap();
+    let result = scanner.scan(&files, None, &CancelToken::new()).unwrap();
+    assert_eq!(values(&result), [(7, 1), (8, 2), (9, 3), (10, 4)]);
+}

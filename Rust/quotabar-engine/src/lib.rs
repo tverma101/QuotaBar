@@ -7,6 +7,7 @@
 
 pub mod accounting;
 pub mod context;
+pub mod cpu_budget;
 pub mod engine;
 pub mod generation_speed;
 pub mod host;

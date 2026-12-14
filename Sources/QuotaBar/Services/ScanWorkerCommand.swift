@@ -17,9 +17,15 @@ import Foundation
 /// paths consult it and run their scanners in-process here rather than spawning another child.
 public enum ScanWorkerCommand {
     static let schemaName = "quotabar.scan-worker.v1"
-    nonisolated static let batchProcessTimeout: TimeInterval = 300
+    /// A background pass spends most of its time paused, so its limits are longer. They only stop a
+    /// stuck scan: every scan keeps what it has read and continues on the next pass.
+    nonisolated static func batchProcessTimeout(paced: Bool) -> TimeInterval { paced ? 900 : 300 }
     /// Leave time to cancel the last fold, flush scan caches and encode completed results.
-    private static let batchCollectionBudget: Duration = .seconds(260)
+    private static func batchCollectionBudget(paced: Bool) -> Duration { .seconds(paced ? 840 : 260) }
+    @MainActor
+    static func providerTimeout(paced: Bool) -> TimeInterval {
+        paced ? 300 : WidgetDataStore.defaultProviderRefreshTimeout
+    }
 
     struct Options: Equatable, Sendable {
         struct InvalidArguments: LocalizedError {
@@ -140,10 +146,11 @@ public enum ScanWorkerCommand {
 
     @MainActor
     public static func run(arguments: [String], defaultsDomain: String) async -> Int32 {
+        ScanWorkerOrphanGuard.install()
         do {
             var options = try Options.parse(arguments)
             let batchDeadline: ContinuousClock.Instant? = options.returnOnly && options.providerIDs.count > 1
-                ? .now + batchCollectionBudget
+                ? .now + batchCollectionBudget(paced: options.paced)
                 : nil
             let defaults = try HeadlessDiagnosticCommand.settingsDefaults(domain: defaultsDomain)
             let requestedFamilies = Set(options.providerIDs.map { ProviderAccountID.family(of: $0) })
@@ -201,8 +208,7 @@ public enum ScanWorkerCommand {
                     providerIdentityKeys: providerIdentityKeys
                 )
                 // Fold-only scope: local corpora recompute, no live quota APIs. Closed-panel background
-                // passes run paced (7.5% of one core); panel-open accounting runs unpaced to make its
-                // provider deadline, mirroring the scheduler's pacing choice in the app. The model
+                // passes run paced: one scanner at a time on the background CPU budget. The model
                 // catalog policy is carried over the process boundary so the worker preserves the
                 // accounting scope's pricing semantics.
                 await ProviderRefreshContext.$scope.withValue(options.scope) {
@@ -382,7 +388,7 @@ public enum ScanWorkerCommand {
         options: Options,
         batchDeadline: ContinuousClock.Instant?
     ) async -> (String, ProviderSnapshot?, String?) {
-        let perProviderLimit = WidgetDataStore.defaultProviderRefreshTimeout
+        let perProviderLimit = providerTimeout(paced: options.paced)
         let timeout: TimeInterval
         if let batchDeadline {
             let budget = ContinuousClock.now.duration(to: batchDeadline)

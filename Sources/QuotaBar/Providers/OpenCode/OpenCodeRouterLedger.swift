@@ -84,7 +84,7 @@ final class OpenCodeRouterLedger: @unchecked Sendable {
         maximumTimestamp: Date = JSONLScanning.maximumTimestamp(now: Date())
     ) -> [OpenCodeUsageScanner.ClaudeGatewayRow]? {
         // Only the ledger read is unpaced. The provider-wide pacer stays on for SQLite, Claude/Codex,
-        // Hermes, and Muse work; pacing a cold tens-of-MB read at 7.5% used to exceed the deadline and
+        // Hermes, and Muse work; pacing a cold tens-of-MB read once used to exceed the deadline and
         // restart from zero on the next tap.
         ProviderRefreshContext.$accountingCPUThrottleEnabled.withValue(false) {
             lock.withLock {

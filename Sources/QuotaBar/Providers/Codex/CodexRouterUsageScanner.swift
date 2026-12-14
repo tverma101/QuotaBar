@@ -401,7 +401,7 @@ actor CodexRouterUsageScanner {
         let since = JSONLScanning.sinceDate(daysBack: days, now: now)
         if readFile == nil, !usesInjectedScanner {
             // One unpaced pass seeds the on-disk aggregate inside the 120s provider deadline.
-            // Later taps hit that aggregate and do not read the ledger. Leaving the 7.5% pacer on
+            // Later taps hit that aggregate and do not read the ledger. Leaving the pacer on once
             // made a 72MB cold fold exceed the deadline and start over on the next tap.
             return await ProviderRefreshContext.$accountingCPUThrottleEnabled.withValue(false) {
                 await self.scanPersistentAggregate(

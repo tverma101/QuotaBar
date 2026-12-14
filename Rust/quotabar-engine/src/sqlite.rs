@@ -38,7 +38,7 @@ impl From<rusqlite::Error> for SqliteError {
 /// Open `path` read-only. `Ok(None)` when the file does not exist (a truly absent source).
 ///
 pub fn open_read_only(path: &Path) -> Result<Option<Connection>, SqliteError> {
-    open_for_query(path, false, Instant::now() + QUERY_TIMEOUT)
+    open_for_query(path, false, deadline_in(QUERY_TIMEOUT))
 }
 
 const QUERY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -52,7 +52,7 @@ pub fn open_read_only_within(
     timeout: Duration,
 ) -> Result<Option<Connection>, SqliteError> {
     let timeout = timeout.clamp(Duration::from_millis(100), MAX_QUERY_TIMEOUT);
-    open_for_query(path, false, Instant::now() + timeout)
+    open_for_query(path, false, deadline_in(timeout))
 }
 
 fn open_for_query(
@@ -133,11 +133,23 @@ fn is_closed_wal(path: &Path) -> Result<bool, SqliteError> {
     }
 }
 
-fn bound_query(conn: &Connection, deadline: Instant) -> rusqlite::Result<()> {
+fn deadline_in(timeout: Duration) -> Instant {
+    Instant::now() + crate::cpu_budget::stretch(timeout)
+}
+
+/// Stop a query at `deadline` and charge its CPU time to the scan allowance. Time spent waiting for
+/// that allowance does not count against the query.
+fn bound_query(conn: &Connection, mut deadline: Instant) -> rusqlite::Result<()> {
     conn.busy_timeout(
         Duration::from_secs(1).min(deadline.saturating_duration_since(Instant::now())),
     )?;
-    conn.progress_handler(1000, Some(move || Instant::now() >= deadline));
+    conn.progress_handler(
+        1000,
+        Some(move || {
+            deadline += crate::cpu_budget::checkpoint_inherited();
+            Instant::now() >= deadline
+        }),
+    );
     Ok(())
 }
 
@@ -172,7 +184,7 @@ pub(crate) fn query_text_with_options(
     memory_map_bytes: Option<u64>,
 ) -> Result<Option<String>, SqliteError> {
     let timeout = timeout.clamp(Duration::from_millis(100), MAX_QUERY_TIMEOUT);
-    let Some(conn) = open_for_query(path, allow_wal_retry, Instant::now() + timeout)? else {
+    let Some(conn) = open_for_query(path, allow_wal_retry, deadline_in(timeout))? else {
         return Ok(None);
     };
     if let Some(bytes) = memory_map_bytes {
@@ -226,7 +238,7 @@ where
     F: FnMut(&rusqlite::Row<'_>) -> Result<(), String>,
 {
     let timeout = timeout.clamp(Duration::from_millis(100), MAX_QUERY_TIMEOUT);
-    let Some(conn) = open_for_query(path, allow_wal_retry, Instant::now() + timeout)? else {
+    let Some(conn) = open_for_query(path, allow_wal_retry, deadline_in(timeout))? else {
         return Ok(());
     };
     let mut statement = conn.prepare(sql)?;
@@ -250,7 +262,7 @@ pub fn execute(path: &Path, sql: &str) -> Result<(), SqliteError> {
         | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     (|| {
         let conn = Connection::open_with_flags(path, flags)?;
-        bound_query(&conn, Instant::now() + QUERY_TIMEOUT)?;
+        bound_query(&conn, deadline_in(QUERY_TIMEOUT))?;
         conn.execute_batch(sql)
     })()
     .map_err(|error| {
@@ -392,10 +404,10 @@ pub fn with_recovered_sidecarless_database<T>(
             &snapshot,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
-        bound_query(&rw, Instant::now() + QUERY_TIMEOUT)?;
+        bound_query(&rw, deadline_in(QUERY_TIMEOUT))?;
         rw.execute_batch("PRAGMA journal_mode=DELETE;")?;
     }
-    let ro = open_for_query(&snapshot, false, Instant::now() + QUERY_TIMEOUT)?
+    let ro = open_for_query(&snapshot, false, deadline_in(QUERY_TIMEOUT))?
         .ok_or_else(|| SqliteError::Unreadable("Recovered snapshot missing.".into()))?;
     op(&ro)
 }

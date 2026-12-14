@@ -35,9 +35,15 @@ protocol ProcessRunning: Sendable {
         timeout: TimeInterval,
         onStdoutLine: @escaping @Sendable (Data) -> Void
     ) throws -> ProcessResult
+
+    /// A runner that holds each child, and whatever it starts, to `budget`.
+    func limited(to budget: ScanCPUBudget) -> any ProcessRunning
 }
 
 extension ProcessRunning {
+    /// Test doubles start no process, so there is nothing to limit.
+    func limited(to budget: ScanCPUBudget) -> any ProcessRunning { self }
+
     func run(
         executable: String,
         arguments: [String],
@@ -72,6 +78,12 @@ extension ProcessRunning {
 }
 
 struct SystemProcessRunner: ProcessRunning {
+    var cpuBudget: ScanCPUBudget?
+
+    func limited(to budget: ScanCPUBudget) -> any ProcessRunning {
+        SystemProcessRunner(cpuBudget: budget)
+    }
+
     func run(
         executable: String,
         arguments: [String],
@@ -129,9 +141,13 @@ struct SystemProcessRunner: ProcessRunning {
             process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
             process.arguments = [executable] + arguments
         }
-        if !environment.isEmpty {
-            process.environment = ProcessInfo.processInfo.environment.merging(environment) { _, new in new }
+        let overrides = environment.merging(cpuBudget?.childEnvironment ?? [:]) { _, new in new }
+        if !overrides.isEmpty {
+            process.environment = ProcessInfo.processInfo.environment.merging(overrides) { _, new in new }
         }
+        if cpuBudget != nil { process.qualityOfService = .utility }
+        // Helpers started by a paused-and-resumed scan worker get proportionally longer to finish.
+        let timeout = ScanCPUBudget.stretched(timeout)
 
         // Debug-only, basename + arg count only: arg *values* can carry paths/identifiers, so they
         // are never logged here.
@@ -188,9 +204,11 @@ struct SystemProcessRunner: ProcessRunning {
             }
         }
 
+        let governor = cpuBudget.map { ScanCPUGovernor(rootPID: process.processIdentifier, budget: $0) }
         let deadline = DispatchTime.now() + timeout
         while true {
             if Task<Never, Never>.isCancelled {
+                governor?.release()
                 terminate(
                     process,
                     pipeReaders: [stdoutPipe.fileHandleForReading, stderrPipe.fileHandleForReading],
@@ -202,6 +220,7 @@ struct SystemProcessRunner: ProcessRunning {
             }
             let now = DispatchTime.now()
             guard now < deadline else {
+                governor?.release()
                 terminate(
                     process,
                     pipeReaders: [stdoutPipe.fileHandleForReading, stderrPipe.fileHandleForReading],
@@ -212,7 +231,7 @@ struct SystemProcessRunner: ProcessRunning {
                 throw ProcessRunnerError.timedOut(executable: executable, timeout: timeout)
             }
             let remaining = Double(deadline.uptimeNanoseconds - now.uptimeNanoseconds) / 1_000_000_000
-            if exited.wait(timeout: .now() + min(remaining, 0.1)) == .success { break }
+            if exited.wait(timeout: .now() + min(remaining, governor?.tick() ?? 0.1)) == .success { break }
         }
 
         process.waitUntilExit()

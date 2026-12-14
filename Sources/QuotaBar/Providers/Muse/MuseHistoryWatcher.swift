@@ -19,8 +19,12 @@ final class MuseHistoryWatcher {
 
         func containsSession(at path: String, directoryChanged: Bool) -> Bool {
             guard excludedRoot.map({ !Self.contains($0.path, path) }) ?? true,
-                  roots.contains(where: { Self.contains($0.path, path) }) else { return false }
-            return directoryChanged || path.hasSuffix("/session.jsonl")
+                  directoryChanged || path.hasSuffix("/session.jsonl") else { return false }
+            return roots.contains { root in
+                guard Self.contains(root.path, path) else { return false }
+                let relativePath = path.dropFirst(root.path.count)
+                return !relativePath.split(separator: "/").contains { MuseUsageScanner.holdsNoSessions(String($0)) }
+            }
         }
 
         private static func contains(_ root: String, _ path: String) -> Bool {

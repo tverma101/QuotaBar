@@ -534,7 +534,7 @@ final class WidgetDataStoreTests: XCTestCase {
         XCTAssertEqual(runtime.observedManualValues, [false, false])
         XCTAssertEqual(runtime.observedThrottleValues, [true, true])
         XCTAssertEqual(runtime.observedInteractiveBudgetValues, [true, true])
-        XCTAssertEqual(runtime.observedCPUFractions, [0.25, 0.25])
+        XCTAssertEqual(runtime.observedCPUFractions, [1, 1])
         let snapshot = try XCTUnwrap(store.localSnapshots[provider.id])
         XCTAssertEqual(snapshot.plan, "Pro")
         XCTAssertEqual(snapshot.line(label: "Session"), meters.line(label: "Session"))
@@ -593,7 +593,7 @@ final class WidgetDataStoreTests: XCTestCase {
         XCTAssertEqual(runtime.observedManualValues, [false])
         XCTAssertEqual(runtime.observedThrottleValues, [true])
         XCTAssertEqual(runtime.observedInteractiveBudgetValues, [true])
-        XCTAssertEqual(runtime.observedCPUFractions, [0.25])
+        XCTAssertEqual(runtime.observedCPUFractions, [1])
         XCTAssertEqual(store.localSnapshots[provider.id]?.usageHistory, history)
     }
 
