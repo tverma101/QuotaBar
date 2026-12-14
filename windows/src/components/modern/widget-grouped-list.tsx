@@ -1,6 +1,7 @@
 import { useState } from "react"
 import { ChevronDown, Loader2, RotateCw, TriangleAlert } from "lucide-react"
 import type { PluginMeta, PluginOutput } from "@/lib/plugin-types"
+import type { AccountCardFamily } from "@/lib/modern-layout"
 import type { DisplayMode } from "@/lib/settings"
 import { metricIdPrefix, parseMetricId } from "@/lib/metric-id"
 import { WidgetRow } from "@/components/modern/widget-row"
@@ -15,6 +16,7 @@ export type ProviderGroupStatus = "ready" | "loading" | "error"
 export type ProviderWidgetGroup = {
   pluginId: string
   name: string
+  family?: AccountCardFamily
   instanceLabel?: string
   iconUrl?: string
   brandColor?: string
@@ -35,9 +37,13 @@ type ProviderRuntimeState = {
 
 type WidgetGroupedListProps = {
   groups: ProviderWidgetGroup[]
+  combineAccounts?: Partial<Record<AccountCardFamily, boolean>>
+  showAccountIdentity?: boolean
   compact?: boolean
   className?: string
   displayMode?: DisplayMode
+  onToggleDisplayMode?: () => void
+  onToggleResetMode?: () => void
   nowMs?: number
   onRefreshPlugin?: (pluginId: string) => void
   onFocusProvider?: (pluginId: string) => void
@@ -46,9 +52,13 @@ type WidgetGroupedListProps = {
 
 export function WidgetGroupedList({
   groups,
+  combineAccounts,
+  showAccountIdentity = true,
   compact,
   className,
   displayMode,
+  onToggleDisplayMode,
+  onToggleResetMode,
   nowMs,
   onRefreshPlugin,
   onFocusProvider,
@@ -72,19 +82,32 @@ export function WidgetGroupedList({
     )
   }
 
+  const cards = new Map<string, ProviderWidgetGroup[]>()
+  for (const group of groups) {
+    const family = group.family
+    const key = family && combineAccounts?.[family] !== false ? family : group.pluginId
+    const card = cards.get(key)
+    const visibleGroup = showAccountIdentity ? group : { ...group, instanceLabel: undefined }
+    if (card) card.push(visibleGroup)
+    else cards.set(key, [visibleGroup])
+  }
+
+  const sectionProps = {
+    compact, displayMode, onToggleDisplayMode, onToggleResetMode, nowMs, onRefreshPlugin, onFocusProvider,
+  }
+
   return (
-    <div className={cn("flex flex-col motion-stagger", compact ? "gap-[8px]" : "gap-[14px]", className)}>
-      {groups.map((group, index) => (
-        <ProviderSection
-          key={group.pluginId}
-          group={group}
-          compact={compact}
-          displayMode={displayMode}
-          nowMs={nowMs}
-          onRefreshPlugin={onRefreshPlugin}
-          onFocusProvider={onFocusProvider}
-          index={index}
-        />
+    <div className={cn("flex flex-col motion-stagger", compact ? "gap-[14px]" : "gap-[22px]", className)}>
+      {[...cards].map(([key, sections], index) => (
+        <div key={key} className="motion-card" style={{ ["--i" as string]: index }}>
+          <GroupCard className={compact ? "py-px" : "py-0.5"}>
+            {sections.length === 1 ? (
+              <ProviderSection group={sections[0]} {...sectionProps} />
+            ) : (
+              <AccountCard sections={sections} {...sectionProps} />
+            )}
+          </GroupCard>
+        </div>
       ))}
     </div>
   )
@@ -94,6 +117,8 @@ function MetricRows({
   metrics,
   compact,
   displayMode,
+  onToggleDisplayMode,
+  onToggleResetMode,
   nowMs,
   onRefreshPlugin,
   previousIsText = false,
@@ -101,6 +126,8 @@ function MetricRows({
   metrics: WidgetData[]
   compact?: boolean
   displayMode?: DisplayMode
+  onToggleDisplayMode?: () => void
+  onToggleResetMode?: () => void
   nowMs?: number
   onRefreshPlugin?: (pluginId: string) => void
   previousIsText?: boolean
@@ -115,6 +142,8 @@ function MetricRows({
         data={m}
         compact={compact}
         displayMode={displayMode}
+        onToggleDisplayMode={onToggleDisplayMode}
+        onToggleResetMode={onToggleResetMode}
         nowMs={nowMs}
         condensedTop={isText && prevText}
         onRefreshPlugin={onRefreshPlugin}
@@ -123,48 +152,81 @@ function MetricRows({
   })
 }
 
+type ProviderSectionProps = Omit<WidgetGroupedListProps, "groups" | "combineAccounts" | "showAccountIdentity" | "onOpenCustomize" | "className">
+
+function AccountCard({ sections, compact, ...sectionProps }: ProviderSectionProps & {
+  sections: ProviderWidgetGroup[]
+}) {
+  const [open, setOpen] = useState(false)
+  const first = sections[0]
+  const family = first.family === "codex" ? "Codex" : "Claude"
+  const accounts = first.family === "claude" ? "Sources" : "Accounts"
+  const needsAttention = sections.some((section) => section.status === "error")
+  const refreshing = sections.some((section) => section.status === "loading")
+  return (
+    <section aria-label={family}>
+      <header className="flex items-center gap-[7px] px-[14px] pb-1 pt-[14px]">
+        <ProviderGlyph iconUrl={first.iconUrl} size={compact ? 14 : 16} className="text-muted-foreground" />
+        <h3 className={cn("font-semibold", compact ? "text-[15px]" : "text-[16px]")}>{family}</h3>
+        {refreshing ? <Loader2 className="size-3 animate-spin text-muted-foreground" aria-label="Updating" /> : null}
+        {needsAttention ? <TriangleAlert className="size-3.5 text-meter-warning" aria-label="Account needs attention" /> : null}
+      </header>
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+        className="flex w-full items-center justify-between gap-2 px-[14px] py-[6px] text-left text-[12px] font-medium text-muted-foreground"
+      >
+        {accounts} ({sections.length})
+        <ChevronDown className={cn("size-3", open && "rotate-180")} aria-hidden />
+      </button>
+      {open ? sections.map((group, index) => (
+        <ProviderSection
+          key={group.pluginId}
+          group={group}
+          accountLabel={group.instanceLabel || `${family} ${index + 1}`}
+          compact={compact}
+          {...sectionProps}
+        />
+      )) : null}
+    </section>
+  )
+}
+
 function ProviderSection({
   group,
   compact,
   displayMode,
+  onToggleDisplayMode,
+  onToggleResetMode,
   nowMs,
   onRefreshPlugin,
   onFocusProvider,
-  index = 0,
-}: {
-  group: ProviderWidgetGroup
-  compact?: boolean
-  displayMode?: DisplayMode
-  nowMs?: number
-  onRefreshPlugin?: (pluginId: string) => void
-  onFocusProvider?: (pluginId: string) => void
-  index?: number
-}) {
+  accountLabel,
+}: ProviderSectionProps & { group: ProviderWidgetGroup; accountLabel?: string }) {
   const [expanded, setExpanded] = useState(false)
   const last = group.metrics[group.metrics.length - 1]
   const lastIsText = Boolean(last && !last.bounded && last.kind !== "barChart")
 
   return (
     <section
-      className="motion-card"
-      style={{ ["--i" as string]: index }}
-      aria-label={group.name}
+      aria-label={accountLabel ?? group.name}
       data-provider={group.pluginId}
     >
       <header
-        className={cn("flex min-w-0 items-center gap-[6px] px-[10px]", compact ? "pb-[2px]" : "pb-[4px]")}
+        className="flex min-w-0 items-center gap-[7px] px-[14px] pb-[6px] pt-[14px]"
         onClick={onFocusProvider ? () => onFocusProvider(group.pluginId) : undefined}
       >
-        <ProviderGlyph iconUrl={group.iconUrl} size={compact ? 14 : 16} className="text-foreground/85" />
-        <h3 className={cn("shrink-0 font-semibold tracking-[-0.01em]", compact ? "text-[13px]" : "text-[14px]")}>
-          {group.name}
+        <ProviderGlyph iconUrl={group.iconUrl} size={compact ? 14 : 16} className="text-muted-foreground" />
+        <h3 className={cn("min-w-0 truncate font-semibold tracking-[-0.01em]", compact ? "text-[15px] leading-[18px]" : "text-[16px] leading-[19px]")}>
+          {accountLabel ?? group.name}
         </h3>
         {group.plan ? (
-          <span className={cn("min-w-0 truncate text-muted-foreground", compact ? "text-[10px]" : "text-[11px]")}>
+          <span className={cn("min-w-0 truncate font-mono uppercase tracking-[0.8px] text-muted-foreground", compact ? "text-[8.5px]" : "text-[9.5px]")}>
             {group.plan}
           </span>
         ) : null}
-        {group.instanceLabel ? (
+        {group.instanceLabel && !accountLabel ? (
           <span className="min-w-0 max-w-[120px] truncate rounded-full bg-control px-2 py-px text-[10px] font-medium text-muted-foreground">
             {group.instanceLabel}
           </span>
@@ -191,44 +253,44 @@ function ProviderSection({
           </>
         ) : null}
       </header>
-      <GroupCard className={compact ? "py-[3px]" : "py-[5px]"}>
-        {group.status === "error" && group.error ? (
-          <p className={cn("px-[14px] text-muted-foreground", compact ? "py-[4px] text-[11px]" : "py-[6px] text-[12px]")} role="alert">
-            {group.error}
-          </p>
-        ) : null}
+      {group.status === "error" && group.error ? (
+        <p className={cn("px-[14px] text-muted-foreground", compact ? "py-[4px] text-[11px]" : "py-[6px] text-[12px]")} role="alert">
+          {group.error}
+        </p>
+      ) : null}
+      <MetricRows
+        metrics={group.metrics}
+        compact={compact}
+        displayMode={displayMode}
+        onToggleDisplayMode={onToggleDisplayMode}
+        onToggleResetMode={onToggleResetMode}
+        nowMs={nowMs}
+        onRefreshPlugin={onRefreshPlugin}
+      />
+      {group.onDemandMetrics.length > 0 ? (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          aria-label={expanded ? `Show fewer ${accountLabel ?? group.name} metrics` : `Show more ${accountLabel ?? group.name} metrics`}
+          onClick={() => setExpanded((v) => !v)}
+          className="mx-4 flex w-[calc(100%-32px)] items-center justify-center gap-1 border-t border-hairline py-[7px] font-mono text-[9px] font-semibold uppercase tracking-wider text-muted-foreground hover:text-foreground"
+        >
+          {expanded ? "Less" : "More"}
+          <ChevronDown className={cn("size-2.5 transition-transform duration-200", expanded && "rotate-180")} strokeWidth={2} aria-hidden />
+        </button>
+      ) : null}
+      {expanded ? (
         <MetricRows
-          metrics={group.metrics}
+          metrics={group.onDemandMetrics}
           compact={compact}
           displayMode={displayMode}
+          onToggleDisplayMode={onToggleDisplayMode}
+          onToggleResetMode={onToggleResetMode}
           nowMs={nowMs}
           onRefreshPlugin={onRefreshPlugin}
+          previousIsText={lastIsText}
         />
-        {expanded ? (
-          <MetricRows
-            metrics={group.onDemandMetrics}
-            compact={compact}
-            displayMode={displayMode}
-            nowMs={nowMs}
-            onRefreshPlugin={onRefreshPlugin}
-            previousIsText={lastIsText}
-          />
-        ) : null}
-        {group.onDemandMetrics.length > 0 ? (
-          <button
-            type="button"
-            aria-expanded={expanded}
-            aria-label={expanded ? `Show fewer ${group.name} metrics` : `Show more ${group.name} metrics`}
-            onClick={() => setExpanded((v) => !v)}
-            className={cn(
-              "flex w-full items-center justify-center text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:text-foreground",
-              compact ? "h-[18px]" : "h-[22px]",
-            )}
-          >
-            <ChevronDown className={cn("size-4 transition-transform duration-200", expanded && "rotate-180")} strokeWidth={2} />
-          </button>
-        ) : null}
-      </GroupCard>
+      ) : null}
     </section>
   )
 }
@@ -315,6 +377,7 @@ export function buildProviderWidgetGroups(args: {
       return {
         pluginId,
         name,
+        family: baseProviderId === "codex" || baseProviderId === "claude" ? baseProviderId : undefined,
         instanceLabel: meta.instanceLabel,
         iconUrl: meta.iconUrl,
         brandColor: meta.brandColor,

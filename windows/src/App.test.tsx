@@ -407,6 +407,42 @@ describe("App", () => {
     return contextAction as () => void
   }
 
+  it("opens Modern reports and returns from a Settings section to the active report", async () => {
+    const empty = { tokens: 0, seconds: 0, samples: 0 }
+    const timed = { tokens: 300, seconds: 10, samples: 2 }
+    const reading = { today: empty, yesterday: empty, week: empty, models: { today: {}, yesterday: {}, week: {} } }
+    const defaultInvoke = state.invokeMock.getMockImplementation()!
+    state.invokeMock.mockImplementation(async (command: string) => {
+      if (command !== "read_generation_speed") return defaultInvoke(command)
+      return {
+        claude: reading, antigravity: reading, freebuff: reading, muse: reading,
+        opencode: reading, pi: reading, zcode: reading, customProviders: [],
+        codex: { ...reading, today: timed, week: timed },
+      }
+    })
+    render(<App />)
+    await screen.findByRole("button", { name: "Alpha" })
+    act(() => useAppPreferencesStore.getState().setUILayout("modern"))
+    const user = userEvent.setup()
+
+    const usage = await screen.findByRole("button", { name: "Usage" })
+    expect(usage).toHaveAttribute("aria-pressed", "true")
+    await user.keyboard("{Control>}3{/Control}")
+    expect(await screen.findByText("tokens/s")).toBeVisible()
+    expect(state.invokeMock).toHaveBeenCalledWith("read_generation_speed")
+    await user.click(screen.getByRole("button", { name: "Yesterday" }))
+    expect(screen.getByRole("heading", { name: "No Timed Responses" })).toBeVisible()
+
+    await user.click(screen.getByRole("button", { name: "Settings" }))
+    await user.click(await screen.findByRole("button", { name: "Notifications" }))
+    expect(screen.getByRole("heading", { name: "Usage Alerts" })).toBeVisible()
+    await user.click(screen.getByRole("button", { name: "Back" }))
+    expect(screen.getByRole("button", { name: "Privacy & Data" })).toBeVisible()
+    await user.click(screen.getByRole("button", { name: "Back" }))
+    expect(screen.getByRole("button", { name: "Speed" })).toHaveAttribute("aria-pressed", "true")
+    expect(screen.getByRole("button", { name: "Yesterday" })).toHaveAttribute("aria-pressed", "true")
+  })
+
   it("applies theme mode changes to document", async () => {
     const mq = {
       matches: false,

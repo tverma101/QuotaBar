@@ -16,6 +16,7 @@ mod notification_windows;
 #[cfg(any(target_os = "windows", test))]
 mod popover_geometry;
 mod codex_registration;
+mod generation_speed;
 mod codex_auto_reset;
 mod local_http_api;
 mod log_path;
@@ -1235,6 +1236,21 @@ fn list_usage_daily(
 }
 
 #[tauri::command]
+async fn list_usage_daily_window(
+    state: tauri::State<'_, Mutex<AppState>>,
+    first_day: String,
+    last_day: String,
+) -> Result<Vec<quotabar_core::usage_daily::UsageDailyRow>, String> {
+    let first_day = first_day.parse::<chrono::NaiveDate>().map_err(|error| error.to_string())?;
+    let last_day = last_day.parse::<chrono::NaiveDate>().map_err(|error| error.to_string())?;
+    let dir = state.lock().map_err(|error| error.to_string())?.app_data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || quotabar_core::usage_daily::list_window(&dir, first_day, last_day))
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 async fn list_retained_usage_daily(
     state: tauri::State<'_, Mutex<AppState>>,
 ) -> Result<Vec<quotabar_core::usage_daily::UsageDailyRow>, String> {
@@ -1506,6 +1522,7 @@ pub fn run() {
             codex_registration::sign_in_to_codex,
             codex_registration::cancel_codex_sign_in,
             codex_registration::register_codex_home,
+            generation_speed::read_generation_speed,
             list_provider_accounts,
             save_provider_account,
             delete_provider_account,
@@ -1520,6 +1537,7 @@ pub fn run() {
             list_usage_history,
             get_usage_insights,
             list_usage_daily,
+            list_usage_daily_window,
             list_retained_usage_daily,
             query_cursor_usage_stats,
             clear_usage_history,

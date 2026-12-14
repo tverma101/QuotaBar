@@ -4,11 +4,11 @@
 use crate::claude_usage_scanner::parse_iso_timestamp;
 use crate::log_usage_types::{
     DailyUsageRow, ModelDayUsage, TokenBreakdown, cap_log_files_by_mtime, contains_bytes, expand_tilde,
-    local_day_key_from_offset, since_local_midnight, warn_unreadable_usage_file, UsageFileCache, ScanResultCache, usage_scan_file_token, usage_scan_result_key,
+    local_day_key_from_offset, log_scan_start, warn_unreadable_usage_file, UsageFileCache, ScanResultCache, usage_scan_file_token, usage_scan_result_key,
     USAGE_FILE_CACHE_MAX_FILES,
 };
 use crate::model_pricing::{ModelPricing, default_pricing};
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
@@ -19,7 +19,13 @@ use std::time::SystemTime;
 
 
 static FILE_CACHE: Mutex<Option<UsageFileCache<Entry>>> = Mutex::new(None);
-static SCAN_RESULT_CACHE: Mutex<Option<ScanResultCache>> = Mutex::new(None);
+static CLAUDE_SCAN_RESULT: Mutex<Option<ScanResultCache>> = Mutex::new(None);
+static CODEX_SCAN_RESULT: Mutex<Option<ScanResultCache>> = Mutex::new(None);
+static OTHER_SCAN_RESULT: Mutex<Option<ScanResultCache>> = Mutex::new(None);
+#[cfg(test)]
+thread_local! {
+    static TEST_FOLDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 #[derive(Clone)]
 struct Entry {
@@ -28,6 +34,7 @@ struct Entry {
     card_id: String,
     model: String,
     carried_cost: Option<f64>,
+    has_consistent_breakdown: bool,
     tokens: TokenBreakdown,
     reported_total_tokens: i32,
 }
@@ -71,37 +78,20 @@ fn sessions_directory() -> PathBuf {
 
 /// Daily rows for one card (`claude` / `codex`) from pi session logs since `since_compact`.
 pub fn query_daily_for_card(card_id: &str, since_compact: &str) -> Vec<DailyUsageRow> {
-    let since = parse_since(since_compact);
-    scan(card_id, days_back_from_since(since), default_pricing()).unwrap_or_default()
+    let since = log_scan_start(since_compact);
+    scan(&sessions_directory(), card_id, since, default_pricing()).unwrap_or_default()
 }
 
-fn parse_since(since: &str) -> DateTime<Utc> {
-    let digits: String = since.chars().filter(|c| c.is_ascii_digit()).collect();
-    if digits.len() >= 8 {
-        if let (Ok(y), Ok(m), Ok(d)) = (
-            digits[0..4].parse::<i32>(),
-            digits[4..6].parse::<u32>(),
-            digits[6..8].parse::<u32>(),
-        ) {
-            if let Some(date) = NaiveDate::from_ymd_opt(y, m, d) {
-                return date.and_hms_opt(0, 0, 0).expect("midnight").and_utc();
-            }
-        }
-    }
-    since_local_midnight(30)
-}
-
-fn days_back_from_since(since: DateTime<Utc>) -> i32 {
-    let now = Utc::now();
-    ((now.date_naive() - since.date_naive()).num_days().max(0) + 1) as i32
-}
-
-fn scan(card_id: &str, days_back: i32, pricing: &ModelPricing) -> Option<Vec<DailyUsageRow>> {
-    let files = jsonl_files(&sessions_directory());
+fn scan(dir: &Path, card_id: &str, since: DateTime<Utc>, pricing: &ModelPricing) -> Option<Vec<DailyUsageRow>> {
+    let files = jsonl_files(dir);
     if files.is_empty() {
         return None;
     }
-    let since = since_local_midnight(days_back);
+    let result_cache = match card_id {
+        "claude" => &CLAUDE_SCAN_RESULT,
+        "codex" => &CODEX_SCAN_RESULT,
+        _ => &OTHER_SCAN_RESULT,
+    };
     let result_key = format!(
         "{}:{}",
         card_id,
@@ -113,7 +103,7 @@ fn scan(card_id: &str, days_back: i32, pricing: &ModelPricing) -> Option<Vec<Dai
             }),
         )
     );
-    if let Some(rows) = ScanResultCache::lookup(&SCAN_RESULT_CACHE, &result_key) {
+    if let Some(rows) = ScanResultCache::lookup(result_cache, &result_key) {
         return Some(rows);
     }
     let mut cached_entry_files = Vec::new();
@@ -145,8 +135,10 @@ fn scan(card_id: &str, days_back: i32, pricing: &ModelPricing) -> Option<Vec<Dai
     let entries = cached_entry_files
         .iter()
         .flat_map(|entries| entries.iter().filter(|entry| entry.timestamp >= since && entry.card_id == card_id));
+    #[cfg(test)]
+    TEST_FOLDS.with(|folds| folds.set(folds.get() + 1));
     let rows = aggregate(dedup(entries), card_id, since, pricing);
-    ScanResultCache::store(&SCAN_RESULT_CACHE, result_key, &rows);
+    ScanResultCache::store(result_cache, result_key, &rows);
     Some(rows)
 }
 
@@ -220,12 +212,11 @@ fn parse_line(line: &[u8]) -> Option<Entry> {
     let cache_write = token_count(usage.get("cacheWrite"), false)?;
     let cache_write_1h = token_count(usage.get("cacheWrite1h"), false)?;
     let reported_total_tokens = token_count(usage.get("totalTokens"), true)?;
-    if cache_write_1h > cache_write
-        || i64::from(input) + i64::from(output) + i64::from(cache_read) + i64::from(cache_write)
-            != i64::from(reported_total_tokens)
-    {
+    if cache_write_1h > cache_write {
         return None;
     }
+    let has_consistent_breakdown = i64::from(input) + i64::from(output) + i64::from(cache_read) + i64::from(cache_write)
+        == i64::from(reported_total_tokens);
     let id = match v.get("id") {
         None => None,
         Some(value) => {
@@ -253,6 +244,7 @@ fn parse_line(line: &[u8]) -> Option<Entry> {
         card_id,
         model: model.to_string(),
         carried_cost,
+        has_consistent_breakdown,
         tokens: TokenBreakdown {
             input,
             cache_write5m: cache_write - cache_write_1h,
@@ -286,13 +278,13 @@ fn aggregate<'a>(
     since: DateTime<Utc>,
     pricing: &ModelPricing,
 ) -> Vec<DailyUsageRow> {
-    let mut tokens_by_day: BTreeMap<String, i32> = BTreeMap::new();
+    let mut tokens_by_day: BTreeMap<String, i64> = BTreeMap::new();
     let mut cost_by_day: BTreeMap<String, f64> = BTreeMap::new();
-    let mut models_by_day: BTreeMap<String, BTreeMap<String, (i32, Option<f64>)>> = BTreeMap::new();
-    let mut input_by_day: BTreeMap<String, i32> = BTreeMap::new();
-    let mut output_by_day: BTreeMap<String, i32> = BTreeMap::new();
-    let mut cache_create_by_day: BTreeMap<String, i32> = BTreeMap::new();
-    let mut cache_read_by_day: BTreeMap<String, i32> = BTreeMap::new();
+    let mut models_by_day: BTreeMap<String, BTreeMap<String, (i64, Option<f64>)>> = BTreeMap::new();
+    let mut input_by_day: BTreeMap<String, i64> = BTreeMap::new();
+    let mut output_by_day: BTreeMap<String, i64> = BTreeMap::new();
+    let mut cache_create_by_day: BTreeMap<String, i64> = BTreeMap::new();
+    let mut cache_read_by_day: BTreeMap<String, i64> = BTreeMap::new();
 
     for entry in entries {
         if entry.card_id != card_id || entry.timestamp < since {
@@ -305,51 +297,49 @@ fn aggregate<'a>(
         } else {
             trimmed
         };
-        let cost = if card_id == "codex" && trimmed == crate::codex_usage_scanner::AUTO_REVIEW_MODEL {
-            if entry.timestamp.timestamp() >= crate::codex_usage_scanner::AUTO_REVIEW_FREE_SINCE_UNIX {
-                Some(0.0)
-            } else if let Some(carried) = entry.carried_cost.filter(|c| *c > 0.0) {
-                Some(carried)
-            } else {
-                let fallback = crate::codex_usage_scanner::auto_review_fallback(
-                    &crate::codex_usage_scanner::event_day_key(&entry.timestamp),
-                );
-                let total_input = entry.tokens.input + entry.tokens.cache_read;
-                crate::codex_pricing::estimated_cost_dollars_at(
-                    pricing,
-                    &crate::codex_pricing::CodexCostInput {
-                        model: &fallback,
-                        input: total_input,
-                        cached: entry.tokens.cache_read.min(total_input),
-                        output: entry.tokens.output,
-                        reasoning: 0,
-                        is_fast: entry.tokens.is_fast,
-                        is_ultrafast: false,
-                    },
-                    Some(entry.timestamp),
-                )
-            }
-        } else if let Some(carried) = entry.carried_cost.filter(|c| *c > 0.0) {
-            Some(carried)
+        let auto_review = card_id == "codex" && trimmed == crate::codex_usage_scanner::AUTO_REVIEW_MODEL;
+        let reported_cost = entry.carried_cost.filter(|cost| *cost > 0.0 || !entry.has_consistent_breakdown);
+        let cost = if auto_review && entry.timestamp.timestamp() >= crate::codex_usage_scanner::AUTO_REVIEW_FREE_SINCE_UNIX {
+            Some(0.0)
+        } else if reported_cost.is_some() || !entry.has_consistent_breakdown {
+            reported_cost
+        } else if auto_review {
+            let fallback = crate::codex_usage_scanner::auto_review_fallback(
+                &crate::codex_usage_scanner::event_day_key(&entry.timestamp),
+            );
+            let total_input = entry.tokens.input.saturating_add(entry.tokens.cache_read);
+            crate::codex_pricing::estimated_cost_dollars_at(
+                pricing,
+                &crate::codex_pricing::CodexCostInput {
+                    model: &fallback,
+                    input: total_input,
+                    cached: entry.tokens.cache_read.min(total_input),
+                    output: entry.tokens.output,
+                    reasoning: 0,
+                    is_fast: entry.tokens.is_fast,
+                    is_ultrafast: false,
+                },
+                Some(entry.timestamp),
+            )
         } else if !trimmed.is_empty() {
             pricing.estimated_cost_dollars_at(trimmed, &entry.tokens, entry.timestamp)
         } else {
             None
         };
 
-        let total = entry.reported_total_tokens;
-        let add_tokens = |tokens: &mut i32, count| *tokens = tokens.saturating_add(count);
+        let total = i64::from(entry.reported_total_tokens);
+        let add_tokens = |tokens: &mut i64, count| *tokens = tokens.saturating_add(count);
         add_tokens(tokens_by_day.entry(day.clone()).or_default(), total);
         if let Some(cost) = cost {
             *cost_by_day.entry(day.clone()).or_default() += cost;
         }
-        add_tokens(input_by_day.entry(day.clone()).or_default(), entry.tokens.input);
-        add_tokens(output_by_day.entry(day.clone()).or_default(), entry.tokens.output);
+        add_tokens(input_by_day.entry(day.clone()).or_default(), i64::from(entry.tokens.input));
+        add_tokens(output_by_day.entry(day.clone()).or_default(), i64::from(entry.tokens.output));
         add_tokens(
             cache_create_by_day.entry(day.clone()).or_default(),
-            entry.tokens.cache_write5m + entry.tokens.cache_write1h,
+            i64::from(entry.tokens.cache_write5m) + i64::from(entry.tokens.cache_write1h),
         );
-        add_tokens(cache_read_by_day.entry(day.clone()).or_default(), entry.tokens.cache_read);
+        add_tokens(cache_read_by_day.entry(day.clone()).or_default(), i64::from(entry.tokens.cache_read));
         let e = models_by_day
             .entry(day)
             .or_default()
@@ -442,6 +432,25 @@ mod tests {
     }
 
     #[test]
+    fn alternating_claude_and_codex_refreshes_reuse_each_providers_pi_fold() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut input = line("anthropic", 0, 0, Some(0.5));
+        input.push(b'\n');
+        input.extend(line("openai-codex", 25, 0, Some(0.5)));
+        std::fs::write(dir.path().join("mixed.jsonl"), input).unwrap();
+        let since = log_scan_start("20260701");
+        let pricing = ModelPricing::from_bundled();
+        TEST_FOLDS.with(|folds| folds.set(0));
+
+        for (card, tokens) in [("claude", 150), ("codex", 175), ("claude", 150), ("codex", 175)] {
+            let daily = scan(dir.path(), card, since, &pricing).unwrap();
+            assert_eq!(daily[0].total_tokens, tokens);
+        }
+
+        assert_eq!(TEST_FOLDS.with(|folds| folds.get()), 2);
+    }
+
+    #[test]
     fn parses_mapped_anthropic_line() {
         let entry = parse_line(&line("anthropic", 0, 0, Some(0.5))).unwrap();
         assert_eq!(entry.card_id, "claude");
@@ -485,16 +494,33 @@ mod tests {
     }
 
     #[test]
+    fn provider_total_survives_a_mismatched_breakdown() {
+        let make = |reported_cost: Option<f64>| {
+            let mut row: Value = serde_json::from_slice(&line("anthropic", 0, 0, reported_cost)).unwrap();
+            row["message"]["usage"]["totalTokens"] = serde_json::json!(200);
+            row["message"]["model"] = serde_json::json!("claude-sonnet-4-20250514");
+            parse_line(&serde_json::to_vec(&row).unwrap()).expect("provider-reported total")
+        };
+        let with_cost = make(Some(0.5));
+        let unpriced = make(None);
+        let pricing = ModelPricing::from_bundled();
+        let daily = aggregate([&with_cost], "claude", DateTime::<Utc>::UNIX_EPOCH, &pricing);
+        assert_eq!((daily[0].total_tokens, daily[0].total_cost), (200, Some(0.5)));
+        let daily = aggregate([&unpriced], "claude", DateTime::<Utc>::UNIX_EPOCH, &pricing);
+        assert_eq!((daily[0].total_tokens, daily[0].total_cost), (200, None));
+    }
+
+    #[test]
     fn rejects_inconsistent_cache_buckets() {
         assert!(parse_line(&line("anthropic", 100, 101, None)).is_none());
     }
 
     #[test]
-    fn saturates_daily_tokens_across_individually_valid_entries() {
+    fn keeps_daily_tokens_across_individually_valid_entries() {
         let large = parse_line(br#"{"type":"message","timestamp":"2026-07-12T10:00:00Z","message":{"role":"assistant","provider":"anthropic","usage":{"input":2147483647,"output":0,"totalTokens":2147483647}}}"#).unwrap();
         let small = parse_line(&line("anthropic", 0, 0, None)).unwrap();
         let days = aggregate(&[large, small], "claude", DateTime::<Utc>::UNIX_EPOCH, default_pricing());
-        assert_eq!(days[0].total_tokens, i32::MAX);
-        assert_eq!(days[0].input_tokens, i32::MAX);
+        assert_eq!(days[0].total_tokens, i64::from(i32::MAX) + 150);
+        assert_eq!(days[0].input_tokens, i64::from(i32::MAX) + 100);
     }
 }

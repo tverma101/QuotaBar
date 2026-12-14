@@ -3,15 +3,15 @@
 use crate::log_usage_types::{
     DailyUsageRow, LogScanStatus, ModelDayUsage, TokenBreakdown, cap_log_files_by_mtime,
     expand_tilde, host_query_response, local_day_key_from_offset, merge_daily_rows,
-    since_local_midnight, warn_unreadable_usage_file, UsageFileCache, USAGE_FILE_CACHE_MAX_FILES,
+    log_scan_start, warn_unreadable_usage_file, UsageFileCache, USAGE_FILE_CACHE_MAX_FILES,
     ScanResultCache, contains_bytes, usage_scan_file_token, usage_scan_result_key,
 };
 use crate::model_pricing::{ModelPricing, default_pricing};
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
@@ -39,9 +39,12 @@ struct DiscoveredFile {
 }
 
 pub fn query_daily_since(since_compact: &str, home_path: Option<&str>) -> (LogScanStatus, Vec<DailyUsageRow>) {
-    let since = parse_since(since_compact);
+    let since = log_scan_start(since_compact);
     let pricing = default_pricing();
-    let native = scan(days_back_from_since(since), home_path, pricing).unwrap_or_default();
+    let native = match scan(since, home_path, pricing) {
+        Ok(rows) => rows,
+        Err(_) => return (LogScanStatus::Incomplete, vec![]),
+    };
     let pi = crate::pi_usage_scanner::query_daily_for_card("claude", since_compact);
     let rows = merge_daily_rows(native, pi);
     if rows.is_empty() {
@@ -59,35 +62,14 @@ pub fn query_daily_host_json(opts_json: &str) -> String {
     host_query_response(status, daily)
 }
 
-fn parse_since(since: &str) -> DateTime<Utc> {
-    let digits: String = since.chars().filter(|c| c.is_ascii_digit()).collect();
-    if digits.len() >= 8 {
-        if let (Ok(y), Ok(m), Ok(d)) = (
-            digits[0..4].parse::<i32>(),
-            digits[4..6].parse::<u32>(),
-            digits[6..8].parse::<u32>(),
-        ) {
-            if let Some(date) = NaiveDate::from_ymd_opt(y, m, d) {
-                return date.and_hms_opt(0, 0, 0).expect("midnight").and_utc();
-            }
-        }
-    }
-    since_local_midnight(30)
+fn scan(since: DateTime<Utc>, home_path: Option<&str>, pricing: &ModelPricing) -> io::Result<Vec<DailyUsageRow>> {
+    scan_roots(&claude_roots(home_path), since, pricing)
 }
 
-fn days_back_from_since(since: DateTime<Utc>) -> i32 {
-    let now = Utc::now();
-    ((now.date_naive() - since.date_naive()).num_days().max(0) + 1) as i32
-}
-
-fn scan(days_back: i32, home_path: Option<&str>, pricing: &ModelPricing) -> Option<Vec<DailyUsageRow>> {
-    scan_roots(&claude_roots(home_path), since_local_midnight(days_back), pricing)
-}
-
-fn scan_roots(roots: &[PathBuf], since: DateTime<Utc>, pricing: &ModelPricing) -> Option<Vec<DailyUsageRow>> {
+fn scan_roots(roots: &[PathBuf], since: DateTime<Utc>, pricing: &ModelPricing) -> io::Result<Vec<DailyUsageRow>> {
     let files = usage_files(roots);
     if files.is_empty() {
-        return None;
+        return Ok(vec![]);
     }
     let result_key = usage_scan_result_key(
         since,
@@ -97,10 +79,11 @@ fn scan_roots(roots: &[PathBuf], since: DateTime<Utc>, pricing: &ModelPricing) -
         }),
     );
     if let Some(rows) = ScanResultCache::lookup(&SCAN_RESULT_CACHE, &result_key) {
-        return Some(rows);
+        return Ok(rows);
     }
     let mut cached_entry_files = Vec::new();
-    if let Ok(mut guard) = FILE_CACHE.lock() {
+    {
+        let mut guard = FILE_CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let cache = guard.get_or_insert_with(|| {
             UsageFileCache::with_heap_bytes(|entry| {
                 entry.message_id.as_ref().map_or(0, String::capacity)
@@ -114,9 +97,9 @@ fn scan_roots(roots: &[PathBuf], since: DateTime<Utc>, pricing: &ModelPricing) -
                 continue;
             }
             scanned_paths.insert(file.path.to_string_lossy().to_string());
-            let file_entries = cache.get_or_parse(&file.path, file.size, file.mtime, || {
-                parse_file(&file.path)
-            });
+            let file_entries = cache.try_get_or_parse(&file.path, file.size, file.mtime, || {
+                parse_file(&file.path).inspect_err(|_| warn_unreadable_usage_file(&file.path))
+            })?;
             cached_entry_files.push(file_entries);
         }
         cache.finish_scan(
@@ -130,7 +113,7 @@ fn scan_roots(roots: &[PathBuf], since: DateTime<Utc>, pricing: &ModelPricing) -
         .flat_map(|entries| entries.iter().filter(|entry| entry.timestamp >= since));
     let rows = aggregate(dedup(entries), since, pricing);
     ScanResultCache::store(&SCAN_RESULT_CACHE, result_key, &rows);
-    Some(rows)
+    Ok(rows)
 }
 
 
@@ -259,39 +242,24 @@ fn file_mtime_before(mtime: &SystemTime, since: DateTime<Utc>) -> bool {
     file_dt < since
 }
 
-fn parse_file(path: &Path) -> Vec<ClaudeEntry> {
-    let mut reader = match fs::File::open(path) {
-        Ok(file) => BufReader::new(file),
-        Err(_) => {
-            warn_unreadable_usage_file(path);
-            return vec![];
-        }
-    };
+fn parse_file(path: &Path) -> io::Result<Vec<ClaudeEntry>> {
+    let mut reader = BufReader::new(fs::File::open(path)?);
     let marker = br#""usage""#;
     let mut entries = Vec::new();
     let mut line = Vec::new();
-    loop {
-        match reader.read_until(b'\n', &mut line) {
-            Ok(0) => break,
-            Ok(_) => {}
-            Err(_) => {
-                warn_unreadable_usage_file(path);
-                return vec![];
-            }
-        }
+    while reader.read_until(b'\n', &mut line)? != 0 {
         if contains_bytes(&line, marker) {
-            entries.extend(parse_entries(&line));
+            let value = serde_json::from_slice::<Value>(&line)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+            entries.extend(parse_entries(&value));
         }
         line.clear();
     }
-    entries
+    Ok(entries)
 }
 
 /// Parent entry from top-level usage; advisor_message iterations become extra entries.
-fn parse_entries(line: &[u8]) -> Vec<ClaudeEntry> {
-    let Ok(v) = serde_json::from_slice::<Value>(line) else {
-        return vec![];
-    };
+fn parse_entries(v: &Value) -> Vec<ClaudeEntry> {
     if v.get("type").is_some_and(|kind| kind.as_str() != Some("assistant")) {
         return vec![];
     }
@@ -310,7 +278,7 @@ fn parse_entries(line: &[u8]) -> Vec<ClaudeEntry> {
     let Some((tokens, has_speed)) = token_breakdown(usage) else {
         return vec![];
     };
-    if !is_valid_entry(&v, message) {
+    if !is_valid_entry(v, message) {
         return vec![];
     }
     let model = message
@@ -525,10 +493,11 @@ fn should_replace(candidate: &ClaudeEntry, existing: &ClaudeEntry) -> bool {
     candidate.has_speed && !existing.has_speed
 }
 
-fn total_tokens(tokens: &TokenBreakdown) -> i32 {
+fn total_tokens(tokens: &TokenBreakdown) -> i64 {
     [tokens.input, tokens.cache_write5m, tokens.cache_write1h, tokens.cache_read, tokens.output]
         .into_iter()
-        .fold(0, i32::saturating_add)
+        .map(i64::from)
+        .sum()
 }
 
 fn aggregate<'a>(entries: impl IntoIterator<Item = &'a ClaudeEntry>, since: DateTime<Utc>, pricing: &ModelPricing) -> Vec<DailyUsageRow> {
@@ -561,11 +530,11 @@ fn aggregate<'a>(entries: impl IntoIterator<Item = &'a ClaudeEntry>, since: Date
         });
         let tokens = &entry.tokens;
         let total = total_tokens(tokens);
-        let cache_creation = tokens.cache_write5m.saturating_add(tokens.cache_write1h);
-        row.input_tokens = row.input_tokens.saturating_add(tokens.input);
-        row.output_tokens = row.output_tokens.saturating_add(tokens.output);
+        let cache_creation = i64::from(tokens.cache_write5m) + i64::from(tokens.cache_write1h);
+        row.input_tokens = row.input_tokens.saturating_add(i64::from(tokens.input));
+        row.output_tokens = row.output_tokens.saturating_add(i64::from(tokens.output));
         row.cache_creation_tokens = row.cache_creation_tokens.saturating_add(cache_creation);
-        row.cache_read_tokens = row.cache_read_tokens.saturating_add(tokens.cache_read);
+        row.cache_read_tokens = row.cache_read_tokens.saturating_add(i64::from(tokens.cache_read));
         row.total_tokens = row.total_tokens.saturating_add(total);
 
         let model = row.models.entry(model_name.unwrap_or("Unattributed").to_string()).or_insert(ModelDayUsage {
@@ -576,10 +545,10 @@ fn aggregate<'a>(entries: impl IntoIterator<Item = &'a ClaudeEntry>, since: Date
             total_tokens: 0,
             total_cost: None,
         });
-        model.input_tokens = model.input_tokens.saturating_add(tokens.input);
-        model.output_tokens = model.output_tokens.saturating_add(tokens.output);
+        model.input_tokens = model.input_tokens.saturating_add(i64::from(tokens.input));
+        model.output_tokens = model.output_tokens.saturating_add(i64::from(tokens.output));
         model.cache_creation_tokens = model.cache_creation_tokens.saturating_add(cache_creation);
-        model.cache_read_tokens = model.cache_read_tokens.saturating_add(tokens.cache_read);
+        model.cache_read_tokens = model.cache_read_tokens.saturating_add(i64::from(tokens.cache_read));
         model.total_tokens = model.total_tokens.saturating_add(total);
         if let Some(cost) = cost {
             let daily_cost = row.total_cost.unwrap_or_default() + cost;
@@ -595,6 +564,28 @@ fn aggregate<'a>(entries: impl IntoIterator<Item = &'a ClaudeEntry>, since: Date
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn truncated_assistant_receipt_does_not_publish_a_smaller_day() {
+        let root = tempfile::tempdir().unwrap();
+        let projects = root.path().join("projects");
+        fs::create_dir_all(&projects).unwrap();
+        let log = projects.join("fixture.jsonl");
+        let make = |id: &str, tokens| serde_json::json!({
+            "timestamp": "2026-12-13T16:00:00Z", "type": "assistant", "requestId": id,
+            "message": {"id": id, "model": "claude-sonnet-4-6", "usage": {"input_tokens": tokens, "output_tokens": 0}}
+        });
+        let first = make("one", 100);
+        let second = make("two", 200);
+        let since = log_scan_start("20260601");
+        let scan = || scan_roots(&[root.path().to_path_buf()], since, default_pricing());
+
+        fs::write(&log, format!("{first}\n{}", second.to_string().trim_end_matches('}'))).unwrap();
+        assert!(scan().is_err(), "a truncated receipt was published as complete");
+        fs::write(&log, format!("{first}\n{second}")).unwrap();
+        assert_eq!(scan().unwrap()[0].total_tokens, 300);
+    }
+    use crate::log_usage_types::since_local_midnight;
     use std::io::Write;
     use tempfile::TempDir;
 
@@ -633,7 +624,7 @@ mod tests {
         let configured = format!("{}, {}", cli[0].display(), cli[1].join("projects").display());
         let roots = claude_roots_for(Some(&configured), Some(&home), None, &desktop);
         assert_eq!(roots.len(), 8);
-        let since = parse_since("2026-07-11");
+        let since = log_scan_start("2026-07-11");
         let rows = scan_roots(&roots, since, default_pricing()).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].input_tokens, 45);
@@ -662,7 +653,7 @@ mod tests {
         let mut f = fs::File::create(&log).unwrap();
         writeln!(f, "{line}").unwrap();
 
-        let rows = scan(1, Some(&tmp.path().to_string_lossy()), default_pricing()).unwrap();
+        let rows = scan(since_local_midnight(1), Some(&tmp.path().to_string_lossy()), default_pricing()).unwrap();
         assert!(!rows.is_empty());
         assert!(rows[0].total_tokens >= 150);
     }
@@ -685,9 +676,9 @@ mod tests {
         fs::write(&log, format!("{}
 ", write_line(100, "m1"))).unwrap();
         let home = tmp.path().to_string_lossy().to_string();
-        let first = scan(1, Some(&home), default_pricing()).unwrap();
+        let first = scan(since_local_midnight(1), Some(&home), default_pricing()).unwrap();
         assert_eq!(first[0].total_tokens, 150);
-        let second = scan(1, Some(&home), default_pricing()).unwrap();
+        let second = scan(since_local_midnight(1), Some(&home), default_pricing()).unwrap();
         assert_eq!(second[0].total_tokens, 150);
 
         let original_mtime = fs::metadata(&log).unwrap().modified().unwrap();
@@ -697,14 +688,14 @@ mod tests {
         fs::write(&log, rewritten).unwrap();
         fs::File::options().write(true).open(&log).unwrap().set_modified(original_mtime).unwrap();
         assert_eq!(fs::metadata(&log).unwrap().modified().unwrap(), original_mtime);
-        let third = scan(1, Some(&home), default_pricing()).unwrap();
+        let third = scan(since_local_midnight(1), Some(&home), default_pricing()).unwrap();
         assert_eq!(third[0].total_tokens, 250);
     }
 
     #[test]
     fn parse_entries_emits_advisor_iterations() {
         let line = br#"{"timestamp":"2026-07-12T10:00:00.000Z","message":{"id":"m1","model":"claude-sonnet-4-20250514","usage":{"input_tokens":100,"output_tokens":50,"iterations":[{"type":"advisor_message","model":"claude-opus-4-20250514","input_tokens":10,"output_tokens":5},{"type":"other","model":"x","input_tokens":1,"output_tokens":1}]}},"requestId":"r1","version":"1.0.0"}"#;
-        let entries = parse_entries(line);
+        let entries = parse_entries(&serde_json::from_slice(line).unwrap());
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].message_id.as_deref(), Some("m1"));
         assert_eq!(entries[0].tokens.input, 100);
@@ -718,7 +709,7 @@ mod tests {
     #[test]
     fn nested_iteration_null_model_counts_unattributed_tokens_without_cost() {
         let line = br#"{"timestamp":"2026-07-12T10:00:00.000Z","message":{"id":"m1","model":"claude-sonnet-4-20250514","usage":{"input_tokens":100,"output_tokens":50,"iterations":[{"type":"advisor_message","model":null,"input_tokens":10,"output_tokens":5}]}},"requestId":"r1","version":"1.0.0"}"#;
-        let entries = parse_entries(line);
+        let entries = parse_entries(&serde_json::from_slice(line).unwrap());
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].tokens.input, 100);
         assert_eq!(entries[0].model.as_deref(), Some("claude-sonnet-4-20250514"));
@@ -732,7 +723,7 @@ mod tests {
     #[test]
     fn top_level_null_model_is_still_rejected() {
         let line = br#"{"timestamp":"2026-07-12T10:00:00.000Z","message":{"id":"m1","model":null,"usage":{"input_tokens":100,"output_tokens":50}},"requestId":"r1","version":"1.0.0"}"#;
-        assert!(parse_entries(line).is_empty());
+        assert!(parse_entries(&serde_json::from_slice(line).unwrap()).is_empty());
     }
 
     #[test]
@@ -744,7 +735,7 @@ mod tests {
         let invalid = r#"{"type":"assistant","timestamp":"2026-02-20T12:00:00Z","message":{"usage":{"input_tokens":-1,"output_tokens":2}}}"#;
         fs::write(&log, [usage, tool_result, invalid].join("\n")).unwrap();
 
-        let entries = parse_file(&log);
+        let entries = parse_file(&log).unwrap();
         assert_eq!(entries.len(), 1);
         let rows = aggregate(&entries, entries[0].timestamp, default_pricing());
         assert_eq!(rows[0].total_tokens, 15);

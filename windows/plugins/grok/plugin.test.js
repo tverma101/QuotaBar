@@ -518,6 +518,19 @@ describe("grok plugin", () => {
     expect(result.lines.find((l) => l.label === "Today")).toBeUndefined()
   })
 
+  it("warns about an incomplete ledger while keeping the live quota", async () => {
+    const ctx = makeCtx()
+    writeAuth(ctx)
+    mockGrokApi(ctx)
+    ctx.host.grokLogs.queryDaily = vi.fn(() => ({ status: "incomplete", data: { daily: [] } }))
+
+    const plugin = await loadPlugin()
+    const result = plugin.probe(ctx)
+    expect(result.lines.find((line) => line.label === "Weekly limit").used).toBe(7.1)
+    expect(result.lines.find((line) => line.label === "Today")).toBeUndefined()
+    expect(result.warning).toContain("history couldn't be read in full")
+  })
+
   it("keeps local spend when team billing returns 412", async () => {
     const todayKey = localDayKey(new Date())
     const ctx = makeCtx()

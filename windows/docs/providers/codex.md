@@ -1,5 +1,8 @@
 # Codex
 
+Local token history streams session logs. A log that is still being written can temporarily leave a scan incomplete. Quota meters stay available, and History keeps the previously saved totals until a complete scan can update them.
+The Last 30 Days tile covers today and the previous 29 local days. Earlier scanned days stay available in History.
+
 > Reverse-engineered, undocumented API. May change without notice.
 
 ## Overview
@@ -120,4 +123,5 @@ Response returns new `access_token`, and optionally new `refresh_token` and `id_
 
 ## Spend (log scan)
 
-Native Rust scanner reads `~/.codex/sessions` (and `archived_sessions`). Symlinked Codex homes are resolved (`canonicalize`); duplicate session files under the same home (including archived copies of the same relative path) are deduped. Pi coding-agent daily usage is merged into Codex spend tiles when present. `codex-auto-review` stays that slug and is priced as GPT-5.6 Luna from 2026-07-09; `gpt-reserve` stays that slug and is priced at Luna rates.
+The native scanner reads plain `.jsonl` and compressed `.jsonl.zst` rollouts under `~/.codex/sessions` and `archived_sessions`. It resolves linked homes and counts duplicate plain or compressed copies once. Pi coding-agent daily usage is merged into Codex spend tiles when present. `codex-auto-review` stays that slug and is priced as GPT-5.6 Luna from 2026-07-09; `gpt-reserve` stays that slug and is priced at Luna rates.
+The scanner uses the first requested day in the PC's time zone. Tokens from unpriced models still count in History.

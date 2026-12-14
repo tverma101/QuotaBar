@@ -5,7 +5,7 @@
 use crate::antigravity_proto::{self, GenerationEvent, StepIdentity};
 use crate::log_usage_types::{
     DailyUsageRow, LogScanStatus, ModelDayUsage, TokenBreakdown, expand_tilde, host_query_response,
-    local_day_key_from_offset, since_local_midnight, warn_unreadable_usage_file,
+    local_day_key_from_offset, log_scan_start, warn_unreadable_usage_file,
 };
 use crate::model_pricing::{ModelPricing, default_pricing};
 use chrono::{DateTime, Local, NaiveDate, Utc};
@@ -164,9 +164,9 @@ fn query_daily(
     home_path: Option<&str>,
     checkpoint: Option<&Path>,
 ) -> (LogScanStatus, Vec<DailyUsageRow>) {
-    let since = parse_since(since_compact);
+    let since = log_scan_start(since_compact);
     let pricing = default_pricing();
-    let rows = scan(days_back_from_since(since), home_path, pricing, checkpoint).unwrap_or_default();
+    let rows = scan(since, home_path, pricing, checkpoint).unwrap_or_default();
     if rows.is_empty() {
         (LogScanStatus::NoData, vec![])
     } else {
@@ -180,27 +180,6 @@ pub fn query_daily_host_json(opts_json: &str, checkpoint: &Path) -> String {
     let home_path = v.get("homePath").and_then(|s| s.as_str());
     let (status, daily) = query_daily(since, home_path, Some(checkpoint));
     host_query_response(status, daily)
-}
-
-fn parse_since(since: &str) -> DateTime<Utc> {
-    let digits: String = since.chars().filter(|c| c.is_ascii_digit()).collect();
-    if digits.len() >= 8 {
-        if let (Ok(y), Ok(m), Ok(d)) = (
-            digits[0..4].parse::<i32>(),
-            digits[4..6].parse::<u32>(),
-            digits[6..8].parse::<u32>(),
-        ) {
-            if let Some(date) = NaiveDate::from_ymd_opt(y, m, d) {
-                return date.and_hms_opt(0, 0, 0).expect("midnight").and_utc();
-            }
-        }
-    }
-    since_local_midnight(30)
-}
-
-fn days_back_from_since(since: DateTime<Utc>) -> i32 {
-    let now = Utc::now();
-    ((now.date_naive() - since.date_naive()).num_days().max(0) + 1) as i32
 }
 
 fn conversations_dirs(home_path: Option<&str>) -> Vec<PathBuf> {
@@ -243,7 +222,7 @@ fn conversations_dirs(home_path: Option<&str>) -> Vec<PathBuf> {
 }
 
 fn scan(
-    days_back: i32,
+    since: DateTime<Utc>,
     home_path: Option<&str>,
     pricing: &ModelPricing,
     checkpoint: Option<&Path>,
@@ -259,7 +238,6 @@ fn scan(
     if paths.is_empty() {
         return None;
     }
-    let since = since_local_midnight(days_back);
     let mut folds = Vec::new();
     let mut identities = HashSet::new();
     let zone = iana_time_zone::get_timezone().ok();
@@ -518,12 +496,12 @@ fn aggregate<'a>(
     since: DateTime<Utc>,
     pricing: &ModelPricing,
 ) -> Vec<DailyUsageRow> {
-    let mut tokens_by_day: BTreeMap<String, i32> = BTreeMap::new();
+    let mut tokens_by_day: BTreeMap<String, i64> = BTreeMap::new();
     let mut cost_by_day: BTreeMap<String, f64> = BTreeMap::new();
-    let mut models_by_day: BTreeMap<String, BTreeMap<String, (i32, f64)>> = BTreeMap::new();
-    let mut input_by_day: BTreeMap<String, i32> = BTreeMap::new();
-    let mut output_by_day: BTreeMap<String, i32> = BTreeMap::new();
-    let mut cache_read_by_day: BTreeMap<String, i32> = BTreeMap::new();
+    let mut models_by_day: BTreeMap<String, BTreeMap<String, (i64, Option<f64>)>> = BTreeMap::new();
+    let mut input_by_day: BTreeMap<String, i64> = BTreeMap::new();
+    let mut output_by_day: BTreeMap<String, i64> = BTreeMap::new();
+    let mut cache_read_by_day: BTreeMap<String, i64> = BTreeMap::new();
 
     for event in events {
         let Some(ts) = DateTime::<Utc>::from_timestamp(event.timestamp_seconds, 0) else {
@@ -558,19 +536,21 @@ fn aggregate<'a>(
             output,
             is_fast: false,
         };
-        let Some(cost) = pricing.estimated_cost_dollars_at(&event.model, &tokens, ts.with_timezone(&Utc)) else {
-            continue;
-        };
+        let cost = pricing.estimated_cost_dollars_at(&event.model, &tokens, ts);
         let day = local_day_key_from_offset(&ts);
-        *tokens_by_day.entry(day.clone()).or_default() += total;
-        *cost_by_day.entry(day.clone()).or_default() += cost;
-        *input_by_day.entry(day.clone()).or_default() += input;
-        *output_by_day.entry(day.clone()).or_default() += output;
-        *cache_read_by_day.entry(day.clone()).or_default() += cache_read;
+        *tokens_by_day.entry(day.clone()).or_default() += i64::from(total);
+        if let Some(cost) = cost {
+            *cost_by_day.entry(day.clone()).or_default() += cost;
+        }
+        *input_by_day.entry(day.clone()).or_default() += i64::from(input);
+        *output_by_day.entry(day.clone()).or_default() += i64::from(output);
+        *cache_read_by_day.entry(day.clone()).or_default() += i64::from(cache_read);
         let slot = models_by_day.entry(day).or_default();
-        let e = slot.entry(event.model.clone()).or_insert((0, 0.0));
-        e.0 += total;
-        e.1 += cost;
+        let e = slot.entry(event.model.clone()).or_default();
+        e.0 += i64::from(total);
+        if let Some(cost) = cost {
+            *e.1.get_or_insert(0.0) += cost;
+        }
     }
 
     tokens_by_day
@@ -592,7 +572,7 @@ fn aggregate<'a>(
                                     cache_creation_tokens: 0,
                                     cache_read_tokens: 0,
                                     total_tokens: *tokens,
-                                    total_cost: Some(*cost),
+                                    total_cost: *cost,
                                 },
                             )
                         })
@@ -646,7 +626,7 @@ mod tests {
     }
 
     #[test]
-    fn scan_tempfile_sqlite_skips_oversized_and_unpriced() {
+    fn scan_keeps_unpriced_tokens_and_skips_oversized_records() {
         let tmp = TempDir::new().unwrap();
         let conv = tmp.path().join(".gemini/antigravity-cli/conversations");
         fs::create_dir_all(&conv).unwrap();
@@ -666,13 +646,15 @@ mod tests {
         let (status, rows) = query_daily_since("", Some(home));
         assert_eq!(status, LogScanStatus::Ok);
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].input_tokens, 100);
-        assert_eq!(rows[0].output_tokens, 40);
+        assert_eq!(rows[0].input_tokens, 102);
+        assert_eq!(rows[0].output_tokens, 41);
         assert_eq!(rows[0].cache_read_tokens, 5);
-        assert_eq!(rows[0].total_tokens, 145);
+        assert_eq!(rows[0].total_tokens, 148);
         assert!(rows[0].total_cost.is_some());
         assert!(rows[0].models.contains_key("gemini-3.6-flash"));
-        assert!(!rows[0].models.contains_key("___unset_antigravity_model___"));
+        let unpriced = &rows[0].models["___unset_antigravity_model___"];
+        assert_eq!(unpriced.total_tokens, 3);
+        assert_eq!(unpriced.total_cost, None);
     }
 
     #[test]

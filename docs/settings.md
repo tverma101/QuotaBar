@@ -115,19 +115,18 @@ Optional providers now require a manual toggle in Customize; updates never turn 
 
 ## Windows
 
-Open Settings from **Options** or press **Ctrl+,** in the Modern dashboard. Settings are grouped into
-**General**, **Tray**, **Look**, **Providers**, and **Advanced**. The groups are not identical to macOS:
-Windows includes language/currency, auto-refresh cadence, start-on-login/start-hidden, usage alerts and
-sounds, provider-account management, usage-history retention/export, support-bundle/log actions, and
-troubleshooting diagnostics. **Look** contains theme, Classic/Modern layout, density, UI scale, and time
-format. In Modern, **Panel Style** offers Offset, Outlined, Ruled, Flat, and Soft. **Shadow Color** controls
-the Offset style. Glass takes precedence when selected. **Tray** contains tray-icon style and pinned readout
-behavior. New profiles start in Modern and saved layout choices carry forward. Usage alerts use the
-selected metric and label for each configured provider account.
+Open Settings with the gear or press **Ctrl+,** in the Modern dashboard.
 
-In Modern, open **Options → Customize** and choose a provider. Select the star next to a quota
-meter to pin it to the tray. You can pin up to two meters per provider. With no pins, QuotaBar
-chooses tray readings automatically. **Show in System Tray** hides an individual provider’s tray readings while keeping its dashboard card and pins. **Hide Codex from System Tray** applies to every Codex account, including accounts you add later. The Mac equivalent is **Customize → Codex → Menu Bar → Hide All Codex Accounts**.
+- **General** contains startup, the global shortcut, language, and currency.
+- **Appearance** contains theme, Classic/Modern layout, density, scale, and motion.
+- **Usage & System Tray** contains refresh cadence, meter and reset formats, and tray settings.
+- **Notifications** contains quota and pace alerts.
+- **Privacy & Data** contains account visibility, screen sharing, and local usage-history controls.
+- **Tools & Support** contains provider account management, diagnostics, the local API, and reset.
+
+Modern uses the Offset panel style by default and honors saved appearance choices. Glass takes precedence when selected.
+
+Open **Customize** and choose a provider. Select the star next to a quota meter to pin it to the tray. You can pin up to two meters per provider. With no pins, QuotaBar chooses tray readings automatically. **Show in System Tray** hides an individual provider’s tray readings while keeping its dashboard card and pins. **Hide Codex from System Tray** applies to every Codex account, including accounts you add later. On macOS, use **Customize → Codex → Menu Bar → Hide All Codex Accounts**.
 
 Windows has no iCloud Sync equivalent. Its screen-share control uses the Windows capture-exclusion API:
 the QuotaBar window is blank in supported shares/recordings/screenshots, while the OS-owned tray icon

@@ -1,6 +1,12 @@
 import crypto from "node:crypto"
 import { vi } from "vitest"
 
+export function localDateDaysAgo(days) {
+  const date = new Date()
+  date.setDate(date.getDate() - days)
+  return date
+}
+
 export const makeCtx = () => {
   const files = new Map()
 

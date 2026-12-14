@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { makeCtx } from "../test-helpers.js"
+import { localDateDaysAgo, makeCtx } from "../test-helpers.js"
 
 const loadPlugin = async () => {
   await import("./plugin.js")
@@ -789,11 +789,14 @@ describe("codex plugin", () => {
       headers: { "x-codex-primary-used-percent": "10" },
       bodyText: JSON.stringify({}),
     })
+    const olderDay = localDateDaysAgo(2).toLocaleDateString("en-US", {
+      month: "short", day: "2-digit", year: "numeric",
+    })
     ctx.host.codexLogs.queryDaily.mockReturnValue({
       status: "ok",
       data: {
         daily: [
-        { date: "Feb 01, 2026", totalTokens: 300, costUSD: 1.0 },
+          { date: olderDay, totalTokens: 300, costUSD: 1.0 },
         ],
       },
     })

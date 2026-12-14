@@ -1,8 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { makeCtx } from "../test-helpers.js"
 
-const loadPlugin = async () => {
-  await import("./plugin.js")
+const loadPlugin = async (channel = "stable") => {
+  if (channel === "nightly") {
+    try {
+      await import("../cursor-nightly/plugin.js")
+    } finally {
+      delete globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__
+    }
+  } else {
+    await import("./plugin.js")
+  }
   return globalThis.__openusage_plugin
 }
 
@@ -11,6 +19,11 @@ function makeJwt(payload) {
     .toString("base64")
     .replace(/=+$/g, "")
   return `a.${jwtPayload}.c`
+}
+
+function mockStateDb(ctx, values) {
+  const rows = Object.entries(values).map(([key, value]) => ({ key, value }))
+  ctx.host.sqlite.query.mockReturnValue(JSON.stringify(rows))
 }
 
 describe("cursor plugin", () => {
@@ -102,6 +115,25 @@ describe("cursor plugin", () => {
     expect(ctx.host.keychain.readGenericPassword).toHaveBeenCalledWith("cursor-refresh-token")
   })
 
+  it("uses the same login for quota, daily history and month-to-date exports", async () => {
+    const ctx = makeCtx()
+    const selected = makeJwt({ exp: 9999999999, sub: "keychain-account" })
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([]))
+    ctx.host.keychain.readGenericPassword.mockImplementation((service) =>
+      service === "cursor-access-token" ? selected : null
+    )
+    ctx.host.http.request.mockReturnValue({
+      status: 200,
+      bodyText: JSON.stringify({ enabled: true, planUsage: { totalSpend: 1200, limit: 2400 } }),
+    })
+
+    ;(await loadPlugin()).probe(ctx)
+
+    expect(ctx.host.http.request.mock.calls[0][0].headers.Authorization).toBe("Bearer " + selected)
+    expect(ctx.host.cursorUsageExport.queryDaily).toHaveBeenCalledWith(expect.any(Object), selected)
+    expect(ctx.host.cursorUsageExport.queryMtd).toHaveBeenCalledWith(expect.any(Object), selected)
+  })
+
   it("refreshes keychain access token and persists to keychain source", async () => {
     const ctx = makeCtx()
     const expiredPayload = Buffer.from(JSON.stringify({ exp: 1 }), "utf8")
@@ -146,7 +178,7 @@ describe("cursor plugin", () => {
     expect(ctx.host.sqlite.exec).not.toHaveBeenCalled()
   })
 
-  it("prefers sqlite tokens when sqlite and keychain both have tokens", async () => {
+  it("uses readable sqlite tokens without opening the keychain for an unknown plan", async () => {
     const ctx = makeCtx()
     const sqlitePayload = Buffer.from(JSON.stringify({ exp: 9999999999 }), "utf8")
       .toString("base64")
@@ -157,14 +189,9 @@ describe("cursor plugin", () => {
       .replace(/=+$/g, "")
     const keychainToken = `a.${keychainPayload}.c`
 
-    ctx.host.sqlite.query.mockImplementation((db, sql) => {
-      if (String(sql).includes("cursorAuth/accessToken")) {
-        return JSON.stringify([{ value: sqliteToken }])
-      }
-      if (String(sql).includes("cursorAuth/refreshToken")) {
-        return JSON.stringify([{ value: "sqlite-refresh-token" }])
-      }
-      return JSON.stringify([])
+    mockStateDb(ctx, {
+      "cursorAuth/accessToken": sqliteToken,
+      "cursorAuth/refreshToken": "sqlite-refresh-token",
     })
     ctx.host.keychain.readGenericPassword.mockImplementation((service) => {
       if (service === "cursor-access-token") return keychainToken
@@ -188,8 +215,7 @@ describe("cursor plugin", () => {
     const result = plugin.probe(ctx)
 
     expect(result.lines.find((line) => line.label === "Total usage")).toBeTruthy()
-    expect(ctx.host.keychain.readGenericPassword).toHaveBeenCalledWith("cursor-access-token")
-    expect(ctx.host.keychain.readGenericPassword).toHaveBeenCalledWith("cursor-refresh-token")
+    expect(ctx.host.keychain.readGenericPassword).not.toHaveBeenCalled()
   })
 
   it("prefers keychain when sqlite looks free and token subjects differ", async () => {
@@ -210,17 +236,10 @@ describe("cursor plugin", () => {
       .replace(/=+$/g, "")
     const keychainToken = `a.${keychainPayload}.c`
 
-    ctx.host.sqlite.query.mockImplementation((db, sql) => {
-      if (String(sql).includes("cursorAuth/accessToken")) {
-        return JSON.stringify([{ value: sqliteToken }])
-      }
-      if (String(sql).includes("cursorAuth/refreshToken")) {
-        return JSON.stringify([{ value: "sqlite-refresh-token" }])
-      }
-      if (String(sql).includes("cursorAuth/stripeMembershipType")) {
-        return JSON.stringify([{ value: "free" }])
-      }
-      return JSON.stringify([])
+    mockStateDb(ctx, {
+      "cursorAuth/accessToken": sqliteToken,
+      "cursorAuth/refreshToken": "sqlite-refresh-token",
+      "cursorAuth/stripeMembershipType": "free",
     })
     ctx.host.keychain.readGenericPassword.mockImplementation((service) => {
       if (service === "cursor-access-token") return keychainToken
@@ -245,6 +264,36 @@ describe("cursor plugin", () => {
     expect(result.lines.find((line) => line.label === "Total usage")).toBeTruthy()
   })
 
+  it("reads one coherent desktop login while the app switches accounts", async () => {
+    const ctx = makeCtx()
+    const before = makeJwt({ sub: "paid-account", exp: 9999999999 })
+    const after = makeJwt({ sub: "other-account", exp: 9999999999 })
+    const rows = [
+      { key: "cursorAuth/accessToken", value: before },
+      { key: "cursorAuth/refreshToken", value: "paid-refresh" },
+      { key: "cursorAuth/stripeMembershipType", value: "pro" },
+    ]
+    ctx.host.sqlite.query.mockImplementation((_, sql) => {
+      const selected = rows.filter(({ key }) => sql.includes("'" + key + "'"))
+      if (selected.length === 3 || selected[0]?.key === "cursorAuth/accessToken") {
+        return JSON.stringify(selected)
+      }
+      return JSON.stringify([{ key: selected[0].key, value: selected[0].key.endsWith("Type") ? "free" : "other-refresh" }])
+    })
+    ctx.host.keychain.readGenericPassword.mockImplementation((service) =>
+      service === "cursor-access-token" ? after : "other-refresh"
+    )
+    ctx.host.http.request.mockReturnValue({
+      status: 200,
+      bodyText: JSON.stringify({ enabled: true, planUsage: { totalSpend: 1200, limit: 2400 } }),
+    })
+
+    ;(await loadPlugin()).probe(ctx)
+
+    expect(ctx.host.http.request.mock.calls[0][0].headers.Authorization).toBe("Bearer " + before)
+    expect(ctx.host.sqlite.query).toHaveBeenCalledTimes(1)
+  })
+
   it("throws on sqlite errors when reading token", async () => {
     const ctx = makeCtx()
     ctx.host.sqlite.query.mockImplementation(() => {
@@ -257,7 +306,7 @@ describe("cursor plugin", () => {
 
   it("throws on disabled usage", async () => {
     const ctx = makeCtx()
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: "token" }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: "token" }]))
     ctx.host.http.request.mockReturnValue({
       status: 200,
       bodyText: JSON.stringify({ enabled: false }),
@@ -268,7 +317,7 @@ describe("cursor plugin", () => {
 
   it("throws on missing plan usage data", async () => {
     const ctx = makeCtx()
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: "token" }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: "token" }]))
     ctx.host.http.request.mockReturnValue({
       status: 200,
       bodyText: JSON.stringify({ enabled: true }),
@@ -279,7 +328,7 @@ describe("cursor plugin", () => {
 
   it("accepts team usage when enabled flag is missing", async () => {
     const ctx = makeCtx()
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: "token" }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: "token" }]))
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetCurrentPeriodUsage")) {
         return {
@@ -316,7 +365,7 @@ describe("cursor plugin", () => {
 
   it("throws on missing total usage limit", async () => {
     const ctx = makeCtx()
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: "token" }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: "token" }]))
     ctx.host.http.request.mockReturnValue({
       status: 200,
       bodyText: JSON.stringify({
@@ -331,7 +380,7 @@ describe("cursor plugin", () => {
 
   it("accepts percent-only free plan usage when limit is omitted", async () => {
     const ctx = makeCtx()
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: "token" }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: "token" }]))
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetCurrentPeriodUsage")) {
         return {
@@ -395,7 +444,7 @@ describe("cursor plugin", () => {
 
   it("renders percent-only usage when plan info is unavailable", async () => {
     const ctx = makeCtx()
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: "token" }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: "token" }]))
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetCurrentPeriodUsage")) {
         return {
@@ -429,7 +478,7 @@ describe("cursor plugin", () => {
 
   it("falls back to computed percent when totalSpend missing and no totalPercentUsed", async () => {
     const ctx = makeCtx()
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: "token" }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: "token" }]))
     ctx.host.http.request.mockReturnValue({
       status: 200,
       bodyText: JSON.stringify({
@@ -448,7 +497,7 @@ describe("cursor plugin", () => {
 
   it("renders usage + plan info", async () => {
     const ctx = makeCtx()
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: "token" }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: "token" }]))
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetCurrentPeriodUsage")) {
         return {
@@ -474,7 +523,7 @@ describe("cursor plugin", () => {
 
   it("omits plan badge for blank plan names", async () => {
     const ctx = makeCtx()
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: "token" }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: "token" }]))
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetCurrentPeriodUsage")) {
         return {
@@ -497,7 +546,7 @@ describe("cursor plugin", () => {
 
   it("uses pooled spend limits when individual values missing", async () => {
     const ctx = makeCtx()
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: "token" }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: "token" }]))
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetCurrentPeriodUsage")) {
         return {
@@ -521,7 +570,7 @@ describe("cursor plugin", () => {
 
   it("throws on token expired", async () => {
     const ctx = makeCtx()
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: "token" }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: "token" }]))
     ctx.host.http.request.mockReturnValue({ status: 401, bodyText: "" })
     const plugin = await loadPlugin()
     expect(() => plugin.probe(ctx)).toThrow("Token expired")
@@ -529,7 +578,7 @@ describe("cursor plugin", () => {
 
   it("throws on http errors", async () => {
     const ctx = makeCtx()
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: "token" }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: "token" }]))
     ctx.host.http.request.mockReturnValue({ status: 500, bodyText: "" })
     const plugin = await loadPlugin()
     expect(() => plugin.probe(ctx)).toThrow("HTTP 500")
@@ -537,7 +586,7 @@ describe("cursor plugin", () => {
 
   it("throws on usage request errors", async () => {
     const ctx = makeCtx()
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: "token" }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: "token" }]))
     ctx.host.http.request.mockImplementation(() => {
       throw new Error("boom")
     })
@@ -547,7 +596,7 @@ describe("cursor plugin", () => {
 
   it("throws on parse errors", async () => {
     const ctx = makeCtx()
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: "token" }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: "token" }]))
     ctx.host.http.request.mockReturnValue({
       status: 200,
       bodyText: "not-json",
@@ -569,7 +618,7 @@ describe("cursor plugin", () => {
     const accessToken = `a.${jwtPayload}.c`
 
     ctx.host.sqlite.query.mockReturnValue(
-      JSON.stringify([{ value: accessToken }])
+      JSON.stringify([{ key: "cursorAuth/accessToken", value: accessToken }])
     )
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetCurrentPeriodUsage")) {
@@ -630,7 +679,7 @@ describe("cursor plugin", () => {
     const ctx = makeCtx()
     const accessToken = makeJwt({ sub: "google-oauth2|user_abc123", exp: 9999999999 })
 
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: accessToken }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: accessToken }]))
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetCurrentPeriodUsage")) {
         return {
@@ -727,7 +776,7 @@ describe("cursor plugin", () => {
     const ctx = makeCtx()
     const accessToken = makeJwt({ sub: "google-oauth2|user_abc123", exp: 9999999999 })
 
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: accessToken }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: accessToken }]))
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetCurrentPeriodUsage")) {
         return {
@@ -817,7 +866,7 @@ describe("cursor plugin", () => {
     const ctx = makeCtx()
     const accessToken = makeJwt({ sub: "google-oauth2|user_abc123", exp: 9999999999 })
 
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: accessToken }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: accessToken }]))
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetCurrentPeriodUsage")) {
         return {
@@ -869,7 +918,7 @@ describe("cursor plugin", () => {
     const ctx = makeCtx()
     const accessToken = makeJwt({ sub: "google-oauth2|user_abc123", exp: 9999999999 })
 
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: accessToken }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: accessToken }]))
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetCurrentPeriodUsage")) {
         return {
@@ -920,7 +969,7 @@ describe("cursor plugin", () => {
     const accessToken = makeJwt({ sub: "google-oauth2|user_abc123", exp: 9999999999 })
 
     ctx.host.sqlite.query.mockReturnValue(
-      JSON.stringify([{ value: accessToken }])
+      JSON.stringify([{ key: "cursorAuth/accessToken", value: accessToken }])
     )
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetCurrentPeriodUsage")) {
@@ -986,7 +1035,7 @@ describe("cursor plugin", () => {
     const accessToken = `a.${jwtPayload}.c`
 
     ctx.host.sqlite.query.mockReturnValue(
-      JSON.stringify([{ value: accessToken }])
+      JSON.stringify([{ key: "cursorAuth/accessToken", value: accessToken }])
     )
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetCurrentPeriodUsage")) {
@@ -1021,7 +1070,7 @@ describe("cursor plugin", () => {
     const accessToken = makeJwt({ sub: "google-oauth2|user_abc123", exp: 9999999999 })
 
     ctx.host.sqlite.query.mockReturnValue(
-      JSON.stringify([{ value: accessToken }])
+      JSON.stringify([{ key: "cursorAuth/accessToken", value: accessToken }])
     )
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetCurrentPeriodUsage")) {
@@ -1056,7 +1105,7 @@ describe("cursor plugin", () => {
     const ctx = makeCtx()
     const accessToken = makeJwt({ sub: "google-oauth2|user_abc123", exp: 9999999999 })
 
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: accessToken }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: accessToken }]))
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetCurrentPeriodUsage")) {
         return {
@@ -1087,7 +1136,7 @@ describe("cursor plugin", () => {
     const ctx = makeCtx()
     const accessToken = makeJwt({ sub: "google-oauth2|user_abc123", exp: 9999999999 })
 
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: accessToken }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: accessToken }]))
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetCurrentPeriodUsage")) {
         return {
@@ -1129,7 +1178,7 @@ describe("cursor plugin", () => {
     const ctx = makeCtx()
     const accessToken = makeJwt({ sub: "google-oauth2|user_abc123", exp: 9999999999 })
 
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: accessToken }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: accessToken }]))
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetCurrentPeriodUsage")) {
         return {
@@ -1158,7 +1207,7 @@ describe("cursor plugin", () => {
     const accessToken = makeJwt({ sub: "google-oauth2|user_abc123", exp: 9999999999 })
     let restUsageCalled = false
 
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: accessToken }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: accessToken }]))
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetCurrentPeriodUsage")) {
         return {
@@ -1195,7 +1244,7 @@ describe("cursor plugin", () => {
 
   it("still throws no subscription for non-enterprise accounts without planUsage", async () => {
     const ctx = makeCtx()
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: "token" }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: "token" }]))
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetCurrentPeriodUsage")) {
         return {
@@ -1217,7 +1266,7 @@ describe("cursor plugin", () => {
 
   it("handles plan fetch failure gracefully", async () => {
     const ctx = makeCtx()
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: "token" }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: "token" }]))
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetCurrentPeriodUsage")) {
         return {
@@ -1238,7 +1287,7 @@ describe("cursor plugin", () => {
 
   it("outputs Credits first when available", async () => {
     const ctx = makeCtx()
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: "token" }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: "token" }]))
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetCurrentPeriodUsage")) {
         return {
@@ -1276,7 +1325,7 @@ describe("cursor plugin", () => {
   it("combines credit grants with Stripe customer balance for Credits line", async () => {
     const ctx = makeCtx()
     const accessToken = makeJwt({ sub: "google-oauth2|user_abc123", exp: 9999999999 })
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: accessToken }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: accessToken }]))
     ctx.host.http.request.mockImplementation((opts) => {
       const url = String(opts.url)
       if (url.includes("GetCurrentPeriodUsage")) {
@@ -1324,7 +1373,7 @@ describe("cursor plugin", () => {
   it("shows Credits line from Stripe balance when grants are unavailable", async () => {
     const ctx = makeCtx()
     const accessToken = makeJwt({ sub: "google-oauth2|user_abc123", exp: 9999999999 })
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: accessToken }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: accessToken }]))
     ctx.host.http.request.mockImplementation((opts) => {
       const url = String(opts.url)
       if (url.includes("GetCurrentPeriodUsage")) {
@@ -1366,7 +1415,7 @@ describe("cursor plugin", () => {
   it("accepts Stripe customer balance when returned as numeric string", async () => {
     const ctx = makeCtx()
     const accessToken = makeJwt({ sub: "google-oauth2|user_abc123", exp: 9999999999 })
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: accessToken }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: accessToken }]))
     ctx.host.http.request.mockImplementation((opts) => {
       const url = String(opts.url)
       if (url.includes("GetCurrentPeriodUsage")) {
@@ -1407,7 +1456,7 @@ describe("cursor plugin", () => {
 
   it("outputs Total usage first when Credits not available", async () => {
     const ctx = makeCtx()
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: "token" }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: "token" }]))
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetCurrentPeriodUsage")) {
         return {
@@ -1435,7 +1484,7 @@ describe("cursor plugin", () => {
 
   it("emits Cursor Models and Other Models percent lines when available", async () => {
     const ctx = makeCtx()
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: "token" }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: "token" }]))
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetCurrentPeriodUsage")) {
         return {
@@ -1475,7 +1524,7 @@ describe("cursor plugin", () => {
 
   it("falls back to computed percent when totalPercentUsed is not finite", async () => {
     const ctx = makeCtx()
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: "token" }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: "token" }]))
     ctx.host.http.request.mockReturnValue({
       status: 200,
       bodyText: JSON.stringify({
@@ -1493,7 +1542,7 @@ describe("cursor plugin", () => {
 
   it("omits Cursor Models and Other Models when percent fields missing", async () => {
     const ctx = makeCtx()
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: "token" }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: "token" }]))
     ctx.host.http.request.mockReturnValue({
       status: 200,
       bodyText: JSON.stringify({
@@ -1511,7 +1560,7 @@ describe("cursor plugin", () => {
 
   it("maps eligible Grok Bot usage after Other Models", async () => {
     const ctx = makeCtx()
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: "token" }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: "token" }]))
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetSandUsageStatus")) {
         return {
@@ -1568,7 +1617,7 @@ describe("cursor plugin", () => {
 
   it("inserts Grok Bot usage after Total when model lines are missing", async () => {
     const ctx = makeCtx()
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: "token" }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: "token" }]))
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetSandUsageStatus")) {
         return {
@@ -1601,7 +1650,7 @@ describe("cursor plugin", () => {
 
   it("skips Grok Bot usage for pooled enterprise allowance", async () => {
     const ctx = makeCtx()
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: "token" }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: "token" }]))
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetSandUsageStatus")) {
         return {
@@ -1633,7 +1682,7 @@ describe("cursor plugin", () => {
 
   it("keeps primary Cursor usage when Grok Bot fetch fails", async () => {
     const ctx = makeCtx()
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: "token" }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: "token" }]))
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetSandUsageStatus")) {
         throw new Error("sand down")
@@ -1664,7 +1713,7 @@ describe("cursor plugin", () => {
 
   it("team account uses dollars format for Total usage", async () => {
     const ctx = makeCtx()
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: "token" }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: "token" }]))
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetCurrentPeriodUsage")) {
         return {
@@ -1695,14 +1744,9 @@ describe("cursor plugin", () => {
       .replace(/=+$/g, "")
     const accessToken = `a.${expiredPayload}.c`
 
-    ctx.host.sqlite.query.mockImplementation((db, sql) => {
-      if (String(sql).includes("cursorAuth/accessToken")) {
-        return JSON.stringify([{ value: accessToken }])
-      }
-      if (String(sql).includes("cursorAuth/refreshToken")) {
-        return JSON.stringify([{ value: "refresh" }])
-      }
-      return JSON.stringify([])
+    mockStateDb(ctx, {
+      "cursorAuth/accessToken": accessToken,
+      "cursorAuth/refreshToken": "refresh",
     })
 
     const newPayload = Buffer.from(JSON.stringify({ exp: 9999999999 }), "utf8")
@@ -1728,14 +1772,8 @@ describe("cursor plugin", () => {
 
   it("throws session expired when refresh requires logout and no access token exists", async () => {
     const ctx = makeCtx()
-    ctx.host.sqlite.query.mockImplementation((db, sql) => {
-      if (String(sql).includes("cursorAuth/accessToken")) {
-        return JSON.stringify([])
-      }
-      if (String(sql).includes("cursorAuth/refreshToken")) {
-        return JSON.stringify([{ value: "refresh" }])
-      }
-      return JSON.stringify([])
+    mockStateDb(ctx, {
+      "cursorAuth/refreshToken": "refresh",
     })
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("/oauth/token")) {
@@ -1756,14 +1794,9 @@ describe("cursor plugin", () => {
       .replace(/=+$/g, "")
     const accessToken = `a.${payload}.c`
 
-    ctx.host.sqlite.query.mockImplementation((db, sql) => {
-      if (String(sql).includes("cursorAuth/accessToken")) {
-        return JSON.stringify([{ value: accessToken }])
-      }
-      if (String(sql).includes("cursorAuth/refreshToken")) {
-        return JSON.stringify([{ value: "refresh" }])
-      }
-      return JSON.stringify([])
+    mockStateDb(ctx, {
+      "cursorAuth/accessToken": accessToken,
+      "cursorAuth/refreshToken": "refresh",
     })
 
     ctx.host.http.request.mockImplementation((opts) => {
@@ -1781,14 +1814,13 @@ describe("cursor plugin", () => {
     expect(() => plugin.probe(ctx)).not.toThrow()
   })
 
-  it("handles invalid sqlite JSON for access token when refresh token is available", async () => {
+  it("uses the refresh token when the desktop access value is unusable", async () => {
     const ctx = makeCtx()
     const refreshedToken = makeJwt({ sub: "google-oauth2|user_abc123", exp: 9999999999 })
 
-    ctx.host.sqlite.query.mockImplementation((db, sql) => {
-      if (String(sql).includes("cursorAuth/accessToken")) return "{}"
-      if (String(sql).includes("cursorAuth/refreshToken")) return JSON.stringify([{ value: "refresh" }])
-      return JSON.stringify([])
+    mockStateDb(ctx, {
+      "cursorAuth/accessToken": {},
+      "cursorAuth/refreshToken": "refresh",
     })
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("/oauth/token")) {
@@ -1807,10 +1839,8 @@ describe("cursor plugin", () => {
 
   it("throws not logged in when only refresh token exists but refresh returns no access token", async () => {
     const ctx = makeCtx()
-    ctx.host.sqlite.query.mockImplementation((db, sql) => {
-      if (String(sql).includes("cursorAuth/accessToken")) return JSON.stringify([])
-      if (String(sql).includes("cursorAuth/refreshToken")) return JSON.stringify([{ value: "refresh" }])
-      return JSON.stringify([])
+    mockStateDb(ctx, {
+      "cursorAuth/refreshToken": "refresh",
     })
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("/oauth/token")) {
@@ -1825,12 +1855,9 @@ describe("cursor plugin", () => {
 
   it("throws token expired when usage remains unauthorized after refresh retry", async () => {
     const ctx = makeCtx()
-    ctx.host.sqlite.query.mockImplementation((db, sql) => {
-      if (String(sql).includes("cursorAuth/accessToken")) {
-        return JSON.stringify([{ value: makeJwt({ sub: "google-oauth2|u", exp: 9999999999 }) }])
-      }
-      if (String(sql).includes("cursorAuth/refreshToken")) return JSON.stringify([{ value: "refresh" }])
-      return JSON.stringify([])
+    mockStateDb(ctx, {
+      "cursorAuth/accessToken": makeJwt({ sub: "google-oauth2|u", exp: 9999999999 }),
+      "cursorAuth/refreshToken": "refresh",
     })
 
     let usageCalls = 0
@@ -1852,12 +1879,9 @@ describe("cursor plugin", () => {
 
   it("throws usage request failed after refresh when retried usage request errors", async () => {
     const ctx = makeCtx()
-    ctx.host.sqlite.query.mockImplementation((db, sql) => {
-      if (String(sql).includes("cursorAuth/accessToken")) {
-        return JSON.stringify([{ value: makeJwt({ sub: "google-oauth2|u", exp: 9999999999 }) }])
-      }
-      if (String(sql).includes("cursorAuth/refreshToken")) return JSON.stringify([{ value: "refresh" }])
-      return JSON.stringify([])
+    mockStateDb(ctx, {
+      "cursorAuth/accessToken": makeJwt({ sub: "google-oauth2|u", exp: 9999999999 }),
+      "cursorAuth/refreshToken": "refresh",
     })
 
     let usageCalls = 0
@@ -1880,7 +1904,7 @@ describe("cursor plugin", () => {
   it("throws enterprise unavailable when token payload has no sub", async () => {
     const ctx = makeCtx()
     const accessToken = makeJwt({ exp: 9999999999 })
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: accessToken }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: accessToken }]))
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetCurrentPeriodUsage")) {
         return { status: 200, bodyText: JSON.stringify({ billingCycleStart: "1770539602363" }) }
@@ -1898,7 +1922,7 @@ describe("cursor plugin", () => {
   it("supports enterprise JWT sub values without provider prefix", async () => {
     const ctx = makeCtx()
     const accessToken = makeJwt({ sub: "user_abc123", exp: 9999999999 })
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: accessToken }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: accessToken }]))
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetCurrentPeriodUsage")) {
         return {
@@ -1943,7 +1967,7 @@ describe("cursor plugin", () => {
   it("falls back to REST Connect-shaped planUsage when GetCurrentPeriodUsage returns 400", async () => {
     const ctx = makeCtx()
     const accessToken = makeJwt({ sub: "google-oauth2|user_abc123", exp: 9999999999 })
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: accessToken }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: accessToken }]))
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetCurrentPeriodUsage")) {
         return { status: 400, bodyText: "{}" }
@@ -1976,7 +2000,7 @@ describe("cursor plugin", () => {
   it("retries REST without query when first URL fails and unwraps data + string numbers", async () => {
     const ctx = makeCtx()
     const accessToken = makeJwt({ sub: "google-oauth2|user_abc123", exp: 9999999999 })
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: accessToken }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: accessToken }]))
     let usageCalls = 0
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetCurrentPeriodUsage")) {
@@ -2036,7 +2060,7 @@ describe("cursor plugin", () => {
   it("uses GetUsageLimitStatusAndActiveGrants when GetCurrentPeriodUsage returns usage-summary disabled", async () => {
     const ctx = makeCtx()
     const accessToken = makeJwt({ sub: "google-oauth2|user_abc123", exp: 9999999999 })
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: accessToken }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: accessToken }]))
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetCurrentPeriodUsage")) {
         return { status: 400, bodyText: USAGE_SUMMARY_DISABLED_BODY }
@@ -2089,7 +2113,7 @@ describe("cursor plugin", () => {
   it("returns Account line from Stripe when usage summary disabled and metrics unavailable", async () => {
     const ctx = makeCtx()
     const accessToken = makeJwt({ sub: "google-oauth2|user_abc123", exp: 9999999999 })
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: accessToken }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: accessToken }]))
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetCurrentPeriodUsage")) {
         return { status: 400, bodyText: USAGE_SUMMARY_DISABLED_BODY }
@@ -2124,7 +2148,7 @@ describe("cursor plugin", () => {
   it("throws usage-summary-specific message when all fallbacks fail", async () => {
     const ctx = makeCtx()
     const accessToken = makeJwt({ sub: "google-oauth2|user_abc123", exp: 9999999999 })
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: accessToken }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: accessToken }]))
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetCurrentPeriodUsage")) {
         return { status: 400, bodyText: USAGE_SUMMARY_DISABLED_BODY }
@@ -2148,7 +2172,7 @@ describe("cursor plugin", () => {
   it("throws descriptive message when GetCurrentPeriodUsage returns 400 and REST has no usable data", async () => {
     const ctx = makeCtx()
     const accessToken = makeJwt({ sub: "google-oauth2|user_abc123", exp: 9999999999 })
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: accessToken }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: accessToken }]))
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetCurrentPeriodUsage")) {
         return { status: 400, bodyText: "{}" }
@@ -2168,7 +2192,7 @@ describe("cursor plugin", () => {
 
   it("uses zero default for missing remaining and omits zero on-demand limits", async () => {
     const ctx = makeCtx()
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: "token" }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: "token" }]))
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetCurrentPeriodUsage")) {
         return {
@@ -2193,7 +2217,7 @@ describe("cursor plugin", () => {
 
   it("rethrows string errors from retry wrapper", async () => {
     const ctx = makeCtx()
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: "token" }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: "token" }]))
     ctx.util.retryOnceOnAuth = vi.fn(() => {
       throw "retry failed"
     })
@@ -2204,7 +2228,7 @@ describe("cursor plugin", () => {
 
   it("skips malformed credit grants payload and still returns total usage", async () => {
     const ctx = makeCtx()
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: "token" }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: "token" }]))
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetCurrentPeriodUsage")) {
         return {
@@ -2237,12 +2261,8 @@ describe("cursor plugin", () => {
   it("uses expired access token when refresh token is missing", async () => {
     const ctx = makeCtx()
     const expiredToken = makeJwt({ sub: "google-oauth2|user_abc123", exp: 1 })
-    ctx.host.sqlite.query.mockImplementation((db, sql) => {
-      if (String(sql).includes("cursorAuth/accessToken")) {
-        return JSON.stringify([{ value: expiredToken }])
-      }
-      if (String(sql).includes("cursorAuth/refreshToken")) return JSON.stringify([])
-      return JSON.stringify([])
+    mockStateDb(ctx, {
+      "cursorAuth/accessToken": expiredToken,
     })
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetCurrentPeriodUsage")) {
@@ -2264,7 +2284,7 @@ describe("cursor plugin", () => {
   it("throws enterprise unavailable when sub resolves to empty user id", async () => {
     const ctx = makeCtx()
     const accessToken = makeJwt({ sub: "google-oauth2|", exp: 9999999999 })
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: accessToken }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: accessToken }]))
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetCurrentPeriodUsage")) {
         return { status: 200, bodyText: JSON.stringify({ billingCycleStart: "1770539602363" }) }
@@ -2282,7 +2302,7 @@ describe("cursor plugin", () => {
   it("uses zero included requests when enterprise usage omits numRequests", async () => {
     const ctx = makeCtx()
     const accessToken = makeJwt({ sub: "google-oauth2|user_abc123", exp: 9999999999 })
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: accessToken }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: accessToken }]))
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetCurrentPeriodUsage")) {
         return {
@@ -2325,7 +2345,7 @@ describe("cursor plugin", () => {
   it("throws enterprise unavailable when gpt-4 request limit is not positive", async () => {
     const ctx = makeCtx()
     const accessToken = makeJwt({ sub: "google-oauth2|user_abc123", exp: 9999999999 })
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: accessToken }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: accessToken }]))
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetCurrentPeriodUsage")) {
         return {
@@ -2365,7 +2385,7 @@ describe("cursor plugin", () => {
   it("omits enterprise plan label when formatter returns null", async () => {
     const ctx = makeCtx()
     const accessToken = makeJwt({ sub: "google-oauth2|user_abc123", exp: 9999999999 })
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: accessToken }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: accessToken }]))
     ctx.fmt.planLabel = vi.fn(() => null)
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetCurrentPeriodUsage")) {
@@ -2407,7 +2427,7 @@ describe("cursor plugin", () => {
 
   it("wraps non-string retry wrapper errors as usage request failure", async () => {
     const ctx = makeCtx()
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: "token" }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: "token" }]))
     ctx.util.retryOnceOnAuth = vi.fn(() => {
       throw new Error("wrapper blew up")
     })
@@ -2419,7 +2439,7 @@ describe("cursor plugin", () => {
   it("attaches activity trend from cursorLogs and persists usageDaily", async () => {
     const ctx = makeCtx()
     const accessToken = makeJwt({ exp: 9999999999 })
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: accessToken }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: accessToken }]))
     ctx.host.http.request.mockReturnValue({
       status: 200,
       bodyText: JSON.stringify({
@@ -2451,10 +2471,32 @@ describe("cursor plugin", () => {
     expect(chart.points[0].value).toBe(4000)
   })
 
+  it("does not assign the machine-wide transcript estimate to a second login", async () => {
+    const ctx = makeCtx()
+    ctx.account = { instanceId: "cursor:work", baseProviderId: "cursor", label: "Work" }
+    ctx.host.credentials = { get: vi.fn(() => JSON.stringify({
+      accessToken: makeJwt({ exp: 9999999999, sub: "work" }),
+    })) }
+    ctx.host.cursorLogs.queryDaily.mockReturnValue({
+      status: "ok",
+      data: { daily: [{ date: "2026-05-20", totalTokens: 4000, estimated: true }] },
+    })
+    ctx.host.http.request.mockReturnValue({
+      status: 200,
+      bodyText: JSON.stringify({ enabled: true, planUsage: { totalPercentUsed: 42 } }),
+    })
+
+    const result = (await loadPlugin()).probe(ctx)
+
+    expect(ctx.host.cursorLogs.queryDaily).not.toHaveBeenCalled()
+    expect(ctx.host.usageDaily.ingest).not.toHaveBeenCalled()
+    expect(result.lines.find((line) => line.label === "Activity trend")).toBeUndefined()
+  })
+
   it("attaches MTD usage line from cursorUsageExport", async () => {
     const ctx = makeCtx()
     const accessToken = makeJwt({ exp: 9999999999 })
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: accessToken }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: accessToken }]))
     ctx.host.http.request.mockReturnValue({
       status: 200,
       bodyText: JSON.stringify({
@@ -2484,7 +2526,7 @@ describe("cursor plugin", () => {
     async function probeWithMtd(mtdData) {
       const ctx = makeCtx()
       const accessToken = makeJwt({ exp: 9999999999 })
-      ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: accessToken }]))
+      ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: accessToken }]))
       ctx.host.http.request.mockReturnValue({
         status: 200,
         bodyText: JSON.stringify({ enabled: true, planUsage: { totalPercentUsed: 42 } }),
@@ -2534,7 +2576,7 @@ describe("cursor plugin", () => {
     // or undefined for a host that predates the field.
     function setupProbe(ctx, dailyRows, source) {
       const accessToken = makeJwt({ exp: 9999999999 })
-      ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: accessToken }]))
+      ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: accessToken }]))
       ctx.host.http.request.mockReturnValue({
         status: 200,
         bodyText: JSON.stringify({ enabled: true, planUsage: { totalPercentUsed: 10 } }),
@@ -2564,6 +2606,57 @@ describe("cursor plugin", () => {
       expect(byLabel.Today.subtitle).toBe("On-demand usage billed by Grok Build")
     })
 
+    it("builds month-to-date usage from the complete daily export without a second request", async () => {
+      const ctx = makeCtx()
+      const today = new Date()
+      const lastMonth = new Date(today.getFullYear(), today.getMonth(), 0)
+      const older = `${lastMonth.getFullYear()}${String(lastMonth.getMonth() + 1).padStart(2, "0")}${String(lastMonth.getDate()).padStart(2, "0")}`
+      setupProbe(ctx, [
+        { date: ymd(0), totalTokens: 300, inputTokens: 250, outputTokens: 50, costUsd: 1.25 },
+        { date: older, totalTokens: 900, inputTokens: 800, outputTokens: 100, costUsd: 8.5 },
+      ], "csv")
+
+      const result = (await loadPlugin()).probe(ctx)
+
+      expect(ctx.host.cursorUsageExport.queryDaily).toHaveBeenCalledTimes(1)
+      expect(ctx.host.cursorUsageExport.queryMtd).not.toHaveBeenCalled()
+      const mtd = result.lines.find((line) => line.label === "MTD usage")
+      expect(mtd.value).toBe("250 tokens in · 50 tokens out · $1.25")
+    })
+
+    it("charts the measured export without requiring a local transcript", async () => {
+      const ctx = makeCtx()
+      setupProbe(ctx, [
+        { date: ymd(0), totalTokens: 100, costUsd: 1 },
+        { date: ymd(0), totalTokens: 250, costUsd: 2 },
+      ], "events")
+
+      const result = (await loadPlugin()).probe(ctx)
+
+      const chart = result.lines.find((line) => line.label === "Activity trend")
+      expect(chart?.points).toEqual([expect.objectContaining({ value: 350, valueLabel: "350 tok" })])
+      expect(ctx.host.cursorLogs.queryDaily).not.toHaveBeenCalled()
+    })
+
+    it.each(["stable", "nightly"])("keeps older %s export days in History outside Last 30 Days", async (channel) => {
+      const ctx = makeCtx()
+      if (channel === "nightly") ctx.account = { baseProviderId: "cursor-nightly" }
+      const days = [
+        { date: ymd(0), totalTokens: 100, costUsd: 2 },
+        { date: ymd(-29), totalTokens: 200, costUsd: 3 },
+        { date: ymd(-30), totalTokens: 300, costUsd: 5 },
+        { date: ymd(-31), totalTokens: 400, costUsd: 7 },
+      ]
+      setupProbe(ctx, days, "csv")
+
+      const plugin = await loadPlugin(channel)
+      const result = plugin.probe(ctx)
+      expect(result.lines.find((line) => line.label === "Last 30 Days").value).toBe("$5.00")
+      expect(ctx.host.usageDaily.ingest).toHaveBeenCalledWith(expect.objectContaining({
+        source: "cursor_csv", daily: expect.arrayContaining(days.map((day) => expect.objectContaining(day))),
+      }))
+    })
+
     it("labels events-sourced cost as an estimate, so it is not mistaken for a charge", async () => {
       const ctx = makeCtx()
       setupProbe(ctx, threeDays(), "events")
@@ -2574,6 +2667,9 @@ describe("cursor plugin", () => {
       const byLabel = Object.fromEntries(result.lines.map((l) => [l.label, l]))
       expect(byLabel.Today.value).toBe("≈$12.50")
       expect(byLabel["Last 30 Days"].value).toBe("≈$23.75")
+      expect(ctx.host.usageDaily.ingest).toHaveBeenCalledWith(expect.objectContaining({
+        source: "cursor_events",
+      }))
       for (const label of ["Today", "Yesterday", "Last 30 Days"]) {
         expect(byLabel[label].subtitle).toBe("Estimated at API rates · not billed")
       }
@@ -2659,7 +2755,7 @@ describe("cursor plugin", () => {
     it("does not add cost lines when cursorUsageExport.queryDaily is unavailable", async () => {
       const ctx = makeCtx()
       const accessToken = makeJwt({ exp: 9999999999 })
-      ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: accessToken }]))
+      ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: accessToken }]))
       ctx.host.http.request.mockReturnValue({
         status: 200,
         bodyText: JSON.stringify({ enabled: true, planUsage: { totalPercentUsed: 10 } }),
@@ -2676,7 +2772,7 @@ describe("cursor plugin", () => {
   it("keeps Connect usage when usage export MTD throws", async () => {
     const ctx = makeCtx()
     const accessToken = makeJwt({ exp: 9999999999 })
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: accessToken }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: accessToken }]))
     ctx.host.http.request.mockReturnValue({
       status: 200,
       bodyText: JSON.stringify({
@@ -2701,7 +2797,7 @@ describe("cursor plugin", () => {
   it("preserves live org meters and fills missing on-demand spend from the same session", async () => {
     const ctx = makeCtx()
     const token = makeJwt({ exp: 9999999999, sub: "user_123" })
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: token }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: token }]))
     ctx.host.http.request.mockImplementation(({ url, headers }) => {
       if (url.includes("GetCurrentPeriodUsage")) {
         return { status: 200, bodyText: JSON.stringify({
@@ -2732,7 +2828,7 @@ describe("cursor plugin", () => {
 
   it("shows a percent-only team allowance without requiring a dollar limit", async () => {
     const ctx = makeCtx()
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: makeJwt({ exp: 9999999999, sub: "user_123" }) }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: makeJwt({ exp: 9999999999, sub: "user_123" }) }]))
     ctx.host.http.request.mockImplementation(({ url }) => {
       if (url.includes("GetCurrentPeriodUsage")) {
         return { status: 200, bodyText: JSON.stringify({
@@ -2753,7 +2849,7 @@ describe("cursor plugin", () => {
 
   it("prefers structured team model pools over legacy $20 allowance (#1337)", async () => {
     const ctx = makeCtx()
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: "token" }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: "token" }]))
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetCurrentPeriodUsage")) {
         return {
@@ -2793,7 +2889,7 @@ describe("cursor plugin", () => {
 
   it("omits Total usage on team premium seat with model pools when totalPercentUsed is absent", async () => {
     const ctx = makeCtx()
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: "token" }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: "token" }]))
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetCurrentPeriodUsage")) {
         return {
@@ -2825,7 +2921,7 @@ describe("cursor plugin", () => {
 
   it("does not trigger request fallback when team model pools exist without limit", async () => {
     const ctx = makeCtx()
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: "token" }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: "token" }]))
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetCurrentPeriodUsage")) {
         return {
@@ -2854,7 +2950,7 @@ describe("cursor plugin", () => {
 
   it("keeps legacy dollar meter for $5000 team pool when model pools are zero placeholders beside positive spend", async () => {
     const ctx = makeCtx()
-    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: "token" }]))
+    ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ key: "cursorAuth/accessToken", value: "token" }]))
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("GetCurrentPeriodUsage")) {
         return {
@@ -2899,16 +2995,6 @@ describe("cursor plugin: encrypted state.vscdb tokens and the CLI auth file", ()
     delete globalThis.__openusage_plugin
     vi.resetModules()
   })
-
-  // state.vscdb answers per key; `values` maps key -> stored value (or omit for none).
-  function mockStateDb(ctx, values) {
-    ctx.host.sqlite.query.mockImplementation((db, sql) => {
-      for (const [key, value] of Object.entries(values)) {
-        if (String(sql).includes("'" + key + "'")) return JSON.stringify([{ value }])
-      }
-      return JSON.stringify([])
-    })
-  }
 
   function writeCliAuth(ctx, accessToken, refreshToken) {
     ctx.host.fs.writeText(CLI_AUTH_PATH, JSON.stringify({ accessToken, refreshToken }))
@@ -2977,6 +3063,18 @@ describe("cursor plugin: encrypted state.vscdb tokens and the CLI auth file", ()
     expect(() => plugin.probe(ctx)).toThrow(/encrypted.*agent login/)
     // No request may carry the ciphertext.
     expect(ctx.host.http.request).not.toHaveBeenCalled()
+  })
+
+  it("uses a refreshed token in memory when the desktop access row is encrypted", async () => {
+    const ctx = makeCtx()
+    const refreshed = makeJwt({ exp: 9999999999, sub: "user_desktop" })
+    mockStateDb(ctx, { "cursorAuth/accessToken": CIPHERTEXT, "cursorAuth/refreshToken": "desktop-refresh" })
+    mockApi(ctx, { refreshedToken: refreshed })
+
+    ;(await loadPlugin()).probe(ctx)
+
+    expect(ctx.host.http.request.mock.calls.map(bearerOf)).toContain("Bearer " + refreshed)
+    expect(ctx.host.sqlite.exec).not.toHaveBeenCalled()
   })
 
   it("does not read the stable CLI auth file for Cursor Nightly", async () => {

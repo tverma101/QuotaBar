@@ -57,7 +57,7 @@ The Windows CLI uses the same envelope. `quotabar-cli read <provider>` reuses fr
 
 ### `GET /v1/history/quota`
 
-Returns quota snapshot history from local SQLite when **Save usage snapshots after successful refreshes** is enabled in **Settings → Advanced**.
+Returns quota snapshot history from local SQLite when **Save usage snapshots after successful refreshes** is enabled in **Settings → Privacy & Data** in Modern.
 
 - **200 OK** — JSON array (empty `[]` when persist is off or no rows).
 - Query: `?limit=200` (default `80`, max `500`).

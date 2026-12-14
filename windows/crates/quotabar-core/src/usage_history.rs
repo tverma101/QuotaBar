@@ -69,9 +69,10 @@ pub fn prune_by_retention(app_data_dir: &Path) -> rusqlite::Result<()> {
         return Ok(());
     }
     let cutoff_ms = chrono::Utc::now().timestamp_millis() - i64::from(days) * 86_400_000;
-    let conn = Connection::open(&path)?;
+    let mut conn = Connection::open(&path)?;
     init_schema(&conn)?;
-    conn.execute(
+    let tx = conn.transaction()?;
+    tx.execute(
         "DELETE FROM usage_history WHERE captured_at_ms < ?1",
         [cutoff_ms],
     )?;
@@ -79,12 +80,12 @@ pub fn prune_by_retention(app_data_dir: &Path) -> rusqlite::Result<()> {
         .map(|dt| dt.format("%Y-%m-%d").to_string())
         .unwrap_or_default();
     if !cutoff_day.is_empty() {
-        let _ = conn.execute(
+        tx.execute(
             "DELETE FROM usage_daily WHERE day_key < ?1",
             [cutoff_day.as_str()],
-        );
+        )?;
     }
-    Ok(())
+    tx.commit()
 }
 
 pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
@@ -150,7 +151,9 @@ pub fn append_probe_snapshot(app_data_dir: &Path, output: &PluginOutput) -> rusq
     insert_row(&conn, output, &m, now_ms)?;
     trim_old_rows(&conn)?;
     drop(conn);
-    let _ = prune_by_retention(app_data_dir);
+    if let Err(error) = prune_by_retention(app_data_dir) {
+        log::warn!("Could not apply usage history retention: {error}");
+    }
     Ok(())
 }
 
@@ -320,10 +323,12 @@ pub fn clear_all(app_data_dir: &Path) -> rusqlite::Result<()> {
     if !path.exists() {
         return Ok(());
     }
-    let conn = Connection::open(&path)?;
-    conn.execute("DELETE FROM usage_history", [])?;
-    let _ = conn.execute("DELETE FROM usage_daily", []);
-    Ok(())
+    let mut conn = Connection::open(&path)?;
+    init_schema(&conn)?;
+    let tx = conn.transaction()?;
+    tx.execute("DELETE FROM usage_history", [])?;
+    tx.execute("DELETE FROM usage_daily", [])?;
+    tx.commit()
 }
 
 #[cfg(test)]
@@ -407,5 +412,26 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM usage_history", [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn failed_daily_delete_does_not_partially_clear_or_prune_usage() {
+        let dir = tempfile::tempdir().unwrap();
+        write_settings_with_retention(dir.path(), true, 7);
+        let conn = Connection::open(usage_history_db_path(dir.path())).unwrap();
+        init_schema(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO usage_history (instance_id, captured_at_ms, display_name, primary_percent)
+             VALUES ('cursor', 1, 'Cursor', 50.0);
+             INSERT INTO usage_daily (instance_id, day_key, display_name, total_tokens, ingested_at_ms)
+             VALUES ('cursor', '2026-05-01', 'Cursor', 100, 1);
+             CREATE TRIGGER reject_daily_delete BEFORE DELETE ON usage_daily
+             BEGIN SELECT RAISE(ABORT, 'fixture simulates a failed write'); END;",
+        ).unwrap();
+
+        assert!(clear_all(dir.path()).is_err());
+        assert!(prune_by_retention(dir.path()).is_err());
+        assert_eq!(list_recent(dir.path(), 10).unwrap().len(), 1);
+        assert_eq!(crate::usage_daily::list_all(dir.path()).unwrap().len(), 1);
     }
 }

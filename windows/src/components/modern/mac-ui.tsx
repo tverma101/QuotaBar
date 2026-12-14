@@ -22,11 +22,11 @@ export function NavBar({
   resetLabel?: string
 }) {
   return (
-    <header className="relative flex h-11 shrink-0 items-center justify-center border-b border-hairline bg-chrome px-3">
+    <header className="modern-panel-bar relative flex h-11 shrink-0 items-center justify-center border-b border-hairline bg-chrome px-3">
       <RoundButton className="absolute left-3" label="Back" onClick={onBack}>
         <ChevronLeft className="size-[18px]" strokeWidth={2.25} />
       </RoundButton>
-      <h2 className="max-w-[200px] truncate text-[15px] font-bold tracking-[-0.01em]">{title}</h2>
+      <h2 className="max-w-[200px] truncate text-[13px] font-semibold tracking-[-0.01em]">{title}</h2>
       {onReset ? (
         <RoundButton className="absolute right-3" label={resetLabel} onClick={onReset}>
           <RotateCcw className="size-[15px]" strokeWidth={2.25} />
@@ -54,7 +54,7 @@ export function RoundButton({
       aria-label={label}
       onClick={onClick}
       className={cn(
-        "flex size-7 items-center justify-center rounded-full bg-control text-foreground/90 outline-none transition-colors hover:bg-control-hover focus-visible:ring-2 focus-visible:ring-ring",
+        "modern-panel-button flex size-7 items-center justify-center rounded-full bg-control text-foreground/90 outline-none transition-colors hover:bg-control-hover focus-visible:ring-2 focus-visible:ring-ring",
         className,
       )}
     >
@@ -91,7 +91,7 @@ export function MacSwitch({
       }}
       className={cn(
         "relative shrink-0 rounded-full outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40",
-        compact ? "h-[19px] w-[36px]" : "h-[22px] w-[42px]",
+        compact ? "h-[18px] w-[38px]" : "h-5 w-11",
         checked ? "bg-switch-on" : "bg-switch-off",
         className,
       )}
@@ -100,10 +100,10 @@ export function MacSwitch({
         aria-hidden
         className={cn(
           "absolute top-1/2 -translate-y-1/2 rounded-full shadow-[0_1px_2px_rgba(0,0,0,0.25)] transition-[left,background-color] duration-150",
-          compact ? "h-[13px] w-[20px]" : "h-[16px] w-[24px]",
+          compact ? "h-[14px] w-[21px]" : "h-4 w-[26px]",
           checked
-            ? cn("bg-[var(--switch-knob-on)]", compact ? "left-[13px]" : "left-[15px]")
-            : "left-[3px] bg-[var(--switch-knob)]",
+            ? cn("bg-[var(--switch-knob-on)]", compact ? "left-[15px]" : "left-4")
+            : "left-0.5 bg-[var(--switch-knob)]",
         )}
       />
     </button>
@@ -128,7 +128,7 @@ export function GroupCard({
 
 export function SectionHeader({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    <h3 className={cn("px-2 pb-1.5 text-[12px] font-semibold text-muted-foreground", className)}>
+    <h3 className={cn("px-2 pb-1.5 font-mono text-[9.5px] font-semibold uppercase tracking-[0.9px] text-muted-foreground", className)}>
       {children}
     </h3>
   )

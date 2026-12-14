@@ -1,6 +1,8 @@
 # OpenUsage 0.7 UI spec (Modern layout port)
 
-QuotaBar’s [macOS reference captures](../../docs/windows-port/reference/macos/README.md) guide the **Modern** layout. Windows uses a 320-point tray popover that grows with its content up to the available work area limit.
+QuotaBar’s macOS popover is the design reference for **Modern**. Start visual checks with the dark Offset style and default density, using the same synthetic data and interaction state in both apps. Windows uses a 320-point tray popover that grows with its content up to the available work area limit.
+
+The [macOS comparison fixtures](../../Tests/QuotaBarTests/WindowsParityScreenshotTests.swift) render dashboard, provider details, History, Customize, and Settings content at 2×. Evaluate the Windows side in WebView2. The [earlier reference captures](../../docs/windows-port/reference/macos/README.md) document the port’s starting point.
 
 ## Screens (Modern shell)
 
@@ -9,9 +11,10 @@ QuotaBar’s [macOS reference captures](../../docs/windows-port/reference/macos/
 | Dashboard | `DashboardView` | `ModernShell` → grouped provider cards (`WidgetGroupedList`) |
 | Customize | `CustomizeView` | Grouped Claude and Codex rows with account selection, Always Visible and On Demand placement, tray visibility, and provider or full layout reset |
 | Usage History | `UsageHistoryView` | Local retained totals, daily token chart, and account breakdown |
-| Settings | In-popover sections on macOS | Grouped Windows controls across General, Tray, Look, Providers, and Advanced |
+| Token Speed | `GenerationSpeedDashboardView` | Output tokens per second, response counts, and model breakdown from local timing |
+| Settings | `SettingsScreen` | Category index with General, Appearance, Usage & System Tray, Notifications, Privacy & Data, and Tools & Support |
 
-Modern is the Windows default when there is no saved layout. From the dashboard, **Options** opens Customize, Usage History, Settings, About, and Quit. **Enter** opens Customize. **Esc** goes back one screen at a time, then hides the panel. **Ctrl+,** opens Settings. **Ctrl+Z** undoes recent customization edits.
+Modern is the Windows default when there is no saved layout. The top bar opens **Usage**, **History**, **Speed**, **Customize**, and **Settings**. **Options** holds About and Quit. **Enter** opens Customize. **Esc** goes back one screen at a time, then hides the panel. **Ctrl+,** opens Settings. **Ctrl+Z** undoes recent customization edits.
 
 ## Metric identity
 
@@ -29,6 +32,7 @@ Modern is the Windows default when there is no saved layout. From the dashboard,
 | `onDemandOverrides` | Saved Always Visible and On Demand choices per metric |
 | `pinnedMetricIds` | Tray strip (Modern only); max **2 per provider** |
 | `hiddenTrayProviderIds` | Individual providers hidden from the system tray |
+| `combineAccounts` | Claude and Codex dashboard card grouping overrides |
 | `suppressCodexTray` | Hides every Codex account from the system tray and preserves its saved pins |
 | `initialized` | First-launch defaults applied |
 

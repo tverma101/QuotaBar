@@ -2,36 +2,35 @@ import { useEffect, useMemo, useState } from "react"
 import { invoke } from "@tauri-apps/api/core"
 import { History } from "lucide-react"
 import { HistoryTokenTimeline } from "@/components/modern/history-token-timeline"
-import { GroupCard } from "@/components/modern/mac-ui"
+import { GroupCard, ProviderGlyph } from "@/components/modern/mac-ui"
 import { formatMoney } from "@/lib/locale-format"
 import type { UsageDailyRow } from "@/lib/usage-daily"
 import { loadPersistUsageHistory } from "@/lib/settings"
-import { formatCompactTokens, summarizeUsageHistory, type UsagePeriodTotal } from "@/lib/usage-history-summary"
+import { formatCompactTokens, summarizeUsageHistory, type UsagePeriodTotal, type UsageHistorySummary } from "@/lib/usage-history-summary"
+import { formatCompactMoney } from "@/lib/history-token-timeline"
 import { cn } from "@/lib/utils"
 
-const money = (usd: number) => formatMoney(usd, { sourceCurrency: "USD" })
+const money = (usd: number) => Math.abs(usd) >= 1000 ? formatCompactMoney(usd) : formatMoney(usd, { sourceCurrency: "USD" })
 
-function Est({ className }: { className?: string }) {
-  return <span className={cn("font-semibold text-muted-foreground", className)}>Est.</span>
-}
-
-function PeriodColumn({ title, total }: { title: string; total: UsagePeriodTotal }) {
+function PeriodColumn({ title, total, compact }: { title: string; total: UsagePeriodTotal; compact?: boolean }) {
   return (
-    <div className="min-w-0 flex-1">
-      <p className="truncate text-[12px] font-semibold">
-        {title} <Est className="text-[11px]" />
-      </p>
-      <p className="truncate text-[15px] font-bold tabular-nums">{money(total.cost)}</p>
-      <p className="truncate text-[11px] text-muted-foreground tabular-nums">{formatCompactTokens(total.tokens)} tokens</p>
+    <div className="min-w-0 flex-1 space-y-[3px] px-3 py-[11px]">
+      <p className={cn("truncate font-medium text-muted-foreground", compact ? "text-[10px]" : "text-[11px]")}>{title}</p>
+      <p className={cn("truncate font-semibold tabular-nums", compact ? "text-[15px]" : "text-[16px]")}>{money(total.cost)}</p>
+      <p className="truncate text-[10px] text-muted-foreground tabular-nums">{formatCompactTokens(total.tokens)} tokens</p>
     </div>
   )
 }
 
 export function UsageHistoryView({
   nowMs,
+  compact,
+  getProviderIcon,
   onOpenSettings,
 }: {
   nowMs: number
+  compact?: boolean
+  getProviderIcon: (providerId: string) => string | undefined
   onOpenSettings: () => void
 }) {
   const [rows, setRows] = useState<UsageDailyRow[] | null>(null)
@@ -65,7 +64,7 @@ export function UsageHistoryView({
   const summary = useMemo(() => rows && summarizeUsageHistory(rows, new Date(day)), [rows, day])
   if (status === "loading" || status === "error") {
     return (
-      <GroupCard className="px-6 py-8 text-center text-sm">
+      <GroupCard className="px-[14px] py-6 text-center text-sm">
         <p role={status === "error" ? "alert" : "status"}>
           {status === "error" ? "Couldn’t load usage history. Go back and try again." : "Loading usage history…"}
         </p>
@@ -76,13 +75,13 @@ export function UsageHistoryView({
   if (!summary?.lifetime.sinceDayKey) {
     const persistEnabled = status === "ready"
     return (
-      <GroupCard className="flex flex-col items-center px-6 py-8 text-center">
-        <History className="size-6 text-muted-foreground" strokeWidth={1.75} aria-hidden />
-        <p className="mt-2 text-[14px] font-semibold">{persistEnabled ? "No Usage History Yet" : "Usage History Is Off"}</p>
+      <GroupCard className="flex flex-col items-center px-[14px] py-6 text-center">
+        <History className="size-5 text-muted-foreground" strokeWidth={1.75} aria-hidden />
+        <p className="mt-1.5 text-[16px] font-semibold">{persistEnabled ? "No Local Usage" : "Usage History Is Off"}</p>
         <p className="mt-1 text-[12px] leading-[1.35] text-muted-foreground">
           {persistEnabled
-            ? "Spend and token totals appear here once providers report daily usage."
-            : "Turn on usage history in Settings under Advanced to keep daily totals on this PC."}
+            ? "Usage appears after your tools log activity while QuotaBar is running."
+            : "Turn on usage history in Settings under Privacy & Data to keep daily totals on this PC."}
         </p>
         {!persistEnabled ? (
           <button
@@ -97,35 +96,42 @@ export function UsageHistoryView({
     )
   }
 
+  return <UsageHistoryReport summary={summary} rows={rows} day={day} compact={compact} getProviderIcon={getProviderIcon} />
+}
+
+export function UsageHistoryReport({ summary, rows, day, compact, getProviderIcon }: {
+  summary: UsageHistorySummary
+  rows: UsageDailyRow[] | null
+  day: number
+  compact?: boolean
+  getProviderIcon: (providerId: string) => string | undefined
+}) {
   return (
-    <div className="flex flex-col gap-[14px]">
+    <div className={cn("flex flex-col", compact ? "gap-[14px]" : "gap-[22px]")}>
       {rows && <HistoryTokenTimeline rows={rows} day={day} />}
 
-      <GroupCard className="flex gap-3 px-[14px] py-[12px]">
-        <PeriodColumn title="Today" total={summary.today} />
-        <PeriodColumn title="7 Days" total={summary.days7} />
-        <PeriodColumn title="30 Days" total={summary.days30} />
+      <GroupCard className="flex [&>*+*]:relative [&>*+*]:before:absolute [&>*+*]:before:inset-y-[10px] [&>*+*]:before:left-0 [&>*+*]:before:w-px [&>*+*]:before:bg-hairline">
+        <PeriodColumn title="Today" total={summary.today} compact={compact} />
+        <PeriodColumn title="7 Days" total={summary.days7} compact={compact} />
       </GroupCard>
 
-      {summary.providers.map((provider) => (
-        <GroupCard key={provider.instanceId} className="px-[14px] py-[12px]">
-          <div className="flex items-baseline gap-2">
-            <p className="min-w-0 flex-1 truncate text-[14px] font-semibold">{provider.displayName}</p>
-            <p className="shrink-0 text-[12px] text-muted-foreground tabular-nums">{formatCompactTokens(provider.tokens)} tokens</p>
-            <p className="shrink-0 text-[13px] font-bold tabular-nums">
-              <Est className="mr-1 text-[11px]" />
-              {money(provider.cost)}
-            </p>
-          </div>
-          <div className="mt-2 flex items-start justify-between gap-2">
-            <p className="text-[12px] font-semibold">Today</p>
-            <div className="text-right tabular-nums">
-              <p className="text-[13px]">{money(provider.today.cost)}</p>
-              <p className="text-[11px] text-muted-foreground">{formatCompactTokens(provider.today.tokens)} tokens</p>
+      {summary.providers.map((provider) => {
+        const share = summary.lifetime.cost > 0 ? provider.cost / summary.lifetime.cost : 0
+        const percentage = share < 0.01 ? "<1%" : `${Math.round(share * 100)}%`
+        return (
+          <GroupCard key={provider.instanceId} className="space-y-[3px] p-[14px]">
+            <div className={cn("flex items-center gap-2", compact ? "text-[15px]" : "text-[16px]")}>
+              <ProviderGlyph iconUrl={getProviderIcon(provider.instanceId)} size={compact ? 14 : 16} className="text-muted-foreground" />
+              <h3 className="min-w-0 flex-1 truncate font-semibold">{provider.displayName}</h3>
+              <p className="shrink-0 font-bold tabular-nums">{money(provider.cost)}</p>
             </div>
-          </div>
-        </GroupCard>
-      ))}
+            <p className="truncate text-[11px] text-muted-foreground tabular-nums">
+              {formatCompactTokens(provider.tokens)} tokens
+              {share > 0 && share < 0.9995 ? ` · ${percentage} of all-time cost` : null}
+            </p>
+          </GroupCard>
+        )
+      })}
 
       <p className="px-2 text-[11px] text-muted-foreground">Estimated from local logs, not provider billing.</p>
     </div>

@@ -20,13 +20,21 @@ QuotaBar ships as two native desktop implementations:
 
 Both platforms track the same core usage concepts, but provider support and platform-specific shell features can differ.
 
+## Screenshots
+
+| macOS menu bar | Windows system tray |
+| :---: | :---: |
+| <img src="docs/windows-port/reference/macos/dashboard-dark-default@2x.png" width="300" alt="macOS QuotaBar dashboard with provider usage meters and reset timers"> | <img src="docs/assets/screenshots/windows-dashboard.png" width="300" alt="Windows Modern dashboard with Usage, History and Speed tabs and provider quota cards"> |
+
+Screenshots use sample data. See the [Windows guide](windows/README.md#modern-dashboard) for Usage History and Customize.
+
 ## Download and Set Up
 
 **Windows 11 x64.** Run the setup program, open **QuotaBar** from Start, then click the gauge in the taskbar notification area. Check the hidden icons if needed. The installer has no Windows publisher signature, so Windows may show a SmartScreen warning. [Download v0.7.10-beta.6](https://github.com/tverma101/QuotaBar/releases/download/v0.7.10-beta.6/QuotaBar_0.7.10-beta.6_x64-setup.exe) · [Release notes and checksum](https://github.com/tverma101/QuotaBar/releases/tag/v0.7.10-beta.6)
 
 **macOS 15 or later.** Build QuotaBar from the same release tag. After launching, click the gauge in the menu bar. [macOS source build instructions](#build-from-source)
 
-Claude, Codex, Grok Build, and Freebuff are enabled on a fresh install. Sign in through the corresponding provider tool, then refresh QuotaBar. Open **Options → Customize** to manage additional providers in the macOS or Windows Modern dashboard. Provider and metric availability varies by platform.
+Claude, Codex, Grok Build, and Freebuff are enabled on a fresh install. Sign in through the corresponding provider tool, then refresh QuotaBar. Open **Customize** to manage additional providers in the macOS or Windows Modern dashboard. Provider and metric availability varies by platform.
 
 On Windows, updater-enabled installs check QuotaBar's update feed, download signed updates in the background, and show **Ready to update** when one is ready. Versions before the first updater release need one manual update. Open **About QuotaBar → Downloads and Updates**, quit QuotaBar, and run the newer installer under the same Windows account. On macOS, check out the newer tag and rebuild. [All releases](https://github.com/tverma101/QuotaBar/releases)
 

@@ -4,7 +4,7 @@ The popover that opens from the menu bar icon. Providers are sections; each sect
 
 ## Tabs
 
-The top bar switches between **Usage**, **History**, and **Speed**. Press **⌘1** for Usage, **⌘2** for History, or **⌘3** for Speed. Usage is the provider dashboard described here; History and Speed have their own read-only screens. **Customize** opens provider setup and layout. The gear opens app-wide Settings. Back returns to the view you came from.
+The top bar switches between **Usage**, **History**, and **Speed**. Press **⌘1** for Usage, **⌘2** for History, or **⌘3** for Speed. Usage is the provider dashboard described here; History and Speed have their own read-only screens. **Customize** opens provider setup and layout. The gear opens app-wide Settings. Back returns to the view you came from. On Windows Modern, use **Ctrl+1**, **Ctrl+2**, and **Ctrl+3** to switch reports and **Ctrl+,** to open Settings.
 
 ## First launch
 
@@ -12,7 +12,9 @@ A fresh install starts with Claude, Codex, Cursor, Freebuff, and any registered 
 
 Providers added by future updates also start off. Updates preserve your saved provider choices, and a provider never turns on just because its CLI or app is installed. See [Which Providers Are On](provider-enablement.md) for the full lifecycle.
 
-Multiple account cards of one provider use the format `"Family — Account"`. Account names are **masked by default**. Click the mask in a card header, history, or the Total Spend legend to reveal the name temporarily. Shared screenshots and popover menus use the saved **Hide Account Names** preference in [Settings](settings.md#privacy--sync) → Privacy & Sync.
+On Windows Modern, enabled Claude and Codex accounts share a card by default. Open **Accounts** or **Sources** on the card to see each account’s metrics. Use **Customize → Claude** or **Customize → Codex → Combine Accounts on Dashboard** to show separate cards.
+
+On macOS, separate account cards use the format `"Family — Account"`. Account names are **masked by default**. Click the mask in a card header, history, or the Total Spend legend to reveal the name temporarily. Shared screenshots and popover menus use the saved **Hide Account Names** preference in [Settings](settings.md#privacy--sync) → Privacy & Sync.
 
 Each provider card leads with its **Always Visible** metrics. Any metrics you've moved below the **On Demand** line are tucked away behind the in-card caret — click it to reveal them below the caret, click again to collapse. Open cards stay open across popover closes and app restarts. A provider with neither On Demand metrics nor quick links shows no caret.
 
@@ -45,6 +47,8 @@ The amount is compact so Cost/MTok and large totals stay readable; hover it for 
 Open the **Speed** tab (or press **⌘3**) for measured output speed. Use the refresh button beside its period picker to rescan local timing. Each source groups its measured models together. Model rows show their own rate and compare with the same model in the previous day when enough timed responses are available. With several models in a card, a line meter places each against the card's fastest model. Each card also shows response counts and a speed trend with its peak. When enough responses were sampled, the card also shows median and top-10-percent rates. Long model lists start collapsed, and each card expands independently. Results without a recorded model appear under
 **Unattributed**. [Custom providers](cli.md#custom-provider-usage-on-macos) can bundle several
 subscriptions into one row and receive timing records from a coding agent or proxy.
+
+Windows Modern shows response counts, token rates for each timing source, and a model breakdown when several models have measurements. It reads that timing locally when you open **Speed** or select Refresh.
 
 Choose **Today**, **Yesterday**, or **7 Days** by clicking a period or pressing, sliding, and
 releasing. The same gesture works on the dashboard’s spend periods. To customize a spend
@@ -183,4 +187,4 @@ Windows opens the Modern dashboard when there’s no saved layout preference. It
 
 In **Customize**, switch a provider on or off, or open its details to choose which metrics appear. Claude and Codex group their accounts into one row with an account or source picker inside. Drag rows between **Always Visible** and **On Demand**, or use the empty section’s drop target. The dashboard arrow reveals On Demand metrics. If all available metrics are On Demand, they stay visible. Press **Ctrl+Z** to undo recent customization edits. **Reset to Default** affects the selected provider, and **Reset All Customization** confirms before restoring the whole layout.
 
-**Usage History** shows estimated spend and token counts from the daily data retained on this PC. Its first card totals usage by provider: use its menu to switch between **Tokens** and **Cost**, and the range control to switch between the last 30 days, the last 90 days, and all recorded history (the default, captioned from the first month with usage). Point at a chart column to read its totals under the chart; click it to show that day's or week's provider breakdown, and click again to go back. Cost totals are estimates where a provider records no cost, shown as known subtotals when cost data is incomplete. The screen also shows today, the last 7 and 30 days, and totals by provider account. Enable local history in **Settings → Advanced** to collect data.
+**Usage History** shows estimated spend and token counts from the daily data retained on this PC. Its first card totals usage by provider: use its menu to switch between **Tokens** and **Cost**, and the range control to switch between the last 30 days, the last 90 days, and all recorded history (the default, captioned from the first month with usage). Point at a chart column to read its totals under the chart; click it to show that day's or week's provider breakdown, and click again to go back. Cost totals are estimates where a provider records no cost, shown as known subtotals when cost data is incomplete. The report also shows Today and 7 Days totals plus totals by provider account. Enable local history in **Settings → Privacy & Data** to collect data.

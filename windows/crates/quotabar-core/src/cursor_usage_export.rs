@@ -2,17 +2,19 @@
 
 use anyhow::{bail, Context, Result};
 use base64::Engine;
-use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone, Utc};
+use chrono::{DateTime, Datelike, Local, NaiveDate, Utc};
 use rusqlite::{Connection, OpenFlags};
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use crate::log_usage_types::TokenBreakdown;
+use crate::log_usage_types::{local_day_start, TokenBreakdown};
 use crate::model_pricing::default_pricing;
 use crate::provider_accounts::{
     self, ProviderAccount, ProviderAccountContext, ProviderCredential,
@@ -30,7 +32,7 @@ const REFRESH_BUFFER_MS: i64 = 5 * 60 * 1000;
 
 /// Multi-account credential override for Cursor billing export.
 /// When supplied, billing queries authenticate strictly as this account instead of
-/// reading the desktop `state.vscdb` / CLI `auth.json`, and cache keys are scoped to `instance_id`.
+/// reading the desktop `state.vscdb` / CLI `auth.json`.
 #[derive(Debug, Clone)]
 pub struct CursorExportAccount {
     pub instance_id: String,
@@ -120,6 +122,12 @@ pub struct RowAgg {
     pub cost_usd: f64,
 }
 
+impl RowAgg {
+    fn combined_input_tokens(&self) -> u64 {
+        self.input_no_cache + self.input_cache_write + self.cache_read
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct CsvUsageRow {
     /// Local calendar day `YYYY-MM-DD`.
@@ -133,18 +141,39 @@ pub struct CsvUsageRow {
     cost_usd: f64,
 }
 
-fn parse_int_cell(s: &str) -> u64 {
+fn parse_int_cell(s: &str) -> Result<u64> {
     let t = s.trim();
     if t.is_empty() {
-        return 0;
+        return Ok(0);
     }
-    let digits: String = t.chars().filter(|c| c.is_ascii_digit()).collect();
-    digits.parse().unwrap_or(0)
+    let owned;
+    let digits = if t.contains(',') {
+        let mut groups = t.split(',');
+        let first = groups.next().unwrap_or_default();
+        if first.is_empty() || first.len() > 3 || groups.any(|group| group.len() != 3) {
+            bail!("Invalid grouping in a Cursor CSV token count");
+        }
+        owned = t.replace(',', "");
+        owned.as_str()
+    } else {
+        t
+    };
+    if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        bail!("Invalid Cursor CSV token count");
+    }
+    let tokens = digits.parse::<u64>().context("Invalid Cursor CSV token count")?;
+    if tokens > 1_000_000_000_000_000 {
+        bail!("Cursor CSV token count exceeds the supported maximum");
+    }
+    Ok(tokens)
 }
 
-fn parse_cost_cell(s: &str) -> f64 {
+fn parse_cost_cell(s: &str) -> Result<f64> {
     let t = s.trim().trim_start_matches('$').replace(',', "");
-    t.parse().unwrap_or(0.0)
+    if t.is_empty() { return Ok(0.0); }
+    let cost = t.parse::<f64>().context("Invalid Cursor CSV cost")?;
+    if !cost.is_finite() { bail!("Invalid Cursor CSV cost"); }
+    Ok(cost)
 }
 
 fn csv_date_to_yyyymmdd(raw: &str) -> Result<String> {
@@ -169,8 +198,8 @@ fn csv_date_to_yyyymmdd(raw: &str) -> Result<String> {
             nd.day()
         ));
     }
-    if raw.len() >= 10 && raw.as_bytes()[4] == b'-' && raw.as_bytes()[7] == b'-' {
-        if let Ok(nd) = NaiveDate::parse_from_str(&raw[..10], "%Y-%m-%d") {
+    if let Some(prefix) = raw.get(..10) {
+        if let Ok(nd) = NaiveDate::parse_from_str(prefix, "%Y-%m-%d") {
             return Ok(format!(
                 "{:04}{:02}{:02}",
                 nd.year(),
@@ -192,22 +221,6 @@ pub fn parse_usage_csv(text: &str, since: &str, until: &str) -> Result<Vec<CsvUs
         .from_reader(text.as_bytes());
 
     let headers = rdr.headers()?.clone();
-    let required = [
-        "Date",
-        "Model",
-        "Input (w/ Cache Write)",
-        "Input (w/o Cache Write)",
-        "Cache Read",
-        "Output Tokens",
-        "Total Tokens",
-        "Cost",
-    ];
-    for h in required {
-        if !headers.iter().any(|x| x == h) {
-            bail!("Cursor CSV missing column {h:?}. Export format may have changed.");
-        }
-    }
-
     let col = |name: &str| -> Result<usize> {
         headers
             .iter()
@@ -216,32 +229,32 @@ pub fn parse_usage_csv(text: &str, since: &str, until: &str) -> Result<Vec<CsvUs
     };
     let i_date = col("Date")?;
     let i_model = col("Model")?;
+    let i_cache_write = col("Input (w/ Cache Write)")?;
+    let i_input = col("Input (w/o Cache Write)")?;
+    let i_cache_read = col("Cache Read")?;
+    let i_output = col("Output Tokens")?;
+    let i_total = col("Total Tokens")?;
+    let i_cost = col("Cost")?;
 
     let mut out = Vec::new();
-    for rec in rdr.records() {
-        let rec = rec?;
+    let mut rec = csv::StringRecord::new();
+    while rdr.read_record(&mut rec)? {
         let date_raw = rec.get(i_date).unwrap_or("");
         let date_yyyymmdd = csv_date_to_yyyymmdd(date_raw)?;
         if !row_in_range(&date_yyyymmdd, since, until) {
             continue;
         }
-        let get = |name: &str| -> Result<&str> {
-            let i = headers
-                .iter()
-                .position(|h| h == name)
-                .with_context(|| format!("missing column {name}"))?;
-            Ok(rec.get(i).unwrap_or(""))
-        };
+        let get = |index| rec.get(index).unwrap_or("");
         let model = rec.get(i_model).unwrap_or("").trim().to_string();
         if model.is_empty() {
             continue;
         }
-        let input_cache_write = parse_int_cell(get("Input (w/ Cache Write)")?);
-        let input_no_cache = parse_int_cell(get("Input (w/o Cache Write)")?);
-        let cache_read = parse_int_cell(get("Cache Read")?);
-        let output_tokens = parse_int_cell(get("Output Tokens")?);
-        let total_tokens = parse_int_cell(get("Total Tokens")?);
-        let cost_usd = parse_cost_cell(get("Cost")?);
+        let input_cache_write = parse_int_cell(get(i_cache_write))?;
+        let input_no_cache = parse_int_cell(get(i_input))?;
+        let cache_read = parse_int_cell(get(i_cache_read))?;
+        let output_tokens = parse_int_cell(get(i_output))?;
+        let total_tokens = parse_int_cell(get(i_total))?;
+        let cost_usd = parse_cost_cell(get(i_cost))?;
 
         let sum_tokens = input_cache_write + input_no_cache + cache_read + output_tokens;
         if input_no_cache == 0
@@ -330,15 +343,15 @@ pub fn query_daily_billing_for_account(
     } else {
         resolve_date_range(since, until)?
     };
-    let (rows, source) =
-        load_cursor_usage_rows_with_events_fallback(plugin_id, account, &since, &until, None)?;
+    let session = CursorExportSession::load(plugin_id, account)?;
+    let (rows, source) = load_cursor_usage_rows_with_events_fallback(&session, &since, &until)?;
     let by_day = aggregate_by_day(&rows);
     let mut out: Vec<DailyBillingRow> = by_day
         .into_iter()
         .map(|(date, agg)| DailyBillingRow {
             date,
             total_tokens: agg.total_tokens,
-            input_tokens: agg.input_no_cache + agg.input_cache_write + agg.cache_read,
+            input_tokens: agg.combined_input_tokens(),
             output_tokens: agg.output,
             cost_usd: agg.cost_usd,
         })
@@ -463,8 +476,8 @@ pub struct CursorMtdTotals {
     pub source: UsageSource,
 }
 
-static MTD_CACHE: Mutex<Option<(String, Instant, CursorMtdTotals)>> = Mutex::new(None);
-static CSV_RANGE_CACHE: Mutex<Option<(String, Instant, String)>> = Mutex::new(None);
+static MTD_CACHE: Mutex<Option<(CursorExportCacheKey, Instant, CursorMtdTotals)>> = Mutex::new(None);
+static CSV_RANGE_CACHE: Mutex<Option<(CursorExportCacheKey, Instant, String)>> = Mutex::new(None);
 const MTD_CACHE_TTL: Duration = Duration::from_secs(45 * 60);
 
 #[derive(Debug, Clone, Serialize)]
@@ -490,31 +503,31 @@ pub struct UsageStatsPayload {
 }
 
 fn fetch_cursor_month_to_date_totals_uncached(
-    plugin_id: &str,
-    account: Option<&CursorExportAccount>,
+    session: &CursorExportSession,
+    since: String,
+    until: String,
 ) -> Option<CursorMtdTotals> {
-    if account.is_none() {
-        let has_cli_auth = crate::cursor_paths::CursorInstall::from_plugin_id(plugin_id)
-            == Some(crate::cursor_paths::CursorInstall::Stable)
-            && crate::cursor_paths::resolve_cursor_cli_auth_file().is_some();
-        if resolve_state_db_for_plugin(plugin_id).is_none() && !has_cli_auth {
-            return None;
-        }
-    }
-    let (since, until) = month_to_date_range_local().ok()?;
     let (rows, source) =
-        load_cursor_usage_rows_with_events_fallback(plugin_id, account, &since, &until, None)
-            .ok()?;
-    let agg = sum_csv_rows(&rows);
-    Some(CursorMtdTotals {
+        load_cursor_usage_rows_with_events_fallback(session, &since, &until).ok()?;
+    Some(summarize_month(&rows, since, until, source))
+}
+
+fn summarize_month(
+    rows: &[CsvUsageRow],
+    since: String,
+    until: String,
+    source: UsageSource,
+) -> CursorMtdTotals {
+    let agg = sum_csv_rows(rows);
+    CursorMtdTotals {
         total_tokens: agg.total_tokens,
-        input_tokens: agg.input_no_cache,
+        input_tokens: agg.combined_input_tokens(),
         output_tokens: agg.output,
         cost_usd: agg.cost_usd,
         since,
         until,
         source,
-    })
+    }
 }
 
 /// Month-to-date totals from Cursor's dashboard CSV (cached ~45m per month).
@@ -527,10 +540,8 @@ pub fn fetch_cursor_month_to_date_totals_for_account(
     account: Option<&CursorExportAccount>,
 ) -> Option<CursorMtdTotals> {
     let (since, until) = month_to_date_range_local().ok()?;
-    let scope = account
-        .map(|a| a.instance_id.as_str())
-        .unwrap_or(plugin_id);
-    let cache_key = format!("{scope}:{since}-{until}");
+    let session = CursorExportSession::load(plugin_id, account).ok()?;
+    let cache_key = session.cache_key(&since, &until);
     if let Ok(guard) = MTD_CACHE.lock() {
         if let Some((key, at, totals)) = guard.as_ref() {
             if key == &cache_key && at.elapsed() < MTD_CACHE_TTL {
@@ -538,7 +549,7 @@ pub fn fetch_cursor_month_to_date_totals_for_account(
             }
         }
     }
-    let totals = fetch_cursor_month_to_date_totals_uncached(plugin_id, account)?;
+    let totals = fetch_cursor_month_to_date_totals_uncached(&session, since, until)?;
     if let Ok(mut guard) = MTD_CACHE.lock() {
         *guard = Some((cache_key, Instant::now(), totals.clone()));
     }
@@ -581,42 +592,29 @@ pub fn resolve_date_range(since: Option<&str>, until: Option<&str>) -> Result<(S
 
     let since = since.map(|s| s.to_string()).unwrap_or(def_since);
     let until = until.map(|s| s.to_string()).unwrap_or(def_until);
-    validate_yyyymmdd(&since)?;
-    validate_yyyymmdd(&until)?;
+    parse_yyyymmdd(&since)?;
+    parse_yyyymmdd(&until)?;
     if since > until {
         bail!("--since must be on or before --until");
     }
     Ok((since, until))
 }
 
-fn validate_yyyymmdd(s: &str) -> Result<()> {
+fn parse_yyyymmdd(s: &str) -> Result<NaiveDate> {
     if s.len() != 8 || !s.chars().all(|c| c.is_ascii_digit()) {
         bail!("Invalid date {s:?}: expected YYYYMMDD");
     }
-    let y: i32 = s[0..4].parse()?;
-    let m: u32 = s[4..6].parse()?;
-    let d: u32 = s[6..8].parse()?;
-    NaiveDate::from_ymd_opt(y, m, d).with_context(|| format!("invalid calendar date {s}"))?;
-    Ok(())
+    NaiveDate::parse_from_str(s, "%Y%m%d").with_context(|| format!("invalid calendar date {s}"))
 }
 
 pub fn to_epoch_range_ms(since: &str, until: &str) -> Result<(i64, i64)> {
-    let y1: i32 = since[0..4].parse()?;
-    let m1: u32 = since[4..6].parse()?;
-    let d1: u32 = since[6..8].parse()?;
-    let y2: i32 = until[0..4].parse()?;
-    let m2: u32 = until[4..6].parse()?;
-    let d2: u32 = until[6..8].parse()?;
-    let nd1 = NaiveDate::from_ymd_opt(y1, m1, d1).unwrap();
-    let nd2 = NaiveDate::from_ymd_opt(y2, m2, d2).unwrap();
-    let start = Local
-        .from_local_datetime(&nd1.and_hms_opt(0, 0, 0).unwrap())
-        .unwrap()
-        .timestamp_millis();
-    let end = Local
-        .from_local_datetime(&nd2.and_hms_opt(23, 59, 59).unwrap())
-        .unwrap()
-        .timestamp_millis();
+    let first = parse_yyyymmdd(since)?;
+    let next = parse_yyyymmdd(until)?.succ_opt().context("invalid end date")?;
+    let start = local_day_start(first).timestamp_millis();
+    let end = local_day_start(next).timestamp_millis() - 1;
+    if end < start {
+        bail!("The requested range contains no local time.");
+    }
     Ok((start, end))
 }
 
@@ -638,27 +636,36 @@ fn resolve_state_db_for_plugin(plugin_id: &str) -> Option<PathBuf> {
     crate::cursor_paths::resolve_cursor_state_db_for_plugin_id(plugin_id)
 }
 
-fn read_sqlite_value(db_path: &PathBuf, key: &str) -> Result<Option<String>> {
-    let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let mut stmt = conn.prepare("SELECT value FROM ItemTable WHERE key = ?1 LIMIT 1")?;
-    let mut rows = stmt.query_map([key], |row| row.get::<_, String>(0))?;
-    if let Some(r) = rows.next() {
-        let v = r?;
-        if v.trim().is_empty() {
-            return Ok(None);
-        }
-        return Ok(Some(v));
-    }
-    Ok(None)
+#[derive(Default)]
+struct DesktopAuth {
+    access: Option<String>,
+    refresh: Option<String>,
 }
 
-fn write_sqlite_value(db_path: &PathBuf, key: &str, value: &str) -> Result<()> {
+fn read_desktop_auth(db_path: &Path) -> Result<DesktopAuth> {
+    let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut stmt = conn.prepare("SELECT key, CAST(value AS TEXT) FROM ItemTable WHERE key IN (?1, ?2)")?;
+    let mut rows = stmt.query([ACCESS_KEY, REFRESH_KEY])?;
+    let mut auth = DesktopAuth::default();
+    while let Some(row) = rows.next()? {
+        match row.get::<_, String>(0)?.as_str() {
+            ACCESS_KEY => auth.access = row.get(1)?,
+            REFRESH_KEY => auth.refresh = row.get(1)?,
+            _ => {}
+        }
+    }
+    Ok(auth)
+}
+
+fn persist_desktop_access(db_path: &Path, previous: &DesktopAuth, access: &str) -> Result<bool> {
     let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    conn.execute(
-        "INSERT OR REPLACE INTO ItemTable (key, value) VALUES (?1, ?2)",
-        [key, value],
+    let changed = conn.execute(
+        "INSERT OR REPLACE INTO ItemTable (key, value) SELECT ?1, ?2
+         WHERE (SELECT CAST(value AS TEXT) FROM ItemTable WHERE key = ?1) IS ?3
+           AND (SELECT CAST(value AS TEXT) FROM ItemTable WHERE key = ?4) IS ?5",
+        rusqlite::params![ACCESS_KEY, access, previous.access, REFRESH_KEY, previous.refresh],
     )?;
-    Ok(())
+    Ok(changed != 0)
 }
 
 #[derive(Deserialize)]
@@ -688,12 +695,46 @@ fn user_id_from_sub(sub: &str) -> String {
     }
 }
 
-fn build_session_cookie(access_token: &str) -> Result<String> {
-    let payload = decode_jwt_payload(access_token).context("invalid JWT access token")?;
-    let sub = payload.sub.as_deref().context("JWT missing sub")?;
-    let user_id = user_id_from_sub(sub);
-    let session = format!("{}%3A%3A{}", user_id, access_token);
-    Ok(format!("WorkosCursorSessionToken={session}"))
+#[derive(PartialEq, Eq)]
+struct CursorExportCacheKey {
+    scope: String,
+    subject: String,
+    since: String,
+    until: String,
+}
+
+struct CursorExportSession {
+    scope: String,
+    subject: String,
+    user_id: String,
+    cookie: String,
+}
+
+impl CursorExportSession {
+    fn load(plugin_id: &str, account: Option<&CursorExportAccount>) -> Result<Self> {
+        let db_path = account.is_none().then(|| resolve_state_db_for_plugin(plugin_id)).flatten();
+        let access = resolve_cursor_access_token(plugin_id, db_path.as_ref(), account)?;
+        let payload = decode_jwt_payload(&access).context("invalid JWT access token")?;
+        let subject = payload.sub.context("JWT missing sub")?;
+        let user_id = user_id_from_sub(&subject);
+        if user_id.is_empty() { bail!("JWT has an empty user ID"); }
+        let cookie = format!("WorkosCursorSessionToken={user_id}%3A%3A{access}");
+        Ok(Self {
+            scope: account.map(|a| a.instance_id.as_str()).unwrap_or(plugin_id).to_owned(),
+            subject,
+            user_id,
+            cookie,
+        })
+    }
+
+    fn cache_key(&self, since: &str, until: &str) -> CursorExportCacheKey {
+        CursorExportCacheKey {
+            scope: self.scope.clone(),
+            subject: self.subject.clone(),
+            since: since.to_owned(),
+            until: until.to_owned(),
+        }
+    }
 }
 
 fn needs_refresh(access_token: Option<&str>) -> bool {
@@ -716,9 +757,7 @@ struct RefreshBody {
     should_logout: Option<bool>,
 }
 
-/// `persist_to` is the state DB to write a refreshed access token back into, or `None`
-/// to keep it in memory only (the tokens did not come from that DB).
-fn refresh_access_token(refresh_token: &str, persist_to: Option<&PathBuf>) -> Result<Option<String>> {
+fn refresh_access_token(refresh_token: &str) -> Result<Option<String>> {
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(30))
         .build()?;
@@ -751,13 +790,7 @@ fn refresh_access_token(refresh_token: &str, persist_to: Option<&PathBuf>) -> Re
     if body.should_logout == Some(true) {
         bail!("Cursor session expired. Open Cursor and sign in again.");
     }
-    let Some(at) = body.access_token.filter(|s| !s.is_empty()) else {
-        return Ok(None);
-    };
-    if let Some(db_path) = persist_to {
-        let _ = write_sqlite_value(db_path, ACCESS_KEY, &at);
-    }
-    Ok(Some(at))
+    Ok(body.access_token.filter(|s| !s.trim().is_empty()))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -811,7 +844,10 @@ fn choose_auth_tokens(
     db_refresh: Option<String>,
     cli: Option<CliAuth>,
 ) -> Option<AuthTokens> {
-    let readable = |v: Option<String>| v.filter(|s| !crate::cursor_paths::is_encrypted_auth_value(s));
+    let readable = |v: Option<String>| {
+        CursorExportAccount::non_empty(v.as_deref())
+            .filter(|s| !crate::cursor_paths::is_encrypted_auth_value(s))
+    };
     let (access, refresh) = (readable(db_access), readable(db_refresh));
     if access.is_some() || refresh.is_some() {
         return Some(AuthTokens { access, refresh, source: AuthSource::StateDb });
@@ -831,7 +867,7 @@ fn resolve_cursor_access_token(
             .or_else(|| CursorExportAccount::non_empty(acc.credential.session_key.as_deref()));
         if needs_refresh(access.as_deref()) {
             if let Some(rt) = CursorExportAccount::non_empty(acc.credential.refresh_token.as_deref()) {
-                if let Some(new_a) = refresh_access_token(&rt, None)? {
+                if let Some(new_a) = refresh_access_token(&rt)? {
                     if let Some(ref store_path) = acc.store_path {
                         let updated = provider_accounts::update_credential_at_path(
                             store_path,
@@ -855,11 +891,11 @@ fn resolve_cursor_access_token(
         );
     }
 
-    let (db_access, db_refresh) = match db_path {
-        Some(p) => (read_sqlite_value(p, ACCESS_KEY)?, read_sqlite_value(p, REFRESH_KEY)?),
-        None => (None, None),
+    let desktop = match db_path {
+        Some(path) => read_desktop_auth(path)?,
+        None => DesktopAuth::default(),
     };
-    let db_has_ciphertext = [&db_access, &db_refresh]
+    let db_has_ciphertext = [&desktop.access, &desktop.refresh]
         .iter()
         .any(|v| v.as_deref().is_some_and(crate::cursor_paths::is_encrypted_auth_value));
     // The CLI login is the stable app's; Nightly keeps using its own state DB only.
@@ -868,7 +904,7 @@ fn resolve_cursor_access_token(
     .then(read_cli_auth_file)
     .flatten();
 
-    let Some(auth) = choose_auth_tokens(db_access, db_refresh, cli) else {
+    let Some(auth) = choose_auth_tokens(desktop.access.clone(), desktop.refresh.clone(), cli) else {
         if db_has_ciphertext {
             bail!("{ENCRYPTED_AUTH_MESSAGE}");
         }
@@ -888,8 +924,16 @@ fn resolve_cursor_access_token(
         if let Some(ref rt) = refresh {
             // Only write a refreshed token back into the DB it came from; never into
             // Cursor's encrypted store, and never over the CLI's own file.
-            let persist_to = (source == AuthSource::StateDb).then_some(db_path).flatten();
-            if let Some(new_a) = refresh_access_token(rt, persist_to)? {
+            if let Some(new_a) = refresh_access_token(rt)? {
+                if source == AuthSource::StateDb && !db_has_ciphertext {
+                    if let Some(path) = db_path {
+                        match persist_desktop_access(path, &desktop, &new_a) {
+                            Ok(true) => {}
+                            Ok(false) => bail!("Cursor credentials changed during refresh. Try again."),
+                            Err(error) => log::warn!("Could not save the refreshed desktop sign-in: {error}"),
+                        }
+                    }
+                }
                 access = Some(new_a);
             }
         }
@@ -978,6 +1022,88 @@ mod auth_selection_tests {
         let err = resolve_cursor_access_token("cursor", None, Some(&empty)).unwrap_err();
         assert!(err.to_string().contains("Re-authenticate"));
     }
+
+    #[test]
+    fn native_spend_export_reads_desktop_access_token_stored_as_blob() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.vscdb");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch("CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value BLOB)").unwrap();
+        let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhdXRoMHx1c2VyX3dvcmsiLCJleHAiOjk5OTk5OTk5OTl9.sig";
+        db.execute("INSERT INTO ItemTable VALUES (?1, ?2)", rusqlite::params![ACCESS_KEY, jwt.as_bytes()]).unwrap();
+
+        let access = resolve_cursor_access_token("cursor-nightly", Some(&path), None).unwrap();
+        assert_eq!(access, jwt);
+    }
+
+    #[test]
+    fn native_export_cannot_persist_a_refresh_for_a_superseded_login() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.vscdb");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch("CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value BLOB)").unwrap();
+        let save_login = |access: &str, refresh: &str| {
+            db.execute("INSERT OR REPLACE INTO ItemTable VALUES (?1, ?2), (?3, ?4)",
+                rusqlite::params![ACCESS_KEY, access.as_bytes(), REFRESH_KEY, refresh.as_bytes()]).unwrap();
+        };
+        save_login("old-access", "old-refresh");
+        let previous = read_desktop_auth(&path).unwrap();
+        save_login("new-access", "new-refresh");
+
+        assert!(!persist_desktop_access(&path, &previous, "old-rotated").unwrap());
+        let current = read_desktop_auth(&path).unwrap();
+        assert_eq!(current.access.as_deref(), Some("new-access"));
+        assert!(persist_desktop_access(&path, &current, "new-rotated").unwrap());
+        assert_eq!(read_desktop_auth(&path).unwrap().access.as_deref(), Some("new-rotated"));
+    }
+
+    #[test]
+    fn month_to_date_cannot_use_old_cached_account_after_sign_out() {
+        let (since, until) = month_to_date_range_local().unwrap();
+        let account = CursorExportAccount {
+            instance_id: "cursor:switched-session-fixture".into(),
+            credential: ProviderCredential::default(),
+            store_path: None,
+        };
+        let key = CursorExportCacheKey {
+            scope: account.instance_id.clone(),
+            subject: "auth0|previous-user".into(),
+            since: since.clone(),
+            until: until.clone(),
+        };
+        *MTD_CACHE.lock().unwrap() = Some((key, Instant::now(), CursorMtdTotals {
+            total_tokens: 800,
+            input_tokens: 700,
+            output_tokens: 100,
+            cost_usd: 2.0,
+            since,
+            until,
+            source: UsageSource::Csv,
+        }));
+        let result = fetch_cursor_month_to_date_totals_for_account("cursor", Some(&account));
+        MTD_CACHE.lock().unwrap().take();
+
+        assert!(result.is_none(), "the signed-out instance still received the prior account's totals");
+    }
+
+    #[test]
+    fn usage_export_cache_changes_identity_when_the_same_card_changes_accounts() {
+        let key = |subject: &str, expiry| {
+            let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
+                json!({ "sub": subject, "exp": expiry }).to_string()
+            );
+            let mut account = CursorExportAccount {
+                instance_id: "cursor:stable-card".into(),
+                credential: ProviderCredential::default(),
+                store_path: None,
+            };
+            account.credential.access_token = Some(format!("header.{payload}.signature"));
+            CursorExportSession::load("cursor", Some(&account)).unwrap().cache_key("20260601", "20260615")
+        };
+        let original = key("auth0|user_a", 9_999_999_999_i64);
+        assert!(original == key("auth0|user_a", 9_999_999_998_i64));
+        assert!(original != key("auth0|user_b", 9_999_999_999_i64));
+    }
 }
 
 pub fn download_cursor_usage_csv(start_ms: i64, end_ms: i64) -> Result<String> {
@@ -998,13 +1124,11 @@ pub fn download_cursor_usage_csv_for_plugin_with_account(
     start_ms: i64,
     end_ms: i64,
 ) -> Result<String> {
-    let db_path = account
-        .is_none()
-        .then(|| resolve_state_db_for_plugin(plugin_id))
-        .flatten();
-    let access = resolve_cursor_access_token(plugin_id, db_path.as_ref(), account)?;
-    let cookie = build_session_cookie(&access)?;
+    let session = CursorExportSession::load(plugin_id, account)?;
+    download_csv(&session, start_ms, end_ms)
+}
 
+fn download_csv(session: &CursorExportSession, start_ms: i64, end_ms: i64) -> Result<String> {
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(20))
         .build()?;
@@ -1015,7 +1139,7 @@ pub fn download_cursor_usage_csv_for_plugin_with_account(
     );
     let resp = client
         .get(&url)
-        .header("Cookie", cookie)
+        .header("Cookie", &session.cookie)
         .header("Accept", "text/csv")
         .header(
             "User-Agent",
@@ -1033,15 +1157,11 @@ pub fn download_cursor_usage_csv_for_plugin_with_account(
 }
 
 fn fetch_csv_cached(
-    plugin_id: &str,
-    account: Option<&CursorExportAccount>,
+    session: &CursorExportSession,
     since: &str,
     until: &str,
 ) -> Result<String> {
-    let scope = account
-        .map(|a| a.instance_id.as_str())
-        .unwrap_or(plugin_id);
-    let cache_key = format!("{scope}:{since}-{until}");
+    let cache_key = session.cache_key(since, until);
     if let Ok(guard) = CSV_RANGE_CACHE.lock() {
         if let Some((key, at, text)) = guard.as_ref() {
             if key == &cache_key && at.elapsed() < MTD_CACHE_TTL {
@@ -1050,9 +1170,7 @@ fn fetch_csv_cached(
         }
     }
     let (start_ms, end_ms) = to_epoch_range_ms(since, until)?;
-    let text = download_cursor_usage_csv_for_plugin_with_account(
-        plugin_id, account, start_ms, end_ms,
-    )?;
+    let text = download_csv(session, start_ms, end_ms)?;
     if let Ok(mut guard) = CSV_RANGE_CACHE.lock() {
         *guard = Some((cache_key, Instant::now(), text.clone()));
     }
@@ -1097,7 +1215,7 @@ struct CursorHistoryStoreFile {
     days: HashMap<String, CursorHistoryDay>,
 }
 
-const HISTORY_STORE_SCHEMA_VERSION: u32 = 2;
+const HISTORY_STORE_SCHEMA_VERSION: u32 = 3;
 
 fn cursor_history_store_path(user_id: &str) -> Option<PathBuf> {
     let base = dirs::data_local_dir().or_else(|| dirs::home_dir().map(|h| h.join(".local/share")))?;
@@ -1116,33 +1234,69 @@ fn load_cursor_history_store(user_id: &str) -> HashMap<String, CursorHistoryDay>
     let Some(path) = cursor_history_store_path(user_id) else {
         return HashMap::new();
     };
-    let Ok(bytes) = std::fs::read(&path) else {
-        return HashMap::new();
-    };
-    let Ok(file) = serde_json::from_slice::<CursorHistoryStoreFile>(&bytes) else {
-        return HashMap::new();
-    };
-    if file.schema_version != HISTORY_STORE_SCHEMA_VERSION || file.user_id != user_id {
-        return HashMap::new();
-    }
-    file.days
+    load_cursor_history_file(&path, user_id)
 }
 
-fn save_cursor_history_store(user_id: &str, days: &HashMap<String, CursorHistoryDay>) {
-    let Some(path) = cursor_history_store_path(user_id) else {
-        return;
+fn load_cursor_history_file(path: &Path, user_id: &str) -> HashMap<String, CursorHistoryDay> {
+    match read_cursor_history_file(path, user_id) {
+        Ok(days) => days,
+        Err(error) => {
+            log::warn!("Could not read Grok Build's saved usage history: {error}");
+            HashMap::new()
+        }
+    }
+}
+
+fn read_cursor_history_file(path: &Path, user_id: &str) -> Result<HashMap<String, CursorHistoryDay>> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
+        Err(error) => return Err(error.into()),
     };
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+    let mut file = serde_json::from_slice::<CursorHistoryStoreFile>(&bytes)?;
+    if file.user_id != user_id || !(2..=HISTORY_STORE_SCHEMA_VERSION).contains(&file.schema_version) {
+        bail!("Grok Build's saved usage history uses an unsupported schema or belongs to a different account");
+    }
+    // Older files could mark days complete after dropping malformed events. Keep their cached
+    // observations while requiring a complete export before treating those days as authoritative.
+    if file.schema_version == 2 {
+        for day in file.days.values_mut() { day.is_complete = false; }
+    }
+    Ok(file.days)
+}
+
+fn save_cursor_history_store(user_id: &str, days: HashMap<String, CursorHistoryDay>) -> Result<()> {
+    let Some(path) = cursor_history_store_path(user_id) else {
+        bail!("Grok Build usage history directory is unavailable");
+    };
+    save_cursor_history_file(&path, user_id, days)
+}
+
+fn save_cursor_history_file(path: &Path, user_id: &str, days: HashMap<String, CursorHistoryDay>) -> Result<()> {
+    let directory = path.parent().context("Grok Build usage history directory is unavailable")?;
+    std::fs::create_dir_all(directory)?;
+    let lock = OpenOptions::new().read(true).write(true).create(true).truncate(false)
+        .open(path.with_extension("lock"))?;
+    lock.lock()?;
+    let mut saved = read_cursor_history_file(path, user_id)?;
+    // Merge only days fetched by this writer. A completed day cannot be replaced by an in-progress
+    // response from a writer that started before midnight.
+    for (key, day) in days {
+        if !day.is_complete && saved.get(&key).is_some_and(|earlier| earlier.is_complete) {
+            continue;
+        }
+        saved.insert(key, day);
     }
     let file = CursorHistoryStoreFile {
         schema_version: HISTORY_STORE_SCHEMA_VERSION,
         user_id: user_id.to_string(),
-        days: days.clone(),
+        days: saved,
     };
-    if let Ok(bytes) = serde_json::to_vec(&file) {
-        let _ = std::fs::write(&path, bytes);
-    }
+    let mut output = tempfile::NamedTempFile::new_in(directory)?;
+    serde_json::to_writer(&mut output, &file)?;
+    output.flush()?;
+    output.persist(path)?;
+    Ok(())
 }
 
 #[derive(Debug, Clone)]
@@ -1247,15 +1401,7 @@ fn fetch_usage_events_day(
     end_ms: i64,
     is_complete: bool,
 ) -> Result<CursorHistoryDay> {
-    let mut page = 1usize;
-    let mut expected_total: Option<usize> = None;
-    let mut received_count = 0usize;
-    let mut day = CursorHistoryDay {
-        models: HashMap::new(),
-        is_complete,
-    };
-
-    loop {
+    read_usage_events_day(day_key, start_ms, end_ms, is_complete, |page| {
         let resp = client
             .post(USAGE_EVENTS_URL)
             .header("Cookie", cookie)
@@ -1268,19 +1414,40 @@ fn fetch_usage_events_day(
                 "pageSize": USAGE_EVENTS_PAGE_SIZE,
             }))
             .send()?;
-
         if !resp.status().is_success() {
             bail!("usage events HTTP {}", resp.status());
         }
-        let bytes = resp.bytes()?;
-        let parsed = parse_usage_events_page(&bytes)?;
+        parse_usage_events_page(&resp.bytes()?)
+    })
+}
+
+fn read_usage_events_day(
+    day_key: &str,
+    start_ms: i64,
+    end_ms: i64,
+    is_complete: bool,
+    mut read_page: impl FnMut(usize) -> Result<ParsedUsageEventsPage>,
+) -> Result<CursorHistoryDay> {
+    let mut page = 1usize;
+    let mut expected_total: Option<usize> = None;
+    let mut received_count = 0usize;
+    let mut day = CursorHistoryDay {
+        models: HashMap::new(),
+        is_complete,
+    };
+
+    loop {
+        let parsed = read_page(page)?;
+        if parsed.rejected_count > 0 {
+            bail!("Incomplete Grok Build usage export: {} events could not be read", parsed.rejected_count);
+        }
         if let Some(exp) = expected_total {
             if parsed.total_count != exp {
                 bail!("incomplete pages: totalCount changed mid-day");
             }
         }
         expected_total = Some(parsed.total_count);
-        let page_count = parsed.events.len() + parsed.rejected_count;
+        let page_count = parsed.events.len();
         received_count += page_count;
 
         if parsed.total_count == 0 {
@@ -1298,11 +1465,14 @@ fn fetch_usage_events_day(
             };
             let local = dt.with_timezone(&Local);
             let ev_day = format!("{:04}-{:02}-{:02}", local.year(), local.month(), local.day());
-            if ev_day != day_key {
+            if ev_day != day_key || ev.timestamp_ms < start_ms || ev.timestamp_ms > end_ms {
                 bail!("event outside requested day window");
             }
             if ev.model.is_empty() {
-                continue;
+                if ev.input_no_cache == 0 && ev.input_cache_write == 0 && ev.cache_read == 0 && ev.output_tokens == 0 {
+                    continue;
+                }
+                bail!("Incomplete Grok Build usage export: an event with tokens has no model");
             }
             day.add(
                 ev.model,
@@ -1333,32 +1503,18 @@ fn cursor_history_day_ready_to_publish(
 }
 
 fn fetch_cursor_usage_rows_via_events(
-    plugin_id: &str,
-    account: Option<&CursorExportAccount>,
+    session: &CursorExportSession,
     since: &str,
     until: &str,
 ) -> Result<Vec<CsvUsageRow>> {
-    let db_path = account.is_none().then(|| resolve_state_db_for_plugin(plugin_id)).flatten();
-    let access = resolve_cursor_access_token(plugin_id, db_path.as_ref(), account)?;
-    let payload = decode_jwt_payload(&access).context("invalid JWT access token")?;
-    let sub = payload.sub.as_deref().context("JWT missing sub")?;
-    let user_id = user_id_from_sub(sub);
-    let cookie = build_session_cookie(&access)?;
-
-    let y1: i32 = since[0..4].parse()?;
-    let m1: u32 = since[4..6].parse()?;
-    let d1: u32 = since[6..8].parse()?;
-    let y2: i32 = until[0..4].parse()?;
-    let m2: u32 = until[4..6].parse()?;
-    let d2: u32 = until[6..8].parse()?;
-    let start_date = NaiveDate::from_ymd_opt(y1, m1, d1).context("invalid since date")?;
-    let end_date = NaiveDate::from_ymd_opt(y2, m2, d2).context("invalid until date")?;
+    let start_date = parse_yyyymmdd(since)?;
+    let end_date = parse_yyyymmdd(until)?;
 
     let now_local = Local::now();
     let today_date = now_local.date_naive();
     let yesterday_date = today_date - chrono::Duration::days(1);
 
-    let mut cached = load_cursor_history_store(&user_id);
+    let mut cached = load_cursor_history_store(&session.user_id);
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(15))
         .build()?;
@@ -1372,7 +1528,7 @@ fn fetch_cursor_usage_rows_via_events(
     }
 
     let deadline = Instant::now() + SPEND_HISTORY_BUDGET;
-    let mut updated = false;
+    let mut updated = HashMap::new();
 
     for date in &dates {
         let day_key = date.format("%Y-%m-%d").to_string();
@@ -1388,19 +1544,9 @@ fn fetch_cursor_usage_rows_via_events(
         if Instant::now() >= deadline {
             break;
         }
-        let day_start = Local
-            .from_local_datetime(&date.and_hms_opt(0, 0, 0).unwrap())
-            .single()
-            .or_else(|| Local.from_local_datetime(&date.and_hms_opt(0, 0, 0).unwrap()).earliest())
-            .context("invalid local start")?;
-        let next_date = date.succ_opt().unwrap_or(*date);
-        let next_start = Local
-            .from_local_datetime(&next_date.and_hms_opt(0, 0, 0).unwrap())
-            .single()
-            .or_else(|| Local.from_local_datetime(&next_date.and_hms_opt(0, 0, 0).unwrap()).earliest())
-            .context("invalid local next start")?;
-        let start_ms = day_start.timestamp_millis();
-        let next_ms = next_start.timestamp_millis();
+        let next_date = date.succ_opt().context("invalid next date")?;
+        let start_ms = local_day_start(*date).timestamp_millis();
+        let next_ms = local_day_start(next_date).timestamp_millis();
         let now_ms = now_local.timestamp_millis();
         let is_complete = next_ms <= now_ms;
         let end_ms = next_ms.min(now_ms) - 1;
@@ -1409,21 +1555,23 @@ fn fetch_cursor_usage_rows_via_events(
                 day_key,
                 CursorHistoryDay {
                     models: HashMap::new(),
-                    is_complete: false,
+                    is_complete,
                 },
             );
             continue;
         }
         if let Ok(day_data) =
-            fetch_usage_events_day(&client, &cookie, &day_key, start_ms, end_ms, is_complete)
+            fetch_usage_events_day(&client, &session.cookie, &day_key, start_ms, end_ms, is_complete)
         {
-            cached.insert(day_key, day_data);
-            updated = true;
+            cached.insert(day_key.clone(), day_data.clone());
+            updated.insert(day_key, day_data);
         }
     }
 
-    if updated {
-        save_cursor_history_store(&user_id, &cached);
+    if !updated.is_empty() {
+        if let Err(error) = save_cursor_history_store(&session.user_id, updated) {
+            log::warn!("Could not save Grok Build's usage history: {error}");
+        }
     }
 
     // Upstream #1373: only publish once every requested day is present.
@@ -1499,19 +1647,14 @@ fn pick_usage_rows(
 }
 
 fn load_cursor_usage_rows_with_events_fallback(
-    plugin_id: &str,
-    account: Option<&CursorExportAccount>,
+    session: &CursorExportSession,
     since: &str,
     until: &str,
-    preloaded_csv: Option<String>,
 ) -> Result<(Vec<CsvUsageRow>, UsageSource)> {
     pick_usage_rows(
-        fetch_cursor_usage_rows_via_events(plugin_id, account, since, until),
+        fetch_cursor_usage_rows_via_events(session, since, until),
         || {
-            let csv_text = match preloaded_csv {
-                Some(t) => t,
-                None => fetch_csv_cached(plugin_id, account, since, until)?,
-            };
+            let csv_text = fetch_csv_cached(session, since, until)?;
             parse_usage_csv(&csv_text, since, until)
         },
     )
@@ -1569,8 +1712,8 @@ pub fn query_usage_stats_for_account(
         bail!("group must be 'model' or 'provider'");
     }
 
-    let (rows, _source) =
-        load_cursor_usage_rows_with_events_fallback(plugin_id, account, &since, &until, None)?;
+    let session = CursorExportSession::load(plugin_id, account)?;
+    let (rows, _source) = load_cursor_usage_rows_with_events_fallback(&session, &since, &until)?;
     let map = if group == "model" {
         aggregate_by_model(&rows)
     } else {
@@ -1631,6 +1774,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn export_window_includes_the_last_millisecond_of_the_last_day() {
+        let (_, end) = to_epoch_range_ms("20260901", "20260907").unwrap();
+        let last = DateTime::<Utc>::from_timestamp_millis(end).unwrap().with_timezone(&Local);
+        assert_eq!(last.format("%Y-%m-%d %H:%M:%S%.3f").to_string(), "2026-09-07 23:59:59.999");
+    }
+
+    #[test]
+    fn monthly_summary_includes_cache_reads_and_writes_in_input_tokens() {
+        let rows = [CsvUsageRow {
+            day_key: "2026-09-01".into(),
+            model: "fixture".into(),
+            input_cache_write: 20,
+            input_no_cache: 100,
+            cache_read: 800,
+            output_tokens: 30,
+            total_tokens: 950,
+            cost_usd: 1.0,
+        }];
+        let totals = summarize_month(&rows, "20260901".into(), "20260907".into(), UsageSource::Csv);
+        assert_eq!((totals.input_tokens, totals.output_tokens, totals.total_tokens), (920, 30, 950));
+    }
+
+    #[test]
+    fn export_window_keeps_days_where_local_midnight_is_skipped() {
+        let (start, _) = to_epoch_range_ms("20260906", "20260906").unwrap();
+        let date = NaiveDate::from_ymd_opt(2026, 9, 6).unwrap();
+        assert_eq!(start, crate::log_usage_types::local_day_start(date).timestamp_millis());
+        assert_eq!(DateTime::<Utc>::from_timestamp_millis(start).unwrap().with_timezone(&Local).date_naive(), date);
+    }
+
+    #[test]
     fn parse_tiny_csv() {
         let csv = r#"Date,Kind,Model,Max Mode,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost
 2026-03-01T12:00:00Z,Usage,gpt-5,No,100,200,300,400,1000,$1.50
@@ -1643,6 +1817,52 @@ mod tests {
         assert_eq!(rows[0].cache_read, 300);
         assert_eq!(rows[0].output_tokens, 400);
         assert!((rows[0].cost_usd - 1.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn cursor_export_rejects_invalid_accounting_without_changing_valid_grouped_counts() {
+        let export = |total: &str, cost: &str| format!(
+            "Date,Model,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost\n\
+             2026-03-01,gpt-5,0,1200,0,34,\"{total}\",{cost}\n"
+        );
+        let valid = parse_usage_csv(&export("1,234", "$1.20"), "20260301", "20260331").unwrap();
+        assert_eq!(valid[0].total_tokens, 1_234);
+
+        for (tokens, cost) in [("-125", "$1.20"), ("12.5", "$1.20"), ("1,23", "$1.20"), ("1234", "NaN")] {
+            assert!(parse_usage_csv(&export(tokens, cost), "20260301", "20260331").is_err());
+        }
+    }
+
+    #[test]
+    fn cursor_event_cache_writers_keep_each_others_completed_days() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("usage.json");
+        let fixture_user = "fixture-user";
+        let mut one = load_cursor_history_file(&path, fixture_user);
+        let mut two = load_cursor_history_file(&path, fixture_user);
+        one.insert("2026-03-01".into(), CursorHistoryDay { is_complete: true, models: HashMap::new() });
+        two.insert("2026-03-02".into(), CursorHistoryDay { is_complete: true, models: HashMap::new() });
+        save_cursor_history_file(&path, fixture_user, one).unwrap();
+        save_cursor_history_file(&path, fixture_user, two).unwrap();
+
+        let reopened = load_cursor_history_file(&path, fixture_user);
+        assert_eq!(reopened.len(), 2);
+        assert!(reopened.values().all(|day| day.is_complete));
+    }
+
+    #[test]
+    fn rejected_events_cannot_mark_a_grok_build_day_complete() {
+        let date = Local::now().date_naive();
+        let start = date.and_hms_opt(0, 0, 0).unwrap().and_local_timezone(Local).earliest().unwrap();
+        let day_key = date.to_string();
+        let ts = start.timestamp_millis() + 60_000;
+        let valid = json!({"timestamp": ts, "model": "gpt-5", "tokenUsage": {"inputTokens": 100}});
+        let invalid = json!({"timestamp": ts, "model": "gpt-5", "tokenUsage": {"inputTokens": -1}});
+        let response = json!({"totalUsageEventsCount": 2, "usageEventsDisplay": [valid, invalid]});
+        let result = read_usage_events_day(&day_key, start.timestamp_millis(), ts + 1, true, |_| {
+            parse_usage_events_page(&response.to_string().into_bytes())
+        });
+        assert!(result.is_err(), "A complete day cannot omit a rejected event");
     }
 
     #[test]

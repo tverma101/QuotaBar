@@ -1,6 +1,9 @@
 import { useCallback, useMemo, useRef, useState } from "react"
 import { invoke, isTauri } from "@tauri-apps/api/core"
 import { useShallow } from "zustand/react/shallow"
+import { GenerationSpeedView } from "@/components/modern/generation-speed-view"
+import { ReportNav, type ReportScreen } from "@/components/modern/report-nav"
+import { SettingsIndex, SETTINGS_SECTIONS, type ModernSettingsSection } from "@/components/modern/settings-index"
 import { LiquidGlassFilter } from "@/components/liquid-glass-filter"
 import { CustomizeAccountControls, CustomizeProviderDetail, CustomizeProviderList, type CustomizeMetric } from "@/components/modern/customize-view"
 import { GroupCard, MacSwitch, NavBar, SectionHeader } from "@/components/modern/mac-ui"
@@ -36,6 +39,8 @@ type ModernScreen =
   | { id: "provider"; pluginId: string }
   | { id: "settings" }
   | { id: "history" }
+  | { id: "speed" }
+  | { id: "settings-section"; section: ModernSettingsSection }
 
 const DASHBOARD: ModernScreen = { id: "dashboard" }
 
@@ -70,6 +75,12 @@ export function ModernShell({
     useAppUiStore.getState().activeView === "settings" ? [{ id: "settings" }] : [],
   )
   const screen = stack[stack.length - 1] ?? DASHBOARD
+  const [speedRefresh, setSpeedRefresh] = useState(0)
+  const [speedPeriod, setSpeedPeriod] = useState<"today" | "yesterday" | "week">("today")
+  const isReport = screen.id === "dashboard" || screen.id === "history" || screen.id === "speed"
+  const screenKey = screen.id === "provider" ? `provider:${screen.pluginId}`
+    : screen.id === "settings-section" ? `settings:${screen.section}`
+    : screen.id
   const appVersion = useAppVersion()
   useTrayRestartBridge(updateStatus, onUpdateInstall)
   const panelRef = useRef<HTMLDivElement>(null)
@@ -95,6 +106,8 @@ export function ModernShell({
       setTrayFocusProvider: s.setTrayFocusProvider,
       hiddenTrayProviderIds: s.hiddenTrayProviderIds,
       suppressCodexTray: s.suppressCodexTray,
+      combineAccounts: s.combineAccounts,
+      setCombineAccounts: s.setCombineAccounts,
     })),
   )
 
@@ -131,15 +144,21 @@ export function ModernShell({
     setActiveView("home")
     setStack([])
   }, [setActiveView])
+  const selectReport = useCallback((id: ReportScreen) => {
+    setActiveView("home")
+    setStack(id === "dashboard" ? [] : [{ id }])
+  }, [setActiveView])
   const openSettings = useCallback(() => {
     setActiveView("settings")
-    setStack((s) => (s[s.length - 1]?.id === "settings" ? s : [...s, { id: "settings" }]))
+    setStack((s) =>
+      s.some((item) => item.id === "settings") ? s : [...s, { id: "settings" }],
+    )
   }, [setActiveView])
 
   useModernPanel({
     panelRef,
     contentRef,
-    screenKey: screen.id === "provider" ? `provider:${screen.pluginId}` : screen.id,
+    screenKey,
     canGoBack: stack.length > 0,
     showAbout,
     onBack: back,
@@ -147,8 +166,13 @@ export function ModernShell({
     onOpenSettings: openSettings,
     onShowAbout: setShowAbout,
     onUndo: customize.undo,
+    onReportShortcut: selectReport,
+    onRefreshShortcut: () => {
+      if (screen.id === "speed") setSpeedRefresh((request) => request + 1)
+      else if (isReport && !displayPlugins.some((plugin) => plugin.loading)) onRefreshAll()
+    },
     onCustomizeShortcut: () => {
-      if (screen.id === "dashboard") push({ id: "customize" })
+      if (isReport) push({ id: "customize" })
       else back()
     },
   })
@@ -221,8 +245,12 @@ export function ModernShell({
           ) : null}
           <WidgetGroupedList
             groups={dashboard.groups}
+            combineAccounts={layoutActions.combineAccounts}
+            showAccountIdentity={showAccountIdentity}
             compact={compact}
             displayMode={dashboard.displayMode}
+            onToggleDisplayMode={() => appContentProps.onDisplayModeChange(dashboard.displayMode === "used" ? "left" : "used")}
+            onToggleResetMode={appContentProps.onResetTimerDisplayModeToggle}
             nowMs={nowMs}
             onRefreshPlugin={appContentProps.onRetryPlugin}
             onFocusProvider={layoutActions.setTrayFocusProvider}
@@ -249,7 +277,6 @@ export function ModernShell({
             const pluginId = group?.accounts.find((account) => account.enabled)?.id ?? id
             push({ id: "provider", pluginId })
           }}
-          onOpenSettings={openSettings}
         />
       )
       break
@@ -257,16 +284,27 @@ export function ModernShell({
       const { pluginId } = screen
       const metrics = providerMetrics(pluginId)
       const group = customizeGroups.find((item) => item.accounts.some((account) => account.id === pluginId))
+      const accountFamily = group?.family === "Codex" ? "codex" : group?.family === "Claude" ? "claude" : null
       const trayVisible = !(layoutActions.hiddenTrayProviderIds ?? []).includes(pluginId)
       title = group?.family ?? group?.name ?? "Provider"
       onReset = () => customize.resetProvider(pluginId)
       content = (
-        <div className="space-y-[14px]">
+        <div className={compact ? "space-y-[14px]" : "space-y-[22px]"}>
           {group?.family ? (
             <CustomizeAccountControls accounts={group.accounts} current={pluginId} family={group.family}
               showIdentity={showAccountIdentity}
               onSelect={(id) => setStack((previous) => [...previous.slice(0, -1), { id: "provider", pluginId: id }])}
               onToggle={(enabled) => customize.setEnabled([pluginId], enabled)} />
+          ) : null}
+          {accountFamily && group && group.accounts.length > 1 ? (
+            <GroupCard className="flex items-center justify-between gap-2 px-3 py-2 text-[13px]">
+              <span>Combine Accounts on Dashboard</span>
+              <MacSwitch
+                checked={layoutActions.combineAccounts?.[accountFamily] ?? true}
+                label="Combine Accounts on Dashboard"
+                onCheckedChange={(combined) => layoutActions.setCombineAccounts(accountFamily, combined)}
+              />
+            </GroupCard>
           ) : null}
           <div>
             <SectionHeader>System Tray</SectionHeader>
@@ -297,6 +335,10 @@ export function ModernShell({
     }
     case "settings":
       title = "Settings"
+      content = <SettingsIndex compact={compact} onSelect={(section) => push({ id: "settings-section", section })} />
+      break
+    case "settings-section":
+      title = SETTINGS_SECTIONS[screen.section].title
       content = (
         <div className="mac-settings">
           <AppContent
@@ -305,15 +347,26 @@ export function ModernShell({
             settingsPlugins={settingsPlugins}
             selectedPlugin={null}
             viewOverride="settings"
+            modernSettingsSection={screen.section}
           />
         </div>
       )
       break
     case "history":
-      title = "Usage History"
       content = (
-        <UsageHistoryView nowMs={nowMs} onOpenSettings={openSettings} />
+        <UsageHistoryView
+          nowMs={nowMs}
+          compact={compact}
+          getProviderIcon={(id) => getProviderInstanceMeta(id, pluginSettings, pluginsMeta)?.iconUrl}
+          onOpenSettings={() => {
+            openSettings()
+            push({ id: "settings-section", section: "privacy" })
+          }}
+        />
       )
+      break
+    case "speed":
+      content = <GenerationSpeedView period={speedPeriod} onPeriodChange={setSpeedPeriod} refreshRequest={speedRefresh} />
       break
   }
 
@@ -328,15 +381,21 @@ export function ModernShell({
         data-panel-style={themeMode === "glass" ? undefined : modernAppearance.panelStyle}
         data-shadow-color={modernAppearance.shadowColor}
       >
-        {screen.id !== "dashboard" ? (
+        {isReport ? (
+          <ReportNav active={screen.id} onSelect={selectReport}
+            onCustomize={() => push({ id: "customize" })} onSettings={openSettings} />
+        ) : (
           <NavBar title={title} onBack={back} onReset={onReset}
             resetControl={screen.id === "customize" ? <ResetCustomizationButton onReset={customize.resetAll} /> : undefined} />
-        ) : null}
+        )}
         <div data-panel-scroll className="min-h-0 flex-1 overflow-y-auto scrollbar-none">
           <div
             ref={contentRef}
-            key={screen.id === "provider" ? `provider:${screen.pluginId}` : screen.id}
-            className={cn("motion-view px-[14px] pb-[14px]", compact ? "pt-[10px]" : "pt-[14px]")}
+            key={screenKey}
+            className={cn(
+              "motion-view px-[14px] pb-[14px]",
+              screen.id === "speed" ? "pt-[10px]" : isReport ? compact ? "pt-[10px]" : "pt-[14px]" : "pt-3",
+            )}
           >
             {content}
           </div>
@@ -352,10 +411,8 @@ export function ModernShell({
           showAbout={showAbout}
           onShowAbout={() => setShowAbout(true)}
           onCloseAbout={() => setShowAbout(false)}
+          showStatus={screen.id === "dashboard" || screen.id === "history"}
           showOptions={screen.id === "dashboard"}
-          onOpenCustomize={() => push({ id: "customize" })}
-          onOpenHistory={() => push({ id: "history" })}
-          onOpenSettings={openSettings}
           onQuit={() => {
             if (isTauri()) invoke("quit_app").catch(console.error)
           }}
