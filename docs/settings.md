@@ -93,13 +93,13 @@ The **Command Line** section manages the terminal helper. **Advanced** contains 
 | Log Level | Error / Warning / Info / Debug | How much detail the app writes to its log file. Defaults to Info and persists across launches; raise to Debug while reproducing a problem. Applies immediately. |
 | Copy Log Path | button | Copies the log file path (`~/Library/Logs/QuotaBar/QuotaBar.log`) to the clipboard. |
 | Reveal in Finder | button | Opens a Finder window with the log file selected. |
-| Reset All Settings… | button | Restores every setting to its default, behind a confirmation alert. |
+| Reset All Settings… | button | Restores default settings and customization after confirmation. |
 
 See [Logging](development/logging.md) for the full behavior: subsystem tags, the file size cap, and the guarantee that secrets are never written.
 
-**Reset All Settings…** restores every setting on this screen to its default — appearance, menu bar and snooze preferences, usage and spend display, notifications, privacy, log level, the global shortcut (cleared), Launch at Login (turned off), iCloud sync (turned off) — and also resets all customization, exactly like Customize's Reset All: default layout, order, and menu-bar stars, with Claude, Codex, Cursor, Freebuff, and registered Codex accounts on. Other providers stay off until you enable them in Customize. The reset cannot be undone.
+**Reset All Settings…** restores default settings and customization. It clears the global shortcut, turns off Launch at Login and iCloud Sync, and restores metric placement, order, and menu bar stars. Claude, Codex, Grok Build, Freebuff, and registered Codex accounts turn on. Other providers turn off. The reset cannot be undone.
 
-Not touched: provider logins and API keys, registered Codex home paths, cached usage data, and your extra-analytics choice. Registered Codex accounts remain available after the reset; removing one requires its explicit account action, and its Codex credentials and session history are never deleted by QuotaBar. Turning iCloud sync off as part of the reset works exactly like flipping its toggle off: this Mac's synced history is removed from the shared iCloud data, and your other Macs keep their own.
+The reset keeps your analytics choice, credentials, registered Codex home paths, and cached usage. Turning off iCloud Sync removes this Mac's synced history from shared iCloud data. Other Macs keep their own history.
 
 ## Updates
 
@@ -111,7 +111,7 @@ The app version shows in the popover footer.
 
 Your settings normally carry across updates — layout, stars, preferences, and the menu-bar shortcut stay put. When an update changes how a setting is stored, the app upgrades it in place on launch, stepping through any in-between versions if you skipped a few. (Earlier betas wiped all settings on every update; that no longer happens.)
 
-Optional providers now require a manual toggle in Customize; updates never turn them on just because a local login exists. This release keeps recorded Customize choices and enabled provider cards that can be identified from saved account records, leaves currently enabled core defaults on, and turns off optional cards older versions enabled only through credential detection. Freebuff stays on when it was already enabled; a new default turns it on only when saved provider history shows it was unseen and not explicitly disabled. When older settings leave an optional provider's choice ambiguous, it stays off unless a Customize choice was recorded. New installs start with Claude, Codex, Cursor, and Freebuff on. See [Which Providers Are On](provider-enablement.md).
+Optional providers now require a manual toggle in Customize; updates never turn them on just because a local login exists. This release keeps recorded Customize choices and enabled provider cards that can be identified from saved account records, leaves currently enabled core defaults on, and turns off optional cards older versions enabled only through credential detection. Freebuff stays on when it was already enabled; a new default turns it on only when saved provider history shows it was unseen and not explicitly disabled. When older settings leave an optional provider's choice ambiguous, it stays off unless a Customize choice was recorded. New installs start with Claude, Codex, Grok Build, and Freebuff on. See [Which Providers Are On](provider-enablement.md).
 
 ## Windows
 

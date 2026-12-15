@@ -41,7 +41,7 @@ struct PopoverTopBar: View {
                     }
                     Button("Cancel", role: .cancel) {}
                 } message: {
-                    Text("Turns on Claude, Codex, Cursor, Freebuff, and registered Codex accounts, turns other providers off, and resets every provider's metrics, order, and menu bar stars. Are you sure?")
+                    Text("Turns on Claude, Codex, Grok Build, Freebuff, and registered Codex accounts. Turns off other providers and restores default metrics, order, and menu bar stars.")
                 }
             }
         case .settings:

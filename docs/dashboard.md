@@ -8,7 +8,7 @@ The top bar switches between **Usage**, **History**, and **Speed**. Press **⌘1
 
 ## First launch
 
-A fresh install starts with Claude, Codex, Cursor, Freebuff, and any registered Codex account cards on. Other providers stay off until you enable them in **Customize**. Opening Customize checks for supported local setups and marks matching rows, but discovery never chooses or enables provider cards. A one-time card at the top of the dashboard points to **Customize** and stays until you close it with its ✕ button.
+A fresh install starts with Claude, Codex, Grok Build, Freebuff, and any registered Codex account cards on. Other providers stay off until you enable them in **Customize**. Opening Customize checks for supported local setups and marks matching rows, but discovery never chooses or enables provider cards. A one-time card at the top of the dashboard points to **Customize** and stays until you close it with its ✕ button.
 
 Providers added by future updates also start off. Updates preserve your saved provider choices, and a provider never turns on just because its CLI or app is installed. See [Which Providers Are On](provider-enablement.md) for the full lifecycle.
 
@@ -138,7 +138,7 @@ Select **Customize** in the top bar or press **Return** from Usage. Open **Menu 
 
 **Enabled Providers** lists the providers on your dashboard and **Available Providers** lists the rest. Turn a provider off to hide its dashboard and menu bar metrics while keeping its setup. Drag enabled providers by their grip to reorder them, or use **Move Up** and **Move Down** in the row’s context menu. Open a provider to edit its details.
 
-Claude sources and Codex accounts share a row that reports how many are enabled. Open the row and select an account or source to change its settings. Use the row’s context menu to enable or disable the whole group. Dragging a grouped row moves the whole family. A fresh install starts with Claude, Codex, Cursor, Freebuff, and any registered Codex account cards on.
+Claude sources and Codex accounts share a row that reports how many are enabled. Open the row and select an account or source to change its settings. Use the row’s context menu to enable or disable the whole group. Dragging a grouped row moves the whole family. A fresh install starts with Claude, Codex, Grok Build, Freebuff, and any registered Codex account cards on.
 
 In the provider detail, **Always Visible** metrics appear on the dashboard card and **On Demand** metrics appear behind its caret. If the only metrics available to the card are On Demand, the dashboard shows them directly. Use a metric’s switch to show it on the dashboard and its star to pin it to the menu bar. Drag a metric into the other section or use its context menu to move it. OpenRouter and Z.ai also have an **API Key** section for managing the provider’s key.
 
@@ -155,7 +155,7 @@ The default reset layout keeps each provider's core quota meters and Usage Trend
 
 Made a change you didn't mean to? Press **⌘Z** to undo — it works anywhere in the popover (the dashboard and Customize alike) and steps back through your recent customization changes one at a time: hiding or showing a metric, reordering metrics or whole providers, starring or unstarring, and moving a metric across the divider all undo. Each step restores the exact previous arrangement. Undo is per-session (it starts fresh after a relaunch), and resetting clears it.
 
-When QuotaBar ships a new default metric, existing layouts get it once. If you turn it off, it stays off. Optional metrics with an **On Demand** default start there the first time you enable them. Metric toggles and moves between Always Visible and On Demand stay in place after you quit and reopen the app. **Reset Metrics** asks for confirmation before restoring the selected provider or account’s default metrics, order, menu bar stars, and Always Visible or On Demand placement. **Reset All Customization** asks for confirmation before restoring every provider’s defaults, the default provider order, menu bar stars, and the default enabled set (Claude, Codex, Cursor, Freebuff, and registered Codex accounts).
+When QuotaBar ships a new default metric, existing layouts get it once. If you turn it off, it stays off. Optional metrics with an **On Demand** default start there the first time you enable them. Metric toggles and moves between Always Visible and On Demand stay in place after you quit and reopen the app. **Reset Metrics** asks for confirmation before restoring the selected provider or account’s default metrics, order, menu bar stars, and Always Visible or On Demand placement. **Reset All Customization** asks for confirmation before restoring every provider’s defaults, the default provider order, menu bar stars, and the default enabled set (Claude, Codex, Grok Build, Freebuff, and registered Codex accounts).
 
 ## Keyboard
 
