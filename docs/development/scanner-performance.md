@@ -66,11 +66,31 @@ Pricing changes should invalidate derived spend without reopening an unchanged t
 verified measurements are available. Cache recovery and storage migrations must preserve these
 distinctions for the app and CLI.
 
-Freebuff hosted history needs an exact per-run store to remove the current count and file-size
-ceilings. A pilot should preserve each run's original time, receipt and retry state and avoid
-rewriting complete history on each fetch. It also needs a consistent paged read, exact
-account-scoped deduplication with Desktop copies, and a write fence issued before fetching so a
-late result cannot overwrite a newer one. Keep the last-good cache until migration is verified.
+Freebuff hosted history is stored per run in an app-owned SQLite store
+(`FreebuffHostedReceiptStore`), replacing the JSON cache whose 10,000-run and 8 MiB ceilings
+froze every later pass once crossed. Each run's original time, receipt and retry state are kept
+exactly — no compaction or folding of older runs — and each finished chat is persisted as soon as
+it is read, so history is never rewritten wholesale on a fetch. Receipts are keyed by
+(account, run), which keeps exact account-scoped deduplication with Desktop copies (including
+the placeholder local-wins rule) unchanged from the JSON cache. A monotonic scan generation is
+allocated before any network fetch and stamps every write, so a stale overlapping pass cannot
+overwrite or delete a newer pass's copy of the same run, while disjoint runs commute. Excluding
+or expiring a run deletes its row, so fencing the row alone would let a late stale pass resurrect
+it; exclusions and prunes therefore leave a durable per-account tombstone at their generation,
+and a write only lands when no newer tombstone exists for that run. Tombstones are collected once
+they fall more than 1,000 generations behind the newest allocation (the generation-ledger
+horizon), which bounds the table to recent exclusions and prunes. Reads are keyset-paged (500 rows
+at a time) so no single query materializes the whole history, and each page is a separate
+connection, so receipt paging is bracketed by a per-account revision that every `fb_runs` write
+transaction bumps in the same commit: a mismatch discards the torn snapshot and retries, up to four
+attempts, after which the read fails as temporarily unavailable rather than publishing rows mixed
+across commits; the provider merge retains the previous complete history. Previous-run lookups for
+a changed chat are one indexed query per 500 candidate runs, not one store open per run. The legacy
+JSON cache migrates into the store once, in a single transaction, and stays on disk as the
+last-good fallback when the store cannot be opened; a failed migration leaves the JSON untouched
+and the next pass refetches. The remaining bound is downstream, not storage: a refresh still
+returns every receipt to the Desktop fold, so folding memory grows with retained history even
+though the store itself has no count or size ceiling (expiry is still the ten-year window).
 
 ## Verification
 

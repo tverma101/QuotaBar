@@ -20,10 +20,22 @@ login. QuotaBar checks that match locally. A missing login or incomplete receipt
 displayed usage a lower bound. Usage estimates apply public API prices to measured tokens;
 Freebuff's actual allowance and charges use Freebucks.
 
-Opted-in hosted history shares the local history window of up to ten years and is subject
-to the receipt cache limits. Only new or changed chats are read, a few at a time, and a chat that
-can't be read doesn't hold back the others. Incomplete receipts are retried after five minutes at
+Opted-in hosted history shares the local history window of up to ten years. Saved receipts live
+in an app-owned SQLite store next to the older JSON cache file: the first launch after upgrading
+moves the JSON receipts into the store in one step and keeps the JSON file as a fallback if the
+store ever cannot be opened. Each finished chat is saved as soon as it is read, so a failure
+partway through a refresh never loses the runs already measured, and there is no fixed limit on
+how many runs can be kept. A run a newer refresh excludes or lets expire stays removed even if an
+older refresh finishes late. Saved receipts are read in bounded pages with a consistency check;
+if another refresh keeps saving through every retry, QuotaBar keeps the previous complete totals
+instead of mixing rows from different moments. Only new or changed chats are read, a few at a
+time, and a chat that can't be read doesn't hold back the others. Incomplete receipts are retried
+after five minutes at
 first, then less often as the run ages, down to once a week.
+
+One honest limit remains: a refresh still loads every saved receipt into memory to build the
+totals, so a very long history costs memory while it folds even though storage itself is
+unbounded within the ten-year window.
 
 Runs in a cloud box leave no files on your Mac. When hosted history is on, the routine quota check
 also notices an active session or new spend, and QuotaBar reads the new receipts at most every
