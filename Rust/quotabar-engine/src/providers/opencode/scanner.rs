@@ -866,17 +866,23 @@ fn fold_claude(
             return Err(ScanError::Incomplete("Claude sessions".into()));
         };
         for entry in entries {
-            let Some(model) = entry.model.as_deref() else {
+            let Some(raw_model) = entry.model.as_deref() else {
                 continue;
             };
-            let provider = if crate::providers::claude::is_opencode_go_gateway_model(model) {
+            // Strip the gateway prefix like the Codex/router folds: the calibrated-rate
+            // lookup and model attribution key on the bare model native rows record.
+            let (model, burns_go) = gateway_model(raw_model.trim());
+            if model.is_empty() {
+                continue;
+            }
+            let provider = if burns_go {
                 GO_PROVIDER_ID
             } else {
                 HOSTED_PROVIDER_IDS[1]
             };
             state.add_gateway(
                 entry.timestamp,
-                model,
+                &model,
                 provider,
                 entry.tokens.clone(),
                 entry.cost_usd,
@@ -1497,6 +1503,105 @@ mod tests {
         assert!(Arc::ptr_eq(&rows[0].provider, &rows[1].provider));
         assert_ne!(rows[0].day, rows[2].day);
         assert_ne!(rows[0].provider, rows[2].provider);
+    }
+
+    #[test]
+    fn claude_gateway_fold_prices_and_attributes_by_bare_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("claude");
+        let projects = root.join("projects");
+        std::fs::create_dir_all(&projects).unwrap();
+        let line = |id: &str, stamp: &str, model: &str, input: i64, output: i64, cache_read: i64| {
+            serde_json::json!({
+                "type": "assistant",
+                "timestamp": stamp,
+                "message": {
+                    "id": id,
+                    "model": model,
+                    "usage": {
+                        "input_tokens": input,
+                        "output_tokens": output,
+                        "cache_read_input_tokens": cache_read
+                    }
+                }
+            })
+            .to_string()
+        };
+        // Go + Zen gateway turns, plus an empty-bare-model turn that must be skipped.
+        let fixture = [
+            line(
+                "go-1",
+                "2026-12-09T21:00:00Z",
+                "anthropic/opencode_go/deepseek-v4-flash",
+                1_000,
+                200,
+                8_000,
+            ),
+            line(
+                "zen-1",
+                "2026-12-09T20:00:00Z",
+                "anthropic/opencode/gpt-5.5",
+                300,
+                100,
+                0,
+            ),
+            line(
+                "empty-1",
+                "2026-12-09T19:00:00Z",
+                "anthropic/opencode_go/",
+                999,
+                999,
+                0,
+            ),
+        ]
+        .join("\n");
+        std::fs::write(projects.join("log.jsonl"), format!("{fixture}\n")).unwrap();
+
+        let mut sources = FoldSources::default();
+        sources.claude_roots = vec![root];
+        let mut state = fold_state(Arc::new(ModelPricing::default()));
+        // Calibrated rates keyed by bare model, as the native database rows record them.
+        state
+            .rates
+            .insert(("deepseek-v4-flash".into(), GO_PROVIDER_ID.into()), 0.001);
+        state.rates.insert(
+            ("gpt-5.5".into(), HOSTED_PROVIDER_IDS[1].into()),
+            0.01,
+        );
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-09T22:00:00Z")
+            .unwrap()
+            .timestamp() as f64;
+        fold_claude(&mut state, &sources, now, &CancelToken::new()).unwrap();
+
+        let scan = state.accumulator.build();
+        let total_tokens: i64 = scan.series.daily.iter().map(|day| day.total_tokens).sum();
+        let total_cost: f64 = scan
+            .series
+            .daily
+            .iter()
+            .map(|day| day.cost_usd.unwrap_or(0.0))
+            .sum();
+        assert_eq!(total_tokens, 9_200 + 400, "empty bare model contributes nothing");
+        assert!(
+            (total_cost - (0.001 * 9_200.0 + 0.01 * 400.0)).abs() < 1e-6,
+            "gateway turns priced at the calibrated bare-model rates, got {total_cost}"
+        );
+        let attributed: Vec<&str> = scan
+            .model_usage
+            .as_ref()
+            .expect("model attribution")
+            .daily
+            .iter()
+            .flat_map(|day| day.models.iter().map(|model| model.model.as_str()))
+            .collect();
+        assert!(attributed.contains(&"deepseek-v4-flash"), "{attributed:?}");
+        assert!(attributed.contains(&"gpt-5.5"), "{attributed:?}");
+        assert!(
+            !attributed.iter().any(|model| model.starts_with("anthropic/")),
+            "no gateway slug leaks into model attribution: {attributed:?}"
+        );
+        assert_eq!(state.go_costs.len(), 1, "only the Go turn burns Go quota");
+        assert!((state.go_costs[0].1 - 9.2).abs() < 1e-6);
     }
 
     #[test]
