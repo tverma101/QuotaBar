@@ -155,10 +155,10 @@ final class UsageTrendTests: XCTestCase {
             now: now, combined: false
         )
 
-        guard case .chart(_, _, let note) = rendered.line(label: "Usage Trend") else {
+        guard case .chart(_, _, let chartNote) = rendered.line(label: "Usage Trend") else {
             return XCTFail("expected a usage trend")
         }
-        let note = try XCTUnwrap(note)
+        let note = try XCTUnwrap(chartNote)
         XCTAssertEqual(note, "Freebuff Desktop and saved receipts · Some days are incomplete")
         XCTAssertFalse(note.contains("Hermes"), "a Freebuff trend must not blame a Hermes session")
         XCTAssertFalse(note.contains(". ·"), "the source note must not end with a period before the separator")
