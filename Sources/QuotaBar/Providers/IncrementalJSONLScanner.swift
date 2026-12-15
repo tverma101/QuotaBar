@@ -577,20 +577,8 @@ actor IncrementalJSONLScanner<Item: Codable & Sendable> {
         }
         trimResidentIdentities(protecting: cacheIdentity)
 
-        // Publishes the post-drain cache on *every* exit path, and unloads anything the visit loop
-        // below did not reach.
-        //
-        // This is a correctness fix, not a precaution. `caches[cacheIdentity]` was already assigned
-        // the fully-hydrated `nextCache` above, so a cancellation between that publish and the end
-        // of the visit loop used to `return false` with every file's items still resident — stranding
-        // the whole window in the actor until the next *successful* scan. Cancellation is routine
-        // here, not exotic: `WidgetDataStore` wraps provider refreshes in a 120 s
-        // `ProviderRefreshDeadline`, and the loop re-checks `Task.isCancelled` once per file, so any
-        // large corpus that runs long hit this. Unvisited items are simply re-hydrated on demand by
-        // the next scan, so dropping them costs one re-read, not correctness.
-        // Visit files in `files` order. Persisted records hydrate just ahead of their visit in
-        // bounded chunks — one shared-lock pass per chunk — so a warm scan keeps a window of
-        // items live rather than decoding the whole window's items up front.
+        // Hydrate just ahead of each visit in bounded chunks. On exit, publish resolved records
+        // alongside their updated unloaded-path state, and release rows for nonresident scans.
         let pendingHydration = plan.pendingHydration
         let pendingHydrationSet = Set(pendingHydration.lazy.map(\.path))
         var nextHydrationIndex = 0
@@ -600,7 +588,7 @@ actor IncrementalJSONLScanner<Item: Codable & Sendable> {
         /// — so the exit path can tell a leftover stub from a legitimately empty record.
         var resolvedHydration: Set<String> = []
         defer {
-            if !retainItems || !appendedDuringRead.isEmpty {
+            if !retainItems || !appendedDuringRead.isEmpty || !resolvedHydration.isEmpty {
                 for path in appendedDuringRead {
                     nextCache.removeValue(forKey: path)
                 }
