@@ -1989,3 +1989,62 @@ extension LayoutStoreTests {
         XCTAssertEqual(store.dormantSpendCapableProviders.map(\.id), ["claude"])
     }
 }
+
+// MARK: - Seeding newly shipped optional metrics
+
+extension LayoutStoreTests {
+    /// An existing layout already has a saved expand-on-enable queue from the previous version. When an
+    /// update ships a brand-new optional metric whose default placement is On Demand, that metric was
+    /// never offered to the saved queue, so the queue-wins rule alone left it out forever: it showed in
+    /// Always Visible in Customize and entered above the fold when first enabled, instead of starting
+    /// below the caret like every other optional metric. The seeded marker records which
+    /// default-expanded ids were already offered, so only genuinely new ids join — a consumed entry
+    /// (dragged above the divider while still disabled) must not be resurrected, which the existing
+    /// consumed-default test above already pins.
+    func testNewOptionalDefaultExpandedMetricIsSeededOnceForExistingLayout() {
+        let defaults = makeDefaults("SeedNewOptionalExpandOnEnable")
+        saveStored([PlacedWidget(descriptorID: "cursor.usage")], forKey: "layout", in: defaults)
+
+        let previousVersion: () -> LayoutStore = {
+            LayoutStore(
+                registry: .mock,
+                defaults: defaults,
+                storageKey: "layout",
+                defaultMetricIDs: ["cursor.usage"],
+                migrationBaselineMetricIDs: ["cursor.usage"],
+                defaultExpandedMetricIDs: ["cursor.requests"]
+            )
+        }
+        // Previous version launches once, saving its queue and offered marker.
+        _ = previousVersion()
+
+        // The update ships cursor.credits as a new optional On Demand metric.
+        let upgradedVersion: () -> LayoutStore = {
+            LayoutStore(
+                registry: .mock,
+                defaults: defaults,
+                storageKey: "layout",
+                defaultMetricIDs: ["cursor.usage"],
+                migrationBaselineMetricIDs: ["cursor.usage"],
+                defaultExpandedMetricIDs: ["cursor.requests", "cursor.credits"]
+            )
+        }
+        let upgraded = upgradedVersion()
+        XCTAssertTrue(
+            upgraded.defaultExpandedOnEnableIDs.contains("cursor.credits"),
+            "a newly shipped optional metric joins the queue once"
+        )
+        XCTAssertTrue(upgraded.defaultExpandedOnEnableIDs.contains("cursor.requests"))
+
+        upgraded.setMetricEnabled("cursor.credits", true)
+        XCTAssertTrue(
+            upgraded.expandedMetricIDs.contains("cursor.credits"),
+            "the new optional metric enters below the caret when first enabled"
+        )
+
+        // Seeding is once-only: after enabling, the queue entry is consumed and stays consumed.
+        let reloaded = upgradedVersion()
+        XCTAssertFalse(reloaded.defaultExpandedOnEnableIDs.contains("cursor.credits"))
+        XCTAssertTrue(reloaded.expandedMetricIDs.contains("cursor.credits"))
+    }
+}

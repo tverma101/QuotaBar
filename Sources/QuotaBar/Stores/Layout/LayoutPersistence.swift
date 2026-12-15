@@ -27,6 +27,7 @@ final class LayoutPersistence {
     func loadSeededDefaults() -> [String]? { decode([String].self, forKey: keys.seededDefaults) }
     func loadSeededAccountPins() -> [String]? { decode([String].self, forKey: keys.seededAccountPins) }
     func loadSeededDefaultPins() -> [String]? { decode([String].self, forKey: keys.seededDefaultPins) }
+    func loadSeededExpandOnEnable() -> [String]? { decode([String].self, forKey: keys.seededExpandOnEnable) }
 
     func loadPins() -> [String]? { defaults.stringArray(forKey: keys.pins) }
     func loadExpandedMetrics() -> [String]? { defaults.stringArray(forKey: keys.expandedMetrics) }
@@ -61,6 +62,9 @@ final class LayoutPersistence {
     }
     func saveSeededDefaultPins(_ value: Set<String>) {
         encode(Array(value).sorted(), forKey: keys.seededDefaultPins)
+    }
+    func saveSeededExpandOnEnable(_ value: Set<String>) {
+        encode(Array(value).sorted(), forKey: keys.seededExpandOnEnable)
     }
 
     func savePins(_ value: Set<String>) { defaults.set(Array(value), forKey: keys.pins) }
@@ -114,6 +118,7 @@ final class LayoutPersistence {
         let seededDefaults: String
         let seededAccountPins: String
         let seededDefaultPins: String
+        let seededExpandOnEnable: String
         let pins: String
         let expandedMetrics: String
         let expandOnEnable: String
@@ -132,6 +137,7 @@ final class LayoutPersistence {
             seededDefaults = "\(storageKey).seededDefaults"
             seededAccountPins = "\(storageKey).seededAccountPins"
             seededDefaultPins = "\(storageKey).seededDefaultPins"
+            seededExpandOnEnable = "\(storageKey).seededExpandOnEnable"
             pins = "\(storageKey).menuBarPins"
             expandedMetrics = "\(storageKey).expandedMetrics"
             expandOnEnable = "\(storageKey).expandOnEnable"
