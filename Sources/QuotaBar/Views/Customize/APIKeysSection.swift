@@ -28,7 +28,10 @@ struct APIKeysSection: View {
     @State private var revealedKey: String?
     @State private var actionError: String?
 
-    private static let inputPlaceholder = "sk-or-v1-…"
+    // OpenRouter keys carry the `sk-or-` prefix; Z.ai keys don't, so only OpenRouter gets the format hint.
+    private var inputPlaceholder: String {
+        provider.provider.id == "openrouter" ? "sk-or-v1-…" : "API key…"
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: density.headerToCardSpacing) {
@@ -149,7 +152,7 @@ struct APIKeysSection: View {
         if editable {
             APIKeyField(
                 text: $input,
-                placeholder: Self.inputPlaceholder,
+                placeholder: inputPlaceholder,
                 readOnly: false,
                 displayText: "",
                 reveal: revealInput,
@@ -293,7 +296,7 @@ private struct APIKeyField: View {
     var body: some View {
         HStack(spacing: 4) {
             if let onClear {
-                fieldIcon("xmark.circle.fill", action: onClear, label: "Clear")
+                fieldIcon("xmark.circle.fill", action: onClear, label: "Clear Saved API Key")
             }
             Group {
                 if readOnly {
@@ -306,7 +309,7 @@ private struct APIKeyField: View {
                 }
             }
             .textFieldStyle(.roundedBorder)
-            fieldIcon(reveal ? "eye.slash" : "eye", action: onReveal, label: reveal ? "Hide" : "Show")
+            fieldIcon(reveal ? "eye.slash" : "eye", action: onReveal, label: reveal ? "Hide API Key" : "Show API Key")
         }
     }
 

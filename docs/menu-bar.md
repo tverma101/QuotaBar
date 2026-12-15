@@ -62,7 +62,7 @@ Detection rides the system's own "an app is capturing the screen" signal — the
 
 ## Snoozing low-usage or exhausted subscriptions
 
-Settings → Menu Bar Metrics → **Snooze Low Usage** (off by default) lets you temporarily hide menu bar icons for subscriptions that are out of usage or below a chosen threshold (0%, 5%, 10%, 15%, or 20% remaining). When a subscription’s quota resets or recovers, its menu bar icon and values automatically reappear. Open **Menu Bar → Snooze Options** in a provider’s Customize detail to choose whether it snoozes, or to snooze it by hand until its next reset.
+Settings → Menu Bar Metrics → **Snooze Low Usage** (off by default) lets you temporarily hide menu bar icons for subscriptions that are out of usage or at or below a chosen threshold (0%, 5%, 10%, 15%, or 20% remaining). When a subscription’s quota resets or recovers, its menu bar icon and values automatically reappear. Open **Menu Bar → Snooze Options** in a provider’s Customize detail to choose whether it snoozes, or to snooze it by hand until its next reset.
 
 ## What the strip shows
 

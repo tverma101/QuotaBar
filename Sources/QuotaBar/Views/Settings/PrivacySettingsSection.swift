@@ -16,8 +16,9 @@ struct PrivacySettingsSection: View {
                 get: { container.telemetry.isEnabled },
                 set: { container.telemetry.setEnabled($0) }
             ))
-            // Daily activity and crash reports are always on; the toggle only gates extra analytics.
-            SettingsCaption("Helps make QuotaBar better. A daily anonymous active ping and crash reports are always sent. This shares extra anonymous usage analytics — provider refreshes and error types. No account details, credentials, or usage values are sent.")
+            // The toggle gates only the extra analytics. A daily activity ping rides only on a
+            // maintainer-configured token (stock builds send nothing), and crash reports never send.
+            SettingsCaption("Helps make QuotaBar better. This shares extra anonymous usage analytics — provider refreshes and error types. No account details, credentials, or usage values are sent. As shipped, nothing is sent because no analytics token is configured; in a build with one configured, a daily anonymous active ping is always sent. Crash reports are never sent.")
         }
     }
 }

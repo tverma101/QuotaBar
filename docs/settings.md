@@ -33,7 +33,7 @@ Open this page from Settings, Customize, or QuotaBar’s right-click menu. Every
 | Hide All Codex Accounts | Off / On | Hides usage from every Codex account while preserving each account’s visibility choice. |
 | Icon Style | Text / Bars | How starred metrics render in the menu bar. See [Menu bar](menu-bar.md). |
 | Snooze Low Usage | Off / On | Off by default. When on, temporarily hides menu bar icons and pinned metrics for subscriptions that are out of usage or below the threshold until their quota resets. |
-| Threshold | 0% (Out of Usage) / Below 5% / Below 10% / Below 15% / Below 20% | The quota threshold at or below which an eligible subscription's menu bar icon is snoozed. Defaults to 0% (Out of Usage). |
+| Threshold | 0% (Out of Usage) / At or Below 5% / At or Below 10% / At or Below 15% / At or Below 20% | The quota threshold at or below which an eligible subscription's menu bar icon is snoozed. Defaults to 0% (Out of Usage). |
 
 To choose which providers use the snooze threshold, open **Customize → Provider → Menu Bar → Snooze Options**.
 
@@ -74,7 +74,7 @@ All three alerts default off. The first time you turn one on, QuotaBar asks for 
 |---|---|---|
 | Hide From Screen Share | On / Off | Off (default). On replaces the menu bar strip with the QuotaBar icon and wordmark while your screen is being shared or recorded, and restores your starred metrics the moment the capture ends. See [Menu bar](menu-bar.md#hiding-usage-while-screen-sharing). |
 | Hide Account Names | On / Off | On (default). Masks account names across the dashboard, history, Total Spend legend, shared screenshots, and popover menus. Click an interactive mask to reveal or re-hide a name for this view. |
-| Share Anonymous Analytics | On / Off | On (default) shares extra anonymous usage analytics — provider-refresh summaries and error categories. Off stops that extra sharing. Daily activity is always sent. See [Privacy & Usage Data](privacy.md) for exactly what is and isn't sent. |
+| Share Anonymous Analytics | On / Off | On (default) shares extra anonymous usage analytics — provider-refresh summaries and error categories. Off stops that extra sharing; a daily activity ping still runs in builds with an analytics token configured, and the standard build sends nothing. Crash reports are never sent. See [Privacy & Usage Data](privacy.md) for exactly what is and isn't sent. |
 
 ### iCloud Sync
 

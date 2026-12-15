@@ -88,7 +88,7 @@ struct HeaderView: View {
             if groups.isEmpty {
                 // No provider is showing anything to screenshot — grey the item out instead of offering
                 // an empty submenu.
-                Button("No Enabled Providers") {}
+                Button("No Providers Showing") {}
                     .disabled(true)
             } else {
                 ForEach(groups) { group in

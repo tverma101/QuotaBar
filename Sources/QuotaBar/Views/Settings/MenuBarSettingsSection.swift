@@ -24,7 +24,7 @@ struct SnoozeControls: View {
 
     var body: some View {
         SettingsToggleRow("Snooze Low Usage", isOn: $snooze.isEnabled)
-        SettingsCaption("Temporarily hide menu bar icons for subscriptions that are out of usage or below the threshold until they reset.")
+        SettingsCaption("Temporarily hide menu bar icons for subscriptions that are out of usage or at or below the threshold until they reset.")
         if snooze.isEnabled {
             SettingsDivider()
             SettingsRow("Threshold") {
