@@ -15,6 +15,10 @@ impl GenerationEvent {
     pub const UNKNOWN_MODEL: &'static str = "Unknown Antigravity Model";
 }
 
+/// Counters above this are corrupt, not usage: the same ceiling the ACP step decoder
+/// (`primary_acp_step_event`) and the Swift decoder enforce per generation.
+const MAXIMUM_TOKEN_COUNT: i64 = 1_000_000_000_000_000;
+
 enum WireValue<'a> {
     Varint(u64),
     Bytes(&'a [u8]),
@@ -217,6 +221,17 @@ fn varint_field(number: u32, bytes: &[u8]) -> Option<u64> {
     }
 }
 
+/// One usage counter, strictly: an absent field is zero, but a present counter with the wrong
+/// wire type, a duplicated counter, or a malformed message rejects the row rather than
+/// guessing a partial lane — the same policy `primary_acp_step_event` applies to step rows.
+fn token_lane(number: u32, usage: &[u8]) -> Option<u64> {
+    match unique_field(number, usage)? {
+        Some(WireValue::Varint(value)) => Some(value),
+        Some(WireValue::Bytes(_)) => None,
+        None => Some(0),
+    }
+}
+
 /// `gen_metadata.data` wraps its event in field 1: model 19, token counts 4, timestamp 9.
 /// An absent model stays visibly unpriced instead of silently borrowing another Gemini rate.
 pub(crate) fn generation_event_with_timestamp(
@@ -231,11 +246,23 @@ pub(crate) fn generation_event_with_timestamp(
         .unwrap_or(GenerationEvent::UNKNOWN_MODEL);
 
     let usage = bytes_field(4, wrapped)?;
-    let system_prompt = i64::try_from(varint_field(1, usage).unwrap_or(0)).ok()?;
-    let input = i64::try_from(varint_field(2, usage).unwrap_or(0)).ok()?;
-    let output = i64::try_from(varint_field(3, usage).unwrap_or(0)).ok()?;
-    let cache_read = i64::try_from(varint_field(5, usage).unwrap_or(0)).ok()?;
+    let system_prompt = i64::try_from(token_lane(1, usage)?).ok()?;
+    let input = i64::try_from(token_lane(2, usage)?).ok()?;
+    let output = i64::try_from(token_lane(3, usage)?).ok()?;
+    let cache_read = i64::try_from(token_lane(5, usage)?).ok()?;
+    if [system_prompt, input, output, cache_read]
+        .iter()
+        .any(|lane| *lane > MAXIMUM_TOKEN_COUNT)
+    {
+        return None;
+    }
     let billable_input = system_prompt.checked_add(input)?;
+    let total = billable_input
+        .checked_add(output)?
+        .checked_add(cache_read)?;
+    if total > MAXIMUM_TOKEN_COUNT {
+        return None;
+    }
     if billable_input == 0 && output == 0 && cache_read == 0 {
         return None;
     }
@@ -384,5 +411,67 @@ mod tests {
         assert!(generation_event_with_timestamp(&zero, || None).is_none());
         assert!(generation_event_with_timestamp(&[0xff], || None).is_none());
         assert!(generation_event_with_timestamp(&[], || None).is_none());
+    }
+
+    fn blob_with_usage(usage: &[u8]) -> Vec<u8> {
+        let wall = encode_varint_field(1, 1_700_000_000);
+        let timing = encode_bytes_field(4, &wall);
+        let mut wrapped = Vec::new();
+        wrapped.extend(encode_bytes_field(19, b"gemini-2.5-flash"));
+        wrapped.extend(encode_bytes_field(4, usage));
+        wrapped.extend(encode_bytes_field(9, &timing));
+        encode_bytes_field(1, &wrapped)
+    }
+
+    #[test]
+    fn generation_event_rejects_wrong_wire_type_and_duplicate_token_lanes() {
+        // A counter stored as bytes is corrupt, not a silent zero lane: counting the other
+        // lanes would fabricate a partial total.
+        let mut usage = Vec::new();
+        usage.extend(encode_varint_field(1, 10));
+        usage.extend(encode_bytes_field(2, b"oops"));
+        usage.extend(encode_varint_field(3, 7));
+        usage.extend(encode_varint_field(5, 3));
+        assert!(generation_event_with_timestamp(&blob_with_usage(&usage), || None).is_none());
+
+        let mut usage = Vec::new();
+        usage.extend(encode_varint_field(2, 5));
+        usage.extend(encode_varint_field(2, 9));
+        usage.extend(encode_varint_field(3, 7));
+        assert!(generation_event_with_timestamp(&blob_with_usage(&usage), || None).is_none());
+    }
+
+    #[test]
+    fn generation_event_rejects_token_counts_over_the_ceiling() {
+        let at_ceiling = encode_generation_blob(
+            "gemini-2.5-flash",
+            MAXIMUM_TOKEN_COUNT as u64,
+            0,
+            0,
+            0,
+            1_700_000_000,
+        );
+        let event = generation_event_with_timestamp(&at_ceiling, || None).expect("decode");
+        assert_eq!(event.input_tokens, MAXIMUM_TOKEN_COUNT);
+
+        // One lane over the ceiling, and lanes that only overflow in total, are both corrupt.
+        let over_lane = encode_generation_blob(
+            "gemini-2.5-flash",
+            MAXIMUM_TOKEN_COUNT as u64 + 1,
+            0,
+            0,
+            0,
+            1_700_000_000,
+        );
+        assert!(generation_event_with_timestamp(&over_lane, || None).is_none());
+        let over_total = encode_generation_blob(
+            "gemini-2.5-flash",
+            600_000_000_000_000,
+            600_000_000_000_000,
+            0,
+            0,
+            1_700_000_000,
+        );
+        assert!(generation_event_with_timestamp(&over_total, || None).is_none());
     }
 }

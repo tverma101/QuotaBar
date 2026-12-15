@@ -276,7 +276,7 @@ impl AntigravityScanner {
                 if cancel.is_cancelled() {
                     return None;
                 }
-                let (events, oversized) = match read_database(path, revision, cancel) {
+                let (events, incomplete) = match read_database(path, revision, cancel) {
                     Ok(result) => result,
                     Err(error) => {
                         qlog!(
@@ -287,14 +287,14 @@ impl AntigravityScanner {
                         return None;
                     }
                 };
-                if oversized {
+                if incomplete {
                     qlog!(
                         Warn,
                         host::plugin_tag("antigravity"),
-                        "some oversized generation records could not be accounted"
+                        "some generation records could not be accounted"
                     );
                 }
-                (events.into(), oversized, false)
+                (events.into(), incomplete, false)
             };
         // Do not cache a fold whose database changed while it was being read; the next pass retries.
         // A reused fold was keyed on the revision observed at discovery, so a later change is
@@ -439,6 +439,10 @@ struct StepIndex {
     by_identity: HashMap<StepIdentity, Option<i64>>,
     legacy_by_index: HashMap<i64, i64>,
     acp: Option<acp::AcpSteps>,
+    /// A steps row whose metadata was not a blob, or ACP rows that overflowed the supplement
+    /// budget. The timestamp index stays usable for the readable rows; the caller marks the
+    /// source incomplete instead of discarding the whole database.
+    malformed_rows: bool,
 }
 
 impl StepIndex {
@@ -461,6 +465,7 @@ impl StepIndex {
             by_identity: HashMap::new(),
             legacy_by_index: HashMap::new(),
             acp: include_acp.then(acp::AcpSteps::default),
+            malformed_rows: false,
         };
         let sql = format!(
             "SELECT idx, metadata FROM steps WHERE length(metadata) BETWEEN 1 AND {MAXIMUM_BLOB_BYTES} ORDER BY idx"
@@ -472,15 +477,29 @@ impl StepIndex {
                 return Ok(None);
             }
             let idx: i64 = row.get(0)?;
-            let blob = row
-                .get_ref(1)?
-                .as_blob()
-                .map_err(|_| rusqlite::Error::InvalidQuery)?;
+            let blob = match row.get_ref(1)? {
+                rusqlite::types::ValueRef::Blob(blob) => blob,
+                _ => {
+                    index.malformed_rows = true;
+                    continue;
+                }
+            };
             let Some((identity, timestamp)) = proto::step_identity_timestamp(blob) else {
                 continue;
             };
-            if let Some(acp) = index.acp.as_mut() {
-                acp.record(&identity, timestamp, blob)?;
+            if index.acp.is_some() {
+                // The supplement is auxiliary: overflowing its budget drops only the
+                // supplement, never the measured generation rows.
+                if index
+                    .acp
+                    .as_mut()
+                    .expect("checked above")
+                    .record(&identity, timestamp, blob)
+                    .is_err()
+                {
+                    index.acp = None;
+                    index.malformed_rows = true;
+                }
             }
             if identity.uuid.is_none() && identity.bot_id.is_none() {
                 index.legacy_by_index.insert(idx, timestamp);
@@ -519,11 +538,17 @@ fn read_database(
     let transaction = connection.unchecked_transaction()?;
     let mut steps = StepIndex::read(&transaction, revision.acp_steps, cancel)?;
     let mut acp = steps.as_mut().and_then(|index| index.acp.take());
+    // Row-level damage (a non-blob steps row, an exhausted ACP supplement budget, a generation
+    // row stored as text/a number, or an unprojectable oversized record) marks the fold
+    // incomplete so the caller prefers the last-good checkpoint, but the readable rows still
+    // count as a lower bound. Only generation rows whose identity cannot be attributed also
+    // suppress the ACP supplement, because a mirrored step cannot be proven disjoint from them.
+    let mut incomplete = steps.as_ref().is_some_and(|index| index.malformed_rows);
+    let mut suppress_acp_supplement = false;
     let sql = page_sql();
     let mut statement = transaction.prepare(&sql)?;
     let mut last_index: i64 = -1;
     let mut events = Vec::new();
-    let mut oversized = false;
     while !cancel.is_cancelled() {
         let mut rows = statement.query(params![last_index])?;
         let mut count = 0;
@@ -543,20 +568,27 @@ fn read_database(
                 rusqlite::types::ValueRef::Null => {
                     let byte_count: i64 = row.get(1)?;
                     if byte_count <= MAXIMUM_BLOB_BYTES {
-                        return Err(rusqlite::Error::InvalidQuery);
+                        incomplete = true;
+                        suppress_acp_supplement = true;
+                        continue;
                     }
                     projected =
                         match projection::read_projection(&transaction, idx, byte_count as usize) {
                             Ok(Some(blob)) => blob,
                             Ok(None) | Err(projection::ProjectionError::Invalid) => {
-                                oversized = true;
+                                incomplete = true;
+                                suppress_acp_supplement = true;
                                 continue;
                             }
                             Err(projection::ProjectionError::Sqlite(error)) => return Err(error),
                         };
                     projected.as_slice()
                 }
-                _ => return Err(rusqlite::Error::InvalidQuery),
+                _ => {
+                    incomplete = true;
+                    suppress_acp_supplement = true;
+                    continue;
+                }
             };
             if let Some(event) = proto::generation_event_with_timestamp(blob, || {
                 steps.as_ref()?.timestamp(idx, blob)
@@ -578,12 +610,12 @@ fn read_database(
             break;
         }
     }
-    if !oversized && !cancel.is_cancelled() {
+    if !suppress_acp_supplement && !cancel.is_cancelled() {
         if let Some(acp) = acp {
             events.extend(acp.into_events());
         }
     }
-    Ok((events, oversized))
+    Ok((events, incomplete))
 }
 
 fn accumulate(
@@ -602,13 +634,15 @@ fn accumulate(
     let Some(total) = total.filter(|&value| value > 0) else {
         return;
     };
-    let day = match zone.local_date(event.timestamp_seconds as f64) {
-        Some(date) => day_keys
-            .entry(date)
-            .or_insert_with(|| format_day(date))
-            .as_str(),
-        None => "0000-00-00",
+    // A timestamp with no calendar date is corrupt (measured records carry ordinary epoch
+    // seconds); exclude the row rather than inventing a year-zero bucket in the dated series.
+    let Some(date) = zone.local_date(event.timestamp_seconds as f64) else {
+        return;
     };
+    let day = day_keys
+        .entry(date)
+        .or_insert_with(|| format_day(date))
+        .as_str();
     let tokens = TokenBreakdown {
         input: event.input_tokens,
         cache_read: event.cache_read_tokens,
@@ -1459,5 +1493,218 @@ mod tests {
         );
         assert!(result.scan.is_none());
         assert!(!result.has_read_failures);
+    }
+
+    #[test]
+    fn non_blob_generation_rows_mark_source_incomplete_without_losing_siblings() {
+        AntigravityScanner::unload_caches();
+        let dir = TempDir::new().unwrap();
+        let conversations = dir.path().join(".gemini/antigravity/conversations");
+        fs::create_dir_all(&conversations).unwrap();
+        let database = conversations.join("session.db");
+        let checkpoint_path = dir.path().join("usage-accounting/antigravity.sqlite3");
+        let timestamp = 1_800_000_000u64;
+        let blob =
+            |tokens| proto::encode_generation_blob("gemini-2.5-flash", tokens, 0, 0, 0, timestamp);
+        seed(&database, &[(1, Some(blob(10))), (4, Some(blob(20)))]);
+        let writer = Connection::open(&database).unwrap();
+        writer
+            .execute(
+                "INSERT INTO gen_metadata VALUES (2, ?1)",
+                params!["garbage"],
+            )
+            .unwrap();
+        writer
+            .execute("INSERT INTO gen_metadata VALUES (3, 42)", [])
+            .unwrap();
+        let scan = || {
+            AntigravityScanner {
+                home: dir.path().to_path_buf(),
+                checkpoint_path: Some(checkpoint_path.clone()),
+            }
+            .scan(30, timestamp as f64 + 60.0, &pricing(), &CancelToken::new())
+        };
+
+        // One text row and one integer row must not discard the readable generations around
+        // them: the fresh rows count as a lower bound and the source is marked incomplete.
+        let damaged = scan();
+        assert!(damaged.has_read_failures);
+        assert_eq!(damaged.scan.unwrap().series.daily[0].total_tokens, 30);
+        let damaged_revision = DatabaseRevision::read(&database).unwrap();
+        assert!(
+            Checkpoint::open(checkpoint_path.clone())
+                .read(&database, damaged_revision)
+                .is_none(),
+            "an incomplete fold must not be checkpointed"
+        );
+
+        writer
+            .execute(
+                "UPDATE gen_metadata SET data = ?1 WHERE idx = 2",
+                params![blob(5)],
+            )
+            .unwrap();
+        writer
+            .execute(
+                "UPDATE gen_metadata SET data = ?1 WHERE idx = 3",
+                params![blob(7)],
+            )
+            .unwrap();
+        let repaired = scan();
+        assert!(!repaired.has_read_failures);
+        assert_eq!(repaired.scan.unwrap().series.daily[0].total_tokens, 42);
+        AntigravityScanner::unload_caches();
+    }
+
+    #[test]
+    fn non_blob_steps_row_marks_source_incomplete_without_losing_the_generation() {
+        AntigravityScanner::unload_caches();
+        let dir = TempDir::new().unwrap();
+        let conversations = dir.path().join(".gemini/antigravity/conversations");
+        fs::create_dir_all(&conversations).unwrap();
+        let database = conversations.join("session.db");
+        let timestamp = 1_800_000_000u64;
+        seed(
+            &database,
+            &[(
+                1,
+                Some(proto::encode_generation_blob(
+                    "gemini-2.5-flash",
+                    10,
+                    0,
+                    0,
+                    0,
+                    timestamp,
+                )),
+            )],
+        );
+        let writer = Connection::open(&database).unwrap();
+        seed_steps(
+            &writer,
+            &[(9, acp_step("bot-1", "uuid-1", 10, 5, timestamp))],
+        );
+        writer
+            .execute("INSERT INTO steps VALUES (10, ?1)", params!["garbage"])
+            .unwrap();
+        let scanner = AntigravityScanner::with_home(dir.path().to_path_buf());
+
+        // The generations carry embedded dates, so the malformed steps row is auxiliary
+        // damage: it marks the source incomplete instead of discarding the database.
+        let damaged = scanner.scan(30, timestamp as f64 + 60.0, &pricing(), &CancelToken::new());
+        assert!(damaged.has_read_failures);
+        assert_eq!(damaged.scan.unwrap().series.daily[0].total_tokens, 10);
+
+        writer
+            .execute("DELETE FROM steps WHERE idx = 10", [])
+            .unwrap();
+        let repaired = scanner.scan(30, timestamp as f64 + 60.0, &pricing(), &CancelToken::new());
+        assert!(!repaired.has_read_failures);
+        assert_eq!(repaired.scan.unwrap().series.daily[0].total_tokens, 10);
+        AntigravityScanner::unload_caches();
+    }
+
+    #[test]
+    fn absurd_token_counts_and_undateable_timestamps_are_excluded() {
+        AntigravityScanner::unload_caches();
+        let dir = TempDir::new().unwrap();
+        let conversations = dir.path().join(".gemini/antigravity/conversations");
+        fs::create_dir_all(&conversations).unwrap();
+        let database = conversations.join("session.db");
+        let timestamp = 1_800_000_000u64;
+        seed(
+            &database,
+            &[
+                (
+                    1,
+                    Some(proto::encode_generation_blob(
+                        "gemini-2.5-flash",
+                        10,
+                        0,
+                        0,
+                        0,
+                        timestamp,
+                    )),
+                ),
+                (
+                    2,
+                    Some(proto::encode_generation_blob(
+                        "gemini-2.5-flash",
+                        9_000_000_000_000_000_000,
+                        0,
+                        0,
+                        0,
+                        timestamp,
+                    )),
+                ),
+                (
+                    3,
+                    Some(proto::encode_generation_blob(
+                        "gemini-2.5-flash",
+                        20,
+                        0,
+                        0,
+                        0,
+                        10_000_000_000_000,
+                    )),
+                ),
+            ],
+        );
+        let result = AntigravityScanner::with_home(dir.path().to_path_buf()).scan(
+            30,
+            timestamp as f64 + 60.0,
+            &pricing(),
+            &CancelToken::new(),
+        );
+        let scan = result.scan.expect("scan");
+        assert_eq!(scan.series.daily.len(), 1);
+        assert_ne!(scan.series.daily[0].date, "0000-00-00");
+        assert_eq!(scan.series.daily[0].total_tokens, 10);
+        AntigravityScanner::unload_caches();
+    }
+
+    #[test]
+    fn acp_supplement_budget_overflow_drops_only_the_supplement() {
+        AntigravityScanner::unload_caches();
+        let dir = TempDir::new().unwrap();
+        let t3 = dir
+            .path()
+            .join(roots::T3_PROFILES_ROOT_SUBPATH)
+            .join("instance/antigravity-acp/conversations");
+        fs::create_dir_all(&t3).unwrap();
+        let database = t3.join("session.db");
+        let timestamp = 1_800_000_000u64;
+        seed(
+            &database,
+            &[(1, Some(generation_with_bot("bot-gen", 10, 5, timestamp)))],
+        );
+        // Each distinct bot costs ~200 KiB of supplement budget (a 100 KiB bot id, counted
+        // twice in the budget model), so 48 rows overflow the 8 MiB cap. Before the fix the
+        // overflow failed the whole database read; now only the supplement is dropped.
+        let padding = "x".repeat(100_000);
+        let rows: Vec<(i64, Vec<u8>)> = (0..48)
+            .map(|i| {
+                (
+                    100 + i,
+                    acp_step(
+                        &format!("{padding}-{i}"),
+                        &format!("uuid-{i}"),
+                        20,
+                        10,
+                        timestamp,
+                    ),
+                )
+            })
+            .collect();
+        seed_steps(&Connection::open(&database).unwrap(), &rows);
+
+        let result = AntigravityScanner::with_home(dir.path().to_path_buf()).scan(
+            30,
+            timestamp as f64 + 60.0,
+            &pricing(),
+            &CancelToken::new(),
+        );
+        assert!(result.has_read_failures);
+        assert_eq!(result.scan.unwrap().series.daily[0].total_tokens, 15);
+        AntigravityScanner::unload_caches();
     }
 }
