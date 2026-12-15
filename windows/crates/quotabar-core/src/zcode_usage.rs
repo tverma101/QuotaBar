@@ -25,7 +25,9 @@ pub fn scan() -> Value {
 const EMPTY_CACHE: ScanCache = ScanCache {
     history: None,
     entitlement: None,
+    #[cfg(test)]
     history_scans: 0,
+    #[cfg(test)]
     entitlement_scans: 0,
 };
 static CACHE: Mutex<ScanCache> = Mutex::new(EMPTY_CACHE);
@@ -75,6 +77,7 @@ struct HistoryEntry {
     path: PathBuf,
     stamp: Option<SqliteStamp>,
     pricing_revision: u64,
+    local_zone: String,
     local_offset_secs: i32,
     daily: Vec<Value>,
     plan: Option<String>,
@@ -91,7 +94,9 @@ struct EntitlementEntry {
 struct ScanCache {
     history: Option<HistoryEntry>,
     entitlement: Option<EntitlementEntry>,
+    #[cfg(test)]
     history_scans: u64,
+    #[cfg(test)]
     entitlement_scans: u64,
 }
 
@@ -105,11 +110,17 @@ fn scan_with(
     pricing_revision: u64,
     cache: &Mutex<ScanCache>,
 ) -> Value {
-    // The history SQL groups by local date, so a timezone-offset change (DST)
-    // must not serve rows grouped under the old offset.
+    // The SQL groups by local dates, including historical DST rules. Two zones
+    // can share today's offset while assigning older usage to different dates.
+    let local_zone = iana_time_zone::get_timezone().ok();
     let local_offset_secs = chrono::Local::now().offset().local_minus_utc();
-    let (daily, plan, damaged) =
-        history_through_cache(sqlite_path, pricing_revision, local_offset_secs, cache);
+    let (daily, plan, damaged) = history_through_cache(
+        sqlite_path,
+        pricing_revision,
+        local_zone,
+        local_offset_secs,
+        cache,
+    );
     let entitlement =
         entitlement_through_cache(leveldb_dir, cache).map(|snapshot| public_entitlement(&snapshot));
     json!({ "daily": daily, "plan": plan, "damagedRows": damaged, "entitlement": entitlement })
@@ -118,6 +129,7 @@ fn scan_with(
 fn history_through_cache(
     path: &Path,
     pricing_revision: u64,
+    local_zone: Option<String>,
     local_offset_secs: i32,
     cache: &Mutex<ScanCache>,
 ) -> (Vec<Value>, Option<String>, i64) {
@@ -128,13 +140,17 @@ fn history_through_cache(
             if entry.path == path
                 && entry.stamp == stamp
                 && entry.pricing_revision == pricing_revision
+                && Some(entry.local_zone.as_str()) == local_zone.as_deref()
                 && entry.local_offset_secs == local_offset_secs
             {
                 return (entry.daily.clone(), entry.plan.clone(), entry.damaged);
             }
         }
     }
-    lock(cache).history_scans += 1;
+    #[cfg(test)]
+    {
+        lock(cache).history_scans += 1;
+    }
     let (daily, plan, damaged) = match scan_history(path) {
         Ok(result) => result,
         Err(error) => {
@@ -145,11 +161,12 @@ fn history_through_cache(
     };
     // Only cache a stable read: if the database changed under the scan, serve
     // this result but let the next probe rescan instead of caching a torn read.
-    if sqlite_stamp(path) == stamp {
+    if let Some(local_zone) = local_zone.filter(|_| sqlite_stamp(path) == stamp) {
         lock(cache).history = Some(HistoryEntry {
             path: path.to_path_buf(),
             stamp,
             pricing_revision,
+            local_zone,
             local_offset_secs,
             daily: daily.clone(),
             plan: plan.clone(),
@@ -172,7 +189,10 @@ fn entitlement_through_cache(dir: &Path, cache: &Mutex<ScanCache>) -> Option<Val
             }
         }
     }
-    lock(cache).entitlement_scans += 1;
+    #[cfg(test)]
+    {
+        lock(cache).entitlement_scans += 1;
+    }
     let (snapshot, complete) = read_entitlements_tracked(dir);
     if cacheable && complete && leveldb_files(dir) == files {
         lock(cache).entitlement = Some(EntitlementEntry {
@@ -379,6 +399,18 @@ mod tests {
              INSERT INTO model_usage VALUES (1770206400000, 12, 4, 'account:zai:coding-plan', 'glm-5');",
         )
         .unwrap();
+    }
+
+    #[test]
+    fn changing_zones_with_the_same_current_offset_invalidates_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("db.sqlite");
+        write_history_db(&db_path);
+        let cache = Mutex::new(ScanCache::default());
+        for zone in ["America/Phoenix", "America/Denver", "America/Denver"] {
+            history_through_cache(&db_path, 7, Some(zone.into()), -7 * 3600, &cache);
+        }
+        assert_eq!(scan_counts(&cache), (2, 0));
     }
 
     #[test]
