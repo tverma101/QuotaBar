@@ -168,21 +168,45 @@ public struct HistoryScanQueue: Sendable {
         try transaction {
             var job = try readJob(at: url(for: claim.id))
             guard job.attempt == claim.attempt else { return }
+            // Claim stamps `nextAttemptAt` as its start plus `interruptedDelay`, so this success
+            // only satisfies requests queued before this attempt began. Requests queued during
+            // the attempt are newer work and must still run.
+            let attemptStartedAt = job.nextAttemptAt?.addingTimeInterval(-Self.interruptedDelay)
+                ?? job.requestedAt
+            let succeededIDs = claim.providerIDs.intersection(successfulIDs)
             let remaining = (job.remainingIDs ?? claim.providerIDs).subtracting(successfulIDs)
-            guard !remaining.isEmpty else {
+            if remaining.isEmpty {
                 try FileManager.default.removeItem(at: url(for: job.id))
-                return
-            }
-            job.remainingIDs = remaining
-            job.attempt = nil
-            if !claim.providerIDs.isSubset(of: successfulIDs) {
-                job.failures += 1
-                let delay: TimeInterval = job.failures == 1 ? 15 * 60 : 60 * 60
-                job.nextAttemptAt = now.addingTimeInterval(delay)
             } else {
-                job.nextAttemptAt = nil
+                job.remainingIDs = remaining
+                job.attempt = nil
+                if !claim.providerIDs.isSubset(of: successfulIDs) {
+                    job.failures += 1
+                    let delay: TimeInterval = job.failures == 1 ? 15 * 60 : 60 * 60
+                    job.nextAttemptAt = now.addingTimeInterval(delay)
+                } else {
+                    job.nextAttemptAt = nil
+                }
+                try write(job)
             }
-            try write(job)
+            // A request queued during another job's failure backoff runs immediately. Its success
+            // makes the same providers in that older, already-attempted job redundant, so drop
+            // just those providers and leave its failures, deadline, and other providers intact.
+            // Jobs with no explicit remaining set have not attempted yet (for example, queued
+            // while this attempt was in flight) and are preserved.
+            for var other in try readEntries().jobs
+            where other.id != job.id && other.attempt == nil && other.remainingIDs != nil
+                && other.requestedAt <= attemptStartedAt {
+                guard let otherRemaining = other.remainingIDs else { continue }
+                let pruned = otherRemaining.subtracting(succeededIDs)
+                guard pruned != otherRemaining else { continue }
+                if pruned.isEmpty {
+                    try FileManager.default.removeItem(at: url(for: other.id))
+                } else {
+                    other.remainingIDs = pruned
+                    try write(other)
+                }
+            }
         }
     }
 
