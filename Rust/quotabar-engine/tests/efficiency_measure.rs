@@ -25,7 +25,7 @@ use quotabar_engine::scan::ScanStore;
 use serde_json::json;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::collections::BTreeSet;
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -457,6 +457,33 @@ fn claude_fixture_bytes(params: &ClaudeBenchParams) -> u64 {
         .sum()
 }
 
+fn write_claude_bench_rows(
+    params: &ClaudeBenchParams,
+    now: f64,
+    indices: std::ops::Range<usize>,
+    output: impl Write,
+    fixture_bytes: &mut u64,
+) -> usize {
+    let mut output = BufWriter::new(output);
+    let mut lines = 0;
+    for index in indices {
+        let line = claude_bench_line(params, now, index);
+        let copies = 1 + usize::from(index % 100 == 99);
+        *fixture_bytes += ((line.len() + 1) * copies) as u64;
+        assert!(
+            *fixture_bytes < CLAUDE_BENCH_MAX_BYTES,
+            "fixture would exceed 500 MiB; lower QUOTABAR_CLAUDE_BENCH_ROWS or APPEND_ROWS"
+        );
+        // Replay a turn every hundred rows to exercise deduplication.
+        for _ in 0..copies {
+            writeln!(output, "{line}").unwrap();
+        }
+        lines += copies;
+    }
+    output.flush().unwrap();
+    lines
+}
+
 fn claude_store_bytes(params: &ClaudeBenchParams) -> u64 {
     ["", "-wal", "-shm"]
         .iter()
@@ -488,29 +515,19 @@ fn claude_bench_setup(params: &ClaudeBenchParams) {
 
     let (base, remainder) = (params.rows / params.files, params.rows % params.files);
     let (mut start, mut lines) = (0usize, 0usize);
+    let mut fixture_bytes = 0;
     for file in 0..params.files {
         let count = base + usize::from(file < remainder);
-        let mut content = String::with_capacity(count * 300);
-        for index in start..start + count {
-            let line = claude_bench_line(params, now, index);
-            content.push_str(&line);
-            content.push('\n');
-            lines += 1;
-            if index % 100 == 99 {
-                // A replayed turn: dedup must collapse it back to one row.
-                content.push_str(&line);
-                content.push('\n');
-                lines += 1;
-            }
-        }
-        std::fs::write(params.log_file(file), content).unwrap();
+        let output = std::fs::File::create_new(params.log_file(file)).unwrap();
+        lines += write_claude_bench_rows(
+            params,
+            now,
+            start..start + count,
+            output,
+            &mut fixture_bytes,
+        );
         start += count;
     }
-    let fixture_bytes = claude_fixture_bytes(params);
-    assert!(
-        fixture_bytes < CLAUDE_BENCH_MAX_BYTES,
-        "fixture is {fixture_bytes} bytes; keep it under 500 MiB by lowering QUOTABAR_CLAUDE_BENCH_ROWS"
-    );
     let (expected_total, _, _) = claude_expected_tokens(params, params.rows);
     println!(
         "BENCH_CLAUDE phase=setup rows={} files={} lines={} fixture_bytes={} expected_total_tokens={} known_model={} unknown_model={}",
@@ -525,18 +542,17 @@ fn claude_bench_append_rows(params: &ClaudeBenchParams, now: f64) {
         !marker.exists(),
         "append phase already ran for this fixture; rerun the setup phase first"
     );
-    let mut file = std::fs::OpenOptions::new()
+    let file = std::fs::OpenOptions::new()
         .append(true)
         .open(params.log_file(0))
         .unwrap();
-    for index in params.rows..params.rows + params.append_rows {
-        let line = claude_bench_line(params, now, index);
-        writeln!(file, "{line}").unwrap();
-        if index % 100 == 99 {
-            writeln!(file, "{line}").unwrap();
-        }
-    }
-    drop(file);
+    write_claude_bench_rows(
+        params,
+        now,
+        params.rows..params.rows + params.append_rows,
+        file,
+        &mut claude_fixture_bytes(params),
+    );
     std::fs::write(marker, "appended\n").unwrap();
 }
 
@@ -744,11 +760,15 @@ fn measure_claude_scanner_fresh_process() {
         params.rows,
         params.files
     );
+    let appended_rows = params
+        .rows
+        .checked_add(params.append_rows)
+        .expect("row count overflow");
     let phase = std::env::var("QUOTABAR_CLAUDE_BENCH_PHASE").unwrap_or_default();
     match phase.as_str() {
         "setup" => claude_bench_setup(&params),
         "cold" | "warm" => claude_bench_scan(&params, &phase, params.rows),
-        "append" | "verify" => claude_bench_scan(&params, &phase, params.rows + params.append_rows),
+        "append" | "verify" => claude_bench_scan(&params, &phase, appended_rows),
         _ => panic!(
             "QUOTABAR_CLAUDE_BENCH_PHASE must be setup|cold|warm|append|verify, got {phase:?}"
         ),

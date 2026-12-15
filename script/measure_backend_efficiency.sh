@@ -69,7 +69,7 @@ run_claude_scanner_bench() {
   else
     bench_dir="$(mktemp -d -t quotabar-claude-bench)"
     CLAUDE_BENCH_CLEANUP_DIR="$(cd "$bench_dir" && pwd -P)"
-    trap 'if [[ -x /usr/bin/trash && -d "$CLAUDE_BENCH_CLEANUP_DIR" && ! -L "$CLAUDE_BENCH_CLEANUP_DIR" ]]; then /usr/bin/trash -s -v "$CLAUDE_BENCH_CLEANUP_DIR"; fi' EXIT
+    trap 'if [[ -x /usr/bin/trash && -d "$CLAUDE_BENCH_CLEANUP_DIR" && ! -L "$CLAUDE_BENCH_CLEANUP_DIR" ]]; then /usr/bin/trash -s -v "$CLAUDE_BENCH_CLEANUP_DIR" && [[ ! -e "$CLAUDE_BENCH_CLEANUP_DIR" ]]; fi' EXIT
   fi
 
   export QUOTABAR_CLAUDE_BENCH_DIR="$bench_dir"
@@ -137,17 +137,18 @@ run_claude_scanner_bench() {
       grep 'BENCH_CLAUDE' "$out" || true
       echo "PROCESS_CLAUDE phase=$phase label=$label unavailable (needs macOS /usr/bin/time -l)"
     fi
+    local total_bytes
+    total_bytes="$(( $(du -sk "$bench_dir" | awk '{print $1}') * 1024 ))"
+    if [[ "$phase" == "setup" ]]; then
+      echo "BENCH_CLAUDE_SIZE total_bytes=$total_bytes limit_bytes=$((500 * 1024 * 1024)) dir=$bench_dir"
+    fi
+    if ((total_bytes >= 500 * 1024 * 1024)); then
+      echo "Claude benchmark reached 500 MiB. Lower the row count or number of cold repeats." >&2
+      exit 1
+    fi
   }
 
   run_phase setup setup
-
-  local total_bytes
-  total_bytes="$(( $(du -sk "$bench_dir" | awk '{print $1}') * 1024 ))"
-  echo "BENCH_CLAUDE_SIZE total_bytes=$total_bytes limit_bytes=$((500 * 1024 * 1024)) dir=$bench_dir"
-  if ((total_bytes >= 500 * 1024 * 1024)); then
-    echo "Claude bench fixture exceeds the 500 MiB safety cap; lower QUOTABAR_CLAUDE_BENCH_ROWS." >&2
-    exit 1
-  fi
 
   local cold_walls=() cold_allocs=() warm_walls=() warm_allocs=() repeat
   for ((repeat = 1; repeat <= cold_repeats; repeat++)); do

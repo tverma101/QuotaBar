@@ -94,3 +94,12 @@ operation win is the Freebuff Desktop fingerprint over unchanged accounting rows
 revision change. On a synthetic 205,000-row fixture, it returned 259 bytes in 196–211 ms, compared
 with 56,537,781 bytes in 670–749 ms for the full projection and hash. Changed accounting rows
 still need the full read, and this measurement does not represent the entire refresh pipeline.
+
+The Claude warm-restart checkpoint check has a separate offline benchmark. Run it with
+`QUOTABAR_BENCH_CLAUDE_ONLY=1 bash script/measure_backend_efficiency.sh`. On a synthetic
+200,000-row, 20-file corpus, total bytes allocated per unchanged warm scan fell from 68,608,349
+to 119,831. The candidate's seven-run median was 6.02 ms. Earlier baseline medians were
+17.9–23.3 ms under a different background load, so use interleaved runs for a wall-time comparison.
+Both versions counted 25,620,000 tokens, including 1,320,000 from the unpriced model. Cold and
+append scans allocate roughly 755 MB and 201 MB respectively. Those workloads need separate
+improvements to reach the 4.5× target.
