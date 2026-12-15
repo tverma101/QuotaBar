@@ -58,7 +58,7 @@ enum CustomProviderCommand: Equatable {
             do {
                 try store.set(provider: provider, source: URL(fileURLWithPath: (configuration as NSString).expandingTildeInPath))
             } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
-                throw MessageError("Quota configuration file not found: \(configuration)")
+                throw MessageError(message: "Quota configuration file not found: \(configuration)")
             }
             data = try JSONEncoder().encode(store.list())
         case let .removeQuota(provider):
