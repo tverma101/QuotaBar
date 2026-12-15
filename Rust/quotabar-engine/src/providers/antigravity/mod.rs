@@ -33,8 +33,8 @@ use self::client::{CloudCodeBatch, CloudCodeOutcome, TokenRefresh};
 use self::discovery::{Discovered, Options};
 #[cfg(feature = "google-private-access")]
 use self::mapper::QuotaSummary;
+pub use self::scanner::projection::{read_projection, ProjectionError};
 use self::scanner::{AntigravityScanResult, AntigravityScanner};
-pub use self::scanner::projection::{ProjectionError, read_projection};
 use super::{cancelled_snapshot, ProviderRuntime};
 use crate::accounting::{
     append_token_usage, append_usage_trend, DayZone, TokenUsageOptions, UsageHistoryWindow,
