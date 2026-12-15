@@ -21,8 +21,13 @@ const MAX_CODEX_READ_BYTES: u64 = 32 * 1024 * 1024;
 /// Spans for a usage record sit a few dozen kilobytes before it. Re-read this much of the previous
 /// end so a turn split by the last scan still pairs.
 const CODEX_RESUME_OVERLAP: u64 = 1024 * 1024;
-const MAX_CACHE_FILES: usize = 128;
+/// Each source keeps its own budget. One shared 128-file budget was smaller than a normal week of
+/// Claude and Codex files together, so each scan evicted the files the next source needed and the
+/// warm Codex scan re-read every session.
+const MAX_CACHE_FILES_PER_SOURCE: usize = MAX_FILES;
 const MAX_CACHE_RESPONSES_PER_FILE: usize = 4_096;
+/// Bounds memory across all sources (roughly 30 MB of samples) when files are unusually dense.
+const MAX_CACHE_RESPONSES: usize = 262_144;
 
 struct CacheEntry {
     path: PathBuf,
@@ -185,13 +190,52 @@ fn samples_for_file(
             samples: Arc::clone(&samples),
         };
         let mut cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
-        cache.retain(|cached| cached.path != path || cached.source != source);
-        if cache.len() >= MAX_CACHE_FILES {
-            cache.pop_front();
-        }
-        cache.push_back(entry);
+        insert_cache_entry(
+            &mut cache,
+            entry,
+            MAX_CACHE_FILES_PER_SOURCE,
+            MAX_CACHE_RESPONSES,
+        );
     }
     Ok(Some((samples, false)))
+}
+
+/// Least-recently-used insertion. A source only evicts its own oldest file when it reaches its file
+/// budget, so scanning one source cannot flush another's warm entries. The response budget evicts
+/// the oldest entries of any source.
+fn insert_cache_entry(
+    cache: &mut VecDeque<CacheEntry>,
+    entry: CacheEntry,
+    files_per_source: usize,
+    max_responses: usize,
+) {
+    cache.retain(|cached| cached.path != entry.path || cached.source != entry.source);
+    while cache
+        .iter()
+        .filter(|cached| cached.source == entry.source)
+        .count()
+        >= files_per_source
+    {
+        let Some(oldest) = cache
+            .iter()
+            .position(|cached| cached.source == entry.source)
+        else {
+            break;
+        };
+        cache.remove(oldest);
+    }
+    let mut responses: usize = cache
+        .iter()
+        .map(|cached| cached.samples.len())
+        .sum::<usize>()
+        + entry.samples.len();
+    while responses > max_responses {
+        let Some(oldest) = cache.pop_front() else {
+            break;
+        };
+        responses -= oldest.samples.len();
+    }
+    cache.push_back(entry);
 }
 
 fn merge_samples(
@@ -646,4 +690,84 @@ fn pi_response(event: &Event<'_>) -> Option<TimedResponse> {
             model: message.model.as_deref().and_then(model_name),
         },
     ))
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    fn entry(name: &str, source: Source, responses: usize) -> CacheEntry {
+        let sample = Sample {
+            finished_ms: 0,
+            duration_ms: 1,
+            output_tokens: 1,
+            model: None,
+        };
+        CacheEntry {
+            path: PathBuf::from(name),
+            source,
+            revision: Revision {
+                size: 1,
+                mtime_ns: 0,
+                ctime_ns: 0,
+                dev: 0,
+                ino: 0,
+            },
+            samples: Arc::new(vec![(name.to_string(), sample); responses]),
+        }
+    }
+
+    fn names(cache: &VecDeque<CacheEntry>) -> Vec<String> {
+        cache
+            .iter()
+            .map(|cached| cached.path.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn one_source_filling_its_budget_keeps_another_sources_files() {
+        // A week with more Claude and Codex files together than one source's budget used to
+        // evict across sources on every scan, so the warm Codex scan never hit the cache.
+        let mut cache = VecDeque::new();
+        for name in ["claude-1", "claude-2", "claude-3"] {
+            insert_cache_entry(&mut cache, entry(name, Source::Claude, 1), 3, usize::MAX);
+        }
+        for name in ["codex-1", "codex-2"] {
+            insert_cache_entry(&mut cache, entry(name, Source::Codex, 1), 3, usize::MAX);
+        }
+        assert_eq!(
+            names(&cache),
+            ["claude-1", "claude-2", "claude-3", "codex-1", "codex-2"]
+        );
+
+        insert_cache_entry(
+            &mut cache,
+            entry("claude-4", Source::Claude, 1),
+            3,
+            usize::MAX,
+        );
+        assert_eq!(
+            names(&cache),
+            ["claude-2", "claude-3", "codex-1", "codex-2", "claude-4"]
+        );
+    }
+
+    #[test]
+    fn response_budget_evicts_oldest_entries_and_replaces_same_file() {
+        let mut cache = VecDeque::new();
+        insert_cache_entry(&mut cache, entry("claude-1", Source::Claude, 4), 8, 10);
+        insert_cache_entry(&mut cache, entry("codex-1", Source::Codex, 4), 8, 10);
+        insert_cache_entry(&mut cache, entry("codex-1", Source::Codex, 5), 8, 10);
+        assert_eq!(names(&cache), ["claude-1", "codex-1"]);
+
+        insert_cache_entry(&mut cache, entry("pi-1", Source::Pi, 3), 8, 10);
+        assert_eq!(names(&cache), ["codex-1", "pi-1"]);
+        assert!(
+            cache
+                .iter()
+                .map(|cached| cached.samples.len())
+                .sum::<usize>()
+                <= 10
+        );
+    }
 }
