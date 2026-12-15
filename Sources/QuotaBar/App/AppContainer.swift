@@ -632,10 +632,8 @@ final class AppContainer {
             var accountingTaskIsAutomatic = false
             var queuedScanCompletion: (claim: HistoryScanQueue.Claim, providerIDs: Set<String>, date: Date)?
             var retryQueueWriteAfter: TimeInterval = 0
-            /// Rate limit for trigger-caused passes, and whether a pass must be dropped because the
-            /// previous one has not cleared the cooldown yet.
+            /// Holds one external request through the cooldown.
             var triggerGate = BackgroundRefreshGate()
-            var dropNextRefreshPass = false
             /// Bound the cost of recomputing notifications when several wakes coalesce.
             var lastPulseUptime: TimeInterval = -1_000_000
             defer {
@@ -643,6 +641,11 @@ final class AppContainer {
                 dataStore.cancelProviderRefreshes(scopes: [.localAccounting, .panelAccounting])
             }
             while !Task.isCancelled {
+                if triggerGate.takeReadyRequest(at: Date()) {
+                    pendingFullScopePass = true
+                    explicitHistoryRequested = true
+                    dataStore.invalidateLocalAccountingFreshness()
+                }
                 let quotaRefreshInterval = RefreshSetting.backgroundInterval
                 dataStore.setScheduledQuotaInterval(quotaRefreshInterval)
                 let syncEnabled = isICloudSyncEnabled()
@@ -752,32 +755,12 @@ final class AppContainer {
                     localAccountingPassPending: pendingLocalAccountingPass,
                     narrowResumesPending: !pendingNarrowResumes.isEmpty
                 )
-                if dropNextRefreshPass && !hasPriorityPass {
-                    // A trigger arrived inside the gate's cooldown. The trigger's own debounce
-                    // already collapsed the burst; this drops the one redundant pass that would
-                    // otherwise be released the moment the prior pass ends. Notifications, telemetry,
-                    // and the timer cadence below still run. A latched ledger wake is preserved:
-                    // the cooldown drop is about the trigger's redundant full pass, and dropping
-                    // Today's freshness with it would stall local accounting until the next wake.
-                    dropNextRefreshPass = false
-                    AppLog.info(.refresh, "background refresh pass skipped (inside trigger cooldown)")
-                } else if !quotaRefreshDue && !pendingFullScopePass
-                    && !pendingHistoryAccountingPass && !pendingLocalAccountingPass
-                    && pendingNarrowResumes.isEmpty {
+                if !hasPriorityPass {
                     // A timeout/notification race can leave a stale wake token in the shared stream
                     // after its cause has already been drained. With no deadline or latched work,
                     // consume the token without starting an early/default menu-bar pass.
                     AppLog.debug(.refresh, "ignoring wake with no pending refresh work")
                 } else {
-                    if dropNextRefreshPass {
-                        // Discard the redundant full trigger, but never let it suppress a quota
-                        // deadline or a panel-open refresh that is independently due.
-                        dropNextRefreshPass = false
-                        AppLog.info(
-                            .refresh,
-                            "background trigger pass skipped; servicing due quota or accounting refresh"
-                        )
-                    }
                     // The first accounting pass can cold-load local indexes. Serialize those folds so
                     // large Codex and OpenCode corpora do not stack their parse arrays in memory. A
                     // closed-panel launch starts with quota-only menu-bar work instead; those independent
@@ -998,7 +981,7 @@ final class AppContainer {
                     automaticAccounting.ledgerWait(at: waitNow, iCloudSyncEnabled: syncEnabled) ?? .infinity
                 )
                 let wakeTimeout = hasRunnableAccounting || hasRunnableMeters
-                    ? 0 : deadlineWait
+                    ? 0 : min(deadlineWait, triggerGate.pendingDelay(at: Date()) ?? .infinity)
                 _ = await wakeSignal.waitForWake(timeout: wakeTimeout)
                 // Ledger changes queue one demand. The admitted fold bypasses its own history cache
                 // without invalidating the meter cache for every unrelated provider on every write.
@@ -1033,13 +1016,7 @@ final class AppContainer {
                         if !codexEnabled { automaticAccounting.dropLedger() }
                         pendingFullScopePass = true
                     case BackgroundRefreshTrigger.didChangeNotification:
-                        if triggerGate.shouldAccept(at: Date()) {
-                            pendingFullScopePass = true
-                            explicitHistoryRequested = true
-                            dataStore.invalidateLocalAccountingFreshness()
-                        } else {
-                            dropNextRefreshPass = true
-                        }
+                        triggerGate.enqueue()
                     default:
                         break
                     }

@@ -72,17 +72,16 @@ local backfill for enabled Codex and OpenCode cards. Their previous History stay
 the new scan is saved. On-demand mode does not queue that backfill; a manual history scan still
 reads the archives.
 
-Ask the running app to refresh local Codex and OpenCode accounting with this local notification:
+Ask the running app to refresh meters and usage history with this local notification.
 
 ```sh
 swift -e 'import Foundation; DistributedNotificationCenter().postNotificationName(Notification.Name("com.quotabar.refresh"), object: nil, deliverImmediately: true)'
 ```
 
-Bursts collapse into one request, and accepted requests are at least 15 seconds apart. The pass runs
-with the panel closed and keeps the normal cache and failure backoff. Codex and OpenCode snapshots
-are invalidated so their accounting actually runs; that can also call their provider APIs. Other
-providers refresh only when their normal cache is stale. `notifyutil` uses a different notification
-channel and does not trigger this path.
+Bursts collapse into one request, and accepted requests are at least 15 seconds apart. Posts during
+the cooldown queue one pass at its end. The pass can run with the panel closed and keeps normal
+failure backoff. Enabled history cards rescan their sources, and quota refreshes can call provider
+APIs. Use Foundation's distributed notification channel for this request.
 
 Router accounting keeps compact daily checkpoints. An unchanged ledger reads no event bytes, and
 an append reads its new bytes. CodexRouter keeps the pricing dependencies of its completed fold, so
