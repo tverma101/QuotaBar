@@ -450,7 +450,11 @@ impl CursorProvider {
             .and_then(|v| v.as_bool())
             == Some(true)
         {
-            qlog!(Warn, plugin_tag(ID), "refresh rejected with shouldLogout; the sign-in needs to be renewed");
+            qlog!(
+                Warn,
+                plugin_tag(ID),
+                "refresh rejected with shouldLogout; the sign-in needs to be renewed"
+            );
             return Err(ProviderSnapshot::error(
                 &self.info,
                 CursorAuthError::SessionExpired.message(),
