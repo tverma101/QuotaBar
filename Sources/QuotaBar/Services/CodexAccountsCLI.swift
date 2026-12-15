@@ -36,7 +36,12 @@ public enum CodexAccountsCLI {
 
     @MainActor
     public static func add(home rawHome: String, defaults: UserDefaults) async throws -> Data {
-        guard let home = CodexAccountRegistrationStore.normalizedHome(rawHome) else { throw Failure.invalidPath }
+        // Registration persists absolute paths only (the store refuses anything else), so a
+        // relative spelling must fail here instead of verifying against the caller's working
+        // directory and then silently registering nothing.
+        guard let home = CodexAccountRegistrationStore.normalizedHome(rawHome), home.hasPrefix("/") else {
+            throw Failure.invalidPath
+        }
         let store = CodexAccountRegistrationStore(defaults: defaults)
         guard !store.registeredHomes.contains(home) else { throw Failure.alreadyRegistered(home) }
         let credential = await loadOffMainActor {
@@ -45,7 +50,7 @@ public enum CodexAccountsCLI {
         guard case .verified(_, let label) = credential else {
             throw Failure.notVerified(credential.recoveryMessage ?? "Codex did not save a readable sign-in in this home.")
         }
-        store.register(normalizedAbsoluteHome: home)
+        guard store.register(normalizedAbsoluteHome: home) else { throw Failure.alreadyRegistered(home) }
         notifyRunningApp()
         var reply: [String: String] = ["registered": home]
         if let label { reply["account"] = label }
