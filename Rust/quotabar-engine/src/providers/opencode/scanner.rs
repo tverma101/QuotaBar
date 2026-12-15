@@ -19,7 +19,7 @@ use crate::qlog;
 use crate::scan::ScanStore;
 use crate::sqlite;
 use chrono::TimeZone;
-#[cfg(test)]
+use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -362,8 +362,8 @@ fn fold_native(
                 continue;
             }
         };
-        let parsed = match query_rows(path, schema, since) {
-            Ok(parsed) => parsed,
+        let (parsed, anchor) = match query_native(path, schema, since) {
+            Ok(parsed_and_anchor) => parsed_and_anchor,
             Err(error) => {
                 failures.push(format!("{}: {error}", path.display()));
                 continue;
@@ -372,7 +372,6 @@ fn fold_native(
         if cancel.is_cancelled() {
             return Err(ScanError::Cancelled);
         }
-        let anchor = query_anchor(path, schema);
         let cacheable = anchor.is_ok();
         all_anchors_verified &= cacheable;
         let anchor = anchor.unwrap_or_else(|error| {
@@ -610,6 +609,366 @@ pub fn clear_database_cache() {
         .clear();
 }
 
+type NativeRowsAndAnchor = Result<(Vec<Row>, Result<Option<f64>, String>), String>;
+
+/// Cold native read for one database: typed raw-row decode behind the SQL prefilter, with the
+/// anchor `MIN` fused into the same statement. Any decode failure, duplicate-key guard trip, or
+/// fused-query error falls back to the legacy `json_extract` rows plus anchor queries, so the
+/// malformed-row surface is exactly the old one. No process-local fingerprint reuse: a fresh
+/// worker always re-reads the rows this statement returns (the durable `FoldCheckpoint` in
+/// `native_fold` still serves an unchanged database before this runs).
+fn query_native(path: &Path, schema: Schema, since: f64) -> NativeRowsAndAnchor {
+    match query_rows_raw(path, schema, since) {
+        Ok((rows, anchor)) => Ok((rows, Ok(anchor))),
+        Err(error) => {
+            let gate = format!("opencode.rawfallback.{}", path.display());
+            host::diagnostic_gate::log_once(&gate, || {
+                qlog!(
+                    Warn,
+                    host::plugin_tag("opencode"),
+                    "raw usage decode fell back to the JSON-extract query for {}: {error}",
+                    path.display()
+                );
+            });
+            let rows = query_rows(path, schema, since)?;
+            Ok((rows, query_anchor(path, schema)))
+        }
+    }
+}
+
+/// SQL prefilter over the raw `(id, time_created, data)` rows, plus one fused anchor row
+/// (`branch = -1`, `MIN(time_created)` over the unchanged anchor branches). The prefilter keeps
+/// the old query's row selection: assistant rows at or after the cutoff whose coalesced provider
+/// is hosted, with the mixed-schema legacy dedupe (`NOT EXISTS` a migrated `session_message`
+/// id) retained in SQL so a v2 copy retires its v1 twin regardless of the v2 copy's own
+/// type/time/provider.
+fn fused_raw_sql(schema: Schema, cutoff_ms: i64) -> String {
+    let providers = "('opencode-go','opencode')";
+    let mut branches = Vec::new();
+    // No `json_valid` in the fused prefilter: it costs a full JSON parse per scanned row.
+    // Malformed payloads make the provider `json_extract` error instead, which trips the
+    // whole fused read into the legacy fallback (whose `json_valid` filters them as before).
+    if schema.reads_v2() {
+        branches.push(format!(
+            "SELECT 0 AS branch, id, time_created, data FROM session_message \
+             WHERE type = 'assistant' AND time_created >= {cutoff_ms} \
+             AND COALESCE(json_extract(data,'$.model.providerID'), json_extract(data,'$.providerID')) IN {providers}"
+        ));
+    }
+    if schema.reads_legacy() {
+        let dedupe = if schema == Schema::Mixed {
+            "AND NOT EXISTS (SELECT 1 FROM session_message AS migrated WHERE migrated.id = message.id)"
+        } else {
+            ""
+        };
+        branches.push(format!(
+            "SELECT 1 AS branch, id, time_created, data FROM message \
+             WHERE json_extract(data,'$.role') = 'assistant' AND time_created >= {cutoff_ms} \
+             AND COALESCE(json_extract(data,'$.providerID'), json_extract(data,'$.model.providerID')) IN {providers} \
+             {dedupe}"
+        ));
+    }
+    format!(
+        "SELECT branch, id, time_created, data FROM ({}) \
+         UNION ALL SELECT -1, NULL, MIN(time_created), NULL FROM ({});",
+        branches.join(" UNION ALL "),
+        anchor_branches_sql_within(schema, false)
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum RowIdKey {
+    Null,
+    Integer(i64),
+    Real(u64),
+    Text(Vec<u8>),
+    Blob(Vec<u8>),
+}
+
+fn row_id_key(value: rusqlite::types::ValueRef<'_>) -> RowIdKey {
+    use rusqlite::types::ValueRef;
+    match value {
+        ValueRef::Null => RowIdKey::Null,
+        ValueRef::Integer(value) => RowIdKey::Integer(value),
+        ValueRef::Real(value) => RowIdKey::Real(value.to_bits()),
+        ValueRef::Text(value) => RowIdKey::Text(value.to_vec()),
+        ValueRef::Blob(value) => RowIdKey::Blob(value.to_vec()),
+    }
+}
+
+fn parse_anchor_value(value: rusqlite::types::ValueRef<'_>) -> Option<f64> {
+    use rusqlite::types::ValueRef;
+    match value {
+        ValueRef::Integer(value) => Some(value as f64),
+        ValueRef::Real(value) => Some(value),
+        ValueRef::Text(value) | ValueRef::Blob(value) => {
+            String::from_utf8_lossy(value).trim().parse::<f64>().ok()
+        }
+        ValueRef::Null => None,
+    }
+}
+
+fn query_rows_raw(
+    path: &Path,
+    schema: Schema,
+    since: f64,
+) -> Result<(Vec<Row>, Option<f64>), String> {
+    let cutoff_ms = (since * 1000.0).floor() as i64;
+    let sql = fused_raw_sql(schema, cutoff_ms);
+    let mut rows = Vec::new();
+    let mut strings = RowStrings::default();
+    let mut seen_ids: HashSet<RowIdKey> = HashSet::new();
+    let mut anchor_seen = false;
+    let mut anchor_ms: Option<f64> = None;
+    let mut trip: Option<&'static str> = None;
+    sqlite::for_each_row_within(
+        path,
+        &sql,
+        true,
+        std::time::Duration::from_secs(30),
+        |row| {
+            use rusqlite::types::ValueRef;
+            let mut fail = |reason: &'static str| {
+                trip = Some(reason);
+                Err(reason.to_string())
+            };
+            let branch = match row.get_ref(0).map_err(|error| error.to_string())? {
+                ValueRef::Integer(value) => value,
+                _ => return fail("raw row has an invalid branch"),
+            };
+            if branch == -1 {
+                if anchor_seen {
+                    return fail("duplicate anchor row");
+                }
+                anchor_seen = true;
+                anchor_ms = parse_anchor_value(row.get_ref(2).map_err(|error| error.to_string())?);
+                return Ok(());
+            }
+            if branch != 0 && branch != 1 {
+                return fail("raw row has an invalid branch");
+            }
+            // Duplicate-key guard: the prefilter's PK / mixed-schema dedupe means each id
+            // arrives once. A repeat (schema without a unique id, NULL ids, ...) trips to the
+            // legacy query, which counts rows exactly as before.
+            let id = row_id_key(row.get_ref(1).map_err(|error| error.to_string())?);
+            if !seen_ids.insert(id) {
+                return fail("duplicate row id");
+            }
+            let timestamp = row.get_ref(2).map_err(|error| error.to_string())?;
+            let data = row.get_ref(3).map_err(|error| error.to_string())?;
+            match decode_raw_row(branch == 0, timestamp, data, &mut strings) {
+                Ok(Some(parsed)) => rows.push(parsed),
+                Ok(None) => {}
+                Err(reason) => return fail(reason),
+            }
+            Ok(())
+        },
+    )
+    .map_err(|_| {
+        trip.map_or_else(
+            || "fused raw query failed".to_string(),
+            |reason| format!("raw decode tripped: {reason}"),
+        )
+    })?;
+    if !anchor_seen {
+        return Err("raw decode tripped: anchor row missing".into());
+    }
+    rows.shrink_to_fit();
+    Ok((rows, anchor_ms))
+}
+
+/// Typed decode of one raw `data` payload, mirroring `data_sql`'s cost/token CASEs and
+/// `parse_row`'s validation order (zero-token/zero-cost rows drop before model/provider
+/// checks). Returns `Err` for every shape it does not reproduce exactly; the caller falls back
+/// to the legacy query, which then produces the old result or error.
+#[derive(Deserialize)]
+struct RawMessage<'a> {
+    #[serde(default)]
+    cost: Option<Value>,
+    #[serde(default)]
+    tokens: Option<RawTokens>,
+    #[serde(default)]
+    model: Option<RawModel<'a>>,
+    #[serde(default, rename = "modelID")]
+    model_id: Option<&'a str>,
+    #[serde(default, rename = "providerID")]
+    provider_id: Option<&'a str>,
+}
+
+#[derive(Deserialize)]
+struct RawModel<'a> {
+    #[serde(default)]
+    id: Option<&'a str>,
+    #[serde(default, rename = "providerID")]
+    provider_id: Option<&'a str>,
+}
+
+#[derive(Deserialize)]
+struct RawTokens {
+    #[serde(default)]
+    total: Option<Value>,
+    #[serde(default)]
+    input: Option<Value>,
+    #[serde(default)]
+    output: Option<Value>,
+    #[serde(default)]
+    reasoning: Option<Value>,
+    #[serde(default)]
+    cache: Option<RawCache>,
+}
+
+#[derive(Deserialize)]
+struct RawCache {
+    #[serde(default)]
+    read: Option<Value>,
+    #[serde(default)]
+    write: Option<Value>,
+}
+
+fn value_number(value: &Option<Value>) -> Option<f64> {
+    value.as_ref().and_then(Value::as_f64)
+}
+
+fn required_nonneg(value: &Option<Value>) -> Result<f64, &'static str> {
+    value_number(value)
+        .filter(|number| *number >= 0.0)
+        .ok_or("raw row token component is not a non-negative number")
+}
+
+fn optional_nonneg(value: &Option<Value>) -> Result<f64, &'static str> {
+    match value {
+        None => Ok(0.0),
+        Some(_) => required_nonneg(value),
+    }
+}
+
+fn decode_raw_row(
+    is_v2: bool,
+    timestamp: rusqlite::types::ValueRef<'_>,
+    data: rusqlite::types::ValueRef<'_>,
+    strings: &mut RowStrings,
+) -> Result<Option<Row>, &'static str> {
+    use rusqlite::types::ValueRef;
+    let ms = match timestamp {
+        ValueRef::Integer(value) => value as f64,
+        ValueRef::Real(value) => value,
+        _ => return Err("usage row has an invalid timestamp"),
+    };
+    if !ms.is_finite() || ms < 0.0 {
+        return Err("usage row has an invalid timestamp");
+    }
+    let data = match data {
+        ValueRef::Text(value) | ValueRef::Blob(value) => value,
+        _ => return Err("usage row data is not text"),
+    };
+    // Duplicate keys for any decoded field, non-object shapes for decoded sub-objects, and
+    // string escapes in borrowed fields all fail here and trip the legacy fallback.
+    let raw: RawMessage<'_> =
+        serde_json::from_slice(data).map_err(|_| "usage row does not decode")?;
+    let cost_number = value_number(&raw.cost);
+    let cost_absent = raw.cost.is_none();
+    // `data_sql`'s token-total CASE, in order. The legacy query yields its `-1` sentinel
+    // wherever this returns `Err`, and `parse_row` then rejects the row — the fallback
+    // reproduces that error exactly.
+    let total_number = raw
+        .tokens
+        .as_ref()
+        .and_then(|tokens| value_number(&tokens.total));
+    let raw_tokens = if let Some(total) = total_number.filter(|total| *total > 0.0) {
+        total
+    } else if let Some(tokens) = raw.tokens.as_ref() {
+        let total_is_absent_or_zero = match &tokens.total {
+            None => true,
+            Some(_) => value_number(&tokens.total) == Some(0.0),
+        };
+        if !total_is_absent_or_zero {
+            return Err("usage row has an invalid token total");
+        }
+        let input = required_nonneg(&tokens.input)?;
+        let output = required_nonneg(&tokens.output)?;
+        let reasoning = optional_nonneg(&tokens.reasoning)?;
+        let (cache_read, cache_write) = match &tokens.cache {
+            None => (0.0, 0.0),
+            Some(cache) => (
+                optional_nonneg(&cache.read)?,
+                optional_nonneg(&cache.write)?,
+            ),
+        };
+        // Same operand order as the SQL sum. The 2^53 guard keeps f64 addition exact
+        // where SQLite would add integers exactly; larger components trip to the fallback.
+        let sum = input + output + reasoning + cache_read + cache_write;
+        if !sum.is_finite() || sum >= 9_007_199_254_740_992.0 {
+            return Err("usage row token total is out of range");
+        }
+        sum
+    } else if is_v2 && (cost_absent || cost_number == Some(0.0)) {
+        0.0
+    } else {
+        return Err("usage row has an invalid token total");
+    };
+    // `data_sql`'s outer cost CASE, then `parse_row`'s finite/non-negative filter. A
+    // non-numeric cost maps through the `-1` sentinel to `None` (tokens still count).
+    let cost = if is_v2 && raw.tokens.is_none() && cost_absent {
+        Some(0.0)
+    } else if cost_absent {
+        None
+    } else if let Some(number) = cost_number {
+        Some(number).filter(|value| value.is_finite() && *value >= 0.0)
+    } else {
+        None
+    };
+    if !raw_tokens.is_finite() || raw_tokens < 0.0 || raw_tokens.trunc() != raw_tokens {
+        return Err("usage row has an invalid token total");
+    }
+    let saturated = raw_tokens > 1e15;
+    let tokens = raw_tokens.min(1e15) as i64;
+    if tokens == 0 && cost.unwrap_or(0.0) == 0.0 {
+        return Ok(None);
+    }
+    let model_borrowed: Option<&str> = {
+        let from_model = raw.model.as_ref().and_then(|model| model.id);
+        let from_top = raw.model_id;
+        if is_v2 {
+            from_model.or(from_top)
+        } else {
+            from_top.or(from_model)
+        }
+    };
+    let model = match model_borrowed {
+        None => strings.name(ModelUsageEntry::UNATTRIBUTED),
+        Some(value) => {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                strings.name(ModelUsageEntry::UNATTRIBUTED)
+            } else {
+                strings.name(trimmed)
+            }
+        }
+    };
+    let provider_borrowed: Option<&str> = {
+        let from_model = raw.model.as_ref().and_then(|model| model.provider_id);
+        let from_top = raw.provider_id;
+        if is_v2 {
+            from_model.or(from_top)
+        } else {
+            from_top.or(from_model)
+        }
+    };
+    let provider = match provider_borrowed {
+        Some(value @ ("opencode-go" | "opencode")) => strings.name(value),
+        _ => return Err("usage row has an invalid provider"),
+    };
+    Ok(Some(Row {
+        ms,
+        day: strings.day(ms / 1000.0),
+        cost,
+        tokens,
+        saturated,
+        model,
+        provider,
+    }))
+}
+
 fn query_rows(path: &Path, schema: Schema, since: f64) -> Result<Vec<Row>, String> {
     let cutoff_ms = (since * 1000.0).floor() as i64;
     let sql = data_sql(schema.effective(), cutoff_ms);
@@ -747,25 +1106,36 @@ fn parse_rows(text: &str) -> Result<Vec<Row>, String> {
     Ok(rows)
 }
 
-fn query_anchor(path: &Path, schema: Schema) -> Result<Option<f64>, String> {
-    let branches = {
-        let mut parts = Vec::new();
-        if schema.effective().reads_v2() {
-            parts.push(
-                "SELECT time_created FROM session_message WHERE type = 'assistant' AND json_valid(data) \
-                 AND COALESCE(json_extract(data,'$.model.providerID'), json_extract(data,'$.providerID')) = 'opencode-go' \
-                 AND json_type(data,'$.cost') IN ('integer','real')",
-            );
-        }
-        if schema.effective().reads_legacy() {
-            parts.push(
-                "SELECT time_created FROM message WHERE json_extract(data,'$.role') = 'assistant' AND json_valid(data) \
-                 AND COALESCE(json_extract(data,'$.providerID'), json_extract(data,'$.model.providerID')) = 'opencode-go' \
-                 AND json_type(data,'$.cost') IN ('integer','real')",
-            );
-        }
-        parts.join(" UNION ALL ")
+fn anchor_branches_sql(schema: Schema) -> String {
+    anchor_branches_sql_within(schema, true)
+}
+
+fn anchor_branches_sql_within(schema: Schema, valid_check: bool) -> String {
+    let valid = if valid_check {
+        "AND json_valid(data) "
+    } else {
+        ""
     };
+    let mut parts = Vec::new();
+    if schema.effective().reads_v2() {
+        parts.push(format!(
+            "SELECT time_created FROM session_message WHERE type = 'assistant' {valid}\
+             AND COALESCE(json_extract(data,'$.model.providerID'), json_extract(data,'$.providerID')) = 'opencode-go' \
+             AND json_type(data,'$.cost') IN ('integer','real')"
+        ));
+    }
+    if schema.effective().reads_legacy() {
+        parts.push(format!(
+            "SELECT time_created FROM message WHERE json_extract(data,'$.role') = 'assistant' {valid}\
+             AND COALESCE(json_extract(data,'$.providerID'), json_extract(data,'$.model.providerID')) = 'opencode-go' \
+             AND json_type(data,'$.cost') IN ('integer','real')"
+        ));
+    }
+    parts.join(" UNION ALL ")
+}
+
+fn query_anchor(path: &Path, schema: Schema) -> Result<Option<f64>, String> {
+    let branches = anchor_branches_sql(schema);
     let sql = format!("SELECT MIN(time_created) FROM ({branches});");
     let value = sqlite::query_value(path, &sql).map_err(|error| error.to_string())?;
     Ok(value.and_then(|text| text.trim().parse::<f64>().ok()))
@@ -1734,6 +2104,430 @@ mod tests {
             matches!(fold(bound_now), Err(ScanError::DatabaseUnreadable)),
             "clock step back must reject the now-future cached row"
         );
+    }
+
+    fn sorted_debug(rows: &[Row]) -> Vec<String> {
+        let mut debug: Vec<String> = rows.iter().map(|row| format!("{row:?}")).collect();
+        debug.sort();
+        debug
+    }
+
+    fn legacy_rows_and_anchor(
+        path: &Path,
+        schema: Schema,
+        since: f64,
+    ) -> Result<(Vec<Row>, Option<f64>), String> {
+        Ok((
+            query_rows(path, schema, since)?,
+            query_anchor(path, schema)?,
+        ))
+    }
+
+    fn native_rows_and_anchor(
+        path: &Path,
+        schema: Schema,
+        since: f64,
+    ) -> Result<(Vec<Row>, Option<f64>), String> {
+        let (rows, anchor) = query_native(path, schema, since)?;
+        Ok((rows, anchor?))
+    }
+
+    fn assert_parity(path: &Path, schema: Schema, since: f64) {
+        let (raw_rows, raw_anchor) = query_rows_raw(path, schema, since)
+            .unwrap_or_else(|error| panic!("raw path should not trip here: {error}"));
+        let (legacy_rows, legacy_anchor) = legacy_rows_and_anchor(path, schema, since).unwrap();
+        assert_eq!(sorted_debug(&raw_rows), sorted_debug(&legacy_rows));
+        assert_eq!(raw_anchor, legacy_anchor);
+        let (native_rows, native_anchor) = native_rows_and_anchor(path, schema, since).unwrap();
+        assert_eq!(sorted_debug(&native_rows), sorted_debug(&legacy_rows));
+        assert_eq!(native_anchor, legacy_anchor);
+    }
+
+    fn v2_fixture_db(dir: &Path, name: &str, rows: &[(&str, i64, &str)]) -> PathBuf {
+        let path = dir.join(name);
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE session_message (id TEXT PRIMARY KEY, type TEXT, time_created INTEGER, data TEXT);",
+        )
+        .unwrap();
+        for (id, ms, data) in rows {
+            conn.execute(
+                "INSERT INTO session_message VALUES (?1, 'assistant', ?2, ?3)",
+                rusqlite::params![id, ms, data],
+            )
+            .unwrap();
+        }
+        drop(conn);
+        path
+    }
+
+    #[test]
+    fn raw_decode_matches_legacy_query_on_a_mixed_schema_fixture() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("opencode.db");
+        let now_ms: i64 = 1_780_000_000_000;
+        let since = now_ms as f64 / 1_000.0 - 172_800.0;
+        let anchor_ms = now_ms - 10 * 86_400_000;
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE message (id TEXT PRIMARY KEY, time_created INTEGER, data TEXT);
+             CREATE TABLE session_message (id TEXT PRIMARY KEY, type TEXT, time_created INTEGER, data TEXT);",
+        )
+        .unwrap();
+        let v2 = |id: &str, ms: i64, data: &str| {
+            conn.execute(
+                "INSERT INTO session_message VALUES (?1, 'assistant', ?2, ?3)",
+                rusqlite::params![id, ms, data],
+            )
+            .unwrap();
+        };
+        let v1 = |id: &str, ms: i64, data: &str| {
+            conn.execute(
+                "INSERT INTO message VALUES (?1, ?2, ?3)",
+                rusqlite::params![id, ms, data],
+            )
+            .unwrap();
+        };
+        v2(
+            "total",
+            now_ms,
+            r#"{"cost":1.5,"tokens":{"total":500},"model":{"id":"gpt-5.5","providerID":"opencode-go"}}"#,
+        );
+        v2(
+            "components",
+            now_ms + 1,
+            r#"{"cost":0.25,"tokens":{"total":0,"input":100,"output":50,"reasoning":10,"cache":{"read":20,"write":5}},"model":{"id":"m2","providerID":"opencode"}}"#,
+        );
+        v2(
+            "string-cost",
+            now_ms + 2,
+            r#"{"cost":"free","tokens":{"total":70},"model":{"id":"m3","providerID":"opencode-go"}}"#,
+        );
+        v2(
+            "negative-cost",
+            now_ms + 3,
+            r#"{"cost":-2,"tokens":{"total":30},"model":{"id":"m4","providerID":"opencode"}}"#,
+        );
+        v2(
+            "modelid-fallback",
+            now_ms + 4,
+            r#"{"cost":1,"tokens":{"total":10},"modelID":"legacy-model","providerID":"opencode-go"}"#,
+        );
+        v2(
+            "model-null-id",
+            now_ms + 5,
+            r#"{"cost":1,"tokens":{"total":11},"model":{"id":null,"providerID":"opencode"},"modelID":"fallback-model"}"#,
+        );
+        v2(
+            "unattributed",
+            now_ms + 6,
+            r#"{"tokens":{"total":13},"providerID":"opencode-go"}"#,
+        );
+        v2(
+            "zero-absent",
+            now_ms + 7,
+            r#"{"model":{"id":"m","providerID":"opencode-go"}}"#,
+        );
+        v2(
+            "zero-cost0",
+            now_ms + 8,
+            r#"{"cost":0,"model":{"id":"m","providerID":"opencode-go"}}"#,
+        );
+        v2(
+            "other-provider",
+            now_ms + 9,
+            r#"{"cost":1,"tokens":{"total":999},"model":{"id":"m","providerID":"anthropic"}}"#,
+        );
+        conn.execute(
+            "INSERT INTO session_message VALUES ('user-type', 'user', ?1, ?2)",
+            rusqlite::params![
+                now_ms + 10,
+                r#"{"cost":1,"tokens":{"total":888},"model":{"id":"m","providerID":"opencode-go"}}"#
+            ],
+        )
+        .unwrap();
+        v2(
+            "anchor-go",
+            anchor_ms,
+            r#"{"cost":3,"tokens":{"total":40},"model":{"id":"m","providerID":"opencode-go"}}"#,
+        );
+        v2(
+            "anchor-string-cost",
+            anchor_ms - 1_000,
+            r#"{"cost":"x","tokens":{"total":40},"model":{"id":"m","providerID":"opencode-go"}}"#,
+        );
+        v2(
+            "anchor-zen",
+            anchor_ms - 2_000,
+            r#"{"cost":1,"tokens":{"total":40},"model":{"id":"m","providerID":"opencode"}}"#,
+        );
+        v1(
+            "v1-row",
+            now_ms + 11,
+            r#"{"role":"assistant","cost":2,"tokens":{"total":200},"modelID":"v1-model","providerID":"opencode-go"}"#,
+        );
+        // Same id as the v2 "total" row: migrated away, so the legacy copy never counts.
+        v1(
+            "total",
+            now_ms + 12,
+            r#"{"role":"assistant","cost":9,"tokens":{"total":555},"modelID":"dup","providerID":"opencode-go"}"#,
+        );
+        v1(
+            "v1-anchor",
+            anchor_ms - 5_000,
+            r#"{"role":"assistant","cost":1,"tokens":{"total":1},"modelID":"m","providerID":"opencode-go"}"#,
+        );
+        v1(
+            "v1-other",
+            now_ms + 13,
+            r#"{"role":"assistant","cost":1,"tokens":{"total":777},"modelID":"m","providerID":"anthropic"}"#,
+        );
+        v1(
+            "v1-user",
+            now_ms + 14,
+            r#"{"role":"user","cost":1,"tokens":{"total":666},"modelID":"m","providerID":"opencode-go"}"#,
+        );
+        drop(conn);
+
+        let schema = detect_schema(&path).unwrap();
+        assert_eq!(schema, Schema::Mixed);
+        assert_parity(&path, schema, since);
+
+        let (rows, anchor) = native_rows_and_anchor(&path, schema, since).unwrap();
+        assert_eq!(
+            rows.len(),
+            8,
+            "seven hosted rows plus unattributed: {rows:?}"
+        );
+        assert_eq!(
+            rows.iter().map(|row| row.tokens).sum::<i64>(),
+            500 + 185 + 70 + 30 + 10 + 11 + 13 + 200
+        );
+        assert_eq!(
+            rows.iter().filter(|row| row.cost.is_none()).count(),
+            3,
+            "string, negative, and absent costs count tokens at unknown cost"
+        );
+        assert_eq!(anchor, Some((anchor_ms - 5_000) as f64));
+
+        let (fold, _) = fold_native(
+            std::slice::from_ref(&path),
+            since,
+            since,
+            now_ms as f64 + 300_000.0,
+            &CancelToken::new(),
+        )
+        .unwrap();
+        assert_eq!(fold.anchor_ms, Some((anchor_ms - 5_000) as f64));
+        assert_eq!(
+            fold.accumulator
+                .build()
+                .series
+                .daily
+                .iter()
+                .map(|day| day.total_tokens)
+                .sum::<i64>(),
+            1_019
+        );
+    }
+
+    #[test]
+    fn raw_decode_fallback_preserves_legacy_malformed_and_escape_behavior() {
+        let dir = tempfile::tempdir().unwrap();
+        let now_ms: i64 = 1_780_000_000_000;
+        let since = now_ms as f64 / 1_000.0 - 86_400.0;
+        let valid =
+            r#"{"cost":1,"tokens":{"total":100},"model":{"id":"m","providerID":"opencode-go"}}"#;
+
+        // Fractional token total: raw trips, legacy query rejects the whole read.
+        let path = v2_fixture_db(
+            dir.path(),
+            "fractional.db",
+            &[
+                ("valid", now_ms, valid),
+                (
+                    "bad",
+                    now_ms + 1,
+                    r#"{"cost":1,"tokens":{"total":1.5},"model":{"id":"m","providerID":"opencode-go"}}"#,
+                ),
+            ],
+        );
+        assert!(query_rows_raw(&path, Schema::V2, since).is_err());
+        assert!(matches!(
+            fold_native(
+                std::slice::from_ref(&path),
+                since,
+                since,
+                now_ms as f64 + 300_000.0,
+                &CancelToken::new(),
+            ),
+            Err(ScanError::DatabaseUnreadable)
+        ));
+
+        // Numeric model id with real usage: legacy rejects; with zero usage it is dropped
+        // before the model check, so the fallback succeeds with only the valid row.
+        let bad_model =
+            r#"{"cost":1,"tokens":{"total":10},"model":{"id":42,"providerID":"opencode-go"}}"#;
+        let path = v2_fixture_db(dir.path(), "bad-model.db", &[("bad", now_ms, bad_model)]);
+        assert!(native_rows_and_anchor(&path, Schema::V2, since).is_err());
+        let zero_bad_model = r#"{"cost":0,"tokens":{"total":0,"input":0,"output":0},"model":{"id":42,"providerID":"opencode-go"}}"#;
+        let path = v2_fixture_db(
+            dir.path(),
+            "zero-bad-model.db",
+            &[
+                ("valid", now_ms, valid),
+                ("zero", now_ms + 1, zero_bad_model),
+            ],
+        );
+        let (rows, _) = native_rows_and_anchor(&path, Schema::V2, since).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].tokens, 100);
+
+        // Non-object tokens and negative totals are malformed for the legacy query too.
+        for (name, data) in [
+            (
+                "tokens-string.db",
+                r#"{"cost":1,"tokens":"lots","model":{"id":"m","providerID":"opencode-go"}}"#,
+            ),
+            (
+                "negative-total.db",
+                r#"{"cost":1,"tokens":{"total":-5},"model":{"id":"m","providerID":"opencode-go"}}"#,
+            ),
+        ] {
+            let path = v2_fixture_db(dir.path(), name, &[("bad", now_ms, data)]);
+            assert!(
+                native_rows_and_anchor(&path, Schema::V2, since).is_err(),
+                "{name} must stay malformed through the fallback"
+            );
+        }
+
+        // Escaped provider text and duplicate JSON keys diverge between SQLite's JSON parser
+        // and serde's typed decode; both must land on the legacy result exactly.
+        for (name, data) in [
+            (
+                "escaped.db",
+                // JSON escape for "g": SQLite decodes it, borrowed serde strings reject it.
+                r#"{"cost":1,"tokens":{"total":100},"model":{"id":"m","providerID":"opencode-\u0067o"}}"#,
+            ),
+            (
+                "duplicate-key.db",
+                r#"{"cost":0,"cost":2,"tokens":{"total":100},"model":{"id":"m","providerID":"opencode-go"}}"#,
+            ),
+        ] {
+            let path = v2_fixture_db(dir.path(), name, &[("row", now_ms, data)]);
+            let (rows, _) = native_rows_and_anchor(&path, Schema::V2, since).unwrap();
+            let (legacy, _) = legacy_rows_and_anchor(&path, Schema::V2, since).unwrap();
+            assert_eq!(sorted_debug(&rows), sorted_debug(&legacy), "{name}");
+            assert_eq!(rows[0].tokens, 100, "{name}");
+        }
+
+        // Malformed JSON payloads are filtered by the legacy `json_valid`; the fused
+        // prefilter has no `json_valid`, so the provider extract errors and the whole read
+        // falls back — same rows out.
+        let path = v2_fixture_db(
+            dir.path(),
+            "broken-json.db",
+            &[
+                ("valid", now_ms, valid),
+                ("broken", now_ms + 1, "{not json"),
+            ],
+        );
+        let (rows, _) = native_rows_and_anchor(&path, Schema::V2, since).unwrap();
+        let (legacy, _) = legacy_rows_and_anchor(&path, Schema::V2, since).unwrap();
+        assert_eq!(sorted_debug(&rows), sorted_debug(&legacy));
+        assert_eq!(rows.len(), 1);
+    }
+
+    #[test]
+    fn duplicate_row_id_and_missing_id_column_trip_to_the_legacy_query() {
+        let dir = tempfile::tempdir().unwrap();
+        let now_ms: i64 = 1_780_000_000_000;
+        let since = now_ms as f64 / 1_000.0 - 86_400.0;
+        let usage = |tokens: i64| {
+            format!(
+                r#"{{"cost":1,"tokens":{{"total":{tokens}}},"model":{{"id":"m","providerID":"opencode-go"}}}}"#
+            )
+        };
+
+        // No unique id: duplicate keys trip the guard and the legacy query counts both rows.
+        let path = dir.path().join("dup.db");
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE session_message (id TEXT, type TEXT, time_created INTEGER, data TEXT);",
+            )
+            .unwrap();
+            for tokens in [10, 20] {
+                conn.execute(
+                    "INSERT INTO session_message VALUES ('same', 'assistant', ?1, ?2)",
+                    rusqlite::params![now_ms, usage(tokens)],
+                )
+                .unwrap();
+            }
+        }
+        assert!(query_rows_raw(&path, Schema::V2, since).is_err());
+        let (rows, _) = native_rows_and_anchor(&path, Schema::V2, since).unwrap();
+        assert_eq!(rows.iter().map(|row| row.tokens).sum::<i64>(), 30);
+
+        // No id column at all: the fused statement cannot run, the legacy one never needed it.
+        let path = dir.path().join("noid.db");
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE session_message (type TEXT, time_created INTEGER, data TEXT);",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO session_message VALUES ('assistant', ?1, ?2)",
+                rusqlite::params![now_ms, usage(10)],
+            )
+            .unwrap();
+        }
+        assert!(query_rows_raw(&path, Schema::V2, since).is_err());
+        let (rows, _) = native_rows_and_anchor(&path, Schema::V2, since).unwrap();
+        assert_eq!(rows.len(), 1);
+
+        // Text timestamps are invalid rows for the legacy parse and must stay errors.
+        let path = dir.path().join("text-ts.db");
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE session_message (id TEXT PRIMARY KEY, type TEXT, time_created, data TEXT);",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO session_message VALUES ('row', 'assistant', ?1, ?2)",
+                rusqlite::params!["1780000000000", usage(10)],
+            )
+            .unwrap();
+        }
+        assert!(native_rows_and_anchor(&path, Schema::V2, since).is_err());
+    }
+
+    #[test]
+    fn fused_anchor_is_none_without_a_numeric_go_cost_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let now_ms: i64 = 1_780_000_000_000;
+        let since = now_ms as f64 / 1_000.0 - 86_400.0;
+        let path = v2_fixture_db(
+            dir.path(),
+            "no-anchor.db",
+            &[
+                (
+                    "zen",
+                    now_ms,
+                    r#"{"cost":1,"tokens":{"total":10},"model":{"id":"m","providerID":"opencode"}}"#,
+                ),
+                (
+                    "go-string-cost",
+                    now_ms + 1,
+                    r#"{"cost":"x","tokens":{"total":10},"model":{"id":"m","providerID":"opencode-go"}}"#,
+                ),
+            ],
+        );
+        assert_parity(&path, Schema::V2, since);
+        let (_, anchor) = native_rows_and_anchor(&path, Schema::V2, since).unwrap();
+        assert_eq!(anchor, None);
     }
 
     #[test]
