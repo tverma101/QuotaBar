@@ -18,7 +18,9 @@ use crate::accounting::UsageHistoryWindow;
 use crate::context::RefreshContext;
 use crate::host::{diagnostic_gate, plugin_tag};
 use crate::http::{self, HttpClient, HttpError};
-use crate::model::{ErrorCategory, ProviderInfo, ProviderSnapshot};
+use crate::model::{
+    ErrorCategory, MetricLine, ProviderInfo, ProviderSnapshot, ProviderUsageHistory,
+};
 use crate::pricing::{self, ModelPricing};
 use crate::{parse, qlog};
 use auth::{
@@ -30,15 +32,54 @@ use mapper::{
     append_spend_lines, map_usage, resolved_plan_label, resolved_plan_name, routing_plan_name,
     should_use_request_based_fallback, CursorMappedUsage,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 pub const ID: &str = "cursor";
 const DISPLAY_NAME: &str = "Grok Build";
 
+/// How long a completed spend export may be reused by a later non-manual refresh. Matches the
+/// host's five-minute full/history freshness window: consecutive eligible refreshes inside it
+/// must not re-download, re-parse, and reprice the same 30-day CSV. Explicit user refreshes
+/// always bypass the reuse.
+const SPEND_CACHE_TTL_SECS: f64 = 5.0 * 60.0;
+const SPEND_CACHE_VERSION: u32 = 1;
+const SPEND_CACHE_FILE: &str = "spend-cache.json";
+
+/// One completed spend-export result, reusable only for the same verified account, the same
+/// local-day export window, and the same pricing snapshot. Kept in memory and (for `live`
+/// providers) persisted under the engine cache directory: fold-only accounting passes run in
+/// short-lived scan-worker processes, so an in-memory entry alone would die with each worker
+/// before the next consecutive refresh could reuse it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SpendCacheEntry {
+    version: u32,
+    identity_key: String,
+    window_start: f64,
+    pricing_token: String,
+    fetched_at: f64,
+    unpriced_grok_bot_row_count: usize,
+    spend_lines: Vec<MetricLine>,
+    usage_history: ProviderUsageHistory,
+}
+
+impl SpendCacheEntry {
+    fn usable(&self, identity_key: &str, window_start: f64, pricing_token: &str, now: f64) -> bool {
+        self.version == SPEND_CACHE_VERSION
+            && self.identity_key == identity_key
+            && self.window_start == window_start
+            && self.pricing_token == pricing_token
+            && self.fetched_at <= now
+            && now - self.fetched_at < SPEND_CACHE_TTL_SECS
+    }
+}
+
 #[derive(Clone, Default)]
 struct SpendCache {
-    usage_history: Option<crate::model::ProviderUsageHistory>,
+    entry: Option<SpendCacheEntry>,
 }
 
 pub struct CursorProvider {
@@ -48,6 +89,9 @@ pub struct CursorProvider {
     pricing_override: Option<Arc<ModelPricing>>,
     unresolved_identity_key: String,
     spend_cache: Mutex<SpendCache>,
+    /// Persisted spend-cache file. Only `live` providers (and tests that opt in) set one;
+    /// `new` providers reuse within their own process only.
+    spend_cache_file: Option<PathBuf>,
 }
 
 impl CursorProvider {
@@ -62,6 +106,7 @@ impl CursorProvider {
             pricing_override: None,
             unresolved_identity_key: new_unresolved_identity_key(),
             spend_cache: Mutex::new(SpendCache::default()),
+            spend_cache_file: Some(crate::paths::cache_dir("cursor").join(SPEND_CACHE_FILE)),
         }
     }
 
@@ -76,11 +121,19 @@ impl CursorProvider {
             pricing_override: None,
             unresolved_identity_key: new_unresolved_identity_key(),
             spend_cache: Mutex::new(SpendCache::default()),
+            spend_cache_file: None,
         }
     }
 
     pub fn with_pricing_override(mut self, pricing: Arc<ModelPricing>) -> Self {
         self.pricing_override = Some(pricing);
+        self
+    }
+
+    /// Persist spend-cache reuse at `path` so a later provider instance (a fresh scan-worker
+    /// process) can reuse a recent completed export instead of downloading it again.
+    pub fn with_spend_cache_file(mut self, path: PathBuf) -> Self {
+        self.spend_cache_file = Some(path);
         self
     }
 
@@ -104,6 +157,7 @@ impl CursorProvider {
                     lines: Vec::new(),
                 },
                 &auth_state.access_token,
+                cache_identity_key(&auth_state).as_deref(),
                 ctx,
             );
         }
@@ -249,13 +303,19 @@ impl CursorProvider {
         if optional::append_grok_bot_usage(self, &current_token, &mut mapped.lines, ctx).is_err() {
             return cancelled_snapshot(&self.info, ctx);
         }
-        self.finish_with_optional_spend(mapped, &current_token, ctx)
+        self.finish_with_optional_spend(
+            mapped,
+            &current_token,
+            cache_identity_key(&auth_state).as_deref(),
+            ctx,
+        )
     }
 
     fn finish_with_optional_spend(
         &self,
         mut mapped: CursorMappedUsage,
         access_token: &str,
+        identity_key: Option<&str>,
         ctx: &RefreshContext,
     ) -> ProviderSnapshot {
         if ctx.scope.skips_local_accounting() {
@@ -274,6 +334,25 @@ impl CursorProvider {
             );
             return ProviderSnapshot::new(&self.info, mapped.plan, mapped.lines, ctx.now);
         };
+        let owned_pricing;
+        let pricing = match self.pricing_override.as_deref() {
+            Some(p) => p,
+            None => {
+                owned_pricing = pricing::shared().current(ctx.skip_model_catalog_refresh);
+                &owned_pricing
+            }
+        };
+        let pricing_token = pricing.aggregate_cache_token().to_string();
+        let identity_key = identity_key.filter(|key| !key.is_empty());
+        if let Some(identity_key) = identity_key {
+            if !ctx.is_manual {
+                if let Some(entry) =
+                    self.cached_spend_entry(identity_key, start, &pricing_token, end)
+                {
+                    return self.spend_snapshot_from_cache(mapped, entry, ctx);
+                }
+            }
+        }
         let resp = match client::fetch_usage_csv(
             self.http.as_ref(),
             access_token,
@@ -308,14 +387,6 @@ impl CursorProvider {
             );
             return ProviderSnapshot::new(&self.info, mapped.plan, mapped.lines, ctx.now);
         };
-        let owned_pricing;
-        let pricing = match self.pricing_override.as_deref() {
-            Some(p) => p,
-            None => {
-                owned_pricing = pricing::shared().current(ctx.skip_model_catalog_refresh);
-                &owned_pricing
-            }
-        };
         let parsed = match csv::parse_usage_csv(
             csv_text,
             pricing,
@@ -345,27 +416,99 @@ impl CursorProvider {
             );
             return ProviderSnapshot::new(&self.info, mapped.plan, mapped.lines, ctx.now);
         }
-        if parsed.unpriced_grok_bot_row_count > 0 {
-            let n = parsed.unpriced_grok_bot_row_count;
-            let plural = if n == 1 { "" } else { "s" };
-            diagnostic_gate::log_once("auth.cursor.csv.unpriced-grok-bot", || {
-                qlog!(Info, plugin_tag(ID), "usage CSV kept {n} Grok Bot row{plural} with measured tokens but no serving-model price");
-            });
-        } else {
-            diagnostic_gate::clear("auth.cursor.csv.unpriced-grok-bot");
-        }
+        note_unpriced_grok_bot_rows(parsed.unpriced_grok_bot_row_count);
         optional::clear_optional_warnings(
             "csv",
             "usage-csv",
             &["malformed", "partial", "utf8", "window"],
         );
+        let spend_lines_before = mapped.lines.len();
         let history = append_spend_lines(&parsed.rows, end, pricing, &mut mapped.lines);
+        if let Some(identity_key) = identity_key {
+            let entry = SpendCacheEntry {
+                version: SPEND_CACHE_VERSION,
+                identity_key: identity_key.to_string(),
+                window_start: start,
+                pricing_token: pricing_token.clone(),
+                fetched_at: end,
+                unpriced_grok_bot_row_count: parsed.unpriced_grok_bot_row_count,
+                spend_lines: mapped.lines[spend_lines_before..].to_vec(),
+                usage_history: history.clone(),
+            };
+            self.store_spend_entry(&entry);
+        }
+        ProviderSnapshot::new(&self.info, mapped.plan, mapped.lines, ctx.now)
+            .with_usage_history(Some(history))
+    }
+
+    /// The reusable entry for this identity/window/pricing, from memory first and then from the
+    /// persisted file a previous (possibly short-lived worker) process wrote.
+    fn cached_spend_entry(
+        &self,
+        identity_key: &str,
+        window_start: f64,
+        pricing_token: &str,
+        now: f64,
+    ) -> Option<SpendCacheEntry> {
+        {
+            let cache = self.spend_cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = cache.entry.clone() {
+                if entry.usable(identity_key, window_start, pricing_token, now) {
+                    return Some(entry);
+                }
+            }
+        }
+        let path = self.spend_cache_file.as_ref()?;
+        let data = std::fs::read(path).ok()?;
+        let entry: SpendCacheEntry = serde_json::from_slice(&data).ok()?;
+        if !entry.usable(identity_key, window_start, pricing_token, now) {
+            return None;
+        }
         self.spend_cache
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .usage_history = Some(history.clone());
+            .entry = Some(entry.clone());
+        Some(entry)
+    }
+
+    fn store_spend_entry(&self, entry: &SpendCacheEntry) {
+        self.spend_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry = Some(entry.clone());
+        let Some(path) = self.spend_cache_file.as_ref() else {
+            return;
+        };
+        let result = serde_json::to_vec(entry)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| crate::paths::write_atomic(path, &bytes).map_err(|e| e.to_string()));
+        if let Err(error) = result {
+            qlog!(
+                Warn,
+                plugin_tag(ID),
+                "could not persist Cursor spend cache: {error}"
+            );
+        }
+    }
+
+    fn spend_snapshot_from_cache(
+        &self,
+        mut mapped: CursorMappedUsage,
+        entry: SpendCacheEntry,
+        ctx: &RefreshContext,
+    ) -> ProviderSnapshot {
+        if ctx.is_cancelled() {
+            return cancelled_snapshot(&self.info, ctx);
+        }
+        note_unpriced_grok_bot_rows(entry.unpriced_grok_bot_row_count);
+        optional::clear_optional_warnings(
+            "csv",
+            "usage-csv",
+            &["malformed", "partial", "utf8", "window"],
+        );
+        mapped.lines.extend(entry.spend_lines.iter().cloned());
         ProviderSnapshot::new(&self.info, mapped.plan, mapped.lines, ctx.now)
-            .with_usage_history(Some(history))
+            .with_usage_history(Some(entry.usage_history))
     }
 
     fn rotate_token(
@@ -486,10 +629,12 @@ impl ProviderRuntime for CursorProvider {
     }
 
     fn unload_caches(&self) {
+        // Memory only: the persisted entry (TTL-bounded) is what lets the next short-lived
+        // scan worker reuse the export, so memory pressure must not discard it.
         self.spend_cache
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .usage_history = None;
+            .entry = None;
     }
 
     fn refresh(&self, ctx: &RefreshContext) -> ProviderSnapshot {
@@ -527,6 +672,17 @@ impl ProviderRuntime for CursorProvider {
             return cancelled_snapshot(&self.info, ctx);
         }
         self.probe(&state, ctx)
+    }
+}
+
+fn note_unpriced_grok_bot_rows(count: usize) {
+    if count > 0 {
+        let plural = if count == 1 { "" } else { "s" };
+        diagnostic_gate::log_once("auth.cursor.csv.unpriced-grok-bot", || {
+            qlog!(Info, plugin_tag(ID), "usage CSV kept {count} Grok Bot row{plural} with measured tokens but no serving-model price");
+        });
+    } else {
+        diagnostic_gate::clear("auth.cursor.csv.unpriced-grok-bot");
     }
 }
 

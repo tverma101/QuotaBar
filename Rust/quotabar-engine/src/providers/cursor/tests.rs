@@ -806,3 +806,241 @@ fn over_limit_and_negative_percents_are_clamped_to_the_meter_range() {
         })
     ));
 }
+
+/// Consecutive eligible (fold-only) refreshes for the same account must reuse the completed
+/// spend export instead of re-downloading the 30-day CSV — across provider instances too,
+/// because fold passes run in short-lived scan-worker processes. Manual refreshes, an account
+/// switch, a pricing change, and TTL expiry must each force a fresh download.
+#[test]
+fn consecutive_spend_refreshes_reuse_export_until_identity_pricing_ttl_or_manual_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache_file = dir.path().join("spend-cache.json");
+    let jwt_a = make_jwt(Some("google-oauth2|user-a"), Some(1_900_000_000));
+    let jwt_b = make_jwt(Some("google-oauth2|user-b"), Some(1_900_000_000));
+    let sqlite = Arc::new(MemorySqlite::new(HashMap::from([(
+        ACCESS_TOKEN_KEY.into(),
+        jwt_a.clone(),
+    )])));
+    let csv = format!(
+        "Date,Model,Max Mode,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Cost\n{},model-x,No,0,1000,0,100,0.01\n",
+        crate::time::format_iso8601(NOW)
+    );
+    let http = Arc::new(FnClient::new(move |req| {
+        if req.url.starts_with(EXPORT_CSV_URL) {
+            return Ok(Response {
+                status: 200,
+                headers: Vec::new(),
+                body: csv.clone().into_bytes(),
+            });
+        }
+        Ok(Response {
+            status: 404,
+            headers: Vec::new(),
+            body: Vec::new(),
+        })
+    }));
+    let csv_fetches = |http: &FnClient| {
+        http.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.url.starts_with(EXPORT_CSV_URL))
+            .count()
+    };
+    let provider = |pricing: Arc<crate::pricing::ModelPricing>| {
+        CursorProvider::new(
+            CursorAuthStore::with_backends(sqlite.clone(), Arc::new(FakeKeychain::default())),
+            http.clone(),
+        )
+        .with_spend_cache_file(cache_file.clone())
+        .with_pricing_override(pricing)
+    };
+    // PanelAccounting is the scan-worker fold scope: no live-quota endpoints, spend only.
+    let fold_ctx = |now: f64, manual: bool| {
+        let mut c = ctx(now);
+        c.scope = Scope::PanelAccounting;
+        c.is_manual = manual;
+        c
+    };
+    let empty_pricing = Arc::new(crate::pricing::ModelPricing::default());
+
+    let first = provider(empty_pricing.clone());
+    let snap = first.refresh(&fold_ctx(NOW, false));
+    assert!(snap.usage_history.is_some());
+    assert_eq!(csv_fetches(&http), 1, "first refresh downloads the export");
+    let first_history = snap.usage_history.clone();
+    let first_lines = snap.lines.clone();
+
+    let snap = first.refresh(&fold_ctx(NOW + 60.0, false));
+    assert_eq!(
+        snap.usage_history, first_history,
+        "same-process reuse serves the same history"
+    );
+    assert_eq!(snap.lines, first_lines);
+    assert_eq!(
+        csv_fetches(&http),
+        1,
+        "consecutive same-process refresh reuses"
+    );
+
+    // A fresh provider instance stands in for the next short-lived scan worker.
+    let second = provider(empty_pricing.clone());
+    let snap2 = second.refresh(&fold_ctx(NOW + 120.0, false));
+    assert_eq!(snap2.usage_history, first_history);
+    assert_eq!(snap2.lines, first_lines);
+    assert_eq!(
+        csv_fetches(&http),
+        1,
+        "fresh worker instance reuses the persisted export"
+    );
+
+    let snap = second.refresh(&fold_ctx(NOW + 180.0, true));
+    assert!(snap.usage_history.is_some());
+    assert_eq!(
+        csv_fetches(&http),
+        2,
+        "explicit user refresh always re-downloads"
+    );
+
+    sqlite
+        .values
+        .lock()
+        .unwrap()
+        .insert(ACCESS_TOKEN_KEY.into(), jwt_b.clone());
+    let snap = second.refresh(&fold_ctx(NOW + 240.0, false));
+    assert!(snap.usage_history.is_some());
+    assert_eq!(
+        csv_fetches(&http),
+        3,
+        "another account must not reuse the export"
+    );
+
+    sqlite
+        .values
+        .lock()
+        .unwrap()
+        .insert(ACCESS_TOKEN_KEY.into(), jwt_a.clone());
+    let snap = second.refresh(&fold_ctx(NOW + 300.0, false));
+    assert!(snap.usage_history.is_some());
+    assert_eq!(
+        csv_fetches(&http),
+        4,
+        "switching back must not reuse the other account's export"
+    );
+
+    let mut supplement = crate::pricing::PricingSupplement::default();
+    supplement.pricing.insert(
+        "model-x".into(),
+        crate::pricing::ModelRates::new(1.0, 2.0, 0.1, 0.05),
+    );
+    let priced = Arc::new(crate::pricing::ModelPricing::new(
+        supplement,
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        None,
+    ));
+    let repriced = provider(priced);
+    let snap = repriced.refresh(&fold_ctx(NOW + 360.0, false));
+    assert!(snap.usage_history.is_some());
+    assert_eq!(
+        csv_fetches(&http),
+        5,
+        "a pricing change invalidates the reuse"
+    );
+
+    let snap = repriced.refresh(&fold_ctx(NOW + 360.0 + 301.0, false));
+    assert!(snap.usage_history.is_some());
+    assert_eq!(csv_fetches(&http), 6, "reuse expires after the bounded TTL");
+
+    let snap = repriced.refresh(&fold_ctx(NOW + 360.0 + 361.0, false));
+    assert!(snap.usage_history.is_some());
+    assert_eq!(
+        csv_fetches(&http),
+        6,
+        "the fresh download is itself reusable"
+    );
+}
+
+/// The export window is a local-calendar window: crossing local midnight inside the TTL still
+/// forces a fresh download for the new day.
+#[test]
+fn spend_cache_reuse_stops_at_local_midnight() {
+    use chrono::TimeZone;
+    let before_midnight = chrono::Local
+        .with_ymd_and_hms(2026, 6, 15, 23, 58, 0)
+        .earliest()
+        .expect("23:58 local exists")
+        .timestamp() as f64;
+    let dir = tempfile::tempdir().unwrap();
+    let cache_file = dir.path().join("spend-cache.json");
+    let sqlite = Arc::new(MemorySqlite::new(HashMap::from([(
+        ACCESS_TOKEN_KEY.into(),
+        make_jwt(Some("google-oauth2|user-a"), Some(1_900_000_000)),
+    )])));
+    let csv = format!(
+        "Date,Model,Max Mode,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Cost\n{},model-x,No,0,1000,0,100,0.01\n",
+        crate::time::format_iso8601(before_midnight)
+    );
+    let http = Arc::new(FnClient::new(move |req| {
+        assert!(req.url.starts_with(EXPORT_CSV_URL));
+        Ok(Response {
+            status: 200,
+            headers: Vec::new(),
+            body: csv.clone().into_bytes(),
+        })
+    }));
+    let provider = CursorProvider::new(
+        CursorAuthStore::with_backends(sqlite, Arc::new(FakeKeychain::default())),
+        http.clone(),
+    )
+    .with_spend_cache_file(cache_file)
+    .with_pricing_override(Arc::new(crate::pricing::ModelPricing::default()));
+    let fold_ctx = |now: f64| {
+        let mut c = ctx(now);
+        c.scope = Scope::PanelAccounting;
+        c
+    };
+    let csv_fetches = http
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.starts_with(EXPORT_CSV_URL))
+        .count();
+    assert_eq!(csv_fetches, 0);
+
+    assert!(provider
+        .refresh(&fold_ctx(before_midnight))
+        .usage_history
+        .is_some());
+    assert!(provider
+        .refresh(&fold_ctx(before_midnight + 60.0))
+        .usage_history
+        .is_some());
+    assert_eq!(
+        http.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.url.starts_with(EXPORT_CSV_URL))
+            .count(),
+        1,
+        "same local day reuses within the TTL"
+    );
+
+    assert!(provider
+        .refresh(&fold_ctx(before_midnight + 120.0))
+        .usage_history
+        .is_some());
+    assert_eq!(
+        http.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.url.starts_with(EXPORT_CSV_URL))
+            .count(),
+        2,
+        "crossing local midnight starts a new export window"
+    );
+}
