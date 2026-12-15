@@ -59,7 +59,10 @@ struct DashboardContentView: View {
                 .padding(.bottom, density.sectionSpacing)
         }
         if groups.isEmpty {
-            Text("Turn on a provider or one of its metrics in Customize to see its usage.")
+            let anyProviderEnabled = layout.orderedProviderIDs().contains { layout.isProviderEnabled($0) }
+            Text(anyProviderEnabled
+                ? "Turn on a metric in Customize."
+                : "Turn on a provider in Customize.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

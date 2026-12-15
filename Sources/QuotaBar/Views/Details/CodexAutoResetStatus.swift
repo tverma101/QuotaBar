@@ -24,7 +24,7 @@ enum CodexAutoResetStatus: Equatable {
         case .unverified: "This account's identity could not be verified. Sign in and reload accounts."
         case .checking: "Checking this account's available credits."
         case .monitoring: "Monitoring this account. No reset is currently scheduled."
-        case .scheduled: "Next attempt, five minutes before expiry:"
+        case .scheduled: "Next attempt:"
         case .due: "An expiring reset is due for an automatic attempt."
         case .attention(let message): message
         case .windowPassed:
@@ -36,6 +36,16 @@ enum CodexAutoResetStatus: Equatable {
         switch self {
         case .unverified, .attention, .windowPassed: true
         default: false
+        }
+    }
+
+    /// Whether a future automatic attempt actually depends on the app staying alive. The
+    /// checking and needs-sign-in states are about the current lookup, not a scheduled
+    /// attempt, so the "requires running" line would only add noise there.
+    var requiresRunning: Bool {
+        switch self {
+        case .off, .unverified, .checking: false
+        case .monitoring, .due, .scheduled, .attention, .windowPassed: true
         }
     }
 
@@ -61,7 +71,7 @@ struct CodexAutoResetStatusView: View {
                 Text(date, format: .dateTime.month(.abbreviated).day().hour().minute())
                     .monospacedDigit()
             }
-            if status != .off {
+            if status.requiresRunning {
                 Text("Requires QuotaBar running and the Mac awake.").foregroundStyle(.secondary)
             }
         }

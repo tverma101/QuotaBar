@@ -36,7 +36,8 @@ struct HistoryDashboardContent: View {
                         section: section,
                         periodCost: report.range == .allTime ? report.lifetime.cost : report.last30.cost,
                         density: density,
-                        range: report.range
+                        range: report.range,
+                        periodCostIsIncomplete: report.range == .allTime ? report.lifetime.hasIncompleteCost : report.last30.hasIncompleteCost
                     )
                 }
             }
@@ -52,7 +53,7 @@ struct HistoryDashboardContent: View {
                 .foregroundStyle(.tertiary)
             Text("No Local Usage")
                 .font(.system(size: density.headerPointSize, weight: .semibold))
-            Text("Usage appears after your tools log activity while QuotaBar is running.")
+            Text("Usage appears after your tools record activity on this Mac.")
                 .font(.system(size: density.supportingPointSize))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

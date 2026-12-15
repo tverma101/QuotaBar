@@ -86,9 +86,7 @@ struct HeaderView: View {
         let groups = layout.displayGroups
         Menu {
             if groups.isEmpty {
-                // No provider is showing anything to screenshot — grey the item out instead of offering
-                // an empty submenu.
-                Button("No Providers Showing") {}
+                Button("No Metrics to Share") {}
                     .disabled(true)
             } else {
                 ForEach(groups) { group in

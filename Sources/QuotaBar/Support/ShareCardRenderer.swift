@@ -111,6 +111,15 @@ enum ShareCardRenderer {
         let alwaysRows = kept.alwaysShown.compactMap(data)
         let expandedRows = kept.expanded.compactMap(data)
         let rows = isExpanded ? alwaysRows + expandedRows : alwaysRows
+        // Every placed row can filter out (no data yet, section collapsed with nothing always
+        // shown) while the header still offered Share Screenshot. Copying then would put the
+        // "No metrics to show" placeholder on the clipboard behind a "Copied" pill — refuse
+        // the way the total-spend and history exports refuse an empty projection.
+        guard !rows.isEmpty else {
+            AppLog.error(.lifecycle, "share card: no visible rows to export for \(group.provider.id)")
+            signalFailure()
+            return false
+        }
         let view = ShareCardView(
             provider: group.provider,
             plan: dataStore.plan(for: group.provider.id),

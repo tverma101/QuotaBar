@@ -395,6 +395,8 @@ struct WidgetRowView: View {
                 .focusEffectDisabled()
                 .hoverTooltip { data.meterStyleTooltip }
                 .accessibilityLabel(data.headline)
+                // The flip's result otherwise exists only in that hover tooltip.
+                .accessibilityHint(data.meterStyleTooltip.map { "Show \($0)" } ?? "Toggle between used and left")
         } else {
             reading
                 .accessibilityElement(children: .combine)
@@ -414,6 +416,8 @@ struct WidgetRowView: View {
                 .buttonStyle(.plain)
                 .focusEffectDisabled()
                 .hoverTooltip { data.resetTooltip() }
+                // The opposite format otherwise exists only in that hover tooltip.
+                .accessibilityHint(data.resetTooltip().map { "Show \($0)" } ?? "")
             } else {
                 Text(text).foregroundStyle(.secondary)
                     .hoverTooltip { data.resetTooltip() }

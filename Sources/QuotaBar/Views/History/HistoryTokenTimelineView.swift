@@ -128,6 +128,10 @@ struct HistoryTokenTimelineView: View {
                 .font(.system(size: 10))
                 .foregroundStyle(.tertiary)
                 .hoverTooltip { infoTooltip }
+                // Hover tooltips never reach VoiceOver or keyboard users; carry the same note
+                // as the label/value pair the Token Speed card uses for its info mark.
+                .accessibilityLabel("About Usage History")
+                .accessibilityValue(infoTooltip)
             Spacer(minLength: 6)
             CopyFeedbackButton(accessibilityLabel: "Copy \(metric.title) Screenshot") {
                 ShareCardRenderer.shareHistoryTimeline(projection: projection, title: metric.title, span: span,

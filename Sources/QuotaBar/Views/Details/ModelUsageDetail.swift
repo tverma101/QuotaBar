@@ -86,7 +86,7 @@ struct ModelUsageDetail: View {
                 )
             }
             if !sharesAreReliable {
-                Text("Shares unavailable because a token total is only a lower bound.")
+                Text("Shares unavailable for this period.")
                     .font(.system(size: density.supportingPointSize - 1))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
