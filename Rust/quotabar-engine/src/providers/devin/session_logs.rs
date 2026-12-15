@@ -27,7 +27,9 @@ use std::sync::Arc;
 
 /// One node's latest state: the non-blank line that produced it and its entry, or `None` when
 /// the node's latest record carries no measured assistant call (a rewrite retracting the entry).
-type NodeWinner = (u64, Option<DevinSessionEntry>);
+/// The entry is shared: resuming an append clones the node map, and the per-file fold shares the
+/// same allocations, so neither pass deep-copies every retained entry.
+type NodeWinner = (u64, Option<Arc<DevinSessionEntry>>);
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct SessionLogStats {
@@ -47,9 +49,10 @@ struct Checkpoint {
     /// Non-blank lines folded into `nodes` so far (the ordering key for node rewrites).
     line_number: u64,
     nodes: HashMap<i64, NodeWinner>,
-    /// Winners folded from `nodes` at the last completed read. A progress-only checkpoint keeps
-    /// the previous fold; it is never published until a completed read replaces it.
-    entries: Arc<Vec<DevinSessionEntry>>,
+    /// Winners folded from `nodes` at the last completed read, sharing `nodes`' allocations.
+    /// A progress-only checkpoint keeps the previous fold; it is never published until a
+    /// completed read replaces it.
+    entries: Arc<Vec<Arc<DevinSessionEntry>>>,
 }
 
 enum ReadOutcome {
@@ -134,7 +137,7 @@ impl SessionLogs {
             .rev()
             .flat_map(|file| self.by_file[&file.path].entries.iter().rev())
             .filter(|entry| entry.request_id.as_deref().is_none_or(|id| seen.insert(id)))
-            .cloned()
+            .map(|entry| (**entry).clone())
             .collect();
         self.files = files;
         self.entries = Arc::new(entries);
@@ -206,7 +209,7 @@ fn progress_checkpoint(
     consumed: u64,
     line_number: u64,
     nodes: HashMap<i64, NodeWinner>,
-    entries: Arc<Vec<DevinSessionEntry>>,
+    entries: Arc<Vec<Arc<DevinSessionEntry>>>,
 ) -> Checkpoint {
     Checkpoint {
         revision: Revision {
@@ -251,7 +254,7 @@ fn read_file(
             .and_then(parse_record)
         {
             Some(Some((node, entry))) => {
-                nodes.insert(node, (line_number, entry));
+                nodes.insert(node, (line_number, entry.map(Arc::new)));
                 consumed = next;
                 true
             }
@@ -313,7 +316,7 @@ fn read_file(
 }
 
 /// The measured winners in line order; retracted nodes (`None`) drop out.
-fn fold_nodes(nodes: &HashMap<i64, NodeWinner>) -> Vec<DevinSessionEntry> {
+fn fold_nodes(nodes: &HashMap<i64, NodeWinner>) -> Vec<Arc<DevinSessionEntry>> {
     let mut winners: Vec<&NodeWinner> = nodes.values().collect();
     winners.sort_unstable_by_key(|(line, _)| *line);
     winners
