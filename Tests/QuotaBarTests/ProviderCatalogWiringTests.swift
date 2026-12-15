@@ -245,6 +245,79 @@ final class ProviderCatalogWiringTests: XCTestCase {
         XCTAssertEqual(configs.first?["expectedIdentityKey"] as? String, "user-a|org-a")
     }
 
+    func testScanWorkerExactSelectionExcludesUnrequestedDisabledSiblingsFromOpenCodeGateway() throws {
+        // Realistic scan-worker batch: the parent folds claude@account-a, codex@account-a and
+        // opencode in one child. claude@account-c is saved-on, so it stays an ordinary OpenCode
+        // gateway dependency; codex@account-a is saved-off but explicitly requested, so it still
+        // runs. The saved-off account-b siblings are neither requested nor saved-on: exact-card
+        // forcing (the scan worker's selection) must keep them out of OpenCode's gateway config,
+        // where the old family-wide force folded them in.
+        let savedEnabledIDs: Set<String> = ["claude@account-a", "claude@account-c", "opencode"]
+        let requestedProviderIDs: Set<String> = ["claude@account-a", "codex@account-a", "opencode"]
+        func claudeCard(_ suffix: String) -> ClaudeAccountCard {
+            ClaudeAccountCard(
+                id: "claude@account-\(suffix)",
+                identityKey: "user-\(suffix)|org-\(suffix)",
+                organizationID: "org-\(suffix)",
+                displayName: "Claude \(suffix.uppercased())",
+                usesDesktopCredentials: true,
+                allowsUnattributedPiUsage: false
+            )
+        }
+        func codexCard(_ suffix: String) -> CodexAccountCard {
+            let home = "/synthetic/codex-home-\(suffix)"
+            return CodexAccountCard(
+                id: "codex@account-\(suffix)",
+                identityKey: "acct-\(suffix)",
+                home: home,
+                logHomes: [home],
+                authHomes: [home],
+                displayName: "Codex \(suffix.uppercased())",
+                allowsKeychainFallback: false,
+                allowsUnattributedPiUsage: false,
+                attributionSharedHome: nil
+            )
+        }
+        let config = try XCTUnwrap(
+            ProviderCatalog.make(
+                claudeCards: [claudeCard("a"), claudeCard("b"), claudeCard("c")],
+                codexCards: [codexCard("a"), codexCard("b")],
+                isProviderEnabled: { id in
+                    HeadlessProviderAssembly.catalogIsEnabled(
+                        id,
+                        savedIsEnabled: savedEnabledIDs.contains(id),
+                        forcedFamilies: [],
+                        forcedProviderIDs: requestedProviderIDs
+                    )
+                }
+            ).compactMap { $0 as? RustOpenCodeProvider }.first?.engineConfig?.values
+        )
+
+        let claudeConfigs = try XCTUnwrap(config["claudeAccountConfigs"] as? [[String: Any]])
+        XCTAssertEqual(
+            claudeConfigs.compactMap { $0["cardID"] as? String },
+            ["claude@account-a", "claude@account-c"],
+            "saved-on claude@account-c remains a dependency; unrequested disabled claude@account-b is excluded"
+        )
+        XCTAssertEqual(config["codexHomes"] as? [String], ["/synthetic/codex-home-a"])
+        XCTAssertEqual(config["enabledCodexIdentityKeys"] as? [String], ["acct-a"])
+
+        // The legacy family force (UsageReader) is unchanged: naming the family still selects
+        // every sibling card, including saved-off ones.
+        XCTAssertTrue(HeadlessProviderAssembly.catalogIsEnabled(
+            "claude@account-b",
+            savedIsEnabled: false,
+            forcedFamilies: ["claude"],
+            forcedProviderIDs: []
+        ))
+        XCTAssertFalse(HeadlessProviderAssembly.catalogIsEnabled(
+            "codex@account-b",
+            savedIsEnabled: false,
+            forcedFamilies: [],
+            forcedProviderIDs: requestedProviderIDs
+        ))
+    }
+
     func testTheProductionEngineIsToldAboutTheOtherFoldsToo() throws {
         let claudeRoot = URL(fileURLWithPath: "/synthetic/claude-root")
         let codexHome = URL(fileURLWithPath: "/synthetic/codex-home")

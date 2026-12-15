@@ -6,10 +6,11 @@ import Foundation
 /// credential sources in the same order, so the sequence lives in exactly one place — a second
 /// copy here would let the child classify accounts differently from the app and CLI.
 ///
-/// `forceEnabledFamilies` forces provider families on top of saved enablement while the catalog
-/// is built: the CLI names one provider family or the fold set it is about to refresh.
-/// exact cards its parent asked it to fold. Extra cards built by a forced family are never
-/// refreshed unless requested.
+/// `forceEnabledFamilies` forces whole provider families on top of saved enablement while the
+/// catalog is built — the legacy CLI/API selection, where naming a family selects all its cards.
+/// `forceEnabledProviderIDs` forces only the exact cards named — the scan worker, whose parent
+/// asked it to fold those cards and nothing else. Extra cards built by either force are never
+/// refreshed unless the caller actually requests them.
 @MainActor
 struct HeadlessProviderAssembly {
     let defaults: UserDefaults
@@ -35,10 +36,27 @@ struct HeadlessProviderAssembly {
         return await loader()
     }
 
+    /// Whether the catalog treats `id` as enabled: saved enablement, or a caller force — by
+    /// family (legacy CLI/API selection) or by exact card (the scan worker's requested set).
+    /// The scan worker must use the exact form: a family force would switch on every disabled
+    /// Claude/Codex sibling card in the catalog, and OpenCode's gateway config reads this same
+    /// predicate, so it would fold sibling accounts the parent never asked for.
+    static func catalogIsEnabled(
+        _ id: String,
+        savedIsEnabled: Bool,
+        forcedFamilies: Set<String>,
+        forcedProviderIDs: Set<String>
+    ) -> Bool {
+        savedIsEnabled
+            || forcedProviderIDs.contains(id)
+            || forcedFamilies.contains(ProviderAccountID.family(of: id))
+    }
+
     static func assemble(
         defaults: UserDefaults,
         settingsDomainName: String,
         forceEnabledFamilies: Set<String>,
+        forceEnabledProviderIDs: Set<String> = [],
         identityKeyProviderIDs: Set<String>? = nil
     ) async throws -> HeadlessProviderAssembly {
         // The CLI shares the app's provider settings, so migrate them before a
@@ -94,8 +112,13 @@ struct HeadlessProviderAssembly {
         }
         let registeredCodexHomes = CodexAccountRegistrationStore(defaults: defaults).registeredHomes
         let enablement = ProviderEnablementStore(defaults: defaults)
+        // Discovery is family-scoped (org/account inventory), so exact forced cards count toward
+        // their family's discovery need even though they do not widen catalog enablement.
+        let forcedFamilies = forceEnabledFamilies.union(
+            forceEnabledProviderIDs.map { ProviderAccountID.family(of: $0) }
+        )
         let discoverClaudeDesktopOrganizations = enablement.hasEnabledProviderFamily("claude")
-            || forceEnabledFamilies.contains("claude")
+            || forcedFamilies.contains("claude")
         // Account discovery reads provider auth files and performs silent Keychain metadata
         // queries. Keep that synchronous work off the MainActor, matching app launch.
         let discovery = await loadOffMainActor {
@@ -118,7 +141,7 @@ struct HeadlessProviderAssembly {
             )
         }
         let shouldDiscoverOpenCodeAccounts = enablement.hasEnabledProviderFamily("opencode")
-            || forceEnabledFamilies.contains("opencode")
+            || forcedFamilies.contains("opencode")
         let openCodeAccountInventory: OpenCodeGoAccountInventory?
         if shouldDiscoverOpenCodeAccounts {
             openCodeAccountInventory = await OpenCodeProvider.discoverAccountInventory()
@@ -136,12 +159,18 @@ struct HeadlessProviderAssembly {
             codexLogHomes: registeredCodexHomes,
             openCodeGoAccountInventory: openCodeAccountInventory,
             openCodeAccountInventoryDeferred: !shouldDiscoverOpenCodeAccounts,
-            // A requested family's cards are built (and their local sources readable) for this
-            // action even when saved enablement turned them off; the caller refreshes only the
-            // providers it actually wants.
+            // Requested cards are built (and their local sources readable) for this action even
+            // when saved enablement turned them off; the caller refreshes only the providers it
+            // actually wants. Family forcing stays available to the legacy CLI/API caller, while
+            // the scan worker forces exact cards so disabled siblings stay out of this predicate
+            // (and therefore out of OpenCode's gateway config).
             isProviderEnabled: { id in
-                enablement.isEnabled(id)
-                    || forceEnabledFamilies.contains(ProviderAccountID.family(of: id))
+                Self.catalogIsEnabled(
+                    id,
+                    savedIsEnabled: enablement.isEnabled(id),
+                    forcedFamilies: forceEnabledFamilies,
+                    forcedProviderIDs: forceEnabledProviderIDs
+                )
             }
         )
         var providerIdentityKeys = accountAssembly.identityKeysByCard

@@ -153,15 +153,21 @@ public enum ScanWorkerCommand {
                 ? .now + batchCollectionBudget(paced: options.paced)
                 : nil
             let defaults = try HeadlessDiagnosticCommand.settingsDefaults(domain: defaultsDomain)
-            let requestedFamilies = Set(options.providerIDs.map { ProviderAccountID.family(of: $0) })
+            let requestedProviderIDs = Set(options.providerIDs)
             let assembly = try await HeadlessProviderAssembly.assemble(
                 defaults: defaults,
                 settingsDomainName: defaultsDomain,
-                forceEnabledFamilies: requestedFamilies,
+                // Force only the exact requested cards on top of saved enablement, never their
+                // whole families: this child folds nothing else, and a family force would switch
+                // on disabled Claude/Codex sibling cards in the catalog's OpenCode gateway
+                // config, folding accounts the parent never asked for. Saved-enabled siblings
+                // still count there as ordinary enabled dependencies.
+                forceEnabledFamilies: [],
+                forceEnabledProviderIDs: requestedProviderIDs,
                 // This one-shot child folds only the requested cards: their identity probes
                 // resolve now, and any other provider's credential read stays deferred instead
                 // of being paid by every spawn.
-                identityKeyProviderIDs: Set(options.providerIDs)
+                identityKeyProviderIDs: requestedProviderIDs
             )
             let knownIDs = Set(assembly.registry.providers.map(\.id))
             let unavailableIDs = options.providerIDs.filter { !knownIDs.contains($0) }
@@ -197,13 +203,22 @@ public enum ScanWorkerCommand {
                         ? AntigravityAuthStore.unresolvedCacheIdentityKey
                         : await assembly.providerIdentityKey(for: providerID)
                 }
+                let enablement = ProviderEnablementStore(defaults: defaults)
                 let dataStore = WidgetDataStore(
                     registry: assembly.registry,
                     providers: assembly.providers,
                     cache: cache,
                     defaults: defaults,
+                    // Same exact-card selection as the catalog predicate above: requested cards
+                    // run even when saved off, saved-on siblings remain ordinary dependencies,
+                    // and unrequested disabled siblings stay off.
                     isProviderEnabled: { id in
-                        requestedFamilies.contains(ProviderAccountID.family(of: id))
+                        HeadlessProviderAssembly.catalogIsEnabled(
+                            id,
+                            savedIsEnabled: enablement.isEnabled(id),
+                            forcedFamilies: [],
+                            forcedProviderIDs: requestedProviderIDs
+                        )
                     },
                     providerIdentityKeys: providerIdentityKeys
                 )
