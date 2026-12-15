@@ -616,6 +616,41 @@ fn refresh_only_sqlite_state_rotates_and_fetches_quota() {
 }
 
 #[test]
+fn refresh_should_logout_reports_expired_session_not_unexpected_response() {
+    // Cursor answers an expired or revoked refresh token with 200 OK, an empty access token, and
+    // `shouldLogout: true`. Reporting that as a malformed response hid the needed sign-in.
+    let sqlite = Arc::new(MemorySqlite::new(HashMap::from([(
+        REFRESH_TOKEN_KEY.into(),
+        "revoked-refresh-token".into(),
+    )])));
+    let store = CursorAuthStore::with_backends(sqlite.clone(), Arc::new(FakeKeychain::default()));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen_c = Arc::clone(&seen);
+    let http = Arc::new(FnClient::new(move |req| {
+        seen_c.lock().unwrap().push(req.url.clone());
+        if req.url == REFRESH_URL {
+            return json_ok(json!({"access_token": "", "id_token": "", "shouldLogout": true}));
+        }
+        panic!("no request should follow a rejected sign-in: {}", req.url);
+    }));
+    let provider = CursorProvider::new(store, http);
+    let mut c = RefreshContext::new(Scope::MenuBar);
+    c.now = NOW;
+    let snap = provider.refresh(&c);
+
+    assert!(snap.is_error());
+    assert!(
+        matches!(snap.lines.first(), Some(MetricLine::Badge { text, .. })
+            if text == CursorAuthError::SessionExpired.message()),
+        "unexpected error lines: {:?}",
+        snap.lines
+    );
+    assert_eq!(snap.error_category, Some(ErrorCategory::AuthExpired));
+    assert_eq!(seen.lock().unwrap().as_slice(), [REFRESH_URL.to_string()]);
+    assert_eq!(sqlite.query_item(ACCESS_TOKEN_KEY).unwrap(), None);
+}
+
+#[test]
 fn save_access_token_rejects_access_and_refresh_drift_independently() {
     let subject = "google-oauth2|user-drift";
     let original = make_jwt(Some(subject), Some(0));
