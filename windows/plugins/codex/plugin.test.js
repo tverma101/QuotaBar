@@ -662,7 +662,7 @@ describe("codex plugin", () => {
       expect(ctx.host.codexLogs.queryDaily).toHaveBeenCalled()
       const firstCall = ctx.host.codexLogs.queryDaily.mock.calls[0][0]
       const since = new Date()
-      since.setDate(since.getDate() - 30)
+      since.setDate(since.getDate() - 29)
       const sinceYear = String(since.getFullYear())
       const sinceMonth = String(since.getMonth() + 1).padStart(2, "0")
       const sinceDay = String(since.getDate()).padStart(2, "0")

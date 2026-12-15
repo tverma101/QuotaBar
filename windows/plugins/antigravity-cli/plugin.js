@@ -690,7 +690,10 @@
     if (!ctx.host.antigravityLogs || typeof ctx.host.antigravityLogs.queryDaily !== "function") return result
     try {
       var since = new Date()
-      since.setDate(since.getDate() - 30)
+      // Inclusive range: today + previous 29 days = the 30 calendar days the
+      // "Last 30 Days" tile sums. The native scanner honors this local date
+      // exactly, so every summed row is inside the labelled window.
+      since.setDate(since.getDate() - 29)
       var sinceStr = "" + since.getFullYear()
         + (since.getMonth() + 1 < 10 ? "0" : "") + (since.getMonth() + 1)
         + (since.getDate() < 10 ? "0" : "") + since.getDate()
@@ -747,7 +750,7 @@
         }))
       }
       points.sort(function (a, b) { return a.key.localeCompare(b.key) })
-      points = points.slice(-31).map(function (p) {
+      points = points.slice(-30).map(function (p) {
         return { label: p.label, value: p.value, valueLabel: p.valueLabel }
       })
       if (points.length > 0) {

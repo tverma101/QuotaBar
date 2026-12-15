@@ -4,11 +4,12 @@
 use crate::claude_usage_scanner::parse_iso_timestamp;
 use crate::log_usage_types::{
     DailyUsageRow, LogScanStatus, ModelDayUsage, TokenBreakdown, cap_log_files_by_mtime,
-    expand_tilde, host_query_response, local_day_key_from_offset, since_local_midnight,
-    warn_unreadable_usage_file, usage_scan_file_token, usage_scan_result_key, ScanResultCache, UsageFileCache, USAGE_FILE_CACHE_MAX_FILES,
+    expand_tilde, host_query_response, local_day_key_from_offset, since_from_compact,
+    since_local_midnight, warn_unreadable_usage_file, usage_scan_file_token,
+    usage_scan_result_key, ScanResultCache, UsageFileCache, USAGE_FILE_CACHE_MAX_FILES,
 };
 use crate::model_pricing::{ModelPricing, default_pricing};
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Utc};
 use quotabar_engine::scan::Revision;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -58,7 +59,7 @@ pub fn query_daily_since(
     home_path: Option<&str>,
 ) -> (LogScanStatus, Vec<DailyUsageRow>) {
     let since = parse_since(since_compact);
-    let rows = scan(days_back_from_since(since), home_path, default_pricing()).unwrap_or_default();
+    let rows = scan_since(since, home_path, default_pricing()).unwrap_or_default();
     if rows.is_empty() {
         (LogScanStatus::NoData, vec![])
     } else {
@@ -74,25 +75,11 @@ pub fn query_daily_host_json(opts_json: &str) -> String {
     host_query_response(status, daily)
 }
 
+/// The queried `YYYYMMDD` is a local calendar date (plugins format it from
+/// their local today), so its cutoff is that date's local midnight. Missing
+/// or impossible dates fall back to a bounded 30-day-back local window.
 fn parse_since(since: &str) -> DateTime<Utc> {
-    let digits: String = since.chars().filter(|c| c.is_ascii_digit()).collect();
-    if digits.len() >= 8 {
-        if let (Ok(y), Ok(m), Ok(d)) = (
-            digits[0..4].parse::<i32>(),
-            digits[4..6].parse::<u32>(),
-            digits[6..8].parse::<u32>(),
-        ) {
-            if let Some(date) = NaiveDate::from_ymd_opt(y, m, d) {
-                return date.and_hms_opt(0, 0, 0).expect("midnight").and_utc();
-            }
-        }
-    }
-    since_local_midnight(30)
-}
-
-fn days_back_from_since(since: DateTime<Utc>) -> i32 {
-    let now = Utc::now();
-    ((now.date_naive() - since.date_naive()).num_days().max(0) + 1) as i32
+    since_from_compact(since, 30)
 }
 
 fn scan(
@@ -100,7 +87,14 @@ fn scan(
     home_path: Option<&str>,
     pricing: &ModelPricing,
 ) -> Option<Vec<DailyUsageRow>> {
-    let since = since_local_midnight(days_back);
+    scan_since(since_local_midnight(days_back), home_path, pricing)
+}
+
+fn scan_since(
+    since: DateTime<Utc>,
+    home_path: Option<&str>,
+    pricing: &ModelPricing,
+) -> Option<Vec<DailyUsageRow>> {
     let files = session_files(&grok_home(home_path), since);
     if files.is_empty() {
         return None;
@@ -679,5 +673,70 @@ mod tests {
         assert_eq!(parses(), 8);
         assert!(is_coordinator_session(&updates));
         assert_eq!(parses(), 8);
+    }
+
+    #[test]
+    fn queried_local_since_opens_at_local_midnight_and_never_widens() {
+        // Whichever zone the machine is in, the queried local date opens at
+        // its own local midnight — asserted by converting back to Local.
+        let parsed = parse_since("20260730").with_timezone(&chrono::Local);
+        assert_eq!(parsed.format("%Y-%m-%d %H:%M").to_string(), "2026-07-30 00:00");
+        let today = chrono::Local::now().date_naive();
+        for invalid in ["", "20261301"] {
+            let fallback = parse_since(invalid).with_timezone(&chrono::Local);
+            assert_eq!(fallback.date_naive(), today - chrono::Duration::days(30), "{invalid}");
+            assert_eq!(fallback.format("%H:%M").to_string(), "00:00", "{invalid}");
+        }
+    }
+
+    #[test]
+    fn query_daily_since_honors_the_queried_local_date_at_its_midnight() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let session = tmp.path().join("sessions").join("coord");
+        fs::create_dir_all(&session).unwrap();
+        let today = chrono::Local::now().date_naive();
+        let window_open = today - chrono::Duration::days(29);
+        let day_before = window_open - chrono::Duration::days(1);
+        let line = |date: chrono::NaiveDate, hour: u32, input: i32, output: i32| {
+            let at = crate::log_usage_types::local_midnight_on(date)
+                + chrono::Duration::hours(i64::from(hour));
+            let ts = at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            serde_json::json!({
+                "timestamp": ts,
+                "params": { "update": { "sessionUpdate": "turn_completed", "usage": {
+                    "modelUsage": { "grok-build": {
+                        "inputTokens": input, "outputTokens": output, "costUsdTicks": 0
+                    } }
+                } } }
+            })
+            .to_string()
+        };
+        fs::write(
+            session.join("updates.jsonl"),
+            [
+                line(day_before, 12, 1000, 0),
+                line(window_open, 0, 100, 10),
+                line(today, 1, 20, 1),
+            ]
+            .join("\n"),
+        )
+        .unwrap();
+
+        let since = window_open.format("%Y%m%d").to_string();
+        let (status, rows) = query_daily_since(&since, Some(&tmp.path().to_string_lossy()));
+        assert_eq!(status, LogScanStatus::Ok);
+        let dates: Vec<&str> = rows.iter().map(|row| row.date.as_str()).collect();
+        assert_eq!(
+            dates,
+            [
+                today.format("%Y-%m-%d").to_string(),
+                window_open.format("%Y-%m-%d").to_string()
+            ]
+        );
+        assert_eq!(
+            rows.iter().map(|row| row.total_tokens).sum::<i32>(),
+            131,
+            "opening midnight counts, the day before does not"
+        );
     }
 }

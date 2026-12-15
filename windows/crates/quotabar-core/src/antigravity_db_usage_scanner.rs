@@ -6,7 +6,7 @@ use crate::antigravity_proto::{self, GenerationEvent, StepIdentity};
 use quotabar_engine::providers::antigravity::{ProjectionError, read_projection};
 use crate::log_usage_types::{
     DailyUsageRow, LogScanStatus, ModelDayUsage, TokenBreakdown, expand_tilde, host_query_response,
-    local_day_key_from_offset, since_local_midnight, warn_unreadable_usage_file,
+    local_day_key_from_offset, since_from_compact, warn_unreadable_usage_file,
 };
 use crate::model_pricing::{ModelPricing, default_pricing};
 use chrono::{DateTime, Local, NaiveDate, Utc};
@@ -167,7 +167,7 @@ fn query_daily(
 ) -> (LogScanStatus, Vec<DailyUsageRow>) {
     let since = parse_since(since_compact);
     let pricing = default_pricing();
-    let rows = scan(days_back_from_since(since), home_path, pricing, checkpoint).unwrap_or_default();
+    let rows = scan_since(since, home_path, pricing, checkpoint).unwrap_or_default();
     if rows.is_empty() {
         (LogScanStatus::NoData, vec![])
     } else {
@@ -183,25 +183,11 @@ pub fn query_daily_host_json(opts_json: &str, checkpoint: &Path) -> String {
     host_query_response(status, daily)
 }
 
+/// The queried `YYYYMMDD` is a local calendar date (plugins format it from
+/// their local today), so its cutoff is that date's local midnight. Missing
+/// or impossible dates fall back to a bounded 30-day-back local window.
 fn parse_since(since: &str) -> DateTime<Utc> {
-    let digits: String = since.chars().filter(|c| c.is_ascii_digit()).collect();
-    if digits.len() >= 8 {
-        if let (Ok(y), Ok(m), Ok(d)) = (
-            digits[0..4].parse::<i32>(),
-            digits[4..6].parse::<u32>(),
-            digits[6..8].parse::<u32>(),
-        ) {
-            if let Some(date) = NaiveDate::from_ymd_opt(y, m, d) {
-                return date.and_hms_opt(0, 0, 0).expect("midnight").and_utc();
-            }
-        }
-    }
-    since_local_midnight(30)
-}
-
-fn days_back_from_since(since: DateTime<Utc>) -> i32 {
-    let now = Utc::now();
-    ((now.date_naive() - since.date_naive()).num_days().max(0) + 1) as i32
+    since_from_compact(since, 30)
 }
 
 fn conversations_dirs(home_path: Option<&str>) -> Vec<PathBuf> {
@@ -243,8 +229,8 @@ fn conversations_dirs(home_path: Option<&str>) -> Vec<PathBuf> {
     dirs
 }
 
-fn scan(
-    days_back: i32,
+fn scan_since(
+    since: DateTime<Utc>,
     home_path: Option<&str>,
     pricing: &ModelPricing,
     checkpoint: Option<&Path>,
@@ -260,7 +246,6 @@ fn scan(
     if paths.is_empty() {
         return None;
     }
-    let since = since_local_midnight(days_back);
     let mut folds = Vec::new();
     let mut identities = HashSet::new();
     let zone = iana_time_zone::get_timezone().ok();
@@ -870,5 +855,58 @@ mod tests {
         let (events, _, _) = read_database(&db).unwrap();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].timestamp_seconds, timestamp as i64);
+    }
+
+    #[test]
+    fn queried_local_since_opens_at_local_midnight_and_never_widens() {
+        // Whichever zone the machine is in, the queried local date opens at
+        // its own local midnight — asserted by converting back to Local.
+        let parsed = parse_since("20260730").with_timezone(&chrono::Local);
+        assert_eq!(parsed.format("%Y-%m-%d %H:%M").to_string(), "2026-07-30 00:00");
+        let today = chrono::Local::now().date_naive();
+        for invalid in ["", "20261301"] {
+            let fallback = parse_since(invalid).with_timezone(&chrono::Local);
+            assert_eq!(fallback.date_naive(), today - chrono::Duration::days(30), "{invalid}");
+            assert_eq!(fallback.format("%H:%M").to_string(), "00:00", "{invalid}");
+        }
+    }
+
+    #[test]
+    fn query_daily_since_honors_the_queried_local_date_at_its_midnight() {
+        let tmp = TempDir::new().unwrap();
+        let conv = tmp.path().join(".gemini/antigravity-cli/conversations");
+        fs::create_dir_all(&conv).unwrap();
+        let today = chrono::Local::now().date_naive();
+        let window_open = today - chrono::Duration::days(29);
+        let day_before = window_open - chrono::Duration::days(1);
+        let at = |date: chrono::NaiveDate, hour: i64| {
+            (crate::log_usage_types::local_midnight_on(date) + chrono::Duration::hours(hour))
+                .timestamp() as u64
+        };
+        seed_db(
+            &conv.join("sess.db"),
+            &[
+                (1, Some(encode_generation_blob("gemini-3.6-flash", 10, 900, 400, 5, at(day_before, 12)))),
+                (2, Some(encode_generation_blob("gemini-3.6-flash", 10, 90, 40, 5, at(window_open, 0)))),
+                (3, Some(encode_generation_blob("gemini-3.6-flash", 10, 20, 10, 0, at(today, 1)))),
+            ],
+        );
+
+        let since = window_open.format("%Y%m%d").to_string();
+        let (status, rows) = query_daily_since(&since, Some(tmp.path().to_str().unwrap()));
+        assert_eq!(status, LogScanStatus::Ok);
+        let dates: Vec<&str> = rows.iter().map(|row| row.date.as_str()).collect();
+        assert_eq!(
+            dates,
+            [
+                today.format("%Y-%m-%d").to_string(),
+                window_open.format("%Y-%m-%d").to_string()
+            ]
+        );
+        assert_eq!(
+            rows.iter().map(|row| row.total_tokens).sum::<i32>(),
+            185,
+            "opening midnight counts, the day before does not"
+        );
     }
 }

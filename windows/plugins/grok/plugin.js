@@ -314,7 +314,10 @@
       return { status: "no_data", data: { daily: [] } }
     }
     const since = new Date()
-    since.setDate(since.getDate() - 30)
+    // Inclusive range: today + previous 29 days = the 30 calendar days the
+    // "Last 30 Days" tile sums. The native scanner honors this local date
+    // exactly, so every summed row is inside the labelled window.
+    since.setDate(since.getDate() - 29)
     const y = since.getFullYear()
     const m = since.getMonth() + 1
     const d = since.getDate()
@@ -512,7 +515,7 @@
     }
     return points
       .sort((a, b) => a.key.localeCompare(b.key))
-      .slice(-31)
+      .slice(-30)
       .map((point) => ({
         label: point.label,
         value: point.value,
