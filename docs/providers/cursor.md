@@ -36,6 +36,19 @@ Keychain item needs access, click the button again after the first request finis
 
 <img src="../assets/screenshots/macos-grok-build-keychain.png" width="320" alt="Provider Health showing Request Keychain Access beside Grok Build">
 
+### Grok Bot login
+
+If you sign in only through the Grok Bot app, QuotaBar reads Grok Bot's saved login when Cursor's
+own database has no working login. Grok Bot encrypts that login with its **Grok Bot Safe Storage**
+Keychain item, so the first read needs permission: click **Request Keychain Access** and choose
+**Always Allow**. Scheduled refreshes never open the dialog.
+
+QuotaBar only reads this login. It never renews or rewrites Grok Bot's tokens, so it cannot sign
+Grok Bot out. When the saved token expires, or Grok Build rejects it, open Grok Bot so it can renew
+its login, then refresh. A renewed token is picked up on the next refresh. While Grok Bot's login is
+waiting for permission or renewal, an expired Cursor CLI login in Keychain does not replace that
+message.
+
 ## Spend history
 
 Today, Yesterday, Last 30 Days, and Usage Trend come from Cursor's usage export. QuotaBar requests its current 30-day CSV window, so Usage History can include only the rows Cursor returns in that export. Cached history is stamped with a one-way hash of the selected Cursor account subject or credential; when launch cannot verify the account, QuotaBar withholds that history. A refresh that verifies the same account can recover its cached history. QuotaBar uses exported token counts and shared model pricing to estimate cost locally. Daily estimates keep sub-cent precision as they roll up into longer periods. Only displayed amounts are rounded. Cursor may label Grok Bot work as a product (`grok-bot-*` or legacy `sand-*`) without naming its serving model. QuotaBar keeps those rows in measured token totals, folds them into one **Grok Bot** row in the model breakdown, and does not guess which model ran: their cost stays unpriced, the period's dollar figure shows a lower-bound (≥) marker, and no unknown-model warning fires because the product name is known — only the price is missing. If a future export names the actual model, that model's row is priced normally. A model row no source can price at all still raises the unknown-model warning. The separate Grok Bot quota meter is unaffected. Genuine model rows such as `grok-4.7` continue to count and price normally. Cursor's export may occasionally arrive late, so the newest figures can lag behind current activity. If any row is malformed or contains a token count above 1 quadrillion, QuotaBar withholds that refresh's spend export rather than publishing a partial subtotal. A failed download, invalid export schema, or broken CSV structure likewise leaves spend history unavailable for that refresh. Each failure is recorded in the diagnostic log without including the exported usage data.
@@ -59,6 +72,7 @@ leaves the remaining rows unchanged.
 ## Troubleshooting
 
 - **"Not logged in" / token errors** — open Cursor and make sure you're signed in, then refresh.
+- **"Grok Bot's sign-in has expired"** — open Grok Bot so it can renew its login, then refresh QuotaBar.
 - **"Couldn't read Cursor's local credential data"** — check that Cursor's state database and the login Keychain are readable, then refresh. A source that exists but cannot be read is reported separately from a missing login.
 - **Some metrics missing** — Cursor omits fields depending on plan type. Missing aggregate totals, model breakdowns, and caps stay hidden unless you explicitly enable their rows in Customize.
 - **Optional lookup failed** — Grok Bot, plan, credit-grant, prepaid-balance, and request-fallback failures stay nonfatal when primary usage is available. QuotaBar records fixed, credential-free reasons in the diagnostic log.

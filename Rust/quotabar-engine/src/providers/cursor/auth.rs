@@ -1,5 +1,6 @@
 //! Cursor credential resolution across Cursor's SQLite state DB and macOS Keychain (`CursorAuthStore.swift`).
 
+use super::grok_bot::{GrokBotBackend, LiveGrokBot, NoGrokBot};
 use crate::context::RefreshContext;
 use crate::host::{
     self, auth_tag, diagnostic_gate, SecureAccount, SecureReadOutcome, SecureReadRequest,
@@ -47,6 +48,8 @@ pub fn new_unresolved_identity_key() -> String {
 pub enum CursorAuthSource {
     Sqlite,
     Keychain,
+    /// Grok Bot.app's login. Read-only: QuotaBar never renews or rewrites it.
+    GrokBot,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,6 +67,8 @@ pub enum CursorAuthError {
     CredentialsUnreadable,
     SessionExpired,
     TokenExpired,
+    /// Grok Bot's saved access token has expired. Grok Bot renews it when it runs.
+    DesktopLoginStale,
     Cancelled,
 }
 
@@ -79,6 +84,9 @@ impl CursorAuthError {
             }
             CursorAuthError::SessionExpired => "Session expired. Sign in to the Grok Build desktop app.",
             CursorAuthError::TokenExpired => "Token expired. Sign in to the Grok Build desktop app.",
+            CursorAuthError::DesktopLoginStale => {
+                "Grok Bot's sign-in has expired. Open Grok Bot so it can renew it, then refresh."
+            }
             CursorAuthError::Cancelled => "Cancelled.",
         }
     }
@@ -120,8 +128,11 @@ impl SqlBackend for LiveSqlBackend {
 
     fn query_items(&self, keys: &[&str]) -> Result<HashMap<String, String>, String> {
         let mut items = HashMap::new();
-        let Some(connection) = crate::sqlite::open_read_only(&self.path).map_err(|error| error.to_string())?
-        else { return Ok(items) };
+        let Some(connection) =
+            crate::sqlite::open_read_only(&self.path).map_err(|error| error.to_string())?
+        else {
+            return Ok(items);
+        };
         let placeholders = vec!["?"; keys.len()].join(", ");
         let sql = format!("SELECT key, value FROM ItemTable WHERE key IN ({placeholders})");
         let mut statement = match connection.prepare(&sql) {
@@ -129,7 +140,9 @@ impl SqlBackend for LiveSqlBackend {
             Err(err) if err.to_string().contains("no such table") => return Ok(items),
             Err(err) => return Err(err.to_string()),
         };
-        let mut rows = statement.query(rusqlite::params_from_iter(keys)).map_err(|error| error.to_string())?;
+        let mut rows = statement
+            .query(rusqlite::params_from_iter(keys))
+            .map_err(|error| error.to_string())?;
         while let Some(row) = rows.next().map_err(|error| error.to_string())? {
             let key: String = row.get(0).map_err(|error| error.to_string())?;
             let field = row.get_ref(1).map_err(|error| error.to_string())?;
@@ -201,6 +214,7 @@ impl KeychainBackend for HostKeychainBackend {
 pub struct CursorAuthStore {
     sql: Arc<dyn SqlBackend>,
     keychain: Arc<dyn KeychainBackend>,
+    grok_bot: Arc<dyn GrokBotBackend>,
 }
 
 impl CursorAuthStore {
@@ -212,17 +226,30 @@ impl CursorAuthStore {
         CursorAuthStore {
             sql: Arc::new(LiveSqlBackend { path: db_path }),
             keychain: Arc::new(HostKeychainBackend),
+            grok_bot: Arc::new(LiveGrokBot::live()),
         }
     }
 
     pub fn with_backends(sql: Arc<dyn SqlBackend>, keychain: Arc<dyn KeychainBackend>) -> Self {
-        CursorAuthStore { sql, keychain }
+        CursorAuthStore {
+            sql,
+            keychain,
+            grok_bot: Arc::new(NoGrokBot),
+        }
+    }
+
+    pub fn with_grok_bot(mut self, grok_bot: Arc<dyn GrokBotBackend>) -> Self {
+        self.grok_bot = grok_bot;
+        self
     }
 
     pub fn has_local_credentials(&self) -> bool {
         match self.read_sqlite_snapshot() {
             Ok((Some(_), _)) | Err(()) => return true,
             Ok((None, _)) => {}
+        }
+        if self.grok_bot.has_login() {
+            return true;
         }
         match self.read_keychain_item(KEYCHAIN_ACCESS_SERVICE, None) {
             Ok(Some(_))
@@ -261,6 +288,27 @@ impl CursorAuthStore {
             }));
         }
 
+        // Grok Bot.app holds the login people sign in with today. Use it whenever Cursor's own
+        // database cannot authenticate. If it is blocked or stale, remember why: an expired CLI
+        // login in Keychain must not hide the Grok Bot permission or renewal the user can act on.
+        let mut grok_bot_issue = None;
+        if !sqlite_can_auth {
+            match self.grok_bot.read_access_token(ctx) {
+                Ok(Some(token)) if !is_token_expired(&token, now) => {
+                    return Ok(Some(CursorAuthState {
+                        access_token: token,
+                        refresh_token: None,
+                        membership_type: membership,
+                        source: CursorAuthSource::GrokBot,
+                    }));
+                }
+                Ok(Some(_)) => grok_bot_issue = Some(CursorAuthError::DesktopLoginStale),
+                Ok(None) => {}
+                Err(CursorAuthError::Cancelled) => return Err(CursorAuthError::Cancelled),
+                Err(err) => grok_bot_issue = Some(err),
+            }
+        }
+
         // When SQLite can still authenticate, checking Keychain is optional and stays silent.
         // An expired SQLite token without a refresh token needs the manual retry's permission.
         let kc_ctx = if sqlite_can_auth && !needs_keychain_for_selection {
@@ -278,9 +326,11 @@ impl CursorAuthStore {
                         s
                     }));
                 }
-                return Err(CursorAuthError::CredentialPermissionRequired);
+                return Err(grok_bot_issue.unwrap_or(CursorAuthError::CredentialPermissionRequired));
             }
-            Err(err) if !sqlite_can_auth || needs_keychain_for_selection => return Err(err),
+            Err(err) if !sqlite_can_auth || needs_keychain_for_selection => {
+                return Err(grok_bot_issue.unwrap_or(err))
+            }
             Err(_) => None,
         };
 
@@ -292,6 +342,11 @@ impl CursorAuthStore {
 
         if !sqlite_can_auth || subjects_differ {
             if let Some(kc_tok) = kc_access {
+                if is_token_expired(&kc_tok, now) {
+                    if let Some(issue) = grok_bot_issue {
+                        return Err(issue);
+                    }
+                }
                 let rotation_required =
                     force_keychain_refresh_read || is_token_expired(&kc_tok, now);
                 let kc_refresh = if rotation_required {
@@ -321,6 +376,9 @@ impl CursorAuthStore {
         if let Some(mut s) = sqlite_state {
             s.membership_type = membership;
             return Ok(Some(s));
+        }
+        if let Some(issue) = grok_bot_issue {
+            return Err(issue);
         }
         if sqlite_unreadable {
             return Err(CursorAuthError::CredentialsUnreadable);
@@ -378,6 +436,8 @@ impl CursorAuthStore {
                     return Err(CursorAuthError::CredentialsUnreadable);
                 }
             }
+            // Grok Bot renews its own login; QuotaBar never writes it.
+            CursorAuthSource::GrokBot => return Err(CursorAuthError::SessionExpired),
         }
         Ok(())
     }
@@ -408,10 +468,15 @@ impl CursorAuthStore {
     }
 
     fn read_sqlite_snapshot(&self) -> Result<(Option<CursorAuthState>, Option<String>), ()> {
-        let mut values = self.sql.query_items(&[ACCESS_TOKEN_KEY, REFRESH_TOKEN_KEY, MEMBERSHIP_TYPE_KEY])
+        let mut values = self
+            .sql
+            .query_items(&[ACCESS_TOKEN_KEY, REFRESH_TOKEN_KEY, MEMBERSHIP_TYPE_KEY])
             .map_err(|_| ())?;
         let mut take = |key: &str| {
-            values.remove(key).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+            values
+                .remove(key)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
         };
         let access = take(ACCESS_TOKEN_KEY);
         let refresh_token = take(REFRESH_TOKEN_KEY);
