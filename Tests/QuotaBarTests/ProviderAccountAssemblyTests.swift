@@ -145,6 +145,89 @@ final class ProviderAccountAssemblyTests: XCTestCase {
         XCTAssertTrue(families.contains("claude"))
     }
 
+    /// The scan worker narrows its launch pass to the families it will fold. A child folding
+    /// no account-family provider (e.g. Freebuff, Devin) must read no credential files, probe
+    /// no Keychain items, and read no shell-only CodexRouter env keys — those reads are what
+    /// forced a login-shell capture and Claude/Codex identity probes into every one-shot
+    /// child regardless of the provider it folded.
+    func testNarrowedPassWithNoAccountFamiliesReadsNoCredentials() {
+        let files = CountingAccountFiles([
+            "/Users/dev/.claude.json": #"{"oauthAccount": {"accountUuid": "ACCT-1"}}"#,
+            "/Users/dev/.codex/auth.json": #"{"tokens": {"access_token": "token", "account_id": "CODEX-1"}}"#,
+        ])
+        let keychain = CountingAccountKeychain()
+        let environment = CountingEnvironment()
+        let observer = DefaultAccountObserver(
+            environment: environment,
+            files: files,
+            keychain: keychain,
+            homeDirectory: { URL(fileURLWithPath: "/Users/dev") }
+        )
+
+        let discovery = ProviderAccountAssembly.scanForLaunch(
+            waitsForLoginShell: false,
+            rawRegisteredCodexHomes: [],
+            discoverClaudeDesktopOrganizations: true,
+            requestedFamilies: [],
+            observer: observer
+        )
+
+        XCTAssertTrue(discovery.defaultOutcomes.isEmpty)
+        XCTAssertTrue(discovery.configuredCodexOutcomes.isEmpty)
+        XCTAssertTrue(discovery.desktopOrganizations.isEmpty)
+        XCTAssertTrue(
+            files.readPaths.isEmpty,
+            "a narrowed-away family must not have its credential files read: \(files.readPaths)"
+        )
+        XCTAssertEqual(keychain.existenceProbeCount, 0, "Codex's Keychain probe must not fire")
+        XCTAssertEqual(keychain.readCount, 0)
+        XCTAssertFalse(
+            environment.readNames.contains("MODEL_ROUTER_CHATGPT_ACCOUNT_HOMES"),
+            "router discovery reads shell-only keys that force a login-shell capture per child"
+        )
+        XCTAssertFalse(environment.readNames.contains("CODEX_ROUTER_STATE_DIR"))
+        XCTAssertFalse(environment.readNames.contains("MODEL_ROUTER_STATE_DIR"))
+    }
+
+    /// Narrowing is a subset, not a switch: requesting Codex still observes Codex (including
+    /// router-home discovery) while Claude's identity file and Desktop discovery stay unread.
+    func testNarrowedPassStillObservesTheRequestedFamilyOnly() {
+        let files = CountingAccountFiles([
+            "/Users/dev/.claude.json": #"{"oauthAccount": {"accountUuid": "ACCT-1"}}"#,
+            "/Users/dev/.codex/auth.json": #"{"tokens": {"access_token": "token", "account_id": "CODEX-1"}}"#,
+        ])
+        let keychain = CountingAccountKeychain()
+        let environment = CountingEnvironment()
+        let observer = DefaultAccountObserver(
+            environment: environment,
+            files: files,
+            keychain: keychain,
+            homeDirectory: { URL(fileURLWithPath: "/Users/dev") }
+        )
+
+        let discovery = ProviderAccountAssembly.scanForLaunch(
+            waitsForLoginShell: false,
+            rawRegisteredCodexHomes: [],
+            discoverClaudeDesktopOrganizations: true,
+            requestedFamilies: ["codex"],
+            observer: observer
+        )
+
+        XCTAssertTrue(files.readPaths.contains("/Users/dev/.codex/auth.json"))
+        XCTAssertFalse(
+            files.readPaths.contains("/Users/dev/.claude.json"),
+            "Claude reads must not fire for a Codex-only child: \(files.readPaths)"
+        )
+        XCTAssertEqual(keychain.existenceProbeCount, 1)
+        XCTAssertTrue(
+            environment.readNames.contains("MODEL_ROUTER_CHATGPT_ACCOUNT_HOMES"),
+            "router discovery is retained when Codex itself is folded"
+        )
+        XCTAssertEqual(discovery.defaultOutcomes.map(\.family), ["codex"])
+        XCTAssertTrue(discovery.desktopOrganizations.isEmpty)
+        XCTAssertTrue(discovery.didSkipClaudeDesktopDiscovery)
+    }
+
     func testClaudeOmittedFromLaunchPassIsMarkedForRetryOnEnable() {
         let discovery = ProviderAccountAssembly.scan(
             observer: DefaultAccountObserver(
@@ -215,5 +298,86 @@ private final class ThreadRecordingAccountKeychain: KeychainAccessing, @unchecke
         probeWasOnMainThread = Thread.isMainThread
         lock.unlock()
         return false
+    }
+}
+
+/// Records every credential-file read so narrowed-pass tests can prove a family's files were
+/// never touched, without needing real credentials on disk.
+private final class CountingAccountFiles: TextFileAccessing, @unchecked Sendable {
+    private let lock = NSLock()
+    private let contents: [String: String]
+    private var reads: [String] = []
+
+    init(_ contents: [String: String]) {
+        self.contents = contents
+    }
+
+    var readPaths: [String] {
+        lock.lock(); defer { lock.unlock() }
+        return reads
+    }
+
+    func exists(_ path: String) -> Bool {
+        contents[path] != nil
+    }
+
+    func readTextIfPresent(_ path: String) throws -> String? {
+        lock.lock(); reads.append(path); lock.unlock()
+        return contents[path]
+    }
+
+    func readText(_ path: String) throws -> String {
+        lock.lock(); reads.append(path); lock.unlock()
+        return contents[path] ?? ""
+    }
+
+    func writeText(_ path: String, _ text: String) throws {}
+
+    func remove(_ path: String) throws {}
+}
+
+/// Counts Keychain probes; reports "no such item" so Codex observation proceeds to its files.
+private final class CountingAccountKeychain: KeychainAccessing, @unchecked Sendable {
+    private let lock = NSLock()
+    private var probes = 0
+    private var reads = 0
+
+    var existenceProbeCount: Int {
+        lock.lock(); defer { lock.unlock() }
+        return probes
+    }
+
+    var readCount: Int {
+        lock.lock(); defer { lock.unlock() }
+        return reads
+    }
+
+    func genericPasswordExists(service: String) -> Bool? {
+        lock.lock(); probes += 1; lock.unlock()
+        return false
+    }
+
+    func readGenericPassword(service: String) throws -> String? {
+        lock.lock(); reads += 1; lock.unlock()
+        return nil
+    }
+
+    func writeGenericPassword(service: String, value: String) throws {}
+}
+
+/// Records env reads so tests can prove shell-only router keys are not consulted (each such
+/// off-main read in production spawns the once-per-process login-shell capture).
+private final class CountingEnvironment: EnvironmentReading, @unchecked Sendable {
+    private let lock = NSLock()
+    private var reads: [String] = []
+
+    var readNames: [String] {
+        lock.lock(); defer { lock.unlock() }
+        return reads
+    }
+
+    func value(for name: String) -> String? {
+        lock.lock(); reads.append(name); lock.unlock()
+        return nil
     }
 }

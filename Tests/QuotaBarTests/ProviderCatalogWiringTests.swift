@@ -318,6 +318,38 @@ final class ProviderCatalogWiringTests: XCTestCase {
         ))
     }
 
+    func testScanWorkerDiscoveryFamiliesCoverOnlyTheRequestedCardsFamilies() {
+        // A one-provider child folding a provider outside the account-first families must not
+        // pay launch discovery for Claude/Codex at all: no identity-file reads, no Keychain
+        // probes, no Claude Desktop Safe Storage load, no CodexRouter account listing.
+        XCTAssertEqual(
+            HeadlessProviderAssembly.scanWorkerDiscoveryFamilies(forRequestedProviderIDs: ["freebuff"]),
+            []
+        )
+        XCTAssertEqual(
+            HeadlessProviderAssembly.scanWorkerDiscoveryFamilies(forRequestedProviderIDs: ["devin", "grok"]),
+            []
+        )
+        XCTAssertEqual(
+            HeadlessProviderAssembly.scanWorkerDiscoveryFamilies(forRequestedProviderIDs: ["claude@account-a"]),
+            ["claude"]
+        )
+        XCTAssertEqual(
+            HeadlessProviderAssembly.scanWorkerDiscoveryFamilies(forRequestedProviderIDs: ["codex"]),
+            ["codex"]
+        )
+        // OpenCode's gateway fold reads the Claude/Codex corpora under the enabled cards'
+        // identities, so naming it keeps both families discovered — and nothing else changes.
+        XCTAssertEqual(
+            HeadlessProviderAssembly.scanWorkerDiscoveryFamilies(forRequestedProviderIDs: ["opencode"]),
+            ["claude", "codex"]
+        )
+        XCTAssertEqual(
+            HeadlessProviderAssembly.scanWorkerDiscoveryFamilies(forRequestedProviderIDs: ["opencode", "freebuff"]),
+            ["claude", "codex"]
+        )
+    }
+
     func testTheProductionEngineIsToldAboutTheOtherFoldsToo() throws {
         let claudeRoot = URL(fileURLWithPath: "/synthetic/claude-root")
         let codexHome = URL(fileURLWithPath: "/synthetic/codex-home")

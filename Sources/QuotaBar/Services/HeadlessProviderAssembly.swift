@@ -52,6 +52,25 @@ struct HeadlessProviderAssembly {
             || forcedFamilies.contains(ProviderAccountID.family(of: id))
     }
 
+    /// The account families the scan worker's launch discovery must pay for, given the exact
+    /// cards it was asked to fold: only those cards' own Claude/Codex families. Providers
+    /// outside the account-first families (Freebuff, Devin, Grok, …) resolve their own local
+    /// credentials inside their fold, so a child folding only those must not re-read Claude's
+    /// identity file and Desktop Safe Storage secret, probe Codex's Keychain item and homes,
+    /// or list CodexRouter accounts — none of that can stamp an identity onto a fold that
+    /// never runs. OpenCode is the one exception: its gateway fold reads the saved-enabled
+    /// Claude/Codex corpora under those cards' identities (the exact-card isolation above
+    /// keeps disabled siblings out), so naming `opencode` still discovers both families
+    /// exactly as the app's catalog builds them.
+    static func scanWorkerDiscoveryFamilies(forRequestedProviderIDs requested: Set<String>) -> Set<String> {
+        let requestedFamilies = Set(requested.map { ProviderAccountID.family(of: $0) })
+        var families = requestedFamilies.intersection(ProviderAccountID.families)
+        if requestedFamilies.contains("opencode") {
+            families.formUnion(ProviderAccountID.families)
+        }
+        return families
+    }
+
     static func assemble(
         defaults: UserDefaults,
         settingsDomainName: String,
@@ -119,13 +138,24 @@ struct HeadlessProviderAssembly {
         )
         let discoverClaudeDesktopOrganizations = enablement.hasEnabledProviderFamily("claude")
             || forcedFamilies.contains("claude")
+        // The scan worker names the exact cards it will fold (`identityKeyProviderIDs`), so its
+        // discovery is scoped to those cards' account families — the same narrowing that
+        // already defers Cursor's and Antigravity's identity probes below. The CLI passes nil
+        // and keeps the whole launch pass, since it serves the full catalog.
+        let requestedDiscoveryFamilies = identityKeyProviderIDs.map {
+            Self.scanWorkerDiscoveryFamilies(forRequestedProviderIDs: $0)
+        }
+        let scanWorkerRequestedFamilies = identityKeyProviderIDs.map {
+            Set($0.map { ProviderAccountID.family(of: $0) })
+        }
         // Account discovery reads provider auth files and performs silent Keychain metadata
         // queries. Keep that synchronous work off the MainActor, matching app launch.
         let discovery = await loadOffMainActor {
             ProviderAccountAssembly.scanForLaunch(
                 waitsForLoginShell: false,
                 rawRegisteredCodexHomes: registeredCodexHomes,
-                discoverClaudeDesktopOrganizations: discoverClaudeDesktopOrganizations
+                discoverClaudeDesktopOrganizations: discoverClaudeDesktopOrganizations,
+                requestedFamilies: requestedDiscoveryFamilies
             )
         }
         let accountAssembly = ProviderAccountAssembly.make(
@@ -140,8 +170,14 @@ struct HeadlessProviderAssembly {
                 to: accountAssembly.claudeCards.map(\.id)
             )
         }
-        let shouldDiscoverOpenCodeAccounts = enablement.hasEnabledProviderFamily("opencode")
-            || forcedFamilies.contains("opencode")
+        // The inventory feeds only the OpenCode provider's own cards and identity key. A scan
+        // worker folding other providers must not read OpenCode's credential files for a
+        // provider it will never refresh — with discovery skipped the provider is built
+        // deferred (see `openCodeAccountInventoryDeferred` below), so its descriptor fallback
+        // stays unread as well. The CLI (nil) keeps the catalog-wide read.
+        let shouldDiscoverOpenCodeAccounts = (enablement.hasEnabledProviderFamily("opencode")
+            || forcedFamilies.contains("opencode"))
+            && (scanWorkerRequestedFamilies?.contains("opencode") ?? true)
         let openCodeAccountInventory: OpenCodeGoAccountInventory?
         if shouldDiscoverOpenCodeAccounts {
             openCodeAccountInventory = await OpenCodeProvider.discoverAccountInventory()
