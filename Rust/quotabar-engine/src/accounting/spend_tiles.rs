@@ -373,12 +373,11 @@ pub fn append_usage_trend_in(
     }
     let mut trend_note = note.to_string();
     if !partial_days.is_empty() {
-        // Some providers have an explicit partial-day cause such as an active session or a skipped
-        // oversized source record; retain the established Hermes copy by default.
+        // Providers with a proven partial-day cause (such as an active Hermes session) pass
+        // their own note; the shared default stays generic because partial days also cover
+        // missing receipts, skipped source records, and unmeasured usage.
         trend_note.push_str(" · ");
-        trend_note.push_str(
-            partial_note.unwrap_or("days with an active Hermes session are partial until it ends"),
-        );
+        trend_note.push_str(partial_note.unwrap_or("Some days are incomplete"));
     }
     lines.push(MetricLine::Chart {
         label: "Usage Trend".to_string(),

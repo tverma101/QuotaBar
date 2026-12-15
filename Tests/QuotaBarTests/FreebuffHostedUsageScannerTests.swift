@@ -433,6 +433,12 @@ final class FreebuffHostedUsageScannerTests: XCTestCase {
         XCTAssertEqual(label, "Usage Trend")
         XCTAssertFalse(points.isEmpty)
         XCTAssertTrue(try XCTUnwrap(note).contains("Freebuff"))
+        XCTAssertTrue(
+            try XCTUnwrap(note).hasPrefix("Freebuff Desktop and saved receipts"),
+            "the trend source note stays short and names the Desktop/receipt sources"
+        )
+        XCTAssertFalse(try XCTUnwrap(note).contains(". ·"))
+        XCTAssertFalse(try XCTUnwrap(note).contains("Hermes"))
         XCTAssertNil(snapshot.warning)
         XCTAssertNil(snapshot.historyWarning)
         XCTAssertEqual(provider.widgetDescriptors.first { $0.historyResource != nil }?.historyResource?.scope, .accountWide)

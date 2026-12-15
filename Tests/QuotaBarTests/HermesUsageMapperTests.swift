@@ -30,6 +30,25 @@ final class HermesUsageMapperTests: XCTestCase {
         return breakdown
     }
 
+    func testTrendKeepsActiveSessionWordingForPartialDays() throws {
+        let day = DailyUsageAccumulator.dayKey(from: now)
+        var scan = scan(models: [HermesModelUsage(model: "m", tokens: 100, costUSD: 1)])
+        scan.daily = DailyUsageSeries(daily: [
+            DailyUsageEntry(date: day, totalTokens: 100, costUSD: 1)
+        ])
+        scan.partialDays = [day]
+
+        let lines = HermesUsageMapper.lines(scan: scan, now: now)
+        guard let trend = lines.first(where: { $0.label == "Usage Trend" }),
+              case .chart(_, _, let note) = trend else {
+            return XCTFail("expected a usage trend")
+        }
+        XCTAssertEqual(
+            note,
+            "From your Hermes state database · days with an active Hermes session are partial until it ends"
+        )
+    }
+
     func testTopThreeStayNamedAndTailFoldsIntoOther() {
         let models = (1...5).map {
             HermesModelUsage(model: "m\($0)", tokens: 1_000_000 * (6 - $0), costUSD: Double($0))

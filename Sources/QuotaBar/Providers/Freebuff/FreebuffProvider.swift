@@ -312,7 +312,7 @@ final class FreebuffProvider: ProviderRuntime {
         }
     }
 
-    private static let historySourceNote = "Measured Desktop tokens and previously saved Freebuff receipts."
+    private static let historySourceNote = "Freebuff Desktop and saved receipts"
 
     /// A transport must explicitly support hosted detail before the preference can enable it.
     static let hostedDetailDefaultsKey = "quotabar.freebuffHostedDetail"

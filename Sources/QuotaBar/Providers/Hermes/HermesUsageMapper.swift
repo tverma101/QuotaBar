@@ -36,7 +36,9 @@ enum HermesUsageMapper {
                 to: &lines,
                 now: now,
                 note: sourceNote,
-                partialDays: scan.partialDays
+                partialDays: scan.partialDays,
+                // The scanner only marks a day partial when a session is still running that day.
+                partialNote: "days with an active Hermes session are partial until it ends"
             )
         }
 

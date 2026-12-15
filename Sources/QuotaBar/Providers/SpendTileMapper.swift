@@ -229,9 +229,10 @@ enum SpendTileMapper {
         guard !points.isEmpty else { return }
         var trendNote = note
         if !partialDays.isEmpty {
-            // Some providers have an explicit partial-day cause such as an active session or a
-            // skipped oversized source record; retain the established Hermes copy by default.
-            trendNote += " · " + (partialNote ?? "days with an active Hermes session are partial until it ends")
+            // Providers with a proven partial-day cause (such as an active Hermes session) pass
+            // their own note; the shared default stays generic because partial days also cover
+            // missing receipts, skipped source records, and unmeasured usage.
+            trendNote += " · " + (partialNote ?? "Some days are incomplete")
         }
         lines.append(.chart(label: "Usage Trend", points: points, note: trendNote))
     }
