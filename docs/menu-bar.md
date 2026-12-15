@@ -43,7 +43,7 @@ source measures.
 Star a supported metric from its right-click menu or with its star in Customize. The dashboard switch and menu bar star are independent.
 
 - On first launch the app ships with a default set of stars (Antigravity Session/Weekly, Claude Session/Weekly, Codex Session/Weekly, Cursor Models/Other Models, Freebuff Daily Hours, Copilot Credits, OpenRouter Credits, Z.ai Session/Weekly) so the strip shows numbers right away. Change them anytime; a provider's Reset restores its defaults, and Reset All restores the full set. Only providers that are turned on render in the strip; new installs start with Claude, Codex, Grok Build, and Freebuff on, while other providers stay off until you enable them in Customize.
-- Add up to **2 stars per provider or account**. Updates and account setup fill available slots only once. Your saved stars and unstars take precedence.
+- Add up to **2 stars per provider or account**. Updates and account setup fill available slots only once. Your saved stars and unstars take precedence. If saved stars ever exceed the limit — for example after providers merge in an update — the first two in your Customize order are kept.
 - When a star isn't allowed, the star button stays clickable — clicking it shakes and shows the reason in a temporary pill over the bottom of Customize (for example, "Up to 2 stars per provider").
 
 ## Styles

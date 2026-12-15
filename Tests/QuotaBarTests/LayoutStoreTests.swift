@@ -2103,3 +2103,34 @@ extension LayoutStoreTests {
         XCTAssertTrue(reloaded.expandedMetricIDs.contains("cursor.credits"))
     }
 }
+
+// MARK: - Pin cap on load
+
+extension LayoutStoreTests {
+    /// Every live pin path enforces the per-provider cap (`canPin`, the automatic seeders), but saved
+    /// pins loaded straight from defaults bypassed it. A saved set over the cap for one provider —
+    /// for example providers merged or a metric reassigned in an update — rendered every excess star
+    /// in the menu-bar strip. Loading now keeps the first pins in metric order (the strip's render
+    /// order) up to the cap and persists the trim, leaving other providers untouched.
+    func testSavedPinsOverProviderCapAreTrimmedOnLoad() {
+        let defaults = makeDefaults("PinCapTrimOnLoad")
+        saveStored([PlacedWidget(descriptorID: "claude.session")], forKey: "layout", in: defaults)
+        defaults.set(
+            ["claude.session", "claude.weekly", "claude.extra", "claude.today", "cursor.usage"],
+            forKey: "layout.menuBarPins"
+        )
+
+        let store = LayoutStore(registry: .mock, defaults: defaults, storageKey: "layout")
+        XCTAssertEqual(store.pinnedCount(forProvider: "claude"), LayoutStore.maxPinsPerProvider)
+        XCTAssertEqual(
+            Set(store.pinnedMetricIDs.filter { store.registry.descriptor(id: $0)?.providerID == "claude" }),
+            ["claude.session", "claude.weekly"],
+            "the first pins in metric order are kept"
+        )
+        XCTAssertTrue(store.isPinned("cursor.usage"), "other providers are untouched")
+
+        let reloaded = LayoutStore(registry: .mock, defaults: defaults, storageKey: "layout")
+        XCTAssertEqual(reloaded.pinnedCount(forProvider: "claude"), LayoutStore.maxPinsPerProvider)
+        XCTAssertEqual(Set(defaults.stringArray(forKey: "layout.menuBarPins") ?? []), reloaded.pinnedMetricIDs)
+    }
+}

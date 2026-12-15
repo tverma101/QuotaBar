@@ -79,6 +79,13 @@ enum LayoutBootstrap {
             defaults: defaults
         )
         pinnedMetricIDs = defaultPinSeed.pinnedMetricIDs
+        let cappedPins = pinsTrimmedToCap(
+            pinnedMetricIDs,
+            registry: registry,
+            metricOrderByProvider: metricOrderByProvider
+        )
+        let didTrimPins = cappedPins != pinnedMetricIDs
+        pinnedMetricIDs = cappedPins
 
         // Expanded membership is a fresh-install default only. Existing layouts that predate the feature
         // keep every familiar metric above the caret unless the user later moves one.
@@ -173,7 +180,8 @@ enum LayoutBootstrap {
             defaultExpandedOnEnableIDs: defaultExpandedOnEnableIDs,
             menuBarStyle: persistence.loadMenuBarStyle(),
             shouldPersistPlaced: seededResult.shouldPersistPlaced,
-            shouldPersistPins: accountPinMigration.shouldPersistPins || defaultPinSeed.shouldPersistPins,
+            shouldPersistPins: accountPinMigration.shouldPersistPins || defaultPinSeed.shouldPersistPins
+                || didTrimPins,
             shouldPersistExpanded: shouldPersistExpanded,
             shouldPersistExpandOnEnable: savedOnEnable == nil || !promotedQueuedIDs.isEmpty
                 || seededNewExpandOnEnable,
@@ -302,6 +310,31 @@ enum LayoutBootstrap {
                 < LayoutStore.maxPinsPerProvider
         else { return false }
         return pins.insert(descriptor.id).inserted
+    }
+
+    /// The per-provider star cap is a rendering constraint, and every live pin path enforces it — but
+    /// saved pins load without going through `canPin`. A saved set over the cap (providers merged or
+    /// a metric reassigned to another provider in an update, a lowered cap, damaged defaults) would
+    /// render every excess value in the strip. Keep the first pins in each provider's metric order —
+    /// the order the strip renders — and drop the rest.
+    private static func pinsTrimmedToCap(
+        _ pinnedMetricIDs: Set<String>,
+        registry: WidgetRegistry,
+        metricOrderByProvider: [String: [String]]
+    ) -> Set<String> {
+        var trimmed = pinnedMetricIDs
+        for provider in registry.providers {
+            let ordered = metricOrderByProvider[provider.id]
+                ?? registry.descriptors(for: provider.id).map(\.id)
+            var kept = 0
+            for id in ordered where pinnedMetricIDs.contains(id) {
+                kept += 1
+                if kept > LayoutStore.maxPinsPerProvider {
+                    trimmed.remove(id)
+                }
+            }
+        }
+        return trimmed
     }
 
     private struct SeededDefaultsResult {
