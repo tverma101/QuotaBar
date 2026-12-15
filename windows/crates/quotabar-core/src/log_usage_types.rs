@@ -774,7 +774,8 @@ pub fn since_local_midnight(days_back: i32) -> chrono::DateTime<chrono::Utc> {
     local_midnight_on(today - chrono::Duration::days(i64::from(days_back.max(0))))
 }
 
-pub(crate) fn since_local_midnight_at_offset(
+#[cfg(test)]
+fn since_local_midnight_at_offset(
     days_back: i32,
     now: chrono::DateTime<chrono::Utc>,
     offset: chrono::FixedOffset,
@@ -805,7 +806,8 @@ pub fn since_from_compact(since: &str, fallback_days_back: i32) -> chrono::DateT
         .unwrap_or_else(|| since_local_midnight(fallback_days_back))
 }
 
-pub(crate) fn since_from_compact_at_offset(
+#[cfg(test)]
+fn since_from_compact_at_offset(
     since: &str,
     fallback_days_back: i32,
     now: chrono::DateTime<chrono::Utc>,

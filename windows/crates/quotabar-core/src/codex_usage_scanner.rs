@@ -5,7 +5,7 @@ use crate::codex_pricing::{self, CodexCostInput};
 use crate::log_usage_types::{
     DailyUsageRow, LogScanStatus, ModelDayUsage, cap_log_files_by_mtime,
     expand_tilde, host_query_response, local_day_key_from_offset, merge_daily_rows,
-    since_from_compact, since_local_midnight, warn_unreadable_usage_file, UsageFileCache,
+    since_from_compact, warn_unreadable_usage_file, UsageFileCache,
     USAGE_FILE_CACHE_MAX_FILES, ScanResultCache, contains_bytes, usage_scan_file_token,
     usage_scan_result_key,
 };
@@ -82,8 +82,9 @@ fn scan_since(since: DateTime<Utc>, home_path: Option<&str>, pricing: &ModelPric
     scan_homes_since(&codex_homes(home_path), since, pricing)
 }
 
+#[cfg(test)]
 fn scan_homes(homes: &[PathBuf], days_back: i32, pricing: &ModelPricing) -> Option<Vec<DailyUsageRow>> {
-    scan_homes_since(homes, since_local_midnight(days_back), pricing)
+    scan_homes_since(homes, crate::log_usage_types::since_local_midnight(days_back), pricing)
 }
 
 fn scan_homes_since(homes: &[PathBuf], since: DateTime<Utc>, pricing: &ModelPricing) -> Option<Vec<DailyUsageRow>> {
@@ -916,7 +917,7 @@ mod tests {
         let parsed: Vec<_> = files.iter().flat_map(|file| parse_file(&file.path)).collect();
         let rows = aggregate(
             dedup_events(parsed.iter()),
-            since_local_midnight(1),
+            crate::log_usage_types::since_local_midnight(1),
             default_pricing(),
         );
         assert_eq!(rows.len(), 1);

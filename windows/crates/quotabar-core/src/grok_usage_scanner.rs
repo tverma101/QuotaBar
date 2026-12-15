@@ -5,7 +5,7 @@ use crate::claude_usage_scanner::parse_iso_timestamp;
 use crate::log_usage_types::{
     DailyUsageRow, LogScanStatus, ModelDayUsage, TokenBreakdown, cap_log_files_by_mtime,
     expand_tilde, host_query_response, local_day_key_from_offset, since_from_compact,
-    since_local_midnight, warn_unreadable_usage_file, usage_scan_file_token,
+    warn_unreadable_usage_file, usage_scan_file_token,
     usage_scan_result_key, ScanResultCache, UsageFileCache, USAGE_FILE_CACHE_MAX_FILES,
 };
 use crate::model_pricing::{ModelPricing, default_pricing};
@@ -82,12 +82,13 @@ fn parse_since(since: &str) -> DateTime<Utc> {
     since_from_compact(since, 30)
 }
 
+#[cfg(test)]
 fn scan(
     days_back: i32,
     home_path: Option<&str>,
     pricing: &ModelPricing,
 ) -> Option<Vec<DailyUsageRow>> {
-    scan_since(since_local_midnight(days_back), home_path, pricing)
+    scan_since(crate::log_usage_types::since_local_midnight(days_back), home_path, pricing)
 }
 
 fn scan_since(

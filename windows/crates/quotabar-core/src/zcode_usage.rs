@@ -309,6 +309,7 @@ fn public_entitlement(snapshot: &Value) -> Value {
     json!({ "quota": { "level": quota["level"].as_str(), "limits": limits }, "subscription": { "details": details } })
 }
 
+#[cfg(test)]
 fn read_entitlements(path: &Path) -> Option<Value> {
     read_entitlements_tracked(path).0
 }
