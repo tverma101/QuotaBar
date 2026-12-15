@@ -234,9 +234,10 @@ pub fn scan(
     }
     let since = since_date(days_back, now);
     let maximum_timestamp = now + MAX_FUTURE_SECS;
+    let maximum_timestamp_ms = maximum_timestamp * 1_000.0;
     let tile_since = tile_since_date(now);
     let checkpoint = (!database_paths.is_empty())
-        .then(|| FoldCheckpoint::new(database_paths, since, tile_since, now))
+        .then(|| FoldCheckpoint::new(database_paths, since, tile_since, now, maximum_timestamp_ms))
         .flatten();
     let store = (!cfg!(test) && checkpoint.is_some()).then(ScanStore::shared);
     let cached = checkpoint
@@ -246,13 +247,25 @@ pub fn scan(
     let native = match cached {
         Some(native) => native,
         None => {
-            let (fold, cacheable) = fold_native(database_paths, since, tile_since, cancel)?;
+            let (fold, cacheable) = fold_native(
+                database_paths,
+                since,
+                tile_since,
+                maximum_timestamp_ms,
+                cancel,
+            )?;
             if let Some((checkpoint, store)) = checkpoint
                 .zip(store)
                 .filter(|_| cacheable && !cancel.is_cancelled())
             {
                 checkpoint.save_if_current(
-                    FoldCheckpoint::new(database_paths, since, tile_since, now),
+                    FoldCheckpoint::new(
+                        database_paths,
+                        since,
+                        tile_since,
+                        now,
+                        maximum_timestamp_ms,
+                    ),
                     &fold,
                     &store,
                 );
@@ -265,6 +278,7 @@ pub fn scan(
         rates,
         go_costs,
         anchor_ms,
+        ..
     } = native;
     let mut state = FoldState {
         since,
@@ -315,6 +329,7 @@ fn fold_native(
     database_paths: &[PathBuf],
     since: f64,
     tile_since: f64,
+    maximum_timestamp_ms: f64,
     cancel: &CancelToken,
 ) -> Result<(NativeFold, bool), ScanError> {
     let cutoff_ms = (since * 1000.0).floor() as i64;
@@ -410,6 +425,24 @@ fn fold_native(
     if cancel.is_cancelled() {
         return Err(ScanError::Cancelled);
     }
+    // Swift oracle (`parseRows`): a usage row dated more than five minutes ahead rejects
+    // the whole native read, so the caller keeps last-good history instead of a future-day
+    // bucket. The check runs here, at fold time, over rows cached unfiltered: a cached
+    // future row joins once time reaches it and a clock step back rejects rows cached as
+    // valid, both without re-querying SQLite on the warm path. Zero-token/zero-cost rows
+    // never reach the cache (see `parse_row`), matching the oracle's bookkeeping-row pass.
+    if row_sets
+        .iter()
+        .flat_map(|rows| rows.iter())
+        .any(|row| row.ms > maximum_timestamp_ms)
+    {
+        qlog!(
+            Warn,
+            host::plugin_tag("opencode"),
+            "usage query failed: usage row is dated more than five minutes in the future"
+        );
+        return Err(ScanError::DatabaseUnreadable);
+    }
     let rates = effective_rates(row_sets.iter().flat_map(|rows| rows.iter()), tile_since);
     let mut accumulator = DailyUsageAccumulator::new();
     let mut go_costs = Vec::new();
@@ -439,6 +472,7 @@ fn fold_native(
             rates,
             go_costs,
             anchor_ms,
+            maximum_timestamp_ms,
         },
         all_anchors_verified,
     ))
@@ -1511,22 +1545,23 @@ mod tests {
         let root = dir.path().join("claude");
         let projects = root.join("projects");
         std::fs::create_dir_all(&projects).unwrap();
-        let line = |id: &str, stamp: &str, model: &str, input: i64, output: i64, cache_read: i64| {
-            serde_json::json!({
-                "type": "assistant",
-                "timestamp": stamp,
-                "message": {
-                    "id": id,
-                    "model": model,
-                    "usage": {
-                        "input_tokens": input,
-                        "output_tokens": output,
-                        "cache_read_input_tokens": cache_read
+        let line =
+            |id: &str, stamp: &str, model: &str, input: i64, output: i64, cache_read: i64| {
+                serde_json::json!({
+                    "type": "assistant",
+                    "timestamp": stamp,
+                    "message": {
+                        "id": id,
+                        "model": model,
+                        "usage": {
+                            "input_tokens": input,
+                            "output_tokens": output,
+                            "cache_read_input_tokens": cache_read
+                        }
                     }
-                }
-            })
-            .to_string()
-        };
+                })
+                .to_string()
+            };
         // Go + Zen gateway turns, plus an empty-bare-model turn that must be skipped.
         let fixture = [
             line(
@@ -1564,10 +1599,9 @@ mod tests {
         state
             .rates
             .insert(("deepseek-v4-flash".into(), GO_PROVIDER_ID.into()), 0.001);
-        state.rates.insert(
-            ("gpt-5.5".into(), HOSTED_PROVIDER_IDS[1].into()),
-            0.01,
-        );
+        state
+            .rates
+            .insert(("gpt-5.5".into(), HOSTED_PROVIDER_IDS[1].into()), 0.01);
         let now = chrono::DateTime::parse_from_rfc3339("2026-12-09T22:00:00Z")
             .unwrap()
             .timestamp() as f64;
@@ -1581,7 +1615,11 @@ mod tests {
             .iter()
             .map(|day| day.cost_usd.unwrap_or(0.0))
             .sum();
-        assert_eq!(total_tokens, 9_200 + 400, "empty bare model contributes nothing");
+        assert_eq!(
+            total_tokens,
+            9_200 + 400,
+            "empty bare model contributes nothing"
+        );
         assert!(
             (total_cost - (0.001 * 9_200.0 + 0.01 * 400.0)).abs() < 1e-6,
             "gateway turns priced at the calibrated bare-model rates, got {total_cost}"
@@ -1597,11 +1635,105 @@ mod tests {
         assert!(attributed.contains(&"deepseek-v4-flash"), "{attributed:?}");
         assert!(attributed.contains(&"gpt-5.5"), "{attributed:?}");
         assert!(
-            !attributed.iter().any(|model| model.starts_with("anthropic/")),
+            !attributed
+                .iter()
+                .any(|model| model.starts_with("anthropic/")),
             "no gateway slug leaks into model attribution: {attributed:?}"
         );
         assert_eq!(state.go_costs.len(), 1, "only the Go turn burns Go quota");
         assert!((state.go_costs[0].1 - 9.2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn future_native_row_fails_closed_until_time_reaches_it_without_requerying() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("opencode.db");
+        let now_ms: i64 = 1_780_000_000_000;
+        let future_ms = now_ms + 3_600_000;
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE session_message (id TEXT PRIMARY KEY, type TEXT, time_created INTEGER, data TEXT);",
+        )
+        .unwrap();
+        let insert = |id: &str, ms: i64, data: &str| {
+            conn.execute(
+                "INSERT INTO session_message (id, type, time_created, data) VALUES (?1, 'assistant', ?2, ?3)",
+                rusqlite::params![id, ms, data],
+            )
+            .unwrap();
+        };
+        let usage = |cost: f64, tokens: i64| {
+            format!(
+                r#"{{"role":"assistant","cost":{cost},"tokens":{{"total":{tokens}}},"model":{{"id":"glm-5.2","providerID":"opencode-go"}}}}"#
+            )
+        };
+        insert("valid", now_ms, &usage(2.0, 1_000));
+        insert("future", future_ms, &usage(1.0, 500));
+        // Zero-token/zero-cost bookkeeping rows are dropped before the bound check (Swift
+        // oracle), so this far-future row must not block the fold on its own.
+        insert(
+            "bookkeeping",
+            now_ms + 7_200_000,
+            r#"{"role":"assistant","cost":0,"tokens":{"input":0,"output":0,"total":0},"model":{"id":"glm-5.2","providerID":"opencode-go"}}"#,
+        );
+        drop(conn);
+
+        let since = now_ms as f64 / 1_000.0 - 86_400.0;
+        let bound_now = (now_ms + 300_000) as f64;
+        let fold = |maximum_timestamp_ms: f64| {
+            fold_native(
+                std::slice::from_ref(&path),
+                since,
+                since,
+                maximum_timestamp_ms,
+                &CancelToken::new(),
+            )
+        };
+
+        // The future usage row rejects the whole native read (last-good semantics),
+        // while its rows are retained unfiltered in the in-memory cache.
+        assert!(
+            matches!(fold(bound_now), Err(ScanError::DatabaseUnreadable)),
+            "future row must fail the native read closed"
+        );
+
+        // The rejected fold retains its rows unfiltered in the in-memory cache (the
+        // revision includes ctime, so no file sabotage can prove reuse — assert the
+        // cache contents directly). The fold below then serves from that cache entry:
+        // signature + cutoff match short-circuits before any SQL runs.
+        {
+            let cache = database_cache()
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let cached = cache
+                .get(&path)
+                .expect("rows retained unfiltered despite the rejected fold");
+            assert_eq!(
+                cached.rows.len(),
+                2,
+                "valid + future usage rows; the bookkeeping row dropped at parse"
+            );
+            assert!(cached.rows.iter().any(|row| row.ms == future_ms as f64));
+        }
+        let (native_fold, _) =
+            fold(future_ms as f64).expect("cached future row becomes valid as time advances");
+        let total_tokens: i64 = native_fold
+            .accumulator
+            .build()
+            .series
+            .daily
+            .iter()
+            .map(|day| day.total_tokens)
+            .sum();
+        assert_eq!(total_tokens, 1_500);
+        assert_eq!(native_fold.go_costs.len(), 2);
+        assert_eq!(native_fold.maximum_timestamp_ms, future_ms as f64);
+
+        // A clock step back makes the same cached row future again: fail closed.
+        assert!(
+            matches!(fold(bound_now), Err(ScanError::DatabaseUnreadable)),
+            "clock step back must reject the now-future cached row"
+        );
     }
 
     #[test]
