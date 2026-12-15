@@ -367,3 +367,201 @@ describe("naturalContentHeight", () => {
     expect(naturalContentHeight(scroll)).toBe(512)
   })
 })
+
+// The jsdom ResizeObserver in test/setup.ts never calls back, which hides the
+// pairing of the effect's explicit resize with the observer's initial
+// delivery. This mock follows the browser contract: observe() queues one
+// batched initial delivery, deliverNow() models a later size-change delivery.
+class FaithfulResizeObserver {
+  static latest: FaithfulResizeObserver | null = null
+  private targets = new Set<Element>()
+  private scheduled = false
+
+  constructor(private callback: ResizeObserverCallback) {
+    FaithfulResizeObserver.latest = this
+  }
+
+  observe(target: Element) {
+    this.targets.add(target)
+    if (!this.scheduled) {
+      this.scheduled = true
+      queueMicrotask(() => {
+        this.scheduled = false
+        if (this.targets.size > 0) {
+          this.callback([], this as unknown as ResizeObserver)
+        }
+      })
+    }
+  }
+
+  unobserve(target: Element) {
+    this.targets.delete(target)
+  }
+
+  disconnect() {
+    this.targets.clear()
+  }
+
+  deliverNow() {
+    if (this.targets.size > 0) {
+      this.callback([], this as unknown as ResizeObserver)
+    }
+  }
+}
+
+describe("usePanel resize coalescing", () => {
+  const OriginalResizeObserver = globalThis.ResizeObserver
+  let platform = "windows"
+  const setSizeMock = vi.fn()
+  const rafCallbacks = new Map<number, FrameRequestCallback>()
+  let rafId = 0
+
+  beforeEach(() => {
+    platform = "windows"
+    FaithfulResizeObserver.latest = null
+    globalThis.ResizeObserver = FaithfulResizeObserver as unknown as typeof ResizeObserver
+    rafCallbacks.clear()
+    rafId = 0
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+      rafId += 1
+      rafCallbacks.set(rafId, callback)
+      return rafId
+    })
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+      rafCallbacks.delete(id)
+    })
+
+    isTauriMock.mockReturnValue(true)
+    listenMock.mockResolvedValue(vi.fn())
+    currentMonitorMock.mockResolvedValue({ size: { width: 1440, height: 1000 } } as any)
+    setSizeMock.mockReset()
+    setSizeMock.mockResolvedValue(undefined)
+    getCurrentWindowMock.mockReturnValue({ setSize: setSizeMock })
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_platform") return platform
+      if (cmd === "resize_panel") return 560
+      return undefined
+    })
+  })
+
+  afterEach(() => {
+    globalThis.ResizeObserver = OriginalResizeObserver
+    document.body.innerHTML = ""
+  })
+
+  function flushFrames() {
+    const callbacks = [...rafCallbacks.values()]
+    rafCallbacks.clear()
+    for (const callback of callbacks) callback(0)
+  }
+
+  async function flushAsync() {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+  }
+
+  // chrome = container.offsetHeight (200) - scroll.offsetHeight (160) = 40,
+  // so contentHeight = 40 + naturalContentHeight + 2.
+  function buildFixture(childBottoms: number[]) {
+    const container = document.createElement("div")
+    const scroll = document.createElement("div")
+    const wrapper = document.createElement("div")
+    const children = childBottoms.map((bottom) => {
+      const child = document.createElement("section")
+      child.getBoundingClientRect = () => ({ top: 0, bottom }) as DOMRect
+      return child
+    })
+    wrapper.append(...children)
+    wrapper.getBoundingClientRect = () =>
+      ({ top: 0, bottom: childBottoms[childBottoms.length - 1] ?? 0 }) as DOMRect
+    scroll.append(wrapper)
+    Object.defineProperty(container, "offsetHeight", { configurable: true, value: 200 })
+    Object.defineProperty(container, "scrollHeight", { configurable: true, value: 200 })
+    Object.defineProperty(scroll, "offsetHeight", { configurable: true, value: 160 })
+    document.body.append(container)
+    return { container, scroll, children }
+  }
+
+  // Mount with empty plugins, attach refs, then rebuild with a new
+  // displayPlugins identity at the same layout — the resize effect re-runs.
+  async function mountAndRebuild(container: HTMLElement, scroll: HTMLElement) {
+    let displayPlugins: any[] = []
+    const hook = renderHook(() =>
+      usePanel({
+        activeView: "home",
+        setActiveView: vi.fn(),
+        showAbout: false,
+        setShowAbout: vi.fn(),
+        displayPlugins,
+      })
+    )
+    hook.result.current.containerRef.current = container as any
+    hook.result.current.scrollRef.current = scroll as any
+    displayPlugins = [{ meta: { id: "a" } }]
+    hook.rerender()
+    await flushAsync()
+    flushFrames()
+    await flushAsync()
+    return hook
+  }
+
+  function resizePanelHeights(): number[] {
+    return invokeMock.mock.calls
+      .filter((call: any[]) => call[0] === "resize_panel")
+      .map((call: any[]) => call[1].height)
+  }
+
+  it("sends one resize_panel per effect run on Windows, not explicit plus initial delivery", async () => {
+    const { container, scroll, children } = buildFixture([100, 180])
+    await mountAndRebuild(container, scroll)
+
+    // Explicit resize + observer initial delivery measure the same layout
+    // (chrome 40 + natural 180 + 2): exactly one native resize.
+    expect(resizePanelHeights()).toEqual([222])
+
+    // A later delivery at the same height sends nothing new.
+    await act(async () => {
+      FaithfulResizeObserver.latest?.deliverNow()
+    })
+    flushFrames()
+    await flushAsync()
+    expect(resizePanelHeights()).toEqual([222])
+
+    // A real height change (child grows 180 -> 260) still resizes once.
+    children[1]!.getBoundingClientRect = () => ({ top: 0, bottom: 260 }) as DOMRect
+    await act(async () => {
+      FaithfulResizeObserver.latest?.deliverNow()
+    })
+    flushFrames()
+    await flushAsync()
+    expect(resizePanelHeights()).toEqual([222, 302])
+  })
+
+  it("sends one setSize per effect run on macOS, and resends when the height changes", async () => {
+    platform = "macos"
+    const { container, scroll } = buildFixture([100, 180])
+    await mountAndRebuild(container, scroll)
+
+    expect(setSizeMock).toHaveBeenCalledTimes(1)
+    expect(setSizeMock.mock.calls[0]![0]).toMatchObject({ width: 320, height: 200 })
+
+    Object.defineProperty(container, "scrollHeight", { configurable: true, value: 300 })
+    await act(async () => {
+      FaithfulResizeObserver.latest?.deliverNow()
+    })
+    flushFrames()
+    await flushAsync()
+    expect(setSizeMock).toHaveBeenCalledTimes(2)
+    expect(setSizeMock.mock.calls[1]![0]).toMatchObject({ width: 320, height: 300 })
+  })
+
+  it("does not resize the native window on Linux", async () => {
+    platform = "linux"
+    const { container, scroll } = buildFixture([100, 180])
+    await mountAndRebuild(container, scroll)
+
+    expect(resizePanelHeights()).toEqual([])
+    expect(setSizeMock).not.toHaveBeenCalled()
+  })
+})
