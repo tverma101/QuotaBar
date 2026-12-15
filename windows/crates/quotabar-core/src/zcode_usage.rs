@@ -9,6 +9,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 const VALID_COUNTS: &str = "typeof(input_tokens)='integer' AND input_tokens>=0 AND typeof(output_tokens)='integer' AND output_tokens>=0";
+/// Numeric epoch-ms timestamps SQLite `date()` can represent (through
+/// 9999-12-31T23:59:59Z). SQLite arithmetic coerces text to 0, and NULL,
+/// negative, or out-of-range values have no local day, so those rows are
+/// damaged rather than silently misdated to the epoch; the main query's
+/// `day IS NOT NULL` guard still handles the localtime-shifted edge exactly.
+const VALID_START: &str = "typeof(started_at) IN ('integer','real') AND started_at>=0 AND started_at<=253402300799999";
 const ENTITLEMENT_KEY: &str = "zcode:usage-entitlement:subscription-v2:account:";
 /// Above this many LevelDB files the entitlement result is never cached, so the
 /// cached stamp vector stays bounded; correctness falls back to rescanning.
@@ -213,12 +219,12 @@ fn scan_history(path: &Path) -> rusqlite::Result<(Vec<Value>, Option<String>, i6
         .query_map([], |row| row.get(1))?.collect::<rusqlite::Result<_>>()?;
     let has = |name: &str| columns.iter().any(|col| col == name);
     let damaged = conn.query_row(
-        &format!("SELECT count(*) FROM model_usage WHERE NOT ({VALID_COUNTS})"),
+        &format!("SELECT count(*) FROM model_usage WHERE NOT ({VALID_COUNTS} AND {VALID_START})"),
         [], |row| row.get(0),
     )?;
     let plan = if has("provider_id") {
         conn.query_row(
-            "SELECT provider_id FROM model_usage WHERE provider_id LIKE 'account:zai%' ORDER BY started_at DESC LIMIT 1",
+            &format!("SELECT provider_id FROM model_usage WHERE provider_id LIKE 'account:zai%' AND {VALID_START} ORDER BY started_at DESC LIMIT 1"),
             [], |row| row.get::<_, String>(0),
         ).ok().and_then(|id| {
             if id.contains("start-plan") { Some("Start Plan".into()) }
@@ -226,12 +232,17 @@ fn scan_history(path: &Path) -> rusqlite::Result<(Vec<Value>, Option<String>, i6
             else { None }
         })
     } else { None };
-    let model = if has("model_id") { "model_id" } else { "NULL" };
-    let cache_sum = |column: &str| if has(column) { format!("SUM(MAX(0,COALESCE({column},0)))") } else { "0".into() };
+    // Non-text models and non-numeric cache counts become unknown-price input
+    // rather than failing the typed row reads and emptying every day; TOTAL
+    // (unlike SUM) saturates through REAL instead of erroring on overflow.
+    let model = if has("model_id") { "CASE WHEN typeof(model_id)='text' THEN model_id END" } else { "NULL" };
+    let cache_sum = |column: &str| if has(column) {
+        format!("CAST(TOTAL(CASE WHEN typeof({column}) IN ('integer','real') AND {column}>0 THEN CAST({column} AS INTEGER) ELSE 0 END) AS INTEGER)")
+    } else { "0".into() };
     let sql = format!(
         "SELECT date(started_at / 1000, 'unixepoch', 'localtime') AS day, {model},
-                SUM(input_tokens), SUM(output_tokens), {}, {}
-         FROM model_usage WHERE {VALID_COUNTS} AND day IS NOT NULL
+                CAST(TOTAL(input_tokens) AS INTEGER), CAST(TOTAL(output_tokens) AS INTEGER), {}, {}
+         FROM model_usage WHERE {VALID_COUNTS} AND {VALID_START} AND day IS NOT NULL
          GROUP BY day, {model} ORDER BY day",
         cache_sum("cache_read_input_tokens"), cache_sum("cache_creation_input_tokens")
     );
@@ -527,5 +538,66 @@ mod tests {
         let after = sqlite_stamp(&db_path).unwrap();
         assert!(after.wal.is_some());
         assert_ne!(before, after);
+    }
+
+    #[test]
+    fn malformed_timestamps_are_damaged_not_misdated_to_the_epoch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.sqlite");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE model_usage(started_at, input_tokens, output_tokens, provider_id, model_id);
+             INSERT INTO model_usage VALUES
+                 (1770206400000, 12, 4, 'account:zai:coding-plan', 'glm-5'),
+                 ('not-a-time', 10, 5, NULL, 'glm-5'),
+                 (NULL, 7, 3, NULL, 'glm-5'),
+                 (-1500, 1, 1, NULL, 'glm-5'),
+                 (9223372036854775807, 2, 2, NULL, 'glm-5');",
+        )
+        .unwrap();
+        let (rows, plan, damaged) = scan_history(&path).unwrap();
+        assert_eq!(damaged, 4);
+        assert_eq!(plan.as_deref(), Some("Coding Plan"));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["totalTokens"], 16);
+    }
+
+    #[test]
+    fn non_text_model_and_non_integer_cache_values_do_not_empty_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.sqlite");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE model_usage(started_at, input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens, model_id);
+             INSERT INTO model_usage VALUES
+                 (1770206400000, 100, 20, 30, 0, 'glm-5'),
+                 (1770206400000, 10, 5, 1.5, 0, 42),
+                 (1770206400000, 3, 2, 0, 0, x'00ff'),
+                 (1770206400000, 1, 1, 'abc', 0, 'glm-5');",
+        )
+        .unwrap();
+        let (rows, _plan, damaged) = scan_history(&path).unwrap();
+        assert_eq!(damaged, 0);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["totalTokens"], 142);
+        // The non-text model rows have no readable price, so the day cost stays unknown.
+        assert!(rows[0]["totalCost"].is_null());
+    }
+
+    #[test]
+    fn overflowing_token_sums_saturate_instead_of_emptying_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.sqlite");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE model_usage(started_at, input_tokens, output_tokens, model_id);
+             INSERT INTO model_usage VALUES
+                 (1770206400000, 9223372036854775807, 0, 'glm-5'),
+                 (1770206400000, 9223372036854775807, 0, 'glm-5');",
+        )
+        .unwrap();
+        let (rows, _plan, _damaged) = scan_history(&path).unwrap();
+        assert_eq!(rows[0]["totalTokens"], i64::MAX);
+        assert!(rows[0]["totalCost"].is_null());
     }
 }
