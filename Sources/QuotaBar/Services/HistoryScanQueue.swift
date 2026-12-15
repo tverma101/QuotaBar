@@ -172,7 +172,17 @@ public struct HistoryScanQueue: Sendable {
 
     func finish(_ claim: Claim, successfulIDs: Set<String>, now: Date) throws {
         try transaction {
-            var job = try readJob(at: url(for: claim.id))
+            let stored: Job
+            do {
+                stored = try readJob(at: url(for: claim.id))
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+                // The job is already finished and removed — possibly by an earlier
+                // attempt at this very finish that failed while pruning other jobs.
+                // The scheduler retries a failed finish with the same claim, so a
+                // repeat must be a no-op rather than a throw that wedges the queue.
+                return
+            }
+            var job = stored
             guard job.attempt == claim.attempt else { return }
             // Claim stamps `nextAttemptAt` as its start plus `interruptedDelay`, so this success
             // only satisfies requests queued before this attempt began. Requests queued during

@@ -216,6 +216,30 @@ final class HistoryScanQueueTests: XCTestCase {
         }
     }
 
+    func testRepeatedFinishIsNoOpOnceTheJobIsRemoved() throws {
+        try withQueue { queue, _ in
+            _ = try queue.enqueue(providerID: nil, now: now)
+            let providers: Set<String> = ["codex", "claude"]
+            let first = try XCTUnwrap(queue.claim(availableIDs: providers, now: now))
+            try queue.finish(first, successfulIDs: ["codex"], now: now)
+            // The scheduler retries a failed finish with the same claim. A repeat must
+            // neither count the failure twice nor disturb the remaining work.
+            try queue.finish(first, successfulIDs: ["codex"], now: now)
+            let remaining = try XCTUnwrap(queue.status().jobs.first)
+            XCTAssertEqual(remaining.remainingIDs, ["claude"])
+            XCTAssertEqual(remaining.failures, 1)
+
+            let resumed = try XCTUnwrap(queue.claim(availableIDs: providers, now: now.addingTimeInterval(900)))
+            try queue.finish(resumed, successfulIDs: ["claude"], now: now.addingTimeInterval(900))
+            XCTAssertTrue(try queue.status().jobs.isEmpty)
+            // The job file is gone now. Repeating the finish — as the scheduler's retry
+            // loop does after any failure past the removal — must be a no-op, not a
+            // file-not-found throw that retries forever and blocks every later claim.
+            XCTAssertNoThrow(try queue.finish(resumed, successfulIDs: ["claude"], now: now.addingTimeInterval(900)))
+            XCTAssertTrue(try queue.status().jobs.isEmpty)
+        }
+    }
+
     func testUnreadableAndFutureVersionFilesStayIntactAndDoNotBlockValidJobs() throws {
         try withQueue { queue, directory in
             let valid = try queue.enqueue(providerID: "codex", now: now)
