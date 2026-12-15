@@ -187,6 +187,68 @@ describe("useProbeEvents", () => {
     expect(onBatchComplete).toHaveBeenCalledWith(null)
   })
 
+  it("finalizes requested plugins when batch-complete arrives before the start invoke resolves", async () => {
+    let lastArgs: any = null
+    invokeMock.mockImplementation(async (_cmd: string, args: any) => {
+      lastArgs = args
+      // Mirror the backend empty-selection path: it emits batch-complete
+      // before the start command returns.
+      listeners.get("probe:batch-complete")?.({ payload: { batchId: args.batchId } })
+      return { batchId: args.batchId, pluginIds: [] }
+    })
+    const onResult = vi.fn()
+    const onBatchComplete = vi.fn()
+    const { result } = renderHook(() => useProbeEvents({ onResult, onBatchComplete }))
+
+    await act(() => result.current.startBatch(["a"]))
+
+    expect(lastArgs.batchId).toBeTruthy()
+    expect(onBatchComplete).toHaveBeenCalledWith(["a"])
+  })
+
+  it("keeps delivering batch events when callback identities change mid-batch", async () => {
+    let lastArgs: any = null
+    invokeMock.mockImplementation(async (_cmd: string, args: any) => {
+      lastArgs = args
+      return { batchId: args.batchId, pluginIds: args.pluginIds ?? [] }
+    })
+    const onResultA = vi.fn()
+    const onBatchCompleteA = vi.fn()
+    const onResultB = vi.fn()
+    const onBatchCompleteB = vi.fn()
+    const { result, rerender } = renderHook(
+      (props: { onResult: typeof onResultA; onBatchComplete: typeof onBatchCompleteA }) =>
+        useProbeEvents(props),
+      { initialProps: { onResult: onResultA, onBatchComplete: onBatchCompleteA } }
+    )
+
+    await act(() => result.current.startBatch(["a"]))
+    const batchId = lastArgs.batchId
+
+    // Simulate slow listener re-registration if the hook tears listeners
+    // down when callback identities change (as they do on settings edits).
+    let resolveDeferredListen: (() => void) | null = null
+    listenMock.mockImplementationOnce(
+      (event: string, cb: (event: { payload: any }) => void) =>
+        new Promise<() => void>((resolve) => {
+          resolveDeferredListen = () => {
+            listeners.set(event, cb)
+            resolve(() => listeners.delete(event))
+          }
+        })
+    )
+
+    rerender({ onResult: onResultB, onBatchComplete: onBatchCompleteB })
+
+    const output = { providerId: "a", displayName: "A", lines: [], iconUrl: "" } satisfies PluginOutput
+    listeners.get("probe:result")?.({ payload: { batchId, output } })
+    listeners.get("probe:batch-complete")?.({ payload: { batchId } })
+
+    expect(onResultB).toHaveBeenCalledWith(output)
+    expect(onBatchCompleteB).toHaveBeenCalledWith(["a"])
+    resolveDeferredListen?.()
+  })
+
   it("rejects when invoke fails", async () => {
     invokeMock.mockRejectedValueOnce(new Error("boom"))
     const { result } = renderHook(() =>

@@ -17,6 +17,8 @@ The app runs at most four probes concurrently, even when several batches overlap
 
 If a newer request supersedes a running probe, the older probe still completes its batch but does not publish results or write snapshots or daily usage. Plugin daily rows are held until the result is accepted. Native daily scans check again after scanning, before writing.
 
+The frontend registers its probe listeners once and routes events to the latest callbacks, so a settings edit mid-refresh cannot drop results while listeners re-register. A batch's requested providers are recorded before the batch starts, so a batch that finishes (or has every provider filtered out) before the start call returns still clears loading for those providers.
+
 ## Main data flow
 1. `App.tsx` composes hooks and owns cross-domain orchestration.
 2. Source stores are updated from bootstrap/settings/probe actions.
