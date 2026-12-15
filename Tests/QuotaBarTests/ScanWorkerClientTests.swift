@@ -201,7 +201,11 @@ final class ScanWorkerClientTests: XCTestCase {
         }
 
         XCTAssertEqual(fallbackRunCount, 0)
-        XCTAssertEqual(errorMessage(in: result), "quotabar: settings could not migrate")
+        // The child's stderr line is log detail only; the card shows the short retry wording.
+        XCTAssertEqual(
+            errorMessage(in: result),
+            "QuotaBar couldn't refresh Codex. Try again later."
+        )
     }
 
     func testUnavailableWorkerUsesInProcessFallback() async {

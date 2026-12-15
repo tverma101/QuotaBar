@@ -1044,3 +1044,59 @@ fn spend_cache_reuse_stops_at_local_midnight() {
         "crossing local midnight starts a new export window"
     );
 }
+
+#[test]
+fn summary_fallback_omits_rows_without_usage_numbers() {
+    // Limit-only buckets carry no usage number: they must be omitted (unknown), not
+    // rendered as $0 spent / 0 requests. A reported percent still renders Total usage.
+    let mapped = summary::map(
+        Some(json!({
+            "billingCycleStart": "2026-07-01T00:00:00.000Z",
+            "billingCycleEnd": "2026-08-01T00:00:00.000Z",
+            "individualUsage": {
+                "plan": { "enabled": true, "limit": 20000, "totalPercentUsed": 25 },
+                "onDemand": { "enabled": true, "limit": 25000 }
+            }
+        }).as_object().unwrap()),
+        Some(json!({ "gpt-4": { "maxRequestUsage": 750 }, "startOfMonth": "2026-07-01T00:00:00.000Z" }).as_object().unwrap()),
+        Some("Pro"),
+        "unavailable",
+    )
+    .unwrap();
+    assert!(
+        !mapped.lines.iter().any(|l| l.label() == "On-demand"),
+        "limit-only on-demand bucket must not claim $0 spent: {:?}",
+        mapped.lines
+    );
+    assert!(
+        !mapped.lines.iter().any(|l| l.label() == "Requests"),
+        "limit-only request allowance must not claim 0 requests: {:?}",
+        mapped.lines
+    );
+    assert!(mapped.lines.iter().any(|l| l.label() == "Total usage"));
+
+    // Plan bucket with a limit but neither used nor remaining nor percent: no usable
+    // total exists, so the fallback must fail instead of claiming $0.00 spent.
+    let limit_only = summary::map(
+        Some(
+            json!({
+                "billingCycleStart": "2026-07-01T00:00:00.000Z",
+                "billingCycleEnd": "2026-08-01T00:00:00.000Z",
+                "individualUsage": {
+                    "plan": { "enabled": true, "limit": 20000 },
+                    "onDemand": { "enabled": true, "limit": 25000 }
+                }
+            })
+            .as_object()
+            .unwrap(),
+        ),
+        None,
+        Some("Pro"),
+        "unavailable",
+    );
+    assert!(
+        limit_only.is_err(),
+        "limit-only buckets must not produce zero-usage lines: {:?}",
+        limit_only.map(|m| m.lines)
+    );
+}
