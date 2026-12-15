@@ -1,3 +1,4 @@
+import AppKit
 import Darwin
 import Dispatch
 import Foundation
@@ -464,8 +465,13 @@ final class AppContainer {
     /// wakes can run between quota passes, but do not restart that deadline.
     ///
     /// Between passes the loop waits via `RefreshWakeSignal` for only the remaining time until the next
-    /// quota deadline. It also wakes early for provider enablement, ledger, and external refresh
-    /// notifications. Panel presentation never advances a deadline or starts provider work. The signal
+    /// quota deadline. It also wakes early for provider enablement, ledger, external refresh, and
+    /// system-wake notifications. Quota stamps use `SleepAwareMonotonicClock`, so time asleep counts
+    /// toward the deadline: a normal wake re-evaluates due-ness at once (a quota-only pass when due,
+    /// no pass — and no history fold — when not), instead of leaving stale meters for the remaining
+    /// uptime interval while the footer already shows 0s. Accounting stamps stay on `systemUptime`,
+    /// so wake never forces a heavy history fold by itself. Panel presentation never advances a
+    /// deadline or starts provider work. The signal
     /// subscribes BEFORE the first pass and buffers, so a change that
     /// lands during a pass (a provider toggle, registry bookkeeping, or Customize's "Reset All" reseed)
     /// is never lost. Early passes still honor the cache and per-provider failure
@@ -527,14 +533,22 @@ final class AppContainer {
     ) -> Task<Void, Never> {
         ProviderRefreshContext.withBackgroundContext {
             Task {
-            let wakeSignal = RefreshWakeSignal(names: [
-                ProviderEnablementStore.didChangeNotification,
-                CodexRouterLedgerWatcher.didChangeNotification,
-                BackgroundRefreshTrigger.didChangeNotification,
-                HistoryScanQueue.localChange,
-                MuseHistoryWatcher.didChangeNotification,
-                FreebuffHistoryTrigger.didChangeNotification,
-            ])
+            let wakeSignal = RefreshWakeSignal(
+                names: [
+                    ProviderEnablementStore.didChangeNotification,
+                    CodexRouterLedgerWatcher.didChangeNotification,
+                    BackgroundRefreshTrigger.didChangeNotification,
+                    HistoryScanQueue.localChange,
+                    MuseHistoryWatcher.didChangeNotification,
+                    FreebuffHistoryTrigger.didChangeNotification,
+                ],
+                // Normal system wake lives on NSWorkspace's own center. It only interrupts the
+                // wait so the loop re-evaluates the sleep-aware quota deadline — it latches no
+                // full or history pass (see the drain switch below).
+                additionalObservations: [
+                    (NSWorkspace.shared.notificationCenter, NSWorkspace.didWakeNotification)
+                ]
+            )
             let scanQueue = HistoryScanQueue()
             let museWatcher = MuseHistoryWatcher(isVisible: {
                 transparency.popoverShown || dataStore.closedPanelMuseHistoryIsVisible()
@@ -580,12 +594,14 @@ final class AppContainer {
             /// `.localAccounting` wakes do not reset this deadline. The ledger watcher
             /// can wake faster than its local folds finish; measuring the next wait from every fold
             /// let a buffered ledger wake keep postponing menu-bar quota refreshes indefinitely.
-            var lastQuotaRefreshUptime: TimeInterval?
+            /// Quota stamps use sleep-aware monotonic time so sleep counts toward the deadline;
+            /// accounting stamps below stay on `systemUptime` and are not made due by wake alone.
+            var lastQuotaRefreshContinuousTime: TimeInterval?
             // Pinned-only ticks cannot postpone checks for the other providers.
-            var lastAllMeterCheckUptime: TimeInterval?
+            var lastAllMeterCheckContinuousTime: TimeInterval?
             /// Detect manual meter attempts made outside this loop so their already-fresh cache
             /// does not make the next due tick postpone the real fetch by another full interval.
-            var lastObservedLiveQuotaRefreshUptime = dataStore.lastLiveQuotaRefreshUptime
+            var lastObservedLiveQuotaRefreshContinuousTime = dataStore.lastLiveQuotaRefreshContinuousTime
             var automaticAccounting = AutomaticAccountingSchedule(
                 defaults: .standard,
                 cachedHistoryAt: dataStore.latestLocalHistoryRefreshAt,
@@ -631,6 +647,7 @@ final class AppContainer {
                 dataStore.setScheduledQuotaInterval(quotaRefreshInterval)
                 let syncEnabled = isICloudSyncEnabled()
                 let nowUptime = ProcessInfo.processInfo.systemUptime
+                let nowContinuousTime = SleepAwareMonotonicClock.now()
                 let scanMode = currentScanMode()
                 let nextModeIsAutomatic = scanMode == .automatic
                 if nextModeIsAutomatic != automaticHistoryEnabled {
@@ -696,9 +713,11 @@ final class AppContainer {
                         }
                     }
                 }
-                let quotaRefreshDue = lastQuotaRefreshUptime.map {
-                    nowUptime - $0 >= quotaRefreshInterval
-                } ?? true
+                let quotaRefreshDue = Self.quotaRefreshIsDue(
+                    lastQuotaRefreshContinuousTime: lastQuotaRefreshContinuousTime,
+                    nowContinuousTime: nowContinuousTime,
+                    interval: quotaRefreshInterval
+                )
                 if automaticHistoryEnabled, accountingTask == nil,
                    automaticAccounting.maintenanceWait(at: nowUptime, iCloudSyncEnabled: syncEnabled) == 0 {
                     pendingHistoryAccountingPass = true
@@ -772,8 +791,8 @@ final class AppContainer {
                     let runAllMeters = Self.runsAllMeterRefresh(
                         fullScopePassPending: pendingFullScopePass,
                         quotaRefreshDue: quotaRefreshDue,
-                        lastAllMeterCheckUptime: lastAllMeterCheckUptime,
-                        nowUptime: nowUptime
+                        lastAllMeterCheckUptime: lastAllMeterCheckContinuousTime,
+                        nowUptime: nowContinuousTime
                     )
                     let hasNarrowMeterResume = pendingNarrowResumes[.menuBar] != nil
                         || pendingNarrowResumes[.panelMeters] != nil
@@ -822,16 +841,16 @@ final class AppContainer {
                         // early pass at 49s must not move the 60s tick to 109s. A due pass still
                         // advances when every provider is disabled, backed off, or otherwise skipped,
                         // preventing an immediate no-work loop.
-                        if let liveRefreshUptime = dataStore.lastLiveQuotaRefreshUptime,
-                           liveRefreshUptime != lastObservedLiveQuotaRefreshUptime {
-                            lastObservedLiveQuotaRefreshUptime = liveRefreshUptime
-                            lastQuotaRefreshUptime = liveRefreshUptime
+                        if let liveRefreshContinuousTime = dataStore.lastLiveQuotaRefreshContinuousTime,
+                           liveRefreshContinuousTime != lastObservedLiveQuotaRefreshContinuousTime {
+                            lastObservedLiveQuotaRefreshContinuousTime = liveRefreshContinuousTime
+                            lastQuotaRefreshContinuousTime = liveRefreshContinuousTime
                         } else if quotaRefreshDue {
-                            lastQuotaRefreshUptime = ProcessInfo.processInfo.systemUptime
+                            lastQuotaRefreshContinuousTime = SleepAwareMonotonicClock.now()
                             dataStore.markQuotaRefreshCheckCompleted()
                         }
                         if runAllMeters {
-                            lastAllMeterCheckUptime = nowUptime
+                            lastAllMeterCheckContinuousTime = nowContinuousTime
                             pendingFullScopePass = false
                             if requestsHistoryFold {
                                 pendingHistoryAccountingPass = true
@@ -956,8 +975,14 @@ final class AppContainer {
                     telemetry.tick()
                 }
                 let waitNow = ProcessInfo.processInfo.systemUptime
-                let quotaElapsed = lastQuotaRefreshUptime.map { waitNow - $0 } ?? 0
-                let quotaWaitRemaining = max(0, quotaRefreshInterval - quotaElapsed)
+                // Quota remaining uses the same sleep-aware stamps as due-ness above; the accounting
+                // waits below keep `waitNow` (uptime), so the `min` only ever shortens this wait to
+                // an accounting deadline — wake alone never makes accounting due sooner.
+                let quotaWaitRemaining = Self.quotaWaitRemaining(
+                    lastQuotaRefreshContinuousTime: lastQuotaRefreshContinuousTime,
+                    nowContinuousTime: SleepAwareMonotonicClock.now(),
+                    interval: quotaRefreshInterval
+                )
                 let hasRunnableAccounting = accountingTask == nil
                     && (pendingHistoryAccountingPass
                         || pendingNarrowResumes[.localAccounting] != nil
@@ -993,6 +1018,12 @@ final class AppContainer {
                         group.providerIDs.insert(providerID)
                         group.bypassSnapshotCache = true
                         pendingNarrowResumes[.panelAccounting] = group
+                    case NSWorkspace.didWakeNotification:
+                        // Normal wake: latch nothing. The next loop iteration re-evaluates the
+                        // sleep-aware quota deadline — due → quiet quota-only meter pass, not due
+                        // (short sleep) → no work. No full scope or history fold is forced, and a
+                        // wake buffered during active work coalesces into that same re-evaluation.
+                        AppLog.debug(.refresh, "system wake received; re-evaluating quota deadline")
                     case ProviderEnablementStore.didChangeNotification:
                         // A meter pass covers the changed provider list immediately.
                         // Only keep the CodexRouter vnode sources armed while a Codex card is enabled.
@@ -1060,7 +1091,8 @@ final class AppContainer {
 
     /// The first quota tick and subsequent background meter deadlines cover every enabled
     /// provider. In between, ticks cover the menu bar. Opening the panel stays snapshot-only and
-    /// never widens a routine tick.
+    /// never widens a routine tick. The tick stamps are sleep-aware monotonic seconds, so the
+    /// five-minute all-provider widening also counts time asleep instead of lagging after wake.
     nonisolated static func runsAllMeterRefresh(
         fullScopePassPending: Bool,
         quotaRefreshDue: Bool,
@@ -1073,6 +1105,31 @@ final class AppContainer {
             nowUptime - $0 >= RefreshSetting.backgroundAllMeterInterval
         } ?? true
         return backgroundAllMetersDue
+    }
+
+    /// Quota due-ness on sleep-aware monotonic time (`SleepAwareMonotonicClock`): time asleep
+    /// counts toward the deadline, so a wake after a long sleep is immediately due at either the
+    /// AC (60s) or battery/low-power (120s) interval, while a short sleep is not due early.
+    /// `systemUptime` would exclude sleep here while the footer (wall clock) already showed 0s.
+    nonisolated static func quotaRefreshIsDue(
+        lastQuotaRefreshContinuousTime: TimeInterval?,
+        nowContinuousTime: TimeInterval,
+        interval: TimeInterval
+    ) -> Bool {
+        lastQuotaRefreshContinuousTime.map {
+            nowContinuousTime - $0 >= interval
+        } ?? true
+    }
+
+    /// Remaining wait to the same deadline, on the same clock as `quotaRefreshIsDue` — never a
+    /// separate timebase, so the wait and the due check cannot disagree after wake.
+    nonisolated static func quotaWaitRemaining(
+        lastQuotaRefreshContinuousTime: TimeInterval?,
+        nowContinuousTime: TimeInterval,
+        interval: TimeInterval
+    ) -> TimeInterval {
+        guard let lastQuotaRefreshContinuousTime else { return 0 }
+        return max(0, interval - (nowContinuousTime - lastQuotaRefreshContinuousTime))
     }
 
     nonisolated static func hasPriorityRefreshPass(

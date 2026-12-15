@@ -1919,7 +1919,7 @@ final class WidgetDataStoreTests: XCTestCase {
         }
 
         XCTAssertEqual(runtime.refreshCount, 1)
-        XCTAssertNil(store.lastLiveQuotaRefreshUptime,
+        XCTAssertNil(store.lastLiveQuotaRefreshContinuousTime,
                      "a local-only Hermes scan must not postpone the next remote quota request")
     }
 

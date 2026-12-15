@@ -39,12 +39,15 @@ final class RefreshWakeSignal {
         initialState: Set<WidgetDataStore.DeferredRefreshRequest>()
     )
     /// `nonisolated(unsafe)` so the nonisolated `deinit` can unregister observers; immutable after
-    /// `init`, and `NotificationCenter` is documented thread-safe.
-    private nonisolated(unsafe) let observers: [NSObjectProtocol]
+    /// `init`, and `NotificationCenter` is documented thread-safe. Each token stays paired with the
+    /// center it was registered on — extra observations (e.g. system wake, posted on
+    /// `NSWorkspace`'s own center) may live on a different center than `center`.
+    private nonisolated(unsafe) let observers: [(NotificationCenter, NSObjectProtocol)]
 
     init(
         names: [Notification.Name] = [ProviderEnablementStore.didChangeNotification],
-        center: NotificationCenter = .default
+        center: NotificationCenter = .default,
+        additionalObservations: [(center: NotificationCenter, name: Notification.Name)] = []
     ) {
         let (stream, continuation) = AsyncStream.makeStream(
             of: WakeReason.self,
@@ -55,12 +58,15 @@ final class RefreshWakeSignal {
         self.center = center
         let pendingNames = self.pendingNotificationNames
         // Registered synchronously, so no notification posted after `init` returns can be missed.
-        self.observers = names.map { name in
-            center.addObserver(forName: name, object: nil, queue: nil) { _ in
+        func register(_ observationCenter: NotificationCenter, _ name: Notification.Name) -> (NotificationCenter, NSObjectProtocol) {
+            let token = observationCenter.addObserver(forName: name, object: nil, queue: nil) { _ in
                 _ = pendingNames.withLock { $0.insert(name.rawValue) }
                 continuation.yield(.notification(name))
             }
+            return (observationCenter, token)
         }
+        self.observers = names.map { register(center, $0) }
+            + additionalObservations.map { register($0.center, $0.name) }
     }
 
     /// Compatibility: single-name initializer used by tests.
@@ -72,8 +78,8 @@ final class RefreshWakeSignal {
     }
 
     deinit {
-        for observer in observers {
-            center.removeObserver(observer)
+        for (observationCenter, token) in observers {
+            observationCenter.removeObserver(token)
         }
         continuation.finish()
     }

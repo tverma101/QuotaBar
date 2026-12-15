@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import QuotaBar
 
@@ -77,6 +78,35 @@ final class RefreshWakeSignalTests: XCTestCase {
         center.post(name: wakeName, object: nil)
         let reason = await signal.waitForWake(timeout: 60)
         XCTAssertEqual(reason, .notification(wakeName))
+    }
+
+    func testSystemWakeOnWorkspaceCenterIsBufferedAndCoalesces() async {
+        // Simulated normal wake: NSWorkspace posts on its own center, not the default one, and a
+        // wake landing while the loop is busy with active work must buffer (not be lost) and
+        // coalesce — repeated wakes collapse into one re-evaluation, never a pass per wake.
+        let center = NotificationCenter()
+        let workspaceCenter = NotificationCenter()
+        let signal = RefreshWakeSignal(
+            names: [wakeName],
+            center: center,
+            additionalObservations: [(workspaceCenter, NSWorkspace.didWakeNotification)]
+        )
+
+        workspaceCenter.post(name: NSWorkspace.didWakeNotification, object: nil)
+        workspaceCenter.post(name: NSWorkspace.didWakeNotification, object: nil)
+        workspaceCenter.post(name: NSWorkspace.didWakeNotification, object: nil)
+
+        let reason = await signal.waitForWake(timeout: 60)
+        XCTAssertEqual(reason, .notification(NSWorkspace.didWakeNotification))
+        XCTAssertEqual(
+            signal.takePendingNotifications(), [NSWorkspace.didWakeNotification],
+            "a burst of wakes during active work must drain as one coalesced cause"
+        )
+
+        // ...and nothing remains queued: the next wait sleeps out its full timeout.
+        let start = Date()
+        await signal.waitForWake(timeout: 0.1)
+        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(start), 0.09)
     }
 
     func testWaitForWakeReportsTimeoutReason() async {

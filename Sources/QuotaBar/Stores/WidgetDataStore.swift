@@ -330,9 +330,12 @@ final class WidgetDataStore {
     /// advance it, so they cannot make the meter countdown appear fresh while the quota schedule is due.
     var lastQuotaRefreshAt: Date?
     private(set) var scheduledQuotaInterval = RefreshSetting.quotaInterval
-    /// Monotonic time a provider actually attempted a live quota refresh. Early panel/trigger passes
-    /// that only hit cache must not move the scheduler's deadline or claim the meters were refreshed.
-    @ObservationIgnored private(set) var lastLiveQuotaRefreshUptime: TimeInterval?
+    /// Sleep-aware monotonic time (`SleepAwareMonotonicClock`, i.e. `mach_continuous_time`) a
+    /// provider actually attempted a live quota refresh. Sleep counts toward the quota deadline —
+    /// `systemUptime` would exclude it and leave stale meters after wake. Early panel/trigger
+    /// passes that only hit cache must not move the scheduler's deadline or claim the meters were
+    /// refreshed.
+    @ObservationIgnored private(set) var lastLiveQuotaRefreshContinuousTime: TimeInterval?
 
     /// Keeps the footer aligned with a due scheduler check when no provider was eligible or every
     /// selected provider was skipped/backed off. Early cache-hit passes must not call this.
@@ -945,7 +948,7 @@ final class WidgetDataStore {
         // not buy another full interval without making a live quota attempt.
         if !ProviderRefreshContext.scope.suppressesLiveQuota, attemptedLiveQuota {
             lastQuotaRefreshAt = Date()
-            lastLiveQuotaRefreshUptime = ProcessInfo.processInfo.systemUptime
+            lastLiveQuotaRefreshContinuousTime = SleepAwareMonotonicClock.now()
         }
         if localHistoryRevision != startingHistoryRevision { onLocalHistoryChanged?() }
         AppLog.info(.refresh, "batch end (\(durationMs)ms, \(refreshed) ok / \(failed) failed / \(cached) cached / \(backedOff) backed off / \(inFlight) deferred)")
