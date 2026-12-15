@@ -1840,7 +1840,10 @@ final class WidgetDataStore {
         // A provider can refresh its live limits successfully while its optional local log/CSV scan
         // produces no result. Keep only the last-good normalized history in that case; the new plan,
         // limits, warnings, and timestamp still win. A non-nil empty history remains authoritative and
-        // clears the old rows, because it proves the scan completed and found no usage.
+        // clears the old rows, because it proves the scan completed and found no usage. The exception
+        // is a fold that carries `historyWarning`: its source was only partly readable, so the cache
+        // fences its lower/missing days against the retained history instead of letting the subset
+        // shrink the saved totals (see `ProviderSnapshotCache.retainingPriorDaysIfIncomplete`).
         // Full-scope refreshes replace the snapshot. Menu-bar, panel-meter, and fold-only scopes
         // merge their partial result even when forced: `force` bypasses cache/in-flight policy, while
         // the scope still controls which parts of this snapshot were actually recomputed.

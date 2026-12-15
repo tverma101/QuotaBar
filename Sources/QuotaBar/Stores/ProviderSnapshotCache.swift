@@ -632,13 +632,20 @@ struct ProviderSnapshotCache {
                 ? incoming.mergingMenuBarUpdate(over: previous)
                 : previous
             if updateHistory, let history = incoming.usageHistory, let historyDescriptor {
+                let fenced = Self.retainingPriorDaysIfIncomplete(history, incoming: incoming, over: previous)
                 merged = renderingHistory(
-                    history,
+                    fenced.history,
                     from: incoming,
                     over: merged,
                     descriptor: historyDescriptor,
                     now: now
                 )
+                if !fenced.retainedDates.isEmpty {
+                    merged.carriesPriorHistory = true
+                    if !fenced.incomingContributed {
+                        merged.historyRefreshedAt = previous.historyRefreshedAt ?? previous.refreshedAt
+                    }
+                }
             } else if let history = previous.usageHistory {
                 if let historyDescriptor {
                     merged = renderingHistory(
@@ -676,13 +683,20 @@ struct ProviderSnapshotCache {
             ? incoming.preservingOmittedQuotaProgress(over: previous)
             : previous
         if updateHistory, let history = incoming.usageHistory, let historyDescriptor {
+            let fenced = Self.retainingPriorDaysIfIncomplete(history, incoming: incoming, over: previous)
             merged = renderingHistory(
-                history,
+                fenced.history,
                 from: incoming,
                 over: merged,
                 descriptor: historyDescriptor,
                 now: now
             )
+            if !fenced.retainedDates.isEmpty {
+                merged.carriesPriorHistory = true
+                if !fenced.incomingContributed {
+                    merged.historyRefreshedAt = previous.historyRefreshedAt ?? previous.refreshedAt
+                }
+            }
         } else if let history = previous.usageHistory {
             if let historyDescriptor {
                 merged = renderingHistory(
@@ -707,6 +721,98 @@ struct ProviderSnapshotCache {
             merged.historyWarning = nil
         }
         return merged
+    }
+
+    /// Fence an incomplete fold against the retained history it would otherwise shrink (#650).
+    ///
+    /// Producers that can only read part of their source in a pass (a hosted history outage, an
+    /// unreadable store) publish the readable subset together with `historyWarning` instead of
+    /// withholding history. That warning is the documented incompleteness provenance: a
+    /// warning-bearing fold keeps every retained day it reports lower — or does not report at
+    /// all — intact, fenced together with its model/pricing provenance, while days it covers at
+    /// equal or higher tokens still take the fresh values. A warning-free fold is a complete
+    /// scan and replaces retained history wholesale, so legitimate retractions and corrections
+    /// keep flowing. Account identity is the caller's fence: this only runs inside `merge`,
+    /// which the account-switch verbatim path bypasses; Antigravity's machine-local fold merge
+    /// carries the same local history by design.
+    private static func retainingPriorDaysIfIncomplete(
+        _ incomingHistory: ProviderUsageHistory,
+        incoming: ProviderSnapshot,
+        over previous: ProviderSnapshot
+    ) -> (history: ProviderUsageHistory, retainedDates: Set<String>, incomingContributed: Bool) {
+        guard incoming.historyWarning != nil, let previousHistory = previous.usageHistory else {
+            return (incomingHistory, [], true)
+        }
+        let previousByDay = Dictionary(
+            previousHistory.series.daily.map { ($0.date, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        var retainedDates = Set<String>()
+        var contributed = false
+        var daily: [DailyUsageEntry] = []
+        daily.reserveCapacity(max(incomingHistory.series.daily.count, previousHistory.series.daily.count))
+        for entry in incomingHistory.series.daily {
+            if let prior = previousByDay[entry.date] {
+                if prior.totalTokens > entry.totalTokens {
+                    retainedDates.insert(entry.date)
+                    daily.append(prior)
+                } else {
+                    if entry.totalTokens > prior.totalTokens { contributed = true }
+                    daily.append(entry)
+                }
+            } else {
+                contributed = true
+                daily.append(entry)
+            }
+        }
+        let incomingDates = Set(incomingHistory.series.daily.map(\.date))
+        for prior in previousHistory.series.daily where !incomingDates.contains(prior.date) {
+            retainedDates.insert(prior.date)
+            daily.append(prior)
+        }
+        guard !retainedDates.isEmpty else { return (incomingHistory, retainedDates, contributed) }
+        daily.sort { $0.date < $1.date }
+
+        let previousModels = Dictionary(
+            (previousHistory.modelUsage?.daily ?? []).map { ($0.date, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        var modelRows = (incomingHistory.modelUsage?.daily ?? [])
+            .filter { !retainedDates.contains($0.date) }
+        for date in retainedDates.sorted() {
+            if let row = previousModels[date] { modelRows.append(row) }
+        }
+        modelRows.sort { $0.date < $1.date }
+
+        var unknownByDay = incomingHistory.unknownModelsByDay
+        for date in retainedDates { unknownByDay[date] = previousHistory.unknownModelsByDay[date] }
+
+        var apiEstimates: [String: Double]?
+        if incomingHistory.apiEstimateByDay != nil || previousHistory.apiEstimateByDay != nil {
+            var estimates = incomingHistory.apiEstimateByDay ?? [:]
+            for date in retainedDates { estimates[date] = previousHistory.apiEstimateByDay?[date] }
+            apiEstimates = estimates.isEmpty ? nil : estimates
+        }
+
+        func fenced(_ incomingSet: Set<String>?, _ previousSet: Set<String>?) -> Set<String>? {
+            guard incomingSet != nil || previousSet != nil else { return nil }
+            var result = (incomingSet ?? []).subtracting(retainedDates)
+            if let previousSet { result.formUnion(previousSet.intersection(retainedDates)) }
+            return result
+        }
+
+        let fencedHistory = ProviderUsageHistory(
+            series: DailyUsageSeries(daily: daily),
+            modelUsage: modelRows.isEmpty ? nil : ModelUsageSeries(daily: modelRows),
+            unknownModelsByDay: unknownByDay,
+            apiEstimateByDay: apiEstimates,
+            apiEstimateIncompleteDays: fenced(
+                incomingHistory.apiEstimateIncompleteDays, previousHistory.apiEstimateIncompleteDays
+            ),
+            partialDays: fenced(incomingHistory.partialDays, previousHistory.partialDays),
+            estimatedCostDays: fenced(incomingHistory.estimatedCostDays, previousHistory.estimatedCostDays)
+        )
+        return (fencedHistory, retainedDates, contributed)
     }
 
     private static func renderingHistory(

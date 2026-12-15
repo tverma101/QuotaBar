@@ -243,7 +243,11 @@ slow, not as broken.
 
 The last good normalized history is preserved too, so a temporary provider failure—or a successful
 limit refresh whose local log scan is temporarily unavailable—does not remove this Mac's previous
-contribution from an iCloud-combined spend total.
+contribution from an iCloud-combined spend total. When a provider publishes the readable subset of a
+partly unreadable source together with its history warning, the cache fences that subset against the
+retained history: days it reports lower (or not at all) keep their retained values, while days it
+covers still update. A complete scan without the warning replaces history wholesale, so genuine
+deletions and corrections still apply.
 
 Rows that have never had data show "No data" rather than made-up numbers.
 
