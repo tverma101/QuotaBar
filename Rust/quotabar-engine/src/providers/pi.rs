@@ -13,8 +13,8 @@ use crate::paths;
 use crate::pricing::{ModelPricing, TokenBreakdown};
 use crate::qlog;
 use crate::scan::{
-    discover, first_future_dated, Extensions, FileItems, IncrementalScanner, LineError, LineParser,
-    Reader, Record, ScanError, ScanStore, Writer,
+    discover, Extensions, FileItems, IncrementalScanner, LineError, LineParser, Reader, Record,
+    ScanError, ScanStore, Writer, FUTURE_TOLERANCE_SECONDS,
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -372,21 +372,6 @@ impl PiUsageScanner {
                 return PiScanResult::Incomplete;
             }
         };
-        let gate = format!(
-            "pi.sessions.future-timestamp.{}",
-            stable_fingerprint(&identity)
-        );
-        if first_future_dated(&scanned, now).is_some() {
-            diagnostic_gate::log_once(&gate, || {
-                qlog!(
-                    Warn,
-                    host::plugin_tag("pi"),
-                    "session usage contains a timestamp more than five minutes ahead; preserving last-good history"
-                );
-            });
-            return PiScanResult::Incomplete;
-        }
-        diagnostic_gate::clear(&gate);
         let entries = dedup(scanned.iter().flat_map(|f| f.iter().cloned()));
         let filtered: Vec<PiEntry> = entries
             .into_iter()
@@ -396,6 +381,28 @@ impl PiUsageScanner {
                     && (e.reported_total_tokens > 0 || e.carried_cost.unwrap_or(0.0) > 0.0)
             })
             .collect();
+        // The byte scan and its checkpoint cache are shared across cards, but the
+        // future-timestamp guard is per card: a future-dated row holds back only the
+        // card it contributes to, so the other folds keep updating.
+        let gate = format!(
+            "pi.sessions.future-timestamp.{}.{}",
+            stable_fingerprint(&identity),
+            card_id
+        );
+        if filtered
+            .iter()
+            .any(|e| e.timestamp > now + FUTURE_TOLERANCE_SECONDS)
+        {
+            diagnostic_gate::log_once(&gate, || {
+                qlog!(
+                    Warn,
+                    host::plugin_tag("pi"),
+                    "session usage for card {card_id} contains a timestamp more than five minutes ahead; preserving last-good history"
+                );
+            });
+            return PiScanResult::Incomplete;
+        }
+        diagnostic_gate::clear(&gate);
         if filtered.is_empty() {
             return PiScanResult::Complete(None);
         }
@@ -581,6 +588,174 @@ mod tests {
                 &CancelToken::new()
             ),
             PiScanResult::Complete(None)
+        );
+    }
+
+    fn assistant_line(
+        id: &str,
+        ts: &str,
+        provider: &str,
+        model: &str,
+        total: i64,
+        cost: f64,
+    ) -> String {
+        serde_json::json!({
+            "type": "message",
+            "id": id,
+            "timestamp": ts,
+            "message": {
+                "role": "assistant",
+                "provider": provider,
+                "model": model,
+                "usage": {
+                    "input": 100,
+                    "output": 50,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "cacheWrite1h": 0,
+                    "totalTokens": total,
+                    "cost": { "total": cost }
+                }
+            }
+        })
+        .to_string()
+    }
+
+    fn mixed_session_scanner(
+        home: &Path,
+        partition: &'static str,
+        lines: &[String],
+    ) -> PiUsageScanner {
+        let sessions = home.join(".pi/agent/sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let mut content = lines.join("\n");
+        content.push('\n');
+        std::fs::write(sessions.join("session.jsonl"), content).unwrap();
+        PiUsageScanner::new(
+            home.to_path_buf(),
+            Arc::new(|_| None),
+            Some(Arc::new(IncrementalScanner::new(
+                PiLineParser,
+                partition,
+                None,
+            ))),
+        )
+    }
+
+    #[test]
+    fn future_row_blocks_only_its_own_card_in_mixed_session() {
+        // 2026-07-12T12:00:00Z; the well-formed rows sit at 10:00-10:01 and the
+        // future-dated row at 13:00, an hour past the five-minute tolerance.
+        let now = 1_783_857_600.0;
+        let header = r#"{"type":"session","id":"sess-1","timestamp":"2026-07-12T09:59:00.000Z"}"#
+            .to_string();
+        let user = r#"{"type":"message","id":"u1","timestamp":"2026-07-12T09:59:30.000Z","message":{"role":"user","content":"hello"}}"#.to_string();
+        let codex_valid = assistant_line(
+            "codex-1",
+            "2026-07-12T10:00:00.000Z",
+            "openai-codex",
+            "gpt-5",
+            150,
+            0.25,
+        );
+        let claude_valid = assistant_line(
+            "claude-1",
+            "2026-07-12T10:01:00.000Z",
+            "anthropic",
+            "claude-opus-4-8",
+            300,
+            0.6,
+        );
+
+        // Future Anthropic row in the shared session: the Codex fold completes
+        // with only its own row, while Claude stays incomplete (last-good).
+        let dir_a = tempfile::tempdir().unwrap();
+        let scanner_a = mixed_session_scanner(
+            dir_a.path(),
+            "test-pi-mixed-future-claude",
+            &[
+                header.clone(),
+                user.clone(),
+                codex_valid.clone(),
+                claude_valid.clone(),
+                assistant_line(
+                    "claude-future",
+                    "2026-07-12T13:00:00.000Z",
+                    "anthropic",
+                    "claude-opus-4-8",
+                    999,
+                    9.99,
+                ),
+            ],
+        );
+        match scanner_a.scan_result(
+            "codex",
+            30,
+            now,
+            &ModelPricing::default(),
+            &CancelToken::new(),
+        ) {
+            PiScanResult::Complete(Some(scan)) => {
+                assert_eq!(scan.series.daily.len(), 1);
+                assert_eq!(scan.series.daily[0].total_tokens, 150);
+                assert!((scan.series.daily[0].cost_usd.unwrap() - 0.25).abs() < 1e-9);
+            }
+            other => panic!("future Anthropic row must not block the Codex fold: {other:?}"),
+        }
+        assert_eq!(
+            scanner_a.scan_result(
+                "claude",
+                30,
+                now,
+                &ModelPricing::default(),
+                &CancelToken::new()
+            ),
+            PiScanResult::Incomplete
+        );
+
+        // Vice versa: a future Codex row leaves the Claude fold complete.
+        let dir_b = tempfile::tempdir().unwrap();
+        let scanner_b = mixed_session_scanner(
+            dir_b.path(),
+            "test-pi-mixed-future-codex",
+            &[
+                header,
+                user,
+                claude_valid,
+                codex_valid,
+                assistant_line(
+                    "codex-future",
+                    "2026-07-12T13:00:00.000Z",
+                    "openai-codex",
+                    "gpt-5",
+                    888,
+                    8.88,
+                ),
+            ],
+        );
+        match scanner_b.scan_result(
+            "claude",
+            30,
+            now,
+            &ModelPricing::default(),
+            &CancelToken::new(),
+        ) {
+            PiScanResult::Complete(Some(scan)) => {
+                assert_eq!(scan.series.daily.len(), 1);
+                assert_eq!(scan.series.daily[0].total_tokens, 300);
+                assert!((scan.series.daily[0].cost_usd.unwrap() - 0.6).abs() < 1e-9);
+            }
+            other => panic!("future Codex row must not block the Claude fold: {other:?}"),
+        }
+        assert_eq!(
+            scanner_b.scan_result(
+                "codex",
+                30,
+                now,
+                &ModelPricing::default(),
+                &CancelToken::new()
+            ),
+            PiScanResult::Incomplete
         );
     }
 }
