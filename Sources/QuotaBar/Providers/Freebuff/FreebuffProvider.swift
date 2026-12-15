@@ -264,8 +264,7 @@ final class FreebuffProvider: ProviderRuntime {
                 SpendTileMapper.appendUsageTrend(
                     usage.series, to: &result.lines, now: scanNow,
                     note: Self.historySourceNote,
-                    partialDays: scan.partialDays,
-                    partialNote: "incomplete Freebuff history is shown as a lower bound"
+                    partialDays: scan.partialDays
                 )
             }
         } catch is CancellationError {

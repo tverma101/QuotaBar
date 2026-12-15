@@ -184,7 +184,9 @@ final class FreebuffSessionTimerTests: XCTestCase {
         let current = Date()
         // Overflow fixture: spent (flame "Limit reached") + badge + "Resets tomorrow at …".
         // Tomorrow at noon keeps the absolute label on the "tomorrow" branch at any run time.
-        let tomorrowNoon = Calendar.current.startOfDay(for: current.addingTimeInterval(86_400)).addingTimeInterval(12 * 3600)
+        let calendar = Calendar.current
+        let tomorrow = try XCTUnwrap(calendar.date(byAdding: .day, value: 1, to: current))
+        let tomorrowNoon = try XCTUnwrap(calendar.date(bySettingHour: 12, minute: 0, second: 0, of: tomorrow))
         let overflow = dailyHoursRow(current: current, used: 33, resetsAt: tomorrowNoon, mode: .absolute)
         XCTAssertEqual(overflow.meterState(now: current), .spent)
         XCTAssertTrue(overflow.boundedTrailingText(now: current)?.hasPrefix("Resets tomorrow at ") == true)
@@ -214,8 +216,8 @@ final class FreebuffSessionTimerTests: XCTestCase {
 
     private func renderedDailyHoursHeight(_ row: WidgetData, defaults: UserDefaults) throws -> CGFloat {
         let card = DashboardMetricCard { WidgetRowView(data: row, providerID: "freebuff") }
+            .padding(.horizontal, 14)
             .frame(width: 320)
-            .padding(14)
             .background(PanelStyleSetting.fallback.trayColor)
             .environment(\.hoverTooltipsDisabled, true)
             .defaultAppStorage(defaults)

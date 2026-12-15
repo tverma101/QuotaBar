@@ -98,8 +98,8 @@ struct QuotaBarCLI {
            quotabar scan --help
            quotabar customize --help
 
-    Read limits through QuotaBar's shared five-minute cache and exit. Output is JSON on
-    success; errors go to standard error.
+    Read limits through QuotaBar's shared five-minute cache. Usage is printed as JSON.
+    Errors go to standard error.
 
     Options:
       --force      Refresh even when the shared cache is still fresh
