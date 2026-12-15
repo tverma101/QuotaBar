@@ -20,12 +20,10 @@ struct FreebuffActiveSessionsDetail: View {
     private func content(now: Date) -> some View {
         let active = sessions.filter { $0.expiresAt > now }.sorted { $0.expiresAt < $1.expiresAt }
         return VStack(alignment: .leading, spacing: 10) {
-            header(count: active.count)
-            if active.isEmpty {
-                Text("No active sessions")
-                    .font(.system(size: density.supportingPointSize))
-                    .foregroundStyle(.secondary)
-            } else {
+            Text(Self.title(for: active.count))
+                .font(.system(size: density.headerPointSize, weight: .semibold))
+                .accessibilityAddTraits(.isHeader)
+            if !active.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(active, id: \.instanceID) { session in
                         sessionRow(session, now: now)
@@ -34,7 +32,7 @@ struct FreebuffActiveSessionsDetail: View {
             }
         }
         .padding(14)
-        .frame(width: Self.width)
+        .frame(width: Self.width, alignment: .leading)
         .onContinuousHover { phase in
             switch phase {
             case .active:
@@ -45,15 +43,11 @@ struct FreebuffActiveSessionsDetail: View {
         }
     }
 
-    private func header(count: Int) -> some View {
-        HStack {
-            Text("Active Sessions")
-                .font(.system(size: density.headerPointSize, weight: .semibold))
-                .foregroundStyle(.primary)
-            Spacer()
-            Text(count == 1 ? "1 session" : "\(count) sessions")
-                .font(.system(size: density.supportingPointSize - 1))
-                .foregroundStyle(.secondary)
+    private static func title(for count: Int) -> String {
+        switch count {
+        case 0: "No Active Sessions"
+        case 1: "1 Active Session"
+        default: "\(count) Active Sessions"
         }
     }
 
