@@ -148,6 +148,46 @@ final class HistoryTimelineDerivedCacheTests: XCTestCase {
         XCTAssertEqual(cache.foldCount, 1, "both metrics share the one fold")
     }
 
+    func testReturningToPreviousRangeReusesFoldAndDerived() {
+        let cache = HistoryTimelineDerivedCache()
+        var series = fixtureSeries()
+
+        let all = cache.derived(series: series, through: now, range: .all, metric: .tokens, calendar: calendar)
+        let month = cache.derived(series: series, through: now, range: .month, metric: .tokens, calendar: calendar)
+        XCTAssertEqual(cache.foldCount, 2, "first visit to each range folds once")
+        XCTAssertEqual(cache.derivedCount, 2)
+        XCTAssertTrue(all.timeline.isWeekly)
+        XCTAssertEqual(month.timeline.buckets.count, 30)
+
+        // Toggling back to a range already folded this day reuses its timeline and its
+        // per-metric projection/chart instead of refolding (the single-slot cache thrashed:
+        // every switch overwrote the other range's slot).
+        let allAgain = cache.derived(series: series, through: now, range: .all, metric: .tokens, calendar: calendar)
+        let monthAgain = cache.derived(series: series, through: now, range: .month, metric: .tokens, calendar: calendar)
+        XCTAssertEqual(cache.foldCount, 2, "returning to a folded range must not refold")
+        XCTAssertEqual(cache.derivedCount, 2, "returning to a folded range must not rebuild the chart")
+        XCTAssertEqual(allAgain.timeline.buckets.map(\.id), all.timeline.buckets.map(\.id))
+        XCTAssertEqual(monthAgain.timeline.buckets.map(\.id), month.timeline.buckets.map(\.id))
+        XCTAssertEqual(allAgain.chartModel.segments.map(\.id), all.chartModel.segments.map(\.id))
+        XCTAssertEqual(monthAgain.rangeProjection, month.rangeProjection)
+
+        // The other metric also reuses the retained per-range fold, and is itself retained
+        // per range: building Cost for All Time does not evict Tokens for 30 Days.
+        _ = cache.derived(series: series, through: now, range: .all, metric: .cost, calendar: calendar)
+        XCTAssertEqual(cache.foldCount, 2, "a new metric on a retained range must not refold")
+        XCTAssertEqual(cache.derivedCount, 3)
+        _ = cache.derived(series: series, through: now, range: .month, metric: .tokens, calendar: calendar)
+        XCTAssertEqual(cache.derivedCount, 3, "the month tokens entry survives the all-time cost build")
+
+        // Retention does not weaken invalidation: changed series refolds and rebuilds even
+        // for a range visited before the change.
+        let someDay = series[0].tokensByDay.keys.first!
+        series[0].tokensByDay[someDay] = series[0].tokensByDay[someDay]! + 1
+        _ = cache.derived(series: series, through: now, range: .all, metric: .tokens, calendar: calendar)
+        XCTAssertEqual(cache.foldCount, 3, "changed series refolds a retained range")
+        XCTAssertEqual(cache.derivedCount, 4, "changed series rebuilds the retained range's chart")
+    }
+
     func testEmptySeriesDerivesEmptyProjectionAndChart() {
         let cache = HistoryTimelineDerivedCache()
         let derived = cache.derived(series: [], through: now, range: .all, metric: .tokens, calendar: calendar)

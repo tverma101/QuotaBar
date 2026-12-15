@@ -100,9 +100,12 @@ final class HistoryTimelineDerivedCache {
     /// Per-metric projection/chart builds performed.
     private(set) var derivedCount = 0
 
-    private var timelineKey: TimelineKey?
-    private var timelineValue: HistoryTokenTimeline?
-    private var metricEntries: [HistoryTimelineMetric: MetricEntry] = [:]
+    // One slot per range: toggling All Time ↔ 30 Days used to refold the whole timeline on every
+    // switch (the single slot was overwritten by the other range), even though the previous
+    // range's inputs were unchanged. Bounded by the three `HistoryTimelineRange` cases; a slot
+    // whose key no longer matches (new day, changed series, new calendar) is replaced on access.
+    private var timelines: [HistoryTimelineRange: TimelineEntry] = [:]
+    private var metricEntries: [MetricEntryKey: MetricEntry] = [:]
 
     func timeline(series: [HistoryTokenSeries], through: Date, range: HistoryTimelineRange,
                   calendar: Calendar) -> HistoryTokenTimeline {
@@ -112,7 +115,8 @@ final class HistoryTimelineDerivedCache {
     func derived(series: [HistoryTokenSeries], through: Date, range: HistoryTimelineRange,
                  metric: HistoryTimelineMetric, calendar: Calendar) -> HistoryTimelineDerived {
         let resolved = resolveTimeline(series: series, through: through, range: range, calendar: calendar)
-        if let entry = metricEntries[metric], entry.timelineKey == resolved.key {
+        let entryKey = MetricEntryKey(range: range, metric: metric)
+        if let entry = metricEntries[entryKey], entry.timelineKey == resolved.key {
             return HistoryTimelineDerived(timeline: resolved.timeline, rangeProjection: entry.rangeProjection,
                                           palette: entry.palette, order: entry.order, chartModel: entry.chartModel)
         }
@@ -124,7 +128,7 @@ final class HistoryTimelineDerivedCache {
         let palette = TotalSpendPalette.palette(for: order)
         let chartModel = HistoryTimelineChartModel.make(timeline: resolved.timeline, order: order,
                                                         palette: palette, metric: metric, calendar: calendar)
-        metricEntries[metric] = MetricEntry(timelineKey: resolved.key, rangeProjection: rangeProjection,
+        metricEntries[entryKey] = MetricEntry(timelineKey: resolved.key, rangeProjection: rangeProjection,
                                             palette: palette, order: order, chartModel: chartModel)
         return HistoryTimelineDerived(timeline: resolved.timeline, rangeProjection: rangeProjection,
                                       palette: palette, order: order, chartModel: chartModel)
@@ -136,13 +140,12 @@ final class HistoryTimelineDerivedCache {
         // same-series refresh later the same day reuses the fold, and the next day's does not.
         let key = TimelineKey(series: series, day: calendar.startOfDay(for: through),
                               range: range, calendar: calendar)
-        if key == timelineKey, let timelineValue {
-            return (key, timelineValue)
+        if let entry = timelines[range], entry.key == key {
+            return (key, entry.timeline)
         }
         foldCount += 1
         let timeline = HistoryTokenTimeline(series: series, through: through, range: range, calendar: calendar)
-        timelineKey = key
-        timelineValue = timeline
+        timelines[range] = TimelineEntry(key: key, timeline: timeline)
         return (key, timeline)
     }
 
@@ -151,6 +154,16 @@ final class HistoryTimelineDerivedCache {
         let day: Date
         let range: HistoryTimelineRange
         let calendar: Calendar
+    }
+
+    private struct TimelineEntry {
+        let key: TimelineKey
+        let timeline: HistoryTokenTimeline
+    }
+
+    private struct MetricEntryKey: Hashable {
+        let range: HistoryTimelineRange
+        let metric: HistoryTimelineMetric
     }
 
     private struct MetricEntry {
