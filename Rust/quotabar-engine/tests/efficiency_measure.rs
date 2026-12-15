@@ -397,7 +397,8 @@ impl ClaudeBenchParams {
     }
 
     fn store_path(&self) -> PathBuf {
-        self.dir.join("scan-cache.sqlite3")
+        let slot = bench_env_usize("QUOTABAR_CLAUDE_BENCH_STORE_SLOT", 1);
+        self.dir.join(format!("scan-cache-{slot}.sqlite3"))
     }
 
     fn is_unknown(&self, index: usize) -> bool {
@@ -456,40 +457,28 @@ fn claude_fixture_bytes(params: &ClaudeBenchParams) -> u64 {
         .sum()
 }
 
-fn remove_claude_bench_store(params: &ClaudeBenchParams) {
-    for suffix in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(params.dir.join(format!("scan-cache.sqlite3{suffix}")));
-    }
-}
-
 fn claude_store_bytes(params: &ClaudeBenchParams) -> u64 {
     ["", "-wal", "-shm"]
         .iter()
         .map(|suffix| {
-            std::fs::metadata(params.dir.join(format!("scan-cache.sqlite3{suffix}")))
-                .map(|m| m.len())
-                .unwrap_or(0)
+            std::fs::metadata(
+                params
+                    .store_path()
+                    .with_extension(format!("sqlite3{suffix}")),
+            )
+            .map(|m| m.len())
+            .unwrap_or(0)
         })
         .sum()
 }
 
 fn claude_bench_setup(params: &ClaudeBenchParams) {
     let projects = params.projects();
+    assert!(
+        !projects.exists(),
+        "setup requires a fresh benchmark directory"
+    );
     std::fs::create_dir_all(&projects).unwrap();
-    // Drop session files from an earlier setup that used more files.
-    if let Ok(entries) = std::fs::read_dir(&projects) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path
-                .file_name()
-                .is_some_and(|name| name.to_string_lossy().starts_with("bench-session-"))
-            {
-                let _ = std::fs::remove_file(path);
-            }
-        }
-    }
-    remove_claude_bench_store(params);
-    let _ = std::fs::remove_file(params.dir.join("bench-appended.txt"));
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()

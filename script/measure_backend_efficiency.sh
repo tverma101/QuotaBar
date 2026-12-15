@@ -11,7 +11,7 @@
 #   QUOTABAR_SKIP_CLAUDE_BENCH=1 ...                                    # omit this section
 # Knobs: QUOTABAR_CLAUDE_BENCH_{DIR,ROWS,FILES,APPEND_ROWS,UNKNOWN_MODEL,KNOWN_MODEL,
 # UNKNOWN_EVERY,COLD_REPEATS,WARM_REPEATS}. Fixture + scan store stay well under 500 MiB
-# (enforced below). DIR defaults to a mktemp dir the script removes on exit.
+# (enforced below). DIR is an optional parent for a fresh run directory.
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -65,11 +65,11 @@ run_claude_scanner_bench() {
 
   local bench_dir="${QUOTABAR_CLAUDE_BENCH_DIR:-}"
   if [[ -n "$bench_dir" ]]; then
-    mkdir -p "$bench_dir"
+    bench_dir="$(mktemp -d "$bench_dir/quotabar-claude-bench.XXXXXXXX")"
   else
     bench_dir="$(mktemp -d -t quotabar-claude-bench)"
-    CLAUDE_BENCH_CLEANUP_DIR="$bench_dir"
-    trap 'if [[ -n "${CLAUDE_BENCH_CLEANUP_DIR:-}" && -d "${CLAUDE_BENCH_CLEANUP_DIR:-}" ]]; then rm -rf "$CLAUDE_BENCH_CLEANUP_DIR"; fi' EXIT
+    CLAUDE_BENCH_CLEANUP_DIR="$(cd "$bench_dir" && pwd -P)"
+    trap 'if [[ -x /usr/bin/trash && -d "$CLAUDE_BENCH_CLEANUP_DIR" && ! -L "$CLAUDE_BENCH_CLEANUP_DIR" ]]; then /usr/bin/trash -s -v "$CLAUDE_BENCH_CLEANUP_DIR"; fi' EXIT
   fi
 
   export QUOTABAR_CLAUDE_BENCH_DIR="$bench_dir"
@@ -87,7 +87,7 @@ run_claude_scanner_bench() {
 
   echo "==> Building the efficiency_measure test binary (release)"
   local build_json="$bench_dir/build.json"
-  if ! cargo test --release --locked --manifest-path Rust/quotabar-engine/Cargo.toml \
+  if ! cargo test --release --locked --offline --manifest-path Rust/quotabar-engine/Cargo.toml \
       --test efficiency_measure --no-run --message-format=json \
       >"$build_json" 2>"$bench_dir/build.stderr"; then
     cat "$bench_dir/build.stderr" >&2
@@ -151,7 +151,7 @@ run_claude_scanner_bench() {
 
   local cold_walls=() cold_allocs=() warm_walls=() warm_allocs=() repeat
   for ((repeat = 1; repeat <= cold_repeats; repeat++)); do
-    rm -f "$bench_dir"/scan-cache.sqlite3 "$bench_dir"/scan-cache.sqlite3-wal "$bench_dir"/scan-cache.sqlite3-shm
+    export QUOTABAR_CLAUDE_BENCH_STORE_SLOT="$repeat"
     run_phase cold "cold-$repeat"
     cold_walls+=("$(claude_bench_value "$bench_dir/cold-$repeat.out" wall_ms)")
     cold_allocs+=("$(claude_bench_value "$bench_dir/cold-$repeat.out" allocated_bytes)")
