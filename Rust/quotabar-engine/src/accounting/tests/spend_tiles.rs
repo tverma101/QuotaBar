@@ -164,6 +164,46 @@ fn unknown_model_does_not_explain_separate_structural_cost_gap() {
 }
 
 #[test]
+fn structural_cost_gap_stays_hidden_on_a_partial_day() {
+    // A partial day (active session) explains growth, not a reconciliation failure. When the
+    // breakdown does not cover the measured tokens, the explicit structural cause hides the
+    // dollar subtotal on every period — Today must agree with Last 30 Days and the breakdown.
+    let mut lines = Vec::new();
+    let options = TokenUsageOptions {
+        partial_days: set(&["2026-06-26"]),
+        model_usage: Some(ModelUsageSeries {
+            daily: vec![model_day(
+                "2026-06-26",
+                vec![model("known-model", 1_000, Some(1.25))],
+            )],
+        }),
+        ..TokenUsageOptions::default()
+    };
+    let structural = DailyUsageEntry {
+        cost_is_complete: false,
+        has_unexplained_incomplete_cost: Some(true),
+        ..entry("2026-06-26", 1_000, Some(1.25))
+    };
+    append_token_usage_in(
+        &series(vec![structural]),
+        &mut lines,
+        day(2026, 6, 26),
+        &options,
+        utc(),
+    );
+    for label in ["Today", "Last 30 Days"] {
+        let today = values(&lines, label).expect("tile");
+        assert_eq!(today.len(), 1, "{label} shows tokens only");
+        assert_eq!(today[0].number, 1_000.0);
+        assert_eq!(today[0].kind, MetricKind::Count);
+        assert_eq!(today[0].is_partial, Some(true), "{label} stays partial");
+        let breakdown = model_breakdown(&lines, label).expect("breakdown");
+        assert_eq!(breakdown.total_cost_usd, None, "{label} breakdown total");
+        assert!(breakdown.models.iter().all(|m| m.cost_usd.is_none()));
+    }
+}
+
+#[test]
 fn saturated_token_counts_stay_lower_bounds_across_thirty_day_breakdown() {
     let lines = mapped_lines(
         vec![

@@ -483,6 +483,12 @@ fn displayable_cost(
     partial_days: &BTreeSet<String>,
 ) -> Option<f64> {
     let cost = entry.cost_usd.filter(|c| c.is_finite() && *c >= 0.0)?;
+    // An explicit structural cause hides the subtotal even on a partial day: being partial
+    // explains growth, not a token-breakdown reconciliation failure (Swift
+    // `hasUnexplainedCostGap` and History's `displayableCost` guard the same way).
+    if entry.has_unexplained_incomplete_cost == Some(true) {
+        return None;
+    }
     let has_unknown = unknown.get(day).is_some_and(|set| !set.is_empty());
     (entry.cost_is_complete
         || entry.has_unexplained_incomplete_cost == Some(false)
