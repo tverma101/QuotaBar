@@ -2,7 +2,8 @@
 use super::{model_name, ReadIssue, Reading, Sample, ScanWindow, TranscriptFiles};
 use crate::context::{CancelToken, Cancelled};
 use crate::scan::{
-    IncrementalScanner, LineError, LineParser, Reader, Record, ScanError, ScanStore, Writer,
+    DiscoveredFile, FileItems, IncrementalScanner, LineError, LineParser, Reader, Record,
+    ScanError, ScanStore, Writer,
 };
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -139,7 +140,6 @@ pub(super) fn scan(
 ) -> Result<Reading, Cancelled> {
     static NATIVE: OnceLock<IncrementalScanner<TimingParser>> = OnceLock::new();
     static FALLBACK: OnceLock<IncrementalScanner<TimingParser>> = OnceLock::new();
-    static CONFIGURED: OnceLock<IncrementalScanner<TimingParser>> = OnceLock::new();
     let local;
     let (native_cache, fallback_cache) = if use_shared_cache {
         (
@@ -159,13 +159,14 @@ pub(super) fn scan(
         .unwrap_or_else(|| crate::providers::muse::sessions_directory(home));
     let bridge = absolute_path(environment("QUOTABAR_OPENCODE_MUSE_SESSIONS"))
         .and_then(|path| path.canonicalize().ok());
-    let mut reading = read(
+    let probe = scan_roots(
         std::slice::from_ref(&native),
         bridge.as_deref(),
         window,
         cancel,
         native_cache,
     )?;
+    let mut reading = reading_from(&probe, window, cancel)?;
     let extra = match crate::providers::muse_history::directories(home) {
         Ok(paths) => paths,
         Err(_) => {
@@ -179,18 +180,53 @@ pub(super) fn scan(
         vec![native.clone()]
     };
     if !extra.is_empty() {
+        let configured = configured_scanner(use_shared_cache, native_cache);
+        if reading.week.samples > 0 && reading.issue.is_none() {
+            // Native already yielded valid samples, so it owns the result (no T3 fallback
+            // roots) and its tree was just scanned with the bridge excluded. Scan only the
+            // extras and merge, instead of re-reading native under the configured partition.
+            // Extra files already covered by the native scan are skipped, so an extra root
+            // overlapping native cannot be counted or parsed twice.
+            let ScanOutcome {
+                mut scanned,
+                paths: native_files,
+                parsed,
+                cache_hits,
+                issue: _,
+            } = probe;
+            let mut extra_files = match eligible_files(&extra, bridge.as_deref(), window) {
+                Ok(files) => files,
+                Err(issue) => {
+                    let mut merged = Reading::default();
+                    merged.issue = Some(issue);
+                    return Ok(merged);
+                }
+            };
+            let native_paths: HashSet<&Path> = native_files.iter().map(PathBuf::as_path).collect();
+            extra_files.retain(|file| !native_paths.contains(file.path.as_path()));
+            let extra_outcome = if extra_files.is_empty() {
+                ScanOutcome::default()
+            } else {
+                scan_files(extra_files, window, cancel, configured)?
+            };
+            if let Some(issue) = extra_outcome.issue {
+                let mut merged = Reading::default();
+                merged.issue = Some(issue);
+                return Ok(merged);
+            }
+            scanned.extend(extra_outcome.scanned);
+            // Discovery sorts by path, so merging in path order keeps the combined scan's
+            // first-row-wins dedup exactly as it was.
+            scanned.sort_by(|a, b| a.path.cmp(&b.path));
+            let files = TranscriptFiles {
+                eligible: native_files.len() + extra_outcome.paths.len(),
+                parsed: parsed + extra_outcome.parsed,
+                cache_hits: cache_hits + extra_outcome.cache_hits,
+                unreadable: 0,
+            };
+            return aggregate(&scanned, Some(files), window, cancel);
+        }
         roots.extend(extra);
-        let configured = if use_shared_cache {
-            CONFIGURED.get_or_init(|| {
-                IncrementalScanner::new(
-                    TimingParser,
-                    "speed-muse-configured",
-                    Some(ScanStore::shared()),
-                )
-            })
-        } else {
-            native_cache
-        };
         reading = read(&roots, bridge.as_deref(), window, cancel, configured)?;
     } else if !roots.is_empty() && roots != [native] {
         reading = read(&roots, bridge.as_deref(), window, cancel, fallback_cache)?;
@@ -275,12 +311,180 @@ mod tests {
         let reading = scan(home.path(), &environment, window, &cancel, false).unwrap();
         assert_eq!(reading.today.tokens, 70.0);
         assert_eq!(reading.today.seconds, 1.0);
+
+        // Configured extras join the valid native reading without re-reading its tree: the
+        // extra copy sorts before the native file, so dedup keeps that row exactly as the
+        // single combined scan did, and the T3 fallback stays out because native has samples.
+        let extra = home.path().join(".aaa-extra");
+        write(
+            &home.path().join(".quotabar/muse-history.json"),
+            &[json!({"version": 1, "directories": [extra]})],
+        );
+        write(
+            &extra.join("session.jsonl"),
+            &[
+                row("extra-copy", Some("native"), Some(3_000), 999),
+                row("extra-only", None, Some(1_000), 30),
+            ],
+        );
+        let reading = scan(home.path(), &environment, window, &cancel, false).unwrap();
+        assert_eq!(reading.today.tokens, 1029.0);
+        assert_eq!(reading.today.seconds, 4.0);
+        assert_eq!(reading.today.samples, 2);
+        let files = reading.files.as_ref().unwrap();
+        assert_eq!(files.eligible, 2);
+        assert_eq!(files.parsed, 2);
+        assert_eq!(files.cache_hits, 0);
+
+        // With no native samples the real fallback decision still applies even with extras
+        // configured: T3 roots plus extras replace native instead of merging with it.
+        fs::remove_file(&native).unwrap();
+        let reading = scan(home.path(), &environment, window, &cancel, false).unwrap();
+        assert_eq!(reading.today.tokens, 1129.0);
+        assert_eq!(reading.today.seconds, 6.0);
+        assert_eq!(reading.today.samples, 3);
+        assert_eq!(reading.models.today["example"].samples, 3);
     }
 }
 
 fn absolute_path(value: Option<String>) -> Option<PathBuf> {
     let path = PathBuf::from(value?);
     path.is_absolute().then_some(path)
+}
+
+fn configured_scanner<'a>(
+    use_shared_cache: bool,
+    native_cache: &'a IncrementalScanner<TimingParser>,
+) -> &'a IncrementalScanner<TimingParser> {
+    static CONFIGURED: OnceLock<IncrementalScanner<TimingParser>> = OnceLock::new();
+    if use_shared_cache {
+        CONFIGURED.get_or_init(|| {
+            IncrementalScanner::new(
+                TimingParser,
+                "speed-muse-configured",
+                Some(ScanStore::shared()),
+            )
+        })
+    } else {
+        native_cache
+    }
+}
+
+/// One root set scanned under one cache partition, before aggregation. Discovery or scan
+/// failures surface as `issue` with no rows, matching the combined read they replace.
+#[derive(Default)]
+struct ScanOutcome {
+    scanned: Vec<FileItems<Completion>>,
+    paths: Vec<PathBuf>,
+    parsed: usize,
+    cache_hits: usize,
+    issue: Option<ReadIssue>,
+}
+
+fn eligible_files(
+    roots: &[PathBuf],
+    bridge: Option<&Path>,
+    window: ScanWindow,
+) -> Result<Vec<DiscoveredFile>, ReadIssue> {
+    let mut files = crate::providers::muse::discover_session_files(roots)
+        .map_err(|_| ReadIssue::Unavailable)?;
+    let since = window.week_ms as f64 / 1_000.0;
+    files.retain(|file| {
+        file.revision.mtime() >= since && !bridge.is_some_and(|root| file.path.starts_with(root))
+    });
+    Ok(files)
+}
+
+fn scan_files(
+    files: Vec<DiscoveredFile>,
+    window: ScanWindow,
+    cancel: &CancelToken,
+    cache: &IncrementalScanner<TimingParser>,
+) -> Result<ScanOutcome, Cancelled> {
+    let since = window.week_ms as f64 / 1_000.0;
+    let paths = files.iter().map(|file| file.path.clone()).collect();
+    let scanned = match cache.scan(&files, Some(since), cancel) {
+        Ok(scanned) => scanned,
+        Err(ScanError::Cancelled) => return Err(Cancelled),
+        Err(_) => {
+            return Ok(ScanOutcome {
+                issue: Some(ReadIssue::Unavailable),
+                ..Default::default()
+            });
+        }
+    };
+    let stats = cache.last_stats();
+    Ok(ScanOutcome {
+        scanned,
+        paths,
+        parsed: stats.full + stats.appended,
+        cache_hits: stats.reused,
+        issue: None,
+    })
+}
+
+fn scan_roots(
+    roots: &[PathBuf],
+    bridge: Option<&Path>,
+    window: ScanWindow,
+    cancel: &CancelToken,
+    cache: &IncrementalScanner<TimingParser>,
+) -> Result<ScanOutcome, Cancelled> {
+    cancel.check()?;
+    let files = match eligible_files(roots, bridge, window) {
+        Ok(files) => files,
+        Err(issue) => {
+            return Ok(ScanOutcome {
+                issue: Some(issue),
+                ..Default::default()
+            });
+        }
+    };
+    if files.is_empty() {
+        return Ok(ScanOutcome::default());
+    }
+    scan_files(files, window, cancel, cache)
+}
+
+fn reading_from(
+    outcome: &ScanOutcome,
+    window: ScanWindow,
+    cancel: &CancelToken,
+) -> Result<Reading, Cancelled> {
+    if let Some(issue) = outcome.issue {
+        let mut reading = Reading::default();
+        reading.issue = Some(issue);
+        return Ok(reading);
+    }
+    let files = (!outcome.paths.is_empty()).then_some(TranscriptFiles {
+        eligible: outcome.paths.len(),
+        parsed: outcome.parsed,
+        cache_hits: outcome.cache_hits,
+        unreadable: 0,
+    });
+    aggregate(&outcome.scanned, files, window, cancel)
+}
+
+fn aggregate(
+    scanned: &[FileItems<Completion>],
+    files: Option<TranscriptFiles>,
+    window: ScanWindow,
+    cancel: &CancelToken,
+) -> Result<Reading, Cancelled> {
+    let mut reading = Reading {
+        files,
+        ..Default::default()
+    };
+    let mut seen = HashSet::new();
+    for file in scanned {
+        for Completion(id, sample) in file.iter() {
+            cancel.check()?;
+            if sample.is_valid(window.week_ms, window.now_ms) && seen.insert(id) {
+                reading.add(sample, window);
+            }
+        }
+    }
+    Ok(reading)
 }
 
 fn read(
@@ -290,45 +494,6 @@ fn read(
     cancel: &CancelToken,
     cache: &IncrementalScanner<TimingParser>,
 ) -> Result<Reading, Cancelled> {
-    let mut reading = Reading::default();
-    cancel.check()?;
-    let mut files = match crate::providers::muse::discover_session_files(roots) {
-        Ok(files) => files,
-        Err(_) => {
-            reading.issue = Some(ReadIssue::Unavailable);
-            return Ok(reading);
-        }
-    };
-    let since = window.week_ms as f64 / 1_000.0;
-    files.retain(|file| {
-        file.revision.mtime() >= since && !bridge.is_some_and(|root| file.path.starts_with(root))
-    });
-    if files.is_empty() {
-        return Ok(reading);
-    }
-    let scanned = match cache.scan(&files, Some(since), cancel) {
-        Ok(scanned) => scanned,
-        Err(ScanError::Cancelled) => return Err(Cancelled),
-        Err(_) => {
-            reading.issue = Some(ReadIssue::Unavailable);
-            return Ok(reading);
-        }
-    };
-    let stats = cache.last_stats();
-    reading.files = Some(TranscriptFiles {
-        eligible: files.len(),
-        parsed: stats.full + stats.appended,
-        cache_hits: stats.reused,
-        unreadable: 0,
-    });
-    let mut seen = HashSet::new();
-    for file in &scanned {
-        for Completion(id, sample) in file.iter() {
-            cancel.check()?;
-            if sample.is_valid(window.week_ms, window.now_ms) && seen.insert(id) {
-                reading.add(sample, window);
-            }
-        }
-    }
-    Ok(reading)
+    let outcome = scan_roots(roots, bridge, window, cancel, cache)?;
+    reading_from(&outcome, window, cancel)
 }
