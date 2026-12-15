@@ -101,7 +101,7 @@ pub struct PiLineParser;
 impl LineParser for PiLineParser {
     type Item = PiEntry;
     type State = ();
-    const LAYOUT: u32 = 3;
+    const LAYOUT: u32 = 4;
 
     fn wants(&self, line: &[u8]) -> bool {
         memchr::memmem::find(line, br#""usage""#).is_some()
@@ -131,8 +131,13 @@ impl LineParser for PiLineParser {
 }
 
 pub fn parse_line(line: &[u8]) -> Result<Option<PiEntry>, LineError> {
-    let Ok(Value::Object(obj)) = serde_json::from_slice::<Value>(line) else {
-        return Ok(None);
+    // The caller only routes lines carrying the `"usage"` marker here, so a line that is not
+    // a JSON object is a corrupt record, not an irrelevant one: fail the scan (last-good
+    // history is preserved) instead of silently checkpointing past it.
+    let obj = match serde_json::from_slice::<Value>(line) {
+        Ok(Value::Object(obj)) => obj,
+        Ok(_) => return Err(LineError("line is not a json object")),
+        Err(_) => return Err(LineError("invalid json")),
     };
     if obj.get("type").and_then(Value::as_str) != Some("message") {
         return Ok(None);
@@ -179,7 +184,15 @@ pub fn parse_line(line: &[u8]) -> Result<Option<PiEntry>, LineError> {
     let reported_total =
         strict_count(usage.get("totalTokens"), true).ok_or(LineError("invalid totalTokens"))?;
 
-    let cache_write_1h = cache_write_1h_raw.min(cache_write);
+    if cache_write_1h_raw > cache_write {
+        return Err(LineError("cacheWrite1h exceeds cacheWrite"));
+    }
+    let bucket_total =
+        i128::from(input) + i128::from(output) + i128::from(cache_read) + i128::from(cache_write);
+    if bucket_total != i128::from(reported_total) {
+        return Err(LineError("totalTokens does not match token buckets"));
+    }
+    let cache_write_1h = cache_write_1h_raw;
     let cache_write_5m = cache_write - cache_write_1h;
 
     let carried_cost = match usage.get("cost") {
@@ -372,15 +385,28 @@ impl PiUsageScanner {
                 return PiScanResult::Incomplete;
             }
         };
-        let entries = dedup(scanned.iter().flat_map(|f| f.iter().cloned()));
-        let filtered: Vec<PiEntry> = entries
-            .into_iter()
-            .filter(|e| {
-                e.card_id.as_ref() == card_id
-                    && e.timestamp >= since
-                    && (e.reported_total_tokens > 0 || e.carried_cost.unwrap_or(0.0) > 0.0)
-            })
-            .collect();
+        // Filter to this card first, then dedup within it: a replayed message id on another
+        // card's row must not swallow this card's row, and rows for other cards are never
+        // cloned into this scan's working set.
+        let mut seen: HashSet<Arc<str>> = HashSet::new();
+        let mut filtered: Vec<PiEntry> = Vec::new();
+        for file in &scanned {
+            for entry in file.iter() {
+                if entry.card_id.as_ref() != card_id
+                    || entry.timestamp < since
+                    || (entry.reported_total_tokens <= 0
+                        && entry.carried_cost.unwrap_or(0.0) <= 0.0)
+                {
+                    continue;
+                }
+                if let Some(id) = &entry.id {
+                    if !seen.insert(id.clone()) {
+                        continue;
+                    }
+                }
+                filtered.push(entry.clone());
+            }
+        }
         // The byte scan and its checkpoint cache are shared across cards, but the
         // future-timestamp guard is per card: a future-dated row holds back only the
         // card it contributes to, so the other folds keep updating.
@@ -453,8 +479,9 @@ mod tests {
         let cost_json = cost
             .map(|c| format!(r#","cost":{{"total":{c}}}"#))
             .unwrap_or_default();
+        let total = 150 + cw;
         format!(
-            r#"{{"type":"message","id":"{id}","timestamp":"2026-07-12T10:00:00.000Z","message":{{"role":"assistant","provider":"{provider}","model":"{model}","usage":{{"input":100,"output":50,"cacheRead":0,"cacheWrite":{cw},"cacheWrite1h":{cw1h},"totalTokens":150{cost_json}}}}}}}"#
+            r#"{{"type":"message","id":"{id}","timestamp":"2026-07-12T10:00:00.000Z","message":{{"role":"assistant","provider":"{provider}","model":"{model}","usage":{{"input":100,"output":50,"cacheRead":0,"cacheWrite":{cw},"cacheWrite1h":{cw1h},"totalTokens":{total}{cost_json}}}}}}}"#
         )
         .into_bytes()
     }
@@ -475,7 +502,7 @@ mod tests {
         assert_eq!(entry.carried_cost, Some(0.5));
         assert_eq!(entry.tokens.cache_write_1h, 400);
         assert_eq!(entry.tokens.cache_write_5m, 600);
-        assert_eq!(entry.reported_total_tokens, 150);
+        assert_eq!(entry.reported_total_tokens, 1150);
 
         assert_eq!(
             parse_line(&sample_line("m2", "openai-codex", "gpt-5", None, 0, 0))
@@ -663,7 +690,7 @@ mod tests {
             "2026-07-12T10:01:00.000Z",
             "anthropic",
             "claude-opus-4-8",
-            300,
+            150,
             0.6,
         );
 
@@ -683,7 +710,7 @@ mod tests {
                     "2026-07-12T13:00:00.000Z",
                     "anthropic",
                     "claude-opus-4-8",
-                    999,
+                    150,
                     9.99,
                 ),
             ],
@@ -728,7 +755,7 @@ mod tests {
                     "2026-07-12T13:00:00.000Z",
                     "openai-codex",
                     "gpt-5",
-                    888,
+                    150,
                     8.88,
                 ),
             ],
@@ -742,7 +769,7 @@ mod tests {
         ) {
             PiScanResult::Complete(Some(scan)) => {
                 assert_eq!(scan.series.daily.len(), 1);
-                assert_eq!(scan.series.daily[0].total_tokens, 300);
+                assert_eq!(scan.series.daily[0].total_tokens, 150);
                 assert!((scan.series.daily[0].cost_usd.unwrap() - 0.6).abs() < 1e-9);
             }
             other => panic!("future Codex row must not block the Claude fold: {other:?}"),
@@ -757,5 +784,154 @@ mod tests {
             ),
             PiScanResult::Incomplete
         );
+    }
+
+    #[test]
+    fn corrupt_usage_line_is_malformed_not_skipped() {
+        // A truncated Pi row that was newline-terminated (crash mid-append, then more rows
+        // landed after it) must fail loudly instead of being silently skipped and
+        // checkpointed past, the way every other malformed mapped row already does.
+        let corrupt = br#"{"type":"message","id":"bad1","timestamp":"2026-07-12T10:00:00.000Z","message":{"role":"assistant","provider":"anthropic","model":"claude-opus-4-8","usage":{"input":100,"output":50,"totalTokens":150"#;
+        assert!(parse_line(corrupt).is_err());
+        // A valid non-usage line that merely mentions the word in prose stays skipped.
+        let prose = br#"{"type":"message","id":"u1","timestamp":"2026-07-12T10:00:00.000Z","message":{"role":"user","content":"what does \"usage\" mean?"}}"#;
+        assert!(parse_line(prose).unwrap().is_none());
+    }
+
+    #[test]
+    fn inconsistent_token_counts_are_malformed() {
+        // cacheWrite1h is a portion of cacheWrite; a larger 1h portion cannot be split.
+        assert!(parse_line(&sample_line(
+            "bad-cw",
+            "anthropic",
+            "claude-opus-4-8",
+            None,
+            100,
+            400,
+        ))
+        .is_err());
+        // totalTokens is the sum of the buckets pi priced from; a disagreeing total means
+        // the row's counts cannot all be trusted.
+        let mismatched = assistant_line(
+            "bad-total",
+            "2026-07-12T10:00:00.000Z",
+            "anthropic",
+            "claude-opus-4-8",
+            999,
+            0.5,
+        );
+        assert!(parse_line(mismatched.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn corrupt_line_keeps_scan_incomplete_until_repaired() {
+        let now = 1_783_857_600.0;
+        let codex_valid = assistant_line(
+            "codex-1",
+            "2026-07-12T10:00:00.000Z",
+            "openai-codex",
+            "gpt-5",
+            150,
+            0.25,
+        );
+        let claude_valid = assistant_line(
+            "claude-1",
+            "2026-07-12T10:01:00.000Z",
+            "anthropic",
+            "claude-opus-4-8",
+            150,
+            0.6,
+        );
+        let corrupt = r#"{"type":"message","id":"bad1","timestamp":"2026-07-12T10:02:00.000Z","message":{"role":"assistant","provider":"anthropic","model":"claude-opus-4-8","usage":{"input":100,"output":50,"totalTokens":150}"#
+            .to_string();
+        let dir = tempfile::tempdir().unwrap();
+        let scanner = mixed_session_scanner(
+            dir.path(),
+            "test-pi-corrupt-line",
+            &[codex_valid.clone(), corrupt, claude_valid.clone()],
+        );
+        for card in ["claude", "codex"] {
+            assert_eq!(
+                scanner.scan_result(card, 30, now, &ModelPricing::default(), &CancelToken::new()),
+                PiScanResult::Incomplete,
+                "corrupt row must keep the {card} fold incomplete"
+            );
+        }
+        // Repair the file in place; the changed revision is re-parsed and both folds complete.
+        let sessions = dir.path().join(".pi/agent/sessions");
+        std::fs::write(
+            sessions.join("session.jsonl"),
+            format!("{codex_valid}\n{claude_valid}\n"),
+        )
+        .unwrap();
+        match scanner.scan_result(
+            "codex",
+            30,
+            now,
+            &ModelPricing::default(),
+            &CancelToken::new(),
+        ) {
+            PiScanResult::Complete(Some(scan)) => {
+                assert_eq!(scan.series.daily[0].total_tokens, 150);
+            }
+            other => panic!("repaired file must complete the Codex fold: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn same_message_id_on_two_cards_counts_for_both() {
+        // Message ids are only unique within a pi session's tree; the same id on a row for a
+        // different card is a different message, not a replay. Dedup must run after the
+        // per-card filter, as the Swift fold does.
+        let now = 1_783_857_600.0;
+        let dir = tempfile::tempdir().unwrap();
+        let scanner = mixed_session_scanner(
+            dir.path(),
+            "test-pi-shared-id",
+            &[
+                assistant_line(
+                    "shared-1",
+                    "2026-07-12T10:00:00.000Z",
+                    "anthropic",
+                    "claude-opus-4-8",
+                    150,
+                    0.6,
+                ),
+                assistant_line(
+                    "shared-1",
+                    "2026-07-12T10:01:00.000Z",
+                    "openai-codex",
+                    "gpt-5",
+                    150,
+                    0.25,
+                ),
+            ],
+        );
+        match scanner.scan_result(
+            "claude",
+            30,
+            now,
+            &ModelPricing::default(),
+            &CancelToken::new(),
+        ) {
+            PiScanResult::Complete(Some(scan)) => {
+                assert_eq!(scan.series.daily[0].total_tokens, 150);
+                assert!((scan.series.daily[0].cost_usd.unwrap() - 0.6).abs() < 1e-9);
+            }
+            other => panic!("Claude fold must complete with its row: {other:?}"),
+        }
+        match scanner.scan_result(
+            "codex",
+            30,
+            now,
+            &ModelPricing::default(),
+            &CancelToken::new(),
+        ) {
+            PiScanResult::Complete(Some(scan)) => {
+                assert_eq!(scan.series.daily[0].total_tokens, 150);
+                assert!((scan.series.daily[0].cost_usd.unwrap() - 0.25).abs() < 1e-9);
+            }
+            other => panic!("Codex row sharing an id must not be deduped away: {other:?}"),
+        }
     }
 }
