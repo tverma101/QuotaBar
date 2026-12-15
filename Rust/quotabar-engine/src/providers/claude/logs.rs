@@ -11,8 +11,11 @@
 //! - Cost mode "auto": a line's `costUSD` when present, else tokens priced through `ModelPricing`.
 //!
 //! Parsed files live in the engine's shared incremental scanner (memory plus the persistent scan
-//! store), so a refresh parses only changed or appended files and then re-runs the cheap dedup and
-//! day aggregation, whose result the in-memory fold cache keeps while the sources are unchanged.
+//! store), so a refresh parses only changed or appended files. The dedup and day aggregation over
+//! them is the expensive part, so its result is kept in the scanner's in-memory fold cache and in
+//! the same persistent scan store (one row per account scope, keyed by the fold fingerprint): a
+//! fresh scanner or a one-shot scan-worker process reuses the completed totals while the sources
+//! are unchanged instead of folding every entry again.
 
 use super::aggregate::aggregate;
 use super::dedup::ClaudeEntryDeduplication;
@@ -69,6 +72,10 @@ pub struct ClaudeLogConfig {
     /// Use this scanner instead of the process-wide one for the parse source (tests inject an
     /// isolated memory-only scanner, as Swift's `incrementalScanner`).
     pub incremental: Option<Arc<ClaudeIncrementalScanner>>,
+    /// Store for the durable aggregate fold. `None` resolves to the shared scan store for live
+    /// scanners and to no store when `incremental` is injected (isolated tests stay isolated);
+    /// tests may inject a temporary store explicitly.
+    pub fold_store: Option<&'static ScanStore>,
 }
 
 impl ClaudeLogConfig {
@@ -89,6 +96,7 @@ impl ClaudeLogConfig {
             cache_identity_override: None,
             ownership_lookup: None,
             incremental: None,
+            fold_store: None,
         }
     }
 }
@@ -104,8 +112,11 @@ pub struct ClaudeLogScanner {
     cache_identity_override: Option<String>,
     pub(super) ownership_lookup: Option<OwnershipFn>,
     incremental: Option<Arc<ClaudeIncrementalScanner>>,
+    fold_store: Option<&'static ScanStore>,
     aggregate_cache: Mutex<Option<FoldCache<LogUsageScan>>>,
     gateway_cache: Mutex<Option<FoldCache<Vec<ClaudeEntry>>>>,
+    #[cfg(test)]
+    aggregate_hits: std::sync::atomic::AtomicUsize,
 }
 
 /// One scan's source files, parsed and checked for completeness.
@@ -130,10 +141,23 @@ impl ClaudeLogScanner {
             history_only: config.history_only,
             cache_identity_override: config.cache_identity_override,
             ownership_lookup: config.ownership_lookup,
+            fold_store: match config.fold_store {
+                Some(store) => Some(store),
+                None if config.incremental.is_none() => Some(ScanStore::shared()),
+                None => None,
+            },
             incremental: config.incremental,
             aggregate_cache: Mutex::new(None),
             gateway_cache: Mutex::new(None),
+            #[cfg(test)]
+            aggregate_hits: std::sync::atomic::AtomicUsize::new(0),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn aggregate_hits_for_test(&self) -> usize {
+        self.aggregate_hits
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Scan the last `days_back` days of Claude logs. `None` when no Claude data directory or no log
@@ -191,15 +215,44 @@ impl ClaudeLogScanner {
             .as_ref()
             .and_then(|c| c.lookup(&key, now))
         {
+            #[cfg(test)]
+            self.aggregate_hits
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             return ClaudeScanResult::Complete(Some(cached));
         }
         *lock(&self.aggregate_cache) = None;
+        if cancel.is_cancelled() {
+            return ClaudeScanResult::Incomplete;
+        }
+        // A fresh scanner (one-shot scan worker, app restart) reuses the completed fold from the
+        // shared scan store. The stored fingerprint is the fold key itself — source revisions,
+        // identity/ownership scope, window, time zone and pricing token — so a hit is exact, and
+        // a corrupt or foreign row is simply a miss that the fold below overwrites.
+        let store_key = self.fold_store_key("aggregate", &source.identity);
+        if let Some(store) = self.fold_store {
+            if let Some(bytes) = store.load_result(&store_key, &key) {
+                if let Ok(result) = serde_json::from_slice::<LogUsageScan>(&bytes) {
+                    #[cfg(test)]
+                    self.aggregate_hits
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    *lock(&self.aggregate_cache) = Some(FoldCache::new(key, now, result.clone()));
+                    return ClaudeScanResult::Complete(Some(result));
+                }
+            }
+        }
         let deduped = dedup_source(&source);
         if cancel.is_cancelled() {
             return ClaudeScanResult::Incomplete;
         }
         let result = aggregate(&deduped, since, pricing);
         *lock(&self.aggregate_cache) = Some(FoldCache::new(key, now, result.clone()));
+        if !cancel.is_cancelled() {
+            if let Some(store) = self.fold_store {
+                if let Ok(bytes) = serde_json::to_vec(&result) {
+                    store.store_result(&store_key, &key, &bytes);
+                }
+            }
+        }
         ClaudeScanResult::Complete(Some(result))
     }
 
@@ -385,8 +438,10 @@ impl ClaudeLogScanner {
         )
     }
 
-    fn future_gate_key(&self, kind: &str, identity: &str) -> String {
-        let scope = [
+    /// The account scope a fold belongs to, shared by the diagnostic gate key and the durable
+    /// fold-store key so both partition identically.
+    fn scope_key(&self, kind: &str, identity: &str) -> String {
+        [
             kind,
             identity,
             self.organization_id.as_deref().unwrap_or("no-organization"),
@@ -397,10 +452,22 @@ impl ClaudeLogScanner {
                 "requires-owned-session"
             },
         ]
-        .join("\n");
+        .join("\n")
+    }
+
+    fn future_gate_key(&self, kind: &str, identity: &str) -> String {
         format!(
             "claude.sessions.future-timestamp.{}",
-            stable_fingerprint(&scope)
+            stable_fingerprint(&self.scope_key(kind, identity))
+        )
+    }
+
+    /// One durable row per scope: the fold fingerprint column carries the changing revisions,
+    /// window, zone and pricing token, so changed sources overwrite instead of accumulating rows.
+    fn fold_store_key(&self, kind: &str, identity: &str) -> String {
+        format!(
+            "claude-{kind}-v1:{}",
+            stable_fingerprint(&self.scope_key(kind, identity))
         )
     }
 
@@ -428,4 +495,104 @@ fn dedup_source(source: &Source) -> Vec<ClaudeEntry> {
 
 pub(super) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::io::Write;
+
+    fn record(id: &str, input: i64, output: i64) -> String {
+        json!({
+            "type": "assistant",
+            "timestamp": "2026-12-09T21:00:00Z",
+            "message": {"id": id, "model": "claude-sonnet-4", "usage": {"input_tokens": input, "output_tokens": output}}
+        })
+        .to_string()
+    }
+
+    fn total_tokens(scan: &LogUsageScan) -> i64 {
+        scan.series.daily.iter().map(|day| day.total_tokens).sum()
+    }
+
+    /// The provider used to build a new scanner per refresh, discarding the fold cache: unchanged
+    /// sources re-folded every entry. The completed fold is now reused in memory per scanner and
+    /// durably through the shared scan store, so a fresh scanner (one-shot worker) hits it too —
+    /// until a source revision changes the fold fingerprint.
+    #[test]
+    fn unchanged_fold_is_reused_across_scanners_until_a_source_changes() {
+        let home = tempfile::tempdir().unwrap();
+        let projects = home.path().join(".claude/projects");
+        std::fs::create_dir_all(&projects).unwrap();
+        let log = projects.join("log.jsonl");
+        std::fs::write(&log, format!("{}\n", record("first", 100, 5))).unwrap();
+
+        let store: &'static ScanStore =
+            Box::leak(Box::new(ScanStore::at(home.path().join("scan.sqlite3"))));
+        let incremental = Arc::new(ClaudeIncrementalScanner::new(
+            ClaudeLineParser::default(),
+            "claude-fold-reuse-test",
+            None,
+        ));
+        let make_scanner = || {
+            let mut config = ClaudeLogConfig::new(home.path().into());
+            config.env = Arc::new(|_| None);
+            config.incremental = Some(incremental.clone());
+            config.fold_store = Some(store);
+            ClaudeLogScanner::new(config)
+        };
+        let pricing = ModelPricing::default();
+        let cancel = CancelToken::new();
+        let now = 1_796_854_800.0;
+
+        let scanner = make_scanner();
+        let ClaudeScanResult::Complete(Some(first)) =
+            scanner.scan_result(2, now, &pricing, &cancel)
+        else {
+            panic!("first scan must complete with usage");
+        };
+        assert_eq!(total_tokens(&first), 105);
+        assert_eq!(scanner.aggregate_hits_for_test(), 0);
+
+        let ClaudeScanResult::Complete(Some(again)) =
+            scanner.scan_result(2, now, &pricing, &cancel)
+        else {
+            panic!("unchanged scan must complete with usage");
+        };
+        assert_eq!(again, first);
+        assert_eq!(scanner.aggregate_hits_for_test(), 1);
+
+        // A fresh scanner has an empty in-memory cache; the durable fold serves it.
+        let fresh = make_scanner();
+        let ClaudeScanResult::Complete(Some(restarted)) =
+            fresh.scan_result(2, now, &pricing, &cancel)
+        else {
+            panic!("scan after restart must complete with usage");
+        };
+        assert_eq!(restarted, first);
+        assert_eq!(fresh.aggregate_hits_for_test(), 1);
+
+        // Appending a turn changes the source revision and forces one re-fold.
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&log)
+            .unwrap()
+            .write_all(format!("{}\n", record("second", 50, 5)).as_bytes())
+            .unwrap();
+        let ClaudeScanResult::Complete(Some(appended)) =
+            fresh.scan_result(2, now, &pricing, &cancel)
+        else {
+            panic!("appended scan must complete with usage");
+        };
+        assert_eq!(total_tokens(&appended), 160);
+        assert_eq!(fresh.aggregate_hits_for_test(), 1);
+        let ClaudeScanResult::Complete(Some(appended_again)) =
+            fresh.scan_result(2, now, &pricing, &cancel)
+        else {
+            panic!("unchanged appended scan must complete with usage");
+        };
+        assert_eq!(appended_again, appended);
+        assert_eq!(fresh.aggregate_hits_for_test(), 2);
+    }
 }
