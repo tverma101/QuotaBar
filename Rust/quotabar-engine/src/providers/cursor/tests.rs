@@ -1100,3 +1100,77 @@ fn summary_fallback_omits_rows_without_usage_numbers() {
         limit_only.map(|m| m.lines)
     );
 }
+
+/// A 200 response with an empty body is a failed download, not a complete zero-usage export:
+/// it must be withheld like every other unusable CSV and must not enter the spend cache, so the
+/// next consecutive refresh retries the download instead of reusing an empty result for the TTL.
+#[test]
+fn empty_usage_csv_response_is_withheld_and_not_cached() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache_file = dir.path().join("spend-cache.json");
+    let sqlite = Arc::new(MemorySqlite::new(HashMap::from([(
+        ACCESS_TOKEN_KEY.into(),
+        make_jwt(Some("google-oauth2|user-empty"), Some(1_900_000_000)),
+    )])));
+    let valid_csv = format!(
+        "Date,Model,Max Mode,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Cost\n{},model-x,No,0,1000,0,100,0.01\n",
+        crate::time::format_iso8601(NOW)
+    );
+    let csv_bodies: Arc<Mutex<Vec<Vec<u8>>>> =
+        Arc::new(Mutex::new(vec![Vec::new(), valid_csv.into_bytes()]));
+    let bodies = Arc::clone(&csv_bodies);
+    let http = Arc::new(FnClient::new(move |req| {
+        assert!(req.url.starts_with(EXPORT_CSV_URL));
+        let mut bodies = bodies.lock().unwrap();
+        let body = if bodies.len() > 1 {
+            bodies.remove(0)
+        } else {
+            bodies[0].clone()
+        };
+        Ok(Response {
+            status: 200,
+            headers: Vec::new(),
+            body,
+        })
+    }));
+    let provider = CursorProvider::new(
+        CursorAuthStore::with_backends(sqlite, Arc::new(FakeKeychain::default())),
+        http.clone(),
+    )
+    .with_spend_cache_file(cache_file.clone())
+    .with_pricing_override(Arc::new(crate::pricing::ModelPricing::default()));
+    let fold_ctx = |now: f64| {
+        let mut c = ctx(now);
+        c.scope = Scope::PanelAccounting;
+        c
+    };
+    let csv_fetches = |http: &FnClient| {
+        http.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.url.starts_with(EXPORT_CSV_URL))
+            .count()
+    };
+
+    let snap = provider.refresh(&fold_ctx(NOW));
+    assert!(
+        snap.usage_history.is_none(),
+        "empty export body must be withheld instead of served as a complete empty history"
+    );
+    assert!(
+        !cache_file.exists(),
+        "empty export must not be persisted to the spend cache"
+    );
+
+    let snap = provider.refresh(&fold_ctx(NOW + 60.0));
+    assert!(
+        snap.usage_history.is_some(),
+        "retry with a valid export must produce history"
+    );
+    assert_eq!(
+        csv_fetches(&http),
+        2,
+        "empty response must not be reused from cache; the retry must re-download"
+    );
+}

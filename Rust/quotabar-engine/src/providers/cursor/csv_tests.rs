@@ -309,3 +309,31 @@ Date,Model,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Toke
         )
     );
 }
+
+#[test]
+fn empty_csv_body_is_not_a_complete_export() {
+    // A zero-byte body carries no header row. The Swift parser left every required column
+    // missing in that case, so the export was rejected instead of passing as a complete,
+    // zero-usage result that the spend cache would then reuse for its whole TTL.
+    let pricing = crate::pricing::shared().current(true);
+    let cancel = CancelToken::new();
+    let max_ts = 1_800_000_000.0 + FUTURE_TOLERANCE_SECONDS;
+    assert_eq!(
+        parse_usage_csv("", &pricing, max_ts, &cancel),
+        Err(CursorUsageCSVError::MissingColumns(vec![
+            "Date".into(),
+            "Model".into(),
+            "Input (w/ Cache Write)".into(),
+            "Input (w/o Cache Write)".into(),
+            "Cache Read".into(),
+            "Output Tokens".into(),
+        ]))
+    );
+
+    // A header-only export is a genuinely complete zero-usage result and stays valid.
+    let header_only =
+        "Date,Model,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens\n";
+    let parsed = parse_usage_csv(header_only, &pricing, max_ts, &cancel).unwrap();
+    assert!(parsed.rows.is_empty());
+    assert_eq!(parsed.rejected_row_count, 0);
+}
