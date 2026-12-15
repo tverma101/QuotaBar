@@ -3,6 +3,7 @@
 //! Discovered by FelixIsaac in openusage#1058/#1120.
 
 use crate::antigravity_proto::{self, GenerationEvent, StepIdentity};
+use quotabar_engine::providers::antigravity::{ProjectionError, read_projection};
 use crate::log_usage_types::{
     DailyUsageRow, LogScanStatus, ModelDayUsage, TokenBreakdown, expand_tilde, host_query_response,
     local_day_key_from_offset, since_local_midnight, warn_unreadable_usage_file,
@@ -375,10 +376,13 @@ fn open_readonly(path: &Path) -> Result<(Connection, bool), rusqlite::Error> {
     }
 }
 
-/// `CASE` skips blobs larger than 1 MiB before SQLite materializes them into the row.
+/// `CASE` yields NULL for blobs larger than 1 MiB so SQLite does not materialize them into the
+/// row; oversized rows are then read through the engine's incremental BLOB projection, which
+/// copies only the accounting fields.
 fn page_sql() -> String {
     format!(
-        "SELECT idx, CASE WHEN length(data) <= {MAXIMUM_BLOB_BYTES} THEN data ELSE NULL END AS data \
+        "SELECT idx, length(data) AS byte_count, \
+         CASE WHEN length(data) <= {MAXIMUM_BLOB_BYTES} THEN data ELSE NULL END AS data \
          FROM gen_metadata WHERE idx > ?1 AND data IS NOT NULL ORDER BY idx LIMIT {BATCH_SIZE}"
     )
 }
@@ -466,24 +470,37 @@ fn read_database(path: &Path) -> Result<(Vec<GenerationEvent>, bool, bool), rusq
     loop {
         let rows = stmt.query_map(params![last_index], |row| {
             let idx: i64 = row.get(0)?;
-            let data: Option<Vec<u8>> = row.get(1)?;
-            Ok((idx, data))
+            let byte_count: i64 = row.get(1)?;
+            let data: Option<Vec<u8>> = row.get(2)?;
+            Ok((idx, byte_count, data))
         })?;
-        let batch: Vec<(i64, Option<Vec<u8>>)> = rows.collect::<Result<_, _>>()?;
+        let batch: Vec<(i64, i64, Option<Vec<u8>>)> = rows.collect::<Result<_, _>>()?;
         if batch.is_empty() {
             break;
         }
         let count = batch.len();
         let mut stalled = false;
-        for (idx, data) in batch {
+        for (idx, byte_count, data) in batch {
             if idx <= last_index {
                 stalled = true;
                 break;
             }
             last_index = idx;
-            let Some(blob) = data else {
-                oversized = true;
-                continue;
+            let blob = match data {
+                Some(blob) => blob,
+                None => {
+                    if byte_count <= MAXIMUM_BLOB_BYTES {
+                        return Err(rusqlite::Error::InvalidQuery);
+                    }
+                    match read_projection(&tx, idx, byte_count as usize) {
+                        Ok(Some(projected)) => projected,
+                        Ok(None) | Err(ProjectionError::Invalid) => {
+                            oversized = true;
+                            continue;
+                        }
+                        Err(ProjectionError::Sqlite(error)) => return Err(error),
+                    }
+                }
             };
             if let Some(event) = antigravity_proto::generation_event_with_timestamp(&blob, || {
                 steps.as_ref()?.timestamp(idx, &blob)
@@ -505,7 +522,7 @@ fn warn_oversized(path: &Path) {
     };
     let set = guard.get_or_insert_with(HashSet::new);
     if set.insert(key.clone()) {
-        log::warn!("generation records larger than {MAXIMUM_BLOB_BYTES} bytes skipped in {key}");
+        log::warn!("some oversized generation records could not be accounted in {key}");
     }
 }
 
@@ -637,6 +654,15 @@ mod tests {
         }
     }
 
+    fn valid_oversized_blob(now: u64) -> Vec<u8> {
+        let mut blob = encode_generation_blob("gemini-3.6-flash", 10, 90, 40, 5, now);
+        blob.extend(crate::antigravity_proto::encode_bytes_field(
+            99,
+            &vec![7u8; MAXIMUM_BLOB_BYTES as usize + 1],
+        ));
+        blob
+    }
+
     #[test]
     fn page_sql_skips_oversized_blobs_in_sql() {
         let sql = page_sql();
@@ -673,6 +699,52 @@ mod tests {
         assert!(rows[0].total_cost.is_some());
         assert!(rows[0].models.contains_key("gemini-3.6-flash"));
         assert!(!rows[0].models.contains_key("___unset_antigravity_model___"));
+    }
+
+    #[test]
+    fn valid_oversized_record_is_accounted_and_cached() {
+        let tmp = TempDir::new().unwrap();
+        let conv = tmp.path().join(".gemini/antigravity-cli/conversations");
+        fs::create_dir_all(&conv).unwrap();
+        let db = conv.join("oversized.db");
+        let now = Utc::now().timestamp() as u64;
+        let blob = valid_oversized_blob(now);
+        assert!(blob.len() > MAXIMUM_BLOB_BYTES as usize);
+        seed_db(&db, &[(1, Some(blob))]);
+
+        let (events, oversized, _) = read_database(&db).unwrap();
+        assert!(!oversized);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].model, "gemini-3.6-flash");
+        assert_eq!(events[0].input_tokens, 100);
+        assert_eq!(events[0].output_tokens, 40);
+        assert_eq!(events[0].cache_read_tokens, 5);
+
+        let first = read_fold(&db, &mut HashSet::new(), None, None).unwrap();
+        let second = read_fold(&db, &mut HashSet::new(), None, None).unwrap();
+        assert!(Arc::ptr_eq(&first, &second), "complete oversized fold must be cached");
+
+        let (status, rows) = query_daily_since("", Some(tmp.path().to_str().unwrap()));
+        assert_eq!(status, LogScanStatus::Ok);
+        assert_eq!(rows[0].total_tokens, 145);
+    }
+
+    #[test]
+    fn unprojectable_oversized_record_stays_partial_and_forfeits_cache() {
+        let tmp = TempDir::new().unwrap();
+        let db = tmp.path().join("partial.db");
+        let now = Utc::now().timestamp() as u64;
+        let priced = encode_generation_blob("gemini-3.6-flash", 10, 90, 40, 5, now);
+        let malformed = vec![0xffu8; MAXIMUM_BLOB_BYTES as usize + 1];
+        seed_db(&db, &[(1, Some(priced)), (2, Some(malformed))]);
+
+        let (events, oversized, _) = read_database(&db).unwrap();
+        assert!(oversized);
+        assert_eq!(events.len(), 1, "valid sibling records still count");
+
+        let first = read_fold(&db, &mut HashSet::new(), None, None).unwrap();
+        let second = read_fold(&db, &mut HashSet::new(), None, None).unwrap();
+        assert!(!Arc::ptr_eq(&first, &second), "partial folds must not be cached");
     }
 
     #[test]

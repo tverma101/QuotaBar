@@ -34,6 +34,7 @@ use self::discovery::{Discovered, Options};
 #[cfg(feature = "google-private-access")]
 use self::mapper::QuotaSummary;
 use self::scanner::{AntigravityScanResult, AntigravityScanner};
+pub use self::scanner::projection::{ProjectionError, read_projection};
 use super::{cancelled_snapshot, ProviderRuntime};
 use crate::accounting::{
     append_token_usage, append_usage_trend, DayZone, TokenUsageOptions, UsageHistoryWindow,

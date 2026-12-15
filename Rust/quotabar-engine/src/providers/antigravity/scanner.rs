@@ -6,7 +6,7 @@
 
 mod acp;
 mod checkpoint;
-mod projection;
+pub mod projection;
 pub(super) mod roots;
 
 use super::proto::{self, GenerationEvent, StepIdentity};
