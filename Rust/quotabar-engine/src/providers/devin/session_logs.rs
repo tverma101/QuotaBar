@@ -275,7 +275,9 @@ fn read_file(
     // Cancellation stops the reader early (or lands just after the last line): keep the lines
     // already folded as progress, but publish nothing and leave the last-good cache in place.
     if cancel.is_cancelled() {
-        if consumed == start {
+        // At EOF a progress-only checkpoint would match the exact file revision. The next
+        // scan would skip the file even though its cached entries still describe the old fold.
+        if consumed == start || consumed == file.revision.size {
             return Err(io::ErrorKind::Interrupted.into());
         }
         let entries =
