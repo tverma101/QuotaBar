@@ -267,44 +267,47 @@ impl AntigravityScanner {
             .as_ref()
             .and_then(|cache| cache.read(path, revision));
         let from_checkpoint = disk_events.is_some();
-        let (events, incomplete): (Arc<[GenerationEvent]>, bool) = if let Some(events) = disk_events
-        {
-            (events.into(), false)
-        } else if let Some(events) = cached_events(&revision) {
-            (events, false)
-        } else {
-            if cancel.is_cancelled() {
-                return None;
-            }
-            let (events, oversized) = match read_database(path, revision, cancel) {
-                Ok(result) => result,
-                Err(error) => {
+        let (events, incomplete, from_cache): (Arc<[GenerationEvent]>, bool, bool) =
+            if let Some(events) = disk_events {
+                (events.into(), false, true)
+            } else if let Some(events) = cached_events(&revision) {
+                (events, false, true)
+            } else {
+                if cancel.is_cancelled() {
+                    return None;
+                }
+                let (events, oversized) = match read_database(path, revision, cancel) {
+                    Ok(result) => result,
+                    Err(error) => {
+                        qlog!(
+                            Warn,
+                            host::plugin_tag("antigravity"),
+                            "conversation database read failed: {error}"
+                        );
+                        return None;
+                    }
+                };
+                if oversized {
                     qlog!(
                         Warn,
                         host::plugin_tag("antigravity"),
-                        "conversation database read failed: {error}"
+                        "some oversized generation records could not be accounted"
                     );
-                    return None;
                 }
+                (events.into(), oversized, false)
             };
-            if oversized {
-                qlog!(
-                    Warn,
-                    host::plugin_tag("antigravity"),
-                    "some oversized generation records could not be accounted"
-                );
-            }
-            (events.into(), oversized)
-        };
         // Do not cache a fold whose database changed while it was being read; the next pass retries.
+        // A reused fold was keyed on the revision observed at discovery, so a later change is
+        // picked up by the next pass instead of discarding this pass's consistent snapshot.
         if cancel.is_cancelled()
-            || DatabaseRevision::read(path)
-                .ok()
-                .map(|current| DatabaseRevision {
-                    acp_steps: revision.acp_steps,
-                    ..current
-                })
-                != Some(revision)
+            || (!from_cache
+                && DatabaseRevision::read(path)
+                    .ok()
+                    .map(|current| DatabaseRevision {
+                        acp_steps: revision.acp_steps,
+                        ..current
+                    })
+                    != Some(revision))
         {
             return None;
         }
@@ -1216,6 +1219,57 @@ mod tests {
         assert!(Checkpoint::open(checkpoint_path)
             .read(&bad, bad_revision)
             .is_none());
+        AntigravityScanner::unload_caches();
+    }
+
+    #[test]
+    fn cached_fold_is_kept_when_source_changes_after_discovery_revision() {
+        AntigravityScanner::unload_caches();
+        let dir = TempDir::new().unwrap();
+        let conversations = dir.path().join(".gemini/antigravity/conversations");
+        fs::create_dir_all(&conversations).unwrap();
+        let database = conversations.join("session.db");
+        let checkpoint_path = dir.path().join("usage-accounting/antigravity.sqlite3");
+        let timestamp = 1_800_000_000u64;
+        let blob =
+            |tokens| proto::encode_generation_blob("gemini-2.5-flash", tokens, 0, 0, 0, timestamp);
+        seed(&database, &[(1, Some(blob(10)))]);
+        let scanner = AntigravityScanner {
+            home: dir.path().to_path_buf(),
+            checkpoint_path: Some(checkpoint_path.clone()),
+        };
+        let cold = scanner.scan(30, timestamp as f64 + 60.0, &pricing(), &CancelToken::new());
+        assert!(!cold.has_read_failures);
+        assert_eq!(cold.scan.unwrap().series.daily[0].total_tokens, 10);
+        let discovered = DatabaseRevision::read(&database).unwrap();
+
+        // A turn lands after the scan observed this revision but before the fold is reused.
+        // The reused fold is a consistent snapshot of the observed revision — the same events
+        // the last-good fallback would serve — so it must not be discarded as a torn read.
+        Connection::open(&database)
+            .unwrap()
+            .execute(
+                "UPDATE gen_metadata SET data = ?1 WHERE idx = 1",
+                params![blob(99)],
+            )
+            .unwrap();
+        assert!(DatabaseRevision::read(&database).unwrap() != discovered);
+
+        let mut checkpoint = Checkpoint::open(checkpoint_path.clone());
+        let reused = scanner.read_fold(
+            &database,
+            discovered,
+            Some(&mut checkpoint),
+            &CancelToken::new(),
+        );
+        let (events, incomplete) = reused.expect("cached fold for the observed revision");
+        assert!(!incomplete);
+        assert_eq!(events[0].input_tokens, 10);
+
+        // The next pass observes the new revision and reads the database afresh.
+        let next = scanner.scan(30, timestamp as f64 + 60.0, &pricing(), &CancelToken::new());
+        assert!(!next.has_read_failures);
+        assert_eq!(next.scan.unwrap().series.daily[0].total_tokens, 99);
         AntigravityScanner::unload_caches();
     }
 
