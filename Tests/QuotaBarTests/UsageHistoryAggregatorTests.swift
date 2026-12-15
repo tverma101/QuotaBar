@@ -651,7 +651,7 @@ final class UsageHistoryAggregatorTests: XCTestCase {
                        "a fresh known-empty set must remain distinct from missing legacy metadata")
     }
 
-    func testPartialHermesDaySurvivesPeerMergeAndSnapshotRender() throws {
+    func testPartialOpenCodeDaySurvivesPeerMergeAndSnapshotRender() throws {
         let day = "2026-07-13"
         let now = localDay(2026, 7, 13)
         let localHistory = ProviderUsageHistory(
@@ -697,7 +697,7 @@ final class UsageHistoryAggregatorTests: XCTestCase {
         guard case .chart(_, _, let note) = rendered.line(label: "Usage Trend") else {
             return XCTFail("Usage Trend should render after merging histories")
         }
-        XCTAssertTrue(try XCTUnwrap(note).contains("partial until it ends"))
+        XCTAssertTrue(try XCTUnwrap(note).contains("Some days are incomplete"))
     }
 
     func testPartialMarkerSurvivesBeyondThirtyDayDetailWindow() throws {
