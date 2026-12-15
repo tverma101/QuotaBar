@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import XCTest
 @testable import QuotaBar
 
@@ -169,6 +170,56 @@ final class FreebuffSessionTimerTests: XCTestCase {
         XCTAssertEqual(image.accessibilityDescription, "Freebuff Session 1 (MathNotes Chat) 18m, Session 2 (Backlog Fixes) 51m")
         XCTAssertEqual(daily.activeSessions.count, 2)
         XCTAssertEqual(daily.activeSessions[0].chatTitle, "MathNotes Chat")
+    }
+
+    /// The Daily Hours footer (pace warning + "2 sessions" badge + absolute reset label)
+    /// overflows the ~255pt line inside the 320pt panel, which used to truncate the badge
+    /// ("2 sess…") and the reset ("Resets to…") together. The footer must stack instead:
+    /// same copy, one extra line. The control row (no warning, relative reset) fits one
+    /// line, so the stacked render is exactly one footer line taller.
+    func testDailyHoursFooterStacksResetUnderSessionsBadgeAtPanelWidth() throws {
+        let suiteName = "quotabar.review.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let current = Date()
+        // Overflow fixture: spent (flame "Limit reached") + badge + "Resets tomorrow at …".
+        // Tomorrow at noon keeps the absolute label on the "tomorrow" branch at any run time.
+        let tomorrowNoon = Calendar.current.startOfDay(for: current.addingTimeInterval(86_400)).addingTimeInterval(12 * 3600)
+        let overflow = dailyHoursRow(current: current, used: 33, resetsAt: tomorrowNoon, mode: .absolute)
+        XCTAssertEqual(overflow.meterState(now: current), .spent)
+        XCTAssertTrue(overflow.boundedTrailingText(now: current)?.hasPrefix("Resets tomorrow at ") == true)
+        // Control fixture: same badge, but no warning and a short relative reset — one line.
+        let control = dailyHoursRow(current: current, used: 3, resetsAt: current.addingTimeInterval(5 * 3600 + 12 * 60), mode: .relative)
+        XCTAssertTrue(control.boundedTrailingText(now: current)?.hasPrefix("Resets in ") == true)
+
+        let overflowHeight = try renderedDailyHoursHeight(overflow, defaults: defaults)
+        let controlHeight = try renderedDailyHoursHeight(control, defaults: defaults)
+        XCTAssertGreaterThan(controlHeight, 20)
+        XCTAssertGreaterThan(overflowHeight, controlHeight + 8,
+                             "overflowing footer must gain a second line instead of truncating badge and reset")
+    }
+
+    private func dailyHoursRow(current: Date, used: Double, resetsAt: Date, mode: ResetDisplayMode) -> WidgetData {
+        var row = WidgetData(title: "Daily Hours", icon: .providerMark("freebuff"), kind: .count, used: used, limit: 33)
+        row.countSuffix = "hours"
+        row.resetsAt = resetsAt
+        row.resetDisplayMode = mode
+        row.periodDurationMs = MetricPeriod.dayMs
+        row.activeSessions = [
+            FreebuffActiveSession(instanceID: "a", expiresAt: current.addingTimeInterval(30 * 60), model: "fast"),
+            FreebuffActiveSession(instanceID: "b", expiresAt: current.addingTimeInterval(50 * 60), model: "fast")
+        ]
+        return row
+    }
+
+    private func renderedDailyHoursHeight(_ row: WidgetData, defaults: UserDefaults) throws -> CGFloat {
+        let card = DashboardMetricCard { WidgetRowView(data: row, providerID: "freebuff") }
+            .frame(width: 320)
+            .padding(14)
+            .background(PanelStyleSetting.fallback.trayColor)
+            .environment(\.hoverTooltipsDisabled, true)
+            .defaultAppStorage(defaults)
+        return try XCTUnwrap(ImageRenderer(content: card).nsImage).size.height
     }
 
     private func iso(_ seconds: TimeInterval) -> String {
