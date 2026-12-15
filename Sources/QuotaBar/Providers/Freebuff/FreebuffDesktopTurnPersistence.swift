@@ -5,9 +5,10 @@ import Foundation
 /// database's WAL revision before use. A fresh process — the scan-worker child, or this app
 /// after a memory-pressure unload — reloads derived turns from the record instead of
 /// re-running sqlite3 and re-parsing every receipt's metrics JSON. When a source changes,
-/// the projection and individual receipt fingerprints can still match. Pricing applies at fold time.
+/// the in-SQLite fingerprint, the projection, and individual receipt fingerprints can still
+/// match. Pricing applies at fold time.
 enum FreebuffDesktopTurnPersistence {
-    static let schema = 3
+    static let schema = 4
     /// Refuse to cache pathological histories that would dominate the log-scan-cache directory.
     static let maximumRecordBytes = 64 * 1_024 * 1_024
     private static let mutationLock = NSLock()
@@ -18,6 +19,9 @@ enum FreebuffDesktopTurnPersistence {
         var unreadableRows: Int
         var projection: Data
         var receipts: [Data]
+        /// The in-SQLite accounting fingerprint these rows were derived from, when a probe ran.
+        /// A later probe with the same value proves the rows still describe the database.
+        var sqlFingerprint: String? = nil
     }
 
     static func fileURL(path: String, directory: URL) -> URL {

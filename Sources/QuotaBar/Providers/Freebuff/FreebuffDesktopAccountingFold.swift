@@ -148,7 +148,8 @@ extension FreebuffDesktopUsageScanner {
         parseMetrics: @Sendable (String) -> [String: Any]?,
         previous: FreebuffDesktopTurnPersistence.Record?,
         revision: [Revision],
-        projection: Data
+        projection: Data,
+        sqlFingerprint: String? = nil
     ) throws -> FreebuffDesktopTurnPersistence.Record {
         guard let decoded = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
             throw FreebuffUsageError.localHistoryUnreadable
@@ -177,7 +178,8 @@ extension FreebuffDesktopUsageScanner {
             receipts.append(fingerprint)
         }
         return FreebuffDesktopTurnPersistence.Record(schema: FreebuffDesktopTurnPersistence.schema, revision: revision, rows: rows,
-                          unreadableRows: unreadable, projection: projection, receipts: receipts)
+                          unreadableRows: unreadable, projection: projection, receipts: receipts,
+                          sqlFingerprint: sqlFingerprint)
     }
 
     private static func deriveTurn(

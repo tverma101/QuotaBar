@@ -11,8 +11,9 @@ QuotaBar uses the existing Freebuff sign-in. Hosted history also needs the exist
 
 Desktop token counts come from local assistant-message metrics and separate mission-manager
 receipts. QuotaBar reads only the usage fields. It opens the project databases read-only using
-the in-process Rust SQLite reader. Verified unchanged projections reuse the existing accounting
-cache, and changed usage invalidates that cache.
+the in-process Rust SQLite reader. After a database write, a small fingerprint computed inside
+SQLite verifies whether the usage rows changed: unchanged rows reuse the derived turns without
+rereading the whole history, and changed usage is reread and rebuilds the totals.
 
 Previously saved hosted receipts are used when they match the existing local Freebuff CLI
 login. QuotaBar checks that match locally. A missing login or incomplete receipt leaves the
