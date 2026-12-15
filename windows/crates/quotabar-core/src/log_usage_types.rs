@@ -620,6 +620,54 @@ mod tests {
             .to_string();
         assert_eq!(local_day_key_from_offset(&west), expected);
     }
+
+    #[test]
+    fn since_local_midnight_at_offset_aligns_cutoff_to_local_day() {
+        // West of UTC: 2026-08-29 03:00 UTC is still 2026-08-28 locally (PDT).
+        // The old UTC-day cutoff (`UTC today - 30d` at UTC midnight) opened on
+        // 2026-07-29 17:00 local, slicing that local day in two.
+        let west_now = chrono::DateTime::<chrono::Utc>::from_timestamp(1_787_972_400, 0).unwrap();
+        let west = chrono::FixedOffset::west_opt(7 * 3600).unwrap();
+        let cutoff = since_local_midnight_at_offset(30, west_now, west);
+        assert_eq!(cutoff.with_timezone(&west).format("%Y-%m-%d %H:%M").to_string(), "2026-07-29 00:00");
+        assert_eq!(day_key_at_offset(&cutoff, west), "2026-07-29");
+        // A 30-day "Last 30 Days" window opens at local today - 29.
+        let window_open = since_local_midnight_at_offset(29, west_now, west);
+        assert_eq!(window_open.with_timezone(&west).format("%Y-%m-%d").to_string(), "2026-07-30");
+
+        // East of UTC: 2026-08-28 16:00 UTC is already 2026-08-29 locally (JST).
+        let east_now = chrono::DateTime::<chrono::Utc>::from_timestamp(1_787_932_800, 0).unwrap();
+        let east = chrono::FixedOffset::east_opt(9 * 3600).unwrap();
+        let cutoff = since_local_midnight_at_offset(30, east_now, east);
+        assert_eq!(cutoff.with_timezone(&east).format("%Y-%m-%d %H:%M").to_string(), "2026-07-30 00:00");
+        assert_eq!(day_key_at_offset(&cutoff, east), "2026-07-30");
+        let window_open = since_local_midnight_at_offset(29, east_now, east);
+        assert_eq!(window_open.with_timezone(&east).format("%Y-%m-%d").to_string(), "2026-07-31");
+
+        // Negative lookbacks clamp to local today instead of opening in the future.
+        let today = since_local_midnight_at_offset(-5, east_now, east);
+        assert_eq!(today.with_timezone(&east).format("%Y-%m-%d %H:%M").to_string(), "2026-08-29 00:00");
+    }
+
+    #[test]
+    fn since_from_compact_at_offset_honors_local_date_exactly() {
+        let east_now = chrono::DateTime::<chrono::Utc>::from_timestamp(1_787_932_800, 0).unwrap();
+        let east = chrono::FixedOffset::east_opt(9 * 3600).unwrap();
+        // The queried local date opens at its own local midnight in both zones:
+        // the requested day is neither shifted nor widened by a day.
+        for offset in [east, chrono::FixedOffset::west_opt(7 * 3600).unwrap()] {
+            let cutoff = since_from_compact_at_offset("20260730", 30, east_now, offset);
+            assert_eq!(cutoff.with_timezone(&offset).format("%Y-%m-%d %H:%M").to_string(), "2026-07-30 00:00");
+            let dashed = since_from_compact_at_offset("2026-07-30", 30, east_now, offset);
+            assert_eq!(dashed, cutoff);
+        }
+        // Missing or impossible dates fall back to the bounded lookback.
+        for invalid in ["", "abc", "20261301", "20260230", "2026"] {
+            assert_eq!(parse_compact_local_date(invalid), None, "{invalid}");
+            let fallback = since_from_compact_at_offset(invalid, 29, east_now, east);
+            assert_eq!(fallback.with_timezone(&east).format("%Y-%m-%d").to_string(), "2026-07-31", "{invalid}");
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -686,9 +734,86 @@ pub fn local_day_key_from_offset(dt: &chrono::DateTime<chrono::Utc>) -> String {
     dt.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string()
 }
 
+/// UTC instant of local midnight at the start of `date` in `tz`.
+///
+/// A fall-back transition at midnight repeats the hour, so the earliest
+/// occurrence starts the day. A spring-forward jump at midnight skips the
+/// first part of the day, so the first valid instant that day is the start.
+fn local_midnight_in<Tz: chrono::TimeZone>(
+    date: chrono::NaiveDate,
+    tz: &Tz,
+) -> chrono::DateTime<chrono::Utc>
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let midnight = date.and_hms_opt(0, 0, 0).expect("midnight is valid");
+    for probe_minutes in 0..=(26 * 60) {
+        let probe = midnight + chrono::Duration::minutes(probe_minutes);
+        match tz.from_local_datetime(&probe) {
+            chrono::LocalResult::Single(dt) | chrono::LocalResult::Ambiguous(dt, _) => {
+                return dt.with_timezone(&chrono::Utc);
+            }
+            chrono::LocalResult::None => {}
+        }
+    }
+    // No valid instant within a day of the requested date (a whole skipped
+    // calendar date); fall back to the naive midnight read as UTC.
+    midnight.and_utc()
+}
+
+/// UTC instant of local midnight at the start of `date`.
+pub fn local_midnight_on(date: chrono::NaiveDate) -> chrono::DateTime<chrono::Utc> {
+    local_midnight_in(date, &chrono::Local)
+}
+
+/// Start of the local day `days_back` days before local today (`0` is today,
+/// `29` opens the 30-day "Last 30 Days" window). Negative values clamp to
+/// today, so an invalid lookback still yields a bounded past window.
 pub fn since_local_midnight(days_back: i32) -> chrono::DateTime<chrono::Utc> {
-    let date = chrono::Utc::now().date_naive() - chrono::Duration::days(days_back as i64);
-    date.and_hms_opt(0, 0, 0).expect("midnight").and_utc()
+    let today = chrono::Local::now().date_naive();
+    local_midnight_on(today - chrono::Duration::days(i64::from(days_back.max(0))))
+}
+
+pub(crate) fn since_local_midnight_at_offset(
+    days_back: i32,
+    now: chrono::DateTime<chrono::Utc>,
+    offset: chrono::FixedOffset,
+) -> chrono::DateTime<chrono::Utc> {
+    let today = now.with_timezone(&offset).date_naive();
+    local_midnight_in(today - chrono::Duration::days(i64::from(days_back.max(0))), &offset)
+}
+
+/// Parse a compact local calendar date (`YYYYMMDD`, separators ignored) as
+/// queried by plugins. Impossible dates and short inputs return `None`.
+pub fn parse_compact_local_date(since: &str) -> Option<chrono::NaiveDate> {
+    let digits: String = since.chars().filter(|c| c.is_ascii_digit()).collect();
+    if digits.len() < 8 {
+        return None;
+    }
+    let year: i32 = digits[0..4].parse().ok()?;
+    let month: u32 = digits[4..6].parse().ok()?;
+    let day: u32 = digits[6..8].parse().ok()?;
+    chrono::NaiveDate::from_ymd_opt(year, month, day)
+}
+
+/// Local midnight on the queried local date, or `since_local_midnight` with
+/// `fallback_days_back` when the query is missing or impossible. The date is
+/// honored exactly: no day is added or shifted across time zones.
+pub fn since_from_compact(since: &str, fallback_days_back: i32) -> chrono::DateTime<chrono::Utc> {
+    parse_compact_local_date(since)
+        .map(local_midnight_on)
+        .unwrap_or_else(|| since_local_midnight(fallback_days_back))
+}
+
+pub(crate) fn since_from_compact_at_offset(
+    since: &str,
+    fallback_days_back: i32,
+    now: chrono::DateTime<chrono::Utc>,
+    offset: chrono::FixedOffset,
+) -> chrono::DateTime<chrono::Utc> {
+    parse_compact_local_date(since)
+        .map(|date| local_midnight_in(date, &offset))
+        .unwrap_or_else(|| since_local_midnight_at_offset(fallback_days_back, now, offset))
 }
 
 pub fn expand_tilde(path: &str) -> std::path::PathBuf {

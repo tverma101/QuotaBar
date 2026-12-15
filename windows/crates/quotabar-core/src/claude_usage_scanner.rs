@@ -7,7 +7,7 @@ use crate::log_usage_types::{
     ScanResultCache, contains_bytes, usage_scan_file_token, usage_scan_result_key,
 };
 use crate::model_pricing::{ModelPricing, default_pricing};
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -41,7 +41,7 @@ struct DiscoveredFile {
 pub fn query_daily_since(since_compact: &str, home_path: Option<&str>) -> (LogScanStatus, Vec<DailyUsageRow>) {
     let since = parse_since(since_compact);
     let pricing = default_pricing();
-    let native = scan(days_back_from_since(since), home_path, pricing).unwrap_or_default();
+    let native = scan_since(since, home_path, pricing).unwrap_or_default();
     let pi = crate::pi_usage_scanner::query_daily_for_card("claude", since_compact);
     let rows = merge_daily_rows(native, pi);
     if rows.is_empty() {
@@ -59,29 +59,19 @@ pub fn query_daily_host_json(opts_json: &str) -> String {
     host_query_response(status, daily)
 }
 
+/// The queried `YYYYMMDD` is a local calendar date (plugins format it from
+/// their local today), so its cutoff is that date's local midnight. Missing
+/// or impossible dates fall back to a bounded 30-day-back local window.
 fn parse_since(since: &str) -> DateTime<Utc> {
-    let digits: String = since.chars().filter(|c| c.is_ascii_digit()).collect();
-    if digits.len() >= 8 {
-        if let (Ok(y), Ok(m), Ok(d)) = (
-            digits[0..4].parse::<i32>(),
-            digits[4..6].parse::<u32>(),
-            digits[6..8].parse::<u32>(),
-        ) {
-            if let Some(date) = NaiveDate::from_ymd_opt(y, m, d) {
-                return date.and_hms_opt(0, 0, 0).expect("midnight").and_utc();
-            }
-        }
-    }
-    since_local_midnight(30)
-}
-
-fn days_back_from_since(since: DateTime<Utc>) -> i32 {
-    let now = Utc::now();
-    ((now.date_naive() - since.date_naive()).num_days().max(0) + 1) as i32
+    crate::log_usage_types::since_from_compact(since, 30)
 }
 
 fn scan(days_back: i32, home_path: Option<&str>, pricing: &ModelPricing) -> Option<Vec<DailyUsageRow>> {
-    scan_roots(&claude_roots(home_path), since_local_midnight(days_back), pricing)
+    scan_since(since_local_midnight(days_back), home_path, pricing)
+}
+
+fn scan_since(since: DateTime<Utc>, home_path: Option<&str>, pricing: &ModelPricing) -> Option<Vec<DailyUsageRow>> {
+    scan_roots(&claude_roots(home_path), since, pricing)
 }
 
 fn scan_roots(roots: &[PathBuf], since: DateTime<Utc>, pricing: &ModelPricing) -> Option<Vec<DailyUsageRow>> {
@@ -750,5 +740,63 @@ mod tests {
         assert_eq!(rows[0].total_tokens, 15);
         assert_eq!(rows[0].cache_creation_tokens, 3);
         assert_eq!(rows[0].total_cost, None);
+    }
+
+    #[test]
+    fn queried_local_since_opens_at_local_midnight_and_never_widens() {
+        // Whichever zone the machine is in, the queried local date opens at
+        // its own local midnight — asserted by converting back to Local.
+        let parsed = parse_since("20260730").with_timezone(&chrono::Local);
+        assert_eq!(parsed.format("%Y-%m-%d %H:%M").to_string(), "2026-07-30 00:00");
+        let today = chrono::Local::now().date_naive();
+        for invalid in ["", "20261301"] {
+            let fallback = parse_since(invalid).with_timezone(&chrono::Local);
+            assert_eq!(fallback.date_naive(), today - chrono::Duration::days(30), "{invalid}");
+            assert_eq!(fallback.format("%H:%M").to_string(), "00:00", "{invalid}");
+        }
+    }
+
+    #[test]
+    fn scan_since_includes_the_opening_midnight_and_excludes_the_day_before() {
+        let tmp = TempDir::new().unwrap();
+        let projects = tmp.path().join("projects").join("demo");
+        fs::create_dir_all(&projects).unwrap();
+        let today = chrono::Local::now().date_naive();
+        let window_open = today - chrono::Duration::days(29);
+        let day_before = window_open - chrono::Duration::days(1);
+        let line = |date: chrono::NaiveDate, hour: u32, id: &str, input: i32| {
+            let at = crate::log_usage_types::local_midnight_on(date)
+                + chrono::Duration::hours(i64::from(hour));
+            serde_json::json!({
+                "type": "assistant",
+                "timestamp": at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                "requestId": id,
+                "costUSD": 0.0,
+                "message": {
+                    "id": id,
+                    "model": "claude-sonnet-4-20250514",
+                    "usage": { "input_tokens": input, "output_tokens": 1 }
+                }
+            })
+            .to_string()
+        };
+        fs::write(
+            projects.join("session.jsonl"),
+            [
+                line(day_before, 12, "before-window", 1000),
+                line(window_open, 0, "window-open", 10),
+                line(today, 1, "today", 20),
+            ]
+            .join("\n"),
+        )
+        .unwrap();
+
+        let since = parse_since(&window_open.format("%Y%m%d").to_string());
+        let rows = scan_roots(&[tmp.path().to_path_buf()], since, default_pricing()).unwrap();
+        let dates: Vec<&str> = rows.iter().map(|row| row.date.as_str()).collect();
+        let today_key = today.format("%Y-%m-%d").to_string();
+        let open_key = window_open.format("%Y-%m-%d").to_string();
+        assert_eq!(dates, [today_key.as_str(), open_key.as_str()]);
+        assert_eq!(rows.iter().map(|row| row.total_tokens).sum::<i32>(), 32);
     }
 }
