@@ -28,6 +28,8 @@ describe("history-export", () => {
     expect(csv).toContain("provider,account_key")
     expect(csv).toContain("2026-06-06,Cursor,cursor,338347,200000,138347,,cursor_transcripts")
     expect(csv).toContain("cursor_transcripts")
+    expect(csv).toContain("cost_usd is included where a provider records cost")
+    expect(csv).not.toContain("note,cost_usd comes from cursor_billing rows")
   })
 
   it("summarizes quota history export", () => {
@@ -78,6 +80,8 @@ describe("history-export", () => {
       ],
     )
     expect(summary).toContain("cursor_billing")
+    expect(summary).toContain("no recorded cost in the saved daily rows")
+    expect(summary).not.toContain("only transcript estimates saved so far")
     expect(summary).toContain("Text to Columns")
   })
 })

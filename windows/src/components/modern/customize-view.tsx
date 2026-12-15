@@ -100,7 +100,7 @@ function SortableProviderRow({
       >
         <ProviderGlyph iconUrl={provider.iconUrl} size={compact ? 15 : 17} className="text-foreground" />
         <span className="min-w-0 flex-1">
-          <span className={cn("block truncate font-semibold", compact ? "text-[13px]" : "text-[14px]")}>{provider.name}</span>
+          <span className={cn("block truncate font-semibold", compact ? "text-[13px]" : "text-[14px]")} title={provider.name}>{provider.name}</span>
           <span className={cn("block text-muted-foreground", compact ? "text-[11px]" : "text-[12px]")}>
             {(provider.accounts?.length ?? 0) > 1
               ? `${provider.accounts?.length} ${provider.family === "Claude" ? "sources" : "accounts"}`
@@ -230,7 +230,7 @@ function SortableMetricRow({
       >
         <GripLines />
       </button>
-      <span className={cn("min-w-0 flex-1 truncate", compact ? "text-[13px]" : "text-[14px]", !metric.placed && "text-muted-foreground")}>
+      <span className={cn("min-w-0 flex-1 truncate", compact ? "text-[13px]" : "text-[14px]", !metric.placed && "text-muted-foreground")} title={label}>
         {label}
       </span>
       {metric.pinnable || pinned ? (

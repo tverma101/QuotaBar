@@ -15,6 +15,7 @@ const CHART_STROKES = [
 
 function sourceLabel(source: string): string {
   if (source === "cursor_transcripts") return "estimated from agent transcripts"
+  if (source === "cursor_billing") return "from billing export"
   if (source === "local_logs" || source === "ccusage") return "from local CLI logs"
   if (source === "vmbox") return "includes VM Box usage"
   if (source === "vmbox_stale") return "includes last known VM Box usage"
@@ -72,7 +73,7 @@ export function UsageDailyChart({ rows, instanceFilter, className }: UsageDailyC
       yFormat={formatTokenValue}
       defaultRange="7"
       rangeOptions={["1", "7", "14", "30", "all"]}
-      emptyMessage="No daily token history yet — enable snapshots and refresh Claude, Codex, or Cursor."
+      emptyMessage="No daily token history yet — refresh a provider that records local daily usage."
     />
   )
 }

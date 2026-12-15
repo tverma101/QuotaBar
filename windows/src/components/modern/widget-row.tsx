@@ -233,7 +233,7 @@ export function WidgetRow({
       <div className={cn("px-[14px]", compact ? "py-[5px]" : "py-[10px]", className)} data-metric-row="bounded">
         <div className={cn("flex flex-col", compact ? "gap-[3px]" : "gap-[4px]")}>
           <div className="flex items-center gap-2">
-            <span className={cn(labelClass, "flex-1")}>{label}</span>
+            <span className={cn(labelClass, "flex-1")} title={label}>{label}</span>
             {warning || flame ? (
               <span className={cn("flex shrink-0 items-center gap-1 text-muted-foreground", supportClass)}>
                 {flame && severity ? <Flame className={cn("size-3 fill-current", SEVERITY_TEXT[severity])} aria-hidden /> : null}
@@ -246,7 +246,7 @@ export function WidgetRow({
             <span className="shrink-0 text-foreground">
               {hasReading && data.textValue ? <MotionNumber value={data.textValue} className="motion-number" /> : "—"}
             </span>
-            {trailing ? <span className="min-w-0 truncate text-muted-foreground">{trailing}</span> : null}
+            {trailing ? <span className="min-w-0 truncate text-muted-foreground" title={trailing}>{trailing}</span> : null}
           </div>
         </div>
       </div>
@@ -265,7 +265,7 @@ export function WidgetRow({
       )}
       data-metric-row="text"
     >
-      <span className={labelClass}>{label}</span>
+      <span className={labelClass} title={label}>{label}</span>
       <div className={cn("flex min-w-0 flex-col items-end gap-0.5", supportClass)}>
         {noData ? (
           <span className="font-semibold">No data</span>
@@ -273,7 +273,7 @@ export function WidgetRow({
           <TextValue data={data} compact={compact} onRefreshPlugin={onRefreshPlugin} />
         )}
         {!noData && data.textSecondary ? (
-          <span className="truncate text-[11px] text-muted-foreground">{data.textSecondary}</span>
+          <span className="truncate text-[11px] text-muted-foreground" title={data.textSecondary}>{data.textSecondary}</span>
         ) : null}
       </div>
     </div>

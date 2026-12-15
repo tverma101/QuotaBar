@@ -170,7 +170,7 @@ function ProviderSection({
           </span>
         ) : null}
         {group.status === "loading" ? (
-          <Loader2 className="size-3 shrink-0 animate-spin text-muted-foreground" aria-label="Updating" />
+          <Loader2 className="size-3 shrink-0 animate-spin text-muted-foreground" aria-label="Refreshing" />
         ) : null}
         {group.status === "error" ? (
           <>

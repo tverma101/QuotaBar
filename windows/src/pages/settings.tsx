@@ -957,8 +957,8 @@ function UsageHistorySection() {
       <p className="text-sm text-muted-foreground mb-2">
         Optional local SQLite history on this device — never uploaded. With saving enabled:{" "}
         <strong>quota snapshots</strong> after each successful refresh (~one per account per 32s), plus{" "}
-        <strong>daily token totals</strong> from local CLI logs and Cursor local transcripts (token counts only — no dollar cost in export).
-        For Cursor billing dollars, use the Cursor detail page → Billing usage table.
+        <strong>daily token totals</strong> from providers that record local usage. Cost is included in
+        the export when a provider records it.
       </p>
       <label className="flex items-center gap-2 text-sm select-none text-foreground mb-3">
         <Checkbox
@@ -1094,9 +1094,9 @@ function UsageHistorySection() {
               <UsageHistoryChart rows={rows} instanceFilter={chartInstanceFilter} />
             </div>
             <div>
-              <h4 className="text-sm font-medium mb-1">Daily tokens (local logs)</h4>
+              <h4 className="text-sm font-medium mb-1">Daily tokens</h4>
               <p className="text-xs text-muted-foreground mb-2">
-                Each bar = one calendar day of tokens (local logs). 1d shows today only (not hourly). 7d+ compares days. Cursor totals are estimated from transcripts, not billing. API-only providers use the quota chart above.
+                Each bar = one calendar day of tokens (local logs). 1d shows today only (not hourly). 7d+ compares days. Providers without recorded daily usage use the quota chart above.
               </p>
               <UsageDailyChart rows={dailyRows} instanceFilter={chartInstanceFilter} />
             </div>

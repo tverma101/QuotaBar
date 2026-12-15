@@ -1,7 +1,14 @@
 import type { UsageDailyRow } from "@/lib/usage-daily"
 
 /** Totals behind the Modern "Usage History" screen, built from the local daily usage rows. */
-export type UsagePeriodTotal = { cost: number; tokens: number }
+export type UsagePeriodTotal = {
+  cost: number
+  tokens: number
+  /** Any included row recorded a cost; without one the cost total is unknown, not $0. */
+  costKnown: boolean
+  /** Some included usage has no recorded cost (or a saturated count), so cost is a lower bound. */
+  costIncomplete: boolean
+}
 
 export type UsageHistorySummary = {
   lifetime: UsagePeriodTotal & { sinceDayKey: string | null }
@@ -25,11 +32,15 @@ function daysBack(now: Date, days: number): string {
 }
 
 function add(total: UsagePeriodTotal, row: UsageDailyRow) {
-  total.cost += row.costUsd ?? 0
-  total.tokens += row.totalTokens ?? 0
+  const knownCost = row.costUsd != null && Number.isFinite(row.costUsd) ? row.costUsd : null
+  const tokens = row.totalTokens ?? 0
+  total.cost += knownCost ?? 0
+  total.tokens += tokens
+  if (knownCost != null) total.costKnown = true
+  if ((tokens > 0 && knownCost == null) || row.tokenCountSaturated === true) total.costIncomplete = true
 }
 
-const empty = (): UsagePeriodTotal => ({ cost: 0, tokens: 0 })
+const empty = (): UsagePeriodTotal => ({ cost: 0, tokens: 0, costKnown: false, costIncomplete: false })
 
 export function summarizeUsageHistory(rows: UsageDailyRow[], now: Date = new Date()): UsageHistorySummary {
   const todayKey = dayKey(now)
