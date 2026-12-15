@@ -147,6 +147,40 @@ impl ScanStore {
         .unwrap_or_default()
     }
 
+    /// Every revision of a partition written with `layout`, without the encoded state or rows.
+    /// Proving a persisted fold unchanged needs only these small columns; fetching the blobs
+    /// would read and materialize every checkpoint row. Rows whose sequence blobs are empty are
+    /// omitted: an encoded sequence always holds at least its count, so an empty blob is corrupt
+    /// and its file must take the normal decode-and-reparse path. The state blob is not checked,
+    /// as a unit parser state legitimately encodes to nothing.
+    pub fn load_partition_revisions(
+        &self,
+        partition: &str,
+        layout: u32,
+    ) -> Vec<(String, Revision)> {
+        self.with("load revisions", |conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT path, size, mtime_ns, ctime_ns, dev, ino FROM scan_files
+                 WHERE partition = ?1 AND layout = ?2
+                   AND LENGTH(items) > 0 AND LENGTH(fragment_items) > 0",
+            )?;
+            let rows = stmt.query_map(params![partition, layout], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    Revision {
+                        size: row.get::<_, i64>(1)? as u64,
+                        mtime_ns: row.get(2)?,
+                        ctime_ns: row.get(3)?,
+                        dev: row.get::<_, i64>(4)? as u64,
+                        ino: row.get::<_, i64>(5)? as u64,
+                    },
+                ))
+            })?;
+            rows.collect()
+        })
+        .unwrap_or_default()
+    }
+
     /// Upsert `changed`, delete `removed`, and drop rows of other layouts, in one transaction.
     pub fn commit(&self, partition: &str, layout: u32, changed: &[StoredFile], removed: &[String]) {
         if changed.is_empty() && removed.is_empty() {

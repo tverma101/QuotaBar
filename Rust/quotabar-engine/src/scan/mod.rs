@@ -8,6 +8,8 @@
 //! - `store`: the on-disk cache (one SQLite file) so a cold start does not re-parse gigabytes.
 //! - `codec`: the compact record encoding the store uses.
 
+use sha2::{Digest, Sha256};
+
 pub mod codec;
 pub mod discover;
 pub mod incremental;
@@ -26,21 +28,44 @@ pub use store::ScanStore;
 /// A fingerprint of one scan's inputs: every file's path and revision plus caller context (pricing
 /// token, window start, account scope). Equal fingerprints mean a cached fold result is still exact.
 pub fn fingerprint<T>(files: &[FileItems<T>], context: &[&str]) -> [u8; 16] {
-    use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
+    hash_context(&mut hasher, context);
+    for file in files {
+        hash_file(&mut hasher, &file.path, &file.revision);
+    }
+    finish(hasher)
+}
+
+/// The same fingerprint over discovered files, before any of them is parsed or materialized.
+/// Equal to [`fingerprint`] over `FileItems` carrying these paths and revisions, which is what
+/// lets a caller prove a persisted fold from stat-only inputs.
+pub fn fingerprint_discovered(files: &[DiscoveredFile], context: &[&str]) -> [u8; 16] {
+    let mut hasher = Sha256::new();
+    hash_context(&mut hasher, context);
+    for file in files {
+        hash_file(&mut hasher, &file.path, &file.revision);
+    }
+    finish(hasher)
+}
+
+fn hash_context(hasher: &mut Sha256, context: &[&str]) {
     for part in context {
         hasher.update((part.len() as u64).to_le_bytes());
         hasher.update(part.as_bytes());
     }
-    for file in files {
-        let path = file.path.to_string_lossy();
-        hasher.update((path.len() as u64).to_le_bytes());
-        hasher.update(path.as_bytes());
-        let r = file.revision;
-        for value in [r.size, r.mtime_ns as u64, r.ctime_ns as u64, r.dev, r.ino] {
-            hasher.update(value.to_le_bytes());
-        }
+}
+
+fn hash_file(hasher: &mut Sha256, path: &std::path::Path, revision: &Revision) {
+    let path = path.to_string_lossy();
+    hasher.update((path.len() as u64).to_le_bytes());
+    hasher.update(path.as_bytes());
+    let r = *revision;
+    for value in [r.size, r.mtime_ns as u64, r.ctime_ns as u64, r.dev, r.ino] {
+        hasher.update(value.to_le_bytes());
     }
+}
+
+fn finish(hasher: Sha256) -> [u8; 16] {
     let digest = hasher.finalize();
     let mut out = [0u8; 16];
     out.copy_from_slice(&digest[..16]);
