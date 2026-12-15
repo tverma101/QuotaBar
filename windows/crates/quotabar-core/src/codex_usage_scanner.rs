@@ -4,7 +4,7 @@ use crate::claude_usage_scanner;
 use crate::codex_pricing::{self, CodexCostInput};
 use crate::log_usage_types::{
     DailyUsageRow, LogScanStatus, ModelDayUsage, cap_log_files_by_mtime,
-    expand_tilde, host_query_response, local_day_key_from_offset, merge_daily_rows,
+    expand_tilde, for_each_line, host_query_response, local_day_key_from_offset, merge_daily_rows,
     since_from_compact, warn_unreadable_usage_file, UsageFileCache,
     USAGE_FILE_CACHE_MAX_FILES, ScanResultCache, contains_bytes, usage_scan_file_token,
     usage_scan_result_key,
@@ -181,19 +181,10 @@ fn session_files_with_default(homes: &[PathBuf], default_home: Option<&Path>) ->
             let home_key = home_resolved.to_string_lossy().to_string();
             collect_session_files(&dir, &dir, &home_key, sub, &mut home_files, &mut seen_relative);
         }
-        if !home_resolved.join("sessions").is_dir() && !home_resolved.join("archived_sessions").is_dir()
-            && seen_dirs.insert(home_resolved.clone())
-        {
-            let home_key = home_resolved.to_string_lossy().to_string();
-            collect_session_files(
-                &home_resolved,
-                &home_resolved,
-                &home_key,
-                "",
-                &mut home_files,
-                &mut seen_relative,
-            );
-        }
+        // No `sessions/` or `archived_sessions/` directory means this home holds no
+        // rollouts (router homes carry auth + plugins only). Walking the whole home
+        // would churn unrelated trees on every scan and could attribute stray JSONL
+        // outside the session dirs to Codex spend; Swift discovery skips such homes.
         for file in home_files {
             let name = file.path.file_name().unwrap_or_default().to_string_lossy();
             let base_name = rollout_base_name(&name);
@@ -423,9 +414,9 @@ fn parse_file(path: &Path) -> Vec<CodexEvent> {
     let mut saw_session_meta = false;
     let mut replay_gate: Option<ChildReplayGate> = None;
 
-    // One line fold for both producers: plain files split in memory below, while finished
-    // `.jsonl.zst` archives stream through the shared engine reader without buffering the
-    // whole decompressed rollout.
+    // One line fold for both producers: plain files stream through `for_each_line` and
+    // finished `.jsonl.zst` archives through the shared engine reader, so neither buffers
+    // a whole rollout (the largest plain file otherwise sets peak memory).
     let mut process_line = |line: &[u8]| {
         let is_turn = contains_bytes(line, turn_marker);
         let is_session_meta = !saw_session_meta && contains_bytes(line, session_meta_marker);
@@ -597,15 +588,21 @@ fn parse_file(path: &Path) -> Vec<CodexEvent> {
             return vec![];
         }
     } else {
-        let data = match fs::read(path) {
-            Ok(data) => data,
+        let file = match fs::File::open(path) {
+            Ok(file) => file,
             Err(_) => {
                 warn_unreadable_usage_file(path);
                 return vec![];
             }
         };
-        for line in data.split(|&b| b == b'\n') {
-            process_line(line);
+        // Lines arrive with their newline (JSON parsers ignore it) and a final
+        // unterminated line is still delivered, matching the old in-memory split.
+        let read = for_each_line(std::io::BufReader::with_capacity(64 * 1024, file), |line| {
+            process_line(line)
+        });
+        if read.is_err() {
+            warn_unreadable_usage_file(path);
+            return vec![];
         }
     }
     events
@@ -1177,5 +1174,82 @@ mod tests {
         );
         let total: i32 = daily.iter().filter_map(|row| row["totalTokens"].as_i64()).sum::<i64>() as i32;
         assert_eq!(total, 40, "opening midnight counts, the day before does not");
+    }
+
+    #[test]
+    fn plain_rollout_streams_long_crlf_and_unterminated_lines() {
+        use std::io::Write;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("rollout-large.jsonl");
+        let event = |ts: &str, input: i32, output: i32| {
+            json!({
+                "timestamp": ts, "type": "event_msg",
+                "payload": {"type": "token_count", "info": {
+                    "last_token_usage": {"input_tokens": input, "output_tokens": output}
+                }}
+            })
+            .to_string()
+        };
+        let turn = json!({"type": "turn_context", "payload": {"model": "gpt-5"}});
+        let mut w = std::io::BufWriter::new(fs::File::create(&path).unwrap());
+        writeln!(w, "{turn}").unwrap();
+        writeln!(w, "{}", event("2026-01-01T00:00:00Z", 10, 4)).unwrap();
+        // One irrelevant line far larger than any read buffer, then ordinary filler.
+        let filler = json!({"type": "response_item", "payload": {"text": "x".repeat(256 * 1024)}});
+        writeln!(w, "{filler}").unwrap();
+        for _ in 0..64 {
+            writeln!(
+                w,
+                "{{\"type\":\"response_item\",\"payload\":{{\"text\":\"y\"}}}}"
+            )
+            .unwrap();
+        }
+        write!(w, "{}\r\n", event("2026-01-01T00:00:01Z", 20, 6)).unwrap();
+        // Final unterminated line still counts, as the old in-memory split delivered it.
+        write!(w, "{}", event("2026-01-01T00:00:02Z", 30, 7)).unwrap();
+        w.flush().unwrap();
+        drop(w);
+
+        let events = parse_file(&path);
+        assert_eq!(events.len(), 3);
+        assert_eq!((events[0].input, events[0].output), (10, 4));
+        assert_eq!((events[1].input, events[1].output), (20, 6));
+        assert_eq!((events[2].input, events[2].output), (30, 7));
+    }
+
+    #[test]
+    fn home_without_session_dirs_yields_no_files() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("codex-home");
+        let plugins = home.join("plugins/cache");
+        fs::create_dir_all(&plugins).unwrap();
+        let ts = Utc::now().to_rfc3339();
+        let turn = json!({"type": "turn_context", "payload": {"model": "gpt-5"}});
+        let event = json!({
+            "timestamp": ts, "type": "event_msg",
+            "payload": {"type": "token_count", "info": {
+                "last_token_usage": {"input_tokens": 100, "output_tokens": 1}
+            }}
+        });
+        let log = format!("{turn}\n{event}\n");
+        // Token-shaped JSONL outside sessions/archived_sessions is not Codex history:
+        // router-style homes (auth + plugins, no session dirs) must not be walked,
+        // and a stray file named `sessions` is not a session source either.
+        fs::write(home.join("rollout-stray.jsonl"), &log).unwrap();
+        fs::write(plugins.join("state.jsonl"), &log).unwrap();
+        fs::write(home.join("sessions"), b"not a directory").unwrap();
+        assert!(session_files(&[home.clone()]).is_empty());
+        assert!(scan_homes(&[home.clone()], 1, default_pricing()).is_none());
+
+        // An archived-only home still scans.
+        let archived = home.join("archived_sessions");
+        fs::create_dir_all(&archived).unwrap();
+        fs::write(archived.join("rollout-a.jsonl"), &log).unwrap();
+        let files = session_files(&[home]);
+        assert_eq!(files.len(), 1);
+        assert_eq!(
+            files[0].path.file_name().unwrap().to_string_lossy(),
+            "rollout-a.jsonl"
+        );
     }
 }
