@@ -9,12 +9,13 @@ use crate::log_usage_types::{
 };
 use crate::model_pricing::{ModelPricing, default_pricing};
 use chrono::{DateTime, NaiveDate, Utc};
+use quotabar_engine::scan::Revision;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::SystemTime;
 
 /// Cap before i32 conversion. Swift uses 1e12; DailyUsageRow tokens are i32.
@@ -24,6 +25,18 @@ const COST_TICKS_PER_USD: f64 = 10_000_000_000.0;
 
 static FILE_CACHE: Mutex<Option<UsageFileCache<Entry>>> = Mutex::new(None);
 static SCAN_RESULT_CACHE: Mutex<Option<ScanResultCache>> = Mutex::new(None);
+
+/// Coordinator decisions keyed by summary revision, mirroring the engine Grok
+/// scanner (`providers/grok/logs.rs`). A repeat scan stats each summary and
+/// reuses the decision while the revision is unchanged, instead of re-reading
+/// and re-parsing every summary before the scan-result cache is consulted.
+static SUMMARY_CACHE: Mutex<Option<HashMap<PathBuf, (Revision, bool)>>> = Mutex::new(None);
+const SUMMARY_CACHE_CAP: usize = 4096;
+
+#[cfg(test)]
+thread_local! {
+    static SUMMARY_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 #[derive(Clone)]
 struct Entry {
@@ -174,15 +187,69 @@ fn collect_updates(dir: &Path, out: &mut Vec<DiscoveredFile>) {
 
 fn is_coordinator_session(updates: &Path) -> bool {
     let summary = updates.with_file_name("summary.json");
-    let body = match fs::read_to_string(&summary) {
-        Ok(body) => body,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return true,
+    let revision = match Revision::read(&summary) {
+        Ok(revision) => revision,
+        // Legacy layout has no summary to exclude this session. Evict any stale
+        // decision so a summary added later is always read before it can exclude.
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            evict_summary(&summary);
+            return true;
+        }
         Err(_) => {
             warn_unreadable_usage_file(&summary);
+            evict_summary(&summary);
             return false;
         }
     };
-    if let Ok(Value::Object(summary_fields)) = serde_json::from_str::<Value>(&body) {
+    {
+        let cache = summary_cache_guard();
+        if let Some(include) = cache
+            .as_ref()
+            .and_then(|cache| cache.get(&summary))
+            .filter(|(cached_revision, _)| *cached_revision == revision)
+            .map(|(_, include)| *include)
+        {
+            return include;
+        }
+    }
+    #[cfg(test)]
+    SUMMARY_PARSES.with(|count| count.set(count.get() + 1));
+    let include = match fs::read_to_string(&summary) {
+        Ok(body) => parse_summary_body(&summary, &body),
+        // Raced with a removal after the stat above: legacy layout again.
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return true,
+        // Read errors are never cached, so the next scan retries instead of
+        // reusing a stale inclusion for a summary it can no longer read.
+        Err(_) => {
+            warn_unreadable_usage_file(&summary);
+            evict_summary(&summary);
+            return false;
+        }
+    };
+    let mut guard = summary_cache_guard();
+    let cache = guard.get_or_insert_with(HashMap::new);
+    if cache.len() >= SUMMARY_CACHE_CAP {
+        cache.clear();
+    }
+    cache.insert(summary, (revision, include));
+    include
+}
+
+fn summary_cache_guard() -> MutexGuard<'static, Option<HashMap<PathBuf, (Revision, bool)>>> {
+    SUMMARY_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn evict_summary(summary: &Path) {
+    let mut guard = summary_cache_guard();
+    if let Some(cache) = guard.as_mut() {
+        cache.remove(summary);
+    }
+}
+
+fn parse_summary_body(summary: &Path, body: &str) -> bool {
+    if let Ok(Value::Object(summary_fields)) = serde_json::from_str::<Value>(body) {
         match summary_fields.get("session_kind") {
             None => return true,
             Some(Value::String(kind)) => {
@@ -549,5 +616,68 @@ mod tests {
             rows[0].total_tokens, 200,
             "coordinator and legacy only"
         );
+    }
+
+    #[test]
+    fn coordinator_decision_reuses_unchanged_summary_and_revalidates_changes() {
+        fn parses() -> usize {
+            SUMMARY_PARSES.with(|count| count.get())
+        }
+        SUMMARY_PARSES.with(|count| count.set(0));
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let session = tmp.path().join("sessions").join("coord");
+        fs::create_dir_all(&session).unwrap();
+        let updates = session.join("updates.jsonl");
+        fs::write(&updates, "").unwrap();
+        let summary = session.join("summary.json");
+
+        fs::write(&summary, r#"{"session_kind":"coordinator"}"#).unwrap();
+        assert!(is_coordinator_session(&updates));
+        assert_eq!(parses(), 1);
+        assert!(is_coordinator_session(&updates));
+        assert_eq!(parses(), 1, "unchanged summary must not be re-read");
+
+        fs::write(&summary, r#"{"session_kind":"subagent"}"#).unwrap();
+        assert!(!is_coordinator_session(&updates));
+        assert_eq!(parses(), 2, "changed summary must be re-read");
+        assert!(!is_coordinator_session(&updates));
+        assert_eq!(parses(), 2);
+
+        fs::write(&summary, r#"{"session_kind":"coordinator","x":1}"#).unwrap();
+        assert!(is_coordinator_session(&updates));
+        assert_eq!(parses(), 3);
+
+        fs::write(&summary, "{invalid").unwrap();
+        assert!(!is_coordinator_session(&updates));
+        assert_eq!(parses(), 4, "malformed summary must exclude");
+        assert!(!is_coordinator_session(&updates));
+        assert_eq!(parses(), 4);
+
+        fs::remove_file(&summary).unwrap();
+        assert!(is_coordinator_session(&updates), "legacy ledger includes");
+        assert_eq!(parses(), 4, "removal must not reuse the excluded decision");
+        assert!(is_coordinator_session(&updates));
+        assert_eq!(parses(), 4);
+
+        fs::write(&summary, r#"{"session_kind":"subagent"}"#).unwrap();
+        assert!(!is_coordinator_session(&updates), "added summary must exclude");
+        assert_eq!(parses(), 5);
+
+        // A read error excludes and is not cached: every call retries the read
+        // rather than reusing the previous decision for this path.
+        fs::remove_file(&summary).unwrap();
+        fs::create_dir(&summary).unwrap();
+        assert!(!is_coordinator_session(&updates));
+        assert_eq!(parses(), 6);
+        assert!(!is_coordinator_session(&updates));
+        assert_eq!(parses(), 7);
+
+        fs::remove_dir(&summary).unwrap();
+        fs::write(&summary, r#"{"session_kind":"coordinator"}"#).unwrap();
+        assert!(is_coordinator_session(&updates));
+        assert_eq!(parses(), 8);
+        assert!(is_coordinator_session(&updates));
+        assert_eq!(parses(), 8);
     }
 }
