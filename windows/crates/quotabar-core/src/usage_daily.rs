@@ -108,21 +108,55 @@ pub fn ingest_json(app_data_dir: &Path, instance_id: &str, payload_json: &str) -
         let Some(day_key) = normalize_day_key(&entry.date) else {
             continue;
         };
+        // Merge contract: a projection measuring fewer token fields (or no
+        // cost where one is stored) only fills gaps; it cannot shrink or
+        // erase measured values. An equally complete projection replaces
+        // present values, so corrections and repricing may move down. NULL
+        // means "not measured here", never a retraction, so it never
+        // overwrites a stored value.
+        //
         // Cursor emits transcript estimates before it tries the billing export.
-        // Keep a billed day intact if the export fails and only the estimate arrives.
+        // A billed day always stays intact when only an estimate arrives.
         conn.execute(
             r"INSERT INTO usage_daily (
                 instance_id, day_key, display_name, total_tokens, input_tokens,
                 output_tokens, cost_usd, source, ingested_at_ms
             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
             ON CONFLICT(instance_id, day_key) DO UPDATE SET
-                display_name = excluded.display_name,
-                total_tokens = excluded.total_tokens,
-                input_tokens = excluded.input_tokens,
-                output_tokens = excluded.output_tokens,
-                cost_usd = excluded.cost_usd,
-                source = excluded.source,
-                ingested_at_ms = excluded.ingested_at_ms
+                display_name = CASE
+                    WHEN ((excluded.total_tokens IS NOT NULL) + (excluded.input_tokens IS NOT NULL) + (excluded.output_tokens IS NOT NULL)
+                        >= (usage_daily.total_tokens IS NOT NULL) + (usage_daily.input_tokens IS NOT NULL) + (usage_daily.output_tokens IS NOT NULL))
+                    AND ((excluded.cost_usd IS NOT NULL) >= (usage_daily.cost_usd IS NOT NULL))
+                    THEN excluded.display_name ELSE usage_daily.display_name END,
+                total_tokens = CASE
+                    WHEN ((excluded.total_tokens IS NOT NULL) + (excluded.input_tokens IS NOT NULL) + (excluded.output_tokens IS NOT NULL)
+                        >= (usage_daily.total_tokens IS NOT NULL) + (usage_daily.input_tokens IS NOT NULL) + (usage_daily.output_tokens IS NOT NULL))
+                    THEN COALESCE(excluded.total_tokens, usage_daily.total_tokens)
+                    ELSE COALESCE(usage_daily.total_tokens, excluded.total_tokens) END,
+                input_tokens = CASE
+                    WHEN ((excluded.total_tokens IS NOT NULL) + (excluded.input_tokens IS NOT NULL) + (excluded.output_tokens IS NOT NULL)
+                        >= (usage_daily.total_tokens IS NOT NULL) + (usage_daily.input_tokens IS NOT NULL) + (usage_daily.output_tokens IS NOT NULL))
+                    THEN COALESCE(excluded.input_tokens, usage_daily.input_tokens)
+                    ELSE COALESCE(usage_daily.input_tokens, excluded.input_tokens) END,
+                output_tokens = CASE
+                    WHEN ((excluded.total_tokens IS NOT NULL) + (excluded.input_tokens IS NOT NULL) + (excluded.output_tokens IS NOT NULL)
+                        >= (usage_daily.total_tokens IS NOT NULL) + (usage_daily.input_tokens IS NOT NULL) + (usage_daily.output_tokens IS NOT NULL))
+                    THEN COALESCE(excluded.output_tokens, usage_daily.output_tokens)
+                    ELSE COALESCE(usage_daily.output_tokens, excluded.output_tokens) END,
+                cost_usd = CASE
+                    WHEN ((excluded.cost_usd IS NOT NULL) >= (usage_daily.cost_usd IS NOT NULL))
+                    THEN COALESCE(excluded.cost_usd, usage_daily.cost_usd)
+                    ELSE COALESCE(usage_daily.cost_usd, excluded.cost_usd) END,
+                source = CASE
+                    WHEN ((excluded.total_tokens IS NOT NULL) + (excluded.input_tokens IS NOT NULL) + (excluded.output_tokens IS NOT NULL)
+                        >= (usage_daily.total_tokens IS NOT NULL) + (usage_daily.input_tokens IS NOT NULL) + (usage_daily.output_tokens IS NOT NULL))
+                    AND ((excluded.cost_usd IS NOT NULL) >= (usage_daily.cost_usd IS NOT NULL))
+                    THEN excluded.source ELSE usage_daily.source END,
+                ingested_at_ms = CASE
+                    WHEN ((excluded.total_tokens IS NOT NULL) + (excluded.input_tokens IS NOT NULL) + (excluded.output_tokens IS NOT NULL)
+                        >= (usage_daily.total_tokens IS NOT NULL) + (usage_daily.input_tokens IS NOT NULL) + (usage_daily.output_tokens IS NOT NULL))
+                    AND ((excluded.cost_usd IS NOT NULL) >= (usage_daily.cost_usd IS NOT NULL))
+                    THEN excluded.ingested_at_ms ELSE usage_daily.ingested_at_ms END
             WHERE usage_daily.source != 'cursor_billing'
                OR excluded.source != 'cursor_transcripts'",
             params![
@@ -270,12 +304,84 @@ mod tests {
         assert_eq!(may1.total_tokens, Some(100));
         assert!((may1.cost_usd.unwrap() - 1.5).abs() < f64::EPSILON);
 
-        let payload2 = r#"{"daily":[{"date":"2026-05-01","totalTokens":150}]}"#;
+        let payload2 = r#"{"daily":[{"date":"2026-05-01","totalTokens":150,"inputTokens":50,"outputTokens":100,"totalCost":2.0}]}"#;
         ingest_json(dir.path(), "claude", payload2).unwrap();
         let rows2 = list_recent(dir.path(), 10, Some("claude")).unwrap();
         assert_eq!(rows2.len(), 2);
         let updated = rows2.iter().find(|r| r.day_key == "2026-05-01").expect("updated");
         assert_eq!(updated.total_tokens, Some(150));
+        assert_eq!(updated.input_tokens, Some(50));
+        assert_eq!(updated.output_tokens, Some(100));
+        assert!((updated.cost_usd.unwrap() - 2.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn partial_projection_does_not_replace_complete_row() {
+        // Cursor shape: a complete billing row, then a later total-only
+        // transcript estimate for the same day (the billing query failing
+        // for one probe must not erase the billed split and cost).
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_settings(dir.path(), true);
+        let billing = r#"{"displayName":"Cursor","source":"cursor_billing","daily":[{"date":"2026-05-01","totalTokens":1000,"inputTokens":600,"outputTokens":400,"costUsd":2.5}]}"#;
+        ingest_json(dir.path(), "cursor", billing).unwrap();
+        let transcripts = r#"{"displayName":"Cursor","source":"cursor_transcripts","daily":[{"date":"2026-05-01","totalTokens":300}]}"#;
+        ingest_json(dir.path(), "cursor", transcripts).unwrap();
+
+        let rows = list_recent(dir.path(), 10, Some("cursor")).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].total_tokens, Some(1000));
+        assert_eq!(rows[0].input_tokens, Some(600));
+        assert_eq!(rows[0].output_tokens, Some(400));
+        assert!((rows[0].cost_usd.unwrap() - 2.5).abs() < f64::EPSILON);
+        assert_eq!(rows[0].source, "cursor_billing");
+    }
+
+    #[test]
+    fn complete_projection_can_correct_totals_and_cost_downward() {
+        // An equally complete rescan is a re-measurement: corrections and
+        // repricing may lower the row (no blanket max).
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_settings(dir.path(), true);
+        let first = r#"{"daily":[{"date":"2026-05-01","totalTokens":100,"inputTokens":40,"outputTokens":60,"totalCost":1.5}]}"#;
+        ingest_json(dir.path(), "claude", first).unwrap();
+        let corrected = r#"{"daily":[{"date":"2026-05-01","totalTokens":80,"inputTokens":30,"outputTokens":50,"totalCost":1.0}]}"#;
+        ingest_json(dir.path(), "claude", corrected).unwrap();
+
+        let rows = list_recent(dir.path(), 10, Some("claude")).unwrap();
+        assert_eq!(rows[0].total_tokens, Some(80));
+        assert_eq!(rows[0].input_tokens, Some(30));
+        assert_eq!(rows[0].output_tokens, Some(50));
+        assert!((rows[0].cost_usd.unwrap() - 1.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn missing_cost_does_not_erase_stored_cost() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_settings(dir.path(), true);
+        let first = r#"{"daily":[{"date":"2026-05-01","totalTokens":100,"inputTokens":40,"outputTokens":60,"totalCost":1.5}]}"#;
+        ingest_json(dir.path(), "claude", first).unwrap();
+        let unpriced = r#"{"daily":[{"date":"2026-05-01","totalTokens":120,"inputTokens":50,"outputTokens":70}]}"#;
+        ingest_json(dir.path(), "claude", unpriced).unwrap();
+
+        let rows = list_recent(dir.path(), 10, Some("claude")).unwrap();
+        assert_eq!(rows[0].total_tokens, Some(120));
+        assert!((rows[0].cost_usd.unwrap() - 1.5).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn partial_projection_fills_missing_fields() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_settings(dir.path(), true);
+        let total_only = r#"{"daily":[{"date":"2026-05-01","totalTokens":100}]}"#;
+        ingest_json(dir.path(), "claude", total_only).unwrap();
+        let split_only = r#"{"daily":[{"date":"2026-05-01","inputTokens":40,"outputTokens":60,"totalCost":1.5}]}"#;
+        ingest_json(dir.path(), "claude", split_only).unwrap();
+
+        let rows = list_recent(dir.path(), 10, Some("claude")).unwrap();
+        assert_eq!(rows[0].total_tokens, Some(100));
+        assert_eq!(rows[0].input_tokens, Some(40));
+        assert_eq!(rows[0].output_tokens, Some(60));
+        assert!((rows[0].cost_usd.unwrap() - 1.5).abs() < f64::EPSILON);
     }
 
     #[test]
