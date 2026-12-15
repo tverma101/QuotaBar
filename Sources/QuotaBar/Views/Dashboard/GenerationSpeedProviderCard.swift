@@ -47,12 +47,17 @@ struct GenerationSpeedProviderCard: View {
                 Text(section.title)
                     .font(Theme.sectionTitleFont(size: density.headerPointSize))
                     .lineLimit(1)
+                    // The source name wins over the count, which drops its word before the name truncates.
+                    .layoutPriority(1)
                 Spacer(minLength: 8)
-                Text(GenerationSpeedFormat.responses(analytics.totals.samples))
-                    .font(.system(size: density.supportingPointSize - 0.5))
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-                    .fixedSize()
+                ViewThatFits(in: .horizontal) {
+                    Text(GenerationSpeedFormat.responses(analytics.totals.samples))
+                    Text(analytics.totals.samples.formatted())
+                }
+                .font(.system(size: density.supportingPointSize - 0.5))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .accessibilityLabel(GenerationSpeedFormat.responses(analytics.totals.samples))
                 Image(systemName: "info.circle")
                     .font(.system(size: density.supportingPointSize - 0.5))
                     .foregroundStyle(.tertiary)
@@ -313,9 +318,13 @@ struct GenerationSpeedChangeBadge: View {
 /// The speed trend, laid out like Usage Trend: a title with the peak, and thin bars for each hour
 /// (single-day periods) or day at the trailing edge. One canvas draws every bar.
 struct GenerationSpeedTrendRow: View {
+    @AppStorage(PanelStyleSetting.key) private var panelStyle = PanelStyleSetting.fallback
     let points: [GenerationSpeedAnalytics.TrendPoint]
     let period: GenerationSpeedPeriod
     let density: DensitySetting
+
+    /// The bar under the pointer; its reading replaces the peak line while hovered.
+    @State private var hovered: Int?
 
     private static let maxChartWidth: CGFloat = 130
     private static let maxBarWidth: CGFloat = 10
@@ -327,11 +336,11 @@ struct GenerationSpeedTrendRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Speed Trend")
                     .font(.system(size: density.supportingPointSize + 0.5, weight: .medium))
-                if let peak, let rate = peak.rate {
-                    Text("Peak \(GenerationSpeedFormat.rate(rate, unit: false)) \(when(peak.id))")
+                if let line = detailLine(peak: peak) {
+                    Text(line)
                         .font(.system(size: density.supportingPointSize - 0.5))
                         .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(hovered == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
                 }
             }
             .lineLimit(1)
@@ -342,20 +351,56 @@ struct GenerationSpeedTrendRow: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Speed Trend")
         .accessibilityValue(points.map(reading).joined(separator: ", "))
+        .onChange(of: points.count) { hovered = nil }
+    }
+
+    /// The hovered bar's rate, or the period's peak.
+    private func detailLine(peak: GenerationSpeedAnalytics.TrendPoint?) -> String? {
+        if let hovered, points.indices.contains(hovered) {
+            let point = points[hovered]
+            guard let rate = point.rate else { return "None \(when(point.id))" }
+            return "\(GenerationSpeedFormat.rate(rate)) \(when(point.id))"
+        }
+        guard let peak, let rate = peak.rate else { return nil }
+        return "Peak \(GenerationSpeedFormat.rate(rate, unit: false)) \(when(peak.id))"
+    }
+
+    private var chartWidth: CGFloat {
+        min(Self.maxChartWidth, CGFloat(points.count) * (Self.maxBarWidth + Self.barSpacing))
     }
 
     private func bars(peak: Double) -> some View {
-        Canvas { context, size in
+        let hovered = hovered
+        return Canvas { context, size in
             let slot = (size.width + Self.barSpacing) / CGFloat(points.count)
             for (index, point) in points.enumerated() {
                 let height = barHeight(point.rate, peak: peak, available: size.height)
                 let bar = CGRect(x: CGFloat(index) * slot, y: size.height - height,
                                  width: max(1, slot - Self.barSpacing), height: height)
-                context.fill(Path(bar), with: .color(point.rate == nil ? Theme.meterTrack : Theme.activityMark))
+                let color = point.rate == nil ? Theme.meterTrack : Theme.activityMark
+                // While one bar is read, the others step back so it stands out.
+                context.fill(Path(bar), with: .color(hovered == nil || hovered == index ? color : color.opacity(0.4)))
             }
         }
-        .frame(width: min(Self.maxChartWidth, CGFloat(points.count) * (Self.maxBarWidth + Self.barSpacing)),
-               height: density.trendChartHeight + 8)
+        .frame(width: chartWidth, height: density.trendChartHeight + 8)
+        .background {
+            panelStyle.shape(cornerRadius: 6)
+                .fill(.quaternary)
+                .padding(.horizontal, -5)
+                .padding(.vertical, -3)
+                .opacity(hovered == nil ? 0 : 1)
+        }
+        .animation(.easeOut(duration: 0.12), value: hovered == nil)
+        .contentShape(Rectangle())
+        .onContinuousHover { phase in
+            switch phase {
+            case .active(let location):
+                let slot = (chartWidth + Self.barSpacing) / CGFloat(max(1, points.count))
+                self.hovered = min(points.count - 1, max(0, Int(location.x / slot)))
+            case .ended:
+                self.hovered = nil
+            }
+        }
     }
 
     /// Proportional to the peak, with a visible floor; a slot without responses keeps a thin stub.

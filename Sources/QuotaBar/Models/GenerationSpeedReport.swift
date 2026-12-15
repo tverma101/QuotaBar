@@ -113,7 +113,18 @@ struct GenerationSpeedReading: Sendable, Decodable {
         var isRequested: Bool { id.hasPrefix("\t") }
         var reportedName: String? {
             if id.isEmpty { return nil }
-            return displayName ?? (isRequested ? String(id.dropFirst()) : id)
+            return displayName ?? Self.shortened(isRequested ? String(id.dropFirst()) : id)
+        }
+
+        /// Drops a routing prefix that only repeats the model's own vendor, so
+        /// `deepseek/deepseek-v4-flash` reads `deepseek-v4-flash`. Other routes keep their prefix.
+        static func shortened(_ id: String) -> String {
+            guard let slash = id.firstIndex(of: "/") else { return id }
+            let vendor = id[..<slash]
+            let model = id[id.index(after: slash)...]
+            guard !vendor.isEmpty, !model.contains("/"),
+                  model.lowercased().hasPrefix(vendor.lowercased()) else { return id }
+            return String(model)
         }
 
         var name: String { reportedName ?? "Unattributed" }

@@ -44,7 +44,10 @@ struct GenerationSpeedAnalytics: Sendable {
         }
 
         var isRequested: Bool { id.hasPrefix("\t") }
-        var name: String { displayName ?? (id.isEmpty ? "Unattributed" : isRequested ? String(id.dropFirst()) : id) }
+        var name: String {
+            displayName ?? (id.isEmpty ? "Unattributed"
+                : GenerationSpeedReading.Model.shortened(isRequested ? String(id.dropFirst()) : id))
+        }
         var rate: Double? { totals.rate }
     }
 
