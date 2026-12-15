@@ -4,6 +4,15 @@ import XCTest
 final class HistoryScanQueueTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
+    func testRetryUnknownIDNamesTheMissingRequest() throws {
+        try withQueue { queue, _ in
+            XCTAssertThrowsError(try queue.retry(id: UUID())) { error in
+                XCTAssertTrue(error.localizedDescription.contains("No scan request with that ID."))
+                XCTAssertTrue(error.localizedDescription.contains("quotabar scan status"))
+            }
+        }
+    }
+
     func testExplicitScansCanDrainBackToBackWithoutBackgroundPacing() throws {
         try withQueue { queue, _ in
             for id in ["devin", "codex"] {

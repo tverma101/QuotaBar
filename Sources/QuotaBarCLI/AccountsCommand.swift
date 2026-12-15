@@ -48,7 +48,8 @@ enum AccountsCommand: Equatable {
     add registers a Codex home that is already signed in (run `CODEX_HOME=<home> codex login`
     first). The home must be an absolute or ~-relative path. QuotaBar stores only the path and
     checks the home's saved sign-in before registering.
-    A running QuotaBar reloads its Codex cards; with two or more accounts they share one card.
+    A running QuotaBar reloads its Codex cards; with two or more accounts they share one
+    card unless Combine Accounts on Dashboard is off.
     remove stops tracking a home and never deletes Codex files.
     """
 }

@@ -116,7 +116,13 @@ public struct HistoryScanQueue: Sendable {
 
     public func retry(id: UUID) throws -> Job {
         let job = try transaction {
-            var job = try readJob(at: url(for: id))
+            let stored: Job
+            do {
+                stored = try readJob(at: url(for: id))
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+                throw QueueError.notFound
+            }
+            var job = stored
             guard job.attempt == nil else { throw QueueError.alreadyRunning }
             job.failures = 0
             job.nextAttemptAt = nil
@@ -277,7 +283,7 @@ public struct HistoryScanQueue: Sendable {
     }
 
     private enum QueueError: LocalizedError {
-        case unsupportedMode, unsupportedRequest, lockUnavailable, alreadyRunning
+        case unsupportedMode, unsupportedRequest, lockUnavailable, alreadyRunning, notFound
 
         var errorDescription: String? {
             switch self {
@@ -285,6 +291,7 @@ public struct HistoryScanQueue: Sendable {
             case .unsupportedRequest: "The scan request uses an unsupported or unreadable format."
             case .lockUnavailable: "Could not lock the history scan queue."
             case .alreadyRunning: "This history scan is already running."
+            case .notFound: "No scan request with that ID. Run 'quotabar scan status' to list queued scan requests."
             }
         }
     }

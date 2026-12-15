@@ -3,6 +3,12 @@ import XCTest
 @testable import QuotaBarCLI
 
 final class ScanCommandTests: XCTestCase {
+    func testRetryIDErrorPointsToStatus() {
+        XCTAssertThrowsError(try ScanCommand.parse(["retry", "unparseable"])) { error in
+            XCTAssertEqual(error as? CLIError, .usage("Enter a scan request ID from 'quotabar scan status'."))
+        }
+    }
+
     func testModesAndStatus() throws {
         XCTAssertEqual(try ScanCommand.parse(["mode"]), .mode(nil))
         XCTAssertEqual(try ScanCommand.parse(["mode", "automatic"]), .mode(.automatic))
