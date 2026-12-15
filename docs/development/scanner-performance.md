@@ -1,0 +1,96 @@
+# Faster Local Accounting Scans
+
+The performance target is a 4.5× reduction in median worker-tree CPU on the selected macOS workloads.
+The workloads cover a cold Claude and Codex scan, a warm scan in a fresh worker, and a small append to
+an established corpus. Report each workload separately, including wall time, bytes read and written,
+peak memory, and accounting results. The target is a benchmark goal. The measurements below cover
+specific operations and fixtures.
+
+## Production Path
+
+The app schedules local accounting and publishes the resulting snapshots. It batches provider folds
+in a short-lived scan worker so process exit reclaims temporary memory. The worker calls the same
+provider runtimes used for in-process refreshes. Most providers fold history in the Rust engine.
+Standalone Muse and Freebuff still have Swift accounting paths. See the [Rust engine](rust-core.md)
+and [refresh behavior](../refreshing.md) for the current entry points.
+
+The Rust incremental scanner reuses the parsed prefix of an appended JSONL file. Some warm scans
+still decode the durable parsed records before checking the aggregate cache. One small append can
+also clone, encode and rewrite a whole file's parsed records, then re-aggregate the full history.
+These costs grow with retained history even when raw transcript reads are already incremental.
+
+The app and worker share a CPU allowance. Measure work removed under the same allowance. Compare
+ungoverned, interactive and scheduled runs separately. Increasing worker parallelism does not
+increase the scheduled CPU allowance.
+
+## Design
+
+1. **Validate before loading parsed records.** Discover the eligible sources once for the requested
+   accounts. Use complete source revisions, including relevant SQLite sidecars, to check a durable
+   aggregate before decoding parsed records. The check must cover ownership, effective source set,
+   parser version, date range, local calendar, pricing and the most recent contributing timestamp.
+   If discovery is incomplete, the clock moves back, or any dependency cannot be checked cheaply,
+   use the existing validated scan path. A removed or replaced source invalidates the result.
+2. **Keep append work proportional to the change.** Reuse the existing ScanStore and scanner. Keep
+   progress at the last complete line with the parser state and the prefix verification required by
+   that provider. Benchmark persisting bounded appended segments so a short write does not
+   re-encode an entire transcript. A corrupt segment, truncation or incompatible parser version
+   must trigger the existing recovery path. Preserve all-or-nothing publication where the provider
+   requires it, even when parsed progress is safely saved between attempts.
+3. **Reduce repeat aggregation without changing accounting.** Reuse completed aggregates with
+   exact dependency checks. When an append changes a result, incremental aggregation is safe only
+   where retained request identities and reconciliation rules can prove which rows replace or add
+   usage. Otherwise refold the verified records. Measure local date and pricing lookup reuse with
+   event-time rates, service tiers and context thresholds included in the comparison.
+4. **Keep one implementation per proven source contract.** Share the reader, checkpoint and pricing
+   engine where behavior matches. Keep provider-specific attribution, source precedence and
+   reconciliation in their adapters. Change cold parsers or move a Swift-only source only after a
+   measured bottleneck and parity fixtures justify it.
+
+Apply these changes first to one normal macOS worker path. Claude's durable aggregate is a starting
+point for checking a complete cached result before loading parsed records. OpenCode's SQLite
+history is a separate pilot for changed-source work. Expand a proven change to comparable providers
+after its recovery and accounting tests pass.
+
+## Unknown and Incomplete Usage
+
+| Evidence | Required result |
+| --- | --- |
+| Measured tokens and a known applicable rate | Keep the measured tokens and the priced amount with its existing provenance. |
+| Measured tokens and no applicable rate | Keep the tokens and unknown model identifier. Mark cost incomplete and preserve any qualified priced subtotal. |
+| Missing or inconsistent counters | Keep the measurements that can be justified. Distinguish the incomplete result from a measured zero. |
+| Ambiguous account, duplicate identity or unreliable date | Follow the provider's attribution and deduplication rules. Avoid guessing an account, date or extra usage. |
+| Corrupt, interrupted or unreadable source | Retain the last verified result where available and propagate the existing freshness or incompleteness indication. |
+
+Pricing changes should invalidate derived spend without reopening an unchanged transcript when its
+verified measurements are available. Cache recovery and storage migrations must preserve these
+distinctions for the app and CLI.
+
+Freebuff hosted history needs an exact per-run store to remove the current count and file-size
+ceilings. A pilot should preserve each run's original time, receipt and retry state and avoid
+rewriting complete history on each fetch. It also needs a consistent paged read, exact
+account-scoped deduplication with Desktop copies, and a write fence issued before fetching so a
+late result cannot overwrite a newer one. Keep the last-good cache until migration is verified.
+
+## Verification
+
+Use synthetic homes, databases and accounts so benchmarks cannot touch the installed app's cache or
+call providers. Pin the fixture, commit, hardware, build profile and pacing mode. Run baseline and
+candidate serially on the same machine and interleave at least seven runs. Record the median and
+the slow tail. Keep the in-process comparison as a diagnostic and include a fresh worker sharing
+the saved cache for the production comparison.
+
+| Workload | Expected evidence |
+| --- | --- |
+| Cold corpus and fresh worker with saved cache | Exact totals and completeness match. The warm worker avoids source bytes and parsed checkpoint decoding where the aggregate is valid. |
+| Warm same process and one-row or small batch append | Preserve exact totals. Measure raw reads, checkpoint writes, ordered reconciliation and peak RSS separately. |
+| Rotation, truncation, edit and stale file identity | Rebuild the affected scope or retain qualified last good when verification fails. |
+| Partial tail, cancellation, malformed row and corrupt cache | Confirm durable progress can resume without duplicate tokens and without publishing incomplete data as complete. |
+| Unpriced model, missing tokens, account change, time-zone change and clock rollback | Check exact account, day and model totals and all completeness flags before and after. |
+
+Do not trade away correctness, bounded memory or responsiveness to meet the throughput target.
+Keep cold measurements visible even if warm and append cases improve much more. One confirmed
+operation win is the Freebuff Desktop fingerprint over unchanged accounting rows after a WAL
+revision change. On a synthetic 205,000-row fixture, it returned 259 bytes in 196–211 ms, compared
+with 56,537,781 bytes in 670–749 ms for the full projection and hash. Changed accounting rows
+still need the full read, and this measurement does not represent the entire refresh pipeline.
