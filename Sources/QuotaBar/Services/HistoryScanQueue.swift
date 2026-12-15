@@ -189,6 +189,7 @@ public struct HistoryScanQueue: Sendable {
                 }
                 try write(job)
             }
+            guard !succeededIDs.isEmpty else { return }
             // A request queued during another job's failure backoff runs immediately. Its success
             // makes the same providers in that older, already-attempted job redundant, so drop
             // just those providers and leave its failures, deadline, and other providers intact.
