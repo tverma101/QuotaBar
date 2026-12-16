@@ -11,10 +11,10 @@ enum SnoozeThreshold: Double, CaseIterable, Sendable {
     var label: String {
         switch self {
         case .outOfUsage: return "0% (Out of Usage)"
-        case .fivePercent: return "Below 5%"
-        case .tenPercent: return "Below 10%"
-        case .fifteenPercent: return "Below 15%"
-        case .twentyPercent: return "Below 20%"
+        case .fivePercent: return "At or Below 5%"
+        case .tenPercent: return "At or Below 10%"
+        case .fifteenPercent: return "At or Below 15%"
+        case .twentyPercent: return "At or Below 20%"
         }
     }
 }

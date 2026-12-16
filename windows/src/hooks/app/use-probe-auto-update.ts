@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 import {
   getEnabledPluginIds,
@@ -32,14 +32,29 @@ export function useProbeAutoUpdate({
   const [autoUpdateNextAt, setAutoUpdateNextAt] = useState<number | null>(null)
   const [autoUpdateResetToken, setAutoUpdateResetToken] = useState(0)
 
-  useEffect(() => {
-    if (!pluginSettings) {
-      setAutoUpdateNextAt(null)
-      return
-    }
+  // Key the timer effect on the enabled set (order-insensitive), the interval,
+  // and the manual-reset token only. A new pluginSettings object with the same
+  // enabled set (e.g. a tray-line edit) must not re-base the quota deadline.
+  const enabledIds = pluginSettings ? getEnabledPluginIds(pluginSettings) : []
+  const enabledKey = JSON.stringify([...enabledIds].sort())
 
-    const enabledIds = getEnabledPluginIds(pluginSettings)
-    if (enabledIds.length === 0) {
+  const enabledIdsRef = useRef(enabledIds)
+  enabledIdsRef.current = enabledIds
+  const callbacksRef = useRef({
+    setLoadingForPlugins,
+    setErrorForPlugins,
+    isPluginLoading,
+    startBatch,
+  })
+  callbacksRef.current = {
+    setLoadingForPlugins,
+    setErrorForPlugins,
+    isPluginLoading,
+    startBatch,
+  }
+
+  useEffect(() => {
+    if (enabledIdsRef.current.length === 0) {
       setAutoUpdateNextAt(null)
       return
     }
@@ -67,13 +82,19 @@ export function useProbeAutoUpdate({
       schedule()
       if (!quotaDue && !midnightDue) return
 
-      const idleIds = enabledIds.filter((id) => !isPluginLoading(id))
+      const {
+        isPluginLoading: isLoading,
+        setLoadingForPlugins: markLoading,
+        setErrorForPlugins: markError,
+        startBatch: runBatch,
+      } = callbacksRef.current
+      const idleIds = enabledIdsRef.current.filter((id) => !isLoading(id))
       if (idleIds.length === 0) return
 
-      setLoadingForPlugins(idleIds)
-      startBatch(idleIds).catch((error) => {
+      markLoading(idleIds)
+      runBatch(idleIds).catch((error) => {
         console.error("Failed to start auto-update batch:", error)
-        setErrorForPlugins(idleIds, "Failed to start probe")
+        markError(idleIds, "Failed to start probe")
       })
     }
 
@@ -97,21 +118,13 @@ export function useProbeAutoUpdate({
       window.removeEventListener("focus", checkDeadlines)
       document.removeEventListener("visibilitychange", checkDeadlines)
     }
-  }, [
-    autoUpdateInterval,
-    autoUpdateResetToken,
-    pluginSettings,
-    isPluginLoading,
-    setLoadingForPlugins,
-    setErrorForPlugins,
-    startBatch,
-  ])
+  }, [autoUpdateInterval, autoUpdateResetToken, enabledKey])
 
   const resetAutoUpdateSchedule = useCallback(() => {
     if (!pluginSettings) return
-    const enabledIds = getEnabledPluginIds(pluginSettings)
+    const currentEnabledIds = getEnabledPluginIds(pluginSettings)
     /* v8 ignore start */
-    if (enabledIds.length === 0) {
+    if (currentEnabledIds.length === 0) {
       setAutoUpdateNextAt(null)
       return
     }

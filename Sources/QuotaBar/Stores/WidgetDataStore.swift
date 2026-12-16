@@ -217,6 +217,27 @@ final class WidgetDataStore {
         let line: MetricLine?
     }
     @ObservationIgnored private var spendWindowCache: [String: SpendWindowCacheEntry] = [:]
+    /// Single-entry reuse for `claudeDashboardHistorySnapshot`: the host section asks for the
+    /// combined snapshot on every body pass, and merging the lifetime histories plus rendering
+    /// the spend tiles is pure in its inputs, so identical inputs must not recompute it. The
+    /// key is the inputs themselves — the base (host) snapshot, the additional source IDs in
+    /// order, each source's actual history in merge order, and the calendar day the lifetime
+    /// window and spend tiles are computed against — so an account rotation, a removed or
+    /// disabled source, a new history fold, or day rollover all miss and recompute, while
+    /// unrelated re-renders hit. There is one combined host card (the share-card path asks for
+    /// the same host), so one entry suffices.
+    private struct ClaudeCombinedHistoryCacheEntry {
+        let base: ProviderSnapshot
+        let additionalProviderIDs: [String]
+        let histories: [ProviderUsageHistory]
+        let calendar: Calendar
+        let day: Date
+        let snapshot: ProviderSnapshot
+    }
+    @ObservationIgnored private var claudeCombinedHistoryCache: ClaudeCombinedHistoryCacheEntry?
+    /// How many times the combined Claude dashboard snapshot was actually recomputed.
+    /// Deterministic test hook for the cache-hit contract above.
+    @ObservationIgnored private(set) var claudeCombinedHistoryComputeCountForTesting = 0
     /// Each provider's history descriptor, keyed by provider ID — the classifying metadata the
     /// Usage History screen reuses (e.g. `estimatedCost`, which drives the lifetime hero's
     /// "(Est.)" mark).
@@ -330,9 +351,12 @@ final class WidgetDataStore {
     /// advance it, so they cannot make the meter countdown appear fresh while the quota schedule is due.
     var lastQuotaRefreshAt: Date?
     private(set) var scheduledQuotaInterval = RefreshSetting.quotaInterval
-    /// Monotonic time a provider actually attempted a live quota refresh. Early panel/trigger passes
-    /// that only hit cache must not move the scheduler's deadline or claim the meters were refreshed.
-    @ObservationIgnored private(set) var lastLiveQuotaRefreshUptime: TimeInterval?
+    /// Sleep-aware monotonic time (`SleepAwareMonotonicClock`, i.e. `mach_continuous_time`) a
+    /// provider actually attempted a live quota refresh. Sleep counts toward the quota deadline —
+    /// `systemUptime` would exclude it and leave stale meters after wake. Early panel/trigger
+    /// passes that only hit cache must not move the scheduler's deadline or claim the meters were
+    /// refreshed.
+    @ObservationIgnored private(set) var lastLiveQuotaRefreshContinuousTime: TimeInterval?
 
     /// Keeps the footer aligned with a due scheduler check when no provider was eligible or every
     /// selected provider was skipped/backed off. Early cache-hit passes must not call this.
@@ -424,6 +448,8 @@ final class WidgetDataStore {
     }
 
     func unloadProviderCachesForMemoryPressure() async {
+        // The combined Claude dashboard snapshot is recomputable from the live snapshots.
+        claudeCombinedHistoryCache = nil
         // Providers served by the Rust engine keep their recomputable local-accounting caches there.
         // Unload them as one engine pass so account-scoped Claude/Codex cards share the same pressure
         // response without depending on which Swift wrapper the catalog constructed.
@@ -945,7 +971,7 @@ final class WidgetDataStore {
         // not buy another full interval without making a live quota attempt.
         if !ProviderRefreshContext.scope.suppressesLiveQuota, attemptedLiveQuota {
             lastQuotaRefreshAt = Date()
-            lastLiveQuotaRefreshUptime = ProcessInfo.processInfo.systemUptime
+            lastLiveQuotaRefreshContinuousTime = SleepAwareMonotonicClock.now()
         }
         if localHistoryRevision != startingHistoryRevision { onLocalHistoryChanged?() }
         AppLog.info(.refresh, "batch end (\(durationMs)ms, \(refreshed) ok / \(failed) failed / \(cached) cached / \(backedOff) backed off / \(inFlight) deferred)")
@@ -2674,15 +2700,36 @@ final class WidgetDataStore {
         let extra = sources.compactMap(\.usageHistory)
         guard !extra.isEmpty, let base = host ?? sources.first else { return nil }
         let date = now()
-        let history = UsageHistoryAggregator.combinedCardHistory(
-            [host?.usageHistory].compactMap { $0 } + extra, now: date
-        )
-        return UsageHistorySnapshotRenderer.render(
+        // Merge order is part of the result (first-seen model spellings win), so the inputs are
+        // kept in the exact order they are combined and compared in that order.
+        let histories = [host?.usageHistory].compactMap { $0 } + extra
+        let calendar = Calendar.current
+        let day = calendar.startOfDay(for: date)
+        if let cached = claudeCombinedHistoryCache,
+           cached.base == base,
+           cached.additionalProviderIDs == additionalProviderIDs,
+           cached.histories == histories,
+           cached.calendar == calendar,
+           cached.day == day {
+            return cached.snapshot
+        }
+        let history = UsageHistoryAggregator.combinedCardHistory(histories, now: date)
+        let snapshot = UsageHistorySnapshotRenderer.render(
             local: base, history: history,
             descriptor: .init(scope: .machineLocal, estimatedCost: true,
                               sourceNote: "From the Claude sources shown on this card"),
             now: date, combined: false
         )
+        claudeCombinedHistoryComputeCountForTesting += 1
+        claudeCombinedHistoryCache = ClaudeCombinedHistoryCacheEntry(
+            base: base,
+            additionalProviderIDs: additionalProviderIDs,
+            histories: histories,
+            calendar: calendar,
+            day: day,
+            snapshot: snapshot
+        )
+        return snapshot
     }
 
     func dashboardData(

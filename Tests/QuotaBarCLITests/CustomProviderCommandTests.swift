@@ -24,6 +24,20 @@ final class CustomProviderCommandTests: XCTestCase {
         XCTAssertEqual(try CustomProviderCommand.parse(["quota", "list"]), .listQuotas)
         XCTAssertEqual(try CustomProviderCommand.parse(["quota", "remove", "freebuff"]), .removeQuota(provider: "freebuff"))
         XCTAssertThrowsError(try CustomProviderCommand.parse(["quota", "set", "freebuff"]))
+        XCTAssertEqual(try CustomProviderCommand.parse(["quota", "set", "Freebuff", "/example/quota.json"]),
+                       .setQuota(provider: "freebuff", configuration: "/example/quota.json"))
+        XCTAssertEqual(try CustomProviderCommand.parse(["quota", "remove", "FREEBUFF"]),
+                       .removeQuota(provider: "freebuff"))
+    }
+
+    func testMissingQuotaConfigurationNamesTheFile() async throws {
+        let command = try CustomProviderCommand.parse(["quota", "set", "freebuff", "/nonexistent/quota.json"])
+        do {
+            try await command.run()
+            XCTFail("The command accepted a missing configuration file.")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("Quota configuration file not found: /nonexistent/quota.json"))
+        }
     }
 
     func testReceiverBatchesJSONLinesAndAcceptsCRLFAndUnterminatedLastLine() async throws {

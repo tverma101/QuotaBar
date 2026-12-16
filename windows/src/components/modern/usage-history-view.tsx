@@ -15,13 +15,18 @@ function Est({ className }: { className?: string }) {
   return <span className={cn("font-semibold text-muted-foreground", className)}>Est.</span>
 }
 
+function costText(total: UsagePeriodTotal): string {
+  if (!total.costKnown) return "No cost data"
+  return `${total.costIncomplete ? "≥" : ""}${money(total.cost)}`
+}
+
 function PeriodColumn({ title, total }: { title: string; total: UsagePeriodTotal }) {
   return (
     <div className="min-w-0 flex-1">
       <p className="truncate text-[12px] font-semibold">
-        {title} <Est className="text-[11px]" />
+        {title} {total.costKnown ? <Est className="text-[11px]" /> : null}
       </p>
-      <p className="truncate text-[15px] font-bold tabular-nums">{money(total.cost)}</p>
+      <p className="truncate text-[15px] font-bold tabular-nums">{costText(total)}</p>
       <p className="truncate text-[11px] text-muted-foreground tabular-nums">{formatCompactTokens(total.tokens)} tokens</p>
     </div>
   )
@@ -110,24 +115,28 @@ export function UsageHistoryView({
       {summary.providers.map((provider) => (
         <GroupCard key={provider.instanceId} className="px-[14px] py-[12px]">
           <div className="flex items-baseline gap-2">
-            <p className="min-w-0 flex-1 truncate text-[14px] font-semibold">{provider.displayName}</p>
+            <p className="min-w-0 flex-1 truncate text-[14px] font-semibold" title={provider.displayName}>{provider.displayName}</p>
             <p className="shrink-0 text-[12px] text-muted-foreground tabular-nums">{formatCompactTokens(provider.tokens)} tokens</p>
             <p className="shrink-0 text-[13px] font-bold tabular-nums">
-              <Est className="mr-1 text-[11px]" />
-              {money(provider.cost)}
+              {provider.costKnown ? <Est className="mr-1 text-[11px]" /> : null}
+              {costText(provider)}
             </p>
           </div>
           <div className="mt-2 flex items-start justify-between gap-2">
             <p className="text-[12px] font-semibold">Today</p>
             <div className="text-right tabular-nums">
-              <p className="text-[13px]">{money(provider.today.cost)}</p>
+              <p className="text-[13px]">{costText(provider.today)}</p>
               <p className="text-[11px] text-muted-foreground">{formatCompactTokens(provider.today.tokens)} tokens</p>
             </div>
           </div>
         </GroupCard>
       ))}
 
-      <p className="px-2 text-[11px] text-muted-foreground">Estimated from local logs, not provider billing.</p>
+      <p className="px-2 text-[11px] text-muted-foreground">
+        {rows?.some((row) => row.source === "cursor_billing")
+          ? "Includes recorded provider billing where available; other totals are estimates from local logs."
+          : "Estimated from local logs, not provider billing."}
+      </p>
     </div>
   )
 }

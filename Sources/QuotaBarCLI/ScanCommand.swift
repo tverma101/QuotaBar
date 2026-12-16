@@ -42,7 +42,9 @@ enum ScanCommand: Equatable {
         case "muse-folders" where arguments.dropFirst().first == "set":
             return .museFolders(Array(arguments.dropFirst(2)))
         case "retry" where arguments.count == 2:
-            guard let id = UUID(uuidString: arguments[1]) else { throw CLIError.usage("Enter a scan request ID.") }
+            guard let id = UUID(uuidString: arguments[1]) else {
+                throw CLIError.usage("Enter a scan request ID from 'quotabar scan status'.")
+            }
             return .retry(id)
         default:
             throw CLIError.usage("Use 'quotabar scan --help' for scan commands.")
@@ -84,10 +86,11 @@ enum ScanCommand: Equatable {
            quotabar scan enqueue [provider]
            quotabar scan status
            quotabar scan retry <request-id>
-           quotabar scan claude-folders [set <folder> ...]
-           quotabar scan muse-folders [set <sessions-folder> ...]
+           quotabar scan claude-folders [set [<folder> ...]]
+           quotabar scan muse-folders [set [<sessions-folder> ...]]
 
     On-demand disables routine history scans. Quota checks still run.
     The app processes queued history scans when it is running.
+    Running `set` with no folders clears the list.
     """
 }

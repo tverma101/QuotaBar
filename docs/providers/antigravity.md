@@ -152,11 +152,17 @@ sidecars while reading. Large generation records use SQLite's read-only incremen
 project accounting fields while skipping conversation payloads. Reads are capped at 512 KiB and the
 projected envelope at 64 KiB; ordinary batch limits stay the same. Valid projected rows are counted
 normally. Records that exceed these bounds or cannot be projected are skipped, mark that source
-incomplete, and produce a warning rather than a silent undercount.
+incomplete, and produce a warning rather than a silent undercount. The same applies to generation
+rows stored as text or numbers instead of blobs and to steps rows with non-blob metadata: those
+records are skipped without discarding the rest of the store, which still counts as a lower bound
+while the source is marked incomplete. Token counters with the wrong protobuf wire type, duplicated
+counter fields, or a total beyond 1e15 per generation are rejected rather than counted with
+invented zeros.
 
 While the same physical database file is temporarily unreadable or has incomplete oversized records,
 QuotaBar may use that file's last-good checkpointed measurements and marks the combined result as
-potentially incomplete. Readable sibling stores continue updating. This fallback is tied to the
+potentially incomplete. Readable sibling stores continue updating. A store that changes while a
+scan is running keeps the fold reused for that pass; the next scan picks up the new revision. This fallback is tied to the
 same observed file identity: it is not carried to a replacement or rotated file, and a complete
 discovery that finds the source removed deletes its checkpoint. Recovery after confirmed deletion
 or rotation is not guaranteed, and sources lost before their first complete checkpoint cannot be

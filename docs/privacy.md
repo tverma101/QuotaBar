@@ -137,6 +137,6 @@ analytics toggle controls extra PostHog events, not daily activity.
 
 ## Turning extra analytics off
 
-Open **Settings → Privacy & Sync** and switch **Help make QuotaBar better by sharing anonymous usage analytics**
+Open **Settings → Privacy & Sync** and switch **Share Anonymous Analytics**
 off. Extra usage analytics stop. Daily activity continues, if a token is configured
 at all. To send nothing whatsoever, build without a token — which is the default.

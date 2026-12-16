@@ -199,6 +199,8 @@ final class FreebuffProvider: ProviderRuntime {
                     do {
                         hostedReceipts = try await hostedScanner.scan(auth: auth, client: usageClient, now: scanNow)
                         DiagnosticGate.clearFailure("auth.freebuff.hosted-history.failure")
+                    } catch FreebuffHostedReceiptStore.ReadError.changingReceipts {
+                        throw FreebuffHostedReceiptStore.ReadError.changingReceipts
                     } catch {
                         try ProviderCancellation.rethrowIfCancellation(error)
                         DiagnosticGate.logOnce(for: "auth.freebuff.hosted-history.failure") {
@@ -264,12 +266,19 @@ final class FreebuffProvider: ProviderRuntime {
                 SpendTileMapper.appendUsageTrend(
                     usage.series, to: &result.lines, now: scanNow,
                     note: Self.historySourceNote,
-                    partialDays: scan.partialDays,
-                    partialNote: "incomplete Freebuff history is shown as a lower bound"
+                    partialDays: scan.partialDays
                 )
             }
         } catch is CancellationError {
             return cancelledRefreshSnapshot(provider: provider)
+        } catch FreebuffHostedReceiptStore.ReadError.changingReceipts {
+            // A writer was still committing after the bounded retry budget. Do not fold a torn or
+            // incomplete receipt set: leaving `usageHistory` nil lets the snapshot merge carry the
+            // previous complete history forward until the next pass.
+            DiagnosticGate.logOnce(for: "auth.freebuff.history.changing") {
+                AppLog.warn(LogTag.auth("freebuff"), "hosted receipt history remained busy through the read retry budget")
+            }
+            result.historyWarning = "Freebuff's saved token history is busy updating. Totals may be incomplete."
         } catch {
             DiagnosticGate.logOnce(for: "auth.freebuff.history.failure") {
                 AppLog.warn(LogTag.auth("freebuff"), "token history read failed: \(error.localizedDescription)")
@@ -312,7 +321,7 @@ final class FreebuffProvider: ProviderRuntime {
         }
     }
 
-    private static let historySourceNote = "Measured Desktop tokens and previously saved Freebuff receipts."
+    private static let historySourceNote = "Freebuff Desktop and saved receipts"
 
     /// A transport must explicitly support hosted detail before the preference can enable it.
     static let hostedDetailDefaultsKey = "quotabar.freebuffHostedDetail"

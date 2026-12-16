@@ -8,6 +8,10 @@ struct HistoryProviderCard: View {
     let periodCost: Double?
     let density: DensitySetting
     var range: HistoryDateRange = .recent
+    /// Whether the period total behind `periodCost` is itself a priced subtotal. A share of
+    /// two lower bounds reads as an exact percent, so it is suppressed when either side is
+    /// incomplete instead of printed as a precise "N% of cost".
+    var periodCostIsIncomplete: Bool = false
 
     @Environment(LayoutStore.self) private var layout
     @State private var showsAllModels = false
@@ -72,9 +76,11 @@ struct HistoryProviderCard: View {
         .accessibilityElement(children: .combine)
     }
 
-    /// "42%", only when there is more than one provider's cost to share.
+    /// "42%", only when there is more than one provider's cost to share and both amounts are
+    /// complete — a share computed from lower-bound subtotals would present an estimate as exact.
     private var share: String? {
-        guard let cost = section.cost, let periodCost, periodCost > 0, cost < periodCost * 0.9995 else { return nil }
+        guard !section.hasIncompleteCost, !periodCostIsIncomplete,
+              let cost = section.cost, let periodCost, periodCost > 0, cost < periodCost * 0.9995 else { return nil }
         let fraction = cost / periodCost
         return fraction < 0.01 ? "<1%" : fraction.formatted(.percent.precision(.fractionLength(0)))
     }

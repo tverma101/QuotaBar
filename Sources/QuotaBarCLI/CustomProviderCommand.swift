@@ -16,9 +16,9 @@ enum CustomProviderCommand: Equatable {
             switch Array(arguments.dropFirst()) {
             case ["list"]: return .listQuotas
             case let args where args.count == 3 && args[0] == "set":
-                return .setQuota(provider: args[1], configuration: args[2])
+                return .setQuota(provider: args[1].lowercased(), configuration: args[2])
             case let args where args.count == 2 && args[0] == "remove":
-                return .removeQuota(provider: args[1])
+                return .removeQuota(provider: args[1].lowercased())
             default:
                 throw CLIError.usage("Use 'quotabar provider --help' for custom quota commands.")
             }
@@ -55,7 +55,11 @@ enum CustomProviderCommand: Equatable {
             data = try JSONEncoder().encode(CustomProviderQuotas().list())
         case let .setQuota(provider, configuration):
             let store = CustomProviderQuotas()
-            try store.set(provider: provider, source: URL(fileURLWithPath: (configuration as NSString).expandingTildeInPath))
+            do {
+                try store.set(provider: provider, source: URL(fileURLWithPath: (configuration as NSString).expandingTildeInPath))
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+                throw MessageError(message: "Quota configuration file not found: \(configuration)")
+            }
             data = try JSONEncoder().encode(store.list())
         case let .removeQuota(provider):
             let store = CustomProviderQuotas()
@@ -148,7 +152,13 @@ enum CustomProviderCommand: Equatable {
     contains responseId, firstOutputMs, finishedMs, outputTokens, and optional model.
     Timestamps are Unix milliseconds. Replaying identical receipts is safe.
 
-    quota manages local live quota configuration independently of Token Speed.
+    Quota manages local live quota configuration independently of Token Speed.
     Freebuff supports a custom quota recipe with the existing Freebuff sign-in.
     """
+}
+
+private struct MessageError: LocalizedError {
+    let message: String
+
+    var errorDescription: String? { message }
 }

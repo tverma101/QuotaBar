@@ -66,13 +66,15 @@ impl ProviderRuntime for HermesProvider {
                 )
             }
             Err(HermesScanError::Cancelled) => return cancelled_snapshot(&self.info, ctx),
-            Err(HermesScanError::DatabaseUnreadable(_)) => {
+            Err(HermesScanError::DatabaseUnreadable(detail)) => {
+                // Friendly text on the card; the underlying cause stays in the log.
+                crate::qlog!(Error, "hermes", "database unreadable: {}", detail);
                 return ProviderSnapshot::error(
                     &self.info,
                     DATABASE_UNREADABLE_MSG,
                     ErrorCategory::CredentialAccess,
                     ctx.now,
-                )
+                );
             }
         };
         let lines = mapper::lines(&scan, ctx.now, crate::accounting::DayZone::Local);

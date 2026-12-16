@@ -152,6 +152,97 @@ final class RefreshPacingRegressionTests: XCTestCase {
         ))
     }
 
+    // Simulated sleep: the Mac is awake 10s after the last quota refresh, sleeps 1h, then wakes.
+    // Sleep-aware monotonic time (mach_continuous_time) advances by the full 3610s, whereas
+    // systemUptime would advance by only the 10 awake seconds — the old due-ness therefore left
+    // stale meters for the remaining interval after wake while the wall-clock footer showed 0s.
+    func testSleepTimeCountsTowardQuotaDeadlineAtACAndBatteryIntervals() {
+        let lastRefresh = 1_000.0
+        let afterWake = lastRefresh + 10 + 3_600
+
+        XCTAssertTrue(AppContainer.quotaRefreshIsDue(
+            lastQuotaRefreshContinuousTime: lastRefresh,
+            nowContinuousTime: afterWake,
+            interval: RefreshSetting.quotaInterval
+        ), "one minute on AC must be long past due after an hour asleep")
+        XCTAssertTrue(AppContainer.quotaRefreshIsDue(
+            lastQuotaRefreshContinuousTime: lastRefresh,
+            nowContinuousTime: afterWake,
+            interval: TimeInterval(RefreshSetting.onBatteryBackgroundMinutes * 60)
+        ), "the two-minute battery/low-power interval must also be due after wake")
+        XCTAssertEqual(AppContainer.quotaWaitRemaining(
+            lastQuotaRefreshContinuousTime: lastRefresh,
+            nowContinuousTime: afterWake,
+            interval: RefreshSetting.quotaInterval
+        ), 0, "the wait deadline must agree with due-ness instead of sleeping out the uptime remainder")
+        XCTAssertTrue(AppContainer.hasPriorityRefreshPass(
+            quotaRefreshDue: true,
+            fullScopePassPending: false,
+            historyAccountingPassPending: false,
+            localAccountingPassPending: false
+        ), "a wake-due quota pass is priority work and must not be dropped by the trigger cooldown")
+    }
+
+    func testShortSleepNeitherMakesQuotaDueEarlyNorWaitsPastTheDeadline() {
+        let lastRefresh = 1_000.0
+        // 10s awake + 5s asleep: 15s of the 60s AC interval have elapsed.
+        let afterWake = lastRefresh + 15
+
+        XCTAssertFalse(AppContainer.quotaRefreshIsDue(
+            lastQuotaRefreshContinuousTime: lastRefresh,
+            nowContinuousTime: afterWake,
+            interval: RefreshSetting.quotaInterval
+        ))
+        XCTAssertEqual(AppContainer.quotaWaitRemaining(
+            lastQuotaRefreshContinuousTime: lastRefresh,
+            nowContinuousTime: afterWake,
+            interval: RefreshSetting.quotaInterval
+        ), 45, accuracy: 0.0001)
+    }
+
+    func testSleepLandingExactlyOnTheDeadlineIsDue() {
+        let lastRefresh = 1_000.0
+
+        XCTAssertFalse(AppContainer.quotaRefreshIsDue(
+            lastQuotaRefreshContinuousTime: lastRefresh,
+            nowContinuousTime: lastRefresh + 59,
+            interval: RefreshSetting.quotaInterval
+        ))
+        XCTAssertTrue(AppContainer.quotaRefreshIsDue(
+            lastQuotaRefreshContinuousTime: lastRefresh,
+            nowContinuousTime: lastRefresh + 60,
+            interval: RefreshSetting.quotaInterval
+        ))
+        XCTAssertTrue(AppContainer.quotaRefreshIsDue(
+            lastQuotaRefreshContinuousTime: nil,
+            nowContinuousTime: lastRefresh,
+            interval: RefreshSetting.quotaInterval
+        ), "before the first refresh a quota tick is always due")
+        XCTAssertEqual(AppContainer.quotaWaitRemaining(
+            lastQuotaRefreshContinuousTime: nil,
+            nowContinuousTime: lastRefresh,
+            interval: RefreshSetting.quotaInterval
+        ), 0)
+    }
+
+    func testAllMeterWideningCountsSleepTowardItsDeadline() {
+        let lastAllMeterCheck = 1_000.0
+        // 10s awake + 1h asleep passes the five-minute all-provider interval on the same clock.
+        XCTAssertTrue(AppContainer.runsAllMeterRefresh(
+            fullScopePassPending: false,
+            quotaRefreshDue: true,
+            lastAllMeterCheckUptime: lastAllMeterCheck,
+            nowUptime: lastAllMeterCheck + 10 + 3_600
+        ))
+        // A short sleep inside the interval stays meter-only.
+        XCTAssertFalse(AppContainer.runsAllMeterRefresh(
+            fullScopePassPending: false,
+            quotaRefreshDue: true,
+            lastAllMeterCheckUptime: lastAllMeterCheck,
+            nowUptime: lastAllMeterCheck + 10 + 60
+        ))
+    }
+
     func testLedgerAccountingWorkIsPriorityDuringTriggerCooldown() {
         XCTAssertTrue(AppContainer.hasPriorityRefreshPass(
             quotaRefreshDue: false,

@@ -25,11 +25,11 @@ type ModernFooterProps = {
   onQuit: () => void
 }
 
-export function nextUpdateLabel(autoUpdateNextAt: number | null, now: number): string {
-  if (!autoUpdateNextAt) return "Auto Update Paused"
+export function nextRefreshLabel(autoUpdateNextAt: number | null, now: number): string {
+  if (!autoUpdateNextAt) return "Paused"
   const totalSeconds = Math.ceil(Math.max(0, autoUpdateNextAt - now) / 1000)
-  if (totalSeconds >= 60) return `Next update in ${Math.ceil(totalSeconds / 60)}m`
-  return `Next update in ${totalSeconds}s`
+  if (totalSeconds >= 60) return `Next refresh in ${Math.ceil(totalSeconds / 60)}m`
+  return `Next refresh in ${totalSeconds}s`
 }
 
 export function ModernFooter({
@@ -51,7 +51,7 @@ export function ModernFooter({
 }: ModernFooterProps) {
   const tickerIntervalMs = countdownTickerIntervalMs(autoUpdateNextAt)
   const now = useNowTicker({ enabled: Boolean(autoUpdateNextAt), intervalMs: tickerIntervalMs, resetKey: autoUpdateNextAt })
-  const countdown = useMemo(() => nextUpdateLabel(autoUpdateNextAt, now), [autoUpdateNextAt, now])
+  const countdown = useMemo(() => nextRefreshLabel(autoUpdateNextAt, now), [autoUpdateNextAt, now])
 
   return (
     <>
@@ -72,11 +72,11 @@ export function ModernFooter({
               onRefreshAll()
             }}
             className="flex items-center gap-1 truncate rounded-[4px] tabular-nums outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default"
-            aria-label={refreshing ? "Updating" : `${countdown}. Refresh now`}
+            aria-label={refreshing ? "Refreshing" : `${countdown}. Refresh now`}
           >
             {refreshing ? (
               <>
-                Updating…
+                Refreshing…
                 <Loader2 className="size-3 animate-spin text-muted-foreground" aria-hidden />
               </>
             ) : (

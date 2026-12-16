@@ -118,10 +118,10 @@ export function buildDailyTokensCsv(rows: UsageDailyRow[]): string {
     commentLine(`total_tokens,${totalTokens}`),
     commentLine(`total_cost_usd,${totalCost != null ? totalCost.toFixed(4) : ""}`),
     commentLine(
-      `note,provider column matches Quota over time chart; account_key is internal (cursor, cursor:work)`,
+      `note,provider column matches Quota over time chart; account_key is the internal instance id`,
     ),
     commentLine(
-      `note,cost_usd comes from cursor_billing rows after a successful Cursor refresh`,
+      `note,cost_usd is included where a provider records cost (for example, Cursor billing rows after a successful Cursor refresh)`,
     ),
     commentLine(`libreoffice_hint,Data → Text to Columns → Separated by → Comma`),
     "",
@@ -196,7 +196,7 @@ export function buildExportSummary(
     lines.push(`Total cost USD (daily file): $${totalCost.toFixed(2)}`)
   } else if (dailyRows.some((r) => r.source === "cursor_transcripts")) {
     lines.push(
-      "Total cost USD: missing — only transcript estimates saved so far.",
+      "Total cost USD: missing — no recorded cost in the saved daily rows.",
       "Refresh Cursor in QuotaBar, then export again (billing rows use source=cursor_billing).",
     )
   }

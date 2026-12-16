@@ -254,6 +254,29 @@ actor FreebuffDesktopUsageScanner {
             if databases[path] == nil { store(path: path, record: previous) }
             return previous
         }
+        // The WAL moved, but most writes never touch accounting rows. One small in-SQLite
+        // fingerprint over the exact projection fields decides cheaply: a match reuses the
+        // derived turns under the new revision, while an edit, delete, insert, or reorder
+        // mismatches and follows the full read below. A build without `sha3_agg` (or any probe
+        // failure) also falls through, so the full read remains the error surface.
+        var probeFingerprint: String?
+        if let previous {
+            try Task.checkCancellation()
+            probeFingerprint = (try? FreebuffDesktopUsageSQL.readFingerprint(sqlite: sqlite, path: path)) ?? nil
+            if let stored = previous.sqlFingerprint, stored == probeFingerprint {
+                var record = previous
+                record.revision = source.revisions
+                if try AccountingCache.Source(path: path) == source {
+                    store(path: path, record: record)
+                    if source.hasDatabase, let accountingCacheDirectory {
+                        FreebuffDesktopTurnPersistence.write(record, path: path, directory: accountingCacheDirectory)
+                    }
+                } else {
+                    record.revision = []
+                }
+                return record
+            }
+        }
         guard let text = try FreebuffDesktopUsageSQL.readRows(sqlite: sqlite, path: path) else {
             throw FreebuffUsageError.localHistoryUnreadable
         }
@@ -264,9 +287,11 @@ actor FreebuffDesktopUsageScanner {
         if let previous, previous.projection == projection {
             record = previous
             record.revision = source.revisions
+            if let probeFingerprint { record.sqlFingerprint = probeFingerprint }
         } else {
             record = try Self.deriveTurns(from: data, parseMetrics: parseMetrics, previous: previous,
-                                          revision: source.revisions, projection: projection)
+                                          revision: source.revisions, projection: projection,
+                                          sqlFingerprint: probeFingerprint)
         }
         // A single SELECT is consistent, but it can span a commit. Use the query result for this
         // pass and do not bind it to the earlier revision if the files moved during the read.

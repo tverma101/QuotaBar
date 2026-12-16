@@ -285,10 +285,12 @@ pub fn parse_usage_csv(
     let mut rejected_row_count = 0usize;
     let mut has_future_timestamp = false;
     let mut unpriced_grok_bot_row_count = 0usize;
+    let mut header_seen = false;
     let summary = for_each_record_with_header(
         csv,
         cancel,
         |headers| {
+            header_seen = true;
             let header_set: HashSet<&str> = headers.iter().map(String::as_str).collect();
             let missing: Vec<String> = REQUIRED_COLUMNS
                 .iter()
@@ -390,6 +392,13 @@ pub fn parse_usage_csv(
 
     if !summary.is_structurally_complete {
         return Err(CursorUsageCSVError::MalformedCSV);
+    }
+    if !header_seen {
+        // No header row at all (e.g. a zero-byte response body): every required column is
+        // missing, so this is a failed download, not a complete zero-usage export.
+        return Err(CursorUsageCSVError::MissingColumns(
+            REQUIRED_COLUMNS.iter().map(|s| (*s).to_string()).collect(),
+        ));
     }
     if has_future_timestamp {
         return Err(CursorUsageCSVError::FutureTimestamp);

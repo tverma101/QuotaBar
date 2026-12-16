@@ -373,3 +373,43 @@ fn user_endpoint_403_rate_limit_is_not_reported_as_access_denied() {
         Some(MetricLine::Badge { text, .. }) if text == ACCESS_DENIED_MSG
     ));
 }
+
+#[test]
+fn org_lines_omit_when_quantities_missing() {
+    // Usage items are present but their quantity fields are absent: the rows must be
+    // omitted (unknown), not rendered as zero org credits / spend.
+    let body = serde_json::to_vec(&json!({
+        "organization": "acme",
+        "usageItems": [
+            { "product": "copilot", "unitType": "ai-credits" },
+            { "product": "actions", "unitType": "minutes", "grossQuantity": 10.0, "netAmount": 1.0 }
+        ]
+    }))
+    .unwrap();
+    assert!(
+        super::mapper::org_usage_lines(&body).is_none(),
+        "missing grossQuantity/netAmount must not claim zero org usage"
+    );
+}
+
+#[test]
+fn overage_row_omitted_when_count_missing() {
+    // Overage is permitted but the count field is absent: omit Extra Usage instead of
+    // claiming zero extra interactions.
+    let body = json!({
+        "copilot_plan": "individual",
+        "quota_snapshots": {
+            "premium_interactions": {
+                "entitlement": 300.0, "remaining": 123.0, "percent_remaining": 41.0,
+                "unlimited": false, "overage_permitted": true
+            }
+        }
+    });
+    let mapped = super::mapper::map_user_object(body.as_object().unwrap()).unwrap();
+    assert!(mapped.lines.iter().any(|l| l.label() == "Credits"));
+    assert!(
+        !mapped.lines.iter().any(|l| l.label() == "Extra Usage"),
+        "missing overage_count must not claim zero extra usage: {:?}",
+        mapped.lines
+    );
+}

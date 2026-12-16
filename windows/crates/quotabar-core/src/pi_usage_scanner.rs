@@ -4,11 +4,11 @@
 use crate::claude_usage_scanner::parse_iso_timestamp;
 use crate::log_usage_types::{
     DailyUsageRow, ModelDayUsage, TokenBreakdown, cap_log_files_by_mtime, contains_bytes, expand_tilde,
-    local_day_key_from_offset, since_local_midnight, warn_unreadable_usage_file, UsageFileCache, ScanResultCache, usage_scan_file_token, usage_scan_result_key,
+    local_day_key_from_offset, warn_unreadable_usage_file, UsageFileCache, ScanResultCache, usage_scan_file_token, usage_scan_result_key,
     USAGE_FILE_CACHE_MAX_FILES,
 };
 use crate::model_pricing::{ModelPricing, default_pricing};
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
@@ -72,36 +72,20 @@ fn sessions_directory() -> PathBuf {
 /// Daily rows for one card (`claude` / `codex`) from pi session logs since `since_compact`.
 pub fn query_daily_for_card(card_id: &str, since_compact: &str) -> Vec<DailyUsageRow> {
     let since = parse_since(since_compact);
-    scan(card_id, days_back_from_since(since), default_pricing()).unwrap_or_default()
+    scan(card_id, since, default_pricing()).unwrap_or_default()
 }
 
+/// Like Claude's, the queried date is local: honor it at its local midnight
+/// so pi rows merged into a card never widen the caller's window.
 fn parse_since(since: &str) -> DateTime<Utc> {
-    let digits: String = since.chars().filter(|c| c.is_ascii_digit()).collect();
-    if digits.len() >= 8 {
-        if let (Ok(y), Ok(m), Ok(d)) = (
-            digits[0..4].parse::<i32>(),
-            digits[4..6].parse::<u32>(),
-            digits[6..8].parse::<u32>(),
-        ) {
-            if let Some(date) = NaiveDate::from_ymd_opt(y, m, d) {
-                return date.and_hms_opt(0, 0, 0).expect("midnight").and_utc();
-            }
-        }
-    }
-    since_local_midnight(30)
+    crate::log_usage_types::since_from_compact(since, 30)
 }
 
-fn days_back_from_since(since: DateTime<Utc>) -> i32 {
-    let now = Utc::now();
-    ((now.date_naive() - since.date_naive()).num_days().max(0) + 1) as i32
-}
-
-fn scan(card_id: &str, days_back: i32, pricing: &ModelPricing) -> Option<Vec<DailyUsageRow>> {
+fn scan(card_id: &str, since: DateTime<Utc>, pricing: &ModelPricing) -> Option<Vec<DailyUsageRow>> {
     let files = jsonl_files(&sessions_directory());
     if files.is_empty() {
         return None;
     }
-    let since = since_local_midnight(days_back);
     let result_key = format!(
         "{}:{}",
         card_id,
@@ -487,6 +471,15 @@ mod tests {
     #[test]
     fn rejects_inconsistent_cache_buckets() {
         assert!(parse_line(&line("anthropic", 100, 101, None)).is_none());
+    }
+
+    #[test]
+    fn parse_since_honors_the_queried_local_date() {
+        let parsed = parse_since("20260730").with_timezone(&chrono::Local);
+        assert_eq!(parsed.format("%Y-%m-%d %H:%M").to_string(), "2026-07-30 00:00");
+        let today = chrono::Local::now().date_naive();
+        let fallback = parse_since("not-a-date").with_timezone(&chrono::Local);
+        assert_eq!(fallback.date_naive(), today - chrono::Duration::days(30));
     }
 
     #[test]

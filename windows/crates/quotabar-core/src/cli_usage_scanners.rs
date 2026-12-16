@@ -31,6 +31,7 @@ static KIMI_WIRE_CACHE: Mutex<Option<UsageFileCache<UsageEntry>>> = Mutex::new(N
 static COPILOT_SESSION_CACHE: Mutex<Option<UsageFileCache<CopilotSessionParsed>>> = Mutex::new(None);
 static COPILOT_OTEL_CACHE: Mutex<Option<UsageFileCache<CopilotOtelCandidate>>> = Mutex::new(None);
 
+static OPENCODE_SCAN_RESULT_CACHE: Mutex<Option<ScanResultCache>> = Mutex::new(None);
 static AMP_SCAN_RESULT_CACHE: Mutex<Option<ScanResultCache>> = Mutex::new(None);
 static KIMI_SCAN_RESULT_CACHE: Mutex<Option<ScanResultCache>> = Mutex::new(None);
 static COPILOT_SCAN_RESULT_CACHE: Mutex<Option<ScanResultCache>> = Mutex::new(None);
@@ -346,9 +347,9 @@ fn json_non_empty_str(v: Option<&Value>) -> Option<String> {
         .map(str::to_string)
 }
 
-fn json_positive_f64(v: Option<&Value>) -> Option<f64> {
+fn json_non_negative_f64(v: Option<&Value>) -> Option<f64> {
     let val = v?.as_f64()?;
-    if val.is_finite() && val > 0.0 {
+    if val.is_finite() && val >= 0.0 {
         Some(val)
     } else {
         None
@@ -595,28 +596,26 @@ fn opencode_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-fn find_opencode_db(dir: &Path) -> Option<PathBuf> {
-    let default_db = dir.join("opencode.db");
-    if default_db.is_file() {
-        return Some(default_db);
-    }
-    let mut candidates: Vec<PathBuf> = fs::read_dir(dir)
-        .ok()?
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.is_file()
-                && p.file_name().and_then(|n| n.to_str()).is_some_and(|name| {
-                    name.starts_with("opencode-")
-                        && name.ends_with(".db")
-                        && name["opencode-".len()..name.len() - ".db".len()]
-                            .chars()
-                            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-                })
-        })
-        .collect();
+/// Every `opencode*.db` channel store in the directory (stable `opencode.db`, preview
+/// `opencode-next.db`, ...), path-sorted for deterministic reads. All channels union:
+/// picking only the default file drops a preview/channel user's history entirely.
+fn find_opencode_dbs(dir: &Path) -> Vec<PathBuf> {
+    let mut candidates: Vec<PathBuf> = match fs::read_dir(dir) {
+        Ok(entries) => entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.is_file()
+                    && p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|name| name.starts_with("opencode") && name.ends_with(".db"))
+            })
+            .collect(),
+        Err(_) => Vec::new(),
+    };
     candidates.sort();
-    candidates.into_iter().next()
+    candidates.dedup();
+    candidates
 }
 
 fn parse_opencode_message_json(
@@ -632,7 +631,22 @@ fn parse_opencode_message_json(
     let cache = tokens_obj.get("cache").and_then(Value::as_object);
     let cache_read = cache.map(|c| json_u64(c.get("read"))).unwrap_or(0);
     let cache_write = cache.map(|c| json_u64(c.get("write"))).unwrap_or(0);
-    let tokens = build_tokens(input, output, cache_write, cache_read, reasoning, total)?;
+    // A provider-reported zero cost is a known cost, not an unknown to re-price.
+    let carried_cost = json_non_negative_f64(data.get("cost"));
+    let tokens = match build_tokens(input, output, cache_write, cache_read, reasoning, total) {
+        Some(tokens) => tokens,
+        // Positive reported spend with no token counts is still recorded spend;
+        // zero-token zero-cost rows carry nothing and stay dropped.
+        None if matches!(carried_cost, Some(cost) if cost > 0.0) => TokenBreakdown {
+            input: 0,
+            cache_write5m: 0,
+            cache_write1h: 0,
+            cache_read: 0,
+            output: 0,
+            is_fast: false,
+        },
+        None => return None,
+    };
 
     let model = json_non_empty_str(data.get("modelID"))
         .or_else(|| {
@@ -648,7 +662,6 @@ fn parse_opencode_message_json(
 
     let dedup_id = json_non_empty_str(data.get("id"))
         .or_else(|| fallback_id.map(str::to_string));
-    let carried_cost = json_positive_f64(data.get("cost"));
 
     Some(UsageEntry {
         dedup_id,
@@ -660,82 +673,227 @@ fn parse_opencode_message_json(
     })
 }
 
-fn read_opencode_db(db_path: &Path, since: DateTime<Utc>, seen_ids: &mut HashSet<String>) -> Vec<UsageEntry> {
+fn opencode_table_exists(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+        [name],
+        |row| row.get(0),
+    )
+}
+
+fn opencode_column_exists(conn: &Connection, table: &str, column: &str) -> bool {
+    // `table` is an internal literal, never user input.
+    let Ok(mut stmt) = conn.prepare(&format!("PRAGMA table_info({table})")) else {
+        return false;
+    };
+    let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(1)) else {
+        return false;
+    };
+    rows.flatten().any(|name| name == column)
+}
+
+fn sqlite_id_string(value: &rusqlite::types::Value) -> Option<String> {
+    match value {
+        rusqlite::types::Value::Text(text) => Some(text.clone()),
+        rusqlite::types::Value::Blob(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
+        rusqlite::types::Value::Integer(number) => Some(number.to_string()),
+        rusqlite::types::Value::Real(number) => Some(number.to_string()),
+        rusqlite::types::Value::Null => None,
+    }
+}
+
+fn sqlite_data_string(value: &rusqlite::types::Value) -> Option<String> {
+    match value {
+        rusqlite::types::Value::Text(text) => Some(text.clone()),
+        rusqlite::types::Value::Blob(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
+        _ => None,
+    }
+}
+
+fn sqlite_time_created(value: &rusqlite::types::Value) -> Option<DateTime<Utc>> {
+    match value {
+        rusqlite::types::Value::Integer(number) => epoch_number_to_utc(*number as f64),
+        rusqlite::types::Value::Real(number) => epoch_number_to_utc(*number),
+        rusqlite::types::Value::Text(text) => text
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .and_then(epoch_number_to_utc),
+        _ => None,
+    }
+}
+
+/// Read assistant rows from one OpenCode message table (`message` v1 or `session_message` v2;
+/// both are internal literals). Rows are deduplicated against `seen_ids` as they are read, so
+/// reading v2 first makes the newer migrated copy win over its v1 duplicate. Deterministically
+/// malformed rows (NULL/non-text `data`, invalid JSON) are skipped like invalid JSON always
+/// was; only query-step errors mark the read incomplete.
+fn read_opencode_table(
+    conn: &Connection,
+    table: &str,
+    assistant_type_column: bool,
+    db_path: &Path,
+    since: DateTime<Utc>,
+    seen_ids: &mut HashSet<String>,
+) -> (Vec<UsageEntry>, bool) {
+    let has_time_created = opencode_column_exists(conn, table, "time_created");
+
+    // Push the window down using the scale `MAX(time_created)` proves for this table.
+    // Sampling the first row is brittle: old databases can begin with legacy low-resolution
+    // rows and then append millisecond rows for years. `MAX` reflects current append-only
+    // data, and bounds every row: if the maximum is seconds-scaled, no in-window
+    // millisecond row can exist (it would exceed the maximum), and vice versa. NULL
+    // timestamps are always kept for the JSON-level date filter to judge, since a NULL
+    // column can still carry a valid in-window JSON timestamp.
+    let since_ms = since.timestamp_millis().saturating_sub(86_400_000);
+    let since_seconds = since.timestamp().saturating_sub(86_400);
+    let sample_max: Option<i64> = if has_time_created {
+        conn.query_row(
+            &format!("SELECT MAX(time_created) FROM {table} WHERE time_created IS NOT NULL"),
+            [],
+            |row| row.get::<_, Option<i64>>(0),
+        )
+        .ok()
+        .flatten()
+    } else {
+        None
+    };
+
+    let mut clauses: Vec<String> = Vec::new();
+    let mut params: Vec<i64> = Vec::new();
+    if assistant_type_column && opencode_column_exists(conn, table, "type") {
+        clauses.push("type = 'assistant'".to_string());
+    }
+    if has_time_created {
+        match sample_max {
+            Some(max) if max >= 100_000_000_000 => {
+                clauses.push(
+                    "(time_created >= ?1 OR (time_created >= ?2 AND time_created < 100000000000) OR time_created IS NULL)"
+                        .to_string(),
+                );
+                params.push(since_ms);
+                params.push(since_seconds);
+            }
+            Some(max) if max >= 1_000_000_000 => {
+                clauses.push("(time_created >= ?1 OR time_created IS NULL)".to_string());
+                params.push(since_seconds);
+            }
+            _ => {}
+        }
+    }
+
+    let time_expr = if has_time_created {
+        "time_created"
+    } else {
+        "NULL"
+    };
+    let mut sql = format!("SELECT id, data, {time_expr} FROM {table}");
+    if !clauses.is_empty() {
+        sql.push_str(" WHERE ");
+        sql.push_str(&clauses.join(" AND "));
+    }
+
+    let Ok(mut stmt) = conn.prepare(&sql) else {
+        return (Vec::new(), false);
+    };
+
+    let mut entries = Vec::new();
+    let mut complete = true;
+    let rows = stmt.query_map(rusqlite::params_from_iter(params.iter().copied()), |row| {
+        Ok((
+            row.get::<_, rusqlite::types::Value>(0)?,
+            row.get::<_, rusqlite::types::Value>(1)?,
+            row.get::<_, rusqlite::types::Value>(2)?,
+        ))
+    });
+    match rows {
+        Ok(rows) => {
+            for row in rows {
+                let (id_value, data_value, time_value) = match row {
+                    Ok(values) => values,
+                    Err(_) => {
+                        complete = false;
+                        continue;
+                    }
+                };
+                let Some(raw_data) = sqlite_data_string(&data_value) else {
+                    continue;
+                };
+                let Ok(val) = serde_json::from_str::<Value>(&raw_data) else {
+                    continue;
+                };
+                let id_string = sqlite_id_string(&id_value);
+                let Some(mut entry) = parse_opencode_message_json(
+                    &val,
+                    id_string.as_deref(),
+                    sqlite_time_created(&time_value),
+                ) else {
+                    continue;
+                };
+                entry.source_id = Some(db_path.to_string_lossy().into());
+                // The column id is the migration identity (and the legacy JSON file stem);
+                // fall back to the entry id when the column carries none.
+                let dedup_key = id_string.or_else(|| entry.dedup_id.clone());
+                if let Some(key) = dedup_key {
+                    if !seen_ids.insert(key) {
+                        continue;
+                    }
+                }
+                entries.push(entry);
+            }
+        }
+        Err(_) => complete = false,
+    }
+
+    (entries, complete)
+}
+
+/// Read in-window rows from one OpenCode database, across both message-table layouts.
+/// The returned flag is false when the database could not be opened or queried completely,
+/// so callers must not persist the resulting rows as a completed scan.
+fn read_opencode_db(
+    db_path: &Path,
+    since: DateTime<Utc>,
+    seen_ids: &mut HashSet<String>,
+) -> (Vec<UsageEntry>, bool) {
     let Ok(conn) = Connection::open_with_flags(
         db_path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     ) else {
         warn_unreadable_usage_file(db_path);
-        return Vec::new();
+        return (Vec::new(), false);
     };
     let _ = conn.busy_timeout(std::time::Duration::from_millis(500));
 
-    let has_message_table: bool = conn
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='message')",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap_or(false);
-    if !has_message_table {
-        return Vec::new();
+    let has_session_message = match opencode_table_exists(&conn, "session_message") {
+        Ok(has) => has,
+        Err(_) => return (Vec::new(), false),
+    };
+    let has_message = match opencode_table_exists(&conn, "message") {
+        Ok(has) => has,
+        Err(_) => return (Vec::new(), false),
+    };
+    if !has_session_message && !has_message {
+        return (Vec::new(), true);
     }
 
-    // Push down `time_created >= ?1` when `time_created` looks millisecond-scaled.
-    let since_ms = since.timestamp_millis().saturating_sub(86_400_000);
-    let since_seconds = since.timestamp().saturating_sub(86_400);
-    // Sampling the first row is brittle: old databases can begin with legacy low-resolution
-    // rows and then append millisecond rows for years, which disables the date predicate and
-    // re-reads/parses the whole table on every refresh. `MAX` reflects current append-only data.
-    let sample_ms: Option<i64> = conn
-        .query_row(
-            "SELECT MAX(time_created) FROM message WHERE time_created IS NOT NULL",
-            [],
-            |row| row.get(0),
-        )
-        .ok();
-    let use_pushdown = sample_ms.is_some_and(|v| v >= 100_000_000_000);
-
-    let sql = if use_pushdown {
-        "SELECT id, data FROM message WHERE time_created >= ?1 OR (time_created >= ?2 AND time_created < 100000000000)"
-    } else {
-        "SELECT id, data FROM message"
-    };
-
-    let Ok(mut stmt) = conn.prepare(sql) else {
-        return Vec::new();
-    };
-
+    // v2 first: during migration the newer copy wins (see read_opencode_table).
     let mut entries = Vec::new();
-    let mut handle_row = |id: String, raw_data: String| {
-        if let Ok(val) = serde_json::from_str::<Value>(&raw_data) {
-            if let Some(mut entry) = parse_opencode_message_json(&val, Some(&id), None) {
-                entry.source_id = Some(db_path.to_string_lossy().into());
-                if let Some(ref eid) = entry.dedup_id {
-                    seen_ids.insert(eid.clone());
-                }
-                entries.push(entry);
-            }
-        }
-    };
-
-    if use_pushdown {
-        if let Ok(rows) = stmt.query_map([since_ms, since_seconds], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        }) {
-            for r in rows.flatten() {
-                handle_row(r.0, r.1);
-            }
-        }
-    } else if let Ok(rows) = stmt.query_map([], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-    }) {
-        for r in rows.flatten() {
-            handle_row(r.0, r.1);
-        }
+    let mut complete = true;
+    if has_session_message {
+        let (mut table_entries, table_complete) =
+            read_opencode_table(&conn, "session_message", true, db_path, since, seen_ids);
+        complete &= table_complete;
+        entries.append(&mut table_entries);
+    }
+    if has_message {
+        let (mut table_entries, table_complete) =
+            read_opencode_table(&conn, "message", false, db_path, since, seen_ids);
+        complete &= table_complete;
+        entries.append(&mut table_entries);
     }
 
-    entries
+    (entries, complete)
 }
 
 fn parse_opencode_json_file(path: &Path) -> Vec<UsageEntry> {
@@ -754,23 +912,116 @@ fn parse_opencode_json_file(path: &Path) -> Vec<UsageEntry> {
     out
 }
 
+fn opencode_wal_path(db_path: &Path) -> PathBuf {
+    let mut wal = db_path.as_os_str().to_owned();
+    wal.push("-wal");
+    PathBuf::from(wal)
+}
+
+fn opencode_file_stamp(path: &Path) -> String {
+    match fs::metadata(path) {
+        Ok(meta) if meta.is_file() => {
+            usage_scan_file_token(path, meta.len(), meta.modified().unwrap_or(UNIX_EPOCH))
+        }
+        Ok(_) => format!("{}:not-a-file", path.to_string_lossy()),
+        Err(_) => format!("{}:missing", path.to_string_lossy()),
+    }
+}
+
+/// Revision token for one OpenCode database: the main file plus its WAL sidecar, where
+/// uncheckpointed rows live. Either stamp changing invalidates a cached scan.
+fn opencode_db_token(db_path: &Path) -> String {
+    format!(
+        "db:{}|wal:{}",
+        opencode_file_stamp(db_path),
+        opencode_file_stamp(&opencode_wal_path(db_path))
+    )
+}
+
+struct OpenCodeSourceDir {
+    db_paths: Vec<PathBuf>,
+    // Raw legacy JSON discovery (before DB-ID dedup and the newest-files cap), so the
+    // result key covers every file that could contribute to a scan.
+    json_files: Vec<DiscoveredFile>,
+}
+
+fn discover_opencode_sources(dirs: &[PathBuf]) -> Vec<OpenCodeSourceDir> {
+    dirs.iter()
+        .map(|dir| {
+            let mut json_files = Vec::new();
+            collect_files_with_extension(&dir.join("storage").join("message"), "json", &mut json_files);
+            OpenCodeSourceDir {
+                db_paths: find_opencode_dbs(dir),
+                json_files,
+            }
+        })
+        .collect()
+}
+
+/// Whole-scan identity for OpenCode: window and local calendar (via
+/// `usage_scan_result_key`), pricing revision, each directory's database + WAL stamps,
+/// and every in-window legacy JSON file. Sorted so directory-listing order cannot
+/// churn the key between otherwise identical scans.
+fn opencode_result_key(
+    dirs: &[PathBuf],
+    sources: &[OpenCodeSourceDir],
+    since: DateTime<Utc>,
+    pricing: &ModelPricing,
+) -> String {
+    let mut tokens = Vec::new();
+    for (dir, source) in dirs.iter().zip(sources.iter()) {
+        if source.db_paths.is_empty() {
+            tokens.push(format!("nodb:{}", dir.to_string_lossy()));
+        }
+        for db_path in &source.db_paths {
+            tokens.push(opencode_db_token(db_path));
+        }
+        for file in &source.json_files {
+            if !file_mtime_before(&file.mtime, since) {
+                tokens.push(format!(
+                    "json:{}",
+                    usage_scan_file_token(&file.path, file.size, file.mtime)
+                ));
+            }
+        }
+    }
+    tokens.sort();
+    scan_result_key(since, pricing, tokens.into_iter())
+}
+
 pub(crate) fn scan_opencode(
     dirs: &[PathBuf],
     since: DateTime<Utc>,
     pricing: &ModelPricing,
 ) -> Vec<DailyUsageRow> {
+    scan_opencode_with_cache(dirs, since, pricing, &OPENCODE_SCAN_RESULT_CACHE)
+}
+
+fn scan_opencode_with_cache(
+    dirs: &[PathBuf],
+    since: DateTime<Utc>,
+    pricing: &ModelPricing,
+    result_cache: &Mutex<Option<ScanResultCache>>,
+) -> Vec<DailyUsageRow> {
+    let sources = discover_opencode_sources(dirs);
+    let result_key = opencode_result_key(dirs, &sources, since, pricing);
+    if let Some(rows) = ScanResultCache::lookup(result_cache, &result_key) {
+        return rows;
+    }
+
     let mut entries = Vec::new();
     let mut db_seen_ids = HashSet::new();
+    let mut complete = true;
     let mut json_files = Vec::new();
 
-    for dir in dirs {
-        if let Some(db_path) = find_opencode_db(dir) {
-            entries.extend(read_opencode_db(&db_path, since, &mut db_seen_ids));
+    for source in &sources {
+        for db_path in &source.db_paths {
+            let (db_entries, db_complete) = read_opencode_db(db_path, since, &mut db_seen_ids);
+            complete &= db_complete;
+            entries.extend(db_entries);
         }
 
-        let messages_dir = dir.join("storage").join("message");
-        let mut files = Vec::new();
-        collect_files_with_extension(&messages_dir, "json", &mut files);
+        let mut files = source.json_files.clone();
         if !db_seen_ids.is_empty() {
             files.retain(|f| {
                 f.path
@@ -802,7 +1053,17 @@ pub(crate) fn scan_opencode(
     );
     drop(guard);
 
-    aggregate_entries(&entries, since, pricing)
+    let rows = aggregate_entries(&entries, since, pricing);
+    // Persist only a complete scan whose sources still match the identity captured
+    // before reading: an unreadable database or a source that changed mid-scan must
+    // be retried next time rather than memoised.
+    if complete {
+        let fresh_sources = discover_opencode_sources(dirs);
+        if opencode_result_key(dirs, &fresh_sources, since, pricing) == result_key {
+            ScanResultCache::store(result_cache, result_key, &rows);
+        }
+    }
+    rows
 }
 
 // ---------------------------------------------------------------------------
@@ -2051,6 +2312,264 @@ mod tests {
     }
 
     #[test]
+    fn opencode_unchanged_db_scan_reuses_cached_result_until_stamp_changes() {
+        use std::io::{Seek, SeekFrom, Write};
+
+        fn marker_in_fingerprint_gap(bytes: &[u8], offset: usize, len: usize) -> bool {
+            const SAMPLE: usize = 4096;
+            let size = bytes.len();
+            let offsets: Vec<usize> = if size <= SAMPLE {
+                vec![0]
+            } else {
+                vec![0, size / 4, size / 2, (size * 3) / 4, size - SAMPLE]
+            };
+            !offsets.iter().any(|&start| {
+                let end = start + SAMPLE.min(size - start);
+                offset < end && offset + len > start
+            })
+        }
+
+        let dir = temp_dir("opencode-result-cache");
+        let db_path = dir.join("opencode.db");
+        let now_ms = Utc::now().timestamp_millis();
+        let msg = serde_json::json!({
+            "id": "msg-1",
+            "modelID": "gpt-5",
+            "time": { "created": now_ms },
+            "tokens": { "input": 1000, "output": 200 }
+        })
+        .to_string();
+        let marker = b"\"input\":1000";
+
+        // Place the message row where the sampled fingerprint cannot see it (between the
+        // 4 KiB samples), so the only way the next scan can observe an in-place edit is
+        // by re-reading the database. Vary a filler table inserted first to shift pages.
+        let mut marker_offset = None;
+        for attempt in 0..48u32 {
+            for suffix in ["", "-wal", "-shm", "-journal"] {
+                let _ = fs::remove_file(format!("{}{suffix}", db_path.display()));
+            }
+            let conn = Connection::open(&db_path).expect("open sqlite");
+            let filler_len = i64::from(attempt) * 8192;
+            if filler_len > 0 {
+                conn.execute("CREATE TABLE filler (data BLOB)", []).unwrap();
+                conn.execute(
+                    "INSERT INTO filler VALUES (zeroblob(?1))",
+                    rusqlite::params![filler_len],
+                )
+                .unwrap();
+            }
+            conn.execute(
+                "CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO message (id, session_id, time_created, data) VALUES ('msg-1', 's', ?1, ?2)",
+                rusqlite::params![now_ms, msg],
+            )
+            .unwrap();
+            drop(conn);
+            let bytes = fs::read(&db_path).unwrap();
+            if let Some(pos) = bytes
+                .windows(marker.len())
+                .position(|window| window == marker)
+            {
+                if marker_in_fingerprint_gap(&bytes, pos, marker.len()) {
+                    marker_offset = Some(pos);
+                    break;
+                }
+            }
+        }
+        let marker_offset = marker_offset.expect("message row placed outside fingerprint samples");
+        let original_mtime = fs::metadata(&db_path).unwrap().modified().unwrap();
+
+        let cache = Mutex::new(None);
+        let dirs = vec![dir.clone()];
+        let since = since_local_midnight(7);
+        let pricing = default_pricing();
+        let rows = scan_opencode_with_cache(&dirs, since, &pricing, &cache);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].input_tokens, 1000);
+
+        // Same size, same mtime, same fingerprint: only a fresh database read could
+        // observe the 1000 -> 9000 edit, so a cached result must still report 1000.
+        let digit_offset = (marker_offset + b"\"input\":".len()) as u64;
+        {
+            let mut file = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&db_path)
+                .unwrap();
+            file.seek(SeekFrom::Start(digit_offset)).unwrap();
+            file.write_all(b"9").unwrap();
+            file.flush().unwrap();
+            file.set_modified(original_mtime).unwrap();
+        }
+        let rows = scan_opencode_with_cache(&dirs, since, &pricing, &cache);
+        assert_eq!(rows[0].input_tokens, 1000);
+
+        // A real stamp change (new mtime from SQLite) invalidates and is re-read.
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute(
+            "UPDATE message SET data = replace(data, '\"input\":9000', '\"input\":7000')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        {
+            let file = fs::OpenOptions::new().write(true).open(&db_path).unwrap();
+            file.set_modified(original_mtime + std::time::Duration::from_secs(10))
+                .unwrap();
+        }
+        let rows = scan_opencode_with_cache(&dirs, since, &pricing, &cache);
+        assert_eq!(rows[0].input_tokens, 7000);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn opencode_wal_growth_invalidates_cache_and_legacy_duplicate_stays_deduped() {
+        let dir = temp_dir("opencode-wal-cache");
+        let db_path = dir.join("opencode.db");
+        let now_ms = Utc::now().timestamp_millis();
+
+        let writer = Connection::open(&db_path).expect("open sqlite");
+        writer
+            .execute_batch("PRAGMA journal_mode=WAL;")
+            .expect("wal mode");
+        writer
+            .execute(
+                "CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT)",
+                [],
+            )
+            .unwrap();
+        let msg1 = serde_json::json!({
+            "id": "msg-1",
+            "modelID": "gpt-5",
+            "time": { "created": now_ms },
+            "tokens": { "input": 1000, "output": 200 }
+        })
+        .to_string();
+        writer
+            .execute(
+                "INSERT INTO message (id, session_id, time_created, data) VALUES ('msg-1', 's', ?1, ?2)",
+                rusqlite::params![now_ms, msg1.clone()],
+            )
+            .unwrap();
+
+        // Legacy storage/message copy: msg-1 duplicates the DB row, msg-2 is migrated-only.
+        let msg_dir = dir.join("storage").join("message").join("sess-1");
+        fs::create_dir_all(&msg_dir).unwrap();
+        fs::write(msg_dir.join("msg-1.json"), &msg1).unwrap();
+        let msg2 = serde_json::json!({
+            "id": "msg-2",
+            "modelID": "gpt-5",
+            "time": { "created": now_ms },
+            "tokens": { "input": 500, "output": 100 }
+        });
+        fs::write(msg_dir.join("msg-2.json"), msg2.to_string()).unwrap();
+
+        let cache = Mutex::new(None);
+        let dirs = vec![dir.clone()];
+        let since = since_local_midnight(7);
+        let pricing = default_pricing();
+        let rows = scan_opencode_with_cache(&dirs, since, &pricing, &cache);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].input_tokens, 1500);
+        assert_eq!(rows[0].output_tokens, 300);
+
+        // Unchanged sources stay memoised; a WAL-only append must invalidate via the
+        // sidecar stamp even though the main database file is untouched.
+        let rows = scan_opencode_with_cache(&dirs, since, &pricing, &cache);
+        assert_eq!(rows[0].input_tokens, 1500);
+        let token_before = opencode_db_token(&db_path);
+        let msg3 = serde_json::json!({
+            "id": "msg-3",
+            "modelID": "gpt-5",
+            "time": { "created": now_ms },
+            "tokens": { "input": 300, "output": 50 }
+        })
+        .to_string();
+        writer
+            .execute(
+                "INSERT INTO message (id, session_id, time_created, data) VALUES ('msg-3', 's', ?1, ?2)",
+                rusqlite::params![now_ms, msg3],
+            )
+            .unwrap();
+        assert_ne!(opencode_db_token(&db_path), token_before);
+
+        let rows = scan_opencode_with_cache(&dirs, since, &pricing, &cache);
+        assert_eq!(rows[0].input_tokens, 1800);
+        assert_eq!(rows[0].output_tokens, 350);
+
+        drop(writer);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn opencode_incomplete_db_scan_is_not_cached() {
+        let dir = temp_dir("opencode-incomplete-cache");
+        let db_path = dir.join("opencode.db");
+        fs::write(
+            &db_path,
+            b"this is not a sqlite database file at all, definitely corrupt",
+        )
+        .unwrap();
+        let now_ms = Utc::now().timestamp_millis();
+        let msg_dir = dir.join("storage").join("message").join("sess-1");
+        fs::create_dir_all(&msg_dir).unwrap();
+        let legacy = serde_json::json!({
+            "id": "msg-9",
+            "modelID": "gpt-5",
+            "time": { "created": now_ms },
+            "tokens": { "input": 400, "output": 40 }
+        });
+        fs::write(msg_dir.join("msg-9.json"), legacy.to_string()).unwrap();
+
+        let cache = Mutex::new(None);
+        let dirs = vec![dir.clone()];
+        let since = since_local_midnight(7);
+        let pricing = default_pricing();
+        let rows = scan_opencode_with_cache(&dirs, since, &pricing, &cache);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].input_tokens, 400);
+        assert!(
+            cache.lock().unwrap().is_none(),
+            "incomplete scan must not be memoised"
+        );
+
+        // Once the database is readable again, its rows join the next scan.
+        let valid_path = dir.join("valid.db");
+        let conn = Connection::open(&valid_path).unwrap();
+        conn.execute(
+            "CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT)",
+            [],
+        )
+        .unwrap();
+        let msg10 = serde_json::json!({
+            "id": "msg-10",
+            "modelID": "gpt-5",
+            "time": { "created": now_ms },
+            "tokens": { "input": 100, "output": 10 }
+        })
+        .to_string();
+        conn.execute(
+            "INSERT INTO message (id, session_id, time_created, data) VALUES ('msg-10', 's', ?1, ?2)",
+            rusqlite::params![now_ms, msg10],
+        )
+        .unwrap();
+        drop(conn);
+        fs::rename(&valid_path, &db_path).unwrap();
+
+        let rows = scan_opencode_with_cache(&dirs, since, &pricing, &cache);
+        assert_eq!(rows[0].input_tokens, 500);
+        assert!(cache.lock().unwrap().is_some());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn copilot_scans_usage_records_shutdown_fallback_and_dedups_otel() {
         let dir = temp_dir("copilot");
         let now = Utc::now();
@@ -2172,6 +2691,413 @@ mod tests {
         assert_eq!(rows[0].cache_creation_tokens, 30);
         assert_eq!(rows[0].total_tokens, 805);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn opencode_scans_v2_session_message_and_prefers_it_over_migrated_message() {
+        let dir = temp_dir("opencode-v2");
+        let db_path = dir.join("opencode.db");
+        let now_ms = Utc::now().timestamp_millis();
+        let conn = Connection::open(&db_path).expect("open sqlite");
+        conn.execute_batch(
+            "CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT);
+             CREATE TABLE session_message (id TEXT PRIMARY KEY, type TEXT, time_created INTEGER, data TEXT);",
+        )
+        .unwrap();
+
+        // Migrated turn present in both tables with different figures: the v2 copy wins.
+        // Its JSON carries no timestamp, so the row is dated by the time_created column.
+        let migrated_v2 = serde_json::json!({
+            "model": { "id": "gpt-5" },
+            "tokens": { "input": 2000, "output": 200 }
+        });
+        conn.execute(
+            "INSERT INTO session_message (id, type, time_created, data) VALUES ('migrated', 'assistant', ?1, ?2)",
+            rusqlite::params![now_ms, migrated_v2.to_string()],
+        )
+        .unwrap();
+        let migrated_v1 = serde_json::json!({
+            "id": "migrated",
+            "modelID": "gpt-5",
+            "time": { "created": now_ms },
+            "tokens": { "input": 1000, "output": 100 }
+        });
+        conn.execute(
+            "INSERT INTO message (id, session_id, time_created, data) VALUES ('migrated', 's', ?1, ?2)",
+            rusqlite::params![now_ms, migrated_v1.to_string()],
+        )
+        .unwrap();
+
+        // v2-only assistant turn and a user turn that must not count.
+        let v2_only = serde_json::json!({
+            "model": { "id": "gpt-5" },
+            "tokens": { "input": 300, "output": 30 }
+        });
+        conn.execute(
+            "INSERT INTO session_message (id, type, time_created, data) VALUES ('v2-only', 'assistant', ?1, ?2)",
+            rusqlite::params![now_ms, v2_only.to_string()],
+        )
+        .unwrap();
+        let user_turn = serde_json::json!({
+            "model": { "id": "gpt-5" },
+            "tokens": { "input": 9999, "output": 9999 }
+        });
+        conn.execute(
+            "INSERT INTO session_message (id, type, time_created, data) VALUES ('user-turn', 'user', ?1, ?2)",
+            rusqlite::params![now_ms, user_turn.to_string()],
+        )
+        .unwrap();
+
+        // Legacy-only turn still in the v1 table.
+        let legacy_only = serde_json::json!({
+            "id": "legacy-only",
+            "modelID": "gpt-5",
+            "time": { "created": now_ms },
+            "tokens": { "input": 400, "output": 40 }
+        });
+        conn.execute(
+            "INSERT INTO message (id, session_id, time_created, data) VALUES ('legacy-only', 's', ?1, ?2)",
+            rusqlite::params![now_ms, legacy_only.to_string()],
+        )
+        .unwrap();
+        drop(conn);
+
+        let cache = Mutex::new(None);
+        let rows = scan_opencode_with_cache(
+            &[dir.clone()],
+            since_local_midnight(7),
+            &default_pricing(),
+            &cache,
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].input_tokens, 2700);
+        assert_eq!(rows[0].output_tokens, 270);
+        assert_eq!(rows[0].total_tokens, 2970);
+
+        // A v2-only database (no legacy table at all) must still yield its rows.
+        let dir2 = temp_dir("opencode-v2-only");
+        let conn = Connection::open(dir2.join("opencode.db")).expect("open sqlite");
+        conn.execute_batch(
+            "CREATE TABLE session_message (id TEXT PRIMARY KEY, type TEXT, time_created INTEGER, data TEXT);",
+        )
+        .unwrap();
+        let total_only = serde_json::json!({
+            "model": { "id": "glm-5.2" },
+            "tokens": { "total": 500 }
+        });
+        conn.execute(
+            "INSERT INTO session_message (id, type, time_created, data) VALUES ('only', 'assistant', ?1, ?2)",
+            rusqlite::params![now_ms, total_only.to_string()],
+        )
+        .unwrap();
+        drop(conn);
+        let cache = Mutex::new(None);
+        let rows = scan_opencode_with_cache(
+            &[dir2.clone()],
+            since_local_midnight(7),
+            &default_pricing(),
+            &cache,
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].total_tokens, 500);
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
+    fn opencode_unions_every_channel_database() {
+        let dir = temp_dir("opencode-channels");
+        let now_ms = Utc::now().timestamp_millis();
+        for (file_name, id, input) in [
+            ("opencode.db", "stable-1", 100i64),
+            ("opencode-next.db", "next-1", 250i64),
+            ("other.db", "ignored-1", 9999i64),
+        ] {
+            let conn = Connection::open(dir.join(file_name)).expect("open sqlite");
+            conn.execute(
+                "CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT)",
+                [],
+            )
+            .unwrap();
+            let msg = serde_json::json!({
+                "id": id,
+                "modelID": "gpt-5",
+                "time": { "created": now_ms },
+                "tokens": { "input": input, "output": 10 }
+            });
+            conn.execute(
+                "INSERT INTO message (id, session_id, time_created, data) VALUES (?1, 's', ?2, ?3)",
+                rusqlite::params![id, now_ms, msg.to_string()],
+            )
+            .unwrap();
+            drop(conn);
+        }
+
+        let cache = Mutex::new(None);
+        let rows = scan_opencode_with_cache(
+            &[dir.clone()],
+            since_local_midnight(7),
+            &default_pricing(),
+            &cache,
+        );
+        assert_eq!(rows.len(), 1);
+        // Stable + next channels union; the unrelated database is not an OpenCode store.
+        assert_eq!(rows[0].input_tokens, 350);
+        assert_eq!(rows[0].total_tokens, 370);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn opencode_zero_cost_is_preserved_and_cost_only_rows_count() {
+        let dir = temp_dir("opencode-zero-cost");
+        let db_path = dir.join("opencode.db");
+        let now_ms = Utc::now().timestamp_millis();
+        let conn = Connection::open(&db_path).expect("open sqlite");
+        conn.execute(
+            "CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT)",
+            [],
+        )
+        .unwrap();
+        let free = serde_json::json!({
+            "id": "free-1",
+            "modelID": "claude-sonnet-4-20250514",
+            "time": { "created": now_ms },
+            "tokens": { "input": 1000, "output": 100 },
+            "cost": 0.0
+        });
+        conn.execute(
+            "INSERT INTO message (id, session_id, time_created, data) VALUES ('free-1', 's', ?1, ?2)",
+            rusqlite::params![now_ms, free.to_string()],
+        )
+        .unwrap();
+        let cost_only = serde_json::json!({
+            "id": "cost-only-1",
+            "modelID": "cost-only-model",
+            "time": { "created": now_ms },
+            "tokens": { "input": 0, "output": 0 },
+            "cost": 2.5
+        });
+        conn.execute(
+            "INSERT INTO message (id, session_id, time_created, data) VALUES ('cost-only-1', 's', ?1, ?2)",
+            rusqlite::params![now_ms, cost_only.to_string()],
+        )
+        .unwrap();
+        drop(conn);
+
+        let cache = Mutex::new(None);
+        let rows = scan_opencode_with_cache(
+            &[dir.clone()],
+            since_local_midnight(7),
+            &default_pricing(),
+            &cache,
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].total_tokens, 1100);
+        // Reported zero stays zero instead of being re-priced from the catalog.
+        let free_model = &rows[0].models["claude-sonnet-4-20250514"];
+        assert_eq!(free_model.total_cost, Some(0.0));
+        // A positive reported cost counts even when the row recorded no tokens.
+        let cost_model = &rows[0].models["cost-only-model"];
+        assert_eq!(cost_model.total_tokens, 0);
+        assert_eq!(cost_model.total_cost, Some(2.5));
+        assert_eq!(rows[0].total_cost, Some(2.5));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn opencode_malformed_rows_do_not_lose_valid_rows_or_block_result_cache() {
+        let dir = temp_dir("opencode-malformed");
+        let db_path = dir.join("opencode.db");
+        let now_ms = Utc::now().timestamp_millis();
+        let conn = Connection::open(&db_path).expect("open sqlite");
+        conn.execute(
+            "CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT)",
+            [],
+        )
+        .unwrap();
+        let good = serde_json::json!({
+            "id": "good",
+            "modelID": "gpt-5",
+            "time": { "created": now_ms },
+            "tokens": { "input": 700, "output": 70 }
+        });
+        conn.execute(
+            "INSERT INTO message (id, session_id, time_created, data) VALUES ('good', 's', ?1, ?2)",
+            rusqlite::params![now_ms, good.to_string()],
+        )
+        .unwrap();
+        // NULL time_created but a valid JSON timestamp: still an in-window row.
+        let null_ts = serde_json::json!({
+            "id": "null-ts",
+            "modelID": "gpt-5",
+            "time": { "created": now_ms },
+            "tokens": { "input": 300, "output": 30 }
+        });
+        conn.execute(
+            "INSERT INTO message (id, session_id, time_created, data) VALUES ('null-ts', 's', NULL, ?1)",
+            rusqlite::params![null_ts.to_string()],
+        )
+        .unwrap();
+        // NULL id column with a valid JSON body: the JSON id still dedups it.
+        let null_id = serde_json::json!({
+            "id": "null-col-id",
+            "modelID": "gpt-5",
+            "time": { "created": now_ms },
+            "tokens": { "input": 50, "output": 5 }
+        });
+        conn.execute(
+            "INSERT INTO message (id, session_id, time_created, data) VALUES (NULL, 's', ?1, ?2)",
+            rusqlite::params![now_ms, null_id.to_string()],
+        )
+        .unwrap();
+        // Malformed rows are skipped deterministically, like invalid JSON already was.
+        conn.execute(
+            "INSERT INTO message (id, session_id, time_created, data) VALUES ('null-data', 's', ?1, NULL)",
+            rusqlite::params![now_ms],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO message (id, session_id, time_created, data) VALUES ('bad-json', 's', ?1, 'not json{')",
+            rusqlite::params![now_ms],
+        )
+        .unwrap();
+        drop(conn);
+
+        let cache = Mutex::new(None);
+        let rows = scan_opencode_with_cache(
+            &[dir.clone()],
+            since_local_midnight(7),
+            &default_pricing(),
+            &cache,
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].input_tokens, 1050);
+        assert_eq!(rows[0].output_tokens, 105);
+        assert!(
+            cache.lock().unwrap().is_some(),
+            "deterministically malformed rows must not permanently block result caching"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn opencode_seconds_scale_db_counts_recent_rows_once() {
+        let dir = temp_dir("opencode-seconds-scale");
+        let db_path = dir.join("opencode.db");
+        let now_seconds = Utc::now().timestamp();
+        let conn = Connection::open(&db_path).expect("open sqlite");
+        conn.execute(
+            "CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT)",
+            [],
+        )
+        .unwrap();
+        for index in 0..250 {
+            let old_seconds = 1_600_000_000 + index;
+            let msg = serde_json::json!({
+                "id": format!("old-{index}"),
+                "modelID": "gpt-5",
+                "time": { "created": old_seconds },
+                "tokens": { "input": 10, "output": 2 }
+            });
+            conn.execute(
+                "INSERT INTO message (id, session_id, time_created, data) VALUES (?1, 's', ?2, ?3)",
+                rusqlite::params![format!("old-{index}"), old_seconds, msg.to_string()],
+            )
+            .unwrap();
+        }
+        for index in 0..3 {
+            let msg = serde_json::json!({
+                "id": format!("new-{index}"),
+                "modelID": "gpt-5",
+                "time": { "created": now_seconds },
+                "tokens": { "input": 10, "output": 2 }
+            });
+            conn.execute(
+                "INSERT INTO message (id, session_id, time_created, data) VALUES (?1, 's', ?2, ?3)",
+                rusqlite::params![format!("new-{index}"), now_seconds, msg.to_string()],
+            )
+            .unwrap();
+        }
+        drop(conn);
+
+        let cache = Mutex::new(None);
+        let rows = scan_opencode_with_cache(
+            &[dir.clone()],
+            since_local_midnight(7),
+            &default_pricing(),
+            &cache,
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].input_tokens, 30);
+        assert_eq!(rows[0].output_tokens, 6);
+        assert_eq!(rows[0].total_tokens, 36);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[ignore = "local performance measurement only"]
+    fn opencode_seconds_scale_db_benchmark() {
+        let dir = temp_dir("opencode-seconds-bench");
+        let db_path = dir.join("opencode.db");
+        let now_seconds = Utc::now().timestamp();
+        let mut conn = Connection::open(&db_path).expect("open sqlite");
+        conn.execute(
+            "CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT)",
+            [],
+        )
+        .unwrap();
+        {
+            let tx = conn.transaction().unwrap();
+            for index in 0..60_000 {
+                let old_seconds = 1_600_000_000 + index;
+                let msg = serde_json::json!({
+                    "id": format!("old-{index}"),
+                    "modelID": "gpt-5",
+                    "time": { "created": old_seconds },
+                    "tokens": { "input": 10, "output": 2, "reasoning": 1, "cache": { "read": 3, "write": 4 } }
+                });
+                tx.execute(
+                    "INSERT INTO message (id, session_id, time_created, data) VALUES (?1, 's', ?2, ?3)",
+                    rusqlite::params![format!("old-{index}"), old_seconds, msg.to_string()],
+                )
+                .unwrap();
+            }
+            for index in 0..10 {
+                let msg = serde_json::json!({
+                    "id": format!("new-{index}"),
+                    "modelID": "gpt-5",
+                    "time": { "created": now_seconds },
+                    "tokens": { "input": 10, "output": 2 }
+                });
+                tx.execute(
+                    "INSERT INTO message (id, session_id, time_created, data) VALUES (?1, 's', ?2, ?3)",
+                    rusqlite::params![format!("new-{index}"), now_seconds, msg.to_string()],
+                )
+                .unwrap();
+            }
+            tx.commit().unwrap();
+        }
+        drop(conn);
+
+        let cache = Mutex::new(None);
+        let pricing = default_pricing();
+        let start = std::time::Instant::now();
+        let rows = scan_opencode_with_cache(
+            &[dir.clone()],
+            since_local_midnight(7),
+            &pricing,
+            &cache,
+        );
+        let elapsed = start.elapsed();
+        let total: i32 = rows.iter().map(|row| row.total_tokens).sum();
+        println!("opencode seconds-scale cold scan over 60010 rows: {elapsed:?} total_tokens={total}");
+        assert_eq!(total, 120);
         let _ = fs::remove_dir_all(&dir);
     }
 }

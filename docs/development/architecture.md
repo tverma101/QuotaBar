@@ -60,6 +60,8 @@ way and doesn't need to know provider-specific details. To add one, see
 The engine reuses incremental checkpoints for local accounting. Large folds can run in an isolated
 worker process, while the parent owns publication of the resulting provider snapshot. See the
 [Rust engine documentation](rust-core.md) for the ABI, host callbacks, and supported scan paths.
+The [scanner performance design](scanner-performance.md) defines how to measure and reduce the work
+in those paths while preserving accounting accuracy.
 
 The launch refresh serializes provider starts once, then returns to concurrent refreshes for the normal
 cadence. This preserves stale-while-revalidate display while preventing a large multi-account local

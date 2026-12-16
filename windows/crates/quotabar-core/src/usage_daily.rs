@@ -108,6 +108,8 @@ pub fn ingest_json(app_data_dir: &Path, instance_id: &str, payload_json: &str) -
         let Some(day_key) = normalize_day_key(&entry.date) else {
             continue;
         };
+        // Cursor emits transcript estimates before it tries the billing export.
+        // Keep a billed day intact if the export fails and only the estimate arrives.
         conn.execute(
             r"INSERT INTO usage_daily (
                 instance_id, day_key, display_name, total_tokens, input_tokens,
@@ -120,7 +122,9 @@ pub fn ingest_json(app_data_dir: &Path, instance_id: &str, payload_json: &str) -
                 output_tokens = excluded.output_tokens,
                 cost_usd = excluded.cost_usd,
                 source = excluded.source,
-                ingested_at_ms = excluded.ingested_at_ms",
+                ingested_at_ms = excluded.ingested_at_ms
+            WHERE usage_daily.source != 'cursor_billing'
+               OR excluded.source != 'cursor_transcripts'",
             params![
                 instance_id,
                 day_key,
@@ -272,5 +276,30 @@ mod tests {
         assert_eq!(rows2.len(), 2);
         let updated = rows2.iter().find(|r| r.day_key == "2026-05-01").expect("updated");
         assert_eq!(updated.total_tokens, Some(150));
+    }
+
+    #[test]
+    fn cursor_transcript_estimate_cannot_replace_a_billed_day() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_settings(dir.path(), true);
+        let transcripts = r#"{"source":"cursor_transcripts","daily":[{"date":"2026-05-01","totalTokens":300}]}"#;
+        let billing = r#"{"source":"cursor_billing","daily":[{"date":"2026-05-01","totalTokens":1000,"inputTokens":600,"outputTokens":400,"costUsd":2.5}]}"#;
+        ingest_json(dir.path(), "cursor", transcripts).unwrap();
+        ingest_json(dir.path(), "cursor", billing).unwrap();
+        ingest_json(dir.path(), "cursor", transcripts).unwrap();
+
+        let rows = list_recent(dir.path(), 10, Some("cursor")).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].total_tokens, Some(1000));
+        assert_eq!(rows[0].input_tokens, Some(600));
+        assert_eq!(rows[0].output_tokens, Some(400));
+        assert_eq!(rows[0].cost_usd, Some(2.5));
+        assert_eq!(rows[0].source, "cursor_billing");
+
+        let corrected = r#"{"source":"cursor_billing","daily":[{"date":"2026-05-01","totalTokens":900,"inputTokens":500,"outputTokens":400,"costUsd":2.0}]}"#;
+        ingest_json(dir.path(), "cursor", corrected).unwrap();
+        let rows = list_recent(dir.path(), 10, Some("cursor")).unwrap();
+        assert_eq!(rows[0].total_tokens, Some(900));
+        assert_eq!(rows[0].cost_usd, Some(2.0));
     }
 }

@@ -73,7 +73,17 @@ export function useProbeState({ onProbeResult }: UseProbeStateArgs) {
 
   /** Clears loading for ids still loading after `probe:batch-complete` (e.g. missed events during listener churn). */
   const finalizeStaleProbeLoading = useCallback((ids: string[]) => {
-    setPluginStates((prev) => {
+    // A manual refresh finalized here will never deliver a result to clear
+    // its marker; leaving it would block every later retry/refresh-all.
+    // Go through updatePluginStates like the other mutators so the ref --
+    // read by isPluginLoading and the next result in the same tick -- stays
+    // in step, instead of losing this update behind a stale-ref overwrite.
+    for (const id of ids) {
+      if (pluginStatesRef.current[id]?.loading) {
+        manualRefreshIdsRef.current.delete(id)
+      }
+    }
+    updatePluginStates((prev) => {
       let changed = false
       const next = { ...prev }
       for (const id of ids) {
@@ -89,7 +99,7 @@ export function useProbeState({ onProbeResult }: UseProbeStateArgs) {
       }
       return changed ? next : prev
     })
-  }, [])
+  }, [updatePluginStates])
 
   const handleProbeResult = useCallback(
     (output: PluginOutput) => {

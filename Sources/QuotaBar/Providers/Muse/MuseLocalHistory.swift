@@ -97,6 +97,28 @@ struct MuseLocalHistory: Sendable {
         persistence: JSONLScanCachePersistence(namespace: "muse-native", schemaVersion: 3)
     )
 
+    /// Files at or above this size always keep a durable append checkpoint. Smaller files are
+    /// promoted only while hot (see `hotTailPaths`), so a one-off parse of a finished session
+    /// never pays for a checkpoint that no later append will read.
+    private static let durableTailThreshold: UInt64 = 8 * 1_024 * 1_024
+    private static let hotTailThreshold = 1_024 * 1_024
+    private static let hotTailRecency: TimeInterval = 3_600
+    private static let hotTailLimit = 8
+
+    /// Sub-threshold files modified within the last hour, most recent first. An active session
+    /// crosses 1 MiB mid-run and then appends for hours, so each refresh would otherwise re-read
+    /// the whole 1-8 MiB prefix. Capping the set bounds checkpoint writes per scan; the shared
+    /// 16-slot tail cache bounds them on disk across one-shot workers.
+    private static func hotTailPaths(in files: [JSONLScanning.DiscoveredFile], now: Date) -> Set<String> {
+        let cutoff = now.addingTimeInterval(-hotTailRecency)
+        let candidates = files.filter {
+            $0.mtime >= cutoff && $0.size >= hotTailThreshold && $0.size < Int(durableTailThreshold)
+        }.sorted { lhs, rhs in
+            lhs.mtime != rhs.mtime ? lhs.mtime > rhs.mtime : lhs.path < rhs.path
+        }
+        return Set(candidates.prefix(hotTailLimit).map(\.path))
+    }
+
     static func flushPersistentCacheWrites() async { await scanner.flushPendingWrites() }
 
     static func bridgeRoot(environment: any EnvironmentReading) -> URL? {
@@ -187,13 +209,13 @@ struct MuseLocalHistory: Sendable {
             return nil
         }
         let nativeRoots = [nativeRoot]
-        guard let native = await receipts(under: nativeRoots, excluding: bridge, since: since) else { return nil }
+        guard let native = await receipts(under: nativeRoots, excluding: bridge, since: since, now: now) else { return nil }
         let inWindow = native.filter { $0.timestamp >= since && $0.timestamp <= maximum }
         let baselineRoots: [URL]
         var rows: [Receipt]
         if inWindow.isEmpty {
             baselineRoots = t3Roots()
-            guard let fallback = await receipts(under: baselineRoots, excluding: bridge, since: since) else { return nil }
+            guard let fallback = await receipts(under: baselineRoots, excluding: bridge, since: since, now: now) else { return nil }
             rows = fallback.filter { $0.timestamp >= since && $0.timestamp <= maximum }
         } else {
             baselineRoots = nativeRoots
@@ -202,7 +224,7 @@ struct MuseLocalHistory: Sendable {
         let extraRoots = additional.filter { root in
             !baselineRoots.contains { Self.contains($0.path, root.path) }
         }
-        guard let extras = await receipts(under: extraRoots, excluding: bridge, since: since) else { return nil }
+        guard let extras = await receipts(under: extraRoots, excluding: bridge, since: since, now: now) else { return nil }
         rows.append(contentsOf: extras.filter { $0.timestamp >= since && $0.timestamp <= maximum })
         var counted = Set<Receipt.ID>()
         var days = DayLookup(calendar: .current)
@@ -243,7 +265,7 @@ struct MuseLocalHistory: Sendable {
         return result.build()
     }
 
-    private func receipts(under roots: [URL], excluding bridge: URL?, since: Date) async -> [Receipt]? {
+    private func receipts(under roots: [URL], excluding bridge: URL?, since: Date, now: Date) async -> [Receipt]? {
         let allowedRoots = Set(roots.filter { root in bridge.map { !Self.contains($0.path, root.path) } ?? true })
             .sorted { $0.path < $1.path }
         guard let found = MuseUsageScanner.usageFilesIfComplete(
@@ -261,9 +283,12 @@ struct MuseLocalHistory: Sendable {
         // checkpoints so rechecking an idle native directory cannot evict the fallback's history.
         let cacheIdentity = (allowedRoots.map(\.absoluteString).sorted() + [bridge?.absoluteString ?? ""])
             .joined(separator: "\n")
+        let hotPaths = Self.hotTailPaths(in: files, now: now)
         let complete = await Self.scanner.foldItems(
             from: files, since: since, cacheIdentity: cacheIdentity,
-            parseFile: { [tailCacheDirectory] in Self.read($0, tailCacheDirectory: tailCacheDirectory) },
+            parseFile: { [tailCacheDirectory] in
+                Self.read($0, tailCacheDirectory: tailCacheDirectory, hotPaths: hotPaths)
+            },
             visit: { row in rows.withLock { $0.append(row) } },
             toleratesGatewayAppends: true
         )
@@ -276,11 +301,13 @@ struct MuseLocalHistory: Sendable {
         path == root || path.hasPrefix(root == "/" ? "/" : root + "/")
     }
 
-    private static func read(_ url: URL, tailCacheDirectory: URL) -> [Receipt]? {
+    private static func read(_ url: URL, tailCacheDirectory: URL, hotPaths: Set<String>) -> [Receipt]? {
         guard let stamp = AppendOnlyFileProbe.stamp(at: url) else { return nil }
         // Small changed files are cheap to re-read. Use a fixed number of disk slots for large
-        // ones so short-lived workers can resume active logs without accumulating stale files.
-        let cache = stamp.revision.size >= 8 * 1_024 * 1_024 ? tailCache(for: url, in: tailCacheDirectory) : nil
+        // ones and for hot sub-threshold ones so short-lived workers can resume active logs
+        // without accumulating stale files.
+        let cache = stamp.revision.size >= durableTailThreshold || hotPaths.contains(url.path)
+            ? tailCache(for: url, in: tailCacheDirectory) : nil
         let anchor = cache == nil ? nil : AppendOnlyFileProbe.anchor(at: url, endingAt: stamp.revision.size)
         let checkpoint = cache?.read().flatMap { saved -> TailCheckpoint? in
             let prior = saved.stamp.revision

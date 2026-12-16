@@ -22,7 +22,7 @@ struct UsageSettingsSection: View {
             SettingsRow("Always Show Pacing") {
                 Toggle("Always Show Pacing", isOn: $store.alwaysShowPacing)
                     .settingsSwitchStyle()
-                    .hoverTooltip("Show how you're pacing on every metric, not just ones near their limit")
+                    .hoverTooltip("Show how you're pacing on every metric with a reset window, not just ones near their limit")
             }
             SettingsDivider()
             // The dashboard's cross-provider Total Spend card; at least one enabled spend-capable
@@ -31,7 +31,7 @@ struct UsageSettingsSection: View {
             periodRow("First Period", selection: $store.spendPeriods.first)
             periodRow("Middle Period", selection: $store.spendPeriods.middle)
             periodRow("Last Period", selection: $store.spendPeriods.last)
-            SettingsCaption("Total Spend shows these three periods. Multi-day periods include today. Totals use available history.")
+            SettingsCaption("When on, Total Spend shows these three periods. Multi-day periods include today. Totals use available history.")
         }
     }
 

@@ -177,6 +177,8 @@ pub struct IncrementalScanner<P: LineParser> {
     pub(super) partition: String,
     pub(super) store: Option<&'static ScanStore>,
     state: Mutex<Partition<P>>,
+    #[cfg(test)]
+    decoded_rows: AtomicUsize,
 }
 
 struct Partition<P: LineParser> {
@@ -203,6 +205,8 @@ impl<P: LineParser> IncrementalScanner<P> {
                 files: HashMap::new(),
                 last_stats: ScanStats::default(),
             }),
+            #[cfg(test)]
+            decoded_rows: AtomicUsize::new(0),
         }
     }
 
@@ -215,6 +219,38 @@ impl<P: LineParser> IncrementalScanner<P> {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .last_stats
+    }
+
+    /// The revision of every checkpointed file in this partition, for proving a persisted fold
+    /// without decoding any checkpoint rows. Loaded checkpoints answer from memory; a fresh
+    /// scanner reads only the revision columns of the store. `None` when neither can prove them
+    /// (a memory-only scanner before its first scan).
+    pub fn checkpoint_revisions(&self) -> Option<HashMap<PathBuf, Revision>> {
+        {
+            let partition = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if partition.loaded {
+                return Some(
+                    partition
+                        .files
+                        .iter()
+                        .map(|(path, cached)| (path.clone(), cached.revision))
+                        .collect(),
+                );
+            }
+        }
+        let store = self.store?;
+        Some(
+            store
+                .load_partition_revisions(&self.partition, P::LAYOUT)
+                .into_iter()
+                .map(|(path, revision)| (PathBuf::from(path), revision))
+                .collect(),
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn decoded_rows_for_test(&self) -> usize {
+        self.decoded_rows.load(Ordering::Relaxed)
     }
 
     /// Parse what changed among `files` and return every in-window file's rows, in input order.
@@ -636,6 +672,8 @@ impl<P: LineParser> IncrementalScanner<P> {
             })();
             match decoded {
                 Some(cached) => {
+                    #[cfg(test)]
+                    self.decoded_rows.fetch_add(1, Ordering::Relaxed);
                     files.insert(PathBuf::from(row.path), cached);
                 }
                 None => corrupt += 1,

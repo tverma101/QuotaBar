@@ -101,7 +101,19 @@ final class VMBoxUsageHistory {
 
     private func retainedResult(identityKeys: [String: String], providerIDs: Set<String>, now: Date) -> Result {
         var result = Result()
-        for cached in cache.values.sorted(by: { $0.document.deviceID < $1.document.deviceID }) {
+        // Choose the newest whole receipt per device before projecting it onto
+        // local accounts/providers. Projecting first would drop a valid newer
+        // receipt whose account does not match here and resurrect stale totals
+        // from an older matching receipt for the same device.
+        var newestByDevice: [String: Cached] = [:]
+        for cached in cache.values {
+            if let existing = newestByDevice[cached.document.deviceID],
+               existing.document.updatedAt >= cached.document.updatedAt {
+                continue
+            }
+            newestByDevice[cached.document.deviceID] = cached
+        }
+        for cached in newestByDevice.values.sorted(by: { $0.document.deviceID < $1.document.deviceID }) {
             var document = cached.document
             document.providers = [:]
             document.identities = nil
@@ -141,7 +153,6 @@ final class VMBoxUsageHistory {
             }
             if !document.providers.isEmpty { result.documents.append(document) }
         }
-        result.documents = UsageHistoryDocument.newestByDevice(result.documents)
         return result
     }
 }

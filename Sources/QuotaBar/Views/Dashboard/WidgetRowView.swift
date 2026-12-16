@@ -242,30 +242,66 @@ struct WidgetRowView: View {
     }
 
     /// Quiet line under the meter: the pace warning, then secondary detail (or the Freebuff sessions
-    /// badge) on the left, the reset/limit context on the right.
+    /// badge) on the left, the reset/limit context on the right. The sessions-badge footer stacks
+    /// the reset onto a second line when warning + badge + reset don't fit one line (see
+    /// `boundedFooterRow`), rather than truncating the badge and the reset together.
     private func hasBoundedFooter(_ state: WidgetData.MeterState) -> Bool {
         hasWarning(state) || data.boundedDetail != nil || !activeSessions.isEmpty
             || data.boundedTrailingText() != nil
     }
 
+    @ViewBuilder
     private func boundedFooterRow(_ state: WidgetData.MeterState) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            warning(state)
-            // Secondary figure (a percent meter's local dollar context, e.g. "$1.08 of $12"). The row's
-            // payload stays the reading; this is context. `boundedDetail` never reaches the tray.
-            if let detail = data.boundedDetail {
-                Text(detail)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .layoutPriority(0)
-            } else if !activeSessions.isEmpty {
-                activeSessionsBadge
+        if data.boundedDetail == nil, !activeSessions.isEmpty, data.boundedTrailingText() != nil {
+            // Only the Freebuff Daily Hours row carries the sessions badge, and its footer can
+            // overflow the ~255pt line inside the 320pt panel: a pace warning ("Limit reached",
+            // "Limit in …", "~3% spare" — all fixed-size) plus the badge plus an absolute reset
+            // label ("Resets tomorrow at 11:59 PM") needs ~340pt, so the flexible badge and
+            // reset texts truncated together. Keep the one line when it fits; when it doesn't,
+            // stack the reset under the warning/badge at full size instead of squeezing either.
+            // The badge and reset are fixed-size in the one-line candidate so `ViewThatFits`
+            // measures the true one-line width, not an already-truncated squeeze. Copy and
+            // reading order (warning, badge, reset) are identical in both layouts.
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    warning(state)
+                    activeSessionsBadge
+                        .fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 8)
+                    trailingContext
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                VStack(alignment: .leading, spacing: density.rowInnerSpacing) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        warning(state)
+                        activeSessionsBadge
+                    }
+                    trailingContext
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
             }
-            Spacer(minLength: 8)
-            trailingContext
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .font(footerFont)
+            .lineLimit(1)
+        } else {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                warning(state)
+                // Secondary figure (a percent meter's local dollar context, e.g. "$1.08 of $12"). The row's
+                // payload stays the reading; this is context. `boundedDetail` never reaches the tray.
+                if let detail = data.boundedDetail {
+                    Text(detail)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .layoutPriority(0)
+                } else if !activeSessions.isEmpty {
+                    activeSessionsBadge
+                }
+                Spacer(minLength: 8)
+                trailingContext
+            }
+            .font(footerFont)
+            .lineLimit(1)
         }
-        .font(footerFont)
-        .lineLimit(1)
     }
 
     private var activeSessions: [FreebuffActiveSession] {
@@ -359,6 +395,8 @@ struct WidgetRowView: View {
                 .focusEffectDisabled()
                 .hoverTooltip { data.meterStyleTooltip }
                 .accessibilityLabel(data.headline)
+                // The flip's result otherwise exists only in that hover tooltip.
+                .accessibilityHint(data.meterStyleTooltip.map { "Show \($0)" } ?? "Toggle between used and left")
         } else {
             reading
                 .accessibilityElement(children: .combine)
@@ -378,6 +416,8 @@ struct WidgetRowView: View {
                 .buttonStyle(.plain)
                 .focusEffectDisabled()
                 .hoverTooltip { data.resetTooltip() }
+                // The opposite format otherwise exists only in that hover tooltip.
+                .accessibilityHint(data.resetTooltip().map { "Show \($0)" } ?? "")
             } else {
                 Text(text).foregroundStyle(.secondary)
                     .hoverTooltip { data.resetTooltip() }

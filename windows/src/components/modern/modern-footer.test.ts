@@ -1,16 +1,16 @@
 import { describe, expect, it } from "vitest"
-import { nextUpdateLabel } from "@/components/modern/modern-footer"
+import { nextRefreshLabel } from "@/components/modern/modern-footer"
 
-describe("nextUpdateLabel", () => {
+describe("nextRefreshLabel", () => {
   it.each([
-    [null, "Auto Update Paused"],
-    [-2000, "Next update in 0s"],
-    [1, "Next update in 1s"],
-    [59000, "Next update in 59s"],
-    [60000, "Next update in 1m"],
-    [60001, "Next update in 2m"],
+    [null, "Paused"],
+    [-2000, "Next refresh in 0s"],
+    [1, "Next refresh in 1s"],
+    [59000, "Next refresh in 59s"],
+    [60000, "Next refresh in 1m"],
+    [60001, "Next refresh in 2m"],
   ] as const)("formats a countdown offset of %s", (offset, expected) => {
     const now = 100_000
-    expect(nextUpdateLabel(offset === null ? null : now + offset, now)).toBe(expected)
+    expect(nextRefreshLabel(offset === null ? null : now + offset, now)).toBe(expected)
   })
 })

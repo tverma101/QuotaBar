@@ -11,7 +11,14 @@ final class FreebuffDesktopUsageScannerTests: XCTestCase {
             calls += 1
             XCTAssertTrue(sql.contains("m.role = 'assistant'"))
             XCTAssertFalse(sql.contains("parts_json"), "never read transcript content for accounting")
-            return String(decoding: try JSONSerialization.data(withJSONObject: rowsByPath[path] ?? rows, options: .sortedKeys), as: UTF8.self)
+            let projected = try JSONSerialization.data(withJSONObject: rowsByPath[path] ?? rows, options: .sortedKeys)
+            if sql.contains("sha3_agg(") {
+                // Stand in for the in-SQLite fingerprint: a deterministic digest of the rows this
+                // mock would project, so the probe matches exactly when they are unchanged.
+                let digest = projected.reduce(UInt64(1469598103934665603)) { ($0 ^ UInt64($1)) &* 1099511628211 }
+                return "mockfp:\(digest):\(projected.count)"
+            }
+            return String(decoding: projected, as: UTF8.self)
         }
         func execute(path: String, sql: String) throws { XCTFail("history reads must never write") }
     }
@@ -316,7 +323,7 @@ final class FreebuffDesktopUsageScannerTests: XCTestCase {
                                         "metrics": #"{"usage":{"inputTokens":200,"outputTokens":50,"totalTokens":250}}"#]]
         try Data("newly committed rows".utf8).write(to: URL(fileURLWithPath: first.path + "-wal"))
         let result = try await scanner.scan(now: now)
-        XCTAssertEqual(sqlite.calls, 3, "a single active project must not reread every other database")
+        XCTAssertEqual(sqlite.calls, 4, "a fingerprint probe plus one reread of the single active project; no other database is touched")
         XCTAssertEqual(result?.usage.series.daily.first?.totalTokens, 400,
                        "an updated cumulative turn replaces its earlier value instead of adding it again")
     }
@@ -344,14 +351,14 @@ final class FreebuffDesktopUsageScannerTests: XCTestCase {
         try Data("title edit".utf8).write(to: wal)
         let moved = try await makeScanner().scan(now: now.addingTimeInterval(1))
         XCTAssertEqual(moved, initial)
-        XCTAssertEqual(sqlite.calls, 3, "only the changed database should be queried")
+        XCTAssertEqual(sqlite.calls, 4, "the changed database is probed and reread once; the unchanged one is not queried")
         XCTAssertEqual(try Data(contentsOf: unusedTurnFile), Data("invalid cache".utf8))
 
         sqlite.rowsByPath[active.path] = [try row("turn:1"), try row("turn:3")]
         try Data("usage added".utf8).write(to: wal)
         let changed = try await makeScanner().scan(now: now.addingTimeInterval(2))
         XCTAssertEqual(changed?.usage.series.daily.first?.totalTokens, 450)
-        XCTAssertEqual(sqlite.calls, 5, "a changed projection must rebuild totals using both projects")
+        XCTAssertEqual(sqlite.calls, 7, "a changed projection must rebuild totals using both projects (the inactive project's corrupted turn cache forces its one reread)")
     }
 
     private final class SessionChatsSQLite: SQLiteAccessing, @unchecked Sendable {

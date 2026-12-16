@@ -165,6 +165,20 @@ fn default_zero_cost_active_session_and_mapper_breakdown_fold_rules() {
         assert_eq!(values.len(), 1);
         assert_eq!(values[0].is_partial, Some(true));
     }
+    // The still-running session marks today partial, so the Hermes mapper keeps naming
+    // that cause instead of the generic incomplete-days wording.
+    let trend_note = snap
+        .lines
+        .iter()
+        .find_map(|l| match l {
+            MetricLine::Chart { label, note, .. } if label == "Usage Trend" => note.clone(),
+            _ => None,
+        })
+        .expect("active-session usage must publish a trend");
+    assert_eq!(
+        trend_note,
+        "From your Hermes state database · days with an active Hermes session are partial until it ends"
+    );
 
     // Mapper top-3 + material unpriced model rule
     let models = vec![

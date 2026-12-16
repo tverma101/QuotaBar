@@ -2043,7 +2043,7 @@ describe("claude plugin", () => {
       expect(ctx.host.claudeLogs.queryDaily).toHaveBeenCalledTimes(2)
     })
 
-    it("queries ccusage with a 31-day inclusive since window", async () => {
+    it("queries ccusage with a 30-day inclusive since window", async () => {
       vi.useFakeTimers()
       vi.setSystemTime(new Date("2026-02-20T16:00:00.000Z"))
       try {
@@ -2054,7 +2054,7 @@ describe("claude plugin", () => {
 
         const firstCall = ctx.host.claudeLogs.queryDaily.mock.calls[0][0]
         const since = new Date()
-        since.setDate(since.getDate() - 30)
+        since.setDate(since.getDate() - 29)
         expect(firstCall.since).toBe(localCompactDayKey(since))
       } finally {
         vi.useRealTimers()

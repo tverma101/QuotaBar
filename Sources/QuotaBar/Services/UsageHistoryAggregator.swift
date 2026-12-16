@@ -368,8 +368,13 @@ enum UsageHistorySnapshotRenderer {
             now: now,
             note: sourceNote,
             partialDays: history.partialDays ?? [],
+            // Antigravity and Hermes histories keep their proven partial-day cause; every other
+            // provider falls back to the mapper's generic incomplete-days wording.
             partialNote: result.providerID == "antigravity"
-                ? "incomplete Antigravity history is shown as a lower bound" : nil
+                ? "incomplete Antigravity history is shown as a lower bound"
+                : result.providerID == "hermes"
+                    ? "days with an active Hermes session are partial until it ends"
+                    : nil
         )
         return result
     }

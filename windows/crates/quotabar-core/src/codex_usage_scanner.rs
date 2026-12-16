@@ -4,12 +4,13 @@ use crate::claude_usage_scanner;
 use crate::codex_pricing::{self, CodexCostInput};
 use crate::log_usage_types::{
     DailyUsageRow, LogScanStatus, ModelDayUsage, cap_log_files_by_mtime,
-    expand_tilde, host_query_response, local_day_key_from_offset, merge_daily_rows,
-    since_local_midnight, warn_unreadable_usage_file, UsageFileCache, USAGE_FILE_CACHE_MAX_FILES,
-    ScanResultCache, contains_bytes, usage_scan_file_token, usage_scan_result_key,
+    expand_tilde, for_each_line, host_query_response, local_day_key_from_offset, merge_daily_rows,
+    since_from_compact, warn_unreadable_usage_file, UsageFileCache,
+    USAGE_FILE_CACHE_MAX_FILES, ScanResultCache, contains_bytes, usage_scan_file_token,
+    usage_scan_result_key,
 };
 use crate::model_pricing::{ModelPricing, default_pricing};
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -45,7 +46,7 @@ struct DiscoveredFile {
 pub fn query_daily_since(since_compact: &str, home_path: Option<&str>) -> (LogScanStatus, Vec<DailyUsageRow>) {
     let since = parse_since(since_compact);
     let pricing = default_pricing();
-    let native = scan(days_back_from_since(since), home_path, pricing).unwrap_or_default();
+    let native = scan_since(since, home_path, pricing).unwrap_or_default();
     let pi = crate::pi_usage_scanner::query_daily_for_card("codex", since_compact);
     let rows = merge_daily_rows(native, pi);
     if rows.is_empty() {
@@ -61,7 +62,7 @@ pub fn query_daily_host_json(opts_json: &str) -> String {
     let home_path = v.get("homePath").and_then(|s| s.as_str());
     if v.get("isolatedHome").and_then(|flag| flag.as_bool()) == Some(true) {
         let daily = home_path.filter(|path| !path.trim().is_empty()).and_then(|path| {
-            scan_homes(&[expand_tilde(path)], days_back_from_since(parse_since(since)), default_pricing())
+            scan_homes_since(&[expand_tilde(path)], parse_since(since), default_pricing())
         }).unwrap_or_default();
         let status = if daily.is_empty() { LogScanStatus::NoData } else { LogScanStatus::Ok };
         return host_query_response(status, daily);
@@ -70,37 +71,27 @@ pub fn query_daily_host_json(opts_json: &str) -> String {
     host_query_response(status, daily)
 }
 
+/// The queried `YYYYMMDD` is a local calendar date (plugins format it from
+/// their local today), so its cutoff is that date's local midnight. Missing
+/// or impossible dates fall back to a bounded 30-day-back local window.
 fn parse_since(since: &str) -> DateTime<Utc> {
-    let digits: String = since.chars().filter(|c| c.is_ascii_digit()).collect();
-    if digits.len() >= 8 {
-        if let (Ok(y), Ok(m), Ok(d)) = (
-            digits[0..4].parse::<i32>(),
-            digits[4..6].parse::<u32>(),
-            digits[6..8].parse::<u32>(),
-        ) {
-            if let Some(date) = NaiveDate::from_ymd_opt(y, m, d) {
-                return date.and_hms_opt(0, 0, 0).expect("midnight").and_utc();
-            }
-        }
-    }
-    since_local_midnight(30)
+    since_from_compact(since, 30)
 }
 
-fn days_back_from_since(since: DateTime<Utc>) -> i32 {
-    let now = Utc::now();
-    ((now.date_naive() - since.date_naive()).num_days().max(0) + 1) as i32
+fn scan_since(since: DateTime<Utc>, home_path: Option<&str>, pricing: &ModelPricing) -> Option<Vec<DailyUsageRow>> {
+    scan_homes_since(&codex_homes(home_path), since, pricing)
 }
 
-fn scan(days_back: i32, home_path: Option<&str>, pricing: &ModelPricing) -> Option<Vec<DailyUsageRow>> {
-    scan_homes(&codex_homes(home_path), days_back, pricing)
-}
-
+#[cfg(test)]
 fn scan_homes(homes: &[PathBuf], days_back: i32, pricing: &ModelPricing) -> Option<Vec<DailyUsageRow>> {
+    scan_homes_since(homes, crate::log_usage_types::since_local_midnight(days_back), pricing)
+}
+
+fn scan_homes_since(homes: &[PathBuf], since: DateTime<Utc>, pricing: &ModelPricing) -> Option<Vec<DailyUsageRow>> {
     let files = session_files(homes);
     if files.is_empty() {
         return None;
     }
-    let since = since_local_midnight(days_back);
     let result_key = usage_scan_result_key(
         since,
         pricing.revision(),
@@ -190,23 +181,15 @@ fn session_files_with_default(homes: &[PathBuf], default_home: Option<&Path>) ->
             let home_key = home_resolved.to_string_lossy().to_string();
             collect_session_files(&dir, &dir, &home_key, sub, &mut home_files, &mut seen_relative);
         }
-        if !home_resolved.join("sessions").is_dir() && !home_resolved.join("archived_sessions").is_dir()
-            && seen_dirs.insert(home_resolved.clone())
-        {
-            let home_key = home_resolved.to_string_lossy().to_string();
-            collect_session_files(
-                &home_resolved,
-                &home_resolved,
-                &home_key,
-                "",
-                &mut home_files,
-                &mut seen_relative,
-            );
-        }
+        // No `sessions/` or `archived_sessions/` directory means this home holds no
+        // rollouts (router homes carry auth + plugins only). Walking the whole home
+        // would churn unrelated trees on every scan and could attribute stray JSONL
+        // outside the session dirs to Codex spend; Swift discovery skips such homes.
         for file in home_files {
             let name = file.path.file_name().unwrap_or_default().to_string_lossy();
-            let is_rollout = name.starts_with("rollout-");
-            if is_rollout && seen_rollouts.contains(name.as_ref()) {
+            let base_name = rollout_base_name(&name);
+            let is_rollout = base_name.starts_with("rollout-");
+            if is_rollout && seen_rollouts.contains(base_name) {
                 continue;
             }
             if let Ok(identity) = same_file::Handle::from_path(&file.path) {
@@ -215,7 +198,7 @@ fn session_files_with_default(homes: &[PathBuf], default_home: Option<&Path>) ->
                 }
             }
             if is_rollout {
-                seen_rollouts.insert(name.into_owned());
+                seen_rollouts.insert(base_name.to_string());
             }
             files.push(file);
         }
@@ -223,6 +206,19 @@ fn session_files_with_default(homes: &[PathBuf], default_home: Option<&Path>) ->
     cap_log_files_by_mtime(&mut files, |f| f.mtime, |f| f.size);
     files.sort_by(|a, b| a.path.cmp(&b.path));
     files
+}
+
+/// Codex compresses finished rollouts to `.jsonl.zst`; the compressed form is the same
+/// rollout as the plain `.jsonl` name, so dedup keys use the stripped base name.
+fn rollout_base_name(name: &str) -> &str {
+    name.strip_suffix(".jsonl.zst")
+        .or_else(|| name.strip_suffix(".jsonl"))
+        .unwrap_or(name)
+}
+
+fn is_zstd_log(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.to_string_lossy().ends_with(".jsonl.zst"))
 }
 
 fn collect_session_files(
@@ -242,12 +238,15 @@ fn collect_session_files(
         let path = entry.path();
         if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
             collect_session_files(root, &path, home_key, source, out, seen);
-        } else if path.extension().is_some_and(|e| e == "jsonl") {
+        } else if path.extension().is_some_and(|e| e == "jsonl") || is_zstd_log(&path) {
             // Dedup by home + path relative to resolved sessions root (symlink-safe).
+            // A `.jsonl.zst` archive keys like its plain `.jsonl` twin, so a compressed
+            // copy never shadows or duplicates the same rollout in sessions/archived.
             let rel = path
                 .strip_prefix(root)
                 .map(|p| p.to_string_lossy().to_string())
                 .unwrap_or_else(|_| path.to_string_lossy().to_string());
+            let rel = rel.strip_suffix(".zst").unwrap_or(&rel).to_string();
             let key = (home_key.to_string(), rel);
             if source == "archived_sessions" && seen.contains(&key) {
                 continue;
@@ -399,13 +398,6 @@ fn service_tier_in_payload(payload: &serde_json::Map<String, Value>) -> Option<S
 }
 
 fn parse_file(path: &Path) -> Vec<CodexEvent> {
-    let data = match fs::read(path) {
-        Ok(data) => data,
-        Err(_) => {
-            warn_unreadable_usage_file(path);
-            return vec![];
-        }
-    };
     // Match event names rather than exact compact JSON so whitespace changes in the
     // producer cannot make every line invisible to the scanner.
     let turn_marker = br#""turn_context""#;
@@ -422,7 +414,10 @@ fn parse_file(path: &Path) -> Vec<CodexEvent> {
     let mut saw_session_meta = false;
     let mut replay_gate: Option<ChildReplayGate> = None;
 
-    for line in data.split(|&b| b == b'\n') {
+    // One line fold for both producers: plain files stream through `for_each_line` and
+    // finished `.jsonl.zst` archives through the shared engine reader, so neither buffers
+    // a whole rollout (the largest plain file otherwise sets peak memory).
+    let mut process_line = |line: &[u8]| {
         let is_turn = contains_bytes(line, turn_marker);
         let is_session_meta = !saw_session_meta && contains_bytes(line, session_meta_marker);
         let is_task_started = replay_gate.is_some() && contains_bytes(line, task_started_marker);
@@ -433,13 +428,13 @@ fn parse_file(path: &Path) -> Vec<CodexEvent> {
             && !is_thread_settings
             && !contains_bytes(line, token_marker)
         {
-            continue;
+            return;
         }
         let Ok(v) = serde_json::from_slice::<Value>(line) else {
-            continue;
+            return;
         };
         let Some(obj) = v.as_object() else {
-            continue;
+            return;
         };
         let typ = obj.get("type").and_then(|t| t.as_str()).unwrap_or("");
         let payload = obj.get("payload").and_then(|p| p.as_object());
@@ -450,7 +445,7 @@ fn parse_file(path: &Path) -> Vec<CodexEvent> {
                     current_model = Some(model);
                 }
             }
-            continue;
+            return;
         }
         if typ == "session_meta" && !saw_session_meta {
             saw_session_meta = true;
@@ -469,7 +464,7 @@ fn parse_file(path: &Path) -> Vec<CodexEvent> {
                     }
                 }
             }
-            continue;
+            return;
         }
         if is_thread_settings
             && typ == "event_msg"
@@ -485,13 +480,13 @@ fn parse_file(path: &Path) -> Vec<CodexEvent> {
                         && (tier == "fast" || tier == "priority");
                 }
             }
-            continue;
+            return;
         }
         if typ != "event_msg" {
-            continue;
+            return;
         }
         let Some(p) = payload else {
-            continue;
+            return;
         };
         let payload_type = p.get("type").and_then(|t| t.as_str()).unwrap_or("");
         if payload_type == "task_started" {
@@ -506,16 +501,16 @@ fn parse_file(path: &Path) -> Vec<CodexEvent> {
                     }
                 }
             }
-            continue;
+            return;
         }
         if payload_type != "token_count" {
-            continue;
+            return;
         }
         let Some(timestamp_raw) = obj.get("timestamp").and_then(|t| t.as_str()) else {
-            continue;
+            return;
         };
         let Some(timestamp) = claude_usage_scanner::parse_iso_timestamp(timestamp_raw.trim()) else {
-            continue;
+            return;
         };
         let info = p.get("info").and_then(|i| i.as_object());
         let totals = info
@@ -527,12 +522,12 @@ fn parse_file(path: &Path) -> Vec<CodexEvent> {
             if let Some(t) = totals {
                 previous_totals = Some(t);
             }
-            continue;
+            return;
         }
 
         if let (Some(t), Some(prev)) = (&totals, &previous_totals) {
             if t.equal_counts(prev) {
-                continue;
+                return;
             }
         }
 
@@ -542,16 +537,16 @@ fn parse_file(path: &Path) -> Vec<CodexEvent> {
             } else if let Some(ref t) = totals {
                 t.subtracting(previous_totals.as_ref())
             } else {
-                continue;
+                return;
             }
         } else {
-            continue;
+            return;
         };
         if let Some(ref t) = totals {
             previous_totals = Some(t.clone());
         }
         if usage.input <= 0 && usage.cached <= 0 && usage.output <= 0 && usage.reasoning <= 0 {
-            continue;
+            return;
         }
         let parsed_model = model_name_in_map(p).or_else(|| info.and_then(model_name_in_map));
         let model = resolve_model(parsed_model, &mut current_model);
@@ -579,6 +574,36 @@ fn parse_file(path: &Path) -> Vec<CodexEvent> {
             is_fast: current_tier_is_fast,
             is_ultrafast: current_tier_is_ultrafast,
         });
+    };
+
+    if is_zstd_log(path) {
+        // Finished archives are immutable and parse atomically: a corrupt archive is
+        // skipped whole (and logged once per path) rather than counted partially.
+        let read = quotabar_engine::scan::reader::read_zstd_lines(path, |line| {
+            process_line(line);
+            true
+        });
+        if read.is_err() {
+            warn_unreadable_usage_file(path);
+            return vec![];
+        }
+    } else {
+        let file = match fs::File::open(path) {
+            Ok(file) => file,
+            Err(_) => {
+                warn_unreadable_usage_file(path);
+                return vec![];
+            }
+        };
+        // Lines arrive with their newline (JSON parsers ignore it) and a final
+        // unterminated line is still delivered, matching the old in-memory split.
+        let read = for_each_line(std::io::BufReader::with_capacity(64 * 1024, file), |line| {
+            process_line(line)
+        });
+        if read.is_err() {
+            warn_unreadable_usage_file(path);
+            return vec![];
+        }
     }
     events
 }
@@ -889,7 +914,7 @@ mod tests {
         let parsed: Vec<_> = files.iter().flat_map(|file| parse_file(&file.path)).collect();
         let rows = aggregate(
             dedup_events(parsed.iter()),
-            since_local_midnight(1),
+            crate::log_usage_types::since_local_midnight(1),
             default_pricing(),
         );
         assert_eq!(rows.len(), 1);
@@ -902,6 +927,100 @@ mod tests {
         let isolated = scan_homes(&[default], 1, default_pricing()).unwrap();
         assert_eq!(isolated[0].total_tokens, 110);
         assert!(!isolated[0].models.contains_key("gpt-5-mini"));
+    }
+
+    // `zstd -19` fixtures for a turn_context (gpt-5) + token_count body at
+    // 2026-01-01T00:00:00Z with last_token_usage input/output 10/4, 999/9, and 20/6.
+    const ZSTD_IN10_OUT4: &[u8] = &[
+        0x28, 0xb5, 0x2f, 0xfd, 0x24, 0xcf, 0x45, 0x04, 0x00, 0xc2, 0x08, 0x1b, 0x18, 0x70, 0xad, 0x0e,
+        0x38, 0x88, 0x56, 0x41, 0x64, 0x8b, 0x18, 0x5d, 0x82, 0xdf, 0x58, 0x55, 0xd8, 0x97, 0x13, 0xa4,
+        0x58, 0xaa, 0xbe, 0x2e, 0xb0, 0x40, 0xad, 0xb5, 0x12, 0x3d, 0xe1, 0xd5, 0x12, 0xf6, 0x72, 0xc6,
+        0xd7, 0x9c, 0xee, 0x99, 0x69, 0x72, 0xb2, 0x96, 0xed, 0x39, 0xdd, 0xc3, 0xe5, 0x35, 0x57, 0xef,
+        0x37, 0xd9, 0x81, 0x8c, 0x74, 0xac, 0x1f, 0x47, 0xac, 0x8e, 0xec, 0x5a, 0x87, 0xb0, 0x02, 0x63,
+        0x58, 0xc3, 0xf7, 0xd1, 0xb5, 0x96, 0xec, 0x9a, 0x3e, 0x05, 0x6a, 0x7d, 0x11, 0x74, 0x64, 0xbe,
+        0x7f, 0x58, 0x81, 0xee, 0x74, 0xaf, 0x34, 0xf8, 0x4c, 0x2d, 0x5e, 0xbd, 0x25, 0xee, 0x07, 0x13,
+        0xf6, 0xa0, 0xd9, 0xdf, 0x73, 0x9c, 0xfa, 0x34, 0x09, 0x00, 0x36, 0x39, 0x82, 0x33, 0xff, 0x3e,
+        0x13, 0x72, 0x0c, 0x8e, 0x23, 0x61, 0x2f, 0x94, 0x47, 0xc3, 0x6f, 0x00, 0x81, 0x12, 0x01, 0x67,
+        0x06, 0xdc, 0x42, 0xd1, 0xb9,
+    ];
+    const ZSTD_IN999_OUT9: &[u8] = &[
+        0x28, 0xb5, 0x2f, 0xfd, 0x24, 0xd0, 0x45, 0x04, 0x00, 0xc2, 0x08, 0x1b, 0x18, 0x70, 0xad, 0x0e,
+        0x38, 0x88, 0x56, 0x41, 0x64, 0x8b, 0x18, 0x5d, 0x82, 0x3d, 0x5c, 0x55, 0x18, 0x07, 0x09, 0x23,
+        0xef, 0x4b, 0x3f, 0x77, 0x59, 0x40, 0xad, 0xb5, 0xf6, 0x84, 0x57, 0x8c, 0xb1, 0xbd, 0x9c, 0xf1,
+        0x35, 0xa7, 0x7b, 0x66, 0x9a, 0x9c, 0x48, 0xcb, 0xf6, 0x9c, 0xee, 0xe1, 0xf2, 0x9a, 0xab, 0xf7,
+        0x9b, 0xec, 0x40, 0x46, 0x3a, 0xa4, 0x1f, 0x47, 0xac, 0x7e, 0xec, 0x5a, 0x86, 0xb0, 0x82, 0x62,
+        0x58, 0xc3, 0xf7, 0xd1, 0xb5, 0x96, 0xec, 0x9a, 0x3e, 0x05, 0x6a, 0x3d, 0x11, 0x74, 0x64, 0xbe,
+        0x7f, 0x58, 0x81, 0xee, 0x74, 0xaf, 0x34, 0xf8, 0x4c, 0x2d, 0x5e, 0xbd, 0x25, 0xee, 0x07, 0x13,
+        0xe4, 0x41, 0xb3, 0xbf, 0xe7, 0x38, 0xf5, 0x69, 0x09, 0x00, 0x37, 0x8f, 0x87, 0x33, 0xff, 0x3e,
+        0x13, 0x72, 0x0c, 0x8e, 0x23, 0x61, 0x2f, 0x94, 0x47, 0xc3, 0x6f, 0x00, 0x81, 0x12, 0x01, 0x67,
+        0x06, 0x24, 0x6a, 0x40, 0x31,
+    ];
+    const ZSTD_IN20_OUT6: &[u8] = &[
+        0x28, 0xb5, 0x2f, 0xfd, 0x24, 0xcf, 0x45, 0x04, 0x00, 0xc2, 0x08, 0x1b, 0x18, 0x80, 0x6d, 0x0e,
+        0x30, 0x16, 0x91, 0x7a, 0xc8, 0x6a, 0xd1, 0x21, 0xa8, 0xf1, 0x60, 0xa0, 0x04, 0xcd, 0xf6, 0x71,
+        0x0b, 0x36, 0xa8, 0xbc, 0x30, 0xc0, 0x9c, 0x73, 0x16, 0x1d, 0xdd, 0xd5, 0x1a, 0xf4, 0x30, 0x3e,
+        0x6e, 0x2e, 0xf5, 0xcb, 0x30, 0x18, 0x91, 0x86, 0xec, 0xb9, 0xd4, 0xbb, 0x85, 0x9b, 0xab, 0x37,
+        0xc7, 0x75, 0x1c, 0x03, 0x1b, 0xd2, 0xbc, 0xd1, 0xaa, 0x1f, 0xba, 0x96, 0x21, 0xac, 0xa0, 0x18,
+        0xd6, 0x70, 0xfd, 0x6b, 0xac, 0xe1, 0xb6, 0xa6, 0x2f, 0x81, 0x39, 0x4f, 0x04, 0xfd, 0x98, 0xeb,
+        0x9f, 0x55, 0x5c, 0xbb, 0xd4, 0x2b, 0xcc, 0x3d, 0x13, 0x7b, 0x57, 0x6f, 0x69, 0x9b, 0x5d, 0x82,
+        0x30, 0x14, 0xfb, 0xfa, 0x7d, 0x53, 0x5f, 0x06, 0x09, 0x00, 0x36, 0x39, 0x82, 0x33, 0xff, 0x3e,
+        0x13, 0x72, 0x0c, 0x8e, 0x23, 0x61, 0x2f, 0x94, 0x47, 0xc3, 0x6f, 0x00, 0x81, 0x12, 0x01, 0x67,
+        0x06, 0x11, 0x09, 0x62, 0xe3,
+    ];
+
+    #[test]
+    fn zstd_finished_rollouts_count_once_across_plain_archived_and_current() {
+        let root = tempfile::tempdir().unwrap();
+        let sessions = root.path().join("sessions");
+        let archived = root.path().join("archived_sessions");
+        fs::create_dir_all(&sessions).unwrap();
+        fs::create_dir_all(&archived).unwrap();
+        let plain_log = |input: i32, output: i32| {
+            let turn = json!({"type": "turn_context", "payload": {"model": "gpt-5"}});
+            let event = json!({
+                "timestamp": "2026-01-01T00:00:00Z", "type": "event_msg",
+                "payload": {"type": "token_count", "info": {
+                    "last_token_usage": {"input_tokens": input, "output_tokens": output}
+                }}
+            });
+            format!("{turn}\n{event}\n")
+        };
+        // Current rollout only as a compressed archive; its plain archived twin must not count.
+        fs::write(sessions.join("rollout-current.jsonl.zst"), ZSTD_IN10_OUT4).unwrap();
+        fs::write(archived.join("rollout-current.jsonl"), plain_log(999, 9)).unwrap();
+        // Plain current rollout with a compressed twin beside it: the plain file wins.
+        fs::write(sessions.join("rollout-pair.jsonl"), plain_log(100, 5)).unwrap();
+        fs::write(sessions.join("rollout-pair.jsonl.zst"), ZSTD_IN999_OUT9).unwrap();
+        // Archived-only compressed rollout still counts.
+        fs::write(archived.join("rollout-archived.jsonl.zst"), ZSTD_IN20_OUT6).unwrap();
+
+        let files = session_files(&[root.path().to_path_buf()]);
+        let names: HashSet<_> = files
+            .iter()
+            .map(|f| f.path.file_name().unwrap().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(
+            names,
+            HashSet::from([
+                "rollout-archived.jsonl.zst".to_string(),
+                "rollout-current.jsonl.zst".to_string(),
+                "rollout-pair.jsonl".to_string(),
+            ])
+        );
+        // Wide window so the fixed 2026-01-01 fixture timestamps stay in range.
+        let rows = scan_homes(&[root.path().to_path_buf()], 36_500, default_pricing()).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].input_tokens, 10 + 100 + 20);
+        assert_eq!(rows[0].output_tokens, 4 + 5 + 6);
+        assert_eq!(rows[0].total_tokens, 145);
+    }
+
+    #[test]
+    fn corrupt_zstd_rollout_is_skipped_without_panicking() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("rollout-broken.jsonl.zst");
+        fs::write(&path, b"this is not zstd").unwrap();
+        assert!(parse_file(&path).is_empty());
     }
 
     #[test]
@@ -988,5 +1107,149 @@ mod tests {
         assert!(rows[0].models.contains_key("gpt-reserve"));
         assert!(!rows[0].models.contains_key("gpt-5.6-luna"));
         assert!(rows[0].total_cost.unwrap_or(0.0) > 0.0);
+    }
+
+    #[test]
+    fn queried_local_since_opens_at_local_midnight_and_never_widens() {
+        // Whichever zone the machine is in, the queried local date opens at
+        // its own local midnight — asserted by converting back to Local.
+        let parsed = parse_since("20260730").with_timezone(&chrono::Local);
+        assert_eq!(parsed.format("%Y-%m-%d %H:%M").to_string(), "2026-07-30 00:00");
+        let today = chrono::Local::now().date_naive();
+        for invalid in ["", "20261301"] {
+            let fallback = parse_since(invalid).with_timezone(&chrono::Local);
+            assert_eq!(fallback.date_naive(), today - chrono::Duration::days(30), "{invalid}");
+            assert_eq!(fallback.format("%H:%M").to_string(), "00:00", "{invalid}");
+        }
+    }
+
+    #[test]
+    fn host_query_honors_the_queried_local_date_at_its_midnight() {
+        let root = tempfile::tempdir().unwrap();
+        let sessions = root.path().join("sessions");
+        fs::create_dir_all(&sessions).unwrap();
+        let today = chrono::Local::now().date_naive();
+        let window_open = today - chrono::Duration::days(29);
+        let day_before = window_open - chrono::Duration::days(1);
+        let line = |date: chrono::NaiveDate, hour: u32, input: i32, output: i32| {
+            let at = crate::log_usage_types::local_midnight_on(date)
+                + chrono::Duration::hours(i64::from(hour));
+            let ts = at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            let turn = json!({"type": "turn_context", "payload": {"model": "gpt-5"}});
+            let event = json!({
+                "timestamp": ts, "type": "event_msg",
+                "payload": {"type": "token_count", "info": {
+                    "last_token_usage": {"input_tokens": input, "output_tokens": output}
+                }}
+            });
+            format!("{turn}\n{event}")
+        };
+        fs::write(
+            sessions.join("rollout-window.jsonl"),
+            [
+                line(day_before, 12, 1000, 0),
+                line(window_open, 0, 10, 4),
+                line(today, 1, 20, 6),
+            ]
+            .join("\n"),
+        )
+        .unwrap();
+
+        let opts = json!({
+            "since": window_open.format("%Y%m%d").to_string(),
+            "homePath": root.path().to_string_lossy(),
+            "isolatedHome": true,
+        })
+        .to_string();
+        let response: Value = serde_json::from_str(&query_daily_host_json(&opts)).unwrap();
+        assert_eq!(response["status"], "ok");
+        let daily = response["data"]["daily"].as_array().unwrap();
+        let dates: Vec<&str> = daily.iter().filter_map(|row| row["date"].as_str()).collect();
+        assert_eq!(
+            dates,
+            [
+                today.format("%Y-%m-%d").to_string(),
+                window_open.format("%Y-%m-%d").to_string()
+            ]
+        );
+        let total: i32 = daily.iter().filter_map(|row| row["totalTokens"].as_i64()).sum::<i64>() as i32;
+        assert_eq!(total, 40, "opening midnight counts, the day before does not");
+    }
+
+    #[test]
+    fn plain_rollout_streams_long_crlf_and_unterminated_lines() {
+        use std::io::Write;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("rollout-large.jsonl");
+        let event = |ts: &str, input: i32, output: i32| {
+            json!({
+                "timestamp": ts, "type": "event_msg",
+                "payload": {"type": "token_count", "info": {
+                    "last_token_usage": {"input_tokens": input, "output_tokens": output}
+                }}
+            })
+            .to_string()
+        };
+        let turn = json!({"type": "turn_context", "payload": {"model": "gpt-5"}});
+        let mut w = std::io::BufWriter::new(fs::File::create(&path).unwrap());
+        writeln!(w, "{turn}").unwrap();
+        writeln!(w, "{}", event("2026-01-01T00:00:00Z", 10, 4)).unwrap();
+        // One irrelevant line far larger than any read buffer, then ordinary filler.
+        let filler = json!({"type": "response_item", "payload": {"text": "x".repeat(256 * 1024)}});
+        writeln!(w, "{filler}").unwrap();
+        for _ in 0..64 {
+            writeln!(
+                w,
+                "{{\"type\":\"response_item\",\"payload\":{{\"text\":\"y\"}}}}"
+            )
+            .unwrap();
+        }
+        write!(w, "{}\r\n", event("2026-01-01T00:00:01Z", 20, 6)).unwrap();
+        // Final unterminated line still counts, as the old in-memory split delivered it.
+        write!(w, "{}", event("2026-01-01T00:00:02Z", 30, 7)).unwrap();
+        w.flush().unwrap();
+        drop(w);
+
+        let events = parse_file(&path);
+        assert_eq!(events.len(), 3);
+        assert_eq!((events[0].input, events[0].output), (10, 4));
+        assert_eq!((events[1].input, events[1].output), (20, 6));
+        assert_eq!((events[2].input, events[2].output), (30, 7));
+    }
+
+    #[test]
+    fn home_without_session_dirs_yields_no_files() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("codex-home");
+        let plugins = home.join("plugins/cache");
+        fs::create_dir_all(&plugins).unwrap();
+        let ts = Utc::now().to_rfc3339();
+        let turn = json!({"type": "turn_context", "payload": {"model": "gpt-5"}});
+        let event = json!({
+            "timestamp": ts, "type": "event_msg",
+            "payload": {"type": "token_count", "info": {
+                "last_token_usage": {"input_tokens": 100, "output_tokens": 1}
+            }}
+        });
+        let log = format!("{turn}\n{event}\n");
+        // Token-shaped JSONL outside sessions/archived_sessions is not Codex history:
+        // router-style homes (auth + plugins, no session dirs) must not be walked,
+        // and a stray file named `sessions` is not a session source either.
+        fs::write(home.join("rollout-stray.jsonl"), &log).unwrap();
+        fs::write(plugins.join("state.jsonl"), &log).unwrap();
+        fs::write(home.join("sessions"), b"not a directory").unwrap();
+        assert!(session_files(&[home.clone()]).is_empty());
+        assert!(scan_homes(&[home.clone()], 1, default_pricing()).is_none());
+
+        // An archived-only home still scans.
+        let archived = home.join("archived_sessions");
+        fs::create_dir_all(&archived).unwrap();
+        fs::write(archived.join("rollout-a.jsonl"), &log).unwrap();
+        let files = session_files(&[home]);
+        assert_eq!(files.len(), 1);
+        assert_eq!(
+            files[0].path.file_name().unwrap().to_string_lossy(),
+            "rollout-a.jsonl"
+        );
     }
 }

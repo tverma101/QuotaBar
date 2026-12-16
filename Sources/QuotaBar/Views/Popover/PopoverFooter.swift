@@ -85,6 +85,9 @@ struct PopoverFooter: View {
         .buttonStyle(.plain)
         .keyboardShortcut("r", modifiers: .command)
         .hoverTooltip("Refresh now (⌘R)")
+        // The label reads as a status readout ("Next update in 4m"); say what activating
+        // it does, since the tooltip text never reaches VoiceOver or keyboard users.
+        .accessibilityHint("Refresh now")
         .disabled(isUpdating)
     }
 

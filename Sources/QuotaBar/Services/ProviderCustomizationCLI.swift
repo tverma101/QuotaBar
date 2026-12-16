@@ -108,7 +108,7 @@ public enum ProviderCustomizationCLI {
                 try await Task.sleep(for: .milliseconds(40))
             }
         } while ContinuousClock.now < deadline
-        throw Failure("QuotaBar did not respond. Open the updated app and try again.")
+        throw Failure("QuotaBar did not respond. Make sure the latest QuotaBar is open, then try again.")
     }
 
     @MainActor

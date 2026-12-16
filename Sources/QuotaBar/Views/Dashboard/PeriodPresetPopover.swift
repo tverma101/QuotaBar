@@ -36,10 +36,16 @@ struct PeriodPresetPopover: View {
                     .multilineTextAlignment(.trailing)
                     .frame(width: 42)
                     .onSubmit(applyCustom)
-                Text("Days").font(.caption)
+                    // Apply silently disables outside this range; state the range where it bites.
+                    .accessibilityHint("Enter a number of days from \(SpendPeriodSettings.Selection.dayRange.lowerBound) to \(SpendPeriodSettings.Selection.dayRange.upperBound)")
+                // Visual unit only — the field's own name already says "Custom Days".
+                Text("Days").font(.caption).accessibilityHidden(true)
                 Spacer()
                 Button("Apply", action: applyCustom)
                     .disabled(!SpendPeriodSettings.Selection.dayRange.contains(customDays))
+                    .accessibilityHint(SpendPeriodSettings.Selection.dayRange.contains(customDays)
+                        ? ""
+                        : "Enter a number of days from \(SpendPeriodSettings.Selection.dayRange.lowerBound) to \(SpendPeriodSettings.Selection.dayRange.upperBound)")
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 4)

@@ -271,6 +271,11 @@ struct RateLimitResetsDetail: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(entry.accessibilityLabel)
+        // The Use button only exists while the row is hovered, which keyboard and
+        // VoiceOver users cannot do — offer the same claim as a named action here.
+        .resetClaimAccessibilityAction(claim != nil && !nothingToReset && !claimInProgress) {
+            beginConfirm(entry.date)
+        }
     }
 
     /// The trailing control on a resting node: the "Use" button when the row is claimable and hovered,
@@ -286,6 +291,10 @@ struct RateLimitResetsDetail: View {
                     .controlSize(.small)
                     .disabled(nothingToReset)
                     .hoverTooltip(nothingToReset ? "Nothing to reset right now" : nil)
+                    // A bare "Use" repeats on every row; name the credit it acts on, and carry
+                    // the disabled reason that otherwise lives only in the hover tooltip.
+                    .accessibilityLabel("Use reset \(entry.number)")
+                    .accessibilityHint(nothingToReset ? "Nothing to reset right now" : "")
                     .transition(.opacity)
             } else if let countdown = entry.countdown {
                 Text(countdown)
@@ -503,6 +512,19 @@ struct RateLimitResetsDetail: View {
                 time: (imminent || absolute == nil) ? "Expiring soon" : absolute!,
                 countdown: imminent ? nil : relative
             )
+        }
+    }
+}
+
+private extension View {
+    /// Attaches the "Use this reset" accessibility action only while the claim can actually
+    /// start, so read-only timelines (and a claimed-out popover) never advertise a dead action.
+    @ViewBuilder
+    func resetClaimAccessibilityAction(_ isEnabled: Bool, action: @escaping () -> Void) -> some View {
+        if isEnabled {
+            accessibilityAction(named: Text("Use this reset")) { action() }
+        } else {
+            self
         }
     }
 }

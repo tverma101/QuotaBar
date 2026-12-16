@@ -28,6 +28,7 @@ struct LayoutInitialState {
     let seededDefaultsToPersist: Set<String>?
     let seededAccountPinsToPersist: Set<String>?
     let seededDefaultPinsToPersist: Set<String>?
+    let seededExpandOnEnableToPersist: Set<String>?
 }
 
 /// Loads a layout for a fresh install or an existing user. This keeps startup/default-upgrade policy in
@@ -116,16 +117,50 @@ enum LayoutBootstrap {
         }
 
         // Optional default-expanded metrics enter below the caret the first time they are enabled. The
-        // saved queue wins so an explicit user move is not recreated on the next launch.
+        // saved queue wins so an explicit user move is not recreated on the next launch — but a metric
+        // shipped after that queue was saved was never offered, so it joins the queue once. The seeded
+        // marker records which default-expanded ids have been offered (the same one-time seeding the
+        // default metrics and default pins already get); without it, a consumed entry and a brand-new
+        // metric are indistinguishable in the saved queue.
         let placedIDs = Set(seededResult.placed.map(\.descriptorID))
         let expandedNow = expandedMetricIDs
         let isExpandOnEnableCandidate: (String) -> Bool = { [registry] id in
             registry.descriptor(id: id) != nil && !expandedNow.contains(id) && !placedIDs.contains(id)
         }
         let savedOnEnable = persistence.loadExpandOnEnable()
-        let defaultExpandedOnEnableIDs = Set(
-            (savedOnEnable ?? defaults.expandedMetricIDs).filter(isExpandOnEnableCandidate)
-        )
+        let loadedSeededExpandOnEnable = persistence.loadSeededExpandOnEnable()
+        let previouslyOfferedExpandOnEnable: Set<String>
+        var seededExpandOnEnable: Set<String>
+        var shouldPersistSeededExpandOnEnable = false
+        if let loadedSeededExpandOnEnable {
+            previouslyOfferedExpandOnEnable = Set(
+                LayoutOrdering.knownMetricIDs(loadedSeededExpandOnEnable, registry: registry)
+            )
+            seededExpandOnEnable = previouslyOfferedExpandOnEnable
+            shouldPersistSeededExpandOnEnable = seededExpandOnEnable != Set(loadedSeededExpandOnEnable)
+        } else {
+            // Legacy layout predating the marker: every current default was already offered under the
+            // saved-queue-wins rule, so nothing new is seeded this launch.
+            previouslyOfferedExpandOnEnable = Set(
+                LayoutOrdering.knownMetricIDs(defaults.expandedMetricIDs, registry: registry)
+            )
+            seededExpandOnEnable = previouslyOfferedExpandOnEnable
+            shouldPersistSeededExpandOnEnable = true
+        }
+        let savedQueue = loadedSeededExpandOnEnable == nil
+            ? (savedOnEnable ?? defaults.expandedMetricIDs)
+            : (savedOnEnable ?? [])
+        var defaultExpandedOnEnableIDs = Set(savedQueue.filter(isExpandOnEnableCandidate))
+        var seededNewExpandOnEnable = false
+        for id in LayoutOrdering.knownMetricIDs(defaults.expandedMetricIDs, registry: registry)
+        where !previouslyOfferedExpandOnEnable.contains(id) {
+            seededExpandOnEnable.insert(id)
+            shouldPersistSeededExpandOnEnable = true
+            if isExpandOnEnableCandidate(id) {
+                defaultExpandedOnEnableIDs.insert(id)
+                seededNewExpandOnEnable = true
+            }
+        }
         let promotedQueuedIDs = Set(savedOnEnable ?? []).intersection(newlyAlwaysShown)
 
         return LayoutInitialState(
@@ -140,12 +175,16 @@ enum LayoutBootstrap {
             shouldPersistPlaced: seededResult.shouldPersistPlaced,
             shouldPersistPins: accountPinMigration.shouldPersistPins || defaultPinSeed.shouldPersistPins,
             shouldPersistExpanded: shouldPersistExpanded,
-            shouldPersistExpandOnEnable: savedOnEnable == nil || !promotedQueuedIDs.isEmpty,
+            shouldPersistExpandOnEnable: savedOnEnable == nil || !promotedQueuedIDs.isEmpty
+                || seededNewExpandOnEnable,
             seededDefaultsToPersist: seededResult.shouldPersistSeededDefaults
                 ? seededResult.seededDefaults
                 : nil,
             seededAccountPinsToPersist: accountPinMigration.seededAccountPinsToPersist,
-            seededDefaultPinsToPersist: defaultPinSeed.seededDefaultPinsToPersist
+            seededDefaultPinsToPersist: defaultPinSeed.seededDefaultPinsToPersist,
+            seededExpandOnEnableToPersist: shouldPersistSeededExpandOnEnable
+                ? seededExpandOnEnable
+                : nil
         )
     }
 

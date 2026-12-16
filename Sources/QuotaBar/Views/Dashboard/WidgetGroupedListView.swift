@@ -490,7 +490,11 @@ struct ProviderSectionView: View {
         }
         .buttonStyle(.plain)
         .reorderFrame(id: expandedDividerID(for: providerID), in: frameStore)
-        .accessibilityLabel(isExpanded ? "Show less" : "Show more")
+        // Every card carries one of these, so a bare "Show more" never says whose metrics
+        // it reveals once the labels are listed out of context.
+        .accessibilityLabel(isExpanded
+            ? "Show fewer \(headerProvider.displayName) metrics"
+            : "Show more \(headerProvider.displayName) metrics")
     }
 
     private func expandedDividerID(for providerID: String) -> String {

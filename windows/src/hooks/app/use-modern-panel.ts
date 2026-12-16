@@ -123,6 +123,12 @@ export function useModernPanel({
     let platform: string | null = null
     let frame = 0
     let cancelled = false
+    // Last height handed to the native window in this effect run. The
+    // scheduled frame and the observer's initial delivery measure the same
+    // layout, so a second same-height call is redundant native resize work
+    // (mirrors usePanel). Scoped to the run: a screen change re-sends,
+    // refreshing the backend height clamp and tray anchoring.
+    let lastHeight: number | null = null
 
     const resize = async () => {
       platform ??= await invoke<string>("get_platform").catch((error) => {
@@ -132,7 +138,15 @@ export function useModernPanel({
       if (cancelled || platform !== "windows") return
       const scroll = content.parentElement
       const chrome = panel.offsetHeight - (scroll ? scroll.offsetHeight : 0)
-      await invoke<number | null>("resize_panel", { height: chrome + content.offsetHeight + 2 }).catch(console.error)
+      const height = chrome + content.offsetHeight + 2
+      if (height === lastHeight) return
+      lastHeight = height
+      try {
+        await invoke<number | null>("resize_panel", { height })
+      } catch (error) {
+        if (lastHeight === height) lastHeight = null
+        console.error(error)
+      }
     }
     const schedule = () => {
       cancelAnimationFrame(frame)

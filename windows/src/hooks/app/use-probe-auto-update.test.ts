@@ -14,6 +14,8 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: listenMock }))
 
 import { useProbeAutoUpdate } from "@/hooks/app/use-probe-auto-update"
 
+type HookProps = Parameters<typeof useProbeAutoUpdate>[0]
+
 describe("useProbeAutoUpdate", () => {
   beforeEach(() => {
     listenMock.mockReset().mockResolvedValue(vi.fn())
@@ -26,6 +28,141 @@ describe("useProbeAutoUpdate", () => {
   afterEach(() => {
     vi.useRealTimers()
     vi.restoreAllMocks()
+  })
+
+  it("preserves the quota deadline when only settings fields change at +14 minutes", async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 10, 20, 12))
+    const startBatch = vi.fn().mockResolvedValue(undefined)
+    const { result, rerender } = renderHook(
+      (props: HookProps) => useProbeAutoUpdate(props),
+      {
+        initialProps: {
+          pluginSettings: { order: ["codex"], disabled: [] },
+          autoUpdateInterval: 15,
+          setLoadingForPlugins: vi.fn(),
+          setErrorForPlugins: vi.fn(),
+          isPluginLoading: vi.fn(() => false),
+          startBatch,
+        },
+      }
+    )
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(14 * 60_000)
+    })
+    rerender({
+      pluginSettings: { order: ["codex"], disabled: [], trayLines: { codex: ["Used"] } },
+      autoUpdateInterval: 15,
+      setLoadingForPlugins: vi.fn(),
+      setErrorForPlugins: vi.fn(),
+      isPluginLoading: vi.fn(() => false),
+      startBatch,
+    })
+
+    expect(result.current.autoUpdateNextAt).toBe(new Date(2026, 10, 20, 12, 15).getTime())
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000)
+    })
+    expect(startBatch).toHaveBeenCalledExactlyOnceWith(["codex"])
+  })
+
+  it("re-bases the deadline when the interval changes", async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 10, 20, 12))
+    const startBatch = vi.fn().mockResolvedValue(undefined)
+    const baseProps: Omit<HookProps, "autoUpdateInterval"> = {
+      pluginSettings: { order: ["codex"], disabled: [] },
+      setLoadingForPlugins: vi.fn(),
+      setErrorForPlugins: vi.fn(),
+      isPluginLoading: vi.fn(() => false),
+      startBatch,
+    }
+    const { result, rerender } = renderHook((props: HookProps) => useProbeAutoUpdate(props), {
+      initialProps: { ...baseProps, autoUpdateInterval: 15 },
+    })
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(14 * 60_000)
+    })
+    rerender({ ...baseProps, autoUpdateInterval: 30 })
+
+    expect(result.current.autoUpdateNextAt).toBe(new Date(2026, 10, 20, 12, 44).getTime())
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(29 * 60_000)
+    })
+    expect(startBatch).not.toHaveBeenCalled()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000)
+    })
+    expect(startBatch).toHaveBeenCalledExactlyOnceWith(["codex"])
+  })
+
+  it("re-bases the deadline when the enabled set changes", async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 10, 20, 12))
+    const startBatch = vi.fn().mockResolvedValue(undefined)
+    const { result, rerender } = renderHook((props: HookProps) => useProbeAutoUpdate(props), {
+      initialProps: {
+        pluginSettings: { order: ["codex"], disabled: [] },
+        autoUpdateInterval: 15,
+        setLoadingForPlugins: vi.fn(),
+        setErrorForPlugins: vi.fn(),
+        isPluginLoading: vi.fn(() => false),
+        startBatch,
+      },
+    })
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(14 * 60_000)
+    })
+    rerender({
+      pluginSettings: { order: ["claude"], disabled: [] },
+      autoUpdateInterval: 15,
+      setLoadingForPlugins: vi.fn(),
+      setErrorForPlugins: vi.fn(),
+      isPluginLoading: vi.fn(() => false),
+      startBatch,
+    })
+
+    expect(result.current.autoUpdateNextAt).toBe(new Date(2026, 10, 20, 12, 29).getTime())
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15 * 60_000)
+    })
+    expect(startBatch).toHaveBeenCalledExactlyOnceWith(["claude"])
+  })
+
+  it("re-bases the timer on a manual schedule reset", async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 10, 20, 12))
+    const startBatch = vi.fn().mockResolvedValue(undefined)
+    const { result } = renderHook(() =>
+      useProbeAutoUpdate({
+        pluginSettings: { order: ["codex"], disabled: [] },
+        autoUpdateInterval: 15,
+        setLoadingForPlugins: vi.fn(),
+        setErrorForPlugins: vi.fn(),
+        isPluginLoading: vi.fn(() => false),
+        startBatch,
+      })
+    )
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(14 * 60_000)
+    })
+    act(() => {
+      result.current.resetAutoUpdateSchedule()
+    })
+    expect(result.current.autoUpdateNextAt).toBe(new Date(2026, 10, 20, 12, 29).getTime())
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000)
+    })
+    expect(startBatch).not.toHaveBeenCalled()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(14 * 60_000)
+    })
+    expect(startBatch).toHaveBeenCalledExactlyOnceWith(["codex"])
   })
 
   it("handles native resume without waiting for focus and does not run twice", () => {

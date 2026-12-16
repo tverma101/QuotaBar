@@ -282,7 +282,11 @@ once. QuotaBar reuses bounded in-memory snapshots while the database and write-a
 have the same file identities and revisions. Small unchanged databases can also reuse an
 app-local checkpoint after restart, verified against the source contents. For generations
 without their own timestamp, QuotaBar matches conversation step identifiers and does not
-use a match that points to more than one local day.
+use a match that points to more than one local day. Generation records larger than 1 MiB are
+read through SQLite's read-only incremental BLOB API, which projects only the accounting fields
+and skips the conversation payload; valid projected records count and cache normally, while
+records that cannot be projected are skipped, mark that database incomplete, and keep it out of
+the in-memory and checkpoint caches.
 
 ## Plugin Strategy
 

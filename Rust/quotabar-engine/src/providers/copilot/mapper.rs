@@ -135,18 +135,14 @@ pub fn org_usage_lines(body: &[u8]) -> Option<Vec<MetricLine>> {
     if credit_items.is_empty() {
         return None;
     }
-    let credits: f64 = credit_items
-        .iter()
-        .map(|i| {
-            parse::number(i.get("grossQuantity"))
-                .unwrap_or(0.0)
-                .max(0.0)
-        })
-        .sum();
-    let spend: f64 = credit_items
-        .iter()
-        .map(|i| parse::number(i.get("netAmount")).unwrap_or(0.0).max(0.0))
-        .sum();
+    // Every included item must report both quantities: an absent field is unknown,
+    // and summing it as zero would understate the org totals.
+    let mut credits = 0.0;
+    let mut spend = 0.0;
+    for item in &credit_items {
+        credits += parse::number(item.get("grossQuantity"))?.max(0.0);
+        spend += parse::number(item.get("netAmount"))?.max(0.0);
+    }
     Some(vec![
         MetricLine::values(
             "Org Credits",
@@ -225,9 +221,8 @@ fn overage_line(raw: Option<&Value>) -> Option<MetricLine> {
     if parse::bool(snapshot.get("overage_permitted")) != Some(true) {
         return None;
     }
-    let overage = parse::number(snapshot.get("overage_count"))
-        .unwrap_or(0.0)
-        .max(0.0);
+    // An absent count is unknown, not zero extra interactions.
+    let overage = parse::number(snapshot.get("overage_count"))?.max(0.0);
     Some(MetricLine::values(
         "Extra Usage",
         vec![MetricValue::new(overage, MetricKind::Count)],

@@ -158,6 +158,25 @@ final class BackgroundRefreshTriggerTests: XCTestCase {
 
     // MARK: - Loop-side rate limit (BackgroundRefreshGate)
 
+    func testQueuedTriggerRunsOnceWhenCooldownEndsWithoutAnotherPost() {
+        var gate = BackgroundRefreshGate(minimumInterval: 15)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        gate.enqueue()
+        XCTAssertTrue(gate.takeReadyRequest(at: now))
+
+        for offset: TimeInterval in [2, 12] {
+            let postTime = now.addingTimeInterval(offset)
+            gate.enqueue()
+            XCTAssertFalse(gate.takeReadyRequest(at: postTime))
+            XCTAssertEqual(gate.pendingDelay(at: postTime), 15 - offset)
+        }
+
+        let deadline = now.addingTimeInterval(15)
+        XCTAssertTrue(gate.takeReadyRequest(at: deadline))
+        XCTAssertNil(gate.pendingDelay(at: deadline))
+        XCTAssertFalse(gate.takeReadyRequest(at: now.addingTimeInterval(30)))
+    }
+
     /// The gate the refresh loop actually calls must accept a first trigger, reject a burst inside
     /// the cooldown, and accept again once the cooldown expires. Uses the production gate type and
     /// the production default interval, so a regression in the gate itself fails here.

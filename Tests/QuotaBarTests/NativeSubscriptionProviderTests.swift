@@ -230,6 +230,72 @@ final class NativeSubscriptionProviderTests: XCTestCase {
     }
 
     @MainActor
+    func testMuseHotSubThresholdSessionResumesAppendsAndInvalidatesRewrites() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let directory = MusePaths.sessionsDirectory(homeDirectory: home).appendingPathComponent("turn")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let session = directory.appendingPathComponent("session.jsonl")
+        let now = Date(timeIntervalSince1970: 1_790_000_000)
+        func record(_ id: String, tokens: Int) -> String {
+            """
+            {"schema_version":1,"record_type":"event","payload_type":"runtime.session","payload_schema_version":1,"id":"\(id)","recorded_at":1790000000000000,"stream":{"kind":"session"},"payload":{"event":{"kind":"model_completed","model":"example","usage":{"input_tokens":\(tokens),"output_tokens":0}}}}
+            """
+        }
+        // A realistic active session: one receipt, many ordinary events, then a receipt still
+        // being written. At ~1.4 MiB it sits below the 8 MiB durable threshold, so only hot
+        // promotion can checkpoint it.
+        let fillerLine = "{\"event\":\"tick\",\"pad\":\"" + String(repeating: "x", count: 180) + "\"}\n"
+        var content = record("first", tokens: 10) + "\n"
+        while content.utf8.count < 1_400_000 { content += fillerLine }
+        content += String(record("second", tokens: 20).dropLast())
+        try Data(content.utf8).write(to: session)
+        let initialSize = try XCTUnwrap(AppendOnlyFileProbe.revision(at: session)).size
+        XCTAssertGreaterThanOrEqual(initialSize, 1_024 * 1_024)
+        XCTAssertLessThan(initialSize, 8 * 1_024 * 1_024)
+        let handle = try FileHandle(forWritingTo: session)
+        defer { try? handle.close() }
+        try handle.seekToEnd()
+
+        let tailDirectory = home.appendingPathComponent("tails")
+        let history = MuseLocalHistory(environment: FakeEnvironment(), home: home, tailCacheDirectory: tailDirectory)
+        let partial = await history.scan(now: now, pricing: TestPricing.bundled)
+        XCTAssertEqual(partial?.series.daily.first?.totalTokens, 10)
+        let caches = try FileManager.default.contentsOfDirectory(
+            atPath: tailDirectory.appendingPathComponent("completed-usage").path)
+        XCTAssertEqual(caches.count, 1, "the hot sub-threshold session earns a tail checkpoint")
+
+        // Completing the partial line resumes from the checkpoint instead of re-reading the
+        // whole 1.4 MiB prefix, and the row is counted once.
+        try handle.write(contentsOf: Data("}\n".utf8))
+        let completed = await history.scan(now: now, pricing: TestPricing.bundled)
+        XCTAssertEqual(completed?.series.daily.first?.totalTokens, 30)
+
+        try handle.write(contentsOf: Data((record("third", tokens: 30) + "\n").utf8))
+        let appended = await history.scan(now: now, pricing: TestPricing.bundled)
+        XCTAssertEqual(appended?.series.daily.first?.totalTokens, 60)
+
+        // Keep the inode, rewrite the first receipt in place (same byte length), then append.
+        // The checkpoint anchor no longer matches, so the file is re-parsed in full.
+        try handle.seek(toOffset: 0)
+        try handle.write(contentsOf: Data((record("first", tokens: 40) + "\n").utf8))
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data((record("fourth", tokens: 5) + "\n").utf8))
+        let rewritten = await history.scan(now: now, pricing: TestPricing.bundled)
+        XCTAssertEqual(rewritten?.series.daily.first?.totalTokens, 95)
+
+        // Truncate the same inode down to two receipts: no checkpointed row may survive.
+        let only = record("only", tokens: 7) + "\n"
+        try handle.seek(toOffset: 0)
+        try handle.write(contentsOf: Data(only.utf8))
+        try handle.truncate(atOffset: UInt64(only.utf8.count))
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data((record("plus", tokens: 3) + "\n").utf8))
+        let truncated = await history.scan(now: now, pricing: TestPricing.bundled)
+        XCTAssertEqual(truncated?.series.daily.first?.totalTokens, 10)
+    }
+
+    @MainActor
     func testMuseCountsSeparateReminderAndCompactionReceiptsOnce() async throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: home) }

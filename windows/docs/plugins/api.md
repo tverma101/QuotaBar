@@ -558,7 +558,9 @@ host.usageDaily.ingest({
 })
 ```
 
-When **Settings → Usage history → Save usage snapshots** is enabled, plugins upsert daily token totals into local SQLite (`usage_daily` table, same DB as quota snapshots). Claude/Codex call this after a successful `host.ccusage.query`; Amp/Kimi/Copilot/OpenCode are filled automatically after probe via the same ccusage runner; Cursor uses `host.cursorLogs.queryDaily`. Settings shows these in **Daily tokens (local logs)**. No-op when saving is disabled.
+When **Settings → Usage history → Save usage snapshots** is enabled, plugins upsert daily token totals into local SQLite (`usage_daily` table, same DB as quota snapshots). Claude/Codex call this after a successful `host.ccusage.query`; Amp/Kimi/Copilot/OpenCode are filled automatically after probe via the same ccusage runner; Cursor uses `host.cursorLogs.queryDaily`. Settings shows these in **Daily tokens**. No-op when saving is disabled.
+
+Cursor's billing export replaces a saved transcript estimate for the same day. If a later export is unavailable, the stored billing row stays in place.
 
 QuotaBar downloads ccusage on demand via `bunx` / `pnpm dlx` / `npm exec` / `npx` — users do **not** need a separate global `ccusage` install, but they do need one of those runners (Node/npm ecosystem) on the PATH.
 

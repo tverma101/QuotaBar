@@ -42,7 +42,7 @@ source measures.
 
 Star a supported metric from its right-click menu or with its star in Customize. The dashboard switch and menu bar star are independent.
 
-- On first launch the app ships with a default set of stars (Antigravity Session/Weekly, Claude Session/Weekly, Codex Session/Weekly, Cursor Models/Other Models, Freebuff Daily Hours, Copilot Credits, OpenRouter Credits, Z.ai Session/Weekly) so the strip shows numbers right away. Change them anytime; a provider's Reset restores its defaults, and Reset All restores the full set. Only providers that are turned on render in the strip; new installs start with Claude, Codex, Cursor, and Freebuff on, while other providers stay off until you enable them in Customize.
+- On first launch the app ships with a default set of stars (Antigravity Session/Weekly, Claude Session/Weekly, Codex Session/Weekly, Cursor Models/Other Models, Freebuff Daily Hours, Copilot Credits, OpenRouter Credits, Z.ai Session/Weekly) so the strip shows numbers right away. Change them anytime; a provider's Reset restores its defaults, and Reset All restores the full set. Only providers that are turned on render in the strip; new installs start with Claude, Codex, Grok Build, and Freebuff on, while other providers stay off until you enable them in Customize.
 - Add up to **2 stars per provider or account**. Updates and account setup fill available slots only once. Your saved stars and unstars take precedence.
 - When a star isn't allowed, the star button stays clickable — clicking it shakes and shows the reason in a temporary pill over the bottom of Customize (for example, "Up to 2 stars per provider").
 
@@ -62,7 +62,7 @@ Detection rides the system's own "an app is capturing the screen" signal — the
 
 ## Snoozing low-usage or exhausted subscriptions
 
-Settings → Menu Bar Metrics → **Snooze Low Usage** (off by default) lets you temporarily hide menu bar icons for subscriptions that are out of usage or below a chosen threshold (0%, 5%, 10%, 15%, or 20% remaining). When a subscription’s quota resets or recovers, its menu bar icon and values automatically reappear. Open **Menu Bar → Snooze Options** in a provider’s Customize detail to choose whether it snoozes, or to snooze it by hand until its next reset.
+Settings → Menu Bar Metrics → **Snooze Low Usage** (off by default) lets you temporarily hide menu bar icons for subscriptions that are out of usage or at or below a chosen threshold (0%, 5%, 10%, 15%, or 20% remaining). When a subscription’s quota resets or recovers, its menu bar icon and values automatically reappear. Open **Menu Bar → Snooze Options** in a provider’s Customize detail to choose whether it snoozes, or to snooze it by hand until its next reset.
 
 ## What the strip shows
 

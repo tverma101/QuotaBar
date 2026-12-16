@@ -113,6 +113,16 @@ final class VMBoxUsageHistoryTests: XCTestCase {
         XCTAssertEqual(result.documents[0].providers["zai"]?.series.daily.first?.totalTokens, 30)
     }
 
+    func testNewerReceiptForDifferentAccountSupersedesOlderMatchingReceipt() throws {
+        try write(tokens: 10, providers: ["codex"], accounts: ["codex": "personal"],
+                  age: 60, filename: "vmbox-old.json")
+        try write(tokens: 30, providers: ["codex"], accounts: ["codex": "work"],
+                  filename: "vmbox-new.json")
+        let result = VMBoxUsageHistory(directory: directory).load(
+            identityKeys: ["codex": "personal"], providerIDs: ["codex"], now: now)
+        XCTAssertTrue(result.documents.isEmpty)
+    }
+
     func testAccountWideProviderIsNeverImported() throws {
         try write(providers: ["cursor"])
         XCTAssertTrue(VMBoxUsageHistory(directory: directory)

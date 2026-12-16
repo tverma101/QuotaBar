@@ -20,6 +20,14 @@ final class MenuBarSnoozeStoreTests: XCTestCase {
         XCTAssertTrue(store.manualSnoozeUntil.isEmpty)
     }
 
+    func testThresholdLabelsMatchAtOrBelowSemantics() {
+        // evaluateAutoSnooze snoozes at remaining <= threshold, so the picker must not say "Below".
+        XCTAssertEqual(SnoozeThreshold.fivePercent.label, "At or Below 5%")
+        XCTAssertEqual(SnoozeThreshold.tenPercent.label, "At or Below 10%")
+        XCTAssertEqual(SnoozeThreshold.fifteenPercent.label, "At or Below 15%")
+        XCTAssertEqual(SnoozeThreshold.twentyPercent.label, "At or Below 20%")
+    }
+
     func testAutoSnoozeDisabledDoesNotSnooze() {
         let (defaults, suite) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }

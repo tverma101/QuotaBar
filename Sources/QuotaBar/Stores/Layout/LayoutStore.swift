@@ -381,6 +381,9 @@ final class LayoutStore {
         if let seededDefaultPins = initial.seededDefaultPinsToPersist {
             persistence.saveSeededDefaultPins(seededDefaultPins)
         }
+        if let seededExpandOnEnable = initial.seededExpandOnEnableToPersist {
+            persistence.saveSeededExpandOnEnable(seededExpandOnEnable)
+        }
         syncPlacedOrder(persistChanges: initial.shouldPersistPlaced)
     }
 

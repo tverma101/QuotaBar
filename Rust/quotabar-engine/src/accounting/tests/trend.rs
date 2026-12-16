@@ -301,10 +301,7 @@ fn partial_days_extend_the_trend_note() {
             _ => None,
         })
         .collect();
-    assert_eq!(
-        notes[0].as_deref(),
-        Some("src · days with an active Hermes session are partial until it ends")
-    );
+    assert_eq!(notes[0].as_deref(), Some("src · Some days are incomplete"));
     assert_eq!(notes[1].as_deref(), Some("src · custom"));
 }
 

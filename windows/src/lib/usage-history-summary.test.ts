@@ -32,10 +32,16 @@ describe("summarizeUsageHistory", () => {
       row("unknown", 999, 999),
     ], now)
 
-    expect(summary.today).toEqual({ cost: 4, tokens: 450 })
-    expect(summary.days7).toEqual({ cost: 7, tokens: 750 })
-    expect(summary.days30).toEqual({ cost: 7.8, tokens: 830 })
-    expect(summary.lifetime).toEqual({ cost: 8, tokens: 850, sinceDayKey: "2026-10-26" })
+    expect(summary.today).toEqual({ cost: 4, tokens: 450, costKnown: true, costIncomplete: true })
+    expect(summary.days7).toEqual({ cost: 7, tokens: 750, costKnown: true, costIncomplete: true })
+    expect(summary.days30).toEqual({ cost: 7.8, tokens: 830, costKnown: true, costIncomplete: true })
+    expect(summary.lifetime).toEqual({
+      cost: 8,
+      tokens: 850,
+      costKnown: true,
+      costIncomplete: true,
+      sinceDayKey: "2026-10-26",
+    })
     expect(summary.daily).toHaveLength(30)
     expect(summary.daily[0]).toEqual({ dayKey: "2026-10-27", tokens: 30 })
     expect(summary.daily.at(-3)).toEqual({ dayKey: "2026-11-23", tokens: 0 })
@@ -48,7 +54,21 @@ describe("summarizeUsageHistory", () => {
 
   it("has no lifetime start date without retained rows", () => {
     const summary = summarizeUsageHistory([], now)
-    expect(summary.lifetime).toEqual({ cost: 0, tokens: 0, sinceDayKey: null })
+    expect(summary.lifetime).toEqual({
+      cost: 0,
+      tokens: 0,
+      costKnown: false,
+      costIncomplete: false,
+      sinceDayKey: null,
+    })
     expect(summary.providers).toEqual([])
+  })
+
+  it("marks cost unknown (not $0) when no row records cost", () => {
+    const summary = summarizeUsageHistory([row("2026-11-25", 400, null)], now)
+    expect(summary.today).toEqual({ cost: 0, tokens: 400, costKnown: false, costIncomplete: true })
+    expect(summary.providers[0]?.costKnown).toBe(false)
+    expect(summary.providers[0]?.costIncomplete).toBe(true)
+    expect(summary.providers[0]?.today.costKnown).toBe(false)
   })
 })

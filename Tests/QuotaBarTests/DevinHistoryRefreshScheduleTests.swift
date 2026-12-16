@@ -43,6 +43,47 @@ final class DevinHistoryRefreshScheduleTests: XCTestCase {
         ))
     }
 
+    func testLogOnlySessionChangesQueueHistoryWithoutADatabase() throws {
+        let database = try makeDatabasePath()
+        let sessions = database.deletingLastPathComponent().appendingPathComponent("sessions")
+        let activeLog = sessions.appendingPathComponent("session-a").appendingPathComponent("log.jsonl")
+        try FileManager.default.createDirectory(
+            at: activeLog.deletingLastPathComponent(), withIntermediateDirectories: true
+        )
+        try writeFile(activeLog, modifiedAt: start.addingTimeInterval(60))
+        var schedule = DevinHistoryRefreshSchedule(database: database)
+
+        XCTAssertFalse(schedule.requestIfChanged(
+            historyRefreshedAt: start, now: start.addingTimeInterval(899), uptime: 899
+        ))
+        XCTAssertTrue(schedule.requestIfChanged(
+            historyRefreshedAt: start, now: start.addingTimeInterval(900), uptime: 900
+        ))
+
+        try writeFile(activeLog, modifiedAt: start.addingTimeInterval(960))
+        XCTAssertFalse(schedule.requestIfChanged(
+            historyRefreshedAt: start.addingTimeInterval(900), now: start.addingTimeInterval(1_799), uptime: 1_799
+        ))
+        XCTAssertTrue(schedule.requestIfChanged(
+            historyRefreshedAt: start.addingTimeInterval(900), now: start.addingTimeInterval(1_800), uptime: 1_800
+        ))
+
+        let newLog = sessions.appendingPathComponent("session-b").appendingPathComponent("log.jsonl")
+        try FileManager.default.createDirectory(
+            at: newLog.deletingLastPathComponent(), withIntermediateDirectories: true
+        )
+        try writeFile(newLog, modifiedAt: start.addingTimeInterval(1_860))
+        XCTAssertFalse(schedule.requestIfChanged(
+            historyRefreshedAt: start.addingTimeInterval(1_800), now: start.addingTimeInterval(2_699), uptime: 2_699
+        ))
+        XCTAssertTrue(schedule.requestIfChanged(
+            historyRefreshedAt: start.addingTimeInterval(1_800), now: start.addingTimeInterval(2_700), uptime: 2_700
+        ))
+        XCTAssertFalse(schedule.requestIfChanged(
+            historyRefreshedAt: start.addingTimeInterval(2_700), now: start.addingTimeInterval(9_000), uptime: 9_000
+        ))
+    }
+
     private func makeDatabasePath() throws -> URL {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
