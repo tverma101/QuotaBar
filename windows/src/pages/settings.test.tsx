@@ -271,6 +271,13 @@ describe("SettingsPage", () => {
     await user.click(screen.getByRole("button", { name: "Save" }))
 
     await user.click(screen.getByRole("button", { name: "Remove account" }))
+    const removal = screen.getByRole("alertdialog", { name: "Remove Claude (Work)?" })
+    expect(onRemoveProviderAccount).not.toHaveBeenCalled()
+    await user.click(within(removal).getByRole("button", { name: "Cancel" }))
+    expect(onRemoveProviderAccount).not.toHaveBeenCalled()
+    await user.click(screen.getByRole("button", { name: "Remove account" }))
+    await user.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Remove account" }))
+
 
     expect(onAddProviderAccount).toHaveBeenCalledWith("claude", {
       label: "Work",
@@ -288,6 +295,62 @@ describe("SettingsPage", () => {
     expect(onRemoveProviderAccount).toHaveBeenCalledWith("claude:work")
     expect(screen.getAllByRole("button", { name: "Add account" })).toHaveLength(1)
     expect(screen.getAllByRole("button", { name: "Remove account" })).toHaveLength(1)
+  })
+
+  it("keeps the account and named dialog open when removing saved credentials fails", async () => {
+    const user = userEvent.setup()
+    const onRemoveProviderAccount = vi.fn()
+      .mockRejectedValueOnce(new Error("Saved credentials could not be removed."))
+      .mockResolvedValueOnce(undefined)
+    renderSettings({
+      ...defaultProps,
+      onRemoveProviderAccount,
+      plugins: [{ id: "claude:work", baseProviderId: "claude", name: "Claude (Work)", enabled: true,
+        primaryCandidates: [], trayReadoutLabels: [], trayLines: [] }],
+    })
+
+    await user.click(screen.getByRole("button", { name: "Remove account" }))
+    let dialog = screen.getByRole("alertdialog", { name: "Remove Claude (Work)?" })
+    await user.click(within(dialog).getByRole("button", { name: "Remove account" }))
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Saved credentials could not be removed.")
+    expect(onRemoveProviderAccount).toHaveBeenCalledExactlyOnceWith("claude:work")
+    dialog = screen.getByRole("alertdialog", { name: "Remove Claude (Work)?" })
+    await user.click(within(dialog).getByRole("button", { name: "Remove account" }))
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument())
+  })
+
+  it("retains the add form and entered data if saving fails", async () => {
+    const user = userEvent.setup()
+    const onAddProviderAccount = vi.fn()
+      .mockRejectedValueOnce(new Error("could not save"))
+      .mockResolvedValueOnce(undefined)
+    renderSettings({
+      ...defaultProps,
+      onAddProviderAccount,
+      plugins: [{ id: "claude", baseProviderId: "claude", name: "Claude", enabled: true,
+        primaryCandidates: [], trayReadoutLabels: [], trayLines: [] }],
+    })
+
+    await user.click(screen.getByRole("button", { name: "Add account" }))
+    await user.type(screen.getByLabelText("Access token"), "sample")
+    await user.click(screen.getByRole("button", { name: "Save" }))
+    expect(await screen.findByRole("alert")).toHaveTextContent("couldn’t be saved")
+    expect(screen.getByLabelText("Access token")).toHaveValue("sample")
+    await user.click(screen.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(screen.queryByLabelText("Access token")).not.toBeInTheDocument())
+    expect(onAddProviderAccount).toHaveBeenCalledTimes(2)
+  })
+
+  it("loads and exposes saved history controls while collection is off", async () => {
+    tauriMocks.isTauri.mockReturnValue(true)
+    tauriMocks.invoke.mockImplementation((command) => Promise.resolve(
+      command === "list_usage_history" || command === "list_usage_daily" ? [] : undefined,
+    ))
+    renderSettings({ ...defaultProps, presentation: "modern" })
+    await userEvent.click(screen.getByRole("button", { name: "Advanced" }))
+    expect(await screen.findByRole("button", { name: "Export to folder…" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Clear history" })).toBeInTheDocument()
+    await waitFor(() => expect(tauriMocks.invoke).toHaveBeenCalledWith("list_usage_history", { limit: 500 }))
   })
 
   it("renames the base account and clears the label when empty", async () => {

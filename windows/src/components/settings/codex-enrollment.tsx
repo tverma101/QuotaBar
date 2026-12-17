@@ -12,7 +12,7 @@ export function CodexEnrollment({
   presentation = "inline",
 }: {
   label: string
-  onRegistered: (account: RegisteredCodexAccount) => void
+  onRegistered: (account: RegisteredCodexAccount) => void | Promise<void>
   presentation?: "inline" | "settings"
 }) {
   const isSettings = presentation === "settings"
@@ -32,7 +32,7 @@ export function CodexEnrollment({
         if (!path) return
         result = await invoke("register_codex_home", { label, path })
       }
-      onRegistered(result)
+      await onRegistered(result)
     } catch (failure) {
       setError(typeof failure === "string" ? failure : "Could not connect the Codex account.")
     } finally {

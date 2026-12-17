@@ -57,18 +57,14 @@ pub(crate) fn codex_auto_reset_enabled(app: tauri::AppHandle) -> bool {
 
 #[tauri::command]
 pub(crate) fn set_codex_auto_reset_enabled(app: tauri::AppHandle, value: bool) -> Result<(), String> {
-    let store = app.store("settings.json").map_err(|err| err.to_string())?;
     let mut generation = WAKE.0.lock().map_err(|err| err.to_string())?;
-    let previous = store.get(ENABLED);
-    store.set(ENABLED, value);
-    if let Err(error) = store.save() {
-        if let Some(previous) = previous {
-            store.set(ENABLED, previous);
-        } else {
-            store.delete(ENABLED);
-        }
-        return Err(error.to_string());
-    }
+    crate::settings_persistence::write(
+        &app,
+        vec![crate::settings_persistence::SettingChange::Set {
+            key: ENABLED.into(),
+            value: serde_json::json!(value),
+        }],
+    )?;
     *generation = generation.wrapping_add(1);
     WAKE.1.notify_one();
     Ok(())

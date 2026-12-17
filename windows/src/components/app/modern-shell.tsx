@@ -200,7 +200,7 @@ export function ModernShell({
   const enabledNames = displayPlugins.map((p) => p.meta.name)
 
   let title = ""
-  let onReset: (() => void) | undefined
+  let resetControl: React.ReactNode
   let content: React.ReactNode = null
   switch (screen.id) {
     case "dashboard":
@@ -259,7 +259,8 @@ export function ModernShell({
       const group = customizeGroups.find((item) => item.accounts.some((account) => account.id === pluginId))
       const trayVisible = !(layoutActions.hiddenTrayProviderIds ?? []).includes(pluginId)
       title = group?.family ?? group?.name ?? "Provider"
-      onReset = () => customize.resetProvider(pluginId)
+      const accountName = showAccountIdentity ? group?.accounts.find((account) => account.id === pluginId)?.name ?? title : title
+      resetControl = <ResetCustomizationButton providerName={accountName} onReset={() => customize.resetProvider(pluginId)} />
       content = (
         <div className="space-y-[14px]">
           {group?.family ? (
@@ -329,8 +330,8 @@ export function ModernShell({
         data-shadow-color={modernAppearance.shadowColor}
       >
         {screen.id !== "dashboard" ? (
-          <NavBar title={title} onBack={back} onReset={onReset}
-            resetControl={screen.id === "customize" ? <ResetCustomizationButton onReset={customize.resetAll} /> : undefined} />
+          <NavBar title={title} onBack={back}
+            resetControl={screen.id === "customize" ? <ResetCustomizationButton onReset={customize.resetAll} /> : resetControl} />
         ) : null}
         <div data-panel-scroll className="min-h-0 flex-1 overflow-y-auto scrollbar-none">
           <div

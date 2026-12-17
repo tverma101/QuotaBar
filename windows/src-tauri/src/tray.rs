@@ -212,9 +212,14 @@ fn set_stored_log_level(app_handle: &AppHandle, level: log::LevelFilter) {
         log::LevelFilter::Off => "off",
     };
     log::info!("Log level changing to {:?}", level);
-    if let Ok(store) = app_handle.store("settings.json") {
-        store.set(LOG_LEVEL_STORE_KEY, serde_json::json!(level_str));
-        let _ = store.save();
+    if let Err(error) = crate::settings_persistence::write(
+        app_handle,
+        vec![crate::settings_persistence::SettingChange::Set {
+            key: LOG_LEVEL_STORE_KEY.into(),
+            value: serde_json::json!(level_str),
+        }],
+    ) {
+        log::warn!("Could not persist log level: {error}");
     }
     log::set_max_level(level);
 }

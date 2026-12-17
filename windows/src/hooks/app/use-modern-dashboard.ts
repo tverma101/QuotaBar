@@ -1,3 +1,4 @@
+import { runPluginSettingsOperation } from "@/lib/plugin-settings-operation"
 import { useEffect, useMemo } from "react"
 import { useShallow } from "zustand/react/shallow"
 import type { DisplayPluginState } from "@/hooks/app/use-app-plugin-views"
@@ -65,8 +66,14 @@ export function useModernDashboard(displayPlugins: DisplayPluginState[], nowMs: 
       const migrated = migrateModernPlacedToTrayLines(pluginSettings, state.placedMetricIds)
       if (migrated !== pluginSettings) {
         settings = migrated
-        useAppPluginStore.getState().setPluginSettings(migrated)
-        void savePluginSettings(migrated).catch((e) => console.error("migrateModernPlacedToTrayLines:", e))
+        void runPluginSettingsOperation(async () => {
+          const current = useAppPluginStore.getState().pluginSettings
+          if (!current) return
+          const next = migrateModernPlacedToTrayLines(current, useModernLayoutStore.getState().placedMetricIds)
+          if (next === current) return
+          useAppPluginStore.getState().setPluginSettings(next)
+          await savePluginSettings(next)
+        }).catch((e) => console.error("migrateModernPlacedToTrayLines:", e))
       }
     }
 

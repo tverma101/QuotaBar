@@ -37,10 +37,10 @@ export type AppContentActionProps = {
   onTrayLineToggle: (id: string, lineLabel: string, checked: boolean) => void
   onDashboardMetricToggle: (metricId: string, checked: boolean, allLabels: string[]) => void
   onProviderDashboardMetrics: (pluginId: string, allLabels: string[], enabled: boolean) => void
-  onAddProviderAccount: (baseProviderId: string, input: ProviderAccountCredentialInput) => void
+  onAddProviderAccount: (baseProviderId: string, input: ProviderAccountCredentialInput) => void | Promise<void>
   onUpdateProviderAccountCredentials: (id: string, input: ProviderAccountCredentialInput) => void
   onRenameProviderAccount: (id: string, label: string) => void
-  onRemoveProviderAccount: (id: string) => void
+  onRemoveProviderAccount: (id: string) => void | Promise<void>
   onAutoUpdateIntervalChange: (value: AutoUpdateIntervalMinutes) => void
   onThemeModeChange: (mode: ThemeMode) => void
   onUILayoutChange: (layout: UILayout) => void
@@ -54,7 +54,7 @@ export type AppContentActionProps = {
   onMenubarIconStyleChange: (value: MenubarIconStyle) => void
   onPreferMenubarWeeklyLimitChange: (value: boolean) => void
   traySettingsPreview: TraySettingsPreview
-  onGlobalShortcutChange: (value: GlobalShortcut) => void
+  onGlobalShortcutChange: (value: GlobalShortcut) => void | Promise<void>
   onStartHiddenChange: (value: boolean) => void
   onStartOnLoginChange: (value: boolean) => void
   startOnLoginError?: string | null

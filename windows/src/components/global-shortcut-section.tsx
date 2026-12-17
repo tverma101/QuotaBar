@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react"
-import { invoke, isTauri } from "@tauri-apps/api/core"
 import { X } from "lucide-react"
 import { cn } from "@/lib/utils"
 import type { GlobalShortcut } from "@/lib/settings"
@@ -156,7 +155,7 @@ function buildShortcutFromCodes(
 
 interface GlobalShortcutSectionProps {
   globalShortcut: GlobalShortcut
-  onGlobalShortcutChange: (value: GlobalShortcut) => void
+  onGlobalShortcutChange: (value: GlobalShortcut) => void | Promise<void>
 }
 
 export function GlobalShortcutSection({
@@ -165,6 +164,10 @@ export function GlobalShortcutSection({
 }: GlobalShortcutSectionProps) {
   const platform = usePlatform()
   const [isRecording, setIsRecording] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const saveInProgress = useRef(false)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const restoreTriggerFocus = useRef(false)
   const [shortcutError, setShortcutError] = useState<string | null>(null)
   // Track pressed keys using event.code (physical key location)
   const pressedCodesRef = useRef<Set<string>>(new Set())
@@ -184,7 +187,30 @@ export function GlobalShortcutSection({
     }
   }, [isRecording])
 
+  useEffect(() => {
+    if (!isRecording && !saving && restoreTriggerFocus.current) {
+      restoreTriggerFocus.current = false
+      triggerRef.current?.focus()
+    }
+  }, [isRecording, saving])
+
+  const commitShortcut = async (shortcut: GlobalShortcut) => {
+    if (saveInProgress.current) return
+    saveInProgress.current = true
+    setSaving(true)
+    setShortcutError(null)
+    try {
+      await onGlobalShortcutChange(shortcut)
+    } catch (error) {
+      setShortcutError(error instanceof Error ? error.message : String(error))
+    } finally {
+      saveInProgress.current = false
+      setSaving(false)
+    }
+  }
+
   const startRecording = () => {
+    setShortcutError(null)
     setIsRecording(true)
     pressedCodesRef.current = new Set()
     setPendingShortcut(null)
@@ -202,9 +228,9 @@ export function GlobalShortcutSection({
     e.preventDefault()
     e.stopPropagation()
 
-    // Escape cancels recording and clears the shortcut (disabled state)
+    // Escape leaves the existing shortcut alone. Clear is a separate action.
     if (e.code === "Escape") {
-      onGlobalShortcutChange(null)
+      restoreTriggerFocus.current = true
       stopRecording()
       return
     }
@@ -229,23 +255,10 @@ export function GlobalShortcutSection({
 
     // When all keys are released and we have a valid shortcut, save it
     if (pressedCodesRef.current.size === 0 && pendingShortcut) {
-      onGlobalShortcutChange(pendingShortcut)
-      if (isTauri()) {
-        void invoke("update_global_shortcut", { shortcut: pendingShortcut })
-          .then(() => setShortcutError(null))
-          .catch((error) => {
-            const msg = error instanceof Error ? error.message : String(error)
-            setShortcutError(`Shortcut not registered: ${msg}`)
-            console.error("Failed to update global shortcut:", error)
-          })
-      }
+      restoreTriggerFocus.current = true
+      void commitShortcut(pendingShortcut)
       stopRecording()
     }
-  }
-
-  const handleClear = (e: React.MouseEvent) => {
-    e.stopPropagation()
-    onGlobalShortcutChange(null)
   }
 
   const handleBlur = () => {
@@ -291,38 +304,41 @@ export function GlobalShortcutSection({
             {getDisplayValue()}
           </div>
         ) : (
-          <div
-            className={cn(
-              "w-full h-8 px-3 text-sm rounded-md border bg-muted/50",
-              "flex items-center text-left hover:bg-muted transition-colors cursor-pointer",
-              !hasShortcut && "text-muted-foreground"
-            )}
-            onClick={startRecording}
-            onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") startRecording() }}
-            role="button"
-            tabIndex={0}
-          >
-            <span>{getDisplayValue()}</span>
+          <div className="flex h-8 items-center rounded-md border bg-muted/50 text-sm">
+            <button
+              ref={triggerRef}
+              type="button"
+              disabled={saving}
+              onClick={startRecording}
+              className={cn(
+                "h-full min-w-0 flex-1 rounded-md px-3 text-left hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring",
+                !hasShortcut && "text-muted-foreground"
+              )}
+            >
+              {getDisplayValue()}
+            </button>
             {hasShortcut ? (
               <button
                 type="button"
-                onClick={handleClear}
-                className="ml-auto p-0.5 rounded hover:bg-background/50 text-muted-foreground hover:text-foreground transition-colors"
+                disabled={saving}
+                onClick={() => {
+                  restoreTriggerFocus.current = true
+                  void commitShortcut(null)
+                }}
+                className="mr-2 rounded p-0.5 text-muted-foreground hover:bg-background/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                 aria-label="Clear shortcut"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
-            ) : (
-              <span className="ml-auto text-xs text-muted-foreground">Click to set</span>
-            )}
+            ) : null}
           </div>
         )}
       </div>
       <p className="mt-2 text-xs text-muted-foreground">
-        Press Escape while recording to clear. Example: Super+Shift+O on Linux.
+        Press Escape to cancel recording, or use Clear shortcut to remove it. Example: Super+Shift+O on Linux.
       </p>
       {shortcutError ? (
-        <p className="mt-1 text-xs text-destructive">{shortcutError}</p>
+        <p role="alert" className="mt-1 text-xs text-destructive">{shortcutError}</p>
       ) : null}
     </section>
   )

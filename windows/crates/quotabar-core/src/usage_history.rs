@@ -213,19 +213,27 @@ pub struct UsageHistoryRow {
 }
 
 pub fn list_recent(app_data_dir: &Path, limit: u32) -> rusqlite::Result<Vec<UsageHistoryRow>> {
+    list_rows(app_data_dir, i64::from(limit.clamp(1, 500)))
+}
+
+pub fn list_all(app_data_dir: &Path) -> rusqlite::Result<Vec<UsageHistoryRow>> {
+    // Negative SQLite LIMIT means no limit. Retention controls the number of stored snapshots.
+    list_rows(app_data_dir, -1)
+}
+
+fn list_rows(app_data_dir: &Path, limit: i64) -> rusqlite::Result<Vec<UsageHistoryRow>> {
     let path = usage_history_db_path(app_data_dir);
     if !path.exists() {
         return Ok(vec![]);
     }
     let conn = Connection::open(&path)?;
     init_schema(&conn)?;
-    let lim = i64::from(limit).max(1).min(500);
     let mut stmt = conn.prepare_cached(
         "SELECT id, instance_id, captured_at_ms, display_name, plan, primary_percent,
                 input_tokens, output_tokens, cost, reset_time, quota_summary
-         FROM usage_history ORDER BY captured_at_ms DESC LIMIT ?1",
+         FROM usage_history ORDER BY captured_at_ms DESC, id DESC LIMIT ?1",
     )?;
-    let rows = stmt.query_map([lim], |r| {
+    let rows = stmt.query_map([limit], |r| {
         Ok(UsageHistoryRow {
             id: r.get(0)?,
             instance_id: r.get(1)?,
@@ -320,10 +328,12 @@ pub fn clear_all(app_data_dir: &Path) -> rusqlite::Result<()> {
     if !path.exists() {
         return Ok(());
     }
-    let conn = Connection::open(&path)?;
-    conn.execute("DELETE FROM usage_history", [])?;
-    let _ = conn.execute("DELETE FROM usage_daily", []);
-    Ok(())
+    let mut conn = Connection::open(&path)?;
+    init_schema(&conn)?;
+    let transaction = conn.transaction()?;
+    transaction.execute("DELETE FROM usage_history", [])?;
+    transaction.execute("DELETE FROM usage_daily", [])?;
+    transaction.commit()
 }
 
 #[cfg(test)]
@@ -368,6 +378,41 @@ mod tests {
         clear_all(dir.path()).unwrap();
         let rows2 = list_recent(dir.path(), 10).unwrap();
         assert!(rows2.is_empty());
+    }
+
+    #[test]
+    fn full_export_is_not_limited_to_the_recent_preview() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = Connection::open(usage_history_db_path(dir.path())).unwrap();
+        init_schema(&conn).unwrap();
+        conn.execute(
+            "WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seq WHERE x < 501)
+             INSERT INTO usage_history (instance_id, captured_at_ms, display_name, primary_percent)
+             SELECT 'test', x, 'Test', 50 FROM seq",
+            [],
+        ).unwrap();
+        assert_eq!(list_recent(dir.path(), 500).unwrap().len(), 500);
+        let retained = list_all(dir.path()).unwrap();
+        assert_eq!(retained.len(), 501);
+        assert_eq!(retained.last().unwrap().captured_at_ms, 1);
+    }
+
+    #[test]
+    fn clear_usage_history_removes_snapshots_and_daily_rows() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = Connection::open(usage_history_db_path(dir.path())).unwrap();
+        init_schema(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO usage_history (instance_id, captured_at_ms, display_name, primary_percent)
+             VALUES ('test', 1, 'Test', 50)", [],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO usage_daily (instance_id, day_key, display_name, ingested_at_ms)
+             VALUES ('test', '2026-01-01', 'Test', 1)", [],
+        ).unwrap();
+        clear_all(dir.path()).unwrap();
+        assert!(list_all(dir.path()).unwrap().is_empty());
+        assert!(crate::usage_daily::list_all(dir.path()).unwrap().is_empty());
     }
 
     #[test]
