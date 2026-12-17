@@ -10,6 +10,17 @@ final class GenerationSpeedTests: XCTestCase {
     }()
     private let now = Date(timeIntervalSince1970: 1_795_262_400) // 2026-11-21T12:00:00Z
 
+    func testModelNamesDropRoutingAndVendorPrefixes() {
+        typealias Model = GenerationSpeedReading.Model
+        XCTAssertEqual(Model.shortened("deepseek/deepseek-v4-flash"), "deepseek-v4-flash")
+        XCTAssertEqual(Model.shortened("DeepSeek/deepseek-v4"), "deepseek-v4")
+        XCTAssertEqual(Model.shortened("openrouter/deepseek-v4-flash"), "deepseek-v4-flash")
+        XCTAssertEqual(Model.shortened("anthropic/opencode_go/deepseek-v4-flash"), "deepseek-v4-flash")
+        XCTAssertEqual(Model.shortened("claude-opus-5-5"), "claude-opus-5-5")
+        XCTAssertEqual(Model.shortened("/model"), "/model")
+        XCTAssertEqual(Model.shortened("vendor/"), "vendor/")
+    }
+
     func testPeriodBoundariesFollowCalendarAcrossClockChange() throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))

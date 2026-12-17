@@ -113,7 +113,17 @@ struct GenerationSpeedReading: Sendable, Decodable {
         var isRequested: Bool { id.hasPrefix("\t") }
         var reportedName: String? {
             if id.isEmpty { return nil }
-            return displayName ?? (isRequested ? String(id.dropFirst()) : id)
+            return displayName ?? Self.shortened(isRequested ? String(id.dropFirst()) : id)
+        }
+
+        /// Drops routing/vendor prefixes before the model name (`openrouter/deepseek-v4-flash`,
+        /// `deepseek/deepseek-v4-flash`, `anthropic/opencode_go/deepseek-v4-flash` →
+        /// `deepseek-v4-flash`), since the card header already identifies the provider.
+        static func shortened(_ id: String) -> String {
+            guard let slash = id.lastIndex(of: "/"), slash > id.startIndex else { return id }
+            let model = id[id.index(after: slash)...]
+            guard !model.isEmpty else { return id }
+            return String(model)
         }
 
         var name: String { reportedName ?? "Unattributed" }
