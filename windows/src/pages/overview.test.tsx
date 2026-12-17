@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react"
+import { fireEvent, render, screen } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import { OverviewPage } from "@/pages/overview"
 
@@ -15,9 +15,11 @@ vi.mock("@/hooks/use-spend-spike-alert", () => ({
   useSpendSpikeAlert: () => ({ checkSpendSpike: vi.fn() }),
 }))
 
+const { setActiveView } = vi.hoisted(() => ({ setActiveView: vi.fn() }))
+
 vi.mock("@/stores/app-ui-store", () => ({
   useAppUiStore: (selector: (s: { setActiveView: () => void }) => unknown) =>
-    selector({ setActiveView: vi.fn() }),
+    selector({ setActiveView }),
 }))
 
 vi.mock("@/hooks/use-persist-usage-history", () => ({
@@ -34,6 +36,8 @@ describe("OverviewPage", () => {
       />
     )
     expect(screen.getByText("No providers enabled")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Open Settings" }))
+    expect(setActiveView).toHaveBeenCalledWith("settings")
   })
 
   it("renders provider cards", () => {

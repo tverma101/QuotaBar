@@ -5,9 +5,12 @@
  */
 
 const LABEL_ALIASES: Record<string, string> = {
+  "Daily quota": "Daily",
+  "Extra usage balance": "Extra Balance",
   "Extra usage spent": "Extra Usage",
   "Grok Bot usage": "Grok Bot",
   "On-demand": "On-Demand",
+  "Weekly quota": "Weekly",
 }
 
 const SMALL_WORDS = new Set(["a", "an", "and", "as", "at", "by", "for", "in", "of", "on", "or", "the", "to", "vs"])
@@ -26,10 +29,20 @@ export function displayMetricLabel(label: string): string {
     .join(" ")
 }
 
-const SPEND_ROW_LABELS = new Set(["Today", "Yesterday", "Last 30 Days", "This Week", "This Month"])
+const SPEND_ROW_LABELS = new Set(["Today", "Yesterday", "Last 7 Days", "Last 30 Days", "This Week", "This Month"])
 
-/** Providers whose spend rows stay above the fold (macOS keeps Freebuff fully visible). */
-const SPEND_ROWS_ALWAYS_VISIBLE = new Set(["freebuff"])
+/**
+ * Providers whose spend rows stay above the fold, as on macOS: Freebuff keeps every row visible,
+ * Muse's spend rows are its only usage rows, and Hermes's period token rows are the card's core.
+ */
+const SPEND_ROWS_ALWAYS_VISIBLE = new Set(["freebuff", "hermes", "muse"])
+
+/**
+ * The local spend tiles macOS draws side by side as one strip (`WidgetDescriptor.spendTiles`).
+ * OpenRouter and Hermes report period rows of their own, which stay plain rows there.
+ */
+const SPEND_TILE_LABELS = new Set(["Today", "Yesterday", "Last 7 Days", "Last 30 Days"])
+const PERIOD_ROWS_NOT_TILES = new Set(["hermes", "openrouter"])
 
 const ON_DEMAND_BY_PROVIDER: Record<string, string[]> = {
   antigravity: ["Argon Weekly", "Session — Claude and GPT Models", "Weekly — Claude and GPT Models"],
@@ -39,13 +52,30 @@ const ON_DEMAND_BY_PROVIDER: Record<string, string[]> = {
   copilot: ["Chat", "Completions"],
   devin: ["Extra usage balance"],
   grok: ["Pay as you go"],
+  // Hermes keeps its period token rows above the fold; the trend chart sits below the caret.
+  hermes: ["Usage Trend"],
   openrouter: ["Key Limit"],
   zai: ["Web Searches"],
 }
 
+/**
+ * Subscription quota meters stay Always Visible; token and spend history (Today, Yesterday,
+ * Last 30 Days, and provider-specific optional rows) sits On Demand, mirroring macOS
+ * `DefaultLayout.expandedMetricIDs`.
+ */
 export function isDefaultOnDemand(baseProviderId: string, lineLabel: string): boolean {
   if (SPEND_ROW_LABELS.has(lineLabel)) return !SPEND_ROWS_ALWAYS_VISIBLE.has(baseProviderId)
   return ON_DEMAND_BY_PROVIDER[baseProviderId]?.includes(lineLabel) ?? false
+}
+
+/** Whether a row is one of the provider's local spend tiles, which share one strip on the card. */
+export function isSpendTile(baseProviderId: string, lineLabel: string): boolean {
+  return SPEND_TILE_LABELS.has(lineLabel) && !PERIOD_ROWS_NOT_TILES.has(baseProviderId)
+}
+
+/** The micro label over a spend-strip cell; macOS titles the rolling windows "7 Days" / "30 Days". */
+export function spendTileTitle(label: string): string {
+  return label.startsWith("Last ") ? label.slice("Last ".length) : label
 }
 
 /** A user override (from Customize) wins over the provider default. */

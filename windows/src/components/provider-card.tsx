@@ -1,6 +1,7 @@
-import { Fragment, useMemo, useState } from "react"
+import { Fragment, useId, useMemo, useState } from "react"
 import { useShallow } from "zustand/react/shallow"
-import { AlertCircle, ChevronDown, ChevronUp, ExternalLink, Hourglass, RefreshCw } from "lucide-react"
+import { AlertCircle, ExternalLink, Hourglass, RefreshCw } from "lucide-react"
+import { CardDisclosure } from "@/components/card-disclosure"
 import { openUrl } from "@tauri-apps/plugin-opener"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -182,13 +183,26 @@ export function ProviderCard({
     )
   }, [allowedLabels, scopeFilter, scopeFilteredLines, detailScopeLabels])
 
-  const hasResetCountdown = filteredLines.some(
+  const detailLines = useMemo(() => {
+    if (!popover || scopeFilter !== "overview") return []
+    const detail = lines.filter((line) => detailScopeLabels.has(line.label))
+    if (allowedLabels == null) return detail
+    return allowedLabels.length === 0 ? [] : detail
+  }, [popover, scopeFilter, lines, detailScopeLabels, allowedLabels])
+  const [expanded, setExpanded] = useState(false)
+  const expandedContentId = useId()
+  const displayDetailLines = useMemo(
+    () => detailLines.filter((line) => !(line.type === "text" && line.label.toLowerCase() === "account")),
+    [detailLines]
+  )
+
+  const hasResetCountdown = (expanded ? [...filteredLines, ...displayDetailLines] : filteredLines).some(
     (line) => line.type === "progress" && Boolean(line.resetsAt)
   )
 
   // "has ever loaded" — true if either we have a prior success timestamp,
   // or the parent is passing lines directly (tests + legacy state paths).
-  const hasStaleData = lastUpdatedAt != null || filteredLines.length > 0
+  const hasStaleData = lastUpdatedAt != null || filteredLines.length > 0 || detailLines.length > 0
   const isRefreshingWithData = loading && hasStaleData
 
   const tickerIntervalMs = cooldownRemainingMs > 0 ? 1000 : 30_000
@@ -199,7 +213,7 @@ export function ProviderCard({
     stopAfterMs: cooldownRemainingMs > 0 && !hasResetCountdown ? cooldownRemainingMs : null,
   })
 
-  const inCooldown = lastManualRefreshAt
+  const inCooldown = cooldownRemainingMs > 0 && lastManualRefreshAt
     ? now - lastManualRefreshAt < REFRESH_COOLDOWN_MS
     : false
 
@@ -221,18 +235,6 @@ export function ProviderCard({
 
   // On-demand (detail-scope) lines revealed by the popover's centered caret,
   // mirroring the macOS card's On Demand section.
-  const detailLines = useMemo(() => {
-    if (!popover || scopeFilter !== "overview") return []
-    const detail = lines.filter((line) => detailScopeLabels.has(line.label))
-    if (allowedLabels == null) return detail
-    if (allowedLabels.length === 0) return []
-    return detail
-  }, [popover, scopeFilter, lines, detailScopeLabels, allowedLabels])
-  const [expanded, setExpanded] = useState(false)
-  const displayDetailLines = useMemo(
-    () => detailLines.filter((line) => !(line.type === "text" && line.label.toLowerCase() === "account")),
-    [detailLines]
-  )
   const hasExpandedContent = displayDetailLines.length > 0 || visibleLinks.length > 0
 
   const accountIdentity = useMemo(() => {
@@ -272,6 +274,7 @@ export function ProviderCard({
               <MetricLineRenderer
                 key={`${line.label}-${gi}-${li}`}
                 line={line}
+                compact={popover}
                 displayMode={displayMode}
                 resetTimerDisplayMode={resetTimerDisplayMode}
                 timeFormatMode={timeFormatMode}
@@ -289,6 +292,7 @@ export function ProviderCard({
               <MetricLineRenderer
                 key={`${line.label}-${gi}-${li}`}
                 line={line}
+                compact={popover}
                 displayMode={displayMode}
                 resetTimerDisplayMode={resetTimerDisplayMode}
                 timeFormatMode={timeFormatMode}
@@ -371,11 +375,8 @@ export function ProviderCard({
               variant="ghost"
               size="icon-xs"
               aria-label="Retry"
-              onClick={(e) => {
-                e.currentTarget.blur()
-                onRetry()
-              }}
-              className="opacity-0 hover:opacity-100 focus-visible:opacity-100"
+              onClick={onRetry}
+              className="text-muted-foreground hover:text-foreground"
               style={{ transform: "translateZ(0)", backfaceVisibility: "hidden" }}
             >
               <RefreshCw className="h-3 w-3" />
@@ -392,7 +393,7 @@ export function ProviderCard({
   ) : null
 
   const linksRow = visibleLinks.length > 0 ? (
-    <div className="mb-2 -mt-0.5 flex flex-wrap gap-1.5">
+    <div className={cn("flex flex-wrap gap-1.5", !popover && "mb-2", popover && displayDetailLines.length > 0 && "mt-1.5")}>
       {visibleLinks.map((link) => (
         <Button
           key={`${link.label}-${link.url}`}
@@ -423,7 +424,7 @@ export function ProviderCard({
             <button
               type="button"
               onClick={onTitleClick}
-              className="min-w-0 truncate text-left text-[13px] font-semibold hover:text-primary transition-colors"
+              className="min-h-6 min-w-0 truncate rounded-sm text-left text-[13px] font-semibold hover:text-primary focus-visible:outline-2 focus-visible:outline-ring transition-colors"
               title={name}
             >
               {name}
@@ -452,10 +453,10 @@ export function ProviderCard({
                 render={(props) => (
                   <div
                     {...props}
-                    className="flex items-center gap-1.5 mb-1 text-xs text-destructive"
+                    className="mb-1 flex min-w-0 items-start gap-1.5 text-xs text-destructive"
                   >
                     <AlertCircle className="h-3 w-3 flex-shrink-0" />
-                    <span className="truncate">{error}</span>
+                    <span className="min-w-0 wrap-anywhere select-text">{error}</span>
                   </div>
                 )}
               />
@@ -469,35 +470,36 @@ export function ProviderCard({
             <SkeletonLines lines={filteredSkeletonLines} />
           )}
 
-          {hasStaleData && rows(displayLines)}
+          {displayLines.length > 0 && rows(displayLines)}
 
-          {!loading && !error && filteredLines.length === 0 && !hasStaleData && (
+          {!loading && !error && displayLines.length === 0 && displayDetailLines.length === 0 && (
             <p className="py-1 text-xs text-muted-foreground">
               No metrics selected in Settings. Open Settings and choose which lines to show for this provider.
             </p>
           )}
 
           {hasExpandedContent && (
-            <button
-              type="button"
-              aria-label={expanded ? "Show less" : "Show more"}
-              onClick={() => setExpanded((v) => !v)}
-              className="mt-0.5 flex w-full items-center justify-center py-1 text-muted-foreground hover:text-foreground transition-colors"
-            >
-              {expanded ? (
-                <ChevronUp className="h-3 w-3" strokeWidth={2.5} />
-              ) : (
-                <ChevronDown className="h-3 w-3" strokeWidth={2.5} />
-              )}
-            </button>
+            <>
+              {/* Same bottom MORE / LESS disclosure as the macOS card; On Demand rows open below it. */}
+              <CardDisclosure
+                expanded={expanded}
+                onToggle={() => setExpanded((value) => !value)}
+                controls={expandedContentId}
+                providerName={name}
+                compact
+                className="mt-0.5 px-0"
+                ruleClassName="bg-border"
+              />
+              <div id={expandedContentId} hidden={!expanded} className="pt-0.5">
+                {expanded && (
+                  <>
+                    {displayDetailLines.length > 0 && rows(displayDetailLines)}
+                    {linksRow}
+                  </>
+                )}
+              </div>
+            </>
           )}
-
-          {expanded && hasExpandedContent ? (
-            <div className="border-t border-border/40 pt-1.5">
-              {displayDetailLines.length > 0 && rows(displayDetailLines)}
-              {linksRow}
-            </div>
-          ) : null}
         </div>
       </section>
     )
@@ -525,68 +527,7 @@ export function ProviderCard({
             >
               {name}
             </h2>
-            {onRetry && (
-              loading ? (
-                <Button
-                  variant="ghost"
-                  size="icon-xs"
-                  className="ml-1 pointer-events-none opacity-50"
-                  style={{ transform: "translateZ(0)", backfaceVisibility: "hidden" }}
-                  tabIndex={-1}
-                >
-                  <RefreshCw className="h-3 w-3 motion-spin-boost animate-spin" />
-                </Button>
-              ) : inCooldown ? (
-                <Tooltip>
-                  <TooltipTrigger
-                    className="ml-1"
-                    render={(props) => (
-                      <span {...props} className={props.className}>
-                        <Button
-                          variant="ghost"
-                          size="icon-xs"
-                          className="pointer-events-none opacity-50"
-                          style={{ transform: "translateZ(0)", backfaceVisibility: "hidden" }}
-                          tabIndex={-1}
-                        >
-                          <Hourglass className="h-3 w-3" />
-                        </Button>
-                      </span>
-                    )}
-                  />
-                  <TooltipContent side="top">
-                    {formatRemainingTime()}
-                  </TooltipContent>
-                </Tooltip>
-              ) : (
-                <Tooltip>
-                  <TooltipTrigger
-                    className="ml-1"
-                    render={(props) => (
-                      <Button
-                        {...props}
-                        variant="ghost"
-                        size="icon-xs"
-                        aria-label="Retry"
-                        onClick={(e) => {
-                          e.currentTarget.blur()
-                          onRetry()
-                        }}
-                        className="opacity-0 hover:opacity-100 focus-visible:opacity-100"
-                        style={{ transform: "translateZ(0)", backfaceVisibility: "hidden" }}
-                      >
-                        <RefreshCw className="h-3 w-3" />
-                      </Button>
-                    )}
-                  />
-                  {lastUpdatedAt != null && (
-                    <TooltipContent side="top">
-                      Updated {formatRelativeTime(Date.now() - lastUpdatedAt)}
-                    </TooltipContent>
-                  )}
-                </Tooltip>
-              )
-            )}
+            {retryButton}
           </div>
           {(showAccountIdentity && accountIdentity) || plan ? (
             <div className="flex min-w-0 shrink items-center justify-end gap-1.5 overflow-hidden">
@@ -611,24 +552,7 @@ export function ProviderCard({
             </div>
           ) : null}
         </div>
-        {visibleLinks.length > 0 && (
-          <div className="mb-2 -mt-0.5 flex flex-wrap gap-1.5">
-            {visibleLinks.map((link) => (
-              <Button
-                key={`${link.label}-${link.url}`}
-                variant="outline"
-                size="xs"
-                className="h-6 max-w-full text-[11px]"
-                onClick={() => {
-                  openUrl(link.url).catch(console.error)
-                }}
-              >
-                <span className="truncate">{link.label}</span>
-                <ExternalLink className="size-3 opacity-70" />
-              </Button>
-            ))}
-          </div>
-        )}
+        {linksRow}
         {warning ? (
           <div className="mb-2 flex items-center gap-1.5 text-xs text-amber-600 dark:text-amber-400">
             <AlertCircle className="h-3.5 w-3.5 shrink-0" />
@@ -643,10 +567,10 @@ export function ProviderCard({
               render={(props) => (
                 <div
                   {...props}
-                  className="flex items-center gap-1.5 mb-2 text-xs text-destructive"
+                  className="mb-2 flex min-w-0 items-start gap-1.5 text-xs text-destructive"
                 >
                   <AlertCircle className="h-3 w-3 flex-shrink-0" />
-                  <span className="truncate">{error}</span>
+                  <span className="min-w-0 wrap-anywhere select-text">{error}</span>
                 </div>
               )}
             />
@@ -660,49 +584,9 @@ export function ProviderCard({
           <SkeletonLines lines={filteredSkeletonLines} />
         )}
 
-        {hasStaleData && (
-          <div className="space-y-4">
-            {groupLinesByType(displayLines).map((group, gi) =>
-              group.kind === "text" ? (
-                <div key={gi} className="space-y-1">
-                  {group.lines.map((line, li) => (
-                    <MetricLineRenderer
-                      key={`${line.label}-${gi}-${li}`}
-                      line={line}
-                      displayMode={displayMode}
-                      resetTimerDisplayMode={resetTimerDisplayMode}
-                      timeFormatMode={timeFormatMode}
-                      onResetTimerDisplayModeToggle={onResetTimerDisplayModeToggle}
-                      now={now}
-                      refreshing={isRefreshingWithData}
-                      pluginId={pluginId}
-                      onRetry={onRetry}
-                    />
-                  ))}
-                </div>
-              ) : (
-                <Fragment key={gi}>
-                  {group.lines.map((line, li) => (
-                    <MetricLineRenderer
-                      key={`${line.label}-${gi}-${li}`}
-                      line={line}
-                      displayMode={displayMode}
-                      resetTimerDisplayMode={resetTimerDisplayMode}
-                      timeFormatMode={timeFormatMode}
-                      onResetTimerDisplayModeToggle={onResetTimerDisplayModeToggle}
-                      now={now}
-                      refreshing={isRefreshingWithData}
-                      pluginId={pluginId}
-                      onRetry={onRetry}
-                    />
-                  ))}
-                </Fragment>
-              )
-            )}
-          </div>
-        )}
+        {displayLines.length > 0 && rows(displayLines)}
 
-        {!loading && !error && filteredLines.length === 0 && !hasStaleData && (
+        {!loading && !error && displayLines.length === 0 && (
           <p className="text-sm text-muted-foreground py-2">
             No metrics selected in Settings. Open Settings and choose which lines to show for this provider.
           </p>
@@ -842,6 +726,7 @@ function SpendBreakdownValue({ line }: { line: Extract<MetricLine, { type: "text
 
 function MetricLineRenderer({
   line,
+  compact = false,
   displayMode,
   resetTimerDisplayMode,
   timeFormatMode,
@@ -852,6 +737,7 @@ function MetricLineRenderer({
   onRetry,
 }: {
   line: MetricLine
+  compact?: boolean
   displayMode: DisplayMode
   resetTimerDisplayMode: ResetTimerDisplayMode
   timeFormatMode: TimeFormatMode
@@ -876,7 +762,7 @@ function MetricLineRenderer({
       spendLabels.has(line.label.trim().toLowerCase())
     return (
       <div>
-        <div className="flex justify-between items-center h-[18px] gap-2">
+        <div className="flex min-h-[18px] items-center justify-between gap-2">
           <span className="text-xs text-muted-foreground min-w-0 truncate" title={line.label}>
             {line.label}
           </span>
@@ -907,8 +793,8 @@ function MetricLineRenderer({
   if (line.type === "badge") {
     return (
       <div>
-        <div className="flex justify-between items-center h-[22px]">
-          <span className="text-sm text-muted-foreground flex-shrink-0">{line.label}</span>
+        <div className="flex min-h-[22px] items-center justify-between gap-2">
+          <span className="min-w-0 truncate text-sm text-muted-foreground" title={line.label}>{line.label}</span>
           <Badge
             variant="outline"
             className="truncate min-w-0 max-w-[60%]"
@@ -1025,75 +911,63 @@ function MetricLineRenderer({
         })
       : null
 
+    const amount = (
+      <span className={cn("shrink-0 tabular-nums", compact ? "text-xs font-semibold" : "text-xs text-muted-foreground")}>
+        <MotionNumber value={primaryText} className="motion-number" />
+      </span>
+    )
+    const resetTriggerClass = "min-w-0 rounded-sm text-right text-xs text-muted-foreground tabular-nums hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring transition-colors"
+    const resetText = resetTooltipText ? (
+      <Tooltip>
+        <TooltipTrigger
+          render={(props) =>
+            resetLabel && onResetTimerDisplayModeToggle ? (
+              <button {...props} type="button" onClick={onResetTimerDisplayModeToggle} className={resetTriggerClass}>
+                {secondaryText}
+              </button>
+            ) : (
+              <span {...props} className="min-w-0 text-right text-xs text-muted-foreground tabular-nums">{secondaryText}</span>
+            )
+          }
+        />
+        <TooltipContent side="top">{resetTooltipText}</TooltipContent>
+      </Tooltip>
+    ) : resetLabel && onResetTimerDisplayModeToggle ? (
+      <button type="button" onClick={onResetTimerDisplayModeToggle} className={resetTriggerClass}>
+        {secondaryText}
+      </button>
+    ) : (
+      <span className="min-w-0 text-right text-xs text-muted-foreground">{secondaryText}</span>
+    )
+    const paceReadout = (
+      <>
+        {deficitText && <span className="min-w-0 text-xs text-muted-foreground tabular-nums">{deficitText}</span>}
+        {runsOutText && <span className="min-w-0 text-xs text-muted-foreground tabular-nums">{runsOutText}</span>}
+      </>
+    )
+
     return (
       <div>
-        <div className="text-sm font-medium mb-1.5 flex items-center gap-1.5">
-          {line.label}
-          {paceStatus && (
-            <PaceIndicator status={paceStatus} detailText={paceDetailText} isLimitReached={isLimitReached} />
-          )}
+        <div className={cn("flex min-w-0 items-baseline gap-1.5 font-medium", compact ? "mb-1 text-xs" : "mb-1.5 text-sm")}>
+          <span className="min-w-0 wrap-anywhere">{line.label}</span>
+          {paceStatus && <PaceIndicator status={paceStatus} detailText={paceDetailText} isLimitReached={isLimitReached} />}
+          {compact && <div className="ml-auto shrink-0">{amount}</div>}
         </div>
         <Progress
+          aria-label={line.label}
+          aria-valuetext={primaryText}
+          className={compact ? "h-2" : undefined}
           value={percent}
           indicatorColor={line.color}
           markerValue={paceMarkerValue}
           refreshing={refreshing}
         />
-        <div className="flex justify-between items-center mt-1.5">
-          <span className="text-xs text-muted-foreground tabular-nums">
-            <MotionNumber value={primaryText} className="motion-number" />
-          </span>
-          {secondaryText && (
-            resetTooltipText ? (
-              <Tooltip>
-                <TooltipTrigger
-                  render={(props) =>
-                    resetLabel && onResetTimerDisplayModeToggle ? (
-                      <button
-                        {...props}
-                        type="button"
-                        onClick={onResetTimerDisplayModeToggle}
-                        className="text-xs text-muted-foreground tabular-nums hover:text-foreground transition-colors"
-                      >
-                        {secondaryText}
-                      </button>
-                    ) : (
-                      <span {...props} className="text-xs text-muted-foreground tabular-nums">
-                        {secondaryText}
-                      </span>
-                    )
-                  }
-                />
-                <TooltipContent side="top">{resetTooltipText}</TooltipContent>
-              </Tooltip>
-            ) : resetLabel && onResetTimerDisplayModeToggle ? (
-              <button
-                type="button"
-                onClick={onResetTimerDisplayModeToggle}
-                className="text-xs text-muted-foreground tabular-nums hover:text-foreground transition-colors"
-              >
-                {secondaryText}
-              </button>
-            ) : (
-              <span className="text-xs text-muted-foreground">
-                {secondaryText}
-              </span>
-            )
-          )}
+        <div className={cn("flex items-baseline gap-x-2 gap-y-0.5", compact ? "mt-1 flex-wrap" : "mt-1.5")}>
+          {compact ? paceReadout : amount}
+          <div className="ml-auto min-w-0 text-right">{resetText}</div>
         </div>
-        {(deficitText || runsOutText) && (
-          <div className="flex justify-between items-center mt-0.5">
-            {deficitText && (
-              <span className="text-xs text-muted-foreground tabular-nums">
-                {deficitText}
-              </span>
-            )}
-            {runsOutText && (
-              <span className="text-xs text-muted-foreground tabular-nums ml-auto">
-                {runsOutText}
-              </span>
-            )}
-          </div>
+        {!compact && (deficitText || runsOutText) && (
+          <div className="mt-0.5 flex flex-wrap items-baseline justify-between gap-x-2">{paceReadout}</div>
         )}
       </div>
     )

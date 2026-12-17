@@ -11,24 +11,31 @@ struct CopyFeedbackButton: View {
     let action: () -> Bool
 
     @State private var copied = false
+    @State private var failed = false
+    @FocusState private var isFocused: Bool
     @State private var resetTask: Task<Void, Never>?
     @Environment(\.reduceAnimations) private var reduceAnimations
 
     var body: some View {
         Button {
-            guard action() else { return }
-
-            withAnimation(Motion.spring) { copied = true }
+            let didCopy = action()
+            withAnimation(Motion.spring) {
+                copied = didCopy
+                failed = !didCopy
+            }
             resetTask?.cancel()
             resetTask = Task {
                 try? await Task.sleep(for: .seconds(1.4))
                 guard !Task.isCancelled else { return }
-                withAnimation(.easeOut(duration: 0.18)) { copied = false }
+                withAnimation(.easeOut(duration: 0.18)) {
+                    copied = false
+                    failed = false
+                }
             }
         } label: {
-            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+            Image(systemName: copied ? "checkmark" : failed ? "exclamationmark.circle" : "doc.on.doc")
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(copied ? Color.green : Color.secondary)
+                .foregroundStyle(copied ? Color.green : failed ? Color.orange : Color.secondary)
                 .symbolEffect(.bounce, value: reduceAnimations ? false : copied)
                 .frame(width: 28, height: 28)
                 .contentShape(Rectangle())
@@ -38,13 +45,17 @@ struct CopyFeedbackButton: View {
         // around it. The visible glyph therefore aligns with the old provider-mark position instead of
         // being pushed inward by the larger interaction target.
         .padding(-6)
-        .opacity(isRevealed || copied ? 1 : 0)
-        .allowsHitTesting(isRevealed || copied)
+        .focused($isFocused)
+        .opacity(isRevealed || isFocused || copied || failed ? 1 : 0)
+        .allowsHitTesting(isRevealed || isFocused || copied || failed)
         .animation(.easeOut(duration: 0.12), value: isRevealed)
         .accessibilityLabel(accessibilityLabel)
+        .accessibilityValue(copied ? "Copied to clipboard" : failed ? "Copy failed" : "")
         .onDisappear {
             resetTask?.cancel()
             resetTask = nil
+            copied = false
+            failed = false
         }
     }
 }

@@ -22,6 +22,10 @@ struct PeriodSegmentedControl<Period: Hashable>: View {
     private let height: CGFloat = 26
 
     var body: some View {
+        if !periods.isEmpty { track }
+    }
+
+    private var track: some View {
         GeometryReader { geometry in
             let size = geometry.size
             let slot = (size.width - 2 * inset) / CGFloat(periods.count)

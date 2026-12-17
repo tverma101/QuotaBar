@@ -8,10 +8,12 @@ type UsageSparklineProps = {
   points: BarChartPoint[]
   note?: string
   color?: string
-  /** "mac": Modern dashboard row — semibold label, blue bars on the right like the macOS panel. */
+  /** "mac": Modern dashboard row — medium label, square blue bars on the right like the macOS panel. */
   variant?: "default" | "mac"
   compact?: boolean
 }
+
+export const isValidTrendPoint = (point: BarChartPoint) => Number.isFinite(point.value) && point.value >= 0
 
 const pointLabel = (point: BarChartPoint) => point.valueLabel ?? formatCountNumber(point.value)
 
@@ -20,7 +22,7 @@ const pointLabel = (point: BarChartPoint) => point.valueLabel ?? formatCountNumb
 // day's bar in that graph shows exactly how much was used that day.
 export function UsageSparkline({ label, points, note, color, variant = "default", compact }: UsageSparklineProps) {
   const mac = variant === "mac"
-  const valid = points.filter((point) => Number.isFinite(point.value) && point.value >= 0)
+  const valid = points.filter(isValidTrendPoint)
   const [activeIndex, setActiveIndex] = useState<number | null>(null)
   if (valid.length === 0) return null
 
@@ -41,6 +43,14 @@ export function UsageSparkline({ label, points, note, color, variant = "default"
     return style
   }
 
+  // macOS `UsageSparkline.barHeight`: an idle day is a 2pt stub; any usage is at least 18% tall.
+  const macBarStyle = (point: BarChartPoint): CSSProperties => {
+    const ratio = clamp01(point.value / maxValue)
+    const style: CSSProperties = { height: point.value > 0 ? `${Math.max(18, ratio * 100)}%` : "2px" }
+    if (color) style.backgroundColor = color
+    return style
+  }
+
   return (
     <Tooltip>
       <TooltipTrigger
@@ -51,13 +61,13 @@ export function UsageSparkline({ label, points, note, color, variant = "default"
             aria-label={summary}
             className={cn(
               "flex w-full items-center justify-between gap-2 rounded-sm border-0 bg-transparent p-0 text-left outline-none [touch-action:manipulation] focus-visible:ring-2 focus-visible:ring-ring",
-              mac ? (compact ? "h-[16px]" : "h-[20px]") : "h-[18px]",
+              mac ? (compact ? "min-h-[20px]" : "min-h-[22px]") : "h-[18px]",
             )}
           >
             <span
               className={cn(
                 "min-w-0 truncate",
-                mac ? cn("font-semibold text-foreground", compact ? "text-[12px]" : "text-[13px]") : "text-xs text-muted-foreground",
+                mac ? cn("font-medium text-foreground", compact ? "text-[11.5px]" : "text-[12.5px]") : "text-xs text-muted-foreground",
               )}
             >
               {label}
@@ -65,25 +75,25 @@ export function UsageSparkline({ label, points, note, color, variant = "default"
             <span
               aria-hidden
               className={cn(
-                "flex flex-shrink-0 items-end justify-end",
-                mac ? cn("w-[120px] gap-[2px]", compact ? "h-[14px]" : "h-[18px]") : "h-4 w-1/2 max-w-[150px] gap-px",
+                "flex min-w-0 shrink-0 items-end justify-end",
+                mac ? cn("min-w-[64px] flex-[0_1_150px] gap-px", compact ? "h-[14px]" : "h-[18px]") : "h-4 w-1/2 max-w-[150px] gap-px",
               )}
             >
               {valid.map((point, index) => (
                 <span
                   key={`${point.label}-${index}`}
-                  className={cn("min-w-[2px] flex-1", mac ? "rounded-[1.5px] bg-meter-normal" : "rounded-[1px] bg-primary")}
-                  style={barStyle(point, mac ? 12 : 10)}
+                  className={cn("min-w-px flex-1", mac ? "bg-meter-normal" : "rounded-[1px] bg-primary")}
+                  style={mac ? macBarStyle(point) : barStyle(point, 10)}
                 />
               ))}
             </span>
           </button>
         )}
       />
-      <TooltipContent side="top" className="w-56" onMouseLeave={() => setActiveIndex(null)}>
+      <TooltipContent side="top" className="w-56 max-w-[calc(100vw-24px)]" onMouseLeave={() => setActiveIndex(null)}>
         <div className="flex items-baseline justify-between gap-2">
           <span className="text-xs font-medium">{label}</span>
-          <span className="text-[10px] tabular-nums text-muted-foreground">{readout}</span>
+          <span className="min-w-0 text-right text-[10px] tabular-nums text-muted-foreground">{readout}</span>
         </div>
         <div className="mt-1.5 flex h-20 items-end gap-px">
           {valid.map((point, index) => (

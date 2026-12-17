@@ -160,13 +160,11 @@ impl DevinTranscriptUsageScanner {
         self.aggregate_cache_hits.load(Ordering::Relaxed)
     }
 
-    fn locations(&self) -> (PathBuf, Option<PathBuf>) {
+    fn locations(&self) -> io::Result<Option<(PathBuf, Option<PathBuf>)>> {
         match &self.fixed {
-            Some((t, db)) => (t.clone(), db.clone()),
-            None => {
-                let cli = paths::xdg_data_home().join("devin/cli");
-                (cli.join("transcripts"), Some(cli.join("sessions.db")))
-            }
+            Some((t, db)) => Ok(Some((t.clone(), db.clone()))),
+            None => Ok(super::history_source::locate_cli([paths::xdg_data_home()])?
+                .map(|cli| (cli.join("transcripts"), Some(cli.join("sessions.db"))))),
         }
     }
 
@@ -194,7 +192,19 @@ impl DevinTranscriptUsageScanner {
         }
         let since = since_date(days_back, now);
         let max_ts = now + FUTURE_TOLERANCE_SECONDS;
-        let (transcripts_dir, session_db) = self.locations();
+        let locations = self.locations().inspect_err(|_| {
+            diagnostic_gate::log_once("devin.history.discovery", || {
+                qlog!(
+                    Warn,
+                    crate::host::plugin_tag(ID),
+                    "Devin history locations could not be checked"
+                );
+            });
+        })?;
+        diagnostic_gate::clear("devin.history.discovery");
+        let Some((transcripts_dir, session_db)) = locations else {
+            return Ok(None);
+        };
 
         let db_entries = if let Some(db_path) = session_db {
             if db_path.try_exists()? {

@@ -8,6 +8,14 @@ import AppKit
 /// same string `AppInfo.version` surfaces in the footer) straight from the bundle; we only supply the
 /// credits line, naming the maintainers and linking the GitHub repo.
 enum AboutPanel {
+    static let releasesURL = "https://github.com/tverma101/QuotaBar/releases"
+
+    @MainActor
+    static func openReleases() {
+        guard let url = URL(string: releasesURL) else { return }
+        NSWorkspace.shared.open(url)
+    }
+
     @MainActor
     static func present() {
         NSApp.activate(ignoringOtherApps: true)
@@ -33,7 +41,7 @@ enum AboutPanel {
         credits.append(NSAttributedString(string: " & ", attributes: base))
         credits.append(link("David", "https://github.com/davidarny", base: base))
         credits.append(NSAttributedString(string: "\n\n", attributes: base))
-        credits.append(link("Downloads and Updates", "https://github.com/tverma101/QuotaBar/releases", base: base))
+        credits.append(link("Downloads and Updates", releasesURL, base: base))
         credits.append(NSAttributedString(string: "\n", attributes: base))
         credits.append(link("Upstream Source", "https://github.com/robinebers/openusage", base: base))
         return credits

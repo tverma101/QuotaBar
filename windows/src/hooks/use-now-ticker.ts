@@ -66,7 +66,10 @@ export function useNowTicker({
       return undefined
     }
 
-    const timeout = window.setTimeout(() => window.clearInterval(interval), stopAfterMs)
+    const timeout = window.setTimeout(() => {
+      window.clearInterval(interval)
+      setNow(Date.now())
+    }, stopAfterMs)
     return () => {
       window.clearInterval(interval)
       window.clearTimeout(timeout)

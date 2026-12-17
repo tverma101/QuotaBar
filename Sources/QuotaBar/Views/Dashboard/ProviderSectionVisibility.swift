@@ -2,19 +2,18 @@ import Foundation
 
 /// Keeps provider identity and freshness visible even when every optional metric row is empty.
 enum ProviderSectionVisibility {
-    /// A collapsed card with no visible main rows still needs a caret if it has an available
-    /// On Demand metric. In that case, stop as soon as one eligible row is found.
+    /// A disclosure must reveal something. A collapsed card only probes until the first
+    /// renderable On Demand row; expanded cards reuse the rows they already resolved.
     static func resolveMetrics<Row>(
         always: [PlacedWidget],
         onDemand: [PlacedWidget],
         isExpanded: Bool,
         resolve: (PlacedWidget) -> Row?
-    ) -> (always: [Row], expanded: [Row], hasVisibleMetric: Bool) {
+    ) -> (always: [Row], expanded: [Row], hasOnDemandMetric: Bool, hasVisibleMetric: Bool) {
         let alwaysRows = always.compactMap(resolve)
         let expandedRows = isExpanded ? onDemand.compactMap(resolve) : []
-        let hasVisibleMetric = !alwaysRows.isEmpty || !expandedRows.isEmpty
-            || (!isExpanded && onDemand.contains { resolve($0) != nil })
-        return (alwaysRows, expandedRows, hasVisibleMetric)
+        let hasOnDemandMetric = isExpanded ? !expandedRows.isEmpty : onDemand.contains { resolve($0) != nil }
+        return (alwaysRows, expandedRows, hasOnDemandMetric, !alwaysRows.isEmpty || hasOnDemandMetric)
     }
 
     static func shouldRenderMetricRow(

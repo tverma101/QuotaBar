@@ -60,15 +60,23 @@ struct DashboardContentView: View {
         }
         if groups.isEmpty {
             let anyProviderEnabled = layout.orderedProviderIDs().contains { layout.isProviderEnabled($0) }
-            Text(anyProviderEnabled
-                ? "Turn on a metric in Customize."
-                : "Turn on a provider in Customize.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 24)
-                .padding(.horizontal, 16)
+            VStack(spacing: density.headerToCardSpacing) {
+                Text(anyProviderEnabled
+                    ? "No metrics to show."
+                    : "No providers are turned on.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                Button("Open Customize") {
+                    withAnimation(Motion.modeSwitch) { layout.screen = .customize }
+                }
+                .panelButtonStyle()
+                .controlSize(.small)
+                .accessibilityHint(anyProviderEnabled ? "Choose metrics to show" : "Choose providers to turn on")
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, density.sectionSpacing)
+            .padding(.horizontal, 12)
         } else {
             WidgetGroupedListView(
                 groups: groups,
