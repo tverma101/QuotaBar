@@ -242,6 +242,8 @@ extension LayoutStore {
             expanded.remove(dragged)
         }
 
+        if deniesMovingLastAlwaysVisible(validIDs: ordered, toExpanded: expanded) { return false }
+
         // Landing a metric in the always-shown section is an explicit placement, so it consumes its
         // expand-on-enable default — otherwise enabling it later would tuck it back below the caret,
         // overriding this drag.
@@ -317,6 +319,7 @@ extension LayoutStore {
         let providerExpanded = Set(expanded)
         let providerIDs = Set(validIDs)
         let nextExpanded = expandedMetricIDs.subtracting(providerIDs).union(providerExpanded)
+        if deniesMovingLastAlwaysVisible(validIDs: validIDs, toExpanded: nextExpanded) { return false }
         // Only the dragged metric's expand-on-enable entry is consumed — an explicit placement.
         // Clearing every metric in the list (the old `subtracting(seen)`) also cleared disabled
         // optional metrics that `metricOrderWithDivider` includes by default but the user never moved,
@@ -335,6 +338,16 @@ extension LayoutStore {
         persistExpanded()
         if consumedExpandOnEnable { persistExpandOnEnable() }
         syncPlacedOrder()
+        return true
+    }
+
+    /// Keep existing legacy placements intact, but don't let an edit hide every enabled row
+    /// behind a disclosure that the dashboard would have to remove.
+    private func deniesMovingLastAlwaysVisible(validIDs: [String], toExpanded proposed: Set<String>) -> Bool {
+        let enabled = validIDs.filter(isMetricEnabled)
+        guard enabled.contains(where: { !expandedMetricIDs.contains($0) }),
+              enabled.allSatisfy(proposed.contains) else { return false }
+        presentCustomizationNotice("Keep at least one enabled metric Always Visible.", tone: .notice)
         return true
     }
 

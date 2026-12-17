@@ -555,6 +555,32 @@ final class OpenCodeMultiKeyTests: XCTestCase {
         XCTAssertTrue(OpenCodeGoKeyEntry.hasMultipleAccounts(multiEntries))
     }
 
+    func testGoKeySettingsShowAllAccountsWhenStoredSelectionIsMissing() async {
+        let work = OpenCodeGoKey(id: UUID(), label: "Work", key: "sk-work")
+        let staleID = "opencode-go-removed"
+        let runtime = provider(
+            authJSON: authJSON,
+            http: SequenceHTTPClient([]),
+            storedKeys: [work],
+            activeKeyID: { staleID }
+        )
+
+        let entries = await runtime.goKeyEntries()
+        XCTAssertEqual(runtime.activeGoKeyID(), staleID)
+        XCTAssertEqual(entries.count, 2)
+        XCTAssertTrue(OpenCodeGoKeyEntry.hasMultipleAccounts(entries))
+        XCTAssertNil(OpenCodeGoKeyEntry.selectedID(in: entries), "Show All Accounts is effectively selected")
+
+        let pinnedRuntime = provider(
+            authJSON: authJSON,
+            http: SequenceHTTPClient([]),
+            storedKeys: [work],
+            activeKeyID: { work.id.uuidString }
+        )
+        let pinnedEntries = await pinnedRuntime.goKeyEntries()
+        XCTAssertEqual(OpenCodeGoKeyEntry.selectedID(in: pinnedEntries), work.id.uuidString)
+    }
+
     func testPreloadedDescriptorInventoryDoesNotReadCredentialFilesOnMainActor() {
         let runtime = OpenCodeProvider(
             authStore: OpenCodeAuthStore(

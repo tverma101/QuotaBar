@@ -32,6 +32,11 @@ struct AccountNameText: View {
         return (String(text[..<range.lowerBound]), account)
     }
 
+    nonisolated static func accessibleName(_ text: String, maskEnabled: Bool) -> String {
+        guard maskEnabled, let split = splitAccountSuffix(text) else { return text }
+        return "\(split.family), account name hidden"
+    }
+
     private var split: (family: String, account: String)? {
         guard maskEnabled else { return nil }
         return Self.splitAccountSuffix(text)
@@ -48,9 +53,11 @@ struct AccountNameText: View {
                 suffixText(split.account)
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(revealed ? text : "\(split.family), account name hidden")
+            .accessibilityLabel(revealed ? text : Self.accessibleName(text, maskEnabled: maskEnabled))
             .accessibilityAddTraits(interactiveReveal ? .isButton : [])
             .accessibilityHint(accessibilityHintText)
+            .modifier(AccountNameRevealAction(isEnabled: interactiveReveal) { revealed.toggle() })
+            .onChange(of: text) { _, _ in revealed = false }
         } else {
             Text(text)
                 .font(font)
@@ -88,5 +95,19 @@ struct AccountNameText: View {
         }
         .contentShape(Rectangle())
         .gesture(TapGesture().onEnded { revealed.toggle() }, including: interactiveReveal ? .all : .none)
+    }
+}
+
+private struct AccountNameRevealAction: ViewModifier {
+    let isEnabled: Bool
+    let action: () -> Void
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if isEnabled {
+            content.accessibilityAction { action() }
+        } else {
+            content
+        }
     }
 }

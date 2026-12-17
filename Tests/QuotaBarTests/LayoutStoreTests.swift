@@ -920,13 +920,11 @@ final class LayoutStoreTests: XCTestCase {
             registry: .mock,
             defaults: makeDefaults("DragAcross"),
             storageKey: "layout",
-            defaultMetricIDs: ["cursor.usage", "cursor.today"],
+            defaultMetricIDs: ["cursor.usage", "cursor.requests", "cursor.today"],
             defaultExpandedMetricIDs: []
         )
-        let ids = store.orderedSupportedMetrics(for: "cursor").map(\.id)
-        guard ids.count >= 2, let dragged = ids.first, let target = ids.last else {
-            return XCTFail("need at least two Cursor metrics")
-        }
+        let dragged = "cursor.usage"
+        let target = "cursor.requests"
         XCTAssertTrue(moveMetric(target, expanded: true, in: store))
         XCTAssertFalse(store.expandedMetricIDs.contains(dragged))
 
@@ -1114,22 +1112,85 @@ final class LayoutStoreTests: XCTestCase {
     }
 
     func testProviderWithOnlyExpandedMetricsStillShowsRows() {
-        // Only session + weekly enabled, both primary to start, so expanding both makes the whole
-        // provider expanded — independent of DefaultLayout's seeding.
+        // A persisted/seeded all-expanded layout must still render on upgrade.
         let store = LayoutStore(
             registry: .mock,
             defaults: makeDefaults("AllExpanded"),
             storageKey: "layout",
             defaultMetricIDs: ["claude.session", "claude.weekly"],
-            defaultExpandedMetricIDs: []
+            defaultExpandedMetricIDs: ["claude.session", "claude.weekly"]
         )
-        XCTAssertTrue(moveMetric("claude.session", expanded: true, in: store))
-        XCTAssertTrue(moveMetric("claude.weekly", expanded: true, in: store))
 
         let group = store.displayGroups.first { $0.provider.id == "claude" }
         XCTAssertNotNil(group)
         XCTAssertFalse(group?.alwaysShownWidgets.isEmpty ?? true, "all-expanded metrics are promoted so the card is never empty")
         XCTAssertTrue(group?.expandedWidgets.isEmpty ?? false)
+    }
+
+    func testKeepingLastAlwaysVisibleMetricRejectsEditsUntilAnotherIsMovedUp() {
+        let store = LayoutStore(
+            registry: .mock,
+            defaults: makeDefaults("LastAlwaysVisible"),
+            storageKey: "layout",
+            defaultMetricIDs: ["claude.session", "claude.weekly"],
+            defaultExpandedMetricIDs: ["claude.weekly"]
+        )
+        XCTAssertFalse(moveMetric("claude.session", expanded: true, in: store))
+        XCTAssertFalse(store.expandedMetricIDs.contains("claude.session"))
+        XCTAssertNotNil(store.customizationNotice)
+
+        store.setMetricEnabled("claude.session", false)
+        XCTAssertTrue(store.isMetricEnabled("claude.session"))
+        XCTAssertNotNil(store.metricHideDenial("claude.session"))
+
+        XCTAssertTrue(moveMetric("claude.weekly", expanded: false, in: store))
+        store.setMetricEnabled("claude.session", false)
+        XCTAssertFalse(store.isMetricEnabled("claude.session"))
+        store.setMetricEnabled("claude.weekly", false)
+        XCTAssertFalse(store.isMetricEnabled("claude.weekly"), "Removing the final metric entirely is still allowed")
+    }
+
+    func testFirstEnabledOnDemandMetricIsPersistedAsAlwaysVisible() {
+        let defaults = makeDefaults("FirstMetricAlwaysVisible")
+        func makePersistenceFixture() -> LayoutStore {
+            LayoutStore(
+                registry: .mock,
+                defaults: defaults,
+                storageKey: "layout",
+                defaultMetricIDs: ["claude.session", "claude.weekly"],
+                defaultExpandedMetricIDs: ["claude.weekly"]
+            )
+        }
+        let store = makePersistenceFixture()
+        store.setMetricEnabled("claude.weekly", false)
+        store.setMetricEnabled("claude.session", false)
+        store.setMetricEnabled("claude.weekly", true)
+
+        XCTAssertTrue(store.isMetricEnabled("claude.weekly"))
+        XCTAssertFalse(store.expandedMetricIDs.contains("claude.weekly"))
+        XCTAssertEqual(store.customizationNotice, "The first enabled metric is Always Visible.")
+        XCTAssertEqual(
+            store.displayGroups.first(where: { $0.id == "claude" })?.alwaysShownWidgets.map(\.descriptorID),
+            ["claude.weekly"]
+        )
+        XCTAssertFalse(makePersistenceFixture().expandedMetricIDs.contains("claude.weekly"))
+    }
+
+    func testPanelRebuildRetainsBackRouteWithoutStartingSlide() {
+        let previous = makeStore("ReturnRouteBeforeRebuild")
+        previous.screen = .history
+        previous.screen = .customize
+        previous.openMenuBarMetrics()
+
+        let restored = makeStore("ReturnRouteAfterRebuild")
+        restored.presentWithoutSlide(previous.screen)
+        restored.settingsPage = previous.settingsPage
+        restored.restoreConfigurationReturnRoute(previous.configurationReturnRoute)
+        XCTAssertEqual(restored.screenSlideID, 0)
+        XCTAssertTrue(restored.navigateBack())
+        XCTAssertEqual(restored.screen, .customize)
+        XCTAssertTrue(restored.navigateBack())
+        XCTAssertEqual(restored.screen, .history)
     }
 
     func testProviderExpandedAndCollapsedStatesPersistAcrossReload() {
@@ -1512,11 +1573,18 @@ extension LayoutStoreTests {
 
     /// A per-provider reset is scoped, like its sibling sets: another provider's opt-in survives.
     func testResetProviderOnlyClearsThatProvidersOptIns() throws {
-        let store = makeStore("ResetProviderScopesOptIns")
         let claudeRow = try conditionalDescriptor(id: "claude.extra", provider: "claude")
         let codexRow = try conditionalDescriptor(id: "codex.rateLimitResets", provider: "codex")
+        let store = LayoutStore(
+            registry: WidgetRegistry(providers: [MockData.claude, MockData.codex], descriptors: [claudeRow, codexRow]),
+            defaults: makeDefaults("ResetProviderScopesOptIns"),
+            storageKey: "layout",
+            defaultMetricIDs: [],
+            defaultExpandedMetricIDs: []
+        )
         store.setMetricEnabled(claudeRow.id, true)
         store.setMetricEnabled(codexRow.id, true)
+        XCTAssertEqual(store.explicitlyEnabledMetricIDs, [claudeRow.id, codexRow.id])
 
         store.resetProvider("claude")
 

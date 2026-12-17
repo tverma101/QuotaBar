@@ -219,7 +219,9 @@ public enum ProviderCustomizationCLI {
                   let provider = registry.provider(id: metric.providerID) else { throw Failure("Unknown metric ID.") }
             switch request.value {
             case "show": layout.setMetricEnabled(id, true)
-            case "hide": layout.setMetricEnabled(id, false)
+            case "hide":
+                if let denial = layout.metricHideDenial(id) { throw Failure(denial) }
+                layout.setMetricEnabled(id, false)
             case "pin":
                 guard metric.pinnable else { throw Failure("This metric cannot be pinned.") }
                 guard layout.canPin(id) else { throw Failure(layout.pinDenialReason(id) ?? "Pin limit reached.") }
@@ -233,7 +235,9 @@ public enum ProviderCustomizationCLI {
                     order.removeAll { $0 == id }
                     guard let dividerIndex = order.firstIndex(of: divider) else { throw Failure("Unknown metric placement.") }
                     order.insert(id, at: onDemand ? dividerIndex + 1 : dividerIndex)
-                    layout.applyMetricDividerOrder(order, dragged: id, dividerID: divider, in: provider.id)
+                    guard layout.applyMetricDividerOrder(order, dragged: id, dividerID: divider, in: provider.id) else {
+                        throw Failure("Keep at least one enabled metric Always Visible.")
+                    }
                 }
             default: throw Failure("Unknown metric action.")
             }

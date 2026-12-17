@@ -3,7 +3,8 @@ import SwiftUI
 /// The per-provider API-key card shown in a provider's Customize detail. A status dot + Edit/Add
 /// button expands the native macOS key field with a clear button and an eye beside it: read-only by default,
 /// showing a muted source hint; the eye reveals the real key; "Override With a Custom Key" flips the
-/// same field to editable for a new key; a leading clear button clears a saved/override key.
+/// same field to editable for a new key. Saved keys have a separate replacement action and
+/// require confirmation before deletion.
 ///
 /// A saved key writes to the config file the auth store already reads, and config > env — so "save" is
 /// also "override the env key", and clearing a saved override falls back to the env key or to none.
@@ -24,6 +25,8 @@ struct APIKeysSection: View {
     @State private var revealDisplay = false
     @State private var revealInput = false
     @State private var overrideChecked = false
+    @State private var isReplacing = false
+    @State private var isConfirmingRemoval = false
     @State private var input = ""
     @State private var revealedKey: String?
     @State private var actionError: String?
@@ -51,6 +54,12 @@ struct APIKeysSection: View {
             .clipShape(Theme.cardShape)
         }
         .onAppear { status = provider.apiKeyStatus }
+        .confirmationDialog("Remove Saved API Key?", isPresented: $isConfirmingRemoval) {
+            Button("Remove Saved API Key", role: .destructive) { remove() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("QuotaBar will fall back to an environment key if one is available.")
+        }
     }
 
     // MARK: - Rows
@@ -59,9 +68,14 @@ struct APIKeysSection: View {
         HStack(spacing: 10) {
             ProviderIcon(source: provider.provider.icon)
                 .frame(width: 18, height: 18)
-            Text(provider.provider.displayName)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(provider.provider.displayName)
+                HStack(spacing: 4) {
+                    statusDot.accessibilityHidden(true)
+                    Text(statusLabel).font(.caption).foregroundStyle(.secondary)
+                }
+            }
             Spacer(minLength: 8)
-            statusDot
             Button(isOpen ? "Done" : (status.editorMode == .add ? "Add" : "Edit")) {
                 toggleExpand()
             }
@@ -70,6 +84,14 @@ struct APIKeysSection: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, density.controlRowPadding)
+    }
+
+    private var statusLabel: String {
+        switch status.indicator {
+        case .missing: "Not configured"
+        case .needsAttention: "Needs repair"
+        case .ready: "Configured"
+        }
     }
 
     /// Red means missing, orange means a saved source needs repair, and green means a usable key is
@@ -100,7 +122,7 @@ struct APIKeysSection: View {
                 keyField(editable: true)
                 HStack(spacing: 8) {
                     primaryButton("Save", disabled: !hasInput) { save() }
-                    ghostButton("Remove Saved File") { remove() }
+                    ghostButton("Remove Saved File") { isConfirmingRemoval = true }
                 }
             } else if status.editorMode == .environment || status.editorMode == .environmentFallback {
                 // Env key, no custom key yet: read-only until "Override" is checked, then editable.
@@ -120,14 +142,22 @@ struct APIKeysSection: View {
                         .toggleStyle(.checkbox)
                         .font(.caption)
                     if status.editorMode == .environmentFallback {
-                        ghostButton("Remove Saved File") { remove() }
+                        ghostButton("Remove Saved File") { isConfirmingRemoval = true }
                     }
                 }
             } else {
-                // saved / overrideActive: a custom key is already set, so the override checkbox is
-                // hidden. The field's clear (x) removes it — falling back to env (the checkbox
-                // re-appears) or to none (the notSet editor takes over).
-                keyField(editable: false)
+                keyField(editable: isReplacing)
+                if isReplacing {
+                    HStack(spacing: 8) {
+                        primaryButton("Save Replacement", disabled: !hasInput) { save() }
+                        ghostButton("Cancel") { resetEditor() }
+                    }
+                    Text("The saved key stays in place until the replacement is saved.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ghostButton("Replace Key") { resetEditor(); isReplacing = true }
+                }
             }
             if let actionError {
                 Text(actionError)
@@ -165,7 +195,7 @@ struct APIKeysSection: View {
             // Only a saved (config-file) key can be cleared here — an env-only key can't be deleted
             // from the app. Clearing an override falls back to the env key.
             let onClear: (() -> Void)? = (status == .saved || status == .overrideActive)
-                ? { remove() }
+                ? { isConfirmingRemoval = true }
                 : nil
             APIKeyField(
                 text: .constant(""),
@@ -218,6 +248,7 @@ struct APIKeysSection: View {
     private func toggleExpand() {
         if isOpen {
             isOpen = false
+            resetEditor()
         } else {
             isOpen = true
             resetEditor()
@@ -229,6 +260,7 @@ struct APIKeysSection: View {
         revealDisplay = false
         revealInput = false
         overrideChecked = false
+        isReplacing = false
         input = ""
         revealedKey = nil
         actionError = nil
