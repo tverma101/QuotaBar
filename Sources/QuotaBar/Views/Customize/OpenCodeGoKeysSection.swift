@@ -107,7 +107,7 @@ struct OpenCodeGoKeysSection: View {
         masked: String?,
         removeAction: (() -> Void)?
     ) -> some View {
-        let selected = isActive(id)
+        let selected = id == OpenCodeGoKeyEntry.selectedID(in: entries)
         return HStack(spacing: 10) {
             Button {
                 actionError = nil
@@ -195,11 +195,6 @@ struct OpenCodeGoKeysSection: View {
 
     private var hasKeyInput: Bool {
         !keyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    private func isActive(_ id: String?) -> Bool {
-        guard let id else { return provider.activeGoKeyID() == nil }
-        return entries.first { $0.id == id }?.isActive == true
     }
 
     private func sourceHint(_ source: OpenCodeGoKeySource) -> String {
