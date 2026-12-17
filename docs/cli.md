@@ -29,6 +29,12 @@ card, so existing usage keeps working unchanged as multi-account support arrives
 contains every matched provider; an ID that names nothing exits with an error. There is no aliasing
 or account-picking logic.
 
+## Installing or Moving the macOS App
+
+Put QuotaBar in Applications before installing the Terminal Helper in Settings. If you move
+QuotaBar after installing the helper and the old link is recognized, use **Remove Stale Link**
+and then **Install** from the new app. The app does not delete an unrecognized link or regular file.
+
 ## Customize Providers
 
 Use the same commands on macOS (`quotabar`) and Windows (`quotabar-cli.exe`). The desktop
