@@ -44,19 +44,27 @@ final class ReviewScreenshotTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let devin = DevinProvider()
         let registry = WidgetRegistry(providers: [devin.provider], descriptors: devin.widgetDescriptors)
+        let weekly = try XCTUnwrap(registry.descriptor(id: "devin.weekly"))
+        let daily = try XCTUnwrap(registry.descriptor(id: "devin.daily"))
         let layout = LayoutStore(
             registry: registry, defaults: defaults,
-            defaultMetricIDs: ["devin.weekly", "devin.daily"], defaultExpandedMetricIDs: ["devin.daily"]
+            defaultMetricIDs: [weekly.id, daily.id], defaultExpandedMetricIDs: [daily.id]
         )
         let store = WidgetDataStore(registry: registry, providers: [], defaults: defaults)
         store.snapshots = [devin.provider.id: .make(
             provider: devin.provider, plan: "Max",
             lines: [
-                .progress(label: "Weekly", used: 85, limit: 100, format: .percent),
-                .progress(label: "Daily", used: 42, limit: 100, format: .percent)
+                .progress(label: weekly.metricLabel, used: 85, limit: 100, format: .percent),
+                .progress(label: daily.metricLabel, used: 42, limit: 100, format: .percent)
             ],
             refreshedAt: Date()
         )]
+        XCTAssertTrue(store.data(for: weekly).hasData)
+        XCTAssertTrue(store.data(for: daily).hasData)
+        let group = try XCTUnwrap(layout.displayGroups.first)
+        XCTAssertEqual(group.alwaysShownWidgets.map(\.descriptorID), [weekly.id])
+        XCTAssertEqual(group.expandedWidgets.map(\.descriptorID), [daily.id])
+
         func render(expanded: Bool) throws -> CGFloat {
             _ = layout.setProviderExpanded(expanded, for: devin.provider.id)
             let view = WidgetGroupedListView(groups: layout.displayGroups, reorderSpaceName: "review", reorderLift: .constant(nil))
