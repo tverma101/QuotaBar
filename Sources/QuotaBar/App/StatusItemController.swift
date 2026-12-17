@@ -65,6 +65,7 @@ final class StatusItemController: NSObject {
         var screen: PopoverScreen
         var customizeProviderID: String?
         var settingsPage: SettingsPage?
+        var returnRoute: PopoverNavigationStore.ReturnRoute
     }
 
     private let container: AppContainer
@@ -186,7 +187,8 @@ final class StatusItemController: NSObject {
             wasVisible: panel.isVisible,
             screen: container.layout.screen,
             customizeProviderID: container.layout.customizeProviderID,
-            settingsPage: container.layout.settingsPage
+            settingsPage: container.layout.settingsPage,
+            returnRoute: container.layout.configurationReturnRoute
         )
     }
 
@@ -194,6 +196,7 @@ final class StatusItemController: NSObject {
         guard state.wasVisible else { return }
         let layout = container.layout
         layout.presentWithoutSlide(state.screen)
+        layout.restoreConfigurationReturnRoute(state.returnRoute)
         if state.screen == .customize, let providerID = state.customizeProviderID {
             let family = ProviderAccountID.family(of: providerID)
             layout.customizeProviderID = layout.provider(id: providerID)?.id

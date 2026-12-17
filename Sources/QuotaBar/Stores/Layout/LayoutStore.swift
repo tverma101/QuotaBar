@@ -36,6 +36,12 @@ final class LayoutStore {
         screen = .customize
     }
     /// The screen being left plus a per-switch counter, for DashboardView's horizontal slide.
+    var configurationReturnRoute: PopoverNavigationStore.ReturnRoute { navigation.returnRoute }
+
+    func restoreConfigurationReturnRoute(_ route: PopoverNavigationStore.ReturnRoute) {
+        navigation.restoreReturnRoute(route)
+    }
+
     var screenSlideFrom: PopoverScreen { navigation.screenSlideFrom }
     var screenSlideID: Int { navigation.screenSlideID }
     /// Whether the Customize screen is showing — a bridge over `screen` for edit-mode call sites.
@@ -406,9 +412,21 @@ final class LayoutStore {
 
     // MARK: - Customize mutations
 
-    /// Toggle a metric on (add to the placed list) or off (remove it). The single seam the Customize
-    /// switches drive, so on/off goes through the same add/remove path the rest of the app uses.
+    func metricHideDenial(_ descriptorID: String) -> String? {
+        guard let providerID = registry.descriptor(id: descriptorID)?.providerID,
+              isMetricEnabled(descriptorID), !expandedMetricIDs.contains(descriptorID) else { return nil }
+        let remaining = registry.descriptors(for: providerID).map(\.id)
+            .filter { $0 != descriptorID && isMetricEnabled($0) }
+        guard !remaining.isEmpty, remaining.allSatisfy(expandedMetricIDs.contains) else { return nil }
+        return "Move another metric to Always Visible before hiding this one."
+    }
+
+    /// Toggle a metric on (add to the placed list) or off (remove it).
     func setMetricEnabled(_ descriptorID: String, _ enabled: Bool) {
+        if !enabled, let reason = metricHideDenial(descriptorID) {
+            presentCustomizationNotice(reason, tone: .notice)
+            return
+        }
         recordingUndoStep {
             if enabled {
                 if defaultExpandedOnEnableIDs.remove(descriptorID) != nil {

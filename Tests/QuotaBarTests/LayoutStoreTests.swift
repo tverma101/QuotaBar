@@ -920,13 +920,11 @@ final class LayoutStoreTests: XCTestCase {
             registry: .mock,
             defaults: makeDefaults("DragAcross"),
             storageKey: "layout",
-            defaultMetricIDs: ["cursor.usage", "cursor.today"],
+            defaultMetricIDs: ["cursor.usage", "cursor.requests", "cursor.today"],
             defaultExpandedMetricIDs: []
         )
-        let ids = store.orderedSupportedMetrics(for: "cursor").map(\.id)
-        guard ids.count >= 2, let dragged = ids.first, let target = ids.last else {
-            return XCTFail("need at least two Cursor metrics")
-        }
+        let dragged = "cursor.usage"
+        let target = "cursor.requests"
         XCTAssertTrue(moveMetric(target, expanded: true, in: store))
         XCTAssertFalse(store.expandedMetricIDs.contains(dragged))
 
@@ -1114,22 +1112,59 @@ final class LayoutStoreTests: XCTestCase {
     }
 
     func testProviderWithOnlyExpandedMetricsStillShowsRows() {
-        // Only session + weekly enabled, both primary to start, so expanding both makes the whole
-        // provider expanded — independent of DefaultLayout's seeding.
+        // A persisted/seeded all-expanded layout must still render on upgrade.
         let store = LayoutStore(
             registry: .mock,
             defaults: makeDefaults("AllExpanded"),
             storageKey: "layout",
             defaultMetricIDs: ["claude.session", "claude.weekly"],
-            defaultExpandedMetricIDs: []
+            defaultExpandedMetricIDs: ["claude.session", "claude.weekly"]
         )
-        XCTAssertTrue(moveMetric("claude.session", expanded: true, in: store))
-        XCTAssertTrue(moveMetric("claude.weekly", expanded: true, in: store))
 
         let group = store.displayGroups.first { $0.provider.id == "claude" }
         XCTAssertNotNil(group)
         XCTAssertFalse(group?.alwaysShownWidgets.isEmpty ?? true, "all-expanded metrics are promoted so the card is never empty")
         XCTAssertTrue(group?.expandedWidgets.isEmpty ?? false)
+    }
+
+    func testKeepingLastAlwaysVisibleMetricRejectsEditsUntilAnotherIsMovedUp() {
+        let store = LayoutStore(
+            registry: .mock,
+            defaults: makeDefaults("LastAlwaysVisible"),
+            storageKey: "layout",
+            defaultMetricIDs: ["claude.session", "claude.weekly"],
+            defaultExpandedMetricIDs: ["claude.weekly"]
+        )
+        XCTAssertFalse(moveMetric("claude.session", expanded: true, in: store))
+        XCTAssertFalse(store.expandedMetricIDs.contains("claude.session"))
+        XCTAssertNotNil(store.customizationNotice)
+
+        store.setMetricEnabled("claude.session", false)
+        XCTAssertTrue(store.isMetricEnabled("claude.session"))
+        XCTAssertNotNil(store.metricHideDenial("claude.session"))
+
+        XCTAssertTrue(moveMetric("claude.weekly", expanded: false, in: store))
+        store.setMetricEnabled("claude.session", false)
+        XCTAssertFalse(store.isMetricEnabled("claude.session"))
+        store.setMetricEnabled("claude.weekly", false)
+        XCTAssertFalse(store.isMetricEnabled("claude.weekly"), "Removing the final metric entirely is still allowed")
+    }
+
+    func testPanelRebuildRetainsBackRouteWithoutStartingSlide() {
+        let previous = makeStore("ReturnRouteBeforeRebuild")
+        previous.screen = .history
+        previous.screen = .customize
+        previous.openMenuBarMetrics()
+
+        let restored = makeStore("ReturnRouteAfterRebuild")
+        restored.presentWithoutSlide(previous.screen)
+        restored.settingsPage = previous.settingsPage
+        restored.restoreConfigurationReturnRoute(previous.configurationReturnRoute)
+        XCTAssertEqual(restored.screenSlideID, 0)
+        XCTAssertTrue(restored.navigateBack())
+        XCTAssertEqual(restored.screen, .customize)
+        XCTAssertTrue(restored.navigateBack())
+        XCTAssertEqual(restored.screen, .history)
     }
 
     func testProviderExpandedAndCollapsedStatesPersistAcrossReload() {

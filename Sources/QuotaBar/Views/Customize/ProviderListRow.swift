@@ -24,6 +24,12 @@ struct ProviderListRow<Handle: View>: View {
 
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
 
+    @AppStorage(AccountNamePrivacySetting.key) private var maskEnabled = AccountNamePrivacySetting.defaultValue
+
+    private var accessibleName: String {
+        AccountNameText.accessibleName(provider.displayName, maskEnabled: maskEnabled)
+    }
+
     var body: some View {
         HStack(spacing: 10) {
             handle(AnyView(ReorderGrip().opacity(isEnabled ? 1 : 0)))
@@ -36,7 +42,8 @@ struct ProviderListRow<Handle: View>: View {
                         AccountNameText(
                             text: provider.displayName,
                             font: .system(size: density.headerPointSize, weight: .semibold),
-                            foregroundStyle: AnyShapeStyle(.primary)
+                            foregroundStyle: AnyShapeStyle(.primary),
+                            interactiveReveal: false
                         )
                         Text(summary)
                             .font(.system(size: density.planBadgePointSize))
@@ -51,11 +58,11 @@ struct ProviderListRow<Handle: View>: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Open \(provider.displayName)")
+            .accessibilityLabel("Open \(accessibleName)")
             .accessibilityValue(summary)
 
             if accountSummary == nil {
-                Toggle("Enable \(provider.displayName)", isOn: Binding(get: { isEnabled }, set: { onToggle($0) }))
+                Toggle("Enable \(accessibleName)", isOn: Binding(get: { isEnabled }, set: { onToggle($0) }))
                     .settingsSwitchStyle()
             }
         }

@@ -10,6 +10,7 @@ struct CodexAccountsSection: View {
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
     @AppStorage(CodexAccountPool.settingKey) private var combinesAccounts = true
     @AppStorage(CodexAutoResetCoordinator.enabledKey) private var autoRedeemResets = false
+    @AppStorage(AccountNamePrivacySetting.key) private var maskEnabled = AccountNamePrivacySetting.defaultValue
     @State private var managesAccounts = false
     @State private var actionError: String?
     @State private var actionNotice: String?
@@ -17,8 +18,8 @@ struct CodexAccountsSection: View {
     var body: some View {
         SettingsSection("Codex Accounts") {
             DisclosureGroup(isExpanded: $managesAccounts) {
-                ForEach(accounts.registeredHomes, id: \.self) { home in
-                    registeredHomeRow(home)
+                ForEach(Array(accounts.registeredHomes.enumerated()), id: \.element) { index, home in
+                    registeredHomeRow(home, number: index + 1)
                 }
 
                 if registration.state.isSigningIn {
@@ -81,11 +82,15 @@ struct CodexAccountsSection: View {
                 managesAccounts = true
             }
         }
+        .onChange(of: maskEnabled) { _, enabled in
+            // Do not keep a previously rendered account label after privacy is turned back on.
+            if enabled { actionNotice = nil }
+        }
         .onChange(of: registration.state) { _, state in
             switch state {
             case .signedIn(let label):
                 actionError = nil
-                actionNotice = label.map { "Signed in as \($0). QuotaBar is loading this account's usage card." }
+                actionNotice = (maskEnabled ? nil : label).map { "Signed in as \($0). QuotaBar is loading this account's usage card." }
                     ?? "Codex sign-in complete. QuotaBar is loading this account's usage card."
             case .failed(let message):
                 actionNotice = nil
@@ -141,16 +146,20 @@ struct CodexAccountsSection: View {
         .accessibilityLabel("Codex sign-in in progress")
     }
 
-    private func registeredHomeRow(_ home: String) -> some View {
-        HStack(spacing: 10) {
+    private func registeredHomeRow(_ home: String, number: Int) -> some View {
+        let name = "Additional Codex account \(number)"
+        let path = (home as NSString).abbreviatingWithTildeInPath
+        return HStack(spacing: 10) {
             Image(systemName: "person.crop.circle")
                 .foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Additional Codex account")
-                Text((home as NSString).abbreviatingWithTildeInPath)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                Text(name)
+                if !maskEnabled {
+                    Text(path)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
             }
             Spacer(minLength: 8)
             Button {
@@ -162,7 +171,7 @@ struct CodexAccountsSection: View {
             }
             .buttonStyle(.borderless)
             .foregroundStyle(.secondary)
-            .accessibilityLabel("Remove Codex home registration for \((home as NSString).abbreviatingWithTildeInPath)")
+            .accessibilityLabel(maskEnabled ? "Remove registration for \(name)" : "Remove Codex home registration for \(path)")
             .hoverTooltip("Stop tracking this home")
         }
         .padding(.horizontal, 12)
@@ -187,7 +196,7 @@ struct CodexAccountsSection: View {
             do {
                 let label = try await registration.registerExistingHome(at: home)
                 actionError = nil
-                actionNotice = label.map { "Registered Codex account \($0). QuotaBar is loading its usage card." }
+                actionNotice = (maskEnabled ? nil : label).map { "Registered Codex account \($0). QuotaBar is loading its usage card." }
                     ?? "Codex home registered. QuotaBar is loading its account card."
             } catch {
                 actionNotice = nil

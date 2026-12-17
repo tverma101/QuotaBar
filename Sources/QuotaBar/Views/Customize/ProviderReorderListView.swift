@@ -8,16 +8,22 @@ struct ProviderReorderListView: View {
     @Binding var reorderLift: ReorderLift?
     let frameStore: ReorderFrameStore
     @State private var activeProviderID: String?
+    @AppStorage(AccountNamePrivacySetting.key) private var maskEnabled = AccountNamePrivacySetting.defaultValue
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Drag a provider to change its position.")
+            Text("Drag a provider or use the arrow buttons to change its position.")
                 .font(.caption).foregroundStyle(.secondary).groupHeaderInset()
             VStack(spacing: 0) {
                 ForEach(rows) { row in
-                    ProviderOrderRow(provider: row.provider, accountCount: row.accountCount)
-                        .contentShape(Rectangle())
-                        .highPriorityGesture(dragGesture(for: row))
+                    HStack(spacing: 6) {
+                        ProviderOrderRow(provider: row.provider, accountCount: row.accountCount)
+                            .contentShape(Rectangle())
+                            .highPriorityGesture(dragGesture(for: row))
+                        moveButton(row: row, offset: -1)
+                        moveButton(row: row, offset: 1)
+                    }
+                    .padding(.trailing, 10)
                         .opacity(activeProviderID == row.id ? 0 : 1)
                         .reorderFrame(id: row.id, in: frameStore)
                 }
@@ -25,6 +31,24 @@ struct ProviderReorderListView: View {
             .cardSurface()
         }
         .animation(Motion.spring, value: layout.orderedProviderIDs())
+    }
+
+    private func moveButton(row: ProviderOrderEntry, offset: Int) -> some View {
+        let ordered = rows.map(\.id)
+        let target = ordered.firstIndex(of: row.id).map { $0 + offset }
+        let direction = offset < 0 ? "up" : "down"
+        return Button {
+            guard let target, ordered.indices.contains(target) else { return }
+            withAnimation(Motion.spring) {
+                _ = layout.reorderAnyProvider(dragged: row.id, target: ordered[target])
+            }
+        } label: {
+            Image(systemName: offset < 0 ? "chevron.up" : "chevron.down")
+                .frame(width: 20, height: 22)
+        }
+        .buttonStyle(.borderless)
+        .disabled(target.map { !ordered.indices.contains($0) } ?? true)
+        .accessibilityLabel("Move \(AccountNameText.accessibleName(row.provider.displayName, maskEnabled: maskEnabled)) \(direction)")
     }
 
     /// One row per move unit. A bundle's row is its first member, where the combined card renders.

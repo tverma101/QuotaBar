@@ -34,6 +34,14 @@ struct OpenCodeGoKeysSection: View {
                     SettingsDivider()
                     addBlock
                 }
+                if let actionError {
+                    SettingsDivider()
+                    Text(actionError)
+                        .font(.caption)
+                        .foregroundStyle(Theme.notice)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                }
                 if !entries.isEmpty {
                     SettingsDivider()
                     keyRows
@@ -76,7 +84,6 @@ struct OpenCodeGoKeysSection: View {
                     label: "Show All Accounts",
                     detail: "Every distinct account",
                     masked: nil,
-                    source: nil,
                     removeAction: nil
                 )
             }
@@ -87,7 +94,6 @@ struct OpenCodeGoKeysSection: View {
                     label: entry.label,
                     detail: sourceHint(entry.source),
                     masked: entry.maskedKey,
-                    source: entry.source,
                     removeAction: entry.source == .appSaved ? { remove(entry) } : nil
                 )
             }
@@ -99,30 +105,45 @@ struct OpenCodeGoKeysSection: View {
         label: String,
         detail: String,
         masked: String?,
-        source: OpenCodeGoKeySource?,
         removeAction: (() -> Void)?
     ) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: id != nil && isActive(id) ? "checkmark.circle.fill" : "circle")
-                .font(.system(size: 13))
-                .foregroundStyle(id != nil && isActive(id) ? Color.accentColor : Color.secondary)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(label)
-                    .font(.caption)
-                    .foregroundStyle(.primary)
-                HStack(spacing: 4) {
-                    if let masked {
-                        Text(masked)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .monospaced()
+        let selected = isActive(id)
+        return HStack(spacing: 10) {
+            Button {
+                actionError = nil
+                if let id { select(id) } else { clearSelection() }
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 13))
+                        .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(label)
+                            .font(.caption)
+                            .foregroundStyle(.primary)
+                        HStack(spacing: 4) {
+                            if let masked {
+                                Text(masked)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .monospaced()
+                            }
+                            Text(detail)
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                        }
                     }
-                    Text(detail)
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
+                    Spacer(minLength: 0)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            Spacer(minLength: 8)
+            .buttonStyle(.plain)
+            .disabled(isPerformingKeyAction)
+            .accessibilityLabel(label)
+            .accessibilityHint(detail)
+            .accessibilityAddTraits(selected ? .isSelected : [])
             if let removeAction {
                 Button(action: removeAction) {
                     Image(systemName: "xmark.circle.fill")
@@ -134,14 +155,6 @@ struct OpenCodeGoKeysSection: View {
                 .buttonStyle(.borderless)
                 .disabled(isPerformingKeyAction)
                 .accessibilityLabel("Remove \(label)")
-            }
-        }
-        .contentShape(Rectangle())
-        .onTapGesture {
-            if let id {
-                select(id)
-            } else {
-                clearSelection()
             }
         }
         .padding(.horizontal, 12)
@@ -172,11 +185,6 @@ struct OpenCodeGoKeysSection: View {
                 .controlSize(.small)
                 .disabled(isPerformingKeyAction)
             }
-            if let actionError {
-                Text(actionError)
-                    .font(.caption)
-                    .foregroundStyle(Theme.notice)
-            }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -190,7 +198,7 @@ struct OpenCodeGoKeysSection: View {
     }
 
     private func isActive(_ id: String?) -> Bool {
-        guard let id else { return false }
+        guard let id else { return provider.activeGoKeyID() == nil }
         return entries.first { $0.id == id }?.isActive == true
     }
 
@@ -241,6 +249,7 @@ struct OpenCodeGoKeysSection: View {
         let key = keyInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty, !isPerformingKeyAction else { return }
         let label = labelInput
+        actionError = nil
         isPerformingKeyAction = true
         Task {
             defer { isPerformingKeyAction = false }
@@ -257,6 +266,7 @@ struct OpenCodeGoKeysSection: View {
 
     private func remove(_ entry: OpenCodeGoKeyEntry) {
         guard let id = UUID(uuidString: entry.id), !isPerformingKeyAction else { return }
+        actionError = nil
         isPerformingKeyAction = true
         Task {
             defer { isPerformingKeyAction = false }

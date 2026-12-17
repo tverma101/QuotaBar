@@ -89,6 +89,20 @@ final class PopoverNavigationStore {
     private var returnsToCustomize = false
     private(set) var configurationOrigin = PopoverScreen.dashboard
 
+    struct ReturnRoute {
+        let configurationOrigin: PopoverScreen
+        let returnsToCustomize: Bool
+    }
+
+    var returnRoute: ReturnRoute {
+        ReturnRoute(configurationOrigin: configurationOrigin, returnsToCustomize: returnsToCustomize)
+    }
+
+    func restoreReturnRoute(_ route: ReturnRoute) {
+        configurationOrigin = route.configurationOrigin
+        returnsToCustomize = route.returnsToCustomize
+    }
+
     var backScreen: PopoverScreen { screen.isConfiguration ? configurationOrigin : .dashboard }
 
     func openMenuBarMetrics() {
