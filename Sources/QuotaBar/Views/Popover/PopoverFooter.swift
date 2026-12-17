@@ -3,6 +3,7 @@ import SwiftUI
 /// Fixed popover footer chrome: app identity, refresh status, dashboard actions, and copy confirmation.
 /// It uses the destination screen so both pages mounted during a slide draw the same footer.
 struct PopoverFooter: View {
+    @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
     let screen: PopoverScreen
     let layout: LayoutStore
     let dataStore: WidgetDataStore
@@ -23,7 +24,7 @@ struct PopoverFooter: View {
             }
         }
         .padding(.horizontal, horizontalPadding)
-        .padding(.vertical, 12)
+        .padding(.vertical, density.spendStripPadding)
         .frame(maxWidth: .infinity)
         .panelBar(edge: .bottom)
         .onGeometryChange(for: CGFloat.self) { proxy in proxy.size.height } action: { height in
@@ -109,8 +110,9 @@ struct PopoverFooter: View {
 
     private func updateStatusText(now: Date) -> String {
         if isUpdating { return "Updating…" }
-        let base = dataStore.lastQuotaRefreshAt ?? now
-        let remaining = max(0, base.addingTimeInterval(dataStore.scheduledQuotaInterval).timeIntervalSince(now))
+        guard let base = dataStore.lastQuotaRefreshAt else { return "Refresh now" }
+        let remaining = base.addingTimeInterval(dataStore.scheduledQuotaInterval).timeIntervalSince(now)
+        if remaining <= 0 { return "Refresh due" }
         let totalSeconds = Int(remaining.rounded(.up))
         if totalSeconds >= 60 {
             let minutes = Int((Double(totalSeconds) / 60).rounded(.up))

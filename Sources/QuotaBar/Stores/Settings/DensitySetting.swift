@@ -80,6 +80,12 @@ enum DensitySetting: String, Hashable, Sendable, CaseIterable {
     /// Gap between a provider header and its card.
     var headerToCardSpacing: CGFloat { self == .compact ? 4 : 6 }
 
+    /// Keep the disclosure's full-width hit area independent of the tiny label.
+    var disclosureTargetHeight: CGFloat { self == .compact ? 20 : 22 }
+
+    var providerHeaderTopPadding: CGFloat { self == .compact ? 6 : 8 }
+    var spendStripPadding: CGFloat { self == .compact ? 5 : 7 }
+
     /// Vertical gutter inside a metric card (keeps the first/last row off the card edge).
     var cardGutter: CGFloat { self == .compact ? 1 : 2 }
 

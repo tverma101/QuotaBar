@@ -18,6 +18,7 @@ struct PooledAccountQuotaView: View {
     let accounts: [PooledAccountQuota]
     var windows: [Window] = Self.codexWindows
     var iconID = "codex"
+    @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
     @Binding var isExpanded: Bool
     @State private var selectedResetProviderID: String?
     let displayMode: WidgetDisplayMode
@@ -25,7 +26,7 @@ struct PooledAccountQuotaView: View {
 
     var body: some View {
         DisclosureGroup(isExpanded: $isExpanded) {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: density.spendStripPadding + 3) {
                 ForEach(windows, id: \.self) { window in
                     windowSection(window)
                 }
@@ -42,7 +43,7 @@ struct PooledAccountQuotaView: View {
                     }
                 }
             }
-            .padding(.top, 6)
+            .padding(.top, density.headerToCardSpacing)
         } label: {
             Text("Accounts (\(accounts.count))")
                 .font(.subheadline.weight(.medium))
@@ -50,8 +51,8 @@ struct PooledAccountQuotaView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
+        .padding(.horizontal, WidgetRowView.horizontalInset)
+        .padding(.vertical, density.textRowPadding)
         .accessibilityIdentifier("pooled-account-quotas")
     }
 
@@ -60,15 +61,19 @@ struct PooledAccountQuotaView: View {
         let creditAccounts = accounts.filter { $0.providerID != nil && $0.resetCredits?.hasData == true }
         if !creditAccounts.isEmpty {
             VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 8) {
-                    Text("Resets").microLabel()
-                    ViewThatFits(in: .horizontal) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) {
+                        Text("Resets").microLabel()
                         resetButtons(creditAccounts)
-                            .fixedSize(horizontal: true, vertical: false)
-                        ScrollView(.horizontal) { resetButtons(creditAccounts) }
-                            .scrollIndicators(.never)
                     }
-                    Spacer(minLength: 0)
+                    .fixedSize(horizontal: true, vertical: false)
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Resets").microLabel()
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 52), spacing: 4, alignment: .leading)], spacing: 4) {
+                            resetButtons(creditAccounts)
+                        }
+                    }
                 }
                 if let selectedResetProviderID,
                    let selected = creditAccounts.first(where: { $0.providerID == selectedResetProviderID }),
@@ -87,32 +92,30 @@ struct PooledAccountQuotaView: View {
     }
 
     private func resetButtons(_ accounts: [PooledAccountQuota]) -> some View {
-        HStack(spacing: 4) {
-            ForEach(accounts) { account in
-                if let providerID = account.providerID, let data = account.resetCredits {
-                    let selected = selectedResetProviderID == providerID
-                    Button {
-                        selectedResetProviderID = selected ? nil : providerID
-                    } label: {
-                        HStack(spacing: 4) {
-                            PooledQuotaChip(number: account.id,
-                                            color: PooledQuotaWindowSection.color(forAccountNumber: account.id))
-                            Text(String(data.resetCreditCount))
-                                .font(.caption.monospacedDigit().weight(.medium))
-                                .foregroundStyle(data.resetCreditCount == 0 ? Color.secondary : Color.primary)
-                            if let severity = data.expirySeverity() {
-                                Circle().fill(Theme.meterFill(severity)).frame(width: 5, height: 5)
-                            }
+        ForEach(accounts) { account in
+            if let providerID = account.providerID, let data = account.resetCredits {
+                let selected = selectedResetProviderID == providerID
+                Button {
+                    selectedResetProviderID = selected ? nil : providerID
+                } label: {
+                    HStack(spacing: 4) {
+                        PooledQuotaChip(number: account.id,
+                                        color: PooledQuotaWindowSection.color(forAccountNumber: account.id))
+                        Text(String(data.resetCreditCount))
+                            .font(.caption.monospacedDigit().weight(.medium))
+                            .foregroundStyle(data.resetCreditCount == 0 ? Color.secondary : Color.primary)
+                        if let severity = data.expirySeverity() {
+                            Circle().fill(Theme.meterFill(severity)).frame(width: 5, height: 5)
                         }
-                        .padding(.horizontal, 4)
-                        .frame(minHeight: 22)
-                        .contentShape(Rectangle())
-                        .background(Color.secondary.opacity(selected ? 0.22 : 0.10), in: RoundedRectangle(cornerRadius: 4))
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Account \(account.id): \(data.resetCreditCount) reset credits available")
-                    .accessibilityValue(selected ? "Details open" : "Details closed")
+                    .padding(.horizontal, 4)
+                    .frame(minHeight: 22)
+                    .contentShape(Rectangle())
+                    .background(Color.secondary.opacity(selected ? 0.22 : 0.10), in: RoundedRectangle(cornerRadius: 4))
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Account \(account.id): \(data.resetCreditCount) reset credits available")
+                .accessibilityValue(selected ? "Details open" : "Details closed")
             }
         }
     }

@@ -38,6 +38,46 @@ final class ReviewScreenshotTests: XCTestCase {
         XCTAssertEqual(host.bounds.width, 320)
     }
 
+    func testDevinDisclosureRendersAtNarrowWidth() throws {
+        let suite = "quotabar.review.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let devin = DevinProvider()
+        let registry = WidgetRegistry(providers: [devin.provider], descriptors: devin.widgetDescriptors)
+        let layout = LayoutStore(
+            registry: registry, defaults: defaults,
+            defaultMetricIDs: ["devin.weekly", "devin.daily"], defaultExpandedMetricIDs: ["devin.daily"]
+        )
+        let store = WidgetDataStore(registry: registry, providers: [], defaults: defaults)
+        store.snapshots = [devin.provider.id: .make(
+            provider: devin.provider, plan: "Max",
+            lines: [
+                .progress(label: "Weekly", used: 85, limit: 100, format: .percent),
+                .progress(label: "Daily", used: 42, limit: 100, format: .percent)
+            ],
+            refreshedAt: Date()
+        )]
+        func render(expanded: Bool) throws -> CGFloat {
+            _ = layout.setProviderExpanded(expanded, for: devin.provider.id)
+            let view = WidgetGroupedListView(groups: layout.displayGroups, reorderSpaceName: "review", reorderLift: .constant(nil))
+                .environment(layout)
+                .environment(store)
+                .environment(ProviderEnablementStore(defaults: defaults))
+                .environment(\.colorScheme, .dark)
+                .frame(width: 288)
+                .padding(16)
+                .background(PanelStyleSetting.fallback.trayColor)
+                .defaultAppStorage(defaults)
+            let host = NSHostingView(rootView: view)
+            host.appearance = NSAppearance(named: .darkAqua)
+            try capture(host, named: expanded ? "devin-expanded.png" : "devin-collapsed.png", minimumHeight: 75)
+            XCTAssertEqual(host.bounds.width, 320)
+            return host.bounds.height
+        }
+        let collapsedHeight = try render(expanded: false)
+        XCTAssertGreaterThan(try render(expanded: true), collapsedHeight)
+    }
+
     func testProviderHealthRendersAWarningAndARetry() throws {
         let provider = Provider(id: "codex", displayName: "Codex", icon: .providerMark("codex"))
         let view = SettingsSection("Provider Health") {

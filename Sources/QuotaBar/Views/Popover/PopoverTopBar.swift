@@ -126,6 +126,7 @@ struct PopoverTopBar: View {
         .panelButtonStyle()
         .buttonBorderShape(.circle)
         .controlSize(.large)
+        .hoverTooltip("Settings")
         .accessibilityLabel("Settings")
     }
 
@@ -143,16 +144,13 @@ struct PopoverTopBar: View {
         back: @escaping () -> Void,
         @ViewBuilder trailing: () -> Trailing
     ) -> some View {
-        ZStack {
+        HStack(spacing: 8) {
+            backButton(action: back)
             AccountNameText(text: title, font: .headline, foregroundStyle: AnyShapeStyle(.primary))
                 .accessibilityAddTraits(.isHeader)
-                .frame(maxWidth: .infinity)
-
-            HStack(spacing: 0) {
-                backButton(action: back)
-                Spacer(minLength: 8)
-                trailing()
-            }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            trailing()
+                .fixedSize()
         }
         .padding(.horizontal, horizontalPadding)
         .frame(height: height)

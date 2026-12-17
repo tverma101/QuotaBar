@@ -12,6 +12,7 @@ struct UsageTrendDetail: View {
     var onHoverChange: (Bool) -> Void
 
     @State private var activeIndex: Int?
+    @State private var selectedDay: String?
 
     private static let chartHeight: CGFloat = 76
     private static let width: CGFloat = 240
@@ -29,7 +30,12 @@ struct UsageTrendDetail: View {
         .frame(width: Self.width)
         // A refresh can replace `points` while the popover is open; drop the selection so the highlight
         // and readout never point at a day that shifted out from under the cursor.
-        .onChange(of: points) { activeIndex = nil }
+        .onChange(of: points) {
+            activeIndex = nil
+            if let selectedDay, !points.contains(where: { $0.label == selectedDay }) {
+                self.selectedDay = nil
+            }
+        }
         .onContinuousHover { phase in
             switch phase {
             case .active: onHoverChange(true)
@@ -39,44 +45,61 @@ struct UsageTrendDetail: View {
     }
 
     private var header: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(title)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.primary)
-            Spacer(minLength: 8)
-            Text(readout)
-                .font(.system(size: 11))
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                chartTitle.fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 0)
+                chartReadout.fixedSize(horizontal: true, vertical: false)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                chartTitle
+                chartReadout
+            }
         }
     }
 
+    private var chartTitle: some View {
+        Text(title).font(.system(size: 13, weight: .semibold)).foregroundStyle(.primary)
+    }
+
+    private var chartReadout: some View {
+        Text(readout).font(.system(size: 11)).monospacedDigit().foregroundStyle(.secondary)
+    }
+
     private var chart: some View {
-        let maxValue = max(1, points.map(\.value).max() ?? 1)
-        // The hovered bar stays full-strength while the others dim, so selection does not rely on a second color.
+        let maxValue = max(Double.leastNormalMagnitude, points.map(\.value).max() ?? 0)
         return HStack(alignment: .bottom, spacing: 2) {
             ForEach(points.indices, id: \.self) { index in
-                Color.clear
-                    .frame(maxWidth: .infinity)
-                    .frame(height: Self.chartHeight)
-                    // The full column is the hover target so even short bars are easy to hit.
-                    .overlay(alignment: .bottom) {
-                        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                            .fill(Theme.activityMark)
-                            .frame(height: barHeight(points[index].value, max: maxValue))
-                            .opacity(activeIndex == nil || activeIndex == index ? 1 : 0.35)
-                    }
-                    .contentShape(Rectangle())
-                    .onContinuousHover { phase in
-                        if case .active = phase { activeIndex = index }
-                    }
+                let point = points[index]
+                Button {
+                    selectedDay = selectedDay == point.label ? nil : point.label
+                } label: {
+                    Color.clear
+                        .frame(maxWidth: .infinity)
+                        .frame(height: Self.chartHeight)
+                        .overlay(alignment: .bottom) {
+                            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                                .fill(Theme.activityMark)
+                                .frame(height: barHeight(point.value, max: maxValue))
+                                .opacity(highlightedIndex == nil || highlightedIndex == index ? 1 : 0.35)
+                        }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(point.label), \(point.readout)")
+                .accessibilityAddTraits(selectedDay == point.label ? .isSelected : [])
+                .onContinuousHover { phase in
+                    if case .active = phase { activeIndex = index }
+                }
             }
         }
         .frame(height: Self.chartHeight)
-        // Clear the selection when the cursor leaves the bars for the header/axis/note (still inside the
-        // popover), so the readout falls back to the peak instead of freezing on the last bar.
         .onContinuousHover { phase in if case .ended = phase { activeIndex = nil } }
-        .animation(.easeOut(duration: 0.12), value: activeIndex)
+        .animation(.easeOut(duration: 0.12), value: highlightedIndex)
+    }
+
+    private var highlightedIndex: Int? {
+        activeIndex ?? selectedDay.flatMap { day in points.firstIndex { $0.label == day } }
     }
 
     private var axis: some View {
@@ -92,10 +115,10 @@ struct UsageTrendDetail: View {
 
     private var peakIndex: Int? { points.indices.max { points[$0].value < points[$1].value } }
 
-    /// The hovered day, or the peak when nothing is hovered — the one figure the bars can't label.
+    /// Read the hovered or selected day first; otherwise show the peak.
     private var readout: String {
-        if let activeIndex, points.indices.contains(activeIndex) {
-            return "\(points[activeIndex].label) · \(points[activeIndex].readout)"
+        if let highlightedIndex, points.indices.contains(highlightedIndex) {
+            return "\(points[highlightedIndex].label) · \(points[highlightedIndex].readout)"
         }
         if let peakIndex { return "peak \(points[peakIndex].readout)" }
         return ""

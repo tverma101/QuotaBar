@@ -108,7 +108,7 @@ that history, and history-only passes skip the session API and Keychain.
 
 The panel window stays ready between opens. Its dashboard content mounts only while visible and is
 released when hidden. Opening it reads cached usage for the cards in view. Scrolling loads more
-cards, and expanding a card loads its On Demand metrics. A closed panel has no dashboard timers or
+cards. A collapsed card checks whether there is anything to expand; opening it displays the complete On Demand section. A closed panel has no dashboard timers or
 animation loops running.
 
 Each completed history result reaches its card while the worker continues scanning other providers.
