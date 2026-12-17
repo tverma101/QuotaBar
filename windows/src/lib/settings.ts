@@ -256,7 +256,7 @@ export const TIME_FORMAT_OPTIONS: { value: TimeFormatMode; label: string }[] = [
   { value: "24h", label: "24-hour" },
 ];
 
-const store = new LazyStore(SETTINGS_STORE_PATH, { autoSave: false });
+const store = new LazyStore(SETTINGS_STORE_PATH, { defaults: {}, autoSave: false });
 
 // QuotaBar's owner-selected defaults (AGENTS.md): Claude, Codex, Cursor, Freebuff.
 const DEFAULT_ENABLED_PLUGINS = new Set(["claude", "codex", "cursor", "freebuff"]);

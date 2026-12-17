@@ -537,6 +537,8 @@ describe("App", () => {
   })
 
   it("skips re-applying an unchanged tray icon and redraws when the value changes", async () => {
+    // The native tooltip path is not used on Linux; match the platform this scenario mocks.
+    const userAgent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Macintosh")
     vi.useFakeTimers()
     try {
       state.invokeMock.mockImplementation(async (cmd: string) => {
@@ -614,6 +616,7 @@ describe("App", () => {
       }
     } finally {
       vi.useRealTimers()
+      userAgent.mockRestore()
     }
   })
 
