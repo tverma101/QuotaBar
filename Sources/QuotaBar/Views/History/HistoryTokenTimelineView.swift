@@ -302,19 +302,48 @@ private struct HistoryTimelineChartSection: View {
         .frame(height: 104)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityText())
+        .focusable()
+        .onKeyPress(.leftArrow) {
+            moveSelection(by: -1)
+            return .handled
+        }
+        .onKeyPress(.rightArrow) {
+            moveSelection(by: 1)
+            return .handled
+        }
+        .onKeyPress(.end) {
+            selectLatestBucket()
+            return .handled
+        }
+        .onKeyPress(.delete) {
+            clearPinnedBucket()
+            return .handled
+        }
+        .accessibilityHint("Adjust to choose a date. Clear Date Selection returns to the full range.")
         .accessibilityAdjustableAction { direction in
-            guard !timeline.buckets.isEmpty else { return }
-            var current = timeline.buckets.count - 1
-            if let pinnedBucket, let index = timeline.buckets.firstIndex(where: { $0.id == pinnedBucket.id }) {
-                current = index
-            }
-            hoveredBucketID = nil
             switch direction {
-            case .increment: pinnedBucketID = timeline.buckets[min(current + 1, timeline.buckets.count - 1)].id
-            case .decrement: pinnedBucketID = timeline.buckets[max(current - 1, 0)].id
+            case .increment: moveSelection(by: 1)
+            case .decrement: moveSelection(by: -1)
             @unknown default: break
             }
         }
+        .accessibilityAction(named: Text("Select Latest Date")) { selectLatestBucket() }
+        .accessibilityAction(named: Text("Clear Date Selection")) { clearPinnedBucket() }
+    }
+
+    private func moveSelection(by direction: Int) {
+        hoveredBucketID = nil
+        pinnedBucketID = timeline.selectionBucketID(from: pinnedBucketID, direction: direction)
+    }
+
+    private func selectLatestBucket() {
+        hoveredBucketID = nil
+        pinnedBucketID = timeline.buckets.last?.id
+    }
+
+    private func clearPinnedBucket() {
+        hoveredBucketID = nil
+        pinnedBucketID = nil
     }
 
     private func axisLabel(_ amount: Double) -> String {

@@ -215,3 +215,39 @@ it("floors share bar slivers and renormalizes shares to sum to one", () => {
   expect(shares[1]).toBeGreaterThan(0.019)
   expect(shares[1]).toBeLessThan(0.02)
 })
+
+
+it("shows recorded zero cost without an empty state or estimate marker", () => {
+  const { container } = render(<HistoryTokenTimeline rows={[
+    row("cursor", "2026-12-11", 0, { costUsd: 0, source: "cursor_billing" }),
+  ]} day={day} />)
+  fireEvent.click(screen.getByRole("button", { name: "Metric: Tokens" }))
+  fireEvent.click(screen.getByRole("button", { name: "Cost" }))
+  expect(figureText(container)).toBe("$0.00")
+  expect(screen.queryByText("No cost data for this period")).toBeNull()
+  expect(screen.queryByText(/Est\./)).toBeNull()
+  expect(screen.getByRole("button", { name: "Dec 11: $0.00" })).toBeInTheDocument()
+})
+
+it("scales a positive sub-dollar cost peak to the full plot height", () => {
+  render(<HistoryTokenTimeline rows={[
+    row("cursor", "2026-12-11", 100, { costUsd: 0.2, source: "cursor_billing" }),
+  ]} day={day} />)
+  fireEvent.click(screen.getByRole("button", { name: "Metric: Tokens" }))
+  fireEvent.click(screen.getByRole("button", { name: "Cost" }))
+  expect(screen.getByRole("button", { name: "Dec 11: $0.20" }).firstElementChild).toHaveStyle({ height: "100%" })
+})
+
+it("keeps long All Time histories scrollable with non-zero column widths", () => {
+  render(<HistoryTokenTimeline rows={[
+    row("cursor", "2023-12-11", 100),
+    row("cursor", "2026-12-11", 100),
+  ]} day={day} />)
+  const chart = screen.getByRole("group", { name: "Weekly token activity" })
+  expect(chart).toHaveClass("overflow-x-auto")
+  expect(chart).toHaveAccessibleDescription("Scroll horizontally to see older periods.")
+  const columns = chart.querySelectorAll("button")
+  expect(columns.length).toBeGreaterThan(150)
+  expect(columns[0]).toHaveClass("min-w-[4px]")
+  expect(columns[columns.length - 1]).toHaveAttribute("tabindex", "0")
+})

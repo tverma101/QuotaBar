@@ -1,4 +1,4 @@
-import type { UsageDailyRow } from "@/lib/usage-daily"
+import { isEstimatedUsageCost, type UsageDailyRow } from "@/lib/usage-daily"
 
 export const TOKEN_TIMELINE_RANGES = ["30 Days", "90 Days", "All Time"] as const
 export type TokenTimelineRange = (typeof TOKEN_TIMELINE_RANGES)[number]
@@ -37,6 +37,7 @@ export type TokenTimelineBucket = {
   costUsd: number | null
   /** True when some tokens in this bucket have no recorded cost (or a saturated count). */
   costIsLowerBound: boolean
+  hasEstimatedCost: boolean
 }
 
 export type TokenTimelineProvider = {
@@ -60,6 +61,7 @@ export type TokenTimeline = {
   saturated: boolean
   costUsd: number | null
   costIsLowerBound: boolean
+  hasEstimatedCost: boolean
   /** Earliest day key with recorded usage (tokens or a known cost), or null when there is none. */
   firstUsageDayKey: string | null
 }
@@ -82,6 +84,7 @@ export type TokenTimelineSpan = {
   saturated: boolean
   costUsd: number | null
   costIsLowerBound: boolean
+  hasEstimatedCost: boolean
   /** Providers with tokens in the span, ranked by tokens descending. */
   entries: TokenTimelineSpanEntry[]
 }
@@ -135,6 +138,7 @@ type DayProviderTotal = {
   saturated: boolean
   costUsd: number | null
   costIsLowerBound: boolean
+  hasEstimatedCost: boolean
 }
 
 export function buildTokenTimeline(rows: UsageDailyRow[], today: Date, range: TokenTimelineRange): TokenTimeline {
@@ -158,6 +162,7 @@ export function buildTokenTimeline(rows: UsageDailyRow[], today: Date, range: To
       // A same-day sum that crosses a saturation ceiling is a lower bound too.
       saturated: (prior?.saturated ?? false) || saturated || isSaturatedTokenCount(nextTokens),
       costUsd: prior?.costUsd == null && knownCost == null ? null : (prior?.costUsd ?? 0) + (knownCost ?? 0),
+      hasEstimatedCost: (prior?.hasEstimatedCost ?? false) || (knownCost != null && isEstimatedUsageCost(row)),
       costIsLowerBound: (prior?.costIsLowerBound ?? false) || saturated || (tokens > 0 && knownCost == null),
     })
     byDay.set(row.dayKey, values)
@@ -179,6 +184,7 @@ export function buildTokenTimeline(rows: UsageDailyRow[], today: Date, range: To
     const costIncomplete = new Set<string>()
     let costUsd: number | null = null
     let costIsLowerBound = false
+    let hasEstimatedCost = false
     for (let step = index; step < index + count; step += 1) {
       const day = byDay.get(timelineDayKey(offset(start, step)))
       for (const [id, total] of day ?? []) {
@@ -188,6 +194,7 @@ export function buildTokenTimeline(rows: UsageDailyRow[], today: Date, range: To
           costUsd = (costUsd ?? 0) + total.costUsd
           costValues.set(id, (costValues.get(id) ?? 0) + total.costUsd)
         }
+        hasEstimatedCost ||= total.hasEstimatedCost
         if (total.costIsLowerBound) {
           costIsLowerBound = true
           costIncomplete.add(id)
@@ -198,7 +205,7 @@ export function buildTokenTimeline(rows: UsageDailyRow[], today: Date, range: To
     for (const [id, tokens] of values) {
       if (isSaturatedTokenCount(tokens)) saturated.add(id)
     }
-    buckets.push({ date: offset(start, index), end: offset(start, index + count - 1), values, saturated, costValues, costIncomplete, costUsd, costIsLowerBound })
+    buckets.push({ date: offset(start, index), end: offset(start, index + count - 1), values, saturated, costValues, costIncomplete, costUsd, costIsLowerBound, hasEstimatedCost })
     index += count
   }
 
@@ -249,6 +256,7 @@ export function buildTokenTimeline(rows: UsageDailyRow[], today: Date, range: To
     saturated: providers.some((provider) => provider.saturated) || isSaturatedTokenCount(totalTokens),
     costUsd: rangeCostUsd,
     costIsLowerBound: rangeCostIsLowerBound,
+    hasEstimatedCost: buckets.some((bucket) => bucket.hasEstimatedCost),
     firstUsageDayKey: first ?? null,
   }
 }
@@ -295,7 +303,7 @@ export function tokenTimelineSpan(
 
   if (bucketIndex == null) {
     const entries = timeline.providers
-      .filter((provider) => (metric === "cost" ? (provider.costUsd ?? 0) > 0 : provider.tokens > 0))
+      .filter((provider) => (metric === "cost" ? provider.costUsd != null : provider.tokens > 0))
       .map((provider) =>
         makeEntry(provider.id, provider.tokens, provider.saturated, provider.costUsd, provider.costIsLowerBound, timeline.totalTokens, timeline.costUsd),
       )
@@ -305,19 +313,19 @@ export function tokenTimelineSpan(
       saturated: timeline.saturated,
       costUsd: timeline.costUsd,
       costIsLowerBound: timeline.costIsLowerBound,
+      hasEstimatedCost: timeline.hasEstimatedCost,
       entries,
     }
   }
   const bucket = timeline.buckets[bucketIndex]
   if (!bucket) {
-    return { totalTokens: 0, saturated: false, costUsd: null, costIsLowerBound: false, entries: [] }
+    return { totalTokens: 0, saturated: false, costUsd: null, costIsLowerBound: false, hasEstimatedCost: false, entries: [] }
   }
   let total = 0
   for (const tokens of bucket.values.values()) total += tokens
   const entries =
     metric === "cost"
       ? [...bucket.costValues]
-          .filter(([, cost]) => cost > 0)
           .map(([id, cost]) =>
             makeEntry(id, bucket.values.get(id) ?? 0, bucket.saturated.has(id), cost, bucket.costIncomplete.has(id), total, bucket.costUsd),
           )
@@ -341,6 +349,7 @@ export function tokenTimelineSpan(
     saturated: entries.some((entry) => entry.saturated) || isSaturatedTokenCount(total),
     costUsd: bucket.costUsd,
     costIsLowerBound: bucket.costIsLowerBound,
+    hasEstimatedCost: bucket.hasEstimatedCost,
     entries,
   }
 }

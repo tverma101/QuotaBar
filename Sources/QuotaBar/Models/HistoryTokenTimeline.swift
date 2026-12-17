@@ -209,6 +209,17 @@ struct HistoryTokenTimeline {
         calendar.date(byAdding: .day, value: 1, to: bucket.end) ?? bucket.end
     }
 
+    /// Start accessible chart navigation at the most recent bucket. The range
+    /// total is not a bucket; only subsequent adjustments move through dates.
+    func selectionBucketID(from currentID: Date?, direction: Int) -> Date? {
+        guard let last = buckets.indices.last else { return nil }
+        guard let currentID, let index = buckets.firstIndex(where: { $0.id == currentID }) else {
+            return buckets[last].id
+        }
+        let next = direction < 0 ? max(index - 1, 0) : min(index + 1, last)
+        return buckets[next].id
+    }
+
     /// The bucket whose column is under `date`, clamped to the first or last column outside them.
     func bucket(at date: Date, calendar: Calendar) -> Bucket? {
         guard let first = buckets.first, let last = buckets.last else { return nil }
