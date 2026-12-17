@@ -94,12 +94,6 @@ export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day
 
   const timeline = useMemo(() => buildTokenTimeline(rows, new Date(day), range), [rows, day, range])
   const needsChartScroll = timeline.buckets.length > 90
-  // On entering a long range, show the most recent activity. All earlier columns
-  // remain reachable through horizontal scrolling or Left/Home on the chart buttons.
-  useEffect(() => {
-    const chart = chartScrollRef.current
-    if (needsChartScroll && chart) chart.scrollLeft = chart.scrollWidth
-  }, [needsChartScroll, range, timeline.buckets.length])
   const last = Math.max(0, timeline.buckets.length - 1)
   const indexForKey = (key: string | null): number | null => {
     if (key == null) return null
@@ -148,6 +142,13 @@ export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day
     metric === "tokens"
       ? !timeline.providers.some((provider) => provider.tokens > 0)
       : timeline.costUsd == null
+
+  // When a long chart becomes visible, show the most recent activity. All earlier columns
+  // remain reachable through horizontal scrolling or Left/Home on the chart buttons.
+  useEffect(() => {
+    const chart = chartScrollRef.current
+    if (!empty && needsChartScroll && chart) chart.scrollLeft = chart.scrollWidth
+  }, [empty, needsChartScroll, range, timeline.buckets.length])
 
   const changeRange = (next: TokenTimelineRange) => {
     setRange(next)

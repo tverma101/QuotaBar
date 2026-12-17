@@ -73,9 +73,16 @@ describe("summarizeUsageHistory", () => {
       { ...row("2026-11-25", 400, 0), source: "cursor_billing", tokenCountSaturated: true },
       row("2026-11-24", 100, 0.5),
     ], now)
-    expect(summary.today).toMatchObject({ costKnown: true, cost: 0, tokenCountSaturated: true, hasEstimatedCost: false })
+    expect(summary.today).toMatchObject({ costKnown: true, cost: 0, costIncomplete: false, tokenCountSaturated: true, hasEstimatedCost: false })
     expect(summary.days7).toMatchObject({ tokenCountSaturated: true, hasEstimatedCost: true })
     expect(summary.providers[0]?.today.tokenCountSaturated).toBe(true)
+  })
+
+  it("does not imply a provider invoice is partial when only the token count is clipped", () => {
+    const summary = summarizeUsageHistory([
+      { ...row("2026-11-25", 2_147_483_647, 2.5), source: "cursor_billing", tokenCountSaturated: true },
+    ], now)
+    expect(summary.today).toMatchObject({ cost: 2.5, costIncomplete: false, tokenCountSaturated: true })
   })
 
   it("marks cost unknown (not $0) when no row records cost", () => {

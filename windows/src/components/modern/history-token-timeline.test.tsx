@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { expect, it } from "vitest"
+import { expect, it, vi } from "vitest"
 import { HistoryTokenTimeline } from "./history-token-timeline"
 import { shareBarShares } from "./share-bar"
 import type { UsageDailyRow } from "@/lib/usage-daily"
@@ -250,4 +250,21 @@ it("keeps long All Time histories scrollable with non-zero column widths", () =>
   expect(columns.length).toBeGreaterThan(150)
   expect(columns[0]).toHaveClass("min-w-[4px]")
   expect(columns[columns.length - 1]).toHaveAttribute("tabindex", "0")
+})
+
+
+it("scrolls a long cost-only history to the latest date when the chart first mounts", () => {
+  const scrollWidth = vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockReturnValue(1000)
+  try {
+    render(<HistoryTokenTimeline rows={[
+      row("cursor", "2023-12-11", 0, { costUsd: 1, source: "cursor_billing" }),
+      row("cursor", "2026-12-11", 0, { costUsd: 2, source: "cursor_billing" }),
+    ]} day={day} />)
+    expect(screen.getByText("No token data for this period")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Metric: Tokens" }))
+    fireEvent.click(screen.getByRole("button", { name: "Cost" }))
+    expect(screen.getByRole("group", { name: "Weekly cost activity" }).scrollLeft).toBe(1000)
+  } finally {
+    scrollWidth.mockRestore()
+  }
 })

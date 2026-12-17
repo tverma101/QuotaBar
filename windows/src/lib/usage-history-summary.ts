@@ -9,7 +9,7 @@ export type UsagePeriodTotal = {
   costKnown: boolean
   hasEstimatedCost: boolean
   tokenCountSaturated: boolean
-  /** Some included usage has no recorded cost (or a saturated count), so cost is a lower bound. */
+  /** Some usage is unpriced or has a clipped token-based estimate, so cost is a lower bound. */
   costIncomplete: boolean
 }
 
@@ -45,7 +45,8 @@ function add(total: UsagePeriodTotal, row: UsageDailyRow) {
     total.costKnown = true
     total.hasEstimatedCost ||= isEstimatedUsageCost(row)
   }
-  if ((tokens > 0 && knownCost == null) || rowSaturated) total.costIncomplete = true
+  // Provider-recorded billing does not depend on the locally clipped token count.
+  if ((tokens > 0 && knownCost == null) || (rowSaturated && isEstimatedUsageCost(row))) total.costIncomplete = true
 }
 
 const empty = (): UsagePeriodTotal => ({ cost: 0, tokens: 0, costKnown: false, costIncomplete: false, hasEstimatedCost: false, tokenCountSaturated: false })

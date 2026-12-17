@@ -35,7 +35,7 @@ export type TokenTimelineBucket = {
   costIncomplete: Set<string>
   /** Summed known cost for this bucket, or null when no row in it recorded a cost. */
   costUsd: number | null
-  /** True when some tokens in this bucket have no recorded cost (or a saturated count). */
+  /** True when some usage in this bucket is unpriced or has a clipped token-based estimate. */
   costIsLowerBound: boolean
   hasEstimatedCost: boolean
 }
@@ -48,7 +48,7 @@ export type TokenTimelineProvider = {
   saturated: boolean
   /** Range known cost across every bucket, or null when no row recorded a cost. */
   costUsd: number | null
-  /** True when some tokens for this provider have no recorded cost (or a saturated count). */
+  /** True when some usage for this provider is unpriced or has a clipped token-based estimate. */
   costIsLowerBound: boolean
 }
 
@@ -163,7 +163,7 @@ export function buildTokenTimeline(rows: UsageDailyRow[], today: Date, range: To
       saturated: (prior?.saturated ?? false) || saturated || isSaturatedTokenCount(nextTokens),
       costUsd: prior?.costUsd == null && knownCost == null ? null : (prior?.costUsd ?? 0) + (knownCost ?? 0),
       hasEstimatedCost: (prior?.hasEstimatedCost ?? false) || (knownCost != null && isEstimatedUsageCost(row)),
-      costIsLowerBound: (prior?.costIsLowerBound ?? false) || saturated || (tokens > 0 && knownCost == null),
+      costIsLowerBound: (prior?.costIsLowerBound ?? false) || (saturated && isEstimatedUsageCost(row)) || (tokens > 0 && knownCost == null),
     })
     byDay.set(row.dayKey, values)
   }
@@ -346,7 +346,7 @@ export function tokenTimelineSpan(
           .sort(byTokens)
   return {
     totalTokens: total,
-    saturated: entries.some((entry) => entry.saturated) || isSaturatedTokenCount(total),
+    saturated: bucket.saturated.size > 0 || isSaturatedTokenCount(total),
     costUsd: bucket.costUsd,
     costIsLowerBound: bucket.costIsLowerBound,
     hasEstimatedCost: bucket.hasEstimatedCost,
