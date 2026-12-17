@@ -12,3 +12,8 @@ export type UsageDailyRow = {
   source: string
   ingestedAtMs: number
 }
+
+/** Cursor billing exports are provider-recorded; other retained costs are log estimates. */
+export function isEstimatedUsageCost(row: UsageDailyRow): boolean {
+  return row.source !== "cursor_billing"
+}

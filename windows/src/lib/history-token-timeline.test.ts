@@ -260,3 +260,16 @@ describe("token timeline", () => {
     expect(formatCompactMoney(1_200_000)).toBe("$1.2M")
   })
 })
+
+it("keeps recorded billed cost exact and Cost-mode token saturation independent of legend filtering", () => {
+  const day = new Date(2026, 11, 11)
+  const billed = row("cursor", "2026-12-11", 400, { costUsd: 2.5, source: "cursor_billing", tokenCountSaturated: true })
+  let timeline = buildTokenTimeline([billed], day, "30 Days")
+  expect(tokenTimelineSpan(timeline, 29, "cost")).toMatchObject({ costUsd: 2.5, costIsLowerBound: false, saturated: true })
+
+  const unpriced = row("codex", "2026-12-11", 20, { tokenCountSaturated: true })
+  timeline = buildTokenTimeline([{ ...billed, tokenCountSaturated: false }, unpriced], day, "30 Days")
+  const span = tokenTimelineSpan(timeline, 29, "cost")
+  expect(span.entries.map((entry) => entry.id)).toEqual(["cursor"])
+  expect(span).toMatchObject({ saturated: true, costIsLowerBound: true })
+})

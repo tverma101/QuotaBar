@@ -20,14 +20,18 @@ function costText(total: UsagePeriodTotal): string {
   return `${total.costIncomplete ? "≥" : ""}${money(total.cost)}`
 }
 
+function tokensText(total: UsagePeriodTotal): string {
+  return `${total.tokenCountSaturated ? "≥" : ""}${formatCompactTokens(total.tokens)} tokens`
+}
+
 function PeriodColumn({ title, total }: { title: string; total: UsagePeriodTotal }) {
   return (
     <div className="min-w-0 flex-1">
       <p className="truncate text-[12px] font-semibold">
-        {title} {total.costKnown ? <Est className="text-[11px]" /> : null}
+        {title} {total.hasEstimatedCost ? <Est className="text-[11px]" /> : null}
       </p>
       <p className="truncate text-[15px] font-bold tabular-nums">{costText(total)}</p>
-      <p className="truncate text-[11px] text-muted-foreground tabular-nums">{formatCompactTokens(total.tokens)} tokens</p>
+      <p className="truncate text-[11px] text-muted-foreground tabular-nums">{tokensText(total)}</p>
     </div>
   )
 }
@@ -41,6 +45,24 @@ export function UsageHistoryView({
 }) {
   const [rows, setRows] = useState<UsageDailyRow[] | null>(null)
   const [status, setStatus] = useState<"loading" | "disabled" | "ready" | "error">("loading")
+  const [refreshVersion, setRefreshVersion] = useState(0)
+  const [refreshing, setRefreshing] = useState(false)
+  const [refreshError, setRefreshError] = useState(false)
+
+  const refreshHistory = () => {
+    if (refreshing) return
+    setRefreshing(true)
+    setRefreshError(false)
+    setRefreshVersion((version) => version + 1)
+  }
+
+  const refreshButton = (
+    <button type="button" onClick={refreshHistory} aria-disabled={refreshing}
+      className="self-end rounded-[7px] bg-control px-3 py-1 text-[12px] font-medium transition-colors hover:bg-control-hover focus-visible:outline-2 focus-visible:outline-ring aria-disabled:opacity-60"
+    >
+      {refreshing ? "Refreshing history…" : "Refresh History"}
+    </button>
+  )
 
   useEffect(() => {
     let cancelled = false
@@ -49,6 +71,7 @@ export function UsageHistoryView({
         const enabled = await loadPersistUsageHistory()
         if (cancelled) return
         if (!enabled) {
+          setRows(null)
           setStatus("disabled")
           return
         }
@@ -58,22 +81,29 @@ export function UsageHistoryView({
         setStatus("ready")
       } catch (error) {
         console.error("Load retained usage history:", error)
-        if (!cancelled) setStatus("error")
+        if (!cancelled) {
+          if (refreshVersion === 0) setStatus("error")
+          else setRefreshError(true)
+        }
+      } finally {
+        if (!cancelled) setRefreshing(false)
       }
     })()
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [refreshVersion])
 
   const day = new Date(nowMs).setHours(0, 0, 0, 0)
   const summary = useMemo(() => rows && summarizeUsageHistory(rows, new Date(day)), [rows, day])
   if (status === "loading" || status === "error") {
     return (
-      <GroupCard className="px-6 py-8 text-center text-sm">
+      <GroupCard className="flex flex-col items-center gap-3 px-6 py-8 text-center text-sm">
         <p role={status === "error" ? "alert" : "status"}>
-          {status === "error" ? "Couldn’t load usage history. Go back and try again." : "Loading usage history…"}
+          {status === "error" ? "Couldn’t load usage history." : "Loading usage history…"}
         </p>
+        {status === "error" ? refreshButton : null}
+        {refreshError ? <p role="alert">Couldn’t refresh usage history.</p> : null}
       </GroupCard>
     )
   }
@@ -89,7 +119,12 @@ export function UsageHistoryView({
             ? "Spend and token totals appear here once providers report daily usage."
             : "Turn on usage history in Settings under Advanced to keep daily totals on this PC."}
         </p>
-        {!persistEnabled ? (
+        {persistEnabled ? (
+          <div className="mt-3">
+            {refreshButton}
+            {refreshError ? <p className="mt-1 text-[12px]" role="alert">Couldn’t refresh usage history.</p> : null}
+          </div>
+        ) : (
           <button
             type="button"
             onClick={onOpenSettings}
@@ -97,14 +132,15 @@ export function UsageHistoryView({
           >
             Open Settings
           </button>
-        ) : null}
+        )}
       </GroupCard>
     )
   }
 
   return (
     <div className="flex flex-col gap-[14px]">
-      {rows && <HistoryTokenTimeline rows={rows} day={day} />}
+      {refreshError ? <p role="alert" className="text-[12px]">Couldn’t refresh usage history. Showing the last loaded data.</p> : null}
+      {rows && <HistoryTokenTimeline rows={rows} day={day} onRefresh={refreshHistory} refreshing={refreshing} />}
 
       <GroupCard className="flex gap-3 px-[14px] py-[12px]">
         <PeriodColumn title="Today" total={summary.today} />
@@ -116,9 +152,9 @@ export function UsageHistoryView({
         <GroupCard key={provider.instanceId} className="px-[14px] py-[12px]">
           <div className="flex items-baseline gap-2">
             <p className="min-w-0 flex-1 truncate text-[14px] font-semibold" title={provider.displayName}>{provider.displayName}</p>
-            <p className="shrink-0 text-[12px] text-muted-foreground tabular-nums">{formatCompactTokens(provider.tokens)} tokens</p>
+            <p className="shrink-0 text-[12px] text-muted-foreground tabular-nums">{tokensText(provider)}</p>
             <p className="shrink-0 text-[13px] font-bold tabular-nums">
-              {provider.costKnown ? <Est className="mr-1 text-[11px]" /> : null}
+              {provider.hasEstimatedCost ? <Est className="mr-1 text-[11px]" /> : null}
               {costText(provider)}
             </p>
           </div>
@@ -126,7 +162,7 @@ export function UsageHistoryView({
             <p className="text-[12px] font-semibold">Today</p>
             <div className="text-right tabular-nums">
               <p className="text-[13px]">{costText(provider.today)}</p>
-              <p className="text-[11px] text-muted-foreground">{formatCompactTokens(provider.today.tokens)} tokens</p>
+              <p className="text-[11px] text-muted-foreground">{tokensText(provider.today)}</p>
             </div>
           </div>
         </GroupCard>

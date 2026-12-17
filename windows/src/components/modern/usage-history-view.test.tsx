@@ -1,11 +1,11 @@
-import { render, screen } from "@testing-library/react"
+import { fireEvent, render, screen } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import type { UsageDailyRow } from "@/lib/usage-daily"
 
 const retainedRows: UsageDailyRow[] = []
 
 vi.mock("@tauri-apps/api/core", () => ({
-  invoke: vi.fn(async () => retainedRows),
+  invoke: vi.fn(async () => retainedRows.slice()),
 }))
 
 vi.mock("@/lib/settings", () => ({
@@ -46,5 +46,18 @@ describe("UsageHistoryView cost copy", () => {
       await screen.findByText("Includes recorded provider billing where available; other totals are estimates from local logs."),
     ).toBeInTheDocument()
     expect(screen.queryByText("Estimated from local logs, not provider billing.")).toBeNull()
+    expect(screen.queryByText(/Est\./)).toBeNull()
+  })
+
+  it("refreshes retained data in place and makes token lower bounds visible", async () => {
+    retainedRows.splice(0, retainedRows.length, row("cursor_billing", 0))
+    render(<UsageHistoryView nowMs={nowMs} onOpenSettings={() => {}} />)
+    const refresh = await screen.findByRole("button", { name: "Refresh History" })
+    retainedRows.splice(0, retainedRows.length, {
+      ...row("cursor_billing", 2.5), totalTokens: 870, tokenCountSaturated: true,
+    })
+    fireEvent.click(refresh)
+    expect(await screen.findAllByText("≥870 tokens")).not.toHaveLength(0)
+    expect(await screen.findByRole("button", { name: "Refresh History" })).toBeEnabled()
   })
 })
