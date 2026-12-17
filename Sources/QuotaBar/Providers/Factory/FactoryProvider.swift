@@ -138,6 +138,7 @@ struct FactoryLimitsResponse: Decodable {
     struct Pool: Decodable {
         let fiveHour: Window?
         let weekly: Window?
+        let monthly: Window?
     }
 
     struct Window: Decodable {
@@ -149,7 +150,8 @@ struct FactoryLimitsResponse: Decodable {
     func lines() throws -> [MetricLine] {
         guard let standard = limits?.standard else { throw FactoryUsageError.response }
         let rows: [MetricLine] = try [("Session", standard.fiveHour, MetricPeriod.sessionMs),
-                                      ("Weekly", standard.weekly, MetricPeriod.weekMs)].compactMap { label, window, period in
+                                      ("Weekly", standard.weekly, MetricPeriod.weekMs),
+                                      ("Monthly", standard.monthly, MetricPeriod.monthMs)].compactMap { label, window, period in
             guard let window, window.unlimited != true else { return nil }
             // A provider can report over 100% once a window is exhausted; clamp like every other
             // percent mapper instead of failing the whole card. Non-finite stays unreadable.
@@ -240,6 +242,8 @@ final class FactoryProvider: ProviderRuntime {
                 .exportingLimit("session", unit: "percent").hidingWhenEmpty(),
             .percent(id: "factory.weekly", provider: provider, title: "Weekly")
                 .exportingLimit("weekly", unit: "percent").hidingWhenEmpty(),
+            .percent(id: "factory.monthly", provider: provider, title: "Monthly")
+                .exportingLimit("monthly", unit: "percent").hidingWhenEmpty(),
             .boundedCount(id: "factory.standard", provider: provider, title: "Standard", limit: 100, suffix: "tokens")
                 .exportingLimit("standard", unit: "tokens").hidingWhenEmpty(),
             .boundedCount(id: "factory.premium", provider: provider, title: "Premium", limit: 100, suffix: "tokens")

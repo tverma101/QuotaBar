@@ -26,7 +26,7 @@ enum DefaultLayout {
         "devin.daily", "devin.weekly", "devin.extra", "devin.trend",
         "devin.today", "devin.yesterday", "devin.last30",
 
-        "factory.session", "factory.weekly", "factory.standard", "factory.premium",
+        "factory.session", "factory.weekly", "factory.monthly", "factory.standard", "factory.premium",
 
         "freebuff.session", "freebuff.daily", "freebuff.weekly", "freebuff.fiveDay",
         "freebuff.monthly", "freebuff.premiumSessions", "freebuff.freePremiumSessions", "freebuff.freebucksDaily",

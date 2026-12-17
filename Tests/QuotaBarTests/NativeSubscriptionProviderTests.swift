@@ -446,16 +446,23 @@ final class NativeSubscriptionProviderTests: XCTestCase {
             XCTAssertEqual(request.headers["Authorization"], "Bearer fixture-droid")
             XCTAssertEqual(request.headers["X-Factory-Org-Id"], "org-fixture")
             return HTTPResponse(statusCode: 200, headers: [:], body: Data(
-                #"{"usesTokenRateLimitsBilling":true,"hasActiveSubscription":true,"limits":{"standard":{"fiveHour":{"usedPercent":28,"windowEnd":"2026-12-20T14:00:00Z"},"weekly":{"usedPercent":0,"windowEnd":null,"unlimited":true}}}}"#.utf8
+                #"{"usesTokenRateLimitsBilling":true,"hasActiveSubscription":true,"limits":{"standard":{"fiveHour":{"usedPercent":28,"windowEnd":"2026-12-20T14:00:00Z"},"weekly":{"usedPercent":0,"windowEnd":null,"unlimited":true},"monthly":{"usedPercent":45,"windowEnd":"2026-12-31T00:00:00Z"}}}}"#.utf8
             ))
         }
         let lines = try await FactoryUsageClient(http: http).usage(auth.login(allowInteraction: false))
-        XCTAssertEqual(lines.count, 1)
+        XCTAssertEqual(lines.map(\.label), ["Session", "Monthly"])
         let row = try XCTUnwrap(lines.first)
         assertProgress(row, label: "Session", used: 28, limit: 100)
         guard case .progress(_, _, _, _, let reset, let period, _, _) = row else { return XCTFail("Missing rate window") }
         XCTAssertNotNil(reset)
         XCTAssertEqual(period, MetricPeriod.sessionMs)
+        let monthly = try XCTUnwrap(lines.first { $0.label == "Monthly" })
+        assertProgress(monthly, label: "Monthly", used: 45, limit: 100)
+        guard case .progress(_, _, _, _, let monthlyReset, let monthlyPeriod, _, _) = monthly else {
+            return XCTFail("Missing monthly rate window")
+        }
+        XCTAssertEqual(monthlyReset, ISO8601DateFormatter().date(from: "2026-12-31T00:00:00Z"))
+        XCTAssertEqual(monthlyPeriod, MetricPeriod.monthMs)
     }
 
     @MainActor
