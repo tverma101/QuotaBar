@@ -45,6 +45,7 @@ leaves the remaining rows unchanged.
 ## Troubleshooting
 
 - **"Not logged in" / token errors** — open Cursor and make sure you're signed in, then refresh.
+- **"Session expired"** — Cursor no longer accepts the saved sign-in, so it can't be renewed. This happens when the login QuotaBar reads is old or came from a CLI you've since removed. Sign in again in the desktop app or the Cursor CLI, then refresh. Saved history stays in place and fills in again once the same account refreshes.
 - **"Couldn't read Cursor's local credential data"** — check that Cursor's state database and the login Keychain are readable, then refresh. A source that exists but cannot be read is reported separately from a missing login.
 - **Some metrics missing** — Cursor omits fields depending on plan type. Missing aggregate totals, model breakdowns, and caps stay hidden unless you explicitly enable their rows in Customize.
 - **Optional lookup failed** — Grok Bot, plan, credit-grant, prepaid-balance, and request-fallback failures stay nonfatal when primary usage is available. QuotaBar records fixed, credential-free reasons in the diagnostic log.

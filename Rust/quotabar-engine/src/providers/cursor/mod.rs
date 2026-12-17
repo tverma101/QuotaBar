@@ -584,8 +584,28 @@ impl CursorProvider {
                 ctx.now,
             ));
         }
-        let Some(new_access) =
-            json_object(&resp.body).and_then(|o| parse::trimmed_string(o.get("access_token")))
+        let body = json_object(&resp.body);
+        // An expired or revoked sign-in still answers 200 with `shouldLogout: true` and an empty
+        // access token. That is a sign-in problem the user must fix, not a malformed response.
+        if body
+            .as_ref()
+            .and_then(|o| o.get("shouldLogout"))
+            .and_then(|v| v.as_bool())
+            == Some(true)
+        {
+            qlog!(
+                Warn,
+                plugin_tag(ID),
+                "refresh rejected with shouldLogout; the sign-in needs to be renewed"
+            );
+            return Err(ProviderSnapshot::error(
+                &self.info,
+                CursorAuthError::SessionExpired.message(),
+                ErrorCategory::AuthExpired,
+                ctx.now,
+            ));
+        }
+        let Some(new_access) = body.and_then(|o| parse::trimmed_string(o.get("access_token")))
         else {
             return Err(ProviderSnapshot::error(
                 &self.info,
