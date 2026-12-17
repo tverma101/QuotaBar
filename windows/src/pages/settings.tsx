@@ -1784,7 +1784,7 @@ export function SettingsPage({
         </div>
         {shouldOpenTrayReadoutDialog(menubarIconStyle, plugins) ? (
           <Button type="button" variant="outline" size="sm" className="mt-2" onClick={() => openTrayReadoutDialog(menubarIconStyle)}>
-            Configure Tray Readout
+            {t("settings.trayIcon.configureReadout")}
           </Button>
         ) : null}
         <p className="mt-3 text-xs text-muted-foreground">

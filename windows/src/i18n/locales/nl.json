@@ -126,7 +126,8 @@
     },
     "trayIcon": {
       "title": "Systeemvak- / menubalkpictogram",
-      "descriptionModern": "Kies hieronder de pictogramstijl. Systeemvakstatistieken gebruiken de primaire gebruiksregels van elke provider (zelfde als Classic). Configureer per provider onder Providers indien nodig.",
+      "descriptionModern": "Kies hoe het gebruik in het systeemvak wordt weergegeven. Bij ondersteunde stijlen kun je de aanbieder en meetwaarde kiezen.",
+      "configureReadout": "Gebruiksweergave instellen",
       "descriptionClassic": "Wat naast de klok (Linux/Windows) of in de menubalk (macOS) wordt weergegeven. Nieuwe installaties gebruiken standaard Plugin (providerlogo + gebruik). Wanneer Cursor is ingeschakeld en u Plugin, Logo fill, Logo grid of Pie kiest, kunt u kiezen welke Cursor-statistiek de weergave aanstuurt (Credits worden in dollars in het systeemvak getoond).",
       "aria": "Menubalkpictogramstijl"
     },

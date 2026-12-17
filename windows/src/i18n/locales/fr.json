@@ -126,7 +126,8 @@
     },
     "trayIcon": {
       "title": "Icône barre système / barre de menu",
-      "descriptionModern": "Choisissez le style d'icône ci-dessous. Les métriques de la barre système utilisent les lignes d'utilisation principales de chaque fournisseur (comme Classic). Configurez les lignes par fournisseur sous Fournisseurs si nécessaire.",
+      "descriptionModern": "Choisissez comment l’utilisation s’affiche dans la zone de notification. Pour les styles compatibles, vous pouvez choisir le fournisseur et la mesure.",
+      "configureReadout": "Configurer l’indicateur d’utilisation",
       "descriptionClassic": "Ce qui s'affiche à côté de l'horloge (Linux/Windows) ou dans la barre de menu (macOS). Les nouvelles installations utilisent Plugin par défaut (logo du fournisseur + utilisation). Lorsque Cursor est activé et que vous choisissez Plugin, Logo fill, Logo grid ou Pie, vous pouvez choisir quelle métrique Cursor pilote l'affichage (les Credits s'affichent en dollars dans la barre système).",
       "aria": "Style d'icône de la barre de menu"
     },
