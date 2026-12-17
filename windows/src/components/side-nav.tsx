@@ -65,6 +65,7 @@ function NavButton({
       onClick={onClick}
       onContextMenu={onContextMenu}
       aria-label={ariaLabel}
+      aria-current={isActive ? "page" : undefined}
       className={cn(
         "relative flex items-center justify-center w-[calc(100%-1px)] p-2 transition-colors motion-nav-btn",
         "hover:bg-accent",

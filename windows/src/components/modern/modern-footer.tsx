@@ -144,10 +144,18 @@ function OptionsMenu({
   }
 
   return (
-    <div ref={rootRef} className="relative">
+    <div
+      ref={rootRef}
+      className="relative"
+      data-panel-focus-key="dashboard-options"
+      onBlur={(event) => {
+        if (open && !event.currentTarget.contains(event.relatedTarget)) setOpen(false)
+      }}
+    >
       <button
         ref={triggerRef}
         type="button"
+        data-panel-focus-key="dashboard-options"
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
@@ -165,11 +173,21 @@ function OptionsMenu({
           role="menu"
           aria-label="Options"
           onKeyDown={(event) => {
-            if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return
-            event.preventDefault()
+            if (event.key === "Tab") {
+              // Move native Tab navigation to the trigger's position, not
+              // through the popup's menu items.
+              triggerRef.current?.focus()
+              setOpen(false)
+              return
+            }
+            const { key } = event
+            if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(key)) return
             const items = Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>("[role=menuitem]") ?? [])
+            if (items.length === 0) return
+            event.preventDefault()
             const at = items.indexOf(document.activeElement as HTMLButtonElement)
-            const next = event.key === "ArrowDown" ? (at + 1) % items.length : (at - 1 + items.length) % items.length
+            const next = key === "Home" ? 0 : key === "End" ? items.length - 1
+              : (at + (key === "ArrowDown" ? 1 : -1) + items.length) % items.length
             items[next]?.focus()
           }}
           className="absolute bottom-[calc(100%+6px)] right-0 z-50 w-[220px] origin-bottom-right animate-in fade-in-0 zoom-in-95 rounded-[12px] border border-hairline bg-popover p-1 shadow-[0_10px_30px_rgba(0,0,0,0.35)] duration-100"
@@ -201,6 +219,7 @@ function MenuItem({
     <button
       type="button"
       role="menuitem"
+      tabIndex={-1}
       onClick={onSelect}
       className="flex h-[26px] w-full items-center gap-[9px] rounded-[7px] px-[9px] text-left text-[13px] outline-none transition-colors hover:bg-switch-on hover:text-white focus-visible:bg-switch-on focus-visible:text-white [&_svg]:size-[15px] [&_svg]:shrink-0"
     >
