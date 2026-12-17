@@ -126,7 +126,8 @@
     },
     "trayIcon": {
       "title": "Ikona zasobnika / paska menu",
-      "descriptionModern": "Wybierz styl ikony poniżej. Metryki zasobnika używają głównych linii zużycia każdego dostawcy (tak jak Classic). Skonfiguruj linie zasobnika per dostawca w sekcji Dostawcy, gdy potrzeba.",
+      "descriptionModern": "Wybierz sposób wyświetlania zużycia w zasobniku systemowym. W obsługiwanych stylach możesz wybrać dostawcę i wskaźnik.",
+      "configureReadout": "Skonfiguruj wskaźnik zużycia",
       "descriptionClassic": "Co wyświetla się obok zegara (Linux/Windows) lub w pasku menu (macOS). Nowe instalacje domyślnie używają Plugin (logo dostawcy + zużycie). Gdy Cursor jest włączony i wybierzesz Plugin, Logo fill, Logo grid lub Pie, możesz wybrać, która metryka Cursor steruje odczytem (Credits wyświetlane są w dolarach w zasobniku).",
       "aria": "Styl ikony paska menu"
     },

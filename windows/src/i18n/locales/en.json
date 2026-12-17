@@ -128,7 +128,8 @@
     },
     "trayIcon": {
       "title": "Tray / menu bar icon",
-      "descriptionModern": "Pick the icon style below. Tray metrics use each provider's primary usage lines (same as Classic). Configure per-provider tray lines under Providers when needed.",
+      "descriptionModern": "Choose how usage appears in the system tray. For supported styles, you can choose the provider and metric.",
+      "configureReadout": "Configure Tray Readout",
       "descriptionClassic": "What shows next to the clock (Linux/Windows) or in the menu bar (macOS). New installs default to Plugin (provider logo + usage). When Cursor is enabled and you pick Plugin, Logo fill, Logo grid, or Pie, you can choose which Cursor metric drives the readout (Credits show as dollars in the tray).",
       "aria": "Menubar icon style"
     },

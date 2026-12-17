@@ -126,7 +126,8 @@
     },
     "trayIcon": {
       "title": "Ikona systémové lišty / menu",
-      "descriptionModern": "Vyberte styl ikony níže. Metriky systémové lišty používají primární řádky využití každého poskytovatele (stejně jako Classic). V případě potřeby nakonfigurujte řádky systémové lišty u poskytovatelů.",
+      "descriptionModern": "Zvolte, jak se využití zobrazuje na panelu systému. U podporovaných stylů můžete vybrat poskytovatele a metriku.",
+      "configureReadout": "Nastavit zobrazení využití",
       "descriptionClassic": "Co se zobrazuje vedle hodin (Linux/Windows) nebo v menu (macOS). Nové instalace výchozí Plugin (logo poskytovatele + využití). Když je Cursor zapnutý a vyberete Plugin, Logo fill, Logo grid nebo Pie, můžete zvolit, která metrika Cursor řídí zobrazení (Credits se v systémové liště zobrazují v dolarech).",
       "aria": "Styl ikony menu"
     },

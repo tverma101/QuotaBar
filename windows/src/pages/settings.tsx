@@ -15,13 +15,14 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { useState, useEffect, useCallback, useMemo, type ReactNode } from "react";
+import { useState, useEffect, useCallback, useMemo, useId, type ReactNode } from "react";
 import { GripVertical } from "lucide-react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { disable as disableAutostart } from "@tauri-apps/plugin-autostart";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Button } from "@/components/ui/button";
+import { SettingsRadioGroup } from "@/components/settings/settings-radio-group";
 import { ProviderIcon } from "@/components/provider-icon";
 import { GlobalShortcutSection } from "@/components/global-shortcut-section";
 import { LanguageRegionSection } from "@/components/settings/language-region-section";
@@ -90,6 +91,7 @@ import { sendNotificationAsync } from "@/lib/notification";
 import { useTranslation } from "react-i18next";
 import { useTranslatedSettingsOptions } from "@/hooks/use-translated-settings-options";
 import { useModernLayoutStore } from "@/stores/modern-layout-store";
+import { parseMetricId } from "@/lib/metric-id";
 import {
   defaultTrayReadoutLine,
   defaultTrayReadoutPluginId,
@@ -502,7 +504,7 @@ function SortablePluginItem({
           {/* Wrap to stop Base UI's internal input.click() from bubbling to the row div */}
           <span onClick={(e) => e.stopPropagation()}>
             <Checkbox
-              key={`${plugin.id}-${plugin.enabled}`}
+              aria-label={`Show ${plugin.name}`}
               checked={plugin.enabled}
               onCheckedChange={() => onToggle(plugin.id)}
             />
@@ -1314,6 +1316,14 @@ export function SettingsPage({
   const tabbed = isModern || compactSettings;
   type ModernSettingsTab = "general" | "tray" | "appearance" | "providers" | "advanced";
   const [modernTab, setModernTab] = useState<ModernSettingsTab>("general");
+  const alertThresholdId = useId();
+  const alertSoundId = useId();
+  const changeSettingsTab = (tab: ModernSettingsTab, trigger: HTMLElement) => {
+    if (tab === modernTab) return;
+    setModernTab(tab);
+    const scrollArea = trigger.closest("[data-panel-scroll]");
+    if (scrollArea) scrollArea.scrollTop = 0;
+  };
   const showModernSection = (tab: ModernSettingsTab | ModernSettingsTab[]) => {
     if (!tabbed) return true;
     const tabs = Array.isArray(tab) ? tab : [tab];
@@ -1324,7 +1334,7 @@ export function SettingsPage({
   const [supportBundleMessage, setSupportBundleMessage] = useState<string | null>(null);
   const [logLevel, setLogLevel] = useState<LogLevel>(DEFAULT_LOG_LEVEL);
   const [logPathMessage, setLogPathMessage] = useState<string | null>(null);
-  const [usageAlertTestMessage, setUsageAlertTestMessage] = useState<string | null>(null);
+  const [usageAlertTestMessage, setUsageAlertTestMessage] = useState<{ text: string; error?: boolean } | null>(null);
   const [troubleshootingOsLine, setTroubleshootingOsLine] = useState<string | null>(null);
   const [trayReadoutDialog, setTrayReadoutDialog] = useState<TrayReadoutDialogState | null>(null);
   const [usageHistorySectionKey, setUsageHistorySectionKey] = useState(0);
@@ -1377,25 +1387,25 @@ export function SettingsPage({
     }
   };
 
+  const openTrayReadoutDialog = (style: MenubarIconStyle) => {
+    if (!shouldOpenTrayReadoutDialog(style, plugins)) return false;
+    const layout = useModernLayoutStore.getState();
+    const preferredId = layout.trayFocusProviderId ?? traySettingsPreview.providerBars[0]?.id;
+    const pluginId = defaultTrayReadoutPluginId(plugins, preferredId);
+    const plugin = plugins.find((item) => item.id === pluginId);
+    if (!pluginId || !plugin) return false;
+    const pinned = layout.pinnedMetricIds.map(parseMetricId)
+      .find((item) => item?.pluginId === pluginId && plugin.trayReadoutLabels.includes(item.lineLabel));
+    setTrayReadoutDialog({
+      nextStyle: style,
+      pluginId,
+      lineLabel: isModern && pinned ? pinned.lineLabel : defaultTrayReadoutLine(plugin),
+    });
+    return true;
+  };
+
   const handleMenubarIconStyleOptionClick = (style: MenubarIconStyle) => {
-    if (style === menubarIconStyle) return;
-    if (shouldOpenTrayReadoutDialog(style, plugins)) {
-      const preferredId =
-        useModernLayoutStore.getState().trayFocusProviderId ??
-        traySettingsPreview.providerBars[0]?.id ??
-        null;
-      const pluginId = defaultTrayReadoutPluginId(plugins, preferredId);
-      const plugin = plugins.find((p) => p.id === pluginId);
-      if (pluginId && plugin) {
-        setTrayReadoutDialog({
-          nextStyle: style,
-          pluginId,
-          lineLabel: defaultTrayReadoutLine(plugin),
-        });
-        return;
-      }
-    }
-    onMenubarIconStyleChange(style);
+    if (style !== menubarIconStyle && !openTrayReadoutDialog(style)) onMenubarIconStyleChange(style);
   };
 
   const handleDragEnd = (event: DragEndEvent) => {
@@ -1531,7 +1541,7 @@ export function SettingsPage({
           className="sticky top-0 z-10 -mx-[14px] -mt-[14px] bg-background px-[14px] pb-[8px] pt-[10px]"
           aria-label="Settings sections"
         >
-          <div className="flex rounded-full bg-segment p-[3px]">
+          <div className="flex flex-wrap rounded-lg bg-segment p-[3px]">
             {modernTabs.map((tab) => {
               const selected = modernTab === tab.id;
               return (
@@ -1540,12 +1550,12 @@ export function SettingsPage({
                   type="button"
                   aria-pressed={selected}
                   className={cn(
-                    "min-w-0 flex-auto truncate rounded-full px-[5px] py-[4px] text-[11.5px] tracking-[-0.01em] transition-colors",
+                    "min-h-6 flex-auto rounded-md px-1.5 py-1 text-[11.5px] tracking-[-0.01em] transition-colors focus-visible:outline-2 focus-visible:outline-ring",
                     selected
                       ? "bg-segment-selected font-semibold text-foreground shadow-[0_1px_3px_rgba(0,0,0,0.18)]"
                       : "font-medium text-muted-foreground hover:text-foreground",
                   )}
-                  onClick={() => setModernTab(tab.id)}
+                  onClick={(event) => changeSettingsTab(tab.id, event.currentTarget)}
                 >
                   {tab.label}
                 </button>
@@ -1566,7 +1576,7 @@ export function SettingsPage({
               variant={modernTab === tab.id ? "default" : "ghost"}
               aria-pressed={modernTab === tab.id}
               className="shrink-0"
-              onClick={() => setModernTab(tab.id)}
+              onClick={(event) => changeSettingsTab(tab.id, event.currentTarget)}
             >
               {tab.label}
             </Button>
@@ -1593,7 +1603,7 @@ export function SettingsPage({
           {t("settings.autoRefresh.description")}
         </p>
         <div className="bg-muted/50 rounded-lg p-1">
-          <div className="flex gap-1" role="radiogroup" aria-label={t("settings.autoRefresh.aria")}>
+          <SettingsRadioGroup className="flex gap-1" label={t("settings.autoRefresh.aria")}>
             {autoUpdateOptions.map((option) => {
               const isActive = option.value === autoUpdateInterval;
               return (
@@ -1602,6 +1612,7 @@ export function SettingsPage({
                   type="button"
                   role="radio"
                   aria-checked={isActive}
+                  tabIndex={isActive ? 0 : -1}
                   variant={isActive ? "default" : "outline"}
                   size="sm"
                   className="flex-1"
@@ -1611,7 +1622,7 @@ export function SettingsPage({
                 </Button>
               );
             })}
-          </div>
+          </SettingsRadioGroup>
         </div>
       </section>
       <section>
@@ -1620,7 +1631,7 @@ export function SettingsPage({
           {t("settings.usageMode.description")}
         </p>
         <div className="bg-muted/50 rounded-lg p-1">
-          <div className="flex gap-1" role="radiogroup" aria-label={t("settings.usageMode.aria")}>
+          <SettingsRadioGroup className="flex gap-1" label={t("settings.usageMode.aria")}>
             {displayModeOptions.map((option) => {
               const isActive = option.value === displayMode;
               return (
@@ -1629,6 +1640,7 @@ export function SettingsPage({
                   type="button"
                   role="radio"
                   aria-checked={isActive}
+                  tabIndex={isActive ? 0 : -1}
                   variant={isActive ? "default" : "outline"}
                   size="sm"
                   className="flex-1"
@@ -1638,7 +1650,7 @@ export function SettingsPage({
                 </Button>
               );
             })}
-          </div>
+          </SettingsRadioGroup>
         </div>
       </section>
       <section>
@@ -1647,7 +1659,7 @@ export function SettingsPage({
           {t("settings.resetTimers.description")}
         </p>
         <div className="bg-muted/50 rounded-lg p-1">
-          <div className="flex gap-1" role="radiogroup" aria-label={t("settings.resetTimers.aria")}>
+          <SettingsRadioGroup className="flex gap-1" label={t("settings.resetTimers.aria")}>
             {resetTimerOptions.map((option) => {
               const isActive = option.value === resetTimerDisplayMode;
               const absoluteTimeExample = getTimeFormatter(timeFormatMode).format(new Date(2026, 1, 2, 11, 4));
@@ -1660,6 +1672,7 @@ export function SettingsPage({
                   type="button"
                   role="radio"
                   aria-checked={isActive}
+                  tabIndex={isActive ? 0 : -1}
                   variant={isActive ? "default" : "outline"}
                   size="sm"
                   className="flex-1 flex flex-col items-center gap-0 py-2 h-auto"
@@ -1677,18 +1690,17 @@ export function SettingsPage({
                 </Button>
               );
             })}
-          </div>
+          </SettingsRadioGroup>
         </div>
       </section>
       {isTauri() ? <CodexAutoResetSetting /> : null}
-      {uiLayout === "modern" ? <CodexTrayVisibilitySetting /> : null}
       <section>
         <h3 className="text-lg font-semibold mb-0">{t("settings.timeFormat.title")}</h3>
         <p className="text-sm text-muted-foreground mb-2">
           {t("settings.timeFormat.description")}
         </p>
         <div className="bg-muted/50 rounded-lg p-1">
-          <div className="flex gap-1" role="radiogroup" aria-label={t("settings.timeFormat.aria")}>
+          <SettingsRadioGroup className="flex gap-1" label={t("settings.timeFormat.aria")}>
             {timeFormatOptions.map((option) => {
               const isActive = option.value === timeFormatMode;
               const example = getTimeFormatter(option.value).format(new Date(2026, 1, 2, 11, 4));
@@ -1698,6 +1710,7 @@ export function SettingsPage({
                   type="button"
                   role="radio"
                   aria-checked={isActive}
+                  tabIndex={isActive ? 0 : -1}
                   aria-label={option.label}
                   variant={isActive ? "default" : "outline"}
                   size="sm"
@@ -1716,12 +1729,13 @@ export function SettingsPage({
                 </Button>
               );
             })}
-          </div>
+          </SettingsRadioGroup>
         </div>
       </section>
       </>
       ) : null}
       {showModernSection("tray") ? (
+      <>
       <section>
         <h3 className="text-lg font-semibold mb-0">{t("settings.trayIcon.title")}</h3>
         {isModern ? (
@@ -1734,7 +1748,7 @@ export function SettingsPage({
           </p>
         )}
         <div className="bg-muted/50 rounded-lg p-1">
-          <div className="flex gap-1" role="radiogroup" aria-label={t("settings.trayIcon.aria")}>
+          <SettingsRadioGroup className="flex gap-1" label={t("settings.trayIcon.aria")} activation="manual">
             {menubarIconOptions.map((option) => {
               const isActive = option.value === menubarIconStyle;
               return (
@@ -1744,6 +1758,7 @@ export function SettingsPage({
                   role="radio"
                   aria-label={option.label}
                   aria-checked={isActive}
+                  tabIndex={isActive ? 0 : -1}
                   variant={isActive ? "default" : "outline"}
           size="sm"
           className="flex-1 h-auto min-h-14 flex flex-col items-center justify-center gap-1 px-1 py-2"
@@ -1765,8 +1780,13 @@ export function SettingsPage({
                 </Button>
               );
             })}
-          </div>
+          </SettingsRadioGroup>
         </div>
+        {shouldOpenTrayReadoutDialog(menubarIconStyle, plugins) ? (
+          <Button type="button" variant="outline" size="sm" className="mt-2" onClick={() => openTrayReadoutDialog(menubarIconStyle)}>
+            {t("settings.trayIcon.configureReadout")}
+          </Button>
+        ) : null}
         <p className="mt-3 text-xs text-muted-foreground">
           Tray icon % uses each provider&apos;s primary usage line. When a provider exposes a
           weekly overview limit (e.g. session weekly), enabling the option below prefers that line
@@ -1774,13 +1794,14 @@ export function SettingsPage({
         </p>
         <label className="mt-2 flex items-center gap-2 text-sm select-none text-foreground">
           <Checkbox
-            key={`prefer-menubar-weekly-limit-${preferMenubarWeeklyLimit}`}
             checked={preferMenubarWeeklyLimit}
             onCheckedChange={(checked) => onPreferMenubarWeeklyLimitChange(checked === true)}
           />
           Prefer weekly limits when available
         </label>
       </section>
+      {uiLayout === "modern" ? <CodexTrayVisibilitySetting /> : null}
+      </>
       ) : null}
       {showModernSection("appearance") ? (
       <>
@@ -1789,10 +1810,9 @@ export function SettingsPage({
         <p className="text-sm text-muted-foreground mb-2">
           {t("settings.uiLayout.description")}
         </p>
-        <div
+        <SettingsRadioGroup
           className="grid grid-cols-1 sm:grid-cols-2 gap-2"
-          role="radiogroup"
-          aria-label={t("settings.uiLayout.title")}
+          label={t("settings.uiLayout.title")}
         >
           {uiLayoutOptions.map((option) => {
             const isActive = option.value === uiLayout;
@@ -1804,6 +1824,7 @@ export function SettingsPage({
                 type="button"
                 role="radio"
                 aria-checked={isActive}
+                tabIndex={isActive ? 0 : -1}
                 className={cn(
                   "rounded-lg border p-2 text-left transition-colors",
                   isActive ? "border-primary ring-1 ring-primary bg-primary/5" : "border-border hover:bg-muted/40",
@@ -1815,7 +1836,7 @@ export function SettingsPage({
               </button>
             );
           })}
-        </div>
+        </SettingsRadioGroup>
       </section>
       {uiLayout === "modern" ? (
         <section>
@@ -1824,7 +1845,7 @@ export function SettingsPage({
             {t("settings.modernDensity.description")}
           </p>
           <div className="bg-muted/50 rounded-lg p-1">
-            <div className="flex gap-1" role="radiogroup" aria-label={t("settings.modernDensity.title")}>
+            <SettingsRadioGroup className="flex gap-1" label={t("settings.modernDensity.title")}>
               {modernDensityOptions.map((option) => {
                 const isActive = option.value === modernDensity;
                 return (
@@ -1833,6 +1854,7 @@ export function SettingsPage({
                     type="button"
                     role="radio"
                     aria-checked={isActive}
+                  tabIndex={isActive ? 0 : -1}
                     variant={isActive ? "default" : "outline"}
                     size="sm"
                     className="flex-1"
@@ -1842,7 +1864,7 @@ export function SettingsPage({
                   </Button>
                 );
               })}
-            </div>
+            </SettingsRadioGroup>
           </div>
         </section>
       ) : null}
@@ -1852,7 +1874,7 @@ export function SettingsPage({
           {t("settings.theme.description")}
         </p>
         <div className="bg-muted/50 rounded-lg p-1">
-          <div className="flex gap-1" role="radiogroup" aria-label={t("settings.theme.title")}>
+          <SettingsRadioGroup className="flex gap-1" label={t("settings.theme.title")}>
             {themeOptions.map((option) => {
               const isActive = option.value === themeMode;
               return (
@@ -1861,6 +1883,7 @@ export function SettingsPage({
                   type="button"
                   role="radio"
                   aria-checked={isActive}
+                  tabIndex={isActive ? 0 : -1}
                   variant={isActive ? "default" : "outline"}
                   size="sm"
                   className="flex-1"
@@ -1870,7 +1893,7 @@ export function SettingsPage({
                 </Button>
               );
             })}
-          </div>
+          </SettingsRadioGroup>
         </div>
       </section>
       {uiLayout === "modern" ? <ModernAppearanceSettings /> : null}
@@ -1880,7 +1903,7 @@ export function SettingsPage({
           {t("settings.uiScale.description")}
         </p>
         <div className="bg-muted/50 rounded-lg p-1">
-          <div className="flex gap-1" role="radiogroup" aria-label={t("settings.uiScale.title")}>
+          <SettingsRadioGroup className="flex gap-1" label={t("settings.uiScale.title")}>
             {uiScaleOptions.map((option) => {
               const isActive = option.value === uiScale;
               return (
@@ -1889,6 +1912,7 @@ export function SettingsPage({
                   type="button"
                   role="radio"
                   aria-checked={isActive}
+                  tabIndex={isActive ? 0 : -1}
                   variant={isActive ? "default" : "outline"}
                   size="sm"
                   className="flex-1"
@@ -1898,7 +1922,7 @@ export function SettingsPage({
                 </Button>
               );
             })}
-          </div>
+          </SettingsRadioGroup>
         </div>
       </section>
       <ReduceAnimationsSection />
@@ -1917,7 +1941,6 @@ export function SettingsPage({
         </p>
         <label className="flex items-center gap-2 text-sm select-none text-foreground">
           <Checkbox
-            key={`start-on-login-${startOnLogin}`}
             checked={startOnLogin}
             onCheckedChange={(checked) => onStartOnLoginChange(checked === true)}
           />
@@ -1937,7 +1960,6 @@ export function SettingsPage({
         </p>
         <label className="flex items-center gap-2 text-sm select-none text-foreground">
           <Checkbox
-            key={`start-hidden-${startHidden}`}
             checked={startHidden}
             onCheckedChange={(checked) => onStartHiddenChange(checked === true)}
           />
@@ -2092,7 +2114,6 @@ export function SettingsPage({
         </p>
         <label className="flex items-center gap-2 text-sm select-none text-foreground">
           <Checkbox
-            key={`show-account-identity-${showAccountIdentity}`}
             checked={showAccountIdentity}
             onCheckedChange={(checked) => onShowAccountIdentityChange(checked === true)}
           />
@@ -2106,7 +2127,6 @@ export function SettingsPage({
         </p>
         <label className="flex items-center gap-2 text-sm select-none text-foreground">
           <Checkbox
-            key={`usage-alert-enabled-${usageAlertEnabled}`}
             checked={usageAlertEnabled}
             onCheckedChange={(checked) => onUsageAlertEnabledChange(checked === true)}
           />
@@ -2117,7 +2137,6 @@ export function SettingsPage({
           <div className="mt-2 space-y-2">
             <label className="flex items-center gap-2 text-sm select-none text-foreground">
               <Checkbox
-                key={`usage-pace-alert-enabled-${usagePaceAlertEnabled}`}
                 checked={usagePaceAlertEnabled}
                 onCheckedChange={(checked) => onUsagePaceAlertEnabledChange(checked === true)}
               />
@@ -2125,20 +2144,20 @@ export function SettingsPage({
             </label>
             <label className="flex items-center gap-2 text-sm select-none text-foreground">
               <Checkbox
-                key={`usage-spike-alert-enabled-${usageSpikeAlertEnabled}`}
                 checked={usageSpikeAlertEnabled}
                 onCheckedChange={(checked) => onUsageSpikeAlertEnabledChange(checked === true)}
               />
               Notify when 7-day estimated spend jumps vs prior 7 days
             </label>
             {usageSpikeAlertEnabled ? (
-              <div className="flex gap-1" role="radiogroup" aria-label="Spend spike threshold">
+              <SettingsRadioGroup className="flex gap-1" label="Spend spike threshold">
                 {([25, 50, 100] as const).map((pct) => (
                   <Button
                     key={pct}
                     type="button"
                     role="radio"
                     aria-checked={usageSpikeAlertThresholdPct === pct}
+                    tabIndex={usageSpikeAlertThresholdPct === pct ? 0 : -1}
                     variant={usageSpikeAlertThresholdPct === pct ? "default" : "outline"}
                     size="sm"
                     className="flex-1"
@@ -2147,10 +2166,10 @@ export function SettingsPage({
                     {pct}%
                   </Button>
                 ))}
-              </div>
+              </SettingsRadioGroup>
             ) : null}
             <div className="bg-muted/50 rounded-lg p-1">
-              <div className="flex gap-1" role="radiogroup" aria-label="Usage alert threshold">
+              <SettingsRadioGroup className="flex gap-1" label="Usage alert threshold">
                 {USAGE_ALERT_THRESHOLD_OPTIONS.map((option) => {
                   const isActive = option.value === usageAlertThreshold
                   return (
@@ -2159,6 +2178,7 @@ export function SettingsPage({
                       type="button"
                       role="radio"
                       aria-checked={isActive}
+                      tabIndex={isActive ? 0 : -1}
                       variant={isActive ? "default" : "outline"}
                       size="sm"
                       className="flex-1"
@@ -2168,13 +2188,14 @@ export function SettingsPage({
                     </Button>
                   )
                 })}
-              </div>
+              </SettingsRadioGroup>
             </div>
 
             {usageAlertThreshold === "custom" && (
               <div className="flex items-center justify-between gap-3">
-                <span className="text-sm text-muted-foreground">Custom threshold (%)</span>
+                <label htmlFor={alertThresholdId} className="text-sm text-muted-foreground">Custom threshold (%)</label>
                 <input
+                  id={alertThresholdId}
                   type="number"
                   min={1}
                   max={99}
@@ -2198,8 +2219,9 @@ export function SettingsPage({
             )}
 
             <div className="flex items-center justify-between gap-3">
-              <span className="text-sm text-muted-foreground">Sound</span>
+              <label htmlFor={alertSoundId} className="text-sm text-muted-foreground">Sound</label>
               <select
+                id={alertSoundId}
                 value={usageAlertSound}
                 onChange={(e) => onUsageAlertSoundChange(e.target.value as UsageAlertSound)}
                 className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm"
@@ -2222,6 +2244,7 @@ export function SettingsPage({
               type="button"
               className="w-full"
               onClick={() => {
+                setUsageAlertTestMessage(null);
                 void sendNotificationAsync({
                   title: "Usage Alert Test",
                   body: "If you see this in the notification menu, alerts work. You should hear the selected sound.",
@@ -2229,22 +2252,23 @@ export function SettingsPage({
                   attachments: [{ id: "icon", url: "asset:///icon.png" }],
                 })
                   .then(() =>
-                    setUsageAlertTestMessage(
-                      "Test sent — check the notification menu (top bar) and listen for the alert sound."
-                    )
+                    setUsageAlertTestMessage({ text: "Test sent. Check your system’s notification center." })
                   )
                   .catch((error) => {
                     console.error("Failed to send test notification:", error)
                     const msg =
                       error instanceof Error ? error.message : "Failed to send notification"
-                    setUsageAlertTestMessage(msg)
+                    setUsageAlertTestMessage({ text: msg, error: true })
                   })
               }}
             >
               Send Test Notification
             </Button>
-            {usageAlertTestMessage ? (
-              <span className="text-xs text-muted-foreground">{usageAlertTestMessage}</span>
+            <p role="status" className="text-xs text-muted-foreground empty:sr-only">
+              {usageAlertTestMessage && !usageAlertTestMessage.error ? usageAlertTestMessage.text : null}
+            </p>
+            {usageAlertTestMessage?.error ? (
+              <p role="alert" className="text-xs text-destructive">{usageAlertTestMessage.text}</p>
             ) : null}
           </div>
         )}
@@ -2327,7 +2351,7 @@ export function SettingsPage({
         onClose={() => setTrayReadoutDialog(null)}
         onApply={(pluginId, lineLabel, nextStyle) => {
           onSetTrayReadout(pluginId, lineLabel);
-          onMenubarIconStyleChange(nextStyle);
+          if (nextStyle !== menubarIconStyle) onMenubarIconStyleChange(nextStyle);
           setTrayReadoutDialog(null);
         }}
       />
