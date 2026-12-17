@@ -449,7 +449,7 @@ final class AppContainer {
             AppearanceSetting.key, TimeFormatSetting.key, DensitySetting.key, PanelStyleSetting.key, OffsetShadowColorSetting.key,
             ReduceAnimationsSetting.key, LogLevelSetting.key, TotalSpendSetting.key,
             TotalSpendSetting.periodKey, TotalSpendSetting.metricKey,
-            AccountNamePrivacySetting.key,
+            AccountNamePrivacySetting.key, CodexAccountPoolSetting.key,
         ] {
             UserDefaults.standard.removeObject(forKey: key)
         }
