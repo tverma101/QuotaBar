@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react"
-import { Check, ChevronDown, Info } from "lucide-react"
+import { Check, ChevronDown, Info, RotateCw } from "lucide-react"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { GroupCard } from "@/components/modern/mac-ui"
 import { ShareBar } from "@/components/modern/share-bar"
@@ -67,7 +67,17 @@ function parseDayKey(key: string): Date {
   return new Date(y, m - 1, d)
 }
 
-export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day: number }) {
+export function HistoryTokenTimeline({
+  rows,
+  day,
+  onRefresh,
+  refreshing = false,
+}: {
+  rows: UsageDailyRow[]
+  day: number
+  onRefresh?: () => void
+  refreshing?: boolean
+}) {
   const [metric, setMetric] = useState<TokenTimelineMetric>("tokens")
   const [metricMenuOpen, setMetricMenuOpen] = useState(false)
   const [range, setRange] = useState<TokenTimelineRange>("All Time")
@@ -230,6 +240,17 @@ export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day
             {info}
           </TooltipContent>
         </Tooltip>
+        {onRefresh ? (
+          <button
+            type="button"
+            onClick={onRefresh}
+            aria-disabled={refreshing}
+            aria-label={refreshing ? "Refreshing history" : "Refresh History"}
+            className="ml-auto flex size-6 items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-control-hover hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring aria-disabled:opacity-60"
+          >
+            <RotateCw className={cn("size-3.5", refreshing && "animate-spin")} strokeWidth={2} aria-hidden />
+          </button>
+        ) : null}
       </header>
       <GroupCard className="px-[14px] py-[12px]">
         {!empty ? (

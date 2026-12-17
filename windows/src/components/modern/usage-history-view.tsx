@@ -139,9 +139,8 @@ export function UsageHistoryView({
 
   return (
     <div className="flex flex-col gap-[14px]">
-      {refreshButton}
       {refreshError ? <p role="alert" className="text-[12px]">Couldn’t refresh usage history. Showing the last loaded data.</p> : null}
-      {rows && <HistoryTokenTimeline rows={rows} day={day} />}
+      {rows && <HistoryTokenTimeline rows={rows} day={day} onRefresh={refreshHistory} refreshing={refreshing} />}
 
       <GroupCard className="flex gap-3 px-[14px] py-[12px]">
         <PeriodColumn title="Today" total={summary.today} />
