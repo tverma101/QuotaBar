@@ -1573,11 +1573,18 @@ extension LayoutStoreTests {
 
     /// A per-provider reset is scoped, like its sibling sets: another provider's opt-in survives.
     func testResetProviderOnlyClearsThatProvidersOptIns() throws {
-        let store = makeStore("ResetProviderScopesOptIns")
         let claudeRow = try conditionalDescriptor(id: "claude.extra", provider: "claude")
         let codexRow = try conditionalDescriptor(id: "codex.rateLimitResets", provider: "codex")
+        let store = LayoutStore(
+            registry: WidgetRegistry(providers: [MockData.claude, MockData.codex], descriptors: [claudeRow, codexRow]),
+            defaults: makeDefaults("ResetProviderScopesOptIns"),
+            storageKey: "layout",
+            defaultMetricIDs: [],
+            defaultExpandedMetricIDs: []
+        )
         store.setMetricEnabled(claudeRow.id, true)
         store.setMetricEnabled(codexRow.id, true)
+        XCTAssertEqual(store.explicitlyEnabledMetricIDs, [claudeRow.id, codexRow.id])
 
         store.resetProvider("claude")
 
