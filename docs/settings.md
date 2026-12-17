@@ -6,7 +6,7 @@ Open Settings with the gear in the top bar, with **⌘,** while the popover is s
 
 | Setting | Options | What it does |
 |---|---|---|
-| Launch at Login | on/off | Registers the app as a login item (the system's login-item registry is the source of truth). |
+| Launch at Login | on/off | Registers the app as a login item. If macOS requires approval, use **Open Login Items** to complete setup in System Settings. |
 | Global Shortcut | record a shortcut | Global shortcut that toggles the popover from anywhere. Click the field and press a combo; the ⓧ clears it and disables the shortcut. |
 
 **Upgrading from the legacy (pre-0.7) edition:** the old edition managed start-on-login with its own launcher file, which an in-place update left behind. That leftover could start the app a second time at every login and showed up in System Settings → Login Items under the signing company's name ("SUNSTORY LLC") instead of QuotaBar. The app now removes it automatically on launch — only when the file verifiably points at QuotaBar itself — so login starts exactly one copy, controlled by the Launch at Login toggle above.
@@ -64,7 +64,7 @@ QuotaBar can alert you with a macOS notification when a metric runs low or its p
 
 Alerts fire on a new crossing or pace worsening, then stay deduplicated while that condition is unchanged, so you do not get repeats on every refresh. A quota already in a bad state when QuotaBar launches establishes the baseline without alerting. If it recovers and later worsens again, the alert re-arms; a new reset period also clears the reset-based history. **Almost Out** is based only on the remaining share, so it also works for bounded balances without a reset window. **Cutting It Close** and **Will Run Out** require reset-window pace context. Metrics whose data cannot be read never alert. Turn all three triggers off to silence everything. When several alerts fire at once, they stack into a single grouped banner.
 
-All three alerts default off. The first time you turn one on, QuotaBar asks for notification permission; if you decline (or turn notifications off for QuotaBar in System Settings later), a warning mark appears on the Notifications header and an "Open System Settings" button shows under the toggles so you can re-enable them. A notification's title is the alert name, its subtitle names the provider and metric, and its body is the plain-language verdict. Tapping an alert opens the popover on the dashboard.
+All three alerts default off. The first time you turn one on, QuotaBar asks for notification permission; if you decline (or turn notifications off for QuotaBar in System Settings later), a warning mark appears on the Notifications header and an "Open System Settings" button shows under the toggles so you can re-enable them. If the permission request fails before a choice is recorded, use **Allow Notifications** to retry. A notification's title is the alert name, its subtitle names the provider and metric, and its body is the plain-language verdict. Tapping an alert opens the popover on the dashboard.
 
 ## Privacy & Sync
 
@@ -77,6 +77,8 @@ All three alerts default off. The first time you turn one on, QuotaBar asks for 
 | Share Anonymous Analytics | On / Off | On (default) shares extra anonymous usage analytics — provider-refresh summaries and error categories. Off stops that extra sharing; a daily activity ping still runs in builds with an analytics token configured, and the standard build sends nothing. Crash reports are never sent. See [Privacy & Usage Data](privacy.md) for exactly what is and isn't sent. |
 
 ### iCloud Sync
+
+QuotaBar checks that it can access its iCloud container before offering to turn sync on. If access is unavailable, check iCloud Drive and use **Check Availability Again** after the issue is resolved. You can still turn off existing sync.
 
 **Sync Across Macs** is off by default. Turning it on shares normalized QuotaBar history through the
 app's private iCloud container and combines machine-local tokens and spend across Macs signed into the
@@ -97,7 +99,7 @@ The **Command Line** section manages the terminal helper. **Advanced** contains 
 
 See [Logging](development/logging.md) for the full behavior: subsystem tags, the file size cap, and the guarantee that secrets are never written.
 
-**Reset All Settings…** restores default settings and customization. It clears the global shortcut, turns off Launch at Login and iCloud Sync, and restores metric placement, order, and menu bar stars. Claude, Codex, Grok Build, Freebuff, and registered Codex accounts turn on. Other providers turn off. The reset cannot be undone.
+**Reset All Settings…** restores default settings and customization. It clears the global shortcut, turns off Launch at Login and iCloud Sync, restores the default Combine Accounts preference, and restores metric placement, order, and menu bar stars. Claude, Codex, Grok Build, Freebuff, and registered Codex accounts turn on. Other providers turn off. The reset cannot be undone.
 
 The reset keeps your analytics choice, credentials, registered Codex home paths, and cached usage. Turning off iCloud Sync removes this Mac's synced history from shared iCloud data. Other Macs keep their own history.
 
