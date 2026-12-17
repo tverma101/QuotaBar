@@ -13,6 +13,7 @@ final class CommandLineToolInstaller {
     enum Status: Equatable {
         case notInstalled
         case installed
+        case staleOwnedLink
         case conflict
     }
 
@@ -25,6 +26,8 @@ final class CommandLineToolInstaller {
     let destinationPath: String
     private let sourcePath: String
     private let fileManager: FileManager
+    private let defaults: UserDefaults
+    private let receiptKey: String
     private let performPrivileged: @MainActor (Operation, String, String) -> OperationResult
 
     init(
@@ -32,11 +35,15 @@ final class CommandLineToolInstaller {
             .appendingPathComponent(CommandLineToolInstaller.bundledHelperRelativePath).path,
         destinationPath: String = CommandLineToolInstaller.defaultCommandPath,
         fileManager: FileManager = .default,
+        defaults: UserDefaults = .standard,
         performPrivileged: (@MainActor (Operation, String, String) -> OperationResult)? = nil
     ) {
         self.sourcePath = sourcePath
         self.destinationPath = destinationPath
         self.fileManager = fileManager
+        self.defaults = defaults
+        let receiptKey = "openusage.commandLineLinkTarget.v1:" + destinationPath
+        self.receiptKey = receiptKey
         self.performPrivileged = performPrivileged ?? { operation, source, destination in
             CommandLineToolInstaller.runPrivileged(
                 operation: operation,
@@ -47,6 +54,7 @@ final class CommandLineToolInstaller {
         self.status = Self.currentStatus(
             sourcePath: sourcePath,
             destinationPath: destinationPath,
+            previousTarget: defaults.string(forKey: receiptKey),
             fileManager: fileManager
         )
     }
@@ -55,6 +63,7 @@ final class CommandLineToolInstaller {
         status = Self.currentStatus(
             sourcePath: sourcePath,
             destinationPath: destinationPath,
+            previousTarget: defaults.string(forKey: receiptKey),
             fileManager: fileManager
         )
     }
@@ -62,6 +71,10 @@ final class CommandLineToolInstaller {
     func install() {
         refreshStatus()
         guard status != .installed else { return }
+        guard status != .staleOwnedLink else {
+            errorMessage = "Remove QuotaBar’s stale link before installing the helper again."
+            return
+        }
         guard status != .conflict else {
             errorMessage = "\(destinationPath) already exists and wasn't installed by QuotaBar."
             return
@@ -70,13 +83,39 @@ final class CommandLineToolInstaller {
             errorMessage = "The bundled terminal helper couldn't be found. Reinstall QuotaBar and try again."
             return
         }
-        handle(performPrivileged(.install, sourcePath, destinationPath), action: "install")
+        let result = performPrivileged(.install, sourcePath, destinationPath)
+        if case .success = result, currentLinkTarget == sourcePath {
+            defaults.set(sourcePath, forKey: receiptKey)
+        }
+        handle(result, action: "install")
     }
 
     func uninstall() {
         refreshStatus()
         guard status == .installed else { return }
-        handle(performPrivileged(.uninstall, sourcePath, destinationPath), action: "remove")
+        removeOwnedLink(target: sourcePath)
+    }
+
+    /// Only remove links that still match the known target; the privileged removal also rechecks it.
+    func removeStaleLink() {
+        refreshStatus()
+        guard status == .staleOwnedLink, let target = currentLinkTarget,
+              Self.isStaleOwnedLink(target: target, sourcePath: sourcePath,
+                                    previousTarget: defaults.string(forKey: receiptKey),
+                                    fileManager: fileManager) else { return }
+        removeOwnedLink(target: target)
+    }
+
+    private var currentLinkTarget: String? {
+        try? fileManager.destinationOfSymbolicLink(atPath: destinationPath)
+    }
+
+    private func removeOwnedLink(target: String) {
+        let result = performPrivileged(.uninstall, target, destinationPath)
+        if case .success = result, currentLinkTarget != target {
+            defaults.removeObject(forKey: receiptKey)
+        }
+        handle(result, action: "remove")
     }
 
     private func handle(_ result: OperationResult, action: String) {
@@ -95,14 +134,28 @@ final class CommandLineToolInstaller {
     private static func currentStatus(
         sourcePath: String,
         destinationPath: String,
+        previousTarget: String?,
         fileManager: FileManager
     ) -> Status {
         guard let target = try? fileManager.destinationOfSymbolicLink(atPath: destinationPath) else {
             return fileManager.fileExists(atPath: destinationPath) ? .conflict : .notInstalled
         }
-        // The installer always writes this exact absolute target, and uninstall checks the same string
-        // again under privilege. A manually-created relative/equivalent link is therefore foreign.
+        if isStaleOwnedLink(target: target, sourcePath: sourcePath, previousTarget: previousTarget,
+                            fileManager: fileManager) {
+            return .staleOwnedLink
+        }
         return target == sourcePath ? .installed : .conflict
+    }
+
+    private static func isStaleOwnedLink(
+        target: String, sourcePath: String, previousTarget: String?, fileManager: FileManager
+    ) -> Bool {
+        if target == sourcePath { return !fileManager.isExecutableFile(atPath: sourcePath) }
+        // Do not infer ownership from a matching filename alone. Only a link previously written
+        // and recorded by QuotaBar qualifies, and only once that app's helper has disappeared.
+        return previousTarget == target && target.hasPrefix("/")
+            && target.hasSuffix(".app/" + bundledHelperRelativePath)
+            && !fileManager.fileExists(atPath: target)
     }
 
     private static func runPrivileged(
