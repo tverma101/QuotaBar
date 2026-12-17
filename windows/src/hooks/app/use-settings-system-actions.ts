@@ -1,5 +1,5 @@
 import { useCallback, useState } from "react"
-import { invoke } from "@tauri-apps/api/core"
+import { invoke, isTauri } from "@tauri-apps/api/core"
 import {
   getEnabledPluginIds,
   saveAutoUpdateInterval,
@@ -10,6 +10,8 @@ import {
   type GlobalShortcut,
   type PluginSettings,
 } from "@/lib/settings"
+
+import { useAppPreferencesStore } from "@/stores/app-preferences-store"
 
 type UseSettingsSystemActionsArgs = {
   pluginSettings: PluginSettings | null
@@ -49,14 +51,23 @@ export function useSettingsSystemActions({
     })
   }, [pluginSettings, setAutoUpdateInterval, setAutoUpdateNextAt])
 
-  const handleGlobalShortcutChange = useCallback((value: GlobalShortcut) => {
+  const handleGlobalShortcutChange = useCallback(async (value: GlobalShortcut) => {
+    const previous = useAppPreferencesStore.getState().globalShortcut
+    if (value === previous || !isTauri()) return
+    await invoke("update_global_shortcut", { shortcut: value })
+    try {
+      await saveGlobalShortcut(value)
+    } catch (error) {
+      // Keep the live accelerator aligned with the previously saved preference.
+      try {
+        await invoke("update_global_shortcut", { shortcut: previous })
+      } catch (rollbackError) {
+        console.error("Failed to restore the previous global shortcut:", rollbackError)
+        throw new Error("The shortcut couldn’t be saved or restored. Restart QuotaBar to load the saved shortcut.")
+      }
+      throw error
+    }
     setGlobalShortcut(value)
-    void saveGlobalShortcut(value).catch((error) => {
-      console.error("Failed to save global shortcut:", error)
-    })
-    invoke("update_global_shortcut", { shortcut: value }).catch((error) => {
-      console.error("Failed to update global shortcut:", error)
-    })
   }, [setGlobalShortcut])
 
   const handleStartOnLoginChange = useCallback((value: boolean) => {

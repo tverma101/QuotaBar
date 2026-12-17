@@ -76,6 +76,12 @@ import {
 } from "@/lib/settings"
 import type { PluginMeta } from "@/lib/plugin-types"
 
+const { invokeSettings, isTauriRuntime } = vi.hoisted(() => ({
+  invokeSettings: vi.fn(),
+  isTauriRuntime: vi.fn(() => false),
+}))
+vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeSettings, isTauri: isTauriRuntime }))
+
 const storeState = new Map<string, unknown>()
 const storeDeleteMock = vi.fn()
 const storeSaveMock = vi.fn()
@@ -94,13 +100,15 @@ vi.mock("@tauri-apps/plugin-store", () => ({
       storeState.delete(key)
     }
     async save(): Promise<void> {
-      storeSaveMock()
+      await storeSaveMock()
     }
   },
 }))
 
 describe("settings", () => {
   beforeEach(() => {
+    isTauriRuntime.mockReturnValue(false)
+    invokeSettings.mockReset()
     storeState.clear()
     storeDeleteMock.mockReset()
     storeSaveMock.mockReset()
@@ -130,6 +138,47 @@ describe("settings", () => {
     const settings = { order: ["a"], disabled: ["b"], trayLines: { a: ["Session"] }, providerInstances: {}, providerLabels: {} }
     await savePluginSettings(settings)
     await expect(loadPluginSettings()).resolves.toEqual(settings)
+  })
+
+  it("restores prior plugin settings when set succeeds but save fails", async () => {
+    const previous = { order: ["claude"], disabled: [] }
+    const changed = { order: ["claude", "claude:work"], disabled: [] }
+    storeState.set("plugins", previous)
+    const flushes: Record<string, unknown>[] = []
+    let rejectSave!: (reason: Error) => void
+    let firstSaveStarted!: () => void
+    const firstSave = new Promise<void>((_, reject) => { rejectSave = reject })
+    const started = new Promise<void>((resolve) => { firstSaveStarted = resolve })
+    storeSaveMock.mockImplementationOnce(() => {
+      expect(storeState.get("plugins")).toEqual(changed)
+      firstSaveStarted()
+      return firstSave
+    })
+    storeSaveMock.mockImplementation(() => flushes.push(Object.fromEntries(storeState)))
+    const failed = expect(savePluginSettings(changed)).rejects.toThrow("disk full")
+    await started
+    const independent = saveThemeMode("dark")
+    await Promise.resolve()
+    expect(storeSaveMock).toHaveBeenCalledTimes(1)
+    expect(storeState.has("themeMode")).toBe(false)
+    rejectSave(new Error("disk full"))
+    await failed
+    await independent
+    expect(flushes.every((flush) => flush.plugins === previous)).toBe(true)
+    expect(flushes.at(-1)).toMatchObject({ plugins: previous, themeMode: "dark" })
+  })
+
+  it("delegates Tauri writes to the native transaction and distinguishes null from delete", async () => {
+    isTauriRuntime.mockReturnValue(true)
+    await saveGlobalShortcut(null)
+    await saveUsageAlertCustomThreshold(null)
+    expect(invokeSettings).toHaveBeenNthCalledWith(1, "save_settings_changes", {
+      changes: [{ operation: "set", key: "globalShortcut", value: null }],
+    })
+    expect(invokeSettings).toHaveBeenNthCalledWith(2, "save_settings_changes", {
+      changes: [{ operation: "delete", key: USAGE_ALERT_CUSTOM_THRESHOLD_KEY }],
+    })
+    expect(storeSaveMock).not.toHaveBeenCalled()
   })
 
   it("round-trips a custom provider order through normalization", async () => {
@@ -770,6 +819,20 @@ describe("settings", () => {
   it("saves global shortcut values", async () => {
     await saveGlobalShortcut("CommandOrControl+Shift+O")
     await expect(loadGlobalShortcut()).resolves.toBe("CommandOrControl+Shift+O")
+  })
+
+  it.each(["missing", "cleared"] as const)("restores a %s shortcut after a failed write", async (previous) => {
+    if (previous === "cleared") storeState.set("globalShortcut", null)
+    const flushes: Record<string, unknown>[] = []
+    storeSaveMock.mockImplementationOnce(() => {
+      expect(storeState.get("globalShortcut")).toBe("Control+O")
+      throw new Error("disk full")
+    })
+    storeSaveMock.mockImplementation(() => flushes.push(Object.fromEntries(storeState)))
+    await expect(saveGlobalShortcut("Control+O")).rejects.toThrow("disk full")
+    await saveThemeMode("dark")
+    if (previous === "cleared") expect(flushes.at(-1)?.globalShortcut).toBeNull()
+    else expect(flushes.at(-1)).not.toHaveProperty("globalShortcut")
   })
 
   it("loads default start on login when missing", async () => {
