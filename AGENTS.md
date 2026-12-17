@@ -103,14 +103,7 @@ Before publishing or merging into this public repository, run `python3 script/ch
 
 Keep private coding-session links, signed private attachment URLs, credentials, and personal paths out of PR descriptions, reviews, and comments. Use anonymized screenshots attached directly to GitHub for visual changes.
 
-Every PR description must follow this structure so reviewers can skim it quickly:
-
-- **TL;DR** — open with a one- or two-sentence plain-English summary of the change.
-- **What was happening** — plain-English bullet points describing the prior behavior, bug, or gap that motivated the change.
-- **What this changes** — bullet points describing what the PR actually changes.
-- **Heads-up** (optional) — noteworthy things a reviewer or future maintainer should consider (risks, follow-ups, trade-offs).
-- **Tests** (optional) — how the change was verified.
-- **Screenshots** (optional in general, but **required for any PR that makes a visual change**) — images of the affected UI after the change.
+Every PR description must follow `.github/PULL_REQUEST_TEMPLATE.md` so reviewers can skim it quickly: summary, validation, optional assumptions and limits, and the review checklist. Screenshots are optional evidence in general, but visual changes require before/after screenshots attached directly to GitHub.
 
 ## Documentation
 
