@@ -155,6 +155,7 @@ function OptionsMenu({
       <button
         ref={triggerRef}
         type="button"
+        tabIndex={open ? -1 : 0}
         data-panel-focus-key="dashboard-options"
         aria-haspopup="menu"
         aria-expanded={open}
@@ -173,13 +174,8 @@ function OptionsMenu({
           role="menu"
           aria-label="Options"
           onKeyDown={(event) => {
-            if (event.key === "Tab") {
-              // Move native Tab navigation to the trigger's position, not
-              // through the popup's menu items.
-              triggerRef.current?.focus()
-              setOpen(false)
-              return
-            }
+            // Leave Tab to native focus navigation. Closing here removes the
+            // focused item before the browser finds the next tab stop.
             const { key } = event
             if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(key)) return
             const items = Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>("[role=menuitem]") ?? [])
