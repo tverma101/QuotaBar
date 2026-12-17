@@ -13,6 +13,8 @@ type UsageSparklineProps = {
   compact?: boolean
 }
 
+export const isValidTrendPoint = (point: BarChartPoint) => Number.isFinite(point.value) && point.value >= 0
+
 const pointLabel = (point: BarChartPoint) => point.valueLabel ?? formatCountNumber(point.value)
 
 // Inline, glanceable usage history that matches the card's row rhythm.
@@ -20,7 +22,7 @@ const pointLabel = (point: BarChartPoint) => point.valueLabel ?? formatCountNumb
 // day's bar in that graph shows exactly how much was used that day.
 export function UsageSparkline({ label, points, note, color, variant = "default", compact }: UsageSparklineProps) {
   const mac = variant === "mac"
-  const valid = points.filter((point) => Number.isFinite(point.value) && point.value >= 0)
+  const valid = points.filter(isValidTrendPoint)
   const [activeIndex, setActiveIndex] = useState<number | null>(null)
   if (valid.length === 0) return null
 
@@ -65,14 +67,14 @@ export function UsageSparkline({ label, points, note, color, variant = "default"
             <span
               aria-hidden
               className={cn(
-                "flex flex-shrink-0 items-end justify-end",
-                mac ? cn("w-[120px] gap-[2px]", compact ? "h-[14px]" : "h-[18px]") : "h-4 w-1/2 max-w-[150px] gap-px",
+                "flex min-w-0 shrink-0 items-end justify-end",
+                mac ? cn("w-2/5 max-w-[120px] gap-px", compact ? "h-[14px]" : "h-[18px]") : "h-4 w-1/2 max-w-[150px] gap-px",
               )}
             >
               {valid.map((point, index) => (
                 <span
                   key={`${point.label}-${index}`}
-                  className={cn("min-w-[2px] flex-1", mac ? "rounded-[1.5px] bg-meter-normal" : "rounded-[1px] bg-primary")}
+                  className={cn("min-w-0 flex-1", mac ? "rounded-[1.5px] bg-meter-normal" : "rounded-[1px] bg-primary")}
                   style={barStyle(point, mac ? 12 : 10)}
                 />
               ))}
@@ -80,10 +82,10 @@ export function UsageSparkline({ label, points, note, color, variant = "default"
           </button>
         )}
       />
-      <TooltipContent side="top" className="w-56" onMouseLeave={() => setActiveIndex(null)}>
+      <TooltipContent side="top" className="w-56 max-w-[calc(100vw-24px)]" onMouseLeave={() => setActiveIndex(null)}>
         <div className="flex items-baseline justify-between gap-2">
           <span className="text-xs font-medium">{label}</span>
-          <span className="text-[10px] tabular-nums text-muted-foreground">{readout}</span>
+          <span className="min-w-0 text-right text-[10px] tabular-nums text-muted-foreground">{readout}</span>
         </div>
         <div className="mt-1.5 flex h-20 items-end gap-px">
           {valid.map((point, index) => (

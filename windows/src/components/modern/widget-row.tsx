@@ -2,7 +2,7 @@ import type { ReactNode } from "react"
 import { Flame } from "lucide-react"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { RateLimitResetsValue } from "@/components/rate-limit-resets-popover"
-import { UsageSparkline } from "@/components/usage-sparkline"
+import { UsageSparkline, isValidTrendPoint } from "@/components/usage-sparkline"
 import type { WidgetData } from "@/lib/widget-data"
 import type { DisplayMode } from "@/lib/settings"
 import { displayMetricLabel } from "@/lib/metric-display"
@@ -164,21 +164,33 @@ function Meter({
   severity,
   tick,
   compact,
+  label,
+  valueText,
 }: {
   fraction: number
   severity: MeterSeverity | null
   tick: number | null
   compact?: boolean
+  label: string
+  valueText: string
 }) {
+  const percent = Math.round(fraction * 1000) / 10
   return (
     <div
+      role={severity ? "meter" : undefined}
+      aria-hidden={severity ? undefined : true}
+      aria-label={severity ? label : undefined}
+      aria-valuemin={severity ? 0 : undefined}
+      aria-valuemax={severity ? 100 : undefined}
+      aria-valuenow={severity ? percent : undefined}
+      aria-valuetext={severity ? valueText : undefined}
       className={cn("relative w-full overflow-hidden rounded-full bg-track", compact ? "h-[4px]" : "h-[5px]")}
       data-severity={severity ?? "none"}
     >
       {severity ? (
         <div
           className={cn("h-full rounded-full transition-[width] duration-300 ease-out", SEVERITY_FILL[severity])}
-          style={{ width: `${Math.round(fraction * 1000) / 10}%` }}
+          style={{ width: `${percent}%` }}
         />
       ) : null}
       {tick != null ? (
@@ -205,7 +217,7 @@ export function WidgetRow({
   const labelClass = cn("min-w-0 truncate font-semibold", compact ? "text-[12px]" : "text-[13px]")
   const supportClass = compact ? "text-[11px]" : "text-[12px]"
 
-  if (data.kind === "barChart" && data.barChartPoints?.length) {
+  if (data.kind === "barChart" && data.barChartPoints?.some(isValidTrendPoint)) {
     return (
       <div className={cn("px-[14px]", compact ? "py-[4px]" : "py-[6px]", className)}>
         <UsageSparkline
@@ -229,25 +241,38 @@ export function WidgetRow({
       ? (data.textSecondary ?? (data.format && data.format !== "percent" && data.limitText ? `${data.limitText} limit` : null))
       : "No data"
     const flame = state.kind === "spent" || state.kind === "runningOut"
+    const amount = (
+      <span className={cn("shrink-0 text-foreground tabular-nums", compact && "font-semibold")}>
+        {hasReading && data.textValue ? <MotionNumber value={data.textValue} className="motion-number" /> : "—"}
+      </span>
+    )
+    const warningText = warning || flame ? (
+      <span className={cn("flex min-w-0 items-center gap-1 text-muted-foreground", supportClass)}>
+        {flame && severity ? <Flame className={cn("size-3 shrink-0 fill-current", SEVERITY_TEXT[severity])} aria-hidden /> : null}
+        {warning && <span className="min-w-0 wrap-anywhere">{warning}</span>}
+      </span>
+    ) : null
     return (
       <div className={cn("px-[14px]", compact ? "py-[5px]" : "py-[10px]", className)} data-metric-row="bounded">
         <div className={cn("flex flex-col", compact ? "gap-[3px]" : "gap-[4px]")}>
-          <div className="flex items-center gap-2">
+          <div className="flex min-w-0 items-baseline gap-2">
             <span className={cn(labelClass, "flex-1")} title={label}>{label}</span>
-            {warning || flame ? (
-              <span className={cn("flex shrink-0 items-center gap-1 text-muted-foreground", supportClass)}>
-                {flame && severity ? <Flame className={cn("size-3 fill-current", SEVERITY_TEXT[severity])} aria-hidden /> : null}
-                {warning}
-              </span>
-            ) : null}
+            {compact ? amount : warningText}
           </div>
-          <Meter fraction={meterFillFraction(data, displayMode)} severity={severity} tick={tick} compact={compact} />
-          <div className={cn("flex items-baseline justify-between gap-3 tabular-nums", supportClass)}>
-            <span className="shrink-0 text-foreground">
-              {hasReading && data.textValue ? <MotionNumber value={data.textValue} className="motion-number" /> : "—"}
-            </span>
-            {trailing ? <span className="min-w-0 truncate text-muted-foreground" title={trailing}>{trailing}</span> : null}
-          </div>
+          <Meter
+            fraction={meterFillFraction(data, displayMode)}
+            severity={severity}
+            tick={tick}
+            compact={compact}
+            label={label}
+            valueText={data.textValue ?? "Usage"}
+          />
+          {(!compact || warningText || trailing) && (
+            <div className={cn("flex min-w-0 flex-wrap items-baseline justify-between gap-x-2 tabular-nums", supportClass)}>
+              {compact ? warningText : amount}
+              {trailing ? <span className="ml-auto min-w-0 text-right text-muted-foreground" title={trailing}>{trailing}</span> : null}
+            </div>
+          )}
         </div>
       </div>
     )
