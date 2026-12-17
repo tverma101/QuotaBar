@@ -429,11 +429,23 @@ final class LayoutStore {
         }
         recordingUndoStep {
             if enabled {
-                if defaultExpandedOnEnableIDs.remove(descriptorID) != nil {
+                guard let descriptor = registry.descriptor(id: descriptorID) else { return }
+                let wasExpanded = expandedMetricIDs.contains(descriptorID)
+                let defaultsToExpanded = defaultExpandedOnEnableIDs.remove(descriptorID) != nil
+                if defaultsToExpanded {
                     expandedMetricIDs.insert(descriptorID)
-                    persistExpanded()
                     persistExpandOnEnable()
                 }
+                // A first enabled metric must actually be Always Visible in the saved layout,
+                // not just drawn above the disclosure by the legacy rendering fallback.
+                if !isMetricEnabled(descriptorID), expandedMetricIDs.contains(descriptorID),
+                   !registry.descriptors(for: descriptor.providerID).contains(where: {
+                       isMetricEnabled($0.id) && !expandedMetricIDs.contains($0.id)
+                   }) {
+                    expandedMetricIDs.remove(descriptorID)
+                    presentCustomizationNotice("The first enabled metric is Always Visible.", tone: .notice)
+                }
+                if wasExpanded != expandedMetricIDs.contains(descriptorID) { persistExpanded() }
                 // Remember the opt-in so a `hidesWhenEmpty` row stays visible without data.
                 if explicitlyEnabledMetricIDs.insert(descriptorID).inserted {
                     persistExplicitlyEnabledMetrics()

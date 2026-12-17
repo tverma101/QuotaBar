@@ -1150,6 +1150,32 @@ final class LayoutStoreTests: XCTestCase {
         XCTAssertFalse(store.isMetricEnabled("claude.weekly"), "Removing the final metric entirely is still allowed")
     }
 
+    func testFirstEnabledOnDemandMetricIsPersistedAsAlwaysVisible() {
+        let defaults = makeDefaults("FirstMetricAlwaysVisible")
+        func makePersistenceFixture() -> LayoutStore {
+            LayoutStore(
+                registry: .mock,
+                defaults: defaults,
+                storageKey: "layout",
+                defaultMetricIDs: ["claude.session", "claude.weekly"],
+                defaultExpandedMetricIDs: ["claude.weekly"]
+            )
+        }
+        let store = makePersistenceFixture()
+        store.setMetricEnabled("claude.weekly", false)
+        store.setMetricEnabled("claude.session", false)
+        store.setMetricEnabled("claude.weekly", true)
+
+        XCTAssertTrue(store.isMetricEnabled("claude.weekly"))
+        XCTAssertFalse(store.expandedMetricIDs.contains("claude.weekly"))
+        XCTAssertEqual(store.customizationNotice, "The first enabled metric is Always Visible.")
+        XCTAssertEqual(
+            store.displayGroups.first(where: { $0.id == "claude" })?.alwaysShownWidgets.map(\.descriptorID),
+            ["claude.weekly"]
+        )
+        XCTAssertFalse(makePersistenceFixture().expandedMetricIDs.contains("claude.weekly"))
+    }
+
     func testPanelRebuildRetainsBackRouteWithoutStartingSlide() {
         let previous = makeStore("ReturnRouteBeforeRebuild")
         previous.screen = .history
