@@ -126,7 +126,6 @@ struct PopoverTopBar: View {
         .panelButtonStyle()
         .buttonBorderShape(.circle)
         .controlSize(.large)
-        .hoverTooltip("Settings")
         .accessibilityLabel("Settings")
     }
 

@@ -16,11 +16,11 @@ Providers added by future updates also start off. Updates preserve your saved pr
 
 Multiple account cards of one provider use the format `"Family — Account"`. Account names are **masked by default**. Click the mask in a card header, history, or the Total Spend legend to reveal the name temporarily. Shared screenshots and popover menus use the saved **Hide Account Names** preference in [Settings](settings.md#privacy--sync) → Privacy & Sync.
 
-Each provider card leads with its **Always Visible** metrics. Any metrics you've moved below the **On Demand** line are tucked away behind the in-card caret — click it to reveal them below the caret, click again to collapse. Open cards stay open across popover closes and app restarts. The caret appears only when there is an On Demand metric to show.
+Each provider card leads with its **Always Visible** metrics — by default the subscription quota meters, such as Claude and Codex **Session** and **Weekly** or Devin **Daily** and **Weekly**. Token and spend history (**Today**, **Yesterday**, **Last 30 Days**) and optional extras start in **On Demand**, tucked away behind the **More** control at the bottom of the card — click it to reveal them below it, and click **Less** to collapse. Open cards stay open across popover closes and app restarts. The control appears only when there is an On Demand metric to show.
 
-When you expand a card, the tucked-away metrics open below the caret. Spend tiles share a row when they fit and wrap if the card is narrow.
+When you expand a card, the tucked-away metrics open below the **Less** control. Consecutive spend tiles share one strip — the amount over its token count — fitting as many side by side as the card allows and wrapping when it is narrow. The Windows app lays its cards out the same way.
 
-A provider card can also show **quick-link buttons** pinned at the bottom of its expanded section — Status, Console, Dashboard, and the like — that open the provider's own pages in your default browser. They're part of the expander, so collapsing the caret hides them along with the tucked-away metrics. Buttons lay out up to three across, wrapping to a second row when there are more.
+A provider card can also show **quick-link buttons** pinned at the bottom of its expanded section — Status, Console, Dashboard, and the like — that open the provider's own pages in your default browser. They're part of the expander, so collapsing the card hides them along with the tucked-away metrics. Buttons lay out up to three across, wrapping to a second row when there are more.
 
 ## Usage History
 

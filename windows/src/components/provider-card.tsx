@@ -1,6 +1,7 @@
 import { Fragment, useId, useMemo, useState } from "react"
 import { useShallow } from "zustand/react/shallow"
-import { AlertCircle, ChevronDown, ChevronUp, ExternalLink, Hourglass, RefreshCw } from "lucide-react"
+import { AlertCircle, ExternalLink, Hourglass, RefreshCw } from "lucide-react"
+import { CardDisclosure } from "@/components/card-disclosure"
 import { openUrl } from "@tauri-apps/plugin-opener"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -436,20 +437,6 @@ export function ProviderCard({
           <div className="ml-auto flex min-w-0 items-center gap-1">
             {badges}
             {retryButton}
-            {hasExpandedContent && (
-              <button
-                type="button"
-                aria-label={expanded ? "Show less" : "Show more"}
-                aria-expanded={expanded}
-                aria-controls={expandedContentId}
-                onClick={() => setExpanded((value) => !value)}
-                className="inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-              >
-                {expanded
-                  ? <ChevronUp aria-hidden className="size-3.5" strokeWidth={2.5} />
-                  : <ChevronDown aria-hidden className="size-3.5" strokeWidth={2.5} />}
-              </button>
-            )}
           </div>
         </div>
         <div className="rounded-[10px] border border-border/50 bg-card/80 px-2.5 py-1.5 shadow-xs">
@@ -492,18 +479,26 @@ export function ProviderCard({
           )}
 
           {hasExpandedContent && (
-            <div
-              id={expandedContentId}
-              hidden={!expanded}
-              className={cn(displayLines.length > 0 && "mt-1.5 border-t border-border/40 pt-1.5")}
-            >
-              {expanded && (
-                <>
-                  {displayDetailLines.length > 0 && rows(displayDetailLines)}
-                  {linksRow}
-                </>
-              )}
-            </div>
+            <>
+              {/* Same bottom MORE / LESS disclosure as the macOS card; On Demand rows open below it. */}
+              <CardDisclosure
+                expanded={expanded}
+                onToggle={() => setExpanded((value) => !value)}
+                controls={expandedContentId}
+                providerName={name}
+                compact
+                className="mt-0.5 px-0"
+                ruleClassName="bg-border"
+              />
+              <div id={expandedContentId} hidden={!expanded} className="pt-0.5">
+                {expanded && (
+                  <>
+                    {displayDetailLines.length > 0 && rows(displayDetailLines)}
+                    {linksRow}
+                  </>
+                )}
+              </div>
+            </>
           )}
         </div>
       </section>

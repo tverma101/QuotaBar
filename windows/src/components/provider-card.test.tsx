@@ -45,7 +45,7 @@ describe("ProviderCard", () => {
     vi.mocked(openUrl).mockClear()
   })
 
-  it("reveals on-demand metrics from the compact header and exposes disclosure state", async () => {
+  it("reveals on-demand metrics from the bottom disclosure and exposes disclosure state", async () => {
     render(
       <ProviderCard
         name="Devin"
@@ -65,8 +65,11 @@ describe("ProviderCard", () => {
     )
 
     const title = screen.getByRole("button", { name: "Devin" })
-    const toggle = screen.getByRole("button", { name: "Show more" })
-    expect(title.parentElement).toContainElement(toggle)
+    const toggle = screen.getByRole("button", { name: "Show more Devin metrics" })
+    // The header stays clean; the disclosure closes the card, below its Always Visible rows.
+    expect(title.parentElement).not.toContainElement(toggle)
+    expect(screen.getByRole("progressbar", { name: "Weekly" }).compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(toggle).toHaveTextContent("More")
     expect(toggle).toHaveAttribute("aria-expanded", "false")
     expect(document.getElementById(toggle.getAttribute("aria-controls")!)).not.toBeVisible()
     expect(screen.getByRole("progressbar", { name: "Weekly" })).toHaveAttribute("aria-valuetext", "15% left")
@@ -74,13 +77,13 @@ describe("ProviderCard", () => {
 
     toggle.focus()
     await userEvent.keyboard("{Enter}")
-    expect(toggle).toHaveAccessibleName("Show less")
+    expect(toggle).toHaveAccessibleName("Show fewer Devin metrics")
     expect(toggle).toHaveAttribute("aria-expanded", "true")
     expect(toggle).toHaveFocus()
     expect(screen.getByText("$216.15")).toBeVisible()
 
     await userEvent.keyboard("{Enter}")
-    expect(toggle).toHaveAccessibleName("Show more")
+    expect(toggle).toHaveAccessibleName("Show more Devin metrics")
     expect(screen.queryByText("$216.15")).not.toBeInTheDocument()
   })
 

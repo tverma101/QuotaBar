@@ -38,6 +38,8 @@ export type WidgetData = {
   format?: "percent" | "dollars" | "count"
   /** Progress lines only: formatted limit for the trailing "… limit" copy. */
   limitText?: string
+  /** One of the provider's local spend tiles, which share a strip on the dashboard card. */
+  spendTile?: boolean
 }
 
 export function placeholderWidgetData(args: {
