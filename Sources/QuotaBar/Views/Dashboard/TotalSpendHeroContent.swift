@@ -20,7 +20,6 @@ struct TotalSpendHeroContent<Accessory: View>: View {
     @State private var expandedFamilies: Set<String> = []
 
     private static var barHeight: CGFloat { 6 }
-    private static var gap: CGFloat { 2 }
 
     init(projection: TotalSpendProjection, allowsAccountDisclosure: Bool = true,
          paletteOverride: [String: Color]? = nil, @ViewBuilder accessory: () -> Accessory) {
@@ -31,7 +30,7 @@ struct TotalSpendHeroContent<Accessory: View>: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: density == .compact ? 8 : 12) {
             figure
             accessory
             shareBar
@@ -101,7 +100,7 @@ struct TotalSpendHeroContent<Accessory: View>: View {
         case .cost:
             return "Total cost \(displayedCenter) across \(projection.slices.count) providers\(partial)"
         case .tokens:
-            return "Total tokens \(displayedCenter) across \(projection.slices.count) providers"
+            return "Total tokens \(displayedCenter) across \(projection.slices.count) providers\(partial)"
         case .costPerMtok:
             return "Blended cost per megatoken \(displayedCenter) across \(projection.slices.count) providers\(partial)"
         }
@@ -135,12 +134,12 @@ struct TotalSpendHeroContent<Accessory: View>: View {
     private var shareBar: some View {
         let segments = TotalSpendShareBar.segments(for: projection)
         return GeometryReader { proxy in
-            let usable = max(0, proxy.size.width - Self.gap * CGFloat(max(segments.count - 1, 0)))
-            HStack(spacing: Self.gap) {
+            let sizing = TotalSpendShareBar.sizing(width: proxy.size.width, segments: segments.count)
+            HStack(spacing: sizing.gap) {
                 ForEach(segments) { segment in
                     RoundedRectangle(cornerRadius: 2, style: .continuous)
                         .fill(color(for: segment.providerID))
-                        .frame(width: max(2, usable * segment.share))
+                        .frame(width: sizing.barWidth * CGFloat(segment.share))
                 }
             }
         }
@@ -232,8 +231,9 @@ struct TotalSpendHeroContent<Accessory: View>: View {
                 Text(share)
                     .font(.system(size: density.supportingPointSize - 0.5))
                     .monospacedDigit()
-                    .foregroundStyle(.tertiary)
-                    .frame(width: 32, alignment: .trailing)
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 30, alignment: .trailing)
+                    .fixedSize()
             }
         }
     }
@@ -280,6 +280,15 @@ enum TotalSpendShareBar {
         return zip(projection.slices, floored).map { slice, share in
             Segment(providerID: slice.provider.id, share: share / sum)
         }
+    }
+
+    /// Reserve space for gaps first, without letting gaps crowd the marks out of a narrow bar.
+    static func sizing(width: CGFloat, segments: Int) -> (gap: CGFloat, barWidth: CGFloat) {
+        guard width.isFinite, width > 0, segments > 0 else { return (0, 0) }
+        let gapCount = CGFloat(segments - 1)
+        guard gapCount > 0 else { return (0, width) }
+        let gap = min(2, width / (2 * gapCount))
+        return (gap, width - gap * gapCount)
     }
 
     /// The legend's true share per provider ("61%", "<1%"). Cost per MTok is a rate, not an additive

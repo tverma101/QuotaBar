@@ -6,6 +6,8 @@ The popover that opens from the menu bar icon. Providers are sections; each sect
 
 The top bar switches between **Usage**, **History**, and **Speed**. Press **⌘1** for Usage, **⌘2** for History, or **⌘3** for Speed. Usage is the provider dashboard described here; History and Speed have their own read-only screens. **Customize** opens provider setup and layout. The gear opens app-wide Settings. Back returns to the view you came from.
 
+The Usage footer’s **Options** menu links directly to QuotaBar downloads and release notes. Mac updates are installed manually.
+
 ## First launch
 
 A fresh install starts with Claude, Codex, Grok Build, Freebuff, and any registered Codex account cards on. Other providers stay off until you enable them in **Customize**. Opening Customize checks for supported local setups and marks matching rows, but discovery never chooses or enables provider cards. A one-time card at the top of the dashboard points to **Customize** and stays until you close it with its ✕ button.
