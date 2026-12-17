@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useId, useState } from "react"
 import { ChevronDown, Loader2, RotateCw, TriangleAlert } from "lucide-react"
 import type { PluginMeta, PluginOutput } from "@/lib/plugin-types"
 import type { DisplayMode } from "@/lib/settings"
@@ -141,6 +141,8 @@ function ProviderSection({
   index?: number
 }) {
   const [expanded, setExpanded] = useState(false)
+  const onDemandId = useId()
+  const hasOnDemand = group.onDemandMetrics.length > 0
   const last = group.metrics[group.metrics.length - 1]
   const lastIsText = Boolean(last && !last.bounded && last.kind !== "barChart")
 
@@ -151,13 +153,18 @@ function ProviderSection({
       aria-label={group.name}
       data-provider={group.pluginId}
     >
-      <header
-        className={cn("flex min-w-0 items-center gap-[6px] px-[10px]", compact ? "pb-[2px]" : "pb-[4px]")}
-        onClick={onFocusProvider ? () => onFocusProvider(group.pluginId) : undefined}
-      >
-        <ProviderGlyph iconUrl={group.iconUrl} size={compact ? 14 : 16} className="text-foreground/85" />
-        <h3 className={cn("shrink-0 font-semibold tracking-[-0.01em]", compact ? "text-[13px]" : "text-[14px]")}>
-          {group.name}
+      <header className={cn("flex min-w-0 items-center gap-[6px] px-[10px]", compact ? "pb-[2px]" : "pb-[4px]")}>
+        <ProviderGlyph iconUrl={group.iconUrl} size={compact ? 14 : 16} className="shrink-0 text-foreground/85" />
+        <h3 className={cn("min-w-0 truncate font-semibold tracking-[-0.01em]", compact ? "text-[13px]" : "text-[14px]")}>
+          {onFocusProvider ? (
+            <button
+              type="button"
+              className="block max-w-full truncate rounded-sm text-left hover:text-primary focus-visible:outline-2 focus-visible:outline-ring"
+              onClick={() => onFocusProvider(group.pluginId)}
+            >
+              {group.name}
+            </button>
+          ) : group.name}
         </h3>
         {group.plan ? (
           <span className={cn("min-w-0 truncate text-muted-foreground", compact ? "text-[10px]" : "text-[11px]")}>
@@ -169,31 +176,42 @@ function ProviderSection({
             {group.instanceLabel}
           </span>
         ) : null}
-        {group.status === "loading" ? (
-          <Loader2 className="size-3 shrink-0 animate-spin text-muted-foreground" aria-label="Refreshing" />
-        ) : null}
-        {group.status === "error" ? (
-          <>
-            <TriangleAlert className="size-3.5 shrink-0 fill-meter-warning text-surface" aria-label="Error" />
-            {onRefreshPlugin ? (
-              <button
-                type="button"
-                onClick={(event) => {
-                  event.stopPropagation()
-                  onRefreshPlugin(group.pluginId)
-                }}
-                className="flex shrink-0 items-center gap-1 rounded-[6px] px-1 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground"
-              >
-                <RotateCw className="size-3" aria-hidden />
-                Refresh
-              </button>
-            ) : null}
-          </>
-        ) : null}
+        <div className="ml-auto flex shrink-0 items-center gap-0.5">
+          {group.status === "loading" ? (
+            <Loader2 className="size-3 animate-spin text-muted-foreground" role="img" aria-label="Refreshing" />
+          ) : null}
+          {group.status === "error" ? (
+            <>
+              <TriangleAlert className="size-3.5 fill-meter-warning text-surface" role="img" aria-label="Error" />
+              {onRefreshPlugin ? (
+                <button
+                  type="button"
+                  aria-label={`Refresh ${group.name}`}
+                  onClick={() => onRefreshPlugin(group.pluginId)}
+                  className="flex min-h-6 min-w-6 items-center justify-center rounded-sm text-muted-foreground hover:bg-control-hover hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                >
+                  <RotateCw className="size-3" aria-hidden />
+                </button>
+              ) : null}
+            </>
+          ) : null}
+          {hasOnDemand ? (
+            <button
+              type="button"
+              aria-expanded={expanded}
+              aria-controls={onDemandId}
+              aria-label={expanded ? `Show fewer ${group.name} metrics` : `Show more ${group.name} metrics`}
+              onClick={() => setExpanded((value) => !value)}
+              className="flex min-h-6 min-w-6 items-center justify-center rounded-sm text-muted-foreground hover:bg-control-hover hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+            >
+              <ChevronDown aria-hidden className={cn("size-3.5 transition-transform duration-200 motion-reduce:transition-none", expanded && "rotate-180")} strokeWidth={2} />
+            </button>
+          ) : null}
+        </div>
       </header>
       <GroupCard className={compact ? "py-[3px]" : "py-[5px]"}>
         {group.status === "error" && group.error ? (
-          <p className={cn("px-[14px] text-muted-foreground", compact ? "py-[4px] text-[11px]" : "py-[6px] text-[12px]")} role="alert">
+          <p className={cn("wrap-anywhere px-[14px] text-muted-foreground", compact ? "py-[4px] text-[11px]" : "py-[6px] text-[12px]")} role="alert">
             {group.error}
           </p>
         ) : null}
@@ -204,29 +222,19 @@ function ProviderSection({
           nowMs={nowMs}
           onRefreshPlugin={onRefreshPlugin}
         />
-        {expanded ? (
-          <MetricRows
-            metrics={group.onDemandMetrics}
-            compact={compact}
-            displayMode={displayMode}
-            nowMs={nowMs}
-            onRefreshPlugin={onRefreshPlugin}
-            previousIsText={lastIsText}
-          />
-        ) : null}
-        {group.onDemandMetrics.length > 0 ? (
-          <button
-            type="button"
-            aria-expanded={expanded}
-            aria-label={expanded ? `Show fewer ${group.name} metrics` : `Show more ${group.name} metrics`}
-            onClick={() => setExpanded((v) => !v)}
-            className={cn(
-              "flex w-full items-center justify-center text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:text-foreground",
-              compact ? "h-[18px]" : "h-[22px]",
-            )}
-          >
-            <ChevronDown className={cn("size-4 transition-transform duration-200", expanded && "rotate-180")} strokeWidth={2} />
-          </button>
+        {hasOnDemand ? (
+          <div id={onDemandId} hidden={!expanded}>
+            {expanded ? (
+              <MetricRows
+                metrics={group.onDemandMetrics}
+                compact={compact}
+                displayMode={displayMode}
+                nowMs={nowMs}
+                onRefreshPlugin={onRefreshPlugin}
+                previousIsText={lastIsText}
+              />
+            ) : null}
+          </div>
         ) : null}
       </GroupCard>
     </section>

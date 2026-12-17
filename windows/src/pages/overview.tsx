@@ -1,5 +1,7 @@
 import { useEffect } from "react"
 import { ProviderCard } from "@/components/provider-card"
+import { Button } from "@/components/ui/button"
+import { cn } from "@/lib/utils"
 import { useSpendSpikeAlert } from "@/hooks/use-spend-spike-alert"
 import { useWeeklyRollup } from "@/hooks/use-weekly-rollup"
 import { usePersistUsageHistory } from "@/hooks/use-persist-usage-history"
@@ -48,14 +50,17 @@ export function OverviewPage({
 
   if (plugins.length === 0) {
     return (
-      <div className="text-center text-muted-foreground py-8">
-        No providers enabled
+      <div className="space-y-2 px-2 py-4 text-center">
+        <p className="text-sm text-muted-foreground">No providers enabled</p>
+        <Button type="button" variant="outline" size="sm" onClick={() => setActiveView("settings")}>
+          Open Settings
+        </Button>
       </div>
     )
   }
 
   return (
-    <div className="motion-stagger space-y-3">
+    <div className={cn("motion-stagger", compactPopover ? "space-y-2" : "space-y-3")}>
       {plugins.map((plugin, index) => (
         <div
           key={plugin.meta.id}
