@@ -3,7 +3,9 @@
 use quotabar_engine::accounting::{DayZone, UsageHistoryWindow};
 use quotabar_engine::context::{CancelToken, now_timestamp};
 use quotabar_engine::pricing::ModelPricing;
-use quotabar_engine::providers::devin::transcripts::DevinTranscriptUsageScanner;
+use quotabar_engine::providers::devin::{
+    history_source::locate_cli, transcripts::DevinTranscriptUsageScanner,
+};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -33,7 +35,7 @@ pub(crate) fn scan(cache_dir: &Path, cancel: &CancelToken) -> io::Result<Vec<Tok
         dirs::home_dir(),
         dirs::data_local_dir(),
     );
-    let Some(cli_dir) = locate_cli(&roots)? else {
+    let Some(cli_dir) = locate_cli(roots)? else {
         return Ok(Vec::new());
     };
     SCANNER
@@ -58,20 +60,6 @@ fn data_roots(
     .into_iter()
     .flatten()
     .collect()
-}
-
-fn locate_cli(roots: &[PathBuf]) -> io::Result<Option<PathBuf>> {
-    let mut transcripts = None;
-    for root in roots {
-        let cli = root.join("devin/cli");
-        if cli.join("sessions.db").try_exists()? || cli.join("sessions").try_exists()? {
-            return Ok(Some(cli));
-        }
-        if transcripts.is_none() && cli.join("transcripts").try_exists()? {
-            transcripts = Some(cli);
-        }
-    }
-    Ok(transcripts)
 }
 
 impl HistoryScanner {
@@ -140,7 +128,7 @@ mod tests {
         let local = temp.path().join("Local");
         fs::create_dir_all(local.join("devin/cli/transcripts")).unwrap();
         let roots = data_roots(None, Some(roaming), None, Some(local));
-        assert_eq!(locate_cli(&roots).unwrap(), Some(cli.clone()));
+        assert_eq!(locate_cli(roots).unwrap(), Some(cli.clone()));
 
         let conn = Connection::open(cli.join("sessions.db")).unwrap();
         conn.execute_batch("PRAGMA journal_mode = WAL; CREATE TABLE message_nodes (row_id INTEGER PRIMARY KEY, created_at INTEGER NOT NULL, chat_message TEXT NOT NULL);").unwrap();
