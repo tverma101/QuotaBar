@@ -168,6 +168,21 @@ final class FreebuffReceiptLedgerTests: XCTestCase {
                        "an input plus measured output that overflows leaves the receipt untouched")
     }
 
+    func testFinishedRunsNeverTouchTheLedger() throws {
+        let directory = temporaryDirectory()
+        defer { trash(directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let path = directory.appendingPathComponent("provider-usage.sqlite3")
+        try Data().write(to: path)
+        // A read failure proves the whole-ledger scan is skipped when no run is in flight.
+        let ledger = FreebuffReceiptLedger(sqlite: FailingSQLite(), path: path.path)
+        let receipts = [
+            receipt("cloud:run-a", metrics: "{\"usage\":{\"inputTokens\":0,\"outputTokens\":10}}",
+                    runStatus: "completed"),
+        ]
+        XCTAssertEqual(try ledger.extending(receipts), receipts)
+    }
+
     func testQueuedRunIsExtendedLikeARunningOne() throws {
         let directory = temporaryDirectory()
         defer { trash(directory) }
@@ -206,7 +221,7 @@ final class FreebuffReceiptLedgerTests: XCTestCase {
                              "a real read failure must not be mistaken for an empty ledger")
     }
 
-    func testSameStepUnderAnotherProviderIsNotSummed() throws {
+    func testRunSeenUnderTwoProvidersIsLeftAlone() throws {
         let directory = temporaryDirectory()
         defer { trash(directory) }
         let ledger = try makeLedger(at: directory.appendingPathComponent("provider-usage.sqlite3"), rows: [
@@ -216,8 +231,8 @@ final class FreebuffReceiptLedgerTests: XCTestCase {
             INSERT INTO receipts VALUES('other-provider', 'hosted', 'run-a:1', 'm', 1, 2, 500);
             """)
         let receipts = [receipt("cloud:run-a", metrics: "{\"usage\":{\"inputTokens\":0,\"outputTokens\":10}}")]
-        XCTAssertEqual(usage(try ledger.extending(receipts)[0])?["outputTokens"] as? Int, 500,
-                       "one provider's total wins; different providers are never added together")
+        XCTAssertEqual(try ledger.extending(receipts), receipts,
+                       "a run id claimed by two providers is ambiguous and never attributed")
     }
 
     func testOutOfRangeLedgerRowsAreIgnored() throws {

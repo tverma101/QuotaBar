@@ -33,12 +33,12 @@ struct FreebuffReceiptLedger: Sendable {
         // Group in SQL so the whole 15k-row ledger never crosses the bridge as per-row JSON.
         // `response_id` is `runID:stepID`; an id without a step keeps its whole text as the run.
         // A step recorded under two subscriptions of one provider is deduped by the inner max.
-        // Steps are then summed per provider+run, and the outer max takes one provider's total:
-        // different providers or accounts are never added together. Rows outside the writer's
-        // own 1...10_000_000 integer contract are ignored.
+        // Steps are then summed per provider+run, and a run id seen under more than one provider
+        // is skipped as ambiguous: different providers or accounts are never combined. Rows
+        // outside the writer's own 1...10_000_000 integer contract are ignored.
         let sql = """
         SELECT COALESCE(json_group_array(json_object('run', run_id, 'tokens', tokens)), '[]') FROM (
-          SELECT run_id, max(provider_tokens) AS tokens FROM (
+          SELECT run_id, sum(provider_tokens) AS tokens FROM (
             SELECT provider_id, run_id, sum(tokens) AS provider_tokens FROM (
               SELECT provider_id,
                      substr(response_id, 1, instr(response_id || ':', ':') - 1) AS run_id,
@@ -50,6 +50,7 @@ struct FreebuffReceiptLedger: Sendable {
             GROUP BY provider_id, run_id
           )
           GROUP BY run_id
+          HAVING count(*) = 1
         )
         """
         let text: String?

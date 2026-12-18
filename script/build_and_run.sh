@@ -41,12 +41,8 @@ ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 # sourced before the defaults below, so `: "${VAR:=value}"` assignments there lose to an explicit
 # environment variable but win over a built-in default.
 LOCAL_BUILD_PROFILE="${QUOTABAR_BUILD_PROFILE:-$HOME/.config/quotabar/build.env}"
-# Values that decide what this invocation does and whether the install guard may be bypassed.
-# Freeze them so the profile cannot change them: it is configuration, not a command line.
-_QUOTABAR_MODE="$MODE"
-_QUOTABAR_ALLOW_PUBLIC_OVER_PRIVATE="${ALLOW_PUBLIC_OVER_PRIVATE:-0}"
-_QUOTABAR_IFS="$IFS"
-readonly _QUOTABAR_MODE _QUOTABAR_ALLOW_PUBLIC_OVER_PRIVATE
+# The install override comes from the command line only, never from the profile.
+ALLOW_PUBLIC_OVER_PRIVATE="${ALLOW_PUBLIC_OVER_PRIVATE:-0}"
 if [ -e "$LOCAL_BUILD_PROFILE" ] || [ -L "$LOCAL_BUILD_PROFILE" ]; then
   if [ ! -f "$LOCAL_BUILD_PROFILE" ] || [ ! -r "$LOCAL_BUILD_PROFILE" ]; then
     echo "local build profile $LOCAL_BUILD_PROFILE is not a readable file" >&2
@@ -57,27 +53,47 @@ if [ -e "$LOCAL_BUILD_PROFILE" ] || [ -L "$LOCAL_BUILD_PROFILE" ]; then
     exit 1
   }
   echo "==> local build profile: $LOCAL_BUILD_PROFILE"
-  _QUOTABAR_FUNCTIONS_BEFORE="$(declare -F | awk '{print $3}')"
-  # shellcheck disable=SC1090
-  source "$LOCAL_BUILD_PROFILE"
-  # The profile is configuration, not a script. Undo the ways it could change this script's own
-  # behavior: a new function could shadow `exit`, and xtrace could print the private flags.
-  IFS="$_QUOTABAR_IFS"
-  unset _QUOTABAR_IFS
-  set +x
-  while IFS= read -r _quotabar_function; do
-    [ -n "$_quotabar_function" ] || continue
-    if ! grep -qxF "$_quotabar_function" <<<"$_QUOTABAR_FUNCTIONS_BEFORE"; then
-      unset -f "$_quotabar_function"
-    fi
-  done <<<"$(declare -F | awk '{print $3}')"
-  unset _quotabar_function _QUOTABAR_FUNCTIONS_BEFORE
-  set -euo pipefail
-  MODE="$_QUOTABAR_MODE"
-  ALLOW_PUBLIC_OVER_PRIVATE="$_QUOTABAR_ALLOW_PUBLIC_OVER_PRIVATE"
+  # Load the profile in a subshell, so it cannot define functions, change IFS or shell options,
+  # install traps, or otherwise touch this script. `set -a` makes its assignments exportable and
+  # only plain variable assignments are imported back.
+  # shellcheck disable=SC2016
+  if ! _QUOTABAR_PROFILE_ENV=$(bash -c '
+      set -euo pipefail
+      set -a
+      source "$1" || exit 1
+      set +x
+      printf "\n__QUOTABAR_PROFILE_OK__\n"
+      export -p
+    ' _ "$LOCAL_BUILD_PROFILE"); then
+    echo "local build profile failed to load: $LOCAL_BUILD_PROFILE" >&2
+    exit 1
+  fi
+  case "$_QUOTABAR_PROFILE_ENV" in
+    *__QUOTABAR_PROFILE_OK__*) ;;
+    *)
+      echo "local build profile exited before finishing: $LOCAL_BUILD_PROFILE" >&2
+      exit 1
+      ;;
+  esac
+  _QUOTABAR_PROFILE_ENV="${_QUOTABAR_PROFILE_ENV#*__QUOTABAR_PROFILE_OK__}"
+  while IFS= read -r _quotabar_line; do
+    case "$_quotabar_line" in
+      "declare -x "*) ;;
+      *) continue ;;
+    esac
+    _quotabar_name="${_quotabar_line#declare -x }"
+    _quotabar_name="${_quotabar_name%%=*}"
+    case "$_quotabar_name" in
+      # Shell state, process identity and this script's own decisions are never imported.
+      IFS|PATH|HOME|PWD|OLDPWD|PS1|PS2|PS4|SHELLOPTS|BASHOPTS|BASH_*|EUID|UID|PPID|SHLVL|_ \
+        |RANDOM|SECONDS|LINENO|FUNCNAME|GROUPS|DIRSTACK|PIPESTATUS|CDPATH|GLOBIGNORE|ENV \
+        |PROMPT_COMMAND|MODE|ALLOW_PUBLIC_OVER_PRIVATE)
+        continue ;;
+    esac
+    eval "$_quotabar_line"
+  done <<<"$_QUOTABAR_PROFILE_ENV"
+  unset _QUOTABAR_PROFILE_ENV _quotabar_line _quotabar_name
 fi
-# Always defined: the install guard reads it even when no profile exists.
-ALLOW_PUBLIC_OVER_PRIVATE="${ALLOW_PUBLIC_OVER_PRIVATE:-0}"
 CONFIG="${CONFIG:-release}"
 
 TARGET_NAME="QuotaBar"                  # SwiftPM target / binary name
@@ -215,6 +231,15 @@ assert_install_replacement_allowed() {
         exit 1
         ;;
     esac
+  fi
+}
+
+assert_staged_marker() {
+  local found
+  found=$(/usr/libexec/PlistBuddy -c "Print :$1" "$INSTALL_STAGE/Contents/Info.plist" 2>/dev/null || true)
+  if [ "$found" != "$2" ]; then
+    echo "staged install flavor mismatch for $1: expected $2, found ${found:-none}" >&2
+    exit 1
   fi
 }
 
@@ -635,12 +660,10 @@ case "$MODE" in
       exit 1
     fi
     # The guard above reasons about the requested flavor; verify the staged app actually says it.
-    INSTALL_STAGE_FLAVOR=$(/usr/libexec/PlistBuddy -c 'Print :QuotaBarGooglePrivateAccess' "$INSTALL_STAGE/Contents/Info.plist" 2>/dev/null || true)
-    EXPECTED_STAGE_FLAVOR=$([ "$QUOTABAR_GOOGLE_PRIVATE_ACCESS" = "1" ] && echo true || echo false)
-    if [ "$INSTALL_STAGE_FLAVOR" != "$EXPECTED_STAGE_FLAVOR" ]; then
-      echo "staged install flavor mismatch: expected $EXPECTED_STAGE_FLAVOR, found ${INSTALL_STAGE_FLAVOR:-none}" >&2
-      exit 1
-    fi
+    assert_staged_marker QuotaBarGooglePrivateAccess \
+      "$([ "$QUOTABAR_GOOGLE_PRIVATE_ACCESS" = "1" ] && echo true || echo false)"
+    assert_staged_marker QuotaBarLocalProviders \
+      "$([ "$QUOTABAR_LOCAL_PROVIDERS" = "1" ] && echo true || echo false)"
     echo "==> staged and signature verified: $INSTALL_STAGE"
 
     # Build and verify the replacement before stopping either copy. Stop only the exact bundle paths,

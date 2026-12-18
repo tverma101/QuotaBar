@@ -45,10 +45,11 @@ on-demand, QuotaBar waits for you to refresh.
 While a run is still in flight, a local TPS feeder can already have measured more of its output
 tokens than the hosted receipt reports. If that feeder writes its steps through
 `quotabar provider receive`, QuotaBar uses the larger count for that same run. The feeder must
-use `<hosted run id>:<step id>` as the `responseId`, where the hosted run id is the UUID the
+use `<hosted run id>[:<step id>]` as the `responseId`, where the hosted run id is the id the
 history API reports for the run; any other form never matches. Runs the hosted history does not
-know are never imported from that ledger, and steps are matched by run id only: different
-providers' or accounts' totals are never added together.
+know are never imported from that ledger. Steps are matched by run id: a step recorded under
+several subscriptions is counted once, and a run id seen under more than one provider is left
+alone, so another account's activity cannot raise this card's totals.
 
 On macOS, QuotaBar matches an active session to its chat title from the local project databases. If a
 database has no match, QuotaBar searches it again only after it changes.
