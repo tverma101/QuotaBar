@@ -18,8 +18,11 @@
 [data-panel-style][data-shadow-color="violet"] { --panel-offset-shadow: #a45bff; }
 [data-panel-style][data-shadow-color="mint"] { --panel-offset-shadow: #17d69e; }
 [data-panel-style][data-shadow-color="amber"] { --panel-offset-shadow: #ffc81f; }
+
+/* Dark values from OffsetShadowColorSetting.hex(dark), matching the macOS panel. */
 :root.dark [data-panel-style][data-shadow-color="cobalt"] { --panel-offset-shadow: #4f86ff; }
 :root.dark [data-panel-style][data-shadow-color="violet"] { --panel-offset-shadow: #b077ff; }
+:root.dark [data-panel-style][data-shadow-color="mint"] { --panel-offset-shadow: #17d69e; }
 :root.dark [data-panel-style][data-shadow-color="amber"] { --panel-offset-shadow: #f2bc14; }
 
 [data-panel-style="offset"] .modern-group-card {

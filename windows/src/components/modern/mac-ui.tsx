@@ -120,7 +120,7 @@ export function GroupCard({
   style?: CSSProperties
 }) {
   return (
-    <div className={cn("modern-group-card rounded-[12px] bg-surface", className)} style={style}>
+    <div className={cn("modern-group-card rounded-[14px] bg-surface", className)} style={style}>
       {children}
     </div>
   )
@@ -128,7 +128,7 @@ export function GroupCard({
 
 export function SectionHeader({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    <h3 className={cn("px-2 pb-1.5 text-[12px] font-semibold text-muted-foreground", className)}>
+    <h3 className={cn("px-2 pb-1.5 font-mono text-[9.5px] font-semibold uppercase tracking-[0.9px] text-muted-foreground", className)}>
       {children}
     </h3>
   )
