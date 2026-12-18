@@ -77,6 +77,7 @@ struct ProviderSectionView: View {
 
     @State private var activeMetricID: String?
     @State private var isPoolExpanded = true
+    @State private var isProviderQuotaPoolExpanded = true
 
     var body: some View {
         // Resolve first, then decide. The old path asked `hasVisibleRow(keeping:)` and then resolved
@@ -107,11 +108,20 @@ struct ProviderSectionView: View {
         let combinedHistory = dataStore.claudeDashboardHistorySnapshot(
             host: snapshot, additionalProviderIDs: additionalClaudeHistoryIDs
         )
-        let resolved = resolveRows(in: projection, isPoolingCodex: !pooledCodex.isEmpty, history: combinedHistory)
         let refreshing = projection.isRefreshing
         let staleness = dataStore.stalenessHint(from: snapshot)
+        #if QUOTABAR_LOCAL_PROVIDERS
+        let accountQuotas = snapshot?.accountQuotas ?? []
+        #else
+        let accountQuotas: [ProviderAccountQuota] = []
+        #endif
+        let accountWindows = accountQuotas.isEmpty ? [] : dataStore.accountQuotaWindows(for: providerID)
+        let resolved = resolveRows(
+            in: projection, isPoolingCodex: !pooledCodex.isEmpty,
+            pooledMeterLabels: Set(accountWindows.map(\.meterLabel)), history: combinedHistory
+        )
         let showSection = ProviderSectionVisibility.shouldRender(
-            hasVisibleMetric: resolved.hasVisibleRow || !pooledCodex.isEmpty || needsCodexSignIn,
+            hasVisibleMetric: resolved.hasVisibleRow || !pooledCodex.isEmpty || needsCodexSignIn || !accountQuotas.isEmpty,
             hasPlan: snapshot?.plan != nil,
             isRefreshing: refreshing,
             hasStaleness: staleness != nil
@@ -119,7 +129,8 @@ struct ProviderSectionView: View {
         if showSection {
             // A pooled card covers several accounts, so one account's plan would mislabel it.
             sectionBody(resolved, plan: codexPoolIDs.isEmpty ? snapshot?.plan : nil, refreshing: refreshing, staleness: staleness,
-                        pooledCodex: pooledCodex, needsCodexSignIn: needsCodexSignIn, codexRequiresBrowser: codexRequiresBrowser, codexNotice: codexNotice)
+                        pooledCodex: pooledCodex, needsCodexSignIn: needsCodexSignIn, codexRequiresBrowser: codexRequiresBrowser, codexNotice: codexNotice,
+                        accountQuotas: accountQuotas, accountWindows: accountWindows)
         }
     }
 
@@ -131,7 +142,9 @@ struct ProviderSectionView: View {
         pooledCodex: [PooledAccountQuota],
         needsCodexSignIn: Bool,
         codexRequiresBrowser: Bool,
-        codexNotice: String
+        codexNotice: String,
+        accountQuotas: [ProviderAccountQuota],
+        accountWindows: [ProviderAccountQuotaWindow]
     ) -> some View {
         // The header sits inside the card, so the card renders even when only the header shows.
         ProviderSectionSurface(providerID: group.provider.id) {
@@ -143,7 +156,9 @@ struct ProviderSectionView: View {
                 pooledCodex: pooledCodex,
                 needsCodexSignIn: needsCodexSignIn,
                 codexRequiresBrowser: codexRequiresBrowser,
-                codexNotice: codexNotice
+                codexNotice: codexNotice,
+                accountQuotas: accountQuotas,
+                accountWindows: accountWindows
             ) {
                 ProviderSectionHoverReader { hovered in
                     header(plan: plan, refreshing: refreshing, staleness: staleness, cardIsHovered: hovered)
@@ -292,7 +307,8 @@ struct ProviderSectionView: View {
     }
 
     private func resolveRows(
-        in projection: DashboardProviderSnapshot, isPoolingCodex: Bool, history: ProviderSnapshot?
+        in projection: DashboardProviderSnapshot, isPoolingCodex: Bool,
+        pooledMeterLabels: Set<String>, history: ProviderSnapshot?
     ) -> ResolvedCard {
         // Resolve each row's descriptor once per render; the projection reuses its prepared data
         // while inputs are unchanged, then shares it across visibility, condensing, and the row itself.
@@ -301,7 +317,10 @@ struct ProviderSectionView: View {
             always: group.alwaysShownWidgets,
             onDemand: group.expandedWidgets,
             isExpanded: isExpanded,
-            resolve: { resolvedRow($0, in: projection, suppressPooledQuotaRows: isPoolingCodex, history: history) }
+            resolve: {
+                resolvedRow($0, in: projection, suppressPooledQuotaRows: isPoolingCodex,
+                            pooledMeterLabels: pooledMeterLabels, history: history)
+            }
         )
         // The caret separates Always Visible and On Demand rows, so text-row condensing should not
         // bridge across it. Each side tightens only against rows on the same side of the separator.
@@ -331,6 +350,8 @@ struct ProviderSectionView: View {
         needsCodexSignIn: Bool,
         codexRequiresBrowser: Bool,
         codexNotice: String,
+        accountQuotas: [ProviderAccountQuota],
+        accountWindows: [ProviderAccountQuotaWindow],
         @ViewBuilder header: () -> Header
     ) -> some View {
         // Same card builder the lifted preview uses, so the floating chip can't drift from the live card.
@@ -346,6 +367,19 @@ struct ProviderSectionView: View {
             if !pooledCodex.isEmpty {
                 PooledAccountQuotaView(accounts: pooledCodex, isExpanded: $isPoolExpanded,
                                        displayMode: dataStore.meterStyle, resetDisplayMode: dataStore.resetDisplayMode)
+            }
+            if !accountWindows.isEmpty {
+                PooledAccountQuotaView(
+                    accounts: accountQuotas.map { account in
+                        PooledAccountQuota(id: account.id, name: account.name, plan: account.plan, meters: account.meters,
+                                           notice: account.notice.map { "\(account.name): \($0)" })
+                    },
+                    windows: accountWindows, iconID: providerID, isExpanded: $isProviderQuotaPoolExpanded,
+                    displayMode: dataStore.meterStyle, resetDisplayMode: dataStore.resetDisplayMode
+                )
+            } else if !accountQuotas.isEmpty {
+                ProviderAccountQuotaView(accounts: accountQuotas, icon: group.provider.icon,
+                                         displayMode: dataStore.meterStyle, resetDisplayMode: dataStore.resetDisplayMode)
             }
             // One stable list keeps the drag-owning metric row alive when it crosses the caret boundary.
             // Separate always-shown/expanded loops can tear that source view down before `onEnded` fires,
@@ -374,9 +408,10 @@ struct ProviderSectionView: View {
     /// from `placed` instead would quietly switch all three off.
     private func resolvedRow(
         _ widget: PlacedWidget, in projection: DashboardProviderSnapshot,
-        suppressPooledQuotaRows: Bool, history: ProviderSnapshot?
+        suppressPooledQuotaRows: Bool, pooledMeterLabels: Set<String>, history: ProviderSnapshot?
     ) -> ResolvedRow? {
         guard let descriptor = layout.descriptor(for: widget) else { return nil }
+        if pooledMeterLabels.contains(descriptor.metricLabel) { return nil }
         if suppressPooledQuotaRows, CodexAccountPool.isPooledQuotaRow(descriptor) { return nil }
         let data = dataStore.dashboardData(for: descriptor, in: projection, history: history)
         guard ProviderSectionVisibility.shouldRenderMetricRow(

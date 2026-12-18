@@ -360,6 +360,13 @@ protocol ProviderRuntime: AnyObject {
     /// Per-provider engine configuration for batched Rust refreshes (account cards, discovery
     /// overrides). Providers without configuration return `nil`.
     var engineConfig: EngineProviderConfig? { get }
+
+    /// Whether the stock accounting worker can fold this runtime. An override with its own history
+    /// sources returns false so every scope reaches the replacement's refresh method.
+    var usesAccountingWorker: Bool { get }
+
+    /// Display windows for runtimes that combine independent account meters into a dashboard pool.
+    var accountQuotaWindows: [ProviderAccountQuotaWindow] { get }
 }
 
 /// Request-scoped identity output for providers that can switch accounts while the app is running.
@@ -384,6 +391,8 @@ final class ProviderCacheIdentityResult: @unchecked Sendable {
 extension ProviderRuntime {
     var panelMetersRefreshIncludesHistory: Bool { false }
     var engineConfig: EngineProviderConfig? { nil }
+    var usesAccountingWorker: Bool { true }
+    var accountQuotaWindows: [ProviderAccountQuotaWindow] { [] }
 }
 
 /// Run a blocking, `Sendable` credential load off the MainActor.

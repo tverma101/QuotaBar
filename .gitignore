@@ -38,3 +38,6 @@ Rust/quotabar-engine/target/
 Rust/target/
 __pycache__/
 .zcode/
+
+# Opt-in owner source link
+/Sources/QuotaBar/LocalProviders

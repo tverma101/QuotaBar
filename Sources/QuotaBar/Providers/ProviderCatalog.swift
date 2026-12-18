@@ -353,7 +353,27 @@ enum ProviderCatalog {
             OpenRouterProvider(),
             ZAIProvider()
         ]
+        #if QUOTABAR_LOCAL_PROVIDERS
+        return providers.map { provider in
+            guard let replacement = LocalProviderOverrides.override(provider) else { return provider }
+            guard replacement.provider.id == provider.provider.id else {
+                AppLog.error(.lifecycle, "Local provider override changed the registered ID for \(provider.provider.id)")
+                return provider
+            }
+            return replacement
+        }
+        #else
         return providers
+        #endif
+    }
+
+    nonisolated static func antigravityCacheIdentityKey() -> String {
+        #if QUOTABAR_LOCAL_PROVIDERS
+        if let identity = LocalProviderOverrides.cacheIdentityKey(for: "antigravity") {
+            return identity
+        }
+        #endif
+        return AntigravityAuthStore().cacheIdentityKeyForLaunch()
     }
 
     static func enabledGatewaySources(

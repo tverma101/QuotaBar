@@ -138,7 +138,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                     CursorProvider.cacheIdentityKeyForLaunch()
                 }
                 async let antigravityIdentityKeyLoad = loadOffMainActor {
-                    AntigravityAuthStore().cacheIdentityKeyForLaunch()
+                    ProviderCatalog.antigravityCacheIdentityKey()
                 }
                 async let openCodeAccountLoad: OpenCodeGoAccountInventory? = shouldDiscoverOpenCodeAccounts
                     ? OpenCodeProvider.discoverAccountInventory()
@@ -281,7 +281,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                     CursorProvider.cacheIdentityKeyForLaunch()
                 }
                 async let antigravityIdentityKeyLoad = loadOffMainActor {
-                    AntigravityAuthStore().cacheIdentityKeyForLaunch()
+                    ProviderCatalog.antigravityCacheIdentityKey()
                 }
                 let (openCodeGoAccountInventory, cursorHistoryIdentityKey, antigravityIdentityKey) = await (
                     openCodeGoAccountInventoryLoad,

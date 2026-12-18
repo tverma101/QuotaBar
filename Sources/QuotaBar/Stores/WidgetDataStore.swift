@@ -44,6 +44,10 @@ final class WidgetDataStore {
         providersByID[providerID]?.provider.displayName
     }
 
+    func accountQuotaWindows(for providerID: String) -> [ProviderAccountQuotaWindow] {
+        providersByID[providerID]?.accountQuotaWindows ?? []
+    }
+
     func codexReloginHome(for providerID: String) -> String? {
         (providersByID[providerID] as? CodexProvider)?.reloginHome
     }
@@ -840,7 +844,9 @@ final class WidgetDataStore {
         }
         if ProviderRefreshContext.scope.suppressesLiveQuota, !providerIDs.isEmpty {
             let foldProviders = providerIDs.reduce(into: [String: Provider]()) { partial, id in
-                if let provider = providersByID[id]?.provider { partial[id] = provider }
+                if let runtime = providersByID[id], runtime.usesAccountingWorker {
+                    partial[id] = runtime.provider
+                }
             }
             // Both fold scopes map to the accounting failure domain only, so one key covers them.
             let prefetchTime = now()
@@ -2652,6 +2658,7 @@ final class WidgetDataStore {
     static func snapshotByClearingQuotaState(_ snapshot: ProviderSnapshot) -> ProviderSnapshot {
         var cleared = snapshot
         cleared.plan = nil
+        cleared.accountQuotas = nil
         cleared.lines.removeAll { line in
             if case .progress = line { return true }
             return false
