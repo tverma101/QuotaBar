@@ -403,7 +403,7 @@ final class ProviderCatalogWiringTests: XCTestCase {
     func testMuseAndFactoryUseApprovedMetricOrderAndPlacement() throws {
         let providers = ProviderCatalog.make()
         let expected = [
-            "factory": ["factory.session", "factory.weekly", "factory.standard", "factory.premium"],
+            "factory": ["factory.session", "factory.weekly", "factory.monthly", "factory.standard", "factory.premium"],
             "muse": ["muse.session", "muse.weekly", "muse.today", "muse.last30"]
         ]
         for (providerID, order) in expected {
