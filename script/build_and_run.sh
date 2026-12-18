@@ -23,8 +23,45 @@ set -euo pipefail
 #                         live limits (local language server, Keychain login, Google Cloud Code).
 #                         Google's terms prohibit that for third-party apps, so it is off by default
 #                         and refused with RELEASE=1. See docs/providers/antigravity.md.
+#        QUOTABAR_BUILD_PROFILE  owner build profile sourced before the defaults (default
+#                         ~/.config/quotabar/build.env). Use `: "${VAR:=value}"` assignments so an
+#                         explicit environment variable still wins.
+#        ALLOW_PUBLIC_OVER_PRIVATE  "1" permits `install` to replace an installed private owner
+#                         build with a public one. Without it that replacement is refused.
 
 MODE="${1:-run}"
+# Resolve the checkout before sourcing: a profile may `cd`, and a relative invocation would then
+# point ROOT_DIR (and dist/, .build) at the wrong directory.
+ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+
+# A local owner profile keeps flags such as QUOTABAR_GOOGLE_PRIVATE_ACCESS across rebuilds from
+# any checkout, so a plain `install` cannot silently change the installed app's flavor. It is
+# sourced before the defaults below, so `: "${VAR:=value}"` assignments there lose to an explicit
+# environment variable but win over a built-in default.
+LOCAL_BUILD_PROFILE="${QUOTABAR_BUILD_PROFILE:-$HOME/.config/quotabar/build.env}"
+# Values that decide what this invocation does and whether the install guard may be bypassed.
+# Freeze them so the profile cannot change them: it is configuration, not a command line.
+_QUOTABAR_MODE="$MODE"
+_QUOTABAR_ALLOW_PUBLIC_OVER_PRIVATE="${ALLOW_PUBLIC_OVER_PRIVATE:-0}"
+readonly _QUOTABAR_MODE _QUOTABAR_ALLOW_PUBLIC_OVER_PRIVATE
+if [ -e "$LOCAL_BUILD_PROFILE" ] || [ -L "$LOCAL_BUILD_PROFILE" ]; then
+  if [ ! -f "$LOCAL_BUILD_PROFILE" ] || [ ! -r "$LOCAL_BUILD_PROFILE" ]; then
+    echo "local build profile $LOCAL_BUILD_PROFILE is not a readable file" >&2
+    exit 1
+  fi
+  bash -n "$LOCAL_BUILD_PROFILE" || {
+    echo "local build profile has a syntax error: $LOCAL_BUILD_PROFILE" >&2
+    exit 1
+  }
+  echo "==> local build profile: $LOCAL_BUILD_PROFILE"
+  # shellcheck disable=SC1090
+  source "$LOCAL_BUILD_PROFILE"
+  # The profile is configuration, not a script: restore this script's own shell options and keep it
+  # from disabling the install guard.
+  set -euo pipefail
+  MODE="$_QUOTABAR_MODE"
+  ALLOW_PUBLIC_OVER_PRIVATE="$_QUOTABAR_ALLOW_PUBLIC_OVER_PRIVATE"
+fi
 CONFIG="${CONFIG:-release}"
 
 TARGET_NAME="QuotaBar"                  # SwiftPM target / binary name
@@ -44,8 +81,11 @@ fi
 BUNDLE_ID="${BUNDLE_ID:-$DEFAULT_BUNDLE_ID}"
 ICLOUD_CONTAINER_ID="${ICLOUD_CONTAINER_ID:-iCloud.$BUNDLE_ID}"
 MIN_SYSTEM_VERSION="15.0"
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 QUOTABAR_GOOGLE_PRIVATE_ACCESS="${QUOTABAR_GOOGLE_PRIVATE_ACCESS:-0}"
+QUOTABAR_LOCAL_PROVIDERS="${QUOTABAR_LOCAL_PROVIDERS:-0}"
+# Package.swift and the Rust build script read these from the environment, so profile values must
+# be exported, not just set in this shell.
+export QUOTABAR_GOOGLE_PRIVATE_ACCESS QUOTABAR_LOCAL_PROVIDERS
 SWIFT_BUILD_FLAGS=()
 if [ "$CONFIG" = "release" ] || [ "$RELEASE" = "1" ]; then
   SWIFT_BUILD_FLAGS+=(
@@ -115,6 +155,23 @@ if [ "$MODE" = "install" ]; then
     if [ "$INSTALLED_BUNDLE_ID" != "$BUNDLE_ID" ]; then
       echo "refusing to replace $INSTALL_DEST with a different app identity (installed: ${INSTALLED_BUNDLE_ID:-unknown}, requested: $BUNDLE_ID)" >&2
       exit 1
+    fi
+    # A private owner build carries live-provider access the public build lacks. Replacing it
+    # silently would regress those providers, so require an explicit override. A missing marker
+    # means the installed app predates the marker and may itself be private: fail closed too.
+    INSTALLED_FLAVOR=$(/usr/libexec/PlistBuddy -c 'Print :QuotaBarGooglePrivateAccess' "$INSTALL_DEST/Contents/Info.plist" 2>/dev/null || true)
+    if [ "$QUOTABAR_GOOGLE_PRIVATE_ACCESS" != "1" ] && [ "$ALLOW_PUBLIC_OVER_PRIVATE" != "1" ]; then
+      case "$INSTALLED_FLAVOR" in
+        false) : ;;
+        "")
+          echo "refusing to replace $INSTALL_DEST: it has no build-flavor marker, so it may be a private owner build; set ALLOW_PUBLIC_OVER_PRIVATE=1 if it is public" >&2
+          exit 1
+          ;;
+        *)
+          echo "refusing to replace a private owner build ($INSTALL_DEST, marker: $INSTALLED_FLAVOR) with a public build; rebuild with QUOTABAR_GOOGLE_PRIVATE_ACCESS=1 or set ALLOW_PUBLIC_OVER_PRIVATE=1" >&2
+          exit 1
+          ;;
+      esac
     fi
   fi
 fi
@@ -373,6 +430,8 @@ cat >"$INFO_PLIST" <<PLIST
   <string>MIT licensed. Derived from OpenUsage by Robin Ebers.</string>
   <key>CFBundleVersion</key>
   <string>$APP_BUILD</string>
+  <key>QuotaBarGooglePrivateAccess</key>
+  $(if [ "$QUOTABAR_GOOGLE_PRIVATE_ACCESS" = "1" ]; then echo '<true/>'; else echo '<false/>'; fi)
   <key>LSMinimumSystemVersion</key>
   <string>$MIN_SYSTEM_VERSION</string>
   <key>CFBundleIconName</key>
@@ -503,6 +562,7 @@ case "$MODE" in
     : # build + stage + sign only
     ;;
   install)
+    echo "==> install target: $INSTALL_DEST (bundle: $BUNDLE_ID, flavor: $([ "$QUOTABAR_GOOGLE_PRIVATE_ACCESS" = "1" ] && echo private-google || echo public))"
     # Copy into /Applications so the app is somewhere macOS actually looks.
     #
     # Running out of `dist/` is why this app was hard to find. A menu-bar app (LSUIElement) has no Dock
@@ -516,6 +576,13 @@ case "$MODE" in
     INSTALL_STAGE_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$INSTALL_STAGE/Contents/Info.plist")
     if [ "$INSTALL_STAGE_ID" != "$BUNDLE_ID" ]; then
       echo "staged install identity mismatch: expected $BUNDLE_ID, found $INSTALL_STAGE_ID" >&2
+      exit 1
+    fi
+    # The guard above reasons about the requested flavor; verify the staged app actually says it.
+    INSTALL_STAGE_FLAVOR=$(/usr/libexec/PlistBuddy -c 'Print :QuotaBarGooglePrivateAccess' "$INSTALL_STAGE/Contents/Info.plist" 2>/dev/null || true)
+    EXPECTED_STAGE_FLAVOR=$([ "$QUOTABAR_GOOGLE_PRIVATE_ACCESS" = "1" ] && echo true || echo false)
+    if [ "$INSTALL_STAGE_FLAVOR" != "$EXPECTED_STAGE_FLAVOR" ]; then
+      echo "staged install flavor mismatch: expected $EXPECTED_STAGE_FLAVOR, found ${INSTALL_STAGE_FLAVOR:-none}" >&2
       exit 1
     fi
     echo "==> staged and signature verified: $INSTALL_STAGE"
