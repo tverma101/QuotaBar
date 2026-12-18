@@ -3,12 +3,15 @@
 pub mod auth;
 pub mod client;
 pub mod csv;
+pub mod grok_bot;
 pub mod mapper;
 mod optional;
 pub mod summary;
 
 #[cfg(test)]
 mod csv_tests;
+#[cfg(test)]
+mod grok_bot_tests;
 #[cfg(test)]
 mod tests;
 
@@ -511,12 +514,49 @@ impl CursorProvider {
             .with_usage_history(Some(entry.usage_history))
     }
 
+    /// Grok Bot's login is read-only. When Cursor rejects its token, pick up a token Grok Bot has
+    /// already renewed; otherwise ask the user to open Grok Bot.
+    fn reload_grok_bot_login(
+        &self,
+        auth_state: &mut CursorAuthState,
+        ctx: &RefreshContext,
+    ) -> Result<(), ProviderSnapshot> {
+        match self.auth.load_auth_state(Some(ctx), ctx.now, false) {
+            Ok(Some(reloaded))
+                if reloaded.source == CursorAuthSource::GrokBot
+                    && reloaded.access_token != auth_state.access_token =>
+            {
+                *auth_state = reloaded;
+                if let Some(id) = cache_identity_key(auth_state) {
+                    ctx.set_observed_identity_key(id);
+                }
+                Ok(())
+            }
+            Ok(_) => Err(ProviderSnapshot::error(
+                &self.info,
+                CursorAuthError::DesktopLoginStale.message(),
+                ErrorCategory::AuthExpired,
+                ctx.now,
+            )),
+            Err(CursorAuthError::Cancelled) => Err(cancelled_snapshot(&self.info, ctx)),
+            Err(err) => Err(ProviderSnapshot::error(
+                &self.info,
+                err.message(),
+                map_auth_err(&err),
+                ctx.now,
+            )),
+        }
+    }
+
     fn rotate_token(
         &self,
         auth_state: &mut CursorAuthState,
         ctx: &RefreshContext,
         force_keychain_refresh: bool,
     ) -> Result<(), ProviderSnapshot> {
+        if auth_state.source == CursorAuthSource::GrokBot {
+            return self.reload_grok_bot_login(auth_state, ctx);
+        }
         if auth_state.source == CursorAuthSource::Keychain
             && (force_keychain_refresh || auth_state.refresh_token.is_none())
         {
@@ -735,6 +775,7 @@ fn retry_source_id(state: &CursorAuthState) -> String {
     let src = match state.source {
         CursorAuthSource::Sqlite => "sqlite",
         CursorAuthSource::Keychain => "keychain",
+        CursorAuthSource::GrokBot => "grok-bot",
     };
     let sub = token_subject(&state.access_token).unwrap_or_default();
     format!("{src}\n{sub}")
@@ -746,9 +787,9 @@ fn map_auth_err(err: &CursorAuthError) -> ErrorCategory {
         CursorAuthError::CredentialPermissionRequired | CursorAuthError::CredentialsUnreadable => {
             ErrorCategory::CredentialAccess
         }
-        CursorAuthError::SessionExpired | CursorAuthError::TokenExpired => {
-            ErrorCategory::AuthExpired
-        }
+        CursorAuthError::SessionExpired
+        | CursorAuthError::TokenExpired
+        | CursorAuthError::DesktopLoginStale => ErrorCategory::AuthExpired,
         CursorAuthError::Cancelled => ErrorCategory::Cancelled,
     }
 }
