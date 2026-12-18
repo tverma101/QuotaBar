@@ -20,15 +20,21 @@
 [data-panel-style][data-shadow-color="amber"] { --panel-offset-shadow: #ffc81f; }
 
 /* Dark values from OffsetShadowColorSetting.hex(dark), matching the macOS panel. */
+:root.dark [data-panel-style][data-shadow-color="mono"] { --panel-offset-shadow: var(--panel-ink); }
 :root.dark [data-panel-style][data-shadow-color="cobalt"] { --panel-offset-shadow: #4f86ff; }
 :root.dark [data-panel-style][data-shadow-color="violet"] { --panel-offset-shadow: #b077ff; }
-:root.dark [data-panel-style][data-shadow-color="mint"] { --panel-offset-shadow: #17d69e; }
 :root.dark [data-panel-style][data-shadow-color="amber"] { --panel-offset-shadow: #f2bc14; }
+
+/* The bar rule follows the panel style, like PanelStyleSetting.controlLine. */
+[data-panel-style="offset"],
+[data-panel-style="ruled"] { --panel-rule: var(--panel-ink); }
+[data-panel-style="outlined"] { --panel-rule: var(--panel-outline); }
 
 [data-panel-style="offset"] .modern-group-card {
   border-radius: 0;
   outline: 1px solid var(--panel-ink);
   outline-offset: -1px;
+  background-color: var(--background);
   box-shadow: 5px 5px var(--panel-offset-shadow);
   margin-inline-end: 5px;
   margin-block-end: 5px;

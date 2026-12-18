@@ -4,6 +4,9 @@
 //! maximum of the room beside the anchor or 85% of the work area, whichever is
 //! smaller. Windows can put the taskbar on any edge, so the panel opens away
 //! from whichever edge holds the tray. All values are physical pixels.
+// Only the shared constants are used outside Windows; the placement helpers are
+// exercised by the Windows shell and the unit tests.
+#![cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
 
 pub const PANEL_WIDTH: f64 = 320.0;
 pub const DEFAULT_HEIGHT: f64 = 800.0;
