@@ -23,6 +23,7 @@
 :root.dark [data-panel-style][data-shadow-color="mono"] { --panel-offset-shadow: var(--panel-ink); }
 :root.dark [data-panel-style][data-shadow-color="cobalt"] { --panel-offset-shadow: #4f86ff; }
 :root.dark [data-panel-style][data-shadow-color="violet"] { --panel-offset-shadow: #b077ff; }
+:root.dark [data-panel-style][data-shadow-color="mint"] { --panel-offset-shadow: #17d69e; }
 :root.dark [data-panel-style][data-shadow-color="amber"] { --panel-offset-shadow: #f2bc14; }
 
 /* The bar rule follows the panel style, like PanelStyleSetting.controlLine. */

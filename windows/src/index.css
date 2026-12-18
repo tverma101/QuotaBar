@@ -201,7 +201,7 @@
   --meter-warning: #ffcc00;
   --meter-critical: #ff3b30;
   --segment: #f1f1ee;
-  --segment-selected: color-mix(in srgb, var(--foreground) 9%, transparent);
+  --segment-selected: rgba(22, 21, 19, 0.09);
   --chrome: #ffffff;
   --hairline: rgba(0, 0, 0, 0.08);
   --panel-rule: var(--hairline);
@@ -259,7 +259,7 @@
   --meter-warning: #ffd60a;
   --meter-critical: #ff453a;
   --segment: #1f1f23;
-  --segment-selected: color-mix(in srgb, var(--foreground) 9%, transparent);
+  --segment-selected: rgba(232, 231, 228, 0.09);
   --chrome: #0a0e0c;
   --hairline: rgba(255, 255, 255, 0.08);
   --panel-rule: var(--hairline);
