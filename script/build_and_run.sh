@@ -23,8 +23,77 @@ set -euo pipefail
 #                         live limits (local language server, Keychain login, Google Cloud Code).
 #                         Google's terms prohibit that for third-party apps, so it is off by default
 #                         and refused with RELEASE=1. See docs/providers/antigravity.md.
+#        QUOTABAR_LOCAL_PROVIDERS  "1" compiles local provider overrides from
+#                         Sources/QuotaBar/LocalProviders. See docs/development/local-providers.md.
+#        QUOTABAR_BUILD_PROFILE  owner build profile sourced before the defaults (default
+#                         ~/.config/quotabar/build.env). Use `: "${VAR:=value}"` assignments so an
+#                         explicit environment variable still wins.
+#        ALLOW_PUBLIC_OVER_PRIVATE  "1" permits `install` to replace an installed private owner
+#                         build with a public one. Without it that replacement is refused.
 
 MODE="${1:-run}"
+# Resolve the checkout before sourcing: a profile may `cd`, and a relative invocation would then
+# point ROOT_DIR (and dist/, .build) at the wrong directory.
+ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+
+# A local owner profile keeps flags such as QUOTABAR_GOOGLE_PRIVATE_ACCESS across rebuilds from
+# any checkout, so a plain `install` cannot silently change the installed app's flavor. It is
+# sourced before the defaults below, so `: "${VAR:=value}"` assignments there lose to an explicit
+# environment variable but win over a built-in default.
+LOCAL_BUILD_PROFILE="${QUOTABAR_BUILD_PROFILE:-$HOME/.config/quotabar/build.env}"
+# The install override comes from the command line only, never from the profile.
+ALLOW_PUBLIC_OVER_PRIVATE="${ALLOW_PUBLIC_OVER_PRIVATE:-0}"
+if [ -e "$LOCAL_BUILD_PROFILE" ] || [ -L "$LOCAL_BUILD_PROFILE" ]; then
+  if [ ! -f "$LOCAL_BUILD_PROFILE" ] || [ ! -r "$LOCAL_BUILD_PROFILE" ]; then
+    echo "local build profile $LOCAL_BUILD_PROFILE is not a readable file" >&2
+    exit 1
+  fi
+  bash -n "$LOCAL_BUILD_PROFILE" || {
+    echo "local build profile has a syntax error: $LOCAL_BUILD_PROFILE" >&2
+    exit 1
+  }
+  echo "==> local build profile: $LOCAL_BUILD_PROFILE"
+  # Load the profile in a subshell, so it cannot define functions, change IFS or shell options,
+  # install traps, or otherwise touch this script. `set -a` makes its assignments exportable and
+  # only plain variable assignments are imported back.
+  # shellcheck disable=SC2016
+  if ! _QUOTABAR_PROFILE_ENV=$(bash -c '
+      set -euo pipefail
+      set -a
+      source "$1" || exit 1
+      set +x
+      printf "\n__QUOTABAR_PROFILE_OK__\n"
+      export -p
+    ' _ "$LOCAL_BUILD_PROFILE"); then
+    echo "local build profile failed to load: $LOCAL_BUILD_PROFILE" >&2
+    exit 1
+  fi
+  case "$_QUOTABAR_PROFILE_ENV" in
+    *__QUOTABAR_PROFILE_OK__*) ;;
+    *)
+      echo "local build profile exited before finishing: $LOCAL_BUILD_PROFILE" >&2
+      exit 1
+      ;;
+  esac
+  _QUOTABAR_PROFILE_ENV="${_QUOTABAR_PROFILE_ENV#*__QUOTABAR_PROFILE_OK__}"
+  while IFS= read -r _quotabar_line; do
+    case "$_quotabar_line" in
+      "declare -x "*) ;;
+      *) continue ;;
+    esac
+    _quotabar_name="${_quotabar_line#declare -x }"
+    _quotabar_name="${_quotabar_name%%=*}"
+    case "$_quotabar_name" in
+      # Shell state, process identity and this script's own decisions are never imported.
+      IFS|PATH|HOME|PWD|OLDPWD|PS1|PS2|PS4|SHELLOPTS|BASHOPTS|BASH_*|EUID|UID|PPID|SHLVL|_ \
+        |RANDOM|SECONDS|LINENO|FUNCNAME|GROUPS|DIRSTACK|PIPESTATUS|CDPATH|GLOBIGNORE|ENV \
+        |PROMPT_COMMAND|MODE|ALLOW_PUBLIC_OVER_PRIVATE)
+        continue ;;
+    esac
+    eval "$_quotabar_line"
+  done <<<"$_QUOTABAR_PROFILE_ENV"
+  unset _QUOTABAR_PROFILE_ENV _quotabar_line _quotabar_name
+fi
 CONFIG="${CONFIG:-release}"
 
 TARGET_NAME="QuotaBar"                  # SwiftPM target / binary name
@@ -43,9 +112,26 @@ else
 fi
 BUNDLE_ID="${BUNDLE_ID:-$DEFAULT_BUNDLE_ID}"
 ICLOUD_CONTAINER_ID="${ICLOUD_CONTAINER_ID:-iCloud.$BUNDLE_ID}"
+# These values are interpolated into Info.plist and the keychain access group, so keep them to
+# identifier-safe characters: a quote or XML/plist metacharacter could corrupt bundle metadata.
+if [[ ! "$BUNDLE_ID" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]]; then
+  echo "invalid bundle id: $BUNDLE_ID" >&2
+  exit 1
+fi
+if [[ ! "$ICLOUD_CONTAINER_ID" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]]; then
+  echo "invalid iCloud container id: $ICLOUD_CONTAINER_ID" >&2
+  exit 1
+fi
+if [ -n "${LOCAL_APP_VERSION:-}" ] && [[ ! "$LOCAL_APP_VERSION" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+  echo "invalid LOCAL_APP_VERSION: $LOCAL_APP_VERSION" >&2
+  exit 1
+fi
 MIN_SYSTEM_VERSION="15.0"
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 QUOTABAR_GOOGLE_PRIVATE_ACCESS="${QUOTABAR_GOOGLE_PRIVATE_ACCESS:-0}"
+QUOTABAR_LOCAL_PROVIDERS="${QUOTABAR_LOCAL_PROVIDERS:-0}"
+# Package.swift and the Rust build script read these from the environment, so profile values must
+# be exported, not just set in this shell.
+export QUOTABAR_GOOGLE_PRIVATE_ACCESS QUOTABAR_LOCAL_PROVIDERS
 SWIFT_BUILD_FLAGS=()
 if [ "$CONFIG" = "release" ] || [ "$RELEASE" = "1" ]; then
   SWIFT_BUILD_FLAGS+=(
@@ -105,18 +191,64 @@ INSTALL_NEW_MOVED=0
 INSTALL_BACKUP_MOVED=0
 INSTALL_COMMITTED=0
 
+# Refuses to replace the installed app with a different identity or a less capable build. The
+# installed bundle can change during a long build, so re-run this immediately before the swap.
+assert_install_replacement_allowed() {
+  [ -e "$INSTALL_DEST" ] || return 0
+  local installed_id installed_google installed_local
+  installed_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$INSTALL_DEST/Contents/Info.plist" 2>/dev/null || true)
+  if [ "$installed_id" != "$BUNDLE_ID" ]; then
+    echo "refusing to replace $INSTALL_DEST with a different app identity (installed: ${installed_id:-unknown}, requested: $BUNDLE_ID)" >&2
+    exit 1
+  fi
+  [ "$ALLOW_PUBLIC_OVER_PRIVATE" = "1" ] && return 0
+  installed_google=$(/usr/libexec/PlistBuddy -c 'Print :QuotaBarGooglePrivateAccess' "$INSTALL_DEST/Contents/Info.plist" 2>/dev/null || true)
+  installed_local=$(/usr/libexec/PlistBuddy -c 'Print :QuotaBarLocalProviders' "$INSTALL_DEST/Contents/Info.plist" 2>/dev/null || true)
+  # An owner build carries access the public build lacks. A missing marker means the installed
+  # app predates it and may itself be an owner build, so fail closed in that case too.
+  if [ "$QUOTABAR_GOOGLE_PRIVATE_ACCESS" != "1" ]; then
+    case "$installed_google" in
+      false) : ;;
+      "")
+        echo "refusing to replace $INSTALL_DEST: it has no Google-access marker, so it may be an owner build; set ALLOW_PUBLIC_OVER_PRIVATE=1 if it is public" >&2
+        exit 1
+        ;;
+      *)
+        echo "refusing to replace an owner build with Google live limits ($INSTALL_DEST, marker: $installed_google) with a public build; rebuild with QUOTABAR_GOOGLE_PRIVATE_ACCESS=1 or set ALLOW_PUBLIC_OVER_PRIVATE=1" >&2
+        exit 1
+        ;;
+    esac
+  fi
+  if [ "$QUOTABAR_LOCAL_PROVIDERS" != "1" ]; then
+    case "$installed_local" in
+      false) : ;;
+      "")
+        echo "refusing to replace $INSTALL_DEST: it has no local-provider marker, so it may be an owner build; set ALLOW_PUBLIC_OVER_PRIVATE=1 if it is public" >&2
+        exit 1
+        ;;
+      *)
+        echo "refusing to replace an owner build with local provider overrides ($INSTALL_DEST, marker: $installed_local) with a public build; rebuild with QUOTABAR_LOCAL_PROVIDERS=1 or set ALLOW_PUBLIC_OVER_PRIVATE=1" >&2
+        exit 1
+        ;;
+    esac
+  fi
+}
+
+assert_staged_marker() {
+  local found
+  found=$(/usr/libexec/PlistBuddy -c "Print :$1" "$INSTALL_STAGE/Contents/Info.plist" 2>/dev/null || true)
+  if [ "$found" != "$2" ]; then
+    echo "staged install flavor mismatch for $1: expected $2, found ${found:-none}" >&2
+    exit 1
+  fi
+}
+
 if [ "$MODE" = "install" ]; then
   if [ ! -d /Applications ] || [ ! -w /Applications ]; then
     echo "cannot install: /Applications is not writable by the current user" >&2
     exit 1
   fi
-  if [ -e "$INSTALL_DEST" ]; then
-    INSTALLED_BUNDLE_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$INSTALL_DEST/Contents/Info.plist" 2>/dev/null || true)
-    if [ "$INSTALLED_BUNDLE_ID" != "$BUNDLE_ID" ]; then
-      echo "refusing to replace $INSTALL_DEST with a different app identity (installed: ${INSTALLED_BUNDLE_ID:-unknown}, requested: $BUNDLE_ID)" >&2
-      exit 1
-    fi
-  fi
+  assert_install_replacement_allowed
 fi
 
 bundle_is_running() {
@@ -373,6 +505,10 @@ cat >"$INFO_PLIST" <<PLIST
   <string>MIT licensed. Derived from OpenUsage by Robin Ebers.</string>
   <key>CFBundleVersion</key>
   <string>$APP_BUILD</string>
+  <key>QuotaBarGooglePrivateAccess</key>
+  $(if [ "$QUOTABAR_GOOGLE_PRIVATE_ACCESS" = "1" ]; then echo '<true/>'; else echo '<false/>'; fi)
+  <key>QuotaBarLocalProviders</key>
+  $(if [ "$QUOTABAR_LOCAL_PROVIDERS" = "1" ]; then echo '<true/>'; else echo '<false/>'; fi)
   <key>LSMinimumSystemVersion</key>
   <string>$MIN_SYSTEM_VERSION</string>
   <key>CFBundleIconName</key>
@@ -439,6 +575,10 @@ fi
 # Note the code, not this entitlement, is what stops the refresh-time Keychain dialogs: provider reads
 # go through `readGenericPasswordForRefresh`, which is silent unless the user asked for a refresh.
 DEVELOPMENT_TEAM="${DEVELOPMENT_TEAM:-LD48G22523}"
+if [[ ! "$DEVELOPMENT_TEAM" =~ ^[A-Z0-9]+$ ]]; then
+  echo "invalid DEVELOPMENT_TEAM: $DEVELOPMENT_TEAM" >&2
+  exit 1
+fi
 RESOLVED_ENTITLEMENTS="$DIST_DIR/$APP_DISPLAY.signed.entitlements.plist"
 /bin/cp "$SIGN_ENTITLEMENTS" "$RESOLVED_ENTITLEMENTS"
 if [ -n "$ICLOUD_PROVISIONING_PROFILE" ]; then
@@ -503,6 +643,7 @@ case "$MODE" in
     : # build + stage + sign only
     ;;
   install)
+    echo "==> install target: $INSTALL_DEST (bundle: $BUNDLE_ID, flavor: $([ "$QUOTABAR_GOOGLE_PRIVATE_ACCESS" = "1" ] && echo private-google || echo public))"
     # Copy into /Applications so the app is somewhere macOS actually looks.
     #
     # Running out of `dist/` is why this app was hard to find. A menu-bar app (LSUIElement) has no Dock
@@ -518,10 +659,17 @@ case "$MODE" in
       echo "staged install identity mismatch: expected $BUNDLE_ID, found $INSTALL_STAGE_ID" >&2
       exit 1
     fi
+    # The guard above reasons about the requested flavor; verify the staged app actually says it.
+    assert_staged_marker QuotaBarGooglePrivateAccess \
+      "$([ "$QUOTABAR_GOOGLE_PRIVATE_ACCESS" = "1" ] && echo true || echo false)"
+    assert_staged_marker QuotaBarLocalProviders \
+      "$([ "$QUOTABAR_LOCAL_PROVIDERS" = "1" ] && echo true || echo false)"
     echo "==> staged and signature verified: $INSTALL_STAGE"
 
     # Build and verify the replacement before stopping either copy. Stop only the exact bundle paths,
     # because dev and release builds share the QuotaBar process name but use different identities.
+    # Re-check the installed bundle: it may have changed while this build ran.
+    assert_install_replacement_allowed
     stop_running_bundle "$APP_BUNDLE"
     stop_running_bundle "$INSTALL_DEST"
 
