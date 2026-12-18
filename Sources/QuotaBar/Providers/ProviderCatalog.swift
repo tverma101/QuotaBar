@@ -345,6 +345,7 @@ enum ProviderCatalog {
             FactoryProvider(auth: FactoryAuthStore(environment: openUsageEnvironment)),
             FreebuffProvider(authStore: FreebuffAuthStore(environment: openUsageEnvironment),
                              customQuotaTransport: FreebuffCustomQuotaTransport(store: customProviderQuotas),
+                             receiptLedger: FreebuffReceiptLedger(),
                              defaults: defaults),
             GrokProvider(),
             HermesProvider(),

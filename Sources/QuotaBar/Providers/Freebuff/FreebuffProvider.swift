@@ -20,6 +20,8 @@ final class FreebuffProvider: ProviderRuntime {
     let hostedScanner: FreebuffHostedUsageScanner
     let modelCatalog: FreebuffModelCatalog
     let historyTrigger: FreebuffHistoryTrigger
+    /// Supplements hosted receipts with steps a local TPS feeder already measured for the same run.
+    let receiptLedger: FreebuffReceiptLedger?
     let defaults: UserDefaults
     let pricing: @Sendable () async -> ModelPricing
     let now: @Sendable () -> Date
@@ -39,6 +41,7 @@ final class FreebuffProvider: ProviderRuntime {
         now: @escaping @Sendable () -> Date = Date.init,
         modelCatalog: FreebuffModelCatalog = FreebuffModelCatalog(),
         historyTrigger: FreebuffHistoryTrigger? = nil,
+        receiptLedger: FreebuffReceiptLedger? = nil,
         defaults: UserDefaults = .standard,
         pricing: @escaping @Sendable () async -> ModelPricing = { ModelPricingStore.shared.current() }
     ) {
@@ -50,6 +53,7 @@ final class FreebuffProvider: ProviderRuntime {
         self.now = now
         self.modelCatalog = modelCatalog
         self.historyTrigger = historyTrigger ?? FreebuffHistoryTrigger()
+        self.receiptLedger = receiptLedger
         self.defaults = defaults
         self.pricing = pricing
     }
@@ -232,6 +236,20 @@ final class FreebuffProvider: ProviderRuntime {
                 }
             }
             let catalog = await modelCatalog.current()
+            // A running run's hosted receipt trails steps a local TPS feeder already measured.
+            // Extend only runs the hosted store knows, keeping the larger count per run.
+            if let receiptLedger, !hostedReceipts.isEmpty {
+                do {
+                    let toExtend = hostedReceipts
+                    hostedReceipts = try await loadOffMainActor { try receiptLedger.extending(toExtend) }
+                    DiagnosticGate.clearFailure("auth.freebuff.receipt-ledger")
+                } catch {
+                    try ProviderCancellation.rethrowIfCancellation(error)
+                    DiagnosticGate.logOnce(for: "auth.freebuff.receipt-ledger") {
+                        AppLog.warn(LogTag.auth("freebuff"), "local step ledger could not be read; hosted receipts are unchanged")
+                    }
+                }
+            }
             if var scan = try await historyScanner.scan(now: scanNow, pricing: pricing(), modelCatalog: catalog,
                                                        hostedReceipts: hostedReceipts) {
                 DiagnosticGate.clearFailure("auth.freebuff.history.failure")
