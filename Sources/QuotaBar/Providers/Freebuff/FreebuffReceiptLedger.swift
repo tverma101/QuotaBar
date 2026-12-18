@@ -10,7 +10,7 @@ import Foundation
 ///
 /// Only runs the hosted store already knows are eligible (the caller matches by exact run id),
 /// so a ledger from another account or provider can never introduce new runs into this account's
-/// totals. Only runs still in flight are extended: a finished run's hosted receipt is the
+/// totals; steps are matched by run id and different providers' totals are never added together. Only runs still in flight are extended: a finished run's hosted receipt is the
 /// authoritative final measurement, and the ledger is not proven to be a superset of it. Each
 /// run keeps the *larger* of the two in-flight measurements, never their sum.
 struct FreebuffReceiptLedger: Sendable {
@@ -32,15 +32,22 @@ struct FreebuffReceiptLedger: Sendable {
         guard FileManager.default.fileExists(atPath: path) else { return [:] }
         // Group in SQL so the whole 15k-row ledger never crosses the bridge as per-row JSON.
         // `response_id` is `runID:stepID`; an id without a step keeps its whole text as the run.
-        // The inner max dedupes a step recorded under two subscriptions of the same provider, so
-        // a shared response id counts once instead of twice.
+        // A step recorded under two subscriptions of one provider is deduped by the inner max.
+        // Steps are then summed per provider+run, and the outer max takes one provider's total:
+        // different providers or accounts are never added together. Rows outside the writer's
+        // own 1...10_000_000 integer contract are ignored.
         let sql = """
         SELECT COALESCE(json_group_array(json_object('run', run_id, 'tokens', tokens)), '[]') FROM (
-          SELECT run_id, sum(tokens) AS tokens FROM (
-            SELECT substr(response_id, 1, instr(response_id || ':', ':') - 1) AS run_id,
-                   max(output_tokens) AS tokens
-            FROM receipts
-            GROUP BY response_id
+          SELECT run_id, max(provider_tokens) AS tokens FROM (
+            SELECT provider_id, run_id, sum(tokens) AS provider_tokens FROM (
+              SELECT provider_id,
+                     substr(response_id, 1, instr(response_id || ':', ':') - 1) AS run_id,
+                     max(output_tokens) AS tokens
+              FROM receipts
+              WHERE typeof(output_tokens) = 'integer' AND output_tokens BETWEEN 1 AND 10000000
+              GROUP BY provider_id, response_id
+            )
+            GROUP BY provider_id, run_id
           )
           GROUP BY run_id
         )
@@ -71,6 +78,12 @@ struct FreebuffReceiptLedger: Sendable {
     /// is left byte-for-byte unchanged.
     func extending(_ receipts: [FreebuffUsageReceipt]) throws -> [FreebuffUsageReceipt] {
         guard !receipts.isEmpty else { return receipts }
+        // A finished run is never extended, so skip the whole-ledger scan when nothing is eligible.
+        let hasInFlightRun = receipts.contains { receipt in
+            receipt.id.hasPrefix("cloud:")
+                && receipt.runStatus.map(Self.inFlightStatuses.contains) == true
+        }
+        guard hasInFlightRun else { return receipts }
         let byRun = try outputTokensByRun()
         guard !byRun.isEmpty else { return receipts }
         return receipts.map { receipt in

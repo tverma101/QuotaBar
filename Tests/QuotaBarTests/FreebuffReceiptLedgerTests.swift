@@ -167,4 +167,79 @@ final class FreebuffReceiptLedgerTests: XCTestCase {
         XCTAssertEqual(try ledger.extending(receipts), receipts,
                        "an input plus measured output that overflows leaves the receipt untouched")
     }
+
+    func testQueuedRunIsExtendedLikeARunningOne() throws {
+        let directory = temporaryDirectory()
+        defer { trash(directory) }
+        let ledger = try makeLedger(at: directory.appendingPathComponent("provider-usage.sqlite3"), rows: [
+            (id: "run-a:1", subscription: "hosted", tokens: 60),
+        ])
+        let receipts = [
+            receipt("cloud:run-a", metrics: "{\"usage\":{\"inputTokens\":0,\"outputTokens\":10}}",
+                    runStatus: "queued"),
+        ]
+        XCTAssertEqual(usage(try ledger.extending(receipts)[0])?["outputTokens"] as? Int, 60,
+                       "queued receipts are in flight too")
+    }
+
+    func testMissingReceiptsTableIsANoOp() throws {
+        let directory = temporaryDirectory()
+        defer { trash(directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let path = directory.appendingPathComponent("provider-usage.sqlite3").path
+        try NativeSQLiteAccessor().execute(path: path, sql: "CREATE TABLE other(value TEXT);")
+        let ledger = FreebuffReceiptLedger(path: path)
+        let receipts = [receipt("cloud:run-a", metrics: "{\"usage\":{\"inputTokens\":0,\"outputTokens\":10}}")]
+        XCTAssertEqual(try ledger.extending(receipts), receipts,
+                       "a fresh ledger without a receipts table has nothing to add")
+    }
+
+    func testLedgerReadFailureIsSurfaced() throws {
+        let directory = temporaryDirectory()
+        defer { trash(directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let path = directory.appendingPathComponent("provider-usage.sqlite3")
+        try Data().write(to: path)
+        let ledger = FreebuffReceiptLedger(sqlite: FailingSQLite(), path: path.path)
+        let receipts = [receipt("cloud:run-a", metrics: "{\"usage\":{\"inputTokens\":0,\"outputTokens\":10}}")]
+        XCTAssertThrowsError(try ledger.extending(receipts),
+                             "a real read failure must not be mistaken for an empty ledger")
+    }
+
+    func testSameStepUnderAnotherProviderIsNotSummed() throws {
+        let directory = temporaryDirectory()
+        defer { trash(directory) }
+        let ledger = try makeLedger(at: directory.appendingPathComponent("provider-usage.sqlite3"), rows: [
+            (id: "run-a:1", subscription: "hosted", tokens: 100),
+        ])
+        try ledger.sqlite.execute(path: ledger.path, sql: """
+            INSERT INTO receipts VALUES('other-provider', 'hosted', 'run-a:1', 'm', 1, 2, 500);
+            """)
+        let receipts = [receipt("cloud:run-a", metrics: "{\"usage\":{\"inputTokens\":0,\"outputTokens\":10}}")]
+        XCTAssertEqual(usage(try ledger.extending(receipts)[0])?["outputTokens"] as? Int, 500,
+                       "one provider's total wins; different providers are never added together")
+    }
+
+    func testOutOfRangeLedgerRowsAreIgnored() throws {
+        let directory = temporaryDirectory()
+        defer { trash(directory) }
+        let ledger = try makeLedger(at: directory.appendingPathComponent("provider-usage.sqlite3"), rows: [
+            (id: "run-a:1", subscription: "hosted", tokens: 100),
+        ])
+        try ledger.sqlite.execute(path: ledger.path,
+                                  sql: "UPDATE receipts SET output_tokens = 9223372036854775807;")
+        let receipts = [receipt("cloud:run-a", metrics: "{\"usage\":{\"inputTokens\":0,\"outputTokens\":10}}")]
+        XCTAssertEqual(try ledger.extending(receipts), receipts,
+                       "the writer accepts 1...10 million, so anything else is corrupt data")
+    }
+}
+
+private struct FailingSQLite: SQLiteAccessing {
+    func queryValue(path: String, sql: String) throws -> String? {
+        throw SQLiteError.queryFailed("disk I/O error")
+    }
+
+    func execute(path: String, sql: String) throws {
+        throw SQLiteError.queryFailed("disk I/O error")
+    }
 }

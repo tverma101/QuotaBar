@@ -168,7 +168,8 @@ printf '%s\n' '{"responseId":"response-1","model":"my-model","firstOutputMs":179
 ```
 
 `model` may be omitted when the provider did not identify it. Give each response a stable ID
-within its subscription. An identical retry is counted once. If a retry changes any usage field,
+within its subscription. For Freebuff in-flight steps, use `<hosted run id>:<step id>` so
+QuotaBar can match the step to the run the history API reports. An identical retry is counted once. If a retry changes any usage field,
 the CLI rejects that batch and preserves the earlier receipt. The receiver accepts a live pipe,
 commits complete batches as they arrive, and prints recorded and duplicate counts when stdin
 closes. On error it exits nonzero. Previous batches remain committed, so retrying a stream with

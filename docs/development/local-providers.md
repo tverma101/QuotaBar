@@ -49,16 +49,18 @@ Put persistent owner settings in `~/.config/quotabar/build.env` (or point
 `QUOTABAR_BUILD_PROFILE` at another file). `script/build_and_run.sh` sources it before its
 built-in defaults; write `: "${VAR:=value}"` assignments so a one-off environment variable
 still wins. For example, `: "${QUOTABAR_GOOGLE_PRIVATE_ACCESS:=1}"` keeps Antigravity's live
-limits in every local build. The profile is configuration, not a script: keep it to variable
-assignments. The script restores its own shell options and command after sourcing, and
-`ALLOW_PUBLIC_OVER_PRIVATE` can only come from the caller, so a profile cannot disable the
-install guard.
+limits in every local build. The profile is trusted local configuration, not a script: keep it
+to variable assignments. After sourcing, the script restores `errexit`/`nounset`/`pipefail`,
+removes functions the profile defined, and keeps `MODE` and `ALLOW_PUBLIC_OVER_PRIVATE` from the
+caller, so a profile cannot disable the install guard. It can still change `PATH`, the working
+directory, or other shell state, so do not put anything there you would not run yourself.
 
-Each staged app records its flavor in `Info.plist` (`QuotaBarGooglePrivateAccess`). Installing
-into `/Applications` refuses to replace a private owner build with a public one unless
-`ALLOW_PUBLIC_OVER_PRIVATE=1` is set. It refuses just as firmly when the installed app has no
-marker, because such a build may be private; pass the override once you have confirmed it is
-public. `run`, `build` and `verify` launch from `dist/` and never touch the installed app.
+Each staged app records its flavor in `Info.plist` (`QuotaBarGooglePrivateAccess` and
+`QuotaBarLocalProviders`). Installing into `/Applications` refuses to replace an owner build
+with a public one unless `ALLOW_PUBLIC_OVER_PRIVATE=1` is set. It refuses just as firmly when
+the installed app has no marker, because such a build may be an owner build; pass the override
+once you have confirmed it is public. `run`, `build` and `verify` launch from `dist/` and never
+touch the installed app.
 
 ## Keep Keychain Approval Across Owner Builds
 

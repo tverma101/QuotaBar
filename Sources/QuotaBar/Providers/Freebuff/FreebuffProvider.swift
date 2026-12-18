@@ -193,6 +193,9 @@ final class FreebuffProvider: ProviderRuntime {
         do {
             let scanNow = now()
             var hostedReceipts: [FreebuffUsageReceipt] = []
+            // Only receipts read fresh in this pass are eligible for extension: a cached
+            // "running" receipt may belong to a run that has since finished.
+            var receiptsAreFresh = false
             var incompleteHistory = !canFetch || auth == nil
             if auth == nil, canFetch { result.historyWarning = authError?.localizedDescription }
             if let auth {
@@ -202,6 +205,7 @@ final class FreebuffProvider: ProviderRuntime {
                 } else {
                     do {
                         hostedReceipts = try await hostedScanner.scan(auth: auth, client: usageClient, now: scanNow)
+                        receiptsAreFresh = true
                         DiagnosticGate.clearFailure("auth.freebuff.hosted-history.failure")
                     } catch FreebuffHostedReceiptStore.ReadError.changingReceipts {
                         throw FreebuffHostedReceiptStore.ReadError.changingReceipts
@@ -238,16 +242,21 @@ final class FreebuffProvider: ProviderRuntime {
             let catalog = await modelCatalog.current()
             // A running run's hosted receipt trails steps a local TPS feeder already measured.
             // Extend only runs the hosted store knows, keeping the larger count per run.
-            if let receiptLedger, !hostedReceipts.isEmpty {
-                do {
-                    let toExtend = hostedReceipts
-                    hostedReceipts = try await loadOffMainActor { try receiptLedger.extending(toExtend) }
-                    DiagnosticGate.clearFailure("auth.freebuff.receipt-ledger")
-                } catch {
-                    try ProviderCancellation.rethrowIfCancellation(error)
-                    DiagnosticGate.logOnce(for: "auth.freebuff.receipt-ledger") {
-                        AppLog.warn(LogTag.auth("freebuff"), "local step ledger could not be read; hosted receipts are unchanged")
+            if let receiptLedger {
+                if receiptsAreFresh, !hostedReceipts.isEmpty {
+                    do {
+                        let toExtend = hostedReceipts
+                        hostedReceipts = try await loadOffMainActor { try receiptLedger.extending(toExtend) }
+                        DiagnosticGate.clearFailure("auth.freebuff.receipt-ledger")
+                    } catch {
+                        try ProviderCancellation.rethrowIfCancellation(error)
+                        DiagnosticGate.logOnce(for: "auth.freebuff.receipt-ledger") {
+                            AppLog.warn(LogTag.auth("freebuff"), "local step ledger could not be read; hosted receipts are unchanged")
+                        }
                     }
+                } else {
+                    // Nothing was eligible, so a previous failure must not stay latched forever.
+                    DiagnosticGate.clearFailure("auth.freebuff.receipt-ledger")
                 }
             }
             if var scan = try await historyScanner.scan(now: scanNow, pricing: pricing(), modelCatalog: catalog,
