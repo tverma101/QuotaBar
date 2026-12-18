@@ -202,3 +202,9 @@ Private builds only, best source first: the local language server discovered by 
 Thanks to [FelixIsaac](https://github.com/FelixIsaac) for identifying the conversation-database source and contributing the original SQLite/protobuf implementation in [issue #1120](https://github.com/robinebers/openusage/issues/1120) and [pull request #1058](https://github.com/robinebers/openusage/pull/1058).
 
 > Reverse-engineered from the app and language-server binary; endpoints and storage may change without notice.
+
+## Local Account Overrides
+
+An owner build can show per-account limits by quota window under **Accounts** on the Antigravity
+card. Account limits remain available while QuotaBar refreshes conversation history.
+See [Local Provider Overrides](../development/local-providers.md) for the build setup.

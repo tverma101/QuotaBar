@@ -606,6 +606,7 @@ struct ProviderSnapshotCache {
             var initial = incoming
             initial.replacesPriorQuotaProgress = nil
             if !updateQuota {
+                initial.accountQuotas = nil
                 initial.plan = nil
                 initial.lines.removeAll { if case .progress = $0 { return true }; return false }
                 initial.warning = nil
@@ -823,6 +824,7 @@ struct ProviderSnapshotCache {
     private static func clearingQuotaState(_ snapshot: ProviderSnapshot) -> ProviderSnapshot {
         var cleared = snapshot
         cleared.plan = nil
+        cleared.accountQuotas = nil
         cleared.lines.removeAll { line in
             if case .progress = line { return true }
             return false
