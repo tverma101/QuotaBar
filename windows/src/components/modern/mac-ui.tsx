@@ -22,7 +22,7 @@ export function NavBar({
   resetLabel?: string
 }) {
   return (
-    <header className="relative flex h-11 shrink-0 items-center justify-center border-b border-hairline bg-chrome px-3">
+    <header className="relative flex h-11 shrink-0 items-center justify-center border-b border-[var(--panel-rule)] bg-chrome px-3">
       <RoundButton className="absolute left-3" label="Back" onClick={onBack}>
         <ChevronLeft className="size-[18px]" strokeWidth={2.25} />
       </RoundButton>
@@ -120,7 +120,7 @@ export function GroupCard({
   style?: CSSProperties
 }) {
   return (
-    <div className={cn("modern-group-card rounded-[14px] bg-surface", className)} style={style}>
+    <div className={cn("modern-group-card rounded-[14px] bg-card", className)} style={style}>
       {children}
     </div>
   )

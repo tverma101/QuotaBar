@@ -201,9 +201,10 @@
   --meter-warning: #ffcc00;
   --meter-critical: #ff3b30;
   --segment: #f1f1ee;
-  --segment-selected: #ffffff;
+  --segment-selected: color-mix(in srgb, var(--foreground) 9%, transparent);
   --chrome: #ffffff;
   --hairline: rgba(0, 0, 0, 0.08);
+  --panel-rule: var(--hairline);
   --control: #f1f1ee;
   --control-hover: #e8e8e4;
   --switch-on: #007aff;
@@ -258,9 +259,10 @@
   --meter-warning: #ffd60a;
   --meter-critical: #ff453a;
   --segment: #1f1f23;
-  --segment-selected: #1f2326;
+  --segment-selected: color-mix(in srgb, var(--foreground) 9%, transparent);
   --chrome: #0a0e0c;
   --hairline: rgba(255, 255, 255, 0.08);
+  --panel-rule: var(--hairline);
   --control: #1f1f23;
   --control-hover: #27272c;
   --switch-on: #0a84ff;
@@ -309,6 +311,11 @@ body,
 .app-panel-surface {
   background: var(--card);
   box-shadow: 0 10px 28px rgba(15, 23, 42, 0.16);
+}
+
+/* The Modern panel backdrop is the macOS tray, not the raised card. */
+.app-panel-surface[data-ui-layout="modern"] {
+  background: var(--background);
 }
 
 .app-panel-surface[data-ui-layout="modern"] {
