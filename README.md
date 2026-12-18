@@ -20,6 +20,13 @@ QuotaBar ships as two native desktop implementations:
 
 Both platforms track the same core usage concepts, but provider support and platform-specific shell features can differ.
 
+## Screenshots
+
+| macOS | Windows |
+| --- | --- |
+| ![QuotaBar dashboard on macOS](docs/windows-port/reference/macos/dashboard-light-default@1x.png) | ![QuotaBar dashboard on Windows](docs/windows-port/reference/windows/dashboard-modern.png) |
+| ![QuotaBar customize on macOS](docs/windows-port/reference/macos/customize-light-default@2x.png) | ![QuotaBar customize on Windows](docs/windows-port/reference/windows/customize-modern.png) |
+
 ## Download and Set Up
 
 **Windows 11 x64.** Run the setup program, open **QuotaBar** from Start, then click the gauge in the taskbar notification area. Check the hidden icons if needed. The installer has no Windows publisher signature, so Windows may show a SmartScreen warning. [Download v0.7.10-beta.6](https://github.com/tverma101/QuotaBar/releases/download/v0.7.10-beta.6/QuotaBar_0.7.10-beta.6_x64-setup.exe) · [Release notes and checksum](https://github.com/tverma101/QuotaBar/releases/tag/v0.7.10-beta.6)
