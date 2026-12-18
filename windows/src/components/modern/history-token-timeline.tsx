@@ -239,7 +239,7 @@ export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day
                 className={cn(
                   "flex-1 rounded-full px-2 py-[5px] text-[13px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   selected
-                    ? "bg-segment-selected font-semibold text-foreground shadow-[0_1px_3px_rgba(0,0,0,0.18)]"
+                    ? "bg-segment-selected font-semibold text-foreground ring-1 ring-hairline shadow-[0_1px_3px_rgba(0,0,0,0.18)]"
                     : "font-medium text-muted-foreground hover:text-foreground",
                 )}
                 onClick={() => changeRange(choice)}

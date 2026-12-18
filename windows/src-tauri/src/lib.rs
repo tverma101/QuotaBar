@@ -13,7 +13,6 @@ use quotabar_core::{plugin_engine, provider_accounts};
 use panel_windows as panel;
 #[cfg(target_os = "windows")]
 mod notification_windows;
-#[cfg(any(target_os = "windows", test))]
 mod popover_geometry;
 mod codex_registration;
 mod codex_auto_reset;
@@ -407,13 +406,19 @@ fn resize_panel(app_handle: tauri::AppHandle, height: f64) -> Option<f64> {
             .flatten()
             .map(|m| (f64::from(m.work_area().size.height) / scale * 0.76).floor())
             .unwrap_or(720.0);
-        let size = tauri::LogicalSize::new(400.0, height.round().clamp(300.0, max.max(300.0)));
+        // Same fixed width and minimum height as the Windows popover, so every
+        // development shell lays out the panel exactly like the shipped app.
+        let min_height = popover_geometry::MINIMUM_HEIGHT;
+        let size = tauri::LogicalSize::new(
+            popover_geometry::PANEL_WIDTH,
+            height.round().clamp(min_height, max.max(min_height)),
+        );
         if window.inner_size().ok() != Some(size.to_physical::<u32>(scale)) {
             if let Err(error) = window.set_size(size) {
                 log::warn!("Cannot size the QuotaBar window: {error}");
             }
         }
-        Some(max.max(300.0))
+        Some(max.max(min_height))
     }
 }
 

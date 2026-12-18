@@ -55,7 +55,7 @@ export function ModernFooter({
 
   return (
     <>
-      <footer className="flex h-[52px] shrink-0 items-center justify-between gap-3 border-t border-hairline bg-chrome pl-[14px] pr-[12px]">
+      <footer className="flex h-[52px] shrink-0 items-center justify-between gap-3 border-t border-[var(--panel-rule)] bg-chrome pl-[14px] pr-[12px]">
         <div className="flex min-w-0 flex-col items-start text-[12px] leading-[1.3] text-foreground/80">
           <UpdateStatusLabel
             version={version}
