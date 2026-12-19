@@ -4,13 +4,13 @@ Star your most important metrics straight into the menu bar strip.
 
 ## Right-clicking the icon
 
-Right-click (or control-click) QuotaBar and choose **Menu Bar Metrics**. You can also open it from the top of **Customize** or from **Settings**. QuotaBar uses one status item for all providers and accounts.
+Right-click (or control-click) QuotaBar and choose **Menu Bar Metrics**, or open it from **Settings**. QuotaBar uses one status item for all providers and accounts.
 
 - Use **Show Usage in Menu Bar** to switch between the usage strip and the QuotaBar icon.
-- Use the switch next to **Freebuff**, **Codex**, or another provider or account to show or hide its metrics. Use **Stars** beside that switch to select the metrics. The row shows the current values or explains why they’re hidden.
+- **Show in Menu Bar** lists enabled providers and accounts. Toggle each switch to show or hide its metrics in the strip. Click a provider row to open it in **Customize**, where you choose and star its metrics.
 - **Hide All Codex Accounts** hides the entire Codex family. Switching it off restores each account’s saved visibility choice.
 
-These controls preserve dashboard layout and provider enablement. A provider or account that is off on the dashboard still has its menu bar preferences listed here.
+Turned-off providers stay hidden here until enabled in **Customize**. Your saved menu bar choices and stars are preserved while a provider is off.
 
 ## Usage History
 
@@ -52,7 +52,7 @@ Settings → Menu Bar Metrics → Icon Style:
 
 - **Text** — provider icon plus values. One starred metric renders as a single number; two from the same provider stack as two tight lines, read positionally (`87%` over `32%`) with no label words, so the strip stays as narrow as a percentage-only reading. Multiple Codex accounts share one Codex mark, followed by each account's pinned usage values in order. The mark is kept small so it identifies the provider without eating menu-bar width.
 - **Bars** — a compact glyph containing the first four starred metrics that have a limit (metrics without limits only appear in Text style).
-- In **Customize → Menu Bar**, **Show Starred Metrics** controls whether a provider’s stars appear in Text or Bars style. Codex has a switch for the selected account and **Hide All Codex Accounts** for the entire family. The family switch takes precedence and preserves each account’s stars and visibility choice. The first visible Codex account supplies the shared icon. Opening the panel refreshes every enabled provider.
+- In **Customize → Menu Bar**, **Show Starred Metrics** controls whether a provider’s stars appear in Text or Bars style. Codex accounts each have their own switch; **Hide All Codex Accounts** lives once in **Settings → Menu Bar Metrics**. The family switch takes precedence and preserves each account’s stars and visibility choice. The first visible Codex account supplies the shared icon. Opening the panel refreshes every enabled provider.
 
 ## Hiding usage while screen sharing
 

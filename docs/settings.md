@@ -25,7 +25,7 @@ Open Settings with the gear in the top bar, with **⌘,** while the popover is s
 
 ## Menu Bar Metrics
 
-Open this page from Settings, Customize, or QuotaBar’s right-click menu. Every provider and account has a visibility switch. The **Stars** button opens its menu bar metric choices.
+Open this page from **Settings** or QuotaBar’s right-click menu. Enabled providers and accounts appear here with a menu bar visibility switch. Click a provider row to open it in **Customize**, where you star and organize its metrics.
 
 | Setting | Options | What it does |
 |---|---|---|
