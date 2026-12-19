@@ -32,14 +32,16 @@ describe("summarizeUsageHistory", () => {
       row("unknown", 999, 999),
     ], now)
 
-    expect(summary.today).toEqual({ cost: 4, tokens: 450, costKnown: true, costIncomplete: true })
-    expect(summary.days7).toEqual({ cost: 7, tokens: 750, costKnown: true, costIncomplete: true })
-    expect(summary.days30).toEqual({ cost: 7.8, tokens: 830, costKnown: true, costIncomplete: true })
+    expect(summary.today).toEqual({ cost: 4, tokens: 450, costKnown: true, costIncomplete: true, hasEstimatedCost: true, tokenCountSaturated: false })
+    expect(summary.days7).toEqual({ cost: 7, tokens: 750, costKnown: true, costIncomplete: true, hasEstimatedCost: true, tokenCountSaturated: false })
+    expect(summary.days30).toEqual({ cost: 7.8, tokens: 830, costKnown: true, costIncomplete: true, hasEstimatedCost: true, tokenCountSaturated: false })
     expect(summary.lifetime).toEqual({
       cost: 8,
       tokens: 850,
       costKnown: true,
       costIncomplete: true,
+      hasEstimatedCost: true,
+      tokenCountSaturated: false,
       sinceDayKey: "2026-10-26",
     })
     expect(summary.daily).toHaveLength(30)
@@ -59,14 +61,33 @@ describe("summarizeUsageHistory", () => {
       tokens: 0,
       costKnown: false,
       costIncomplete: false,
+      hasEstimatedCost: false,
+      tokenCountSaturated: false,
       sinceDayKey: null,
     })
     expect(summary.providers).toEqual([])
   })
 
+  it("preserves recorded zero and propagates token saturation without labelling billing an estimate", () => {
+    const summary = summarizeUsageHistory([
+      { ...row("2026-11-25", 400, 0), source: "cursor_billing", tokenCountSaturated: true },
+      row("2026-11-24", 100, 0.5),
+    ], now)
+    expect(summary.today).toMatchObject({ costKnown: true, cost: 0, costIncomplete: false, tokenCountSaturated: true, hasEstimatedCost: false })
+    expect(summary.days7).toMatchObject({ tokenCountSaturated: true, hasEstimatedCost: true })
+    expect(summary.providers[0]?.today.tokenCountSaturated).toBe(true)
+  })
+
+  it("does not imply a provider invoice is partial when only the token count is clipped", () => {
+    const summary = summarizeUsageHistory([
+      { ...row("2026-11-25", 2_147_483_647, 2.5), source: "cursor_billing", tokenCountSaturated: true },
+    ], now)
+    expect(summary.today).toMatchObject({ cost: 2.5, costIncomplete: false, tokenCountSaturated: true })
+  })
+
   it("marks cost unknown (not $0) when no row records cost", () => {
     const summary = summarizeUsageHistory([row("2026-11-25", 400, null)], now)
-    expect(summary.today).toEqual({ cost: 0, tokens: 400, costKnown: false, costIncomplete: true })
+    expect(summary.today).toEqual({ cost: 0, tokens: 400, costKnown: false, costIncomplete: true, hasEstimatedCost: false, tokenCountSaturated: false })
     expect(summary.providers[0]?.costKnown).toBe(false)
     expect(summary.providers[0]?.costIncomplete).toBe(true)
     expect(summary.providers[0]?.today.costKnown).toBe(false)

@@ -23,6 +23,19 @@ final class HistoryTokenTimelineTests: XCTestCase {
         )
     }
 
+    func testAccessibleSelectionStartsAtLatestBucketAndClamps() throws {
+        let timeline = HistoryTokenTimeline(series: [
+            series("codex", "Codex", days: [(0, 100), (-1, 50)])
+        ], through: now, range: .month, calendar: calendar)
+        let latest = try XCTUnwrap(timeline.buckets.last)
+        let oldest = try XCTUnwrap(timeline.buckets.first)
+        XCTAssertEqual(timeline.selectionBucketID(from: nil, direction: -1), latest.id)
+        XCTAssertEqual(timeline.selectionBucketID(from: nil, direction: 1), latest.id)
+        XCTAssertEqual(timeline.selectionBucketID(from: latest.id, direction: -1), timeline.buckets.dropLast().last?.id)
+        XCTAssertEqual(timeline.selectionBucketID(from: oldest.id, direction: -1), oldest.id)
+        XCTAssertEqual(timeline.selectionBucketID(from: latest.id, direction: 1), latest.id)
+    }
+
     func testRangeProjectionRanksByTokensAndSumsToCenter() {
         let timeline = HistoryTokenTimeline(series: [
             series("codex", "Codex", days: [(0, 100), (-1, 50)]),

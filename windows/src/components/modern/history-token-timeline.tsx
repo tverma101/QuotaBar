@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react"
-import { Check, ChevronDown, Info } from "lucide-react"
+import { useEffect, useId, useMemo, useRef, useState } from "react"
+import { Check, ChevronDown, Info, RotateCw } from "lucide-react"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { GroupCard } from "@/components/modern/mac-ui"
 import { ShareBar } from "@/components/modern/share-bar"
@@ -59,7 +59,7 @@ function tokensText(span: TimelineSpan): string {
 
 function costText(span: TimelineSpan): string | null {
   if (span.costUsd == null) return null
-  return `${span.costIsLowerBound ? "≥" : ""}${formatCompactMoney(span.costUsd)} Est.`
+  return `${span.costIsLowerBound ? "≥" : ""}${formatCompactMoney(span.costUsd)}${span.hasEstimatedCost ? " Est." : ""}`
 }
 
 function parseDayKey(key: string): Date {
@@ -67,7 +67,17 @@ function parseDayKey(key: string): Date {
   return new Date(y, m - 1, d)
 }
 
-export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day: number }) {
+export function HistoryTokenTimeline({
+  rows,
+  day,
+  onRefresh,
+  refreshing = false,
+}: {
+  rows: UsageDailyRow[]
+  day: number
+  onRefresh?: () => void
+  refreshing?: boolean
+}) {
   const [metric, setMetric] = useState<TokenTimelineMetric>("tokens")
   const [metricMenuOpen, setMetricMenuOpen] = useState(false)
   const [range, setRange] = useState<TokenTimelineRange>("All Time")
@@ -77,6 +87,8 @@ export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day
   const [hoverKey, setHoverKey] = useState<string | null>(null)
   const [focusKey, setFocusKey] = useState<string | null>(null)
   const columnRefs = useRef<(HTMLButtonElement | null)[]>([])
+  const chartScrollRef = useRef<HTMLDivElement>(null)
+  const scrollHintID = useId()
 
   const clearSelection = () => {
     setPinnedKey(null)
@@ -91,6 +103,7 @@ export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day
   }, [rows, day, range, metric])
 
   const timeline = useMemo(() => buildTokenTimeline(rows, new Date(day), range), [rows, day, range])
+  const needsChartScroll = timeline.buckets.length > 90
   const last = Math.max(0, timeline.buckets.length - 1)
   const indexForKey = (key: string | null): number | null => {
     if (key == null) return null
@@ -115,7 +128,7 @@ export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day
       ? [...bucket.values.values()].reduce((a, b) => a + b, 0)
       : [...bucket.costValues.values()].reduce((a, b) => a + b, 0)
   const max = useMemo(
-    () => timeline.buckets.reduce((peak, bucket) => Math.max(peak, bucketMetricTotal(bucket)), 1),
+    () => timeline.buckets.reduce((peak, bucket) => Math.max(peak, bucketMetricTotal(bucket)), 0) || 1,
     // bucketMetricTotal depends on metric and timeline only.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [timeline, metric],
@@ -138,7 +151,14 @@ export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day
   const empty =
     metric === "tokens"
       ? !timeline.providers.some((provider) => provider.tokens > 0)
-      : !timeline.providers.some((provider) => (provider.costUsd ?? 0) > 0)
+      : timeline.costUsd == null
+
+  // When a long chart becomes visible, show the most recent activity. All earlier columns
+  // remain reachable through horizontal scrolling or Left/Home on the chart buttons.
+  useEffect(() => {
+    const chart = chartScrollRef.current
+    if (!empty && needsChartScroll && chart) chart.scrollLeft = chart.scrollWidth
+  }, [empty, needsChartScroll, range, timeline.buckets.length])
 
   const changeRange = (next: TokenTimelineRange) => {
     setRange(next)
@@ -220,12 +240,27 @@ export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day
             {info}
           </TooltipContent>
         </Tooltip>
+        {onRefresh ? (
+          <button
+            type="button"
+            onClick={onRefresh}
+            aria-disabled={refreshing}
+            aria-label={refreshing ? "Refreshing history" : "Refresh History"}
+            className="ml-auto flex size-6 items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-control-hover hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring aria-disabled:opacity-60"
+          >
+            <RotateCw className={cn("size-3.5", refreshing && "animate-spin")} strokeWidth={2} aria-hidden />
+          </button>
+        ) : null}
       </header>
       <GroupCard className="px-[14px] py-[12px]">
         {!empty ? (
           <p className="mb-[10px] flex items-baseline gap-2 leading-tight">
             <span className="text-[28px] font-light tabular-nums">{figureMain}</span>
-            {metric === "tokens" ? <span className="text-[13px] text-muted-foreground">tokens</span> : null}
+            {metric === "tokens" ? (
+              <span className="text-[13px] text-muted-foreground">tokens</span>
+            ) : span.costUsd != null && span.hasEstimatedCost ? (
+              <span className="text-[13px] text-muted-foreground">Est.</span>
+            ) : null}
           </p>
         ) : null}
         <div className="mb-3 flex rounded-full bg-segment p-[3px]" role="group" aria-label="Period">
@@ -253,10 +288,13 @@ export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day
           <p className="py-6 text-center text-[13px] text-muted-foreground">{TOKEN_TIMELINE_METRIC_EMPTY[metric]}</p>
         ) : (
           <>
+            {needsChartScroll && <p id={scrollHintID} className="mb-1 text-[11px] text-muted-foreground">Scroll horizontally to see older periods.</p>}
             <div
+              ref={chartScrollRef}
               role="group"
+              aria-describedby={needsChartScroll ? scrollHintID : undefined}
               aria-label={metric === "tokens" ? (timeline.weekly ? "Weekly token activity" : "Daily token activity") : timeline.weekly ? "Weekly cost activity" : "Daily cost activity"}
-              className="flex h-[96px] gap-[2px]"
+              className={cn("flex h-[96px] gap-[2px]", needsChartScroll && "box-content overflow-x-auto pb-1")}
             >
               {timeline.buckets.map((bucket, index) => {
                 const total = bucketMetricTotal(bucket)
@@ -283,6 +321,7 @@ export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day
                     className={cn(
                       "flex h-full min-w-0 flex-1 items-end rounded-[3px] outline-none transition-opacity focus-visible:ring-2 focus-visible:ring-ring",
                       hoverIndex === index && "bg-foreground/[0.08]",
+                      needsChartScroll && "min-w-[4px] shrink-0",
                     )}
                     style={{ opacity: active == null || active === index ? 1 : 0.35 }}
                     onMouseEnter={() => setHoverKey(bucketKey)}

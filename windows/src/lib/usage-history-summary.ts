@@ -1,4 +1,5 @@
-import type { UsageDailyRow } from "@/lib/usage-daily"
+import { isSaturatedTokenCount } from "@/lib/history-token-timeline"
+import { isEstimatedUsageCost, type UsageDailyRow } from "@/lib/usage-daily"
 
 /** Totals behind the Modern "Usage History" screen, built from the local daily usage rows. */
 export type UsagePeriodTotal = {
@@ -6,7 +7,9 @@ export type UsagePeriodTotal = {
   tokens: number
   /** Any included row recorded a cost; without one the cost total is unknown, not $0. */
   costKnown: boolean
-  /** Some included usage has no recorded cost (or a saturated count), so cost is a lower bound. */
+  hasEstimatedCost: boolean
+  tokenCountSaturated: boolean
+  /** Some usage is unpriced or has a clipped token-based estimate, so cost is a lower bound. */
   costIncomplete: boolean
 }
 
@@ -33,14 +36,20 @@ function daysBack(now: Date, days: number): string {
 
 function add(total: UsagePeriodTotal, row: UsageDailyRow) {
   const knownCost = row.costUsd != null && Number.isFinite(row.costUsd) ? row.costUsd : null
-  const tokens = row.totalTokens ?? 0
+  const tokens = row.totalTokens != null && Number.isFinite(row.totalTokens) && row.totalTokens > 0 ? row.totalTokens : 0
   total.cost += knownCost ?? 0
   total.tokens += tokens
-  if (knownCost != null) total.costKnown = true
-  if ((tokens > 0 && knownCost == null) || row.tokenCountSaturated === true) total.costIncomplete = true
+  const rowSaturated = row.tokenCountSaturated === true || isSaturatedTokenCount(tokens)
+  total.tokenCountSaturated ||= rowSaturated || total.tokens >= Number.MAX_SAFE_INTEGER
+  if (knownCost != null) {
+    total.costKnown = true
+    total.hasEstimatedCost ||= isEstimatedUsageCost(row)
+  }
+  // Provider-recorded billing does not depend on the locally clipped token count.
+  if ((tokens > 0 && knownCost == null) || (rowSaturated && isEstimatedUsageCost(row))) total.costIncomplete = true
 }
 
-const empty = (): UsagePeriodTotal => ({ cost: 0, tokens: 0, costKnown: false, costIncomplete: false })
+const empty = (): UsagePeriodTotal => ({ cost: 0, tokens: 0, costKnown: false, costIncomplete: false, hasEstimatedCost: false, tokenCountSaturated: false })
 
 export function summarizeUsageHistory(rows: UsageDailyRow[], now: Date = new Date()): UsageHistorySummary {
   const todayKey = dayKey(now)
