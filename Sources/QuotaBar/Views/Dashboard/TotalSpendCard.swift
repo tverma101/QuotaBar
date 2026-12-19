@@ -39,8 +39,17 @@ struct TotalSpendCard: View {
         layout.spendCapableProviders + dormantProviders
     }
 
+    /// Turned-off providers still counted from their saved history. Disabling a provider stops its
+    /// refreshes and hides its menu bar metrics, so its recorded spend stays in the total while
+    /// `showsDisabledProviderUsage` is on (the default). Removed providers' retained history keeps
+    /// its own per-provider include/exclude and is always counted here when included.
     private var dormantProviders: [Provider] {
-        layout.dormantSpendCapableProviders + dataStore.includedRetainedHistory.map(\.provider)
+        ProviderUsageVisibility.dormantSpendProviders(
+            turnedOff: layout.dormantSpendCapableProviders,
+            retained: dataStore.includedRetainedHistory.map(\.provider),
+            showsDisabledProviderUsage: layout.showsDisabledProviderUsage,
+            hasSavedHistory: { ProviderUsageVisibility.hasSavedDailyUsage(dataStore.snapshots[$0]?.usageHistory) }
+        )
     }
 
     private var total: TotalSpend { total(for: period) }
@@ -114,12 +123,16 @@ struct TotalSpendCard: View {
         // Account-scoped cards (“Codex — alice@example.com”) stay nameable only as their family
         // while account names are blurred, matching everywhere else the names render.
         var seen = Set<String>()
+        let turnedOffIDs = Set(layout.dormantSpendCapableProviders.map(\.id))
         let names = providers.map { candidate -> String in
-            guard AccountNamePrivacySetting.isBlurEnabled(),
-                  let split = AccountNameText.splitAccountSuffix(candidate.displayName) else {
-                return candidate.displayName
+            let name: String
+            if AccountNamePrivacySetting.isBlurEnabled(),
+               let split = AccountNameText.splitAccountSuffix(candidate.displayName) {
+                name = split.family
+            } else {
+                name = candidate.displayName
             }
-            return split.family
+            return turnedOffIDs.contains(candidate.id) ? "\(name) (off)" : name
         }.filter { seen.insert($0).inserted }
         let coverageNote: String
         switch metric {

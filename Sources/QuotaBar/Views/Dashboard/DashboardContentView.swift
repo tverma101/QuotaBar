@@ -22,7 +22,7 @@ struct DashboardContentView: View {
     @AppStorage(TotalSpendSetting.key) private var showTotalSpend = true
 
     var body: some View {
-        let groups = layout.displayGroups
+        let groups = displayedGroups
         PopoverScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 // The one-time first-run hint sits above the provider sections (and above the
@@ -52,9 +52,34 @@ struct DashboardContentView: View {
         .modifier(DashboardScrollBehavior(activity: scrollActivity, onScrollingChanged: onScrollingChanged))
     }
 
+    /// Dashboard provider groups: every enabled provider, plus turned-off providers that still have a
+    /// last-known snapshot while `showsDisabledProviderUsage` is on. A provider that never refreshed is
+    /// left out even though it has placed metrics, so the dashboard doesn't fill with empty cards.
+    private var displayedGroups: [ProviderGroup] {
+        ProviderUsageVisibility.dashboardGroups(
+            layout.displayGroups,
+            showsDisabledProviderUsage: layout.showsDisabledProviderUsage,
+            isProviderEnabled: layout.isProviderEnabled,
+            hasSnapshot: { container.dataStore.snapshots[$0] != nil }
+        )
+    }
+
+    /// The Total Spend card needs a provider to aggregate: an enabled spend-capable provider, or a
+    /// dormant/removed one that actually has saved history (so the card never appears empty).
+    private var showsTotalSpendCard: Bool {
+        guard showTotalSpend else { return false }
+        if layout.hasSpendCapableProvider { return true }
+        return !ProviderUsageVisibility.dormantSpendProviders(
+            turnedOff: layout.dormantSpendCapableProviders,
+            retained: container.dataStore.includedRetainedHistory.map(\.provider),
+            showsDisabledProviderUsage: layout.showsDisabledProviderUsage,
+            hasSavedHistory: { ProviderUsageVisibility.hasSavedDailyUsage(container.dataStore.snapshots[$0]?.usageHistory) }
+        ).isEmpty
+    }
+
     @ViewBuilder
     private func widgetContent(groups: [ProviderGroup]) -> some View {
-        if showTotalSpend, layout.hasSpendCapableProvider || !container.dataStore.includedRetainedHistory.isEmpty {
+        if showsTotalSpendCard {
             TotalSpendCard()
                 .padding(.bottom, density.sectionSpacing)
         }
