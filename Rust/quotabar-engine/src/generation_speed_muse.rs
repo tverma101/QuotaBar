@@ -393,6 +393,17 @@ mod tests {
             reading.points[0][0], native_finished,
             "native history outside the week bucket must survive, not be replaced by T3 roots"
         );
+
+        // Configured extras merge into that native history instead of replacing it too.
+        let extra = home.path().join(".aaa-extra");
+        write(
+            &home.path().join(".quotabar/muse-history.json"),
+            &[json!({"version": 1, "directories": [extra]})],
+        );
+        write(&extra.join("session.jsonl"), &[row("extra", now_ms - 2_000, 1_000, 30)]);
+        let reading = scan(home.path(), &|_: &str| None, window, &cancel, false).unwrap();
+        assert_eq!(reading.today.tokens, 30.0, "only the extra's today response is counted");
+        assert!(reading.points.iter().any(|point| point[0] == native_finished));
     }
 }
 
