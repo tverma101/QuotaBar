@@ -46,11 +46,11 @@ Open the **Speed** tab (or press **⌘3**) for measured output speed. Use the re
 **Unattributed**. [Custom providers](cli.md#custom-provider-usage-on-macos) can bundle several
 subscriptions into one row and receive timing records from a coding agent or proxy.
 
-Choose **Today**, **Yesterday**, or **7 Days** by clicking a period or pressing, sliding, and
-releasing. The same gesture works on the dashboard’s spend periods. To customize a spend
-period, hold that segment in place or choose **Edit Period** from its context menu. Pick a
-preset or enter a custom number of days. The setting also applies to the corresponding period
-on provider spend rows.
+Choose a period by clicking a segment or pressing, sliding, and releasing. Hold a segment in
+place or choose **Edit Period** from its context menu to customize it: pick a preset or enter a
+custom number of days (Token Speed keeps up to 90). The same gesture works on the dashboard’s
+spend periods, where the setting also applies to the corresponding period on provider spend
+rows.
 
 Rates divide recorded output tokens by the sum of their measured response time. A dash means
 there is no usable measurement for that period. **Partial** means some local timing history
@@ -64,7 +64,6 @@ could not be read.
 | Freebuff | Start through finish of each auto-run manager call, including reading its prompt | The call’s model, named from the saved Freebuff model list |
 | Muse Code | Recorded model-call duration | The model named in the native completion |
 | OpenCode | First token through end of the stream, counting reasoning tokens | The call’s model ID |
-| Pi | Request start through the finished reply | The reply’s model |
 | ZCode | First token through completion | The usage row’s model ID |
 
 Freebuff Desktop records timing for auto-run manager calls. Chat turns supply token counts without timing. Because each manager call’s time includes reading its

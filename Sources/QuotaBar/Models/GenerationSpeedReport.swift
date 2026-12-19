@@ -298,14 +298,15 @@ struct GenerationSpeedReport: Sendable, Decodable {
         return standard + custom
     }
 
-    /// Standard source keys to scan for the enabled providers (and Pi only when its local directory exists).
+    /// Standard source keys to scan for the enabled providers. Standalone tools with no provider
+    /// card (Pi) scan only when their own key is explicitly enabled and their data exists.
     static func enabledSourceKeys(for enabledProviderIDs: Set<String>, includePi: Bool) -> [String] {
         let enabledFamilies = Set(enabledProviderIDs.map(ProviderAccountID.family(of:)))
         return GenerationSpeedSource.allCases.compactMap { source in
             if let providerID = source.dashboardProviderID {
                 return enabledFamilies.contains(providerID) ? source.scanKey : nil
             }
-            return includePi ? source.scanKey : nil
+            return includePi && enabledFamilies.contains("pi") ? source.scanKey : nil
         }
     }
 
@@ -334,6 +335,8 @@ struct GenerationSpeedReport: Sendable, Decodable {
                 return (rank, Section(id: .standard(source), title: source.rawValue, reading: reading))
             }
             guard let reading else { return nil }
+            // A standalone tool has no provider card, so it stays hidden until explicitly enabled.
+            guard enabledFamilies.contains("pi") else { return nil }
             let hasSamples = selection.map { $0.hasSamples(in: reading) } ?? (reading.week.samples > 0)
             guard hasSamples || reading.issue == .unavailable else { return nil }
             let rank = familyOrder.count + (GenerationSpeedSource.allCases.firstIndex(of: source) ?? 0)

@@ -117,11 +117,20 @@ final class GenerationSpeedStoreTests: XCTestCase {
         )
         XCTAssertEqual(visible.map(\.title), ["Freebuff", "Codex", "Claude"])
 
-        // Standalone Pi stays hidden when empty, and appears once it has timed responses.
+        // Standalone Pi has no provider card: it stays hidden unless explicitly enabled, even
+        // with timed responses, and appears once its own key is enabled.
         report.pi.today = GenerationSpeedTotals(tokens: 50, seconds: 1, samples: 1)
-        let withPi = GenerationSpeedReport.visibleSections(
+        let withoutPi = GenerationSpeedReport.visibleSections(
             for: report,
             enabledProviderIDs: ["codex@work"],
+            orderedProviderIDs: ["codex@work"],
+            selection: .init(preset: .today)
+        )
+        XCTAssertEqual(withoutPi.map(\.title), ["Codex"])
+
+        let withPi = GenerationSpeedReport.visibleSections(
+            for: report,
+            enabledProviderIDs: ["codex@work", "pi"],
             orderedProviderIDs: ["codex@work"],
             selection: .init(preset: .today)
         )
@@ -129,9 +138,13 @@ final class GenerationSpeedStoreTests: XCTestCase {
 
         let enabledKeys = GenerationSpeedReport.enabledSourceKeys(
             for: ["codex@work", "zai", "cursor"],
-            includePi: false
+            includePi: true
         )
         XCTAssertEqual(enabledKeys, ["codex", "zcode"])
+        XCTAssertEqual(
+            GenerationSpeedReport.enabledSourceKeys(for: ["pi"], includePi: true),
+            ["pi"]
+        )
     }
 
     func testStoreRescansWhenNewSourceIsEnabledButNotWhenSourceIsRemoved() async {
