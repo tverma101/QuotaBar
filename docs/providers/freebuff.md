@@ -13,8 +13,10 @@ Desktop token counts come from local assistant-message metrics and separate miss
 receipts. QuotaBar reads only the usage fields. It opens the project databases read-only using
 the in-process Rust SQLite reader. After a database write, a small fingerprint computed inside
 SQLite verifies whether the usage rows changed: unchanged rows reuse the derived turns without
-rereading the whole history, and changed usage is reread and rebuilds the totals. One local row
-whose stored usage cannot be read is skipped and logged; the rest of the history still counts.
+rereading the whole history, and changed usage is reread and rebuilds the totals. A local or
+hosted row whose stored usage JSON reaches the Swift fold and cannot be parsed is skipped and
+logged; SQLite filters malformed manager receipts before that step. The rest of the history still
+counts, and a present count that is not a valid number still fails the scan.
 
 Previously saved hosted receipts are used when they match the existing local Freebuff CLI
 login. QuotaBar checks that match locally. A missing login or incomplete receipt leaves the

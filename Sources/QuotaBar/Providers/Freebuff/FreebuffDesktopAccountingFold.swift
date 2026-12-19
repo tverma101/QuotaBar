@@ -46,9 +46,14 @@ extension FreebuffDesktopUsageScanner {
         parseMetrics: @Sendable (String) -> [String: Any]?, now: Date, calendar: Calendar,
         pricing: ModelPricing, modelIdentity: inout FreebuffModelIdentity
     ) throws -> (Scan, Date?) {
-        let hosted = hostedReceipts.compactMap { Self.deriveTurn($0.scannerRow, parseMetrics: parseMetrics) }
+        var hostedUnreadableRows = 0
+        let hosted = hostedReceipts.compactMap { receipt -> DerivedTurn? in
+            if let turn = Self.deriveTurn(receipt.scannerRow, parseMetrics: parseMetrics) { return turn }
+            hostedUnreadableRows += 1
+            return nil
+        }
         let turnsByDatabase = [hosted] + records.map(\.rows)
-        let unreadableRows = records.reduce(0) { $0 + $1.unreadableRows }
+        let unreadableRows = records.reduce(0) { $0 + $1.unreadableRows } + hostedUnreadableRows
         var accumulator = DailyUsageAccumulator()
         var partialDays: Set<String> = []
         var unexplainedPartialDays: Set<String> = []
@@ -128,7 +133,7 @@ extension FreebuffDesktopUsageScanner {
             DiagnosticGate.logOnce(for: "auth.freebuff.history.unreadable-rows") {
                 AppLog.warn(
                     LogTag.auth("freebuff"),
-                    "\(unreadableRows) local history row(s) had no identifier, timestamp, or readable metrics and were skipped"
+                    "\(unreadableRows) history row(s) had no identifier, timestamp, or readable metrics and were skipped"
                 )
             }
         }
