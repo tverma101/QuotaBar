@@ -2554,6 +2554,42 @@ final class WidgetDataStoreTests: XCTestCase {
         XCTAssertFalse(reloaded.alwaysShowPacing)
     }
 
+    func testDisplayMapKeepsATurnedOffProvidersLastKnownRows() async {
+        let provider = Provider(id: "test", displayName: "Test", icon: .providerMark("codex"))
+        let descriptor = WidgetDescriptor(
+            id: "test.session", providerID: provider.id, metricLabel: "Session",
+            sample: WidgetData(title: "Session", icon: provider.icon, kind: .percent, used: 0, limit: 100)
+        )
+        let runtime = TestProviderRuntime(
+            provider: provider,
+            descriptors: [descriptor],
+            snapshot: ProviderSnapshot.make(
+                provider: provider, plan: nil,
+                lines: [.progress(label: "Session", used: 25, limit: 100, format: .percent)],
+                refreshedAt: Date()
+            )
+        )
+        let registry = WidgetRegistry(providers: [provider], descriptors: [descriptor])
+        var enabled = true
+        let store = WidgetDataStore(
+            registry: registry, providers: [runtime],
+            defaults: makeUserDefaults("display-map-disabled"),
+            isProviderEnabled: { _ in enabled },
+            orderedDescriptors: { enabled ? [descriptor] : [] },
+            placedDescriptors: { [descriptor] }
+        )
+
+        await store.refreshAll()
+        XCTAssertNotNil(store.widgetDataByDescriptorID[descriptor.id])
+
+        enabled = false
+        store.providerEnablementDidChange(changedProviderIDs: [provider.id])
+        XCTAssertNotNil(
+            store.widgetDataByDescriptorID[descriptor.id],
+            "the dashboard can still render a turned-off provider's last-known rows"
+        )
+    }
+
     private func makeUserDefaults(_ name: String) -> UserDefaults {
         let suiteName = "OpenUsageTests.\(name).\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!

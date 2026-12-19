@@ -159,6 +159,8 @@ final class AppContainer {
             providers: providers,
             isProviderEnabled: { [enablement] in enablement.isEnabled($0) },
             orderedDescriptors: { [layout] in layout.visiblePlaced.compactMap { layout.descriptor(for: $0) } },
+            placedDescriptors: { [layout] in layout.placed.compactMap { layout.descriptor(for: $0) } },
+            showsDisabledProviderUsage: { [layout] in layout.showsDisabledProviderUsage },
             pinnedMetricIDs: { [layout] in layout.pinnedMetricIDs },
             hiddenMenuBarProviderIDs: { [layout] in layout.effectiveHiddenMenuBarProviderIDs },
             notificationSettings: { notificationSettings },

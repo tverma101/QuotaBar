@@ -72,27 +72,36 @@ extension LayoutStore {
     /// Enabled (and provider-enabled) widgets grouped by provider, in the user's provider order, each
     /// provider's metrics kept in the provider's custom metric order. Drives the grouped dashboard list; providers with
     /// no visible metric are dropped so the dashboard only shows groups that have something to show.
+    ///
+    /// With `showsDisabledProviderUsage` on (the default) a turned-off provider keeps its group too, so
+    /// its last-known rows stay readable. It is still excluded from refresh, the menu bar, and
+    /// notifications, which read the enablement-filtered collections (`visiblePlaced`, `pinnedGroups`).
+    /// The dashboard drops turned-off groups that never refreshed; every registered provider has placed
+    /// metrics, so without that check the list would fill with empty cards.
     var displayGroups: [ProviderGroup] {
         derived(\.displayGroups) {
-            // Group once up front instead of filtering `visiblePlaced` per provider — one pass over
-            // the placed widgets rather than one scan per provider in the ordered set.
-            let placedByProvider = Dictionary(grouping: visiblePlaced, by: providerID(of:))
-            return orderedProviders().compactMap { provider in
-                let widgetsByDescriptor = Dictionary(
-                    (placedByProvider[provider.id] ?? []).map { ($0.descriptorID, $0) },
-                    uniquingKeysWith: { first, _ in first }
-                )
-                let widgets = metricOrder(for: provider.id).compactMap { widgetsByDescriptor[$0] }
-                guard !widgets.isEmpty else { return nil }
-                let alwaysShown = widgets.filter { !expandedMetricIDs.contains($0.descriptorID) }
-                let expanded = widgets.filter { expandedMetricIDs.contains($0.descriptorID) }
-                // A provider whose only enabled metrics are all marked expanded would otherwise render an
-                // empty card with a caret — promote them to always-shown so the card always has rows.
-                if alwaysShown.isEmpty {
-                    return ProviderGroup(provider: provider, alwaysShownWidgets: expanded, expandedWidgets: [])
-                }
-                return ProviderGroup(provider: provider, alwaysShownWidgets: alwaysShown, expandedWidgets: expanded)
+            groups(from: showsDisabledProviderUsage ? placed : visiblePlaced)
+        }
+    }
+
+    private func groups(from widgets: [PlacedWidget]) -> [ProviderGroup] {
+        // Group once up front instead of filtering per provider in the caller's closure.
+        let placedByProvider = Dictionary(grouping: widgets, by: providerID(of:))
+        return orderedProviders().compactMap { provider in
+            let widgetsByDescriptor = Dictionary(
+                (placedByProvider[provider.id] ?? []).map { ($0.descriptorID, $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            let widgets = metricOrder(for: provider.id).compactMap { widgetsByDescriptor[$0] }
+            guard !widgets.isEmpty else { return nil }
+            let alwaysShown = widgets.filter { !expandedMetricIDs.contains($0.descriptorID) }
+            let expanded = widgets.filter { expandedMetricIDs.contains($0.descriptorID) }
+            // A provider whose only enabled metrics are all marked expanded would otherwise render an
+            // empty card with a caret — promote them to always-shown so the card always has rows.
+            if alwaysShown.isEmpty {
+                return ProviderGroup(provider: provider, alwaysShownWidgets: expanded, expandedWidgets: [])
             }
+            return ProviderGroup(provider: provider, alwaysShownWidgets: alwaysShown, expandedWidgets: expanded)
         }
     }
 

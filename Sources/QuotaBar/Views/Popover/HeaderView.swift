@@ -76,14 +76,15 @@ struct HeaderView: View {
     }
 
     /// The footer's "Share Screenshot" submenu: one entry per provider currently showing on the
-    /// dashboard (`displayGroups` — enabled providers with at least one visible metric), so a screenshot
-    /// is reachable without right-clicking a card. Each entry runs the same render path as the per-provider
+    /// dashboard, so a screenshot is reachable without right-clicking a card. With
+    /// `showsDisabledProviderUsage` on that includes turned-off providers which still have a
+    /// last-known snapshot to render. Each entry runs the same render path as the per-provider
     /// right-click "Share Screenshot": a branded PNG of that provider's card copied to the clipboard. The
     /// menu renders in its own `NSMenu`-backed window, so firing an item doesn't close the popover the way
     /// a navigation toggle would — the share card reads the same live stores the dashboard does.
     @ViewBuilder
     private var shareScreenshotMenu: some View {
-        let groups = layout.displayGroups
+        let groups = shareGroups
         Menu {
             if groups.isEmpty {
                 Button("No Metrics to Share") {}
@@ -99,6 +100,15 @@ struct HeaderView: View {
             }
         } label: {
             Label("Share Screenshot", systemImage: "square.and.arrow.up")
+        }
+    }
+
+    /// The groups the dashboard is showing right now: enabled providers, plus turned-off providers
+    /// with a last-known snapshot while `showsDisabledProviderUsage` is on.
+    private var shareGroups: [ProviderGroup] {
+        guard layout.showsDisabledProviderUsage else { return layout.displayGroups }
+        return layout.displayGroups.filter {
+            layout.isProviderEnabled($0.provider.id) || dataStore.snapshots[$0.provider.id] != nil
         }
     }
 

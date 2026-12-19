@@ -11,9 +11,11 @@ final class SpendPeriodSettingsTests: XCTestCase {
             registry: .init(providers: [], descriptors: []), providers: [], defaults: defaults
         )
         store.spendPeriods.last = .init(preset: .custom, customDays: 45)
+        let layout = LayoutStore(registry: .init(providers: [], descriptors: []), defaults: defaults)
         let view = UsageSettingsSection()
             .defaultAppStorage(defaults)
             .environment(store)
+            .environment(layout)
             .environment(\.colorScheme, .dark)
             .frame(width: 320)
             .padding(14)
