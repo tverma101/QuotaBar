@@ -648,4 +648,126 @@ final class ProviderSnapshotCacheTests: XCTestCase {
                        "retained days must never cross account identity")
         XCTAssertEqual(cache.producedByIdentityKey(providerID: "freebuff"), "acct-new")
     }
+
+    /// Equal tokens do not mean equal detail: a warning-bearing local-only fold can report the same
+    /// token total while losing known cost, completeness, and model rows. The retained day must keep
+    /// that detail instead of being replaced by the less complete equal-token fold.
+    func testWarningBearingFoldAtEqualTokensKeepsRetainedCostAndModelDetail() throws {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let now = Date(timeIntervalSince1970: 1_900_000_000)
+        let cache = ProviderSnapshotCache(userDefaults: defaults, storageKey: "k", ttl: 9_999, now: { now })
+        let descriptor = UsageHistoryDescriptor(scope: .accountWide, estimatedCost: true, sourceNote: "local")
+        let today = day(0, from: now)
+        let previousHistory = ProviderUsageHistory(
+            series: DailyUsageSeries(daily: [
+                DailyUsageEntry(date: today, totalTokens: 1000, costUSD: 2.5, costIsComplete: true)
+            ]),
+            modelUsage: ModelUsageSeries(daily: [
+                DailyModelUsageEntry(date: today, models: [.init(model: "m", totalTokens: 1000, costUSD: 2.5)])
+            ]),
+            unknownModelsByDay: [today: ["mystery"]],
+            apiEstimateByDay: [today: 3.0]
+        )
+        cache.store(
+            historySnapshot("freebuff", refreshedAt: now, history: previousHistory),
+            producedByIdentityKey: "acct-a"
+        )
+
+        let incompleteHistory = ProviderUsageHistory(
+            series: DailyUsageSeries(daily: [
+                DailyUsageEntry(date: today, totalTokens: 1000, costUSD: nil, costIsComplete: false)
+            ]),
+            modelUsage: nil,
+            unknownModelsByDay: [:],
+            apiEstimateByDay: nil
+        )
+        let warning = "Freebuff's hosted token history couldn't be refreshed. Totals may be incomplete."
+        let order = try XCTUnwrap(cache.beginRefreshOrder(providerID: "freebuff"))
+        let result = cache.store(
+            historySnapshot(
+                "freebuff", refreshedAt: now.addingTimeInterval(60),
+                history: incompleteHistory, historyWarning: warning
+            ),
+            producedByIdentityKey: "acct-a",
+            refreshOrder: order,
+            scope: .full,
+            historyDescriptor: descriptor,
+            now: now.addingTimeInterval(60)
+        )
+
+        guard case .stored(let storedValue) = result, let stored = storedValue else {
+            return XCTFail("The warning-bearing fold should store")
+        }
+        let dayEntry = stored.usageHistory?.series.daily.first { $0.date == today }
+        XCTAssertEqual(dayEntry?.totalTokens, 1000)
+        XCTAssertEqual(dayEntry?.costUSD, 2.5, "equal tokens must not drop the known cost")
+        XCTAssertEqual(dayEntry?.costIsComplete, true, "equal tokens must not drop cost completeness")
+        XCTAssertEqual(stored.usageHistory?.modelUsage?.daily.first?.models.first?.costUSD, 2.5)
+        XCTAssertEqual(stored.usageHistory?.unknownModelsByDay[today], ["mystery"])
+        XCTAssertEqual(stored.usageHistory?.apiEstimateByDay?[today], 3.0)
+        XCTAssertEqual(stored.carriesPriorHistory, true)
+    }
+
+    /// An equal-token fold can keep complete cost while dropping model rows, unknown models, API
+    /// estimates, and provenance. Those details must be fenced even when the daily entry itself is
+    /// kept fresh.
+    func testWarningBearingEqualTokenFoldKeepsModelAndProvenanceDetail() throws {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let now = Date(timeIntervalSince1970: 1_900_000_000)
+        let cache = ProviderSnapshotCache(userDefaults: defaults, storageKey: "k", ttl: 9_999, now: { now })
+        let descriptor = UsageHistoryDescriptor(scope: .accountWide, estimatedCost: true, sourceNote: "local")
+        let today = day(0, from: now)
+        let previousHistory = ProviderUsageHistory(
+            series: DailyUsageSeries(daily: [
+                DailyUsageEntry(date: today, totalTokens: 1000, costUSD: 2.5, costIsComplete: true)
+            ]),
+            modelUsage: ModelUsageSeries(daily: [
+                DailyModelUsageEntry(date: today, models: [.init(model: "m", totalTokens: 1000, costUSD: 2.5)])
+            ]),
+            unknownModelsByDay: [today: ["mystery"]],
+            apiEstimateByDay: [today: 3.0],
+            apiEstimateIncompleteDays: [today],
+            partialDays: [today],
+            estimatedCostDays: [today]
+        )
+        cache.store(
+            historySnapshot("freebuff", refreshedAt: now, history: previousHistory),
+            producedByIdentityKey: "acct-a"
+        )
+
+        let sparseHistory = ProviderUsageHistory(
+            series: DailyUsageSeries(daily: [
+                DailyUsageEntry(date: today, totalTokens: 1000, costUSD: 2.5, costIsComplete: true)
+            ])
+        )
+        let warning = "Freebuff's hosted token history couldn't be refreshed. Totals may be incomplete."
+        let order = try XCTUnwrap(cache.beginRefreshOrder(providerID: "freebuff"))
+        let result = cache.store(
+            historySnapshot(
+                "freebuff", refreshedAt: now.addingTimeInterval(60),
+                history: sparseHistory, historyWarning: warning
+            ),
+            producedByIdentityKey: "acct-a",
+            refreshOrder: order,
+            scope: .full,
+            historyDescriptor: descriptor,
+            now: now.addingTimeInterval(60)
+        )
+
+        guard case .stored(let storedValue) = result, let stored = storedValue else {
+            return XCTFail("The warning-bearing fold should store")
+        }
+        XCTAssertEqual(stored.usageHistory?.series.daily.first?.costUSD, 2.5,
+                       "the fresh daily entry is kept at equal tokens")
+        XCTAssertEqual(stored.usageHistory?.modelUsage?.daily.first?.models.first?.costUSD, 2.5,
+                       "missing model rows are carried from the prior history")
+        XCTAssertEqual(stored.usageHistory?.unknownModelsByDay[today], ["mystery"])
+        XCTAssertEqual(stored.usageHistory?.apiEstimateByDay?[today], 3.0)
+        XCTAssertEqual(stored.usageHistory?.apiEstimateIncompleteDays, [today])
+        XCTAssertEqual(stored.usageHistory?.partialDays, [today])
+        XCTAssertEqual(stored.usageHistory?.estimatedCostDays, [today])
+        XCTAssertEqual(stored.carriesPriorHistory, true)
+    }
 }

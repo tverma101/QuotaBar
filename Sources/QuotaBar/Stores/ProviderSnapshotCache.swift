@@ -729,10 +729,12 @@ struct ProviderSnapshotCache {
     /// unreadable store) publish the readable subset together with `historyWarning` instead of
     /// withholding history. That warning is the documented incompleteness provenance: a
     /// warning-bearing fold keeps every retained day it reports lower — or does not report at
-    /// all — intact, fenced together with its model/pricing provenance, while days it covers at
-    /// equal or higher tokens still take the fresh values. A warning-free fold is a complete
-    /// scan and replaces retained history wholesale, so legitimate retractions and corrections
-    /// keep flowing. Account identity is the caller's fence: this only runs inside `merge`,
+    /// all — intact, fenced together with its model/pricing provenance. At equal tokens it also
+    /// keeps missing cost, cost-completeness, model rows, unknown models, API estimates, and
+    /// provenance rather than letting a less detailed fold drop them; higher-token days still
+    /// take the fresh values. A warning-free fold is a complete scan and replaces retained
+    /// history wholesale, so legitimate retractions and corrections keep flowing. Account
+    /// identity is the caller's fence: this only runs inside `merge`,
     /// which the account-switch verbatim path bypasses; Antigravity's machine-local fold merge
     /// carries the same local history by design.
     private static func retainingPriorDaysIfIncomplete(
@@ -753,7 +755,16 @@ struct ProviderSnapshotCache {
         daily.reserveCapacity(max(incomingHistory.series.daily.count, previousHistory.series.daily.count))
         for entry in incomingHistory.series.daily {
             if let prior = previousByDay[entry.date] {
-                if prior.totalTokens > entry.totalTokens {
+                let takeIncoming: Bool
+                if prior.totalTokens != entry.totalTokens {
+                    takeIncoming = entry.totalTokens > prior.totalTokens
+                } else {
+                    // At equal tokens a warning-bearing fold may drop known cost or completeness
+                    // (for example, a local-only fold). Retain the day rather than replace it.
+                    takeIncoming = !(prior.costUSD != nil && entry.costUSD == nil)
+                        && !(prior.costIsComplete && !entry.costIsComplete)
+                }
+                if !takeIncoming {
                     retainedDates.insert(entry.date)
                     daily.append(prior)
                 } else {
@@ -770,34 +781,63 @@ struct ProviderSnapshotCache {
             retainedDates.insert(prior.date)
             daily.append(prior)
         }
-        guard !retainedDates.isEmpty else { return (incomingHistory, retainedDates, contributed) }
-        daily.sort { $0.date < $1.date }
 
+        let incomingModels = Dictionary(
+            (incomingHistory.modelUsage?.daily ?? []).map { ($0.date, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
         let previousModels = Dictionary(
             (previousHistory.modelUsage?.daily ?? []).map { ($0.date, $0) },
             uniquingKeysWith: { first, _ in first }
         )
+        // A warning fold can keep an equal-token day's complete cost while carrying no model rows,
+        // unknown models, API estimate, or provenance. Retain that per-day detail from the prior
+        // history without discarding the fresh daily entry.
+        var detailRetainedDates = retainedDates
+        for date in incomingDates.intersection(previousByDay.keys) where !retainedDates.contains(date) {
+            let hasIncomingModels = !(incomingModels[date]?.models.isEmpty ?? true)
+            let hasPreviousModels = !(previousModels[date]?.models.isEmpty ?? true)
+            let hasIncomingUnknown = !(incomingHistory.unknownModelsByDay[date]?.isEmpty ?? true)
+            let hasPreviousUnknown = !(previousHistory.unknownModelsByDay[date]?.isEmpty ?? true)
+            let hasIncomingEstimate = incomingHistory.apiEstimateByDay?[date] != nil
+            let hasPreviousEstimate = previousHistory.apiEstimateByDay?[date] != nil
+            if (hasPreviousModels && !hasIncomingModels)
+                || (hasPreviousUnknown && !hasIncomingUnknown)
+                || (hasPreviousEstimate && !hasIncomingEstimate) {
+                detailRetainedDates.insert(date)
+            }
+        }
+        guard !detailRetainedDates.isEmpty else { return (incomingHistory, retainedDates, contributed) }
+        daily.sort { $0.date < $1.date }
+
         var modelRows = (incomingHistory.modelUsage?.daily ?? [])
-            .filter { !retainedDates.contains($0.date) }
-        for date in retainedDates.sorted() {
+            .filter { !detailRetainedDates.contains($0.date) }
+        for date in detailRetainedDates.sorted() {
             if let row = previousModels[date] { modelRows.append(row) }
         }
         modelRows.sort { $0.date < $1.date }
 
         var unknownByDay = incomingHistory.unknownModelsByDay
         for date in retainedDates { unknownByDay[date] = previousHistory.unknownModelsByDay[date] }
+        for date in detailRetainedDates.subtracting(retainedDates)
+        where unknownByDay[date]?.isEmpty ?? true {
+            if let prior = previousHistory.unknownModelsByDay[date] { unknownByDay[date] = prior }
+        }
 
         var apiEstimates: [String: Double]?
         if incomingHistory.apiEstimateByDay != nil || previousHistory.apiEstimateByDay != nil {
             var estimates = incomingHistory.apiEstimateByDay ?? [:]
             for date in retainedDates { estimates[date] = previousHistory.apiEstimateByDay?[date] }
+            for date in detailRetainedDates where estimates[date] == nil {
+                if let prior = previousHistory.apiEstimateByDay?[date] { estimates[date] = prior }
+            }
             apiEstimates = estimates.isEmpty ? nil : estimates
         }
 
         func fenced(_ incomingSet: Set<String>?, _ previousSet: Set<String>?) -> Set<String>? {
             guard incomingSet != nil || previousSet != nil else { return nil }
             var result = (incomingSet ?? []).subtracting(retainedDates)
-            if let previousSet { result.formUnion(previousSet.intersection(retainedDates)) }
+            if let previousSet { result.formUnion(previousSet.intersection(detailRetainedDates)) }
             return result
         }
 
@@ -812,7 +852,7 @@ struct ProviderSnapshotCache {
             partialDays: fenced(incomingHistory.partialDays, previousHistory.partialDays),
             estimatedCostDays: fenced(incomingHistory.estimatedCostDays, previousHistory.estimatedCostDays)
         )
-        return (fencedHistory, retainedDates, contributed)
+        return (fencedHistory, detailRetainedDates, contributed)
     }
 
     private static func renderingHistory(
