@@ -234,7 +234,7 @@ struct ProviderSectionView: View {
                 Button {
                     enablement.setEnabled(true, for: group.provider.id)
                 } label: {
-                    AccountNameText(text: "Show \(group.provider.displayName)", font: .system(size: 13), interactiveReveal: false)
+                    AccountNameText(text: "Turn On \(group.provider.displayName)", font: .system(size: 13), interactiveReveal: false)
                 }
                 Divider()
             }
@@ -607,9 +607,11 @@ struct ProviderSectionView: View {
         if descriptor.pinnable {
             // The strip only renders enabled providers, so say up front that a star on a
             // turned-off provider takes effect when it is turned back on.
-            let starTitle = layout.isPinned(descriptor.id)
-                ? "Unstar"
-                : (layout.isProviderEnabled(providerID) ? "Star for menu bar" : "Star for menu bar (shows when on)")
+            let isOn = layout.isProviderEnabled(providerID)
+            let isPinned = layout.isPinned(descriptor.id)
+            let starTitle = isPinned
+                ? (isOn ? "Unstar" : "Unstar (hidden while off)")
+                : (isOn ? "Star for menu bar" : "Star for menu bar (shows when on)")
             Button(starTitle) {
                 if layout.isPinned(descriptor.id) {
                     layout.setPinned(false, for: descriptor.id)

@@ -73,7 +73,7 @@ struct DashboardContentView: View {
             turnedOff: layout.dormantSpendCapableProviders,
             retained: container.dataStore.includedRetainedHistory.map(\.provider),
             showsDisabledProviderUsage: layout.showsDisabledProviderUsage,
-            hasSavedHistory: { container.dataStore.snapshots[$0]?.usageHistory != nil }
+            hasSavedHistory: { ProviderUsageVisibility.hasSavedDailyUsage(container.dataStore.snapshots[$0]?.usageHistory) }
         ).isEmpty
     }
 
