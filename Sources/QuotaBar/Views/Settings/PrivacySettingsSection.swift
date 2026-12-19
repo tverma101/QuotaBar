@@ -16,7 +16,7 @@ struct PrivacySettingsSection: View {
                 get: { container.telemetry.isEnabled },
                 set: { container.telemetry.setEnabled($0) }
             ))
-            SettingsCaption("With analytics configured, this shares anonymous refresh and error data. A daily activity ping is sent regardless of this setting. Crash reports, account details, credentials, and usage values are never sent.")
+            SettingsCaption("With analytics configured, this shares anonymous refresh and error data, and a daily activity ping is sent regardless of this setting. Crash reports, account details, credentials, and usage values are never sent.")
         }
     }
 }

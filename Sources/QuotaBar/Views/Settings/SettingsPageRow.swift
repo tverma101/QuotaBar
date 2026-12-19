@@ -61,7 +61,7 @@ private extension SettingsPage {
         case .appearance: ("paintbrush", "Theme, density, and motion")
         case .menuBarMetrics: ("menubar.rectangle", "Show or hide providers in the menu bar")
         case .usageAndSpend: ("chart.bar", "Spend periods and dashboard meters")
-        case .notifications: ("bell", "Quota and reset alerts")
+        case .notifications: ("bell", "Quota pace alerts")
         case .privacyAndSync: ("lock", "Visibility, analytics, and iCloud")
         case .tools: ("terminal", "Terminal helper, logs, and reset")
         }
