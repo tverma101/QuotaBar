@@ -4,6 +4,11 @@ import XCTest
 
 @MainActor
 final class GenerationSpeedStoreTests: XCTestCase {
+    /// A fixed local-noon date keeps the same-day freshness guard deterministic near midnight.
+    private static func fixedNoon() -> Date {
+        Calendar.current.date(from: DateComponents(year: 2026, month: 6, day: 15, hour: 12))!
+    }
+
     private func report(scannedAt: Date, tokens: Double = 100) -> GenerationSpeedReport {
         var report = GenerationSpeedReport()
         report.opencode.today = GenerationSpeedTotals(tokens: tokens, seconds: 1, samples: 1)
@@ -13,7 +18,7 @@ final class GenerationSpeedStoreTests: XCTestCase {
 
     func testReopeningReusesAFreshReportAndRefreshForcesANewScan() async {
         let store = GenerationSpeedStore()
-        let now = Date()
+        let now = Self.fixedNoon()
         var scans = 0
         let scan: @MainActor () async throws -> GenerationSpeedReport = {
             scans += 1
@@ -35,7 +40,7 @@ final class GenerationSpeedStoreTests: XCTestCase {
     func testFailedScanKeepsThePreviousReport() async {
         struct Failure: Error {}
         let store = GenerationSpeedStore()
-        let now = Date()
+        let now = Self.fixedNoon()
         await store.load(force: false, now: now) { self.report(scannedAt: now) }
         await store.load(force: true, now: now) { throw Failure() }
         XCTAssertTrue(store.didFail)
@@ -46,23 +51,24 @@ final class GenerationSpeedStoreTests: XCTestCase {
         let defaults = UserDefaults(suiteName: UUID().uuidString)!
         let store = GenerationSpeedStore()
         var scans = 0
-        store.readAhead(defaults: defaults) {
+        let now = Self.fixedNoon()
+        store.readAhead(defaults: defaults, now: now) {
             scans += 1
-            return self.report(scannedAt: Date())
+            return self.report(scannedAt: now)
         }
-        await store.load(force: false) { self.report(scannedAt: Date()) }
+        await store.load(force: false, now: now) { self.report(scannedAt: now) }
         XCTAssertEqual(scans, 0)
 
         defaults.set(true, forKey: GenerationSpeedStore.visitedKey)
         let stale = GenerationSpeedStore()
-        stale.readAhead(defaults: defaults) {
+        stale.readAhead(defaults: defaults, now: now) {
             scans += 1
-            return self.report(scannedAt: Date())
+            return self.report(scannedAt: now)
         }
         // The screen's load waits for the read already running instead of starting a second one.
-        await stale.load(force: false) {
+        await stale.load(force: false, now: now) {
             scans += 10
-            return self.report(scannedAt: Date())
+            return self.report(scannedAt: now)
         }
         XCTAssertEqual(scans, 1)
         XCTAssertNotNil(stale.report)
@@ -72,7 +78,7 @@ final class GenerationSpeedStoreTests: XCTestCase {
         let defaults = UserDefaults(suiteName: UUID().uuidString)!
         defaults.set(true, forKey: GenerationSpeedStore.visitedKey)
         let store = GenerationSpeedStore()
-        let now = Date()
+        let now = Self.fixedNoon()
         await store.load(force: false, now: now) { self.report(scannedAt: now) }
 
         store.readAhead(defaults: defaults, now: now.addingTimeInterval(GenerationSpeedStore.freshness + 60)) {
@@ -82,7 +88,7 @@ final class GenerationSpeedStoreTests: XCTestCase {
         let read = expectation(description: "an old report is read ahead")
         store.readAhead(defaults: defaults, now: now.addingTimeInterval(GenerationSpeedStore.readAheadFreshness + 1)) {
             read.fulfill()
-            return self.report(scannedAt: Date())
+            return self.report(scannedAt: now)
         }
         await fulfillment(of: [read], timeout: 5)
     }
@@ -198,7 +204,7 @@ final class GenerationSpeedStoreTests: XCTestCase {
 
     func testStoreRescansWhenNewSourceIsEnabledButNotWhenSourceIsRemoved() async {
         let store = GenerationSpeedStore()
-        let now = Date()
+        let now = Self.fixedNoon()
         var scans = 0
         let scan: @MainActor () async throws -> GenerationSpeedReport = {
             scans += 1
