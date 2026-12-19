@@ -122,7 +122,7 @@ struct GenerationSpeedDashboardView: View {
                 scannedAt: store.report?.scannedAt,
                 selection: selection,
                 sectionIDs: sections.map(\.id)
-            )) { _, key in
+            ), initial: true) { _, key in
                 analyticsCache.update(key: key, sections: sections, now: store.report?.scannedAt ?? Date())
             }
         }

@@ -101,6 +101,15 @@ final class GenerationSpeedTests: XCTestCase {
         XCTAssertEqual(settings.historyDays, GenerationSpeedPeriodSettings.maxDays)
         settings.save(defaults)
         XCTAssertEqual(GenerationSpeedPeriodSettings.load(defaults), settings)
+
+        // A decoded (or externally edited) value is clamped when read, not just when set.
+        let decodedWide = GenerationSpeedPeriodSettings(
+            first: .init(preset: .custom, customDays: 5_000),
+            middle: .init(preset: .yesterday),
+            last: .init(preset: .week)
+        )
+        XCTAssertEqual(decodedWide[.first].customDays, GenerationSpeedPeriodSettings.maxDays)
+        XCTAssertEqual(decodedWide.historyDays, GenerationSpeedPeriodSettings.maxDays)
     }
 
     func testPeriodDragHitTestingMatchesThePaintedTrack() {

@@ -82,7 +82,7 @@ impl ScanWindow {
     /// Lower bound for reading and keeping timed responses. The named today/yesterday/week
     /// buckets still use their own boundaries; only the retained history widens.
     fn history_start_ms(&self) -> i64 {
-        self.history_ms.unwrap_or(self.week_ms)
+        self.history_ms.map_or(self.week_ms, |history| history.min(self.week_ms))
     }
 }
 
@@ -141,8 +141,9 @@ struct Reading {
     files: Option<TranscriptFiles>,
     databases: Option<DatabaseFiles>,
     models: ModelPeriods,
-    /// Every timed response in the 7-day window as `[finished_ms, duration_ms, output_tokens,
-    /// model index]`, so the panel can draw trends and rate spreads without a second scan.
+    /// Every timed response in the retained history window as `[finished_ms, duration_ms,
+    /// output_tokens, model index]`, so the panel can draw trends and rate spreads without a
+    /// second scan.
     points: Vec<[i64; 4]>,
     /// Model names indexed by `points`; empty is unattributed timing, as in `models`.
     point_models: Vec<String>,
@@ -389,6 +390,13 @@ pub fn scan_report(
 }
 
 impl Reading {
+    /// Whether any timed response landed in the retained history, including responses older
+    /// than the fixed week bucket. `add` fills `points` for every retained response before
+    /// `drop_points` runs, so this is the history-wide emptiness check.
+    fn has_history_samples(&self) -> bool {
+        !self.points.is_empty()
+    }
+
     fn drop_points(&mut self) {
         self.points = Vec::new();
         self.point_models = Vec::new();

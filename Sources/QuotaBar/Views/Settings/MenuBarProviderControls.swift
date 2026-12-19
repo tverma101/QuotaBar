@@ -21,7 +21,7 @@ struct MenuBarProviderControls: View {
                 if !layout.showsMenuBarUsage {
                     SettingsCaption("The QuotaBar icon stays available. Your stars and provider choices are saved.")
                 }
-                if enabledRows.contains(where: { ProviderAccountID.family(of: $0.id) == "codex" }) {
+                if rows.contains(where: { ProviderAccountID.family(of: $0.id) == "codex" }) {
                     SettingsDivider()
                     SettingsToggleRow("Hide All Codex Accounts", isOn: Binding(
                         get: { layout.suppressCodexMenuBar },

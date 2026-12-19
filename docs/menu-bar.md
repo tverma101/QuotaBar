@@ -52,7 +52,7 @@ Settings → Menu Bar Metrics → Icon Style:
 
 - **Text** — provider icon plus values. One starred metric renders as a single number; two from the same provider stack as two tight lines, read positionally (`87%` over `32%`) with no label words, so the strip stays as narrow as a percentage-only reading. Multiple Codex accounts share one Codex mark, followed by each account's pinned usage values in order. The mark is kept small so it identifies the provider without eating menu-bar width.
 - **Bars** — a compact glyph containing the first four starred metrics that have a limit (metrics without limits only appear in Text style).
-- In **Customize → Menu Bar**, **Show Starred Metrics** controls whether a provider’s stars appear in Text or Bars style. Codex accounts each have their own switch; **Hide All Codex Accounts** lives once in **Settings → Menu Bar Metrics**. The family switch takes precedence and preserves each account’s stars and visibility choice. The first visible Codex account supplies the shared icon. Opening the panel refreshes every enabled provider.
+- In **Customize → Menu Bar**, **Show Starred Metrics** controls whether a provider’s stars appear in the menu bar; **Settings → Menu Bar Metrics → Icon Style** controls whether they render as Text or Bars. Codex accounts each have their own switch; **Hide All Codex Accounts** lives once in **Settings → Menu Bar Metrics**. The family switch takes precedence and preserves each account’s stars and visibility choice. The first visible Codex account supplies the shared icon. Opening the panel refreshes every enabled provider.
 
 ## Hiding usage while screen sharing
 

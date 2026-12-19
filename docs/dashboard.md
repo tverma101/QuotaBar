@@ -74,7 +74,8 @@ versions that do not record a first-token time are left out.
 Codex skips responses containing output items that lack matching spans, including tool calls whose
 argument-generation time is missing. Timing boundaries vary by source, so compare rates within one
 source. Transcript sampling covers up to 128 recently changed files per CLI. The latest seven
-calendar days include today. Changing periods uses the current snapshot.
+calendar days include today. Changing a Speed period can widen the history it reads, so it may
+rescan instead of reusing the current snapshot.
 
 Opening Token Speed or clicking its refresh button reads local files. A result from the last 20
 seconds is shown again without rereading. After you first use Token Speed, opening the popover also
