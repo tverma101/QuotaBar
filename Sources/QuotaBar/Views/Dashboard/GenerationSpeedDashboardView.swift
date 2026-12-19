@@ -5,36 +5,72 @@ import SwiftUI
 struct GenerationSpeedDashboardView: View {
     @Environment(AppContainer.self) private var container
     @Environment(LayoutStore.self) private var layout
-    @AppStorage(GenerationSpeedPeriod.storageKey) private var period = GenerationSpeedPeriod.today
+    @AppStorage(GenerationSpeedPeriodSettings.slotKey) private var slotRaw = 0
+    @AppStorage(GenerationSpeedPeriodSettings.key) private var settingsData = Data()
     @State private var highlighted: GenerationSpeedReport.Section.ID?
     @State private var handledRefreshRequest = 0
+    @State private var editingSlot: GenerationSpeedPeriodSlot?
     @State private var analyticsCache = AnalyticsCache()
     private let store = GenerationSpeedStore.shared
+
+    private var slot: GenerationSpeedPeriodSlot {
+        GenerationSpeedPeriodSlot(rawValue: slotRaw) ?? .first
+    }
+
+    private var settings: GenerationSpeedPeriodSettings {
+        (try? JSONDecoder().decode(GenerationSpeedPeriodSettings.self, from: settingsData))
+            ?? GenerationSpeedPeriodSettings()
+    }
+
+    private var selection: SpendPeriodSettings.Selection { settings[slot] }
 
     var body: some View {
         let orderedIDs = layout.orderedProviderIDs()
         let enabledIDs = Set(orderedIDs.filter { layout.isProviderEnabled($0) })
         let enabledSources = Self.enabledSources(for: enabledIDs)
+        let settings = self.settings
+        let selection = settings[slot]
+        let historyDays = settings.historyDays
         let sections = GenerationSpeedReport.visibleSections(
             for: store.report,
             enabledProviderIDs: enabledIDs,
             orderedProviderIDs: orderedIDs,
-            period: period
+            selection: selection
         )
-        let analyticsByID = cachedAnalytics(for: sections, report: store.report)
+        let analyticsByID = cachedAnalytics(for: sections, report: store.report, selection: selection)
         ScrollViewReader { proxy in
             PopoverScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 8) {
-                        PeriodSegmentedControl(periods: GenerationSpeedPeriod.allCases, selection: $period) {
-                            $0.rawValue
+                        PeriodSegmentedControl(
+                            periods: GenerationSpeedPeriodSlot.allCases,
+                            selection: Binding(
+                                get: { slot },
+                                set: { slotRaw = $0.rawValue }
+                            ),
+                            onHold: { editingSlot = $0 }
+                        ) {
+                            settings[$0].shortTitle
+                        }
+                        .popover(item: $editingSlot, arrowEdge: .top) { held in
+                            PeriodPresetPopover(
+                                selection: Binding(
+                                    get: { self.settings[held] },
+                                    set: { updated in
+                                        var all = self.settings
+                                        all[held] = updated
+                                        settingsData = all.data()
+                                    }
+                                ),
+                                dayRange: 1...GenerationSpeedPeriodSettings.maxDays
+                            )
                         }
                         GenerationSpeedRefreshButton()
                     }
 
                     GenerationSpeedResults(
                         report: store.report,
-                        period: period,
+                        selection: selection,
                         sections: sections,
                         analyticsByID: analyticsByID,
                         isLoading: store.isLoading,
@@ -54,23 +90,26 @@ struct GenerationSpeedDashboardView: View {
                 .padding(.top, 10)
                 .padding(.bottom, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .animation(.easeOut(duration: 0.16), value: period)
+                .animation(.easeOut(duration: 0.16), value: selection)
             }
             .task(id: ScanTrigger(
                 isActive: layout.screen == .generationSpeed,
                 request: store.refreshRequest,
-                sources: enabledSources
+                sources: enabledSources,
+                historyDays: historyDays
             )) {
                 guard layout.screen == .generationSpeed else { return }
+                GenerationSpeedPeriodSettings.migrateLegacySlot()
                 UserDefaults.standard.set(true, forKey: GenerationSpeedStore.visitedKey)
                 let force = store.refreshRequest != handledRefreshRequest
                 handledRefreshRequest = store.refreshRequest
                 let homes = container.codexAccounts.registeredHomes
                 let required = Set(enabledSources)
-                await store.load(force: force, requiredSources: required) {
+                await store.load(force: force, requiredSources: required, requiredDays: historyDays) {
                     try await GenerationSpeedScanner(
                         codexHomes: homes,
                         enabledSources: enabledSources,
+                        historyDays: historyDays,
                         includePoints: true
                     ).scan()
                 }
@@ -81,7 +120,7 @@ struct GenerationSpeedDashboardView: View {
             }
             .onChange(of: AnalyticsCacheKey(
                 scannedAt: store.report?.scannedAt,
-                period: period,
+                selection: selection,
                 sectionIDs: sections.map(\.id)
             )) { _, key in
                 analyticsCache.update(key: key, sections: sections, now: store.report?.scannedAt ?? Date())
@@ -97,10 +136,16 @@ struct GenerationSpeedDashboardView: View {
         defaults: UserDefaults = .standard
     ) {
         let sources = enabledSources(for: enabledProviderIDs)
-        GenerationSpeedStore.shared.readAhead(defaults: defaults, requiredSources: Set(sources)) {
+        let historyDays = GenerationSpeedPeriodSettings.load(defaults).historyDays
+        GenerationSpeedStore.shared.readAhead(
+            defaults: defaults,
+            requiredSources: Set(sources),
+            requiredDays: historyDays
+        ) {
             try await GenerationSpeedScanner(
                 codexHomes: codexHomes,
                 enabledSources: sources,
+                historyDays: historyDays,
                 includePoints: true
             ).scan()
         }
@@ -121,20 +166,21 @@ struct GenerationSpeedDashboardView: View {
 
     private func cachedAnalytics(
         for sections: [GenerationSpeedReport.Section],
-        report: GenerationSpeedReport?
+        report: GenerationSpeedReport?,
+        selection: SpendPeriodSettings.Selection
     ) -> [GenerationSpeedReport.Section.ID: GenerationSpeedAnalytics] {
         let key = AnalyticsCacheKey(
             scannedAt: report?.scannedAt,
-            period: period,
+            selection: selection,
             sectionIDs: sections.map(\.id)
         )
         if analyticsCache.key == key { return analyticsCache.values }
-        return AnalyticsCache.compute(sections: sections, period: period, now: report?.scannedAt ?? Date())
+        return AnalyticsCache.compute(sections: sections, selection: selection, now: report?.scannedAt ?? Date())
     }
 
     private struct AnalyticsCacheKey: Equatable {
         var scannedAt: Date?
-        var period: GenerationSpeedPeriod
+        var selection: SpendPeriodSettings.Selection
         var sectionIDs: [GenerationSpeedReport.Section.ID]
     }
 
@@ -145,19 +191,19 @@ struct GenerationSpeedDashboardView: View {
         mutating func update(key: AnalyticsCacheKey, sections: [GenerationSpeedReport.Section], now: Date) {
             guard self.key != key else { return }
             self.key = key
-            values = Self.compute(sections: sections, period: key.period, now: now)
+            values = Self.compute(sections: sections, selection: key.selection, now: now)
         }
 
         static func compute(
             sections: [GenerationSpeedReport.Section],
-            period: GenerationSpeedPeriod,
+            selection: SpendPeriodSettings.Selection,
             now: Date
         ) -> [GenerationSpeedReport.Section.ID: GenerationSpeedAnalytics] {
             var map: [GenerationSpeedReport.Section.ID: GenerationSpeedAnalytics] = [:]
             map.reserveCapacity(sections.count)
             for section in sections {
                 if let reading = section.reading {
-                    map[section.id] = GenerationSpeedAnalytics(reading: reading, period: period, now: now)
+                    map[section.id] = GenerationSpeedAnalytics(reading: reading, selection: selection, now: now)
                 }
             }
             return map
@@ -168,6 +214,7 @@ struct GenerationSpeedDashboardView: View {
         var isActive: Bool
         var request: Int
         var sources: [String]
+        var historyDays: Int
     }
 
     /// Scrolls a source's card into view and outlines it briefly.
@@ -186,7 +233,7 @@ struct GenerationSpeedDashboardView: View {
 
 struct GenerationSpeedResults: View {
     let report: GenerationSpeedReport?
-    let period: GenerationSpeedPeriod
+    let selection: SpendPeriodSettings.Selection
     var sections: [GenerationSpeedReport.Section]?
     var analyticsByID: [GenerationSpeedReport.Section.ID: GenerationSpeedAnalytics]?
     var isLoading = false
@@ -206,7 +253,7 @@ struct GenerationSpeedResults: View {
             Entry(
                 section: section,
                 analytics: analyticsByID?[section.id] ?? section.reading.map {
-                    GenerationSpeedAnalytics(reading: $0, period: period, now: now)
+                    GenerationSpeedAnalytics(reading: $0, selection: selection, now: now)
                 }
             )
         }
@@ -223,7 +270,7 @@ struct GenerationSpeedResults: View {
                     GenerationSpeedProviderCard(
                         section: entry.section,
                         analytics: analytics,
-                        period: period,
+                        selection: selection,
                         isHighlighted: highlighted == entry.id,
                         density: density
                     )

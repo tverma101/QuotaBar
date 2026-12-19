@@ -5,8 +5,10 @@ struct GenerationSpeedScanWindow: Encodable {
     let todayMs: Int64
     let yesterdayMs: Int64
     let weekMs: Int64
+    /// Start of retained history; the seven-day bucket still ends at `weekMs`.
+    let historyMs: Int64
 
-    init(now: Date, calendar: Calendar) {
+    init(now: Date, calendar: Calendar, historyDays: Int = 7) {
         func milliseconds(_ date: Date) -> Int64 {
             Int64(date.timeIntervalSince1970 * 1000)
         }
@@ -16,6 +18,8 @@ struct GenerationSpeedScanWindow: Encodable {
         todayMs = milliseconds(today)
         yesterdayMs = milliseconds(calendar.date(byAdding: .day, value: -1, to: today) ?? today)
         weekMs = milliseconds(calendar.date(byAdding: .day, value: -6, to: today) ?? today)
+        let days = max(7, historyDays)
+        historyMs = milliseconds(calendar.date(byAdding: .day, value: -(days - 1), to: today) ?? today)
     }
 }
 
@@ -24,6 +28,8 @@ struct GenerationSpeedScanner: Sendable {
     var home: URL?
     var codexHomes: [String] = []
     var enabledSources: [String]?
+    /// Retained history for the screen's widest configured period; never less than a week.
+    var historyDays = 7
     var includePoints = false
     var freebuffCatalogURL: URL? = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/QuotaBar/freebuff-model-identities.json")
@@ -34,7 +40,7 @@ struct GenerationSpeedScanner: Sendable {
             home: home,
             codexHomes: codexHomes,
             enabledSources: enabledSources,
-            window: GenerationSpeedScanWindow(now: now, calendar: calendar),
+            window: GenerationSpeedScanWindow(now: now, calendar: calendar, historyDays: historyDays),
             includePoints: includePoints
         )
         report.scannedAt = now

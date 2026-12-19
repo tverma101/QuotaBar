@@ -6,7 +6,7 @@ struct GenerationSpeedProviderCard: View {
     @AppStorage(PanelStyleSetting.key) private var panelStyle = PanelStyleSetting.fallback
     let section: GenerationSpeedReport.Section
     let analytics: GenerationSpeedAnalytics
-    let period: GenerationSpeedPeriod
+    let selection: SpendPeriodSettings.Selection
     let isHighlighted: Bool
     let density: DensitySetting
 
@@ -22,7 +22,12 @@ struct GenerationSpeedProviderCard: View {
                 statStrip
             }
             if analytics.trend.count > 1 {
-                GenerationSpeedTrendRow(points: analytics.trend, period: period, density: density)
+                GenerationSpeedTrendRow(
+                    points: analytics.trend,
+                    byHour: selection.days == 1,
+                    showsDates: selection.days > 7,
+                    density: density
+                )
                     .padding(.horizontal, WidgetRowView.horizontalInset)
                     .padding(.top, 10)
                     .padding(.bottom, 12)
@@ -98,7 +103,7 @@ struct GenerationSpeedProviderCard: View {
                         name: model.name, rate: model.rate, isRequested: model.isRequested, change: model.change,
                         ranking: .init(fastestRate: fastest, responses: model.totals.samples,
                                        median: model.distribution?.median),
-                        comparison: period.previousLabel, density: density
+                        comparison: selection.previousLabel, density: density
                     )
                 }
             } else {
@@ -108,7 +113,7 @@ struct GenerationSpeedProviderCard: View {
                     name: model?.name ?? "Unattributed", rate: model?.rate ?? analytics.rate,
                     isRequested: model?.isRequested ?? false,
                     change: (model?.id ?? "").isEmpty ? analytics.change : model?.change,
-                    ranking: nil, comparison: period.previousLabel, density: density
+                    ranking: nil, comparison: selection.previousLabel, density: density
                 )
             }
             if models.count > Self.collapsedModelCount {
@@ -148,7 +153,7 @@ struct GenerationSpeedProviderCard: View {
                 stat("Avg Time", GenerationSpeedFormat.seconds(seconds))
             }
             if let streaming = analytics.streaming {
-                let span = analytics.streamingSpansWeek && period != .week ? "7-day estimate" : "estimate"
+                let span = analytics.streamingSpansWeek && selection.days != 7 ? "7-day estimate" : "estimate"
                 stat("Streaming", GenerationSpeedFormat.rate(streaming.tokensPerSecond, unit: false), detail: span)
                 stat("Start Delay", GenerationSpeedFormat.seconds(streaming.startSeconds), detail: span)
             }
@@ -320,7 +325,8 @@ struct GenerationSpeedChangeBadge: View {
 struct GenerationSpeedTrendRow: View {
     @AppStorage(PanelStyleSetting.key) private var panelStyle = PanelStyleSetting.fallback
     let points: [GenerationSpeedAnalytics.TrendPoint]
-    let period: GenerationSpeedPeriod
+    let byHour: Bool
+    let showsDates: Bool
     let density: DensitySetting
 
     /// The bar under the pointer; its reading replaces the peak line while hovered.
@@ -410,11 +416,13 @@ struct GenerationSpeedTrendRow: View {
     }
 
     private func label(_ date: Date) -> String {
-        period == .week ? date.formatted(.dateTime.weekday(.abbreviated)) : date.formatted(.dateTime.hour())
+        if byHour { return date.formatted(.dateTime.hour()) }
+        if showsDates { return date.formatted(.dateTime.month(.defaultDigits).day()) }
+        return date.formatted(.dateTime.weekday(.abbreviated))
     }
 
     private func when(_ date: Date) -> String {
-        "\(period == .week ? "on" : "at") \(label(date))"
+        "\(byHour ? "at" : "on") \(label(date))"
     }
 
     private func reading(_ point: GenerationSpeedAnalytics.TrendPoint) -> String {

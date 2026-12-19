@@ -414,17 +414,17 @@ extension ReviewScreenshotTests {
                 onResetAll: {},
                 isPresentingResetAllConfirm: .constant(false)
             )
-            PeriodSegmentedControl(periods: GenerationSpeedPeriod.allCases, selection: .constant(.today)) {
-                $0.rawValue
+            PeriodSegmentedControl(periods: GenerationSpeedPeriodSlot.allCases, selection: .constant(.first)) {
+                GenerationSpeedPeriodSettings()[$0].shortTitle
             }
-            GenerationSpeedResults(report: report, period: .today)
+            GenerationSpeedResults(report: report, selection: .init(preset: .today))
         }
         .frame(width: 292).padding(14).background(PanelStyleSetting.fallback.trayColor)
         .defaultAppStorage(defaults)
         let section = try XCTUnwrap(GenerationSpeedReport.sections(for: report).first { $0.title == "Freebuff" })
         let freebuff = GenerationSpeedProviderCard(
             section: section, analytics: GenerationSpeedAnalytics(reading: report.freebuff, period: .today, now: now),
-            period: .today, isHighlighted: false, density: .regular
+            selection: .init(preset: .today), isHighlighted: false, density: .regular
         )
         let comparison = NSHostingView(rootView: freebuff.padding(14).frame(width: 360)
             .background(Color(nsColor: .windowBackgroundColor)).environment(\.colorScheme, .dark).defaultAppStorage(defaults))

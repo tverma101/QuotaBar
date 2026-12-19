@@ -20,8 +20,8 @@ struct DashboardView: View {
     @Environment(WidgetDataStore.self) private var dataStore
     @Environment(PopoverTransparencyStore.self) private var transparency
     @Environment(\.reduceAnimations) private var reduceAnimations
-    /// Token Speed's period, shared with that screen so ← / → can step it from the key monitor.
-    @AppStorage(GenerationSpeedPeriod.storageKey) private var speedPeriod = GenerationSpeedPeriod.today
+    /// Token Speed's selected segment, shared with that screen so ← / → can step it from the key monitor.
+    @AppStorage(GenerationSpeedPeriodSettings.slotKey) private var speedSlotRaw = 0
     @State private var reorderLift: ReorderLift?
     /// The panel height SwiftUI drives — the single animation clock. `PanelHeightModifier` follows it
     /// frame-by-frame onto the AppKit panel, so the window resize rides the same spring as the screen
@@ -126,7 +126,8 @@ struct DashboardView: View {
                     onHorizontalArrow: { step in
                         guard layout.screen == .generationSpeed else { return false }
                         withAnimation(Motion.spring) {
-                            speedPeriod = step > 0 ? speedPeriod.next : speedPeriod.previous
+                            let last = GenerationSpeedPeriodSlot.allCases.count - 1
+                            speedSlotRaw = min(last, max(0, speedSlotRaw + (step > 0 ? 1 : -1)))
                         }
                         return true
                     }

@@ -61,24 +61,13 @@ enum GenerationSpeedSource: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// The fixed today/yesterday/week buckets the Rust scan reports. The Speed screen's three
+/// segments are configurable (`GenerationSpeedPeriodSettings`); this enum names the buckets a
+/// selection can reuse exactly.
 enum GenerationSpeedPeriod: String, CaseIterable, Sendable {
     case today = "Today"
     case yesterday = "Yesterday"
     case week = "7 Days"
-
-    static let storageKey = "quotabar.tps.period"
-
-    /// The period the change badge compares against. The 7-day scan holds no earlier week.
-    var previousLabel: String? {
-        switch self {
-        case .today: "Yesterday"
-        case .yesterday: "Day Before"
-        case .week: nil
-        }
-    }
-
-    var next: Self { Self.allCases[min(Self.allCases.count - 1, (Self.allCases.firstIndex(of: self) ?? 0) + 1)] }
-    var previous: Self { Self.allCases[max(0, (Self.allCases.firstIndex(of: self) ?? 0) - 1)] }
 }
 
 struct GenerationSpeedTotals: Equatable, Sendable, Decodable {
@@ -327,7 +316,7 @@ struct GenerationSpeedReport: Sendable, Decodable {
         for report: Self?,
         enabledProviderIDs: Set<String>,
         orderedProviderIDs: [String],
-        period: GenerationSpeedPeriod? = nil
+        selection: SpendPeriodSettings.Selection? = nil
     ) -> [Section] {
         let enabledFamilies = Set(enabledProviderIDs.map(ProviderAccountID.family(of:)))
         var familyOrder: [String: Int] = [:]
@@ -345,7 +334,7 @@ struct GenerationSpeedReport: Sendable, Decodable {
                 return (rank, Section(id: .standard(source), title: source.rawValue, reading: reading))
             }
             guard let reading else { return nil }
-            let hasSamples = period.map { reading.totals(for: $0).samples > 0 } ?? (reading.week.samples > 0)
+            let hasSamples = selection.map { $0.hasSamples(in: reading) } ?? (reading.week.samples > 0)
             guard hasSamples || reading.issue == .unavailable else { return nil }
             let rank = familyOrder.count + (GenerationSpeedSource.allCases.firstIndex(of: source) ?? 0)
             return (rank, Section(id: .standard(source), title: source.rawValue, reading: reading))

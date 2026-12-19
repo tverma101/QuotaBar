@@ -14,6 +14,7 @@ fn window() -> ScanWindow {
         today_ms: today,
         yesterday_ms: today - DAY,
         week_ms: today - 6 * DAY,
+        history_ms: None,
     }
 }
 
@@ -94,6 +95,38 @@ fn periods_aggregate_only_valid_completed_samples_with_their_own_duration() {
     assert_eq!(reading.models.today["fast"].samples, 1);
     assert_eq!(reading.models.today[""].tokens, 320.0);
     assert_eq!(reading.models.yesterday[""].seconds, 1.0);
+}
+
+#[test]
+fn history_window_keeps_older_points_without_widening_the_week_bucket() {
+    let mut window = window();
+    window.history_ms = Some(window.today_ms - 29 * DAY);
+    let mut reading = Reading::default();
+    let older = window.week_ms - DAY; // eight days back: outside the week, inside the history
+    for (finished_ms, output_tokens) in [(window.week_ms, 10), (older, 20)] {
+        reading.add(
+            &Sample {
+                finished_ms,
+                duration_ms: 1_000,
+                output_tokens,
+                model: None,
+            },
+            window,
+        );
+    }
+    assert_eq!(reading.week.samples, 1, "the named week bucket keeps seven days");
+    assert_eq!(reading.points.len(), 2, "the retained history keeps both responses");
+
+    reading.add(
+        &Sample {
+            finished_ms: window.history_ms.unwrap() - 1,
+            duration_ms: 1_000,
+            output_tokens: 30,
+            model: None,
+        },
+        window,
+    );
+    assert_eq!(reading.points.len(), 2, "responses before the history window are dropped");
 }
 
 #[test]

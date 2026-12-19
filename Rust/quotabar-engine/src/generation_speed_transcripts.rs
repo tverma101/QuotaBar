@@ -65,7 +65,7 @@ pub(super) fn scan(
         cancel.check()?;
         match discover(root, Extensions::Jsonl) {
             Ok(found) => files.extend(found.into_iter().filter(|file| {
-                file.revision.mtime_ns / 1_000_000 >= window.week_ms
+                file.revision.mtime_ns / 1_000_000 >= window.history_start_ms()
                     && visited.insert(file.path.clone())
             })),
             Err(_) => reading.issue = Some(ReadIssue::Unavailable),
@@ -102,7 +102,7 @@ pub(super) fn scan(
         }
         for (id, sample) in samples.iter() {
             cancel.check()?;
-            if sample.is_valid(window.week_ms, window.now_ms) && seen.insert(id.clone()) {
+            if sample.is_valid(window.history_start_ms(), window.now_ms) && seen.insert(id.clone()) {
                 reading.add(sample, window);
             }
         }

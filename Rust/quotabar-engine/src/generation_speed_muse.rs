@@ -260,6 +260,7 @@ mod tests {
             today_ms: now_ms - 60_000,
             yesterday_ms: now_ms - 86_400_000,
             week_ms: now_ms - 604_800_000,
+            history_ms: None,
         };
         let row = |id: &str, source: Option<&str>, duration: Option<i64>, output: i64| {
             json!({
@@ -388,7 +389,7 @@ fn eligible_files(
 ) -> Result<Vec<DiscoveredFile>, ReadIssue> {
     let mut files = crate::providers::muse::discover_session_files(roots)
         .map_err(|_| ReadIssue::Unavailable)?;
-    let since = window.week_ms as f64 / 1_000.0;
+    let since = window.history_start_ms() as f64 / 1_000.0;
     files.retain(|file| {
         file.revision.mtime() >= since && !bridge.is_some_and(|root| file.path.starts_with(root))
     });
@@ -401,7 +402,7 @@ fn scan_files(
     cancel: &CancelToken,
     cache: &IncrementalScanner<TimingParser>,
 ) -> Result<ScanOutcome, Cancelled> {
-    let since = window.week_ms as f64 / 1_000.0;
+    let since = window.history_start_ms() as f64 / 1_000.0;
     let paths = files.iter().map(|file| file.path.clone()).collect();
     let scanned = match cache.scan(&files, Some(since), cancel) {
         Ok(scanned) => scanned,
@@ -479,7 +480,7 @@ fn aggregate(
     for file in scanned {
         for Completion(id, sample) in file.iter() {
             cancel.check()?;
-            if sample.is_valid(window.week_ms, window.now_ms) && seen.insert(id) {
+            if sample.is_valid(window.history_start_ms(), window.now_ms) && seen.insert(id) {
                 reading.add(sample, window);
             }
         }

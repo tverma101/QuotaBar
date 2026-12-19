@@ -72,6 +72,18 @@ pub struct ScanWindow {
     today_ms: i64,
     yesterday_ms: i64,
     week_ms: i64,
+    /// Start of the retained history window when the screen asks for more than a week.
+    /// Omitted (or `None`) keeps the original seven-day behavior.
+    #[serde(default)]
+    history_ms: Option<i64>,
+}
+
+impl ScanWindow {
+    /// Lower bound for reading and keeping timed responses. The named today/yesterday/week
+    /// buckets still use their own boundaries; only the retained history widens.
+    fn history_start_ms(&self) -> i64 {
+        self.history_ms.unwrap_or(self.week_ms)
+    }
 }
 
 #[derive(Clone)]
@@ -166,7 +178,7 @@ struct ModelPeriods {
 
 impl Reading {
     fn add(&mut self, sample: &Sample, window: ScanWindow) {
-        if !sample.is_valid(window.week_ms, window.now_ms) {
+        if !sample.is_valid(window.history_start_ms(), window.now_ms) {
             return;
         }
         // Empty is a wire key for unattributed timing. Validated model names are always non-empty.
@@ -186,12 +198,15 @@ impl Reading {
             sample.output_tokens,
             index as i64,
         ]);
-        self.week.add(sample);
-        self.models
-            .week
-            .entry(model.to_owned())
-            .or_default()
-            .add(sample);
+        // The named week bucket keeps its seven-day meaning even when the screen retains more.
+        if sample.finished_ms >= window.week_ms {
+            self.week.add(sample);
+            self.models
+                .week
+                .entry(model.to_owned())
+                .or_default()
+                .add(sample);
+        }
         if sample.finished_ms >= window.today_ms {
             self.today.add(sample);
             self.models
@@ -407,7 +422,7 @@ fn scan_antigravity(
 ) -> Result<Reading, Cancelled> {
     let responses = crate::providers::antigravity::timing::scan_responses(
         home,
-        window.week_ms,
+        window.history_start_ms(),
         window.now_ms,
         cancel,
     )?;
@@ -476,7 +491,7 @@ fn scan_zcode(path: &Path, window: ScanWindow, cancel: &CancelToken) -> Result<R
     );
     let result = (|| -> rusqlite::Result<()> {
         let mut statement = connection.prepare(&sql)?;
-        let mut rows = statement.query(params![window.week_ms, window.now_ms])?;
+        let mut rows = statement.query(params![window.history_start_ms(), window.now_ms])?;
         while !cancel.is_cancelled() {
             let Some(row) = rows.next()? else { break };
             let finished_ms: i64 = row.get(0)?;

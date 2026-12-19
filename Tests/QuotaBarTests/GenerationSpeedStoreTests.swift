@@ -113,7 +113,7 @@ final class GenerationSpeedStoreTests: XCTestCase {
             for: report,
             enabledProviderIDs: ["freebuff", "codex@work", "claude"],
             orderedProviderIDs: ["freebuff", "codex@work", "claude"],
-            period: .today
+            selection: .init(preset: .today)
         )
         XCTAssertEqual(visible.map(\.title), ["Freebuff", "Codex", "Claude"])
 
@@ -123,7 +123,7 @@ final class GenerationSpeedStoreTests: XCTestCase {
             for: report,
             enabledProviderIDs: ["codex@work"],
             orderedProviderIDs: ["codex@work"],
-            period: .today
+            selection: .init(preset: .today)
         )
         XCTAssertEqual(withPi.map(\.title), ["Codex", "Pi"])
 

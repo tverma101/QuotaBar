@@ -33,6 +33,8 @@ final class GenerationSpeedStore {
     private var prefetchID = 0
     /// Which source keys were included in the cached `report`. `nil` means all sources were scanned.
     private(set) var scannedSources: Set<String>?
+    /// How many trailing days of timing the cached `report` retained.
+    private(set) var scannedHistoryDays = 7
 
     /// Reads Token Speed in the background for people who have used it. Skipped while the kept
     /// report is fresh or a read is already running.
@@ -40,20 +42,23 @@ final class GenerationSpeedStore {
         defaults: UserDefaults = .standard,
         now: Date = Date(),
         requiredSources: Set<String>? = nil,
+        requiredDays: Int = 7,
         scan: @escaping @MainActor () async throws -> GenerationSpeedReport
     ) {
         guard defaults.bool(forKey: Self.visitedKey),
-              !isFresh(now, within: Self.readAheadFreshness, covering: requiredSources) else { return }
-        prefetch(now: now, requiredSources: requiredSources, scan: scan)
+              !isFresh(now, within: Self.readAheadFreshness, covering: requiredSources, days: requiredDays) else { return }
+        prefetch(now: now, requiredSources: requiredSources, requiredDays: requiredDays, scan: scan)
     }
 
     private func isFresh(
         _ now: Date,
         within age: TimeInterval = freshness,
-        covering requiredSources: Set<String>? = nil
+        covering requiredSources: Set<String>? = nil,
+        days requiredDays: Int = 7
     ) -> Bool {
         guard !didFail, let report else { return false }
         guard now.timeIntervalSince(report.scannedAt) < age else { return false }
+        guard requiredDays <= scannedHistoryDays else { return false }
         guard let requiredSources else { return true }
         guard let scannedSources else { return true }
         return requiredSources.isSubset(of: scannedSources)
@@ -64,13 +69,14 @@ final class GenerationSpeedStore {
     func prefetch(
         now: Date = Date(),
         requiredSources: Set<String>? = nil,
+        requiredDays: Int = 7,
         scan: @escaping @MainActor () async throws -> GenerationSpeedReport
     ) {
-        guard prefetchTask == nil, !isLoading, !isFresh(now, covering: requiredSources) else { return }
+        guard prefetchTask == nil, !isLoading, !isFresh(now, covering: requiredSources, days: requiredDays) else { return }
         prefetchID += 1
         let id = prefetchID
         prefetchTask = Task { [weak self] in
-            await self?.run(sources: requiredSources, scan: scan)
+            await self?.run(sources: requiredSources, days: requiredDays, scan: scan)
             // A cancelled read must not clear a newer one started after it.
             if self?.prefetchID == id { self?.prefetchTask = nil }
         }
@@ -87,18 +93,20 @@ final class GenerationSpeedStore {
         force: Bool,
         now: Date = Date(),
         requiredSources: Set<String>? = nil,
+        requiredDays: Int = 7,
         scan: @MainActor () async throws -> GenerationSpeedReport
     ) async {
         if !force, let prefetchTask {
             await prefetchTask.value
-            if isFresh(now, covering: requiredSources) || Task.isCancelled { return }
+            if isFresh(now, covering: requiredSources, days: requiredDays) || Task.isCancelled { return }
         }
-        if !force, isFresh(now, covering: requiredSources) { return }
-        await run(sources: requiredSources, scan: scan)
+        if !force, isFresh(now, covering: requiredSources, days: requiredDays) { return }
+        await run(sources: requiredSources, days: requiredDays, scan: scan)
     }
 
     private func run(
         sources: Set<String>?,
+        days: Int,
         scan: @MainActor () async throws -> GenerationSpeedReport
     ) async {
         generation += 1
@@ -117,6 +125,7 @@ final class GenerationSpeedStore {
             }
             report = updated
             scannedSources = sources
+            scannedHistoryDays = max(7, days)
             didFail = false
         } catch is CancellationError {
             return
