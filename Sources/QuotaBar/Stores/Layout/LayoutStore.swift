@@ -132,8 +132,13 @@ final class LayoutStore {
             guard showsDisabledProviderUsage != oldValue else { return }
             persistence.saveShowsDisabledProviderUsage(showsDisabledProviderUsage)
             invalidateDerivedCaches()
+            onShowsDisabledProviderUsageChange?()
         }
     }
+
+    /// Called after `showsDisabledProviderUsage` changes. `WidgetDataStore` caches derived spend
+    /// totals that depend on it; `AppContainer` wires this seam to rebuild them.
+    @ObservationIgnored var onShowsDisabledProviderUsageChange: (@MainActor () -> Void)?
 
     var effectiveHiddenMenuBarProviderIDs: Set<String> {
         guard showsMenuBarUsage else { return Set(registry.providers.map(\.id)) }

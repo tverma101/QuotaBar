@@ -94,21 +94,25 @@ struct ProviderSectionView: View {
         // SwiftUI has mounted this lazy section — so the backend load happens as the card nears view,
         // and another provider's snapshot or refresh-state change never reaches this section's rows.
         let providerID = group.provider.id
+        let isProviderOn = layout.isProviderEnabled(providerID)
         let projection = dataStore.dashboardSnapshot(for: providerID)
         let snapshot = projection.value
         let pooledCodex = codexPoolIDs.isEmpty ? [] : CodexAccountPool.accounts(
             poolIDs: codexPoolIDs, displayNames: providerDisplayNames, dataStore: dataStore,
             isMetricEnabled: layout.isMetricEnabled)
-        let codexLiveError = ProviderAccountID.family(of: providerID) == "codex"
+        // Codex sign-in state is live-only. A turned-off card kept visible by Show Turned-Off
+        // Providers must not nag to re-authenticate or claim a live error from its frozen snapshot.
+        let codexLiveError = isProviderOn && ProviderAccountID.family(of: providerID) == "codex"
             ? dataStore.codexLiveQuotaError(for: providerID)
             : nil
         let isStandaloneCodex = codexPoolIDs.isEmpty && ProviderAccountID.family(of: providerID) == "codex"
-        let codexRequiresBrowser = isStandaloneCodex && codexLiveError == nil && CodexReloginRunner.needsSignIn(snapshot)
-        let codexHome = isStandaloneCodex ? dataStore.codexReloginHome(for: providerID) : nil
+        let codexRequiresBrowser = isProviderOn && isStandaloneCodex
+            && codexLiveError == nil && CodexReloginRunner.needsSignIn(snapshot)
+        let codexHome = isProviderOn && isStandaloneCodex ? dataStore.codexReloginHome(for: providerID) : nil
         let codexHasActivity = codexHome.map { CodexReloginRunner.shared.hasActivity(home: $0) } ?? false
         let codexNotice = codexLiveError ?? snapshot?.warning
-            ?? (codexHasActivity ? "Checking the Codex sign-in." : "Sign in to restore Codex limits.")
-        let needsCodexSignIn = isStandaloneCodex
+            ?? (isProviderOn ? (codexHasActivity ? "Checking the Codex sign-in." : "Sign in to restore Codex limits.") : "")
+        let needsCodexSignIn = isProviderOn && isStandaloneCodex
             && (codexRequiresBrowser || codexLiveError != nil || snapshot?.warning != nil || codexHasActivity)
         let combinedHistory = dataStore.claudeDashboardHistorySnapshot(
             host: snapshot, additionalProviderIDs: additionalClaudeHistoryIDs
@@ -184,10 +188,15 @@ struct ProviderSectionView: View {
     }
 
     private func header(plan: String?, refreshing: Bool, staleness: StalenessHint?, cardIsHovered: Bool) -> some View {
-        ProviderSectionHeader(
+        let isProviderOn = layout.isProviderEnabled(group.provider.id)
+        return ProviderSectionHeader(
             provider: headerProvider,
             plan: plan,
-            statusLabel: dataStore.isClaudeHistoryOnly(providerID: group.id) ? "History Only" : nil,
+            // A turned-off provider kept on screen by Show Turned-Off Providers must read as off:
+            // its rows are last-known values that will not refresh on their own.
+            statusLabel: !isProviderOn
+                ? "Off"
+                : (dataStore.isClaudeHistoryOnly(providerID: group.id) ? "History Only" : nil),
             refreshing: refreshing,
             staleness: staleness,
             cardIsHovered: cardIsHovered,
@@ -202,18 +211,28 @@ struct ProviderSectionView: View {
             withAnimation(Motion.modeSwitch) { layout.showProviderReorder() }
         })
         .contextMenu {
-            // Hides the whole provider section (the Customize provider list brings it back). Mirrors
-            // the per-metric "Hide" but one level up, so the verb order reads the same on a header as a row.
-            Button {
-                enablement.setEnabled(false, for: group.provider.id)
-            } label: {
-                AccountNameText(text: "Hide \(group.provider.displayName)", font: .system(size: 13), interactiveReveal: false)
-            }
-            Divider()
-            Button {
-                refreshProvider(group.provider.id)
-            } label: {
-                AccountNameText(text: "Refresh \(group.provider.displayName)", font: .system(size: 13), interactiveReveal: false)
+            if layout.isProviderEnabled(group.provider.id) {
+                // Hides the whole provider section (the Customize provider list brings it back). Mirrors
+                // the per-metric "Hide" but one level up, so the verb order reads the same on a header as a row.
+                Button {
+                    enablement.setEnabled(false, for: group.provider.id)
+                } label: {
+                    AccountNameText(text: "Hide \(group.provider.displayName)", font: .system(size: 13), interactiveReveal: false)
+                }
+                Divider()
+                Button {
+                    refreshProvider(group.provider.id)
+                } label: {
+                    AccountNameText(text: "Refresh \(group.provider.displayName)", font: .system(size: 13), interactiveReveal: false)
+                }
+            } else {
+                // A card kept visible by Show Turned-Off Providers can be turned back on in place.
+                Button {
+                    enablement.setEnabled(true, for: group.provider.id)
+                } label: {
+                    AccountNameText(text: "Show \(group.provider.displayName)", font: .system(size: 13), interactiveReveal: false)
+                }
+                Divider()
             }
             Button("Customize…") {
                 openCustomize(for: group.provider.id)
@@ -580,7 +599,12 @@ struct ProviderSectionView: View {
             layout.setMetricEnabled(descriptor.id, false)
         }
         if descriptor.pinnable {
-            Button(layout.isPinned(descriptor.id) ? "Unstar" : "Star for menu bar") {
+            // The strip only renders enabled providers, so say up front that a star on a
+            // turned-off provider takes effect when it is turned back on.
+            let starTitle = layout.isPinned(descriptor.id)
+                ? "Unstar"
+                : (layout.isProviderEnabled(providerID) ? "Star for menu bar" : "Star for menu bar (shows when on)")
+            Button(starTitle) {
                 if layout.isPinned(descriptor.id) {
                     layout.setPinned(false, for: descriptor.id)
                 } else if layout.canPin(descriptor.id) {
@@ -591,7 +615,7 @@ struct ProviderSectionView: View {
             }
         }
         Divider()
-        if let provider = layout.provider(id: providerID) {
+        if let provider = layout.provider(id: providerID), layout.isProviderEnabled(providerID) {
             Button {
                 refreshProvider(providerID)
             } label: {

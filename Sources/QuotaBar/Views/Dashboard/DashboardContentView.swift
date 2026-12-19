@@ -56,20 +56,25 @@ struct DashboardContentView: View {
     /// last-known snapshot while `showsDisabledProviderUsage` is on. A provider that never refreshed is
     /// left out even though it has placed metrics, so the dashboard doesn't fill with empty cards.
     private var displayedGroups: [ProviderGroup] {
-        guard layout.showsDisabledProviderUsage else { return layout.displayGroups }
-        return layout.displayGroups.filter {
-            layout.isProviderEnabled($0.provider.id)
-                || container.dataStore.snapshots[$0.provider.id] != nil
-        }
+        ProviderUsageVisibility.dashboardGroups(
+            layout.displayGroups,
+            showsDisabledProviderUsage: layout.showsDisabledProviderUsage,
+            isProviderEnabled: layout.isProviderEnabled,
+            hasSnapshot: { container.dataStore.snapshots[$0] != nil }
+        )
     }
 
     /// The Total Spend card needs a provider to aggregate: an enabled spend-capable provider, a
-    /// removed provider's retained history, or (while the setting is on) a turned-off one.
+    /// removed provider's retained history, or (while the setting is on) a turned-off one that
+    /// actually has last-known data.
     private var showsTotalSpendCard: Bool {
         showTotalSpend && (
             layout.hasSpendCapableProvider
                 || !container.dataStore.includedRetainedHistory.isEmpty
-                || (layout.showsDisabledProviderUsage && !layout.dormantSpendCapableProviders.isEmpty)
+                || (layout.showsDisabledProviderUsage
+                    && layout.dormantSpendCapableProviders.contains {
+                        container.dataStore.snapshots[$0.id] != nil
+                    })
         )
     }
 

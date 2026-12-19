@@ -169,6 +169,9 @@ final class AppContainer {
             vmBoxHistoryDirectory: VMBoxUsageHistory.defaultDirectory
         )
         let iCloudSync = ICloudUsageSyncStore(dataStore: dataStore)
+        layout.onShowsDisabledProviderUsageChange = { [weak dataStore] in
+            dataStore?.usageVisibilityDidChange()
+        }
         let ledgerWatcher = CodexRouterLedgerWatcher()
         // Re-enabling a provider should fetch it promptly, so clear any leftover failure backoff before
         // the enablement wake refreshes. `weak` breaks the cycle (dataStore already captures enablement).

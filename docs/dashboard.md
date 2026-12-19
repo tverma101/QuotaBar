@@ -26,7 +26,7 @@ Open **History** (or press **⌘2**) for lifetime usage retained across this Mac
 
 ## Total Spend
 
-When any enabled provider tracks daily spend (Claude, Codex, Cursor, Grok, Freebuff, or OpenCode), a card sits above the provider sections. The title is a pull-down menu for **Cost**, **Cost/MTok**, or **Tokens**. The card remembers your choice across restarts and defaults to Cost. The switcher starts with **Today**, **7 Days**, and **30 Days**. Set any of the three periods in **Settings → Usage & Spend**. The large amount, provider breakdown bar, and ranked legend follow the selected metric:
+When any provider tracks daily spend (Claude, Codex, Cursor, Grok, Freebuff, or OpenCode), a card sits above the provider sections. That includes a turned-off provider while **Show Turned-Off Providers** is on. The title is a pull-down menu for **Cost**, **Cost/MTok**, or **Tokens**. The card remembers your choice across restarts and defaults to Cost. The switcher starts with **Today**, **7 Days**, and **30 Days**. Set any of the three periods in **Settings → Usage & Spend**. The large amount, provider breakdown bar, and ranked legend follow the selected metric:
 
 - **Cost** — the combined dollars, with each provider's amount and share of the total (biggest spender first).
 - **Cost/MTok** — the blended dollars-per-million-tokens rate across providers that have both spend and tokens; the legend lists each provider's own rate without shares because rates do not add.
@@ -136,7 +136,7 @@ The bar pinned to the bottom of the popover. On the left: the app version, and a
 
 Select **Customize** in the top bar or press **Return** from Usage. Open **Menu Bar Metrics** at the top to show or hide usage for any provider or account. Open a provider to edit its dashboard layout and setup.
 
-**Enabled Providers** lists the providers on your dashboard and **Available Providers** lists the rest. Turn a provider off to hide its dashboard and menu bar metrics while keeping its setup. Drag enabled providers by their grip to reorder them, or use **Move Up** and **Move Down** in the row’s context menu. Open a provider to edit its details.
+**Enabled Providers** lists the providers on your dashboard and **Available Providers** lists the rest. Turn a provider off to stop its refreshes and hide its menu bar metrics while keeping its setup; its dashboard card stays visible with last-known data unless **Show Turned-Off Providers** is off (Settings → Usage & Spend). Drag enabled providers by their grip to reorder them, or use **Move Up** and **Move Down** in the row’s context menu. Open a provider to edit its details.
 
 Claude sources and Codex accounts share a row that reports how many are enabled. Open the row and select an account or source to change its settings. Use the row’s context menu to enable or disable the whole group. Dragging a grouped row moves the whole family. A fresh install starts with Claude, Codex, Grok Build, Freebuff, and any registered Codex account cards on.
 

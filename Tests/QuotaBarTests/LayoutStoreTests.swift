@@ -1985,6 +1985,24 @@ extension LayoutStoreTests {
         XCTAssertTrue(reloaded.displayGroups.contains { $0.provider.id == "codex" })
     }
 
+    func testTurnedOffProviderUsageSettingNotifiesDerivedStoresAndResets() {
+        let defaults = makeDefaults("DisabledProviderUsageCallback")
+        let store = LayoutStore(registry: .mock, defaults: defaults, storageKey: "layout")
+        var callbacks = 0
+        store.onShowsDisabledProviderUsageChange = { callbacks += 1 }
+
+        store.showsDisabledProviderUsage = false
+        XCTAssertEqual(callbacks, 1, "the data store rebuilds its published totals")
+        store.showsDisabledProviderUsage = false
+        XCTAssertEqual(callbacks, 1, "an unchanged value must not rebuild")
+
+        store.resetToDefault()
+        XCTAssertTrue(store.showsDisabledProviderUsage)
+        XCTAssertEqual(callbacks, 2)
+        let reloaded = LayoutStore(registry: .mock, defaults: defaults, storageKey: "layout")
+        XCTAssertTrue(reloaded.showsDisabledProviderUsage, "the reset is persisted")
+    }
+
     func testProviderEnablementDidChangeHookRefreshesCaches() {
         var enabled: Set<String> = ["claude", "codex", "cursor"]
         let store = LayoutStore(
