@@ -267,10 +267,11 @@ final class WidgetDataStore {
     /// providers that rendered a snapshot or are mid-refresh; `isRefreshing` is also patched at the
     /// `refreshingProviderIDs` mutation sites between rebuilds.
     var providerHeaderInfo: [String: ProviderHeaderInfo] = [:]
-    /// `data(for:)` resolved once per rebuild for every enabled ordered descriptor whose provider
-    /// has a rendered snapshot. `data(for:)` stays the resolver; views read this map instead of
-    /// re-resolving every row per render. A missing key means no snapshot backs the descriptor —
-    /// call `data(for:)` for the deterministic no-data value.
+    /// `data(for:)` resolved once per rebuild for every placed descriptor whose provider has a
+    /// rendered snapshot, turned-off providers included (the group layer decides what is shown).
+    /// `data(for:)` stays the resolver; views read this map instead of re-resolving every row per
+    /// render. A missing key means no snapshot backs the descriptor — call `data(for:)` for the
+    /// deterministic no-data value.
     var widgetDataByDescriptorID: [String: WidgetData] = [:]
     /// `TotalSpendAggregator.total` for every period, computed once per rebuild over the
     /// spend-capable provider set (registry order) with dormant providers folded from retained
@@ -460,6 +461,13 @@ final class WidgetDataStore {
         spendPeriods = SpendPeriodSettings()
     }
 
+    /// Rebuild the published derived state after a display-visibility preference changed. The
+    /// preference itself lives on `LayoutStore`; `AppContainer` wires its change callback here so
+    /// cached spend totals never describe the previous setting.
+    func usageVisibilityDidChange() {
+        rebuildDerivedViewState(now: now())
+    }
+
     func unloadProviderCachesForMemoryPressure() async {
         // The combined Claude dashboard snapshot is recomputable from the live snapshots.
         claudeCombinedHistoryCache = nil
@@ -502,7 +510,8 @@ final class WidgetDataStore {
         self.defaults = defaults
         self.isProviderEnabled = isProviderEnabled
         self.orderedDescriptors = orderedDescriptors ?? { registry.descriptors }
-        self.placedDescriptors = placedDescriptors ?? orderedDescriptors ?? { registry.descriptors }
+        self.placedDescriptors = placedDescriptors ?? orderedDescriptors
+            ?? { registry.descriptors.filter { isProviderEnabled($0.providerID) } }
         self.showsDisabledProviderUsage = showsDisabledProviderUsage ?? { true }
         self.pinnedMetricIDs = pinnedMetricIDs ?? { [] }
         self.hiddenMenuBarProviderIDs = hiddenMenuBarProviderIDs ?? { [] }

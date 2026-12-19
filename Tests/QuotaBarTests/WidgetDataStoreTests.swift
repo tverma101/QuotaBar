@@ -2590,6 +2590,42 @@ final class WidgetDataStoreTests: XCTestCase {
         )
     }
 
+    func testTotalSpendDropsTurnedOffProvidersWhenTheSettingIsOff() {
+        let now = TestLocalInstant.date(2026, 11, 25, 12)
+        let provider = Provider(id: "devin", displayName: "Devin", icon: .providerMark("devin"))
+        let registry = WidgetRegistry(
+            providers: [provider], descriptors: WidgetDescriptor.spendTiles(provider: provider)
+        )
+        var showDisabled = true
+        let store = WidgetDataStore(
+            registry: registry, providers: [],
+            defaults: makeUserDefaults("spend-disabled-provider"),
+            isProviderEnabled: { _ in false },
+            showsDisabledProviderUsage: { showDisabled },
+            now: { now }
+        )
+        let snapshot = ProviderSnapshot.make(
+            provider: provider, plan: nil, lines: [], refreshedAt: now,
+            usageHistory: ProviderUsageHistory(series: DailyUsageSeries(daily: [
+                DailyUsageEntry(
+                    date: DailyUsageAccumulator.dayKey(from: now),
+                    totalTokens: 10, costUSD: 5, costIsComplete: true
+                )
+            ]))
+        )
+        store.snapshots = [provider.id: snapshot]
+
+        store.usageVisibilityDidChange()
+        XCTAssertEqual(store.totalSpendByPeriod[.today]?.totalUSD, 5)
+
+        showDisabled = false
+        store.usageVisibilityDidChange()
+        XCTAssertEqual(
+            store.totalSpendByPeriod[.today]?.totalUSD, 0,
+            "the published totals must describe the current setting, not the previous one"
+        )
+    }
+
     private func makeUserDefaults(_ name: String) -> UserDefaults {
         let suiteName = "OpenUsageTests.\(name).\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!

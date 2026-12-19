@@ -106,10 +106,12 @@ struct HeaderView: View {
     /// The groups the dashboard is showing right now: enabled providers, plus turned-off providers
     /// with a last-known snapshot while `showsDisabledProviderUsage` is on.
     private var shareGroups: [ProviderGroup] {
-        guard layout.showsDisabledProviderUsage else { return layout.displayGroups }
-        return layout.displayGroups.filter {
-            layout.isProviderEnabled($0.provider.id) || dataStore.snapshots[$0.provider.id] != nil
-        }
+        ProviderUsageVisibility.dashboardGroups(
+            layout.displayGroups,
+            showsDisabledProviderUsage: layout.showsDisabledProviderUsage,
+            isProviderEnabled: layout.isProviderEnabled,
+            hasSnapshot: { dataStore.snapshots[$0] != nil }
+        )
     }
 
     /// Renders the provider's branded share card and copies the PNG to the clipboard — the same action as
