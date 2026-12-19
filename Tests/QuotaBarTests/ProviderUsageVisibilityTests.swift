@@ -53,11 +53,20 @@ final class ProviderUsageVisibilityTests: XCTestCase {
         XCTAssertEqual(
             ProviderUsageVisibility.dormantSpendProviders(
                 turnedOff: turnedOff, retained: retained, showsDisabledProviderUsage: true,
-                hasSavedHistory: { $0 != "zai" }
+                hasSavedHistory: { _ in false }
             ).map(\.id),
             ["removed-source"],
-            "a turned-off provider with nothing saved must not appear in or prop up Total Spend"
+            "a turned-off provider with nothing saved must not appear in or prop up Total Spend, while retained history is never filtered"
         )
+        XCTAssertFalse(ProviderUsageVisibility.hasSavedDailyUsage(nil))
+        XCTAssertFalse(ProviderUsageVisibility.hasSavedDailyUsage(
+            ProviderUsageHistory(series: DailyUsageSeries(daily: []))
+        ), "an empty history contributes nothing")
+        XCTAssertTrue(ProviderUsageVisibility.hasSavedDailyUsage(
+            ProviderUsageHistory(series: DailyUsageSeries(daily: [
+                DailyUsageEntry(date: "2026-11-25", totalTokens: 5, costUSD: 1, costIsComplete: true)
+            ]))
+        ))
     }
 
     func testClaudeCombinedHostStaysOnAnEnabledGroup() {

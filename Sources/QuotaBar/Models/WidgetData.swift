@@ -31,6 +31,9 @@ struct WidgetData: Hashable {
     /// the blue/healthy row also shows the even-pace tick and its projection copy. Yellow and red rows
     /// always show the tick when a reset window exists; this toggle only adds it on blue.
     var alwaysShowPacing: Bool = false
+    /// False on a turned-off provider's card: its values are last-known, so reset copy must not
+    /// imply that a refresh is coming.
+    var allowsLiveActions: Bool = true
     var resetsAt: Date?
     /// Zero or more future expiry instants surfaced in the row's hover tooltip (Codex rate-limit-reset
     /// credits — one entry per still-available credit). Empty for every other row. Kept as raw `Date`s so
@@ -705,7 +708,9 @@ extension WidgetData {
         if let subtitleOverride { return subtitleOverride }
         if isFreshSessionWindow(now: now) { return "Not started" }
         if let resetsAt {
-            if now.timeIntervalSince(resetsAt) > 5 * 60 { return "Awaiting Refresh" }
+            if now.timeIntervalSince(resetsAt) > 5 * 60 {
+                return allowsLiveActions ? "Awaiting Refresh" : "Off"
+            }
             return resetDisplayMode == .absolute
                 ? Formatters.resetAbsoluteLabel(at: resetsAt, now: now)
                 : Formatters.resetRelativeLabel(until: resetsAt, now: now)
@@ -750,7 +755,9 @@ extension WidgetData {
         if isFreshSessionWindow(now: now) { return Self.freshSessionTooltip }
         guard hasResetLabel(now: now), let resetsAt else { return nil }
         if now.timeIntervalSince(resetsAt) > 5 * 60 {
-            return "The last reported reset has passed. Refresh to get the current allowance."
+            return allowsLiveActions
+                ? "The last reported reset has passed. Refresh to get the current allowance."
+                : "This provider is turned off. Turn it on to update its allowance."
         }
         return resetDisplayMode == .absolute
             ? Formatters.resetRelativeLabel(until: resetsAt, now: now)

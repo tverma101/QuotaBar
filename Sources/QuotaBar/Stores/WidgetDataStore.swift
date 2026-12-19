@@ -2784,7 +2784,8 @@ final class WidgetDataStore {
             window: window.map { .init(now: $0.day, calendar: $0.calendar) },
             meterStyle: meterStyle,
             resetDisplayMode: resetDisplayMode,
-            alwaysShowPacing: alwaysShowPacing
+            alwaysShowPacing: alwaysShowPacing,
+            isProviderEnabled: isProviderEnabled(descriptor.providerID)
         )
         return projection.metrics.data(for: descriptor.id, key: key) {
             data(for: descriptor, from: snapshot)
@@ -2828,6 +2829,7 @@ final class WidgetDataStore {
         result.displayMode = meterStyle
         result.resetDisplayMode = resetDisplayMode
         result.alwaysShowPacing = alwaysShowPacing
+        result.allowsLiveActions = isProviderEnabled(descriptor.providerID)
         return result
     }
 

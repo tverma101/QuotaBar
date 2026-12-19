@@ -43,6 +43,13 @@ enum ProviderUsageVisibility {
         return (host, historyGroups.map(\.id).filter { $0 != host?.id })
     }
 
+    /// True when a provider snapshot carries at least one day of saved usage history. An
+    /// empty-but-present history contributes nothing, so it must not name a provider in Total
+    /// Spend or make the card appear.
+    static func hasSavedDailyUsage(_ history: ProviderUsageHistory?) -> Bool {
+        !(history?.series.daily.isEmpty ?? true)
+    }
+
     /// Providers whose saved history Total Spend folds in on top of the enabled spend-capable set:
     /// turned-off providers while the setting is on (only those with saved history, so the card
     /// never names or appears for a provider that contributes nothing), plus removed providers'

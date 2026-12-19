@@ -26,6 +26,9 @@ final class DashboardMetricCache {
         let meterStyle: WidgetDisplayMode
         let resetDisplayMode: ResetDisplayMode
         let alwaysShowPacing: Bool
+        /// A turned-off provider resolves its rows differently (no frozen spend tiles), so the
+        /// cached value from its enabled era must not survive the toggle.
+        let isProviderEnabled: Bool
     }
 
     private struct Entry {

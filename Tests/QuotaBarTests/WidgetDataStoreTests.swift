@@ -2571,9 +2571,11 @@ final class WidgetDataStoreTests: XCTestCase {
         )
         let registry = WidgetRegistry(providers: [provider], descriptors: [descriptor])
         var enabled = true
+        let defaults = makeUserDefaults("display-map-disabled")
         let store = WidgetDataStore(
             registry: registry, providers: [runtime],
-            defaults: makeUserDefaults("display-map-disabled"),
+            cache: ProviderSnapshotCache(userDefaults: defaults, storageKey: "snapshots"),
+            defaults: defaults,
             isProviderEnabled: { _ in enabled },
             orderedDescriptors: { enabled ? [descriptor] : [] },
             placedDescriptors: { [descriptor] }
@@ -2597,9 +2599,11 @@ final class WidgetDataStoreTests: XCTestCase {
             providers: [provider], descriptors: WidgetDescriptor.spendTiles(provider: provider)
         )
         var showDisabled = true
+        let defaults = makeUserDefaults("spend-disabled-provider")
         let store = WidgetDataStore(
             registry: registry, providers: [],
-            defaults: makeUserDefaults("spend-disabled-provider"),
+            cache: ProviderSnapshotCache(userDefaults: defaults, storageKey: "snapshots"),
+            defaults: defaults,
             isProviderEnabled: { _ in false },
             showsDisabledProviderUsage: { showDisabled },
             now: { now }
@@ -2631,9 +2635,11 @@ final class WidgetDataStoreTests: XCTestCase {
         let provider = Provider(id: "devin", displayName: "Devin", icon: .providerMark("devin"))
         let tiles = WidgetDescriptor.spendTiles(provider: provider)
         let today = try XCTUnwrap(tiles.first { $0.metricLabel == "Today" })
+        let defaults = makeUserDefaults("dormant-frozen-tile")
         let store = WidgetDataStore(
             registry: WidgetRegistry(providers: [provider], descriptors: tiles), providers: [],
-            defaults: makeUserDefaults("dormant-frozen-tile"),
+            cache: ProviderSnapshotCache(userDefaults: defaults, storageKey: "snapshots"),
+            defaults: defaults,
             isProviderEnabled: { _ in false },
             now: { now }
         )
@@ -2654,9 +2660,11 @@ final class WidgetDataStoreTests: XCTestCase {
         let provider = Provider(id: "devin", displayName: "Devin", icon: .providerMark("devin"))
         let tiles = WidgetDescriptor.spendTiles(provider: provider)
         let today = try XCTUnwrap(tiles.first { $0.metricLabel == "Today" })
+        let defaults = makeUserDefaults("dormant-history-tile")
         let store = WidgetDataStore(
             registry: WidgetRegistry(providers: [provider], descriptors: tiles), providers: [],
-            defaults: makeUserDefaults("dormant-history-tile"),
+            cache: ProviderSnapshotCache(userDefaults: defaults, storageKey: "snapshots"),
+            defaults: defaults,
             isProviderEnabled: { _ in false },
             now: { now }
         )
@@ -2677,6 +2685,35 @@ final class WidgetDataStoreTests: XCTestCase {
         let data = store.data(for: today)
         XCTAssertTrue(data.hasData)
         XCTAssertEqual(data.values.filter { $0.kind == .dollars }.map(\.number), [3])
+    }
+
+    func testDormantSpendRowDoesNotReuseTheEnabledRowsCachedValue() throws {
+        let now = TestLocalInstant.date(2026, 11, 25, 12)
+        let provider = Provider(id: "devin", displayName: "Devin", icon: .providerMark("devin"))
+        let tiles = WidgetDescriptor.spendTiles(provider: provider)
+        let today = try XCTUnwrap(tiles.first { $0.metricLabel == "Today" })
+        var enabled = true
+        let defaults = makeUserDefaults("dormant-row-cache")
+        let store = WidgetDataStore(
+            registry: WidgetRegistry(providers: [provider], descriptors: tiles), providers: [],
+            cache: ProviderSnapshotCache(userDefaults: defaults, storageKey: "snapshots"),
+            defaults: defaults,
+            isProviderEnabled: { _ in enabled },
+            now: { now }
+        )
+        store.snapshots = [provider.id: ProviderSnapshot.make(
+            provider: provider, plan: nil,
+            lines: [.values(label: "Today", values: [.init(number: 12.34, kind: .dollars)])],
+            refreshedAt: now
+        )]
+        let projection = store.dashboardSnapshot(for: provider.id)
+        XCTAssertTrue(store.dashboardData(for: today, in: projection).hasData)
+
+        enabled = false
+        XCTAssertFalse(
+            store.dashboardData(for: today, in: projection).hasData,
+            "the enabled-era cached row must not survive the provider being turned off"
+        )
     }
 
     private func makeUserDefaults(_ name: String) -> UserDefaults {
