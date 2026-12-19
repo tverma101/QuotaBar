@@ -22,7 +22,8 @@ OpenCode CLI on any machine, Claude Code sessions routed through the gateway (`a
 models), and anything else billed to the account. If the endpoint is unavailable or cannot confirm
 current Go usage, QuotaBar hides the cap meters and Go badge, clears any previously cached quota rows,
 and keeps local spend and token history. Local history does not prove that the subscription is active.
-The Go badge appears
+An account window that does not report a percent is hidden instead of shown as zero, so only the
+meters with a reported percent appear. The Go badge appears
 only after the endpoint returns all three usable account windows (`ok` or `rate-limited`). If you only
 use the Zen pay-as-you-go gateway (no Go subscription), the cap meters are hidden and you'll just see the
 spend tiles. Local `opencode-go` history without a current Go key is not evidence of an active
