@@ -82,6 +82,23 @@ final class GenerationSpeedTests: XCTestCase {
         XCTAssertEqual(week.totals.tokens, 10)
     }
 
+    func testPointOnlyModelKeepsItsDisplayName() {
+        // Mirrors a 30-day view: this model has no responses in the fixed 7-day buckets, so its
+        // display name can only be assigned from the retained points.
+        let old = now.addingTimeInterval(-21 * 24 * 60 * 60)
+        let point = GenerationSpeedReading.Point(
+            finishedMs: Int64(old.timeIntervalSince1970 * 1000),
+            durationMs: 2_000, outputTokens: 100, model: 0
+        )
+        let reading = GenerationSpeedReading(points: [point], pointModels: ["m-096e75164d"])
+            .withModelDisplayNames { $0 == "m-096e75164d" ? "DeepSeek V4.1 Flash Fast" : nil }
+        let month = GenerationSpeedAnalytics(
+            reading: reading, selection: .init(preset: .month), now: now, calendar: calendar
+        )
+        XCTAssertEqual(month.models.map(\.id), ["m-096e75164d"])
+        XCTAssertEqual(month.models.map(\.name), ["DeepSeek V4.1 Flash Fast"])
+    }
+
     func testSpeedPeriodSettingsClampAndMigrateTheOldSelection() {
         let defaults = UserDefaults(suiteName: "speed-period-\(UUID().uuidString)")!
         GenerationSpeedPeriodSettings.migrateLegacySlot(defaults)
@@ -108,6 +125,8 @@ final class GenerationSpeedTests: XCTestCase {
             middle: .init(preset: .yesterday),
             last: .init(preset: .week)
         )
+        // The stored field stays untouched: it is the read that clamps, not decoding.
+        XCTAssertEqual(decodedWide.first.customDays, 5_000)
         XCTAssertEqual(decodedWide[.first].customDays, GenerationSpeedPeriodSettings.maxDays)
         XCTAssertEqual(decodedWide.historyDays, GenerationSpeedPeriodSettings.maxDays)
     }

@@ -78,7 +78,8 @@ calendar days include today. Changing a Speed period can widen the history it re
 rescan instead of reusing the current snapshot.
 
 Opening Token Speed or clicking its refresh button reads local files. A result from the last 20
-seconds is shown again without rereading. After you first use Token Speed, opening the popover also
+seconds is shown again without rereading, unless the day has changed: the Today and Yesterday
+buckets move at midnight, so a result from before it is rescanned. After you first use Token Speed, opening the popover also
 reads it in the background so the screen is ready when you switch to it. Token Speed makes no
 provider requests.
 
