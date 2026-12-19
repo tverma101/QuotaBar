@@ -1,14 +1,41 @@
 import CryptoKit
 import Foundation
+import Synchronization
+
+/// Caches Droid's Keychain encryption key in memory for the life of the process so scheduled
+/// refreshes do not repeatedly query the macOS Keychain for the same secret. Invalidated whenever
+/// opening an envelope fails (for example, if Droid rotates its key).
+final class FactoryKeyCache: Sendable {
+    private let value = Mutex<String?>(nil)
+
+    func get() -> String? {
+        value.withLock { $0 }
+    }
+
+    func set(_ key: String) {
+        value.withLock { $0 = key }
+    }
+
+    func clear() {
+        value.withLock { $0 = nil }
+    }
+}
 
 struct FactoryAuthStore: Sendable {
     var files: any TextFileAccessing = LocalTextFileAccessor()
     var keychain: any KeychainAccessing = SecurityKeychainAccessor()
     var environment: any EnvironmentReading = QuotaBarEnvironmentReader()
+    var keyCache: FactoryKeyCache = FactoryKeyCache()
 
     func login(allowInteraction: Bool? = nil) throws -> Login {
         let root = environment.value(for: "FACTORY_HOME").flatMap { $0.isEmpty ? nil : $0 } ?? "~/.factory"
         if let envelope = try read("\(root)/auth.v2.loginkeychain") {
+            if let cached = keyCache.get() {
+                if let login = try? Self.open(envelope, key: cached) {
+                    return login
+                }
+                keyCache.clear()
+            }
             let key: String?
             do {
                 key = try keychain.readGenericPasswordForRefresh(
@@ -23,7 +50,9 @@ struct FactoryAuthStore: Sendable {
                 throw FactoryUsageError.credentials
             }
             guard let key else { throw FactoryUsageError.credentials }
-            return try Self.open(envelope, key: key)
+            let login = try Self.open(envelope, key: key)
+            keyCache.set(key)
+            return login
         }
         if let envelope = try read("\(root)/auth.v2.file") {
             guard let key = try read("\(root)/auth.v2.key") else { throw FactoryUsageError.credentials }

@@ -7,8 +7,7 @@ Uncapped or unavailable windows do not display a fake meter.
 
 The macOS card reads Droid's existing sign-in and requests Factory's
 [billing limits](https://docs.factory.com/api-reference/organization) from
-`api.factory.ai`. Older paid plans use the subscription usage endpoint. QuotaBar does not
-write to Droid's credentials or renew them. If macOS needs permission to read the Keychain,
+`api.factory.ai`. Older paid plans use the subscription usage endpoint. QuotaBar does not write to Droid's credentials or renew them. Droid's Keychain decryption key is cached in memory while QuotaBar runs so scheduled refreshes avoid repeated Keychain lookups; if Droid rotates the key, QuotaBar re-reads it automatically. If macOS needs permission to read the Keychain,
 use **Retry** in Customize → Provider Health. If the sign-in expired, sign in again through Droid first.
 
 Session, Weekly, Monthly, Standard, and Premium are visible by default when available, with no menu-bar pins.

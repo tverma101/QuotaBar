@@ -466,6 +466,52 @@ final class NativeSubscriptionProviderTests: XCTestCase {
     }
 
     @MainActor
+    func testFactoryCachesKeychainKeyAndRecoversOnRotation() throws {
+        func seal(token: String, key: Data) throws -> String {
+            let nonce = try AES.GCM.Nonce(data: Data(repeating: 3, count: 16))
+            let sealed = try AES.GCM.seal(
+                Data(#"{"access_token":"\#(token)"}"#.utf8),
+                using: SymmetricKey(data: key), nonce: nonce
+            )
+            return [Data(nonce), sealed.tag, sealed.ciphertext].map { $0.base64EncodedString() }.joined(separator: ":")
+        }
+        final class CountingKeychain: KeychainAccessing, @unchecked Sendable {
+            var value: String
+            var reads = 0
+            init(_ value: String) { self.value = value }
+            func readGenericPassword(service: String) throws -> String? {
+                reads += 1
+                return value
+            }
+            func writeGenericPassword(service: String, value: String) throws {}
+        }
+        let firstKey = Data(repeating: 1, count: 32)
+        let secondKey = Data(repeating: 2, count: 32)
+        let keychain = CountingKeychain(firstKey.base64EncodedString())
+        let cache = FactoryKeyCache()
+        let auth1 = FactoryAuthStore(
+            files: FakeFiles(["~/.factory/auth.v2.loginkeychain": try seal(token: "t1", key: firstKey)]),
+            keychain: keychain,
+            environment: FakeEnvironment(),
+            keyCache: cache
+        )
+        XCTAssertEqual(try auth1.login(allowInteraction: false).accessToken, "t1")
+        XCTAssertEqual(try auth1.login(allowInteraction: false).accessToken, "t1")
+        XCTAssertEqual(keychain.reads, 1)
+
+        // Rotated key invalidates the stale cached key and re-reads once.
+        keychain.value = secondKey.base64EncodedString()
+        let auth2 = FactoryAuthStore(
+            files: FakeFiles(["~/.factory/auth.v2.loginkeychain": try seal(token: "t2", key: secondKey)]),
+            keychain: keychain,
+            environment: FakeEnvironment(),
+            keyCache: cache
+        )
+        XCTAssertEqual(try auth2.login(allowInteraction: false).accessToken, "t2")
+        XCTAssertEqual(keychain.reads, 2)
+    }
+
+    @MainActor
     func testFactoryLegacyFallbackKeepsBothTokenAllowances() async throws {
         let http = RoutingHTTPClient { request in
             switch (request.method, request.url.path) {
