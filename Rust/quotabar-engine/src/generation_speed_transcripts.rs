@@ -102,7 +102,8 @@ pub(super) fn scan(
         }
         for (id, sample) in samples.iter() {
             cancel.check()?;
-            if sample.is_valid(window.history_start_ms(), window.now_ms) && seen.insert(id.clone()) {
+            if sample.is_valid(window.history_start_ms(), window.now_ms) && seen.insert(id.clone())
+            {
                 reading.add(sample, window);
             }
         }

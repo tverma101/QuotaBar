@@ -82,7 +82,8 @@ impl ScanWindow {
     /// Lower bound for reading and keeping timed responses. The named today/yesterday/week
     /// buckets still use their own boundaries; only the retained history widens.
     fn history_start_ms(&self) -> i64 {
-        self.history_ms.map_or(self.week_ms, |history| history.min(self.week_ms))
+        self.history_ms
+            .map_or(self.week_ms, |history| history.min(self.week_ms))
     }
 }
 
@@ -324,15 +325,20 @@ pub fn scan_report(
             let freebuff =
                 want_freebuff.then(|| scope.spawn(|| freebuff::scan(&home, window, cancel)));
             let muse = want_muse.then(|| {
-                scope.spawn(|| muse::scan(&home, &environment, window, cancel, request.home.is_none()))
+                scope.spawn(|| {
+                    muse::scan(&home, &environment, window, cancel, request.home.is_none())
+                })
             });
             let opencode = want_opencode
                 .then(|| scope.spawn(|| opencode::scan(&opencode_databases, window, cancel)));
             let pi = want_pi.then(|| {
-                scope.spawn(|| transcripts::scan(&[pi_root], transcripts::Source::Pi, window, cancel))
+                scope.spawn(|| {
+                    transcripts::scan(&[pi_root], transcripts::Source::Pi, window, cancel)
+                })
             });
-            let zcode =
-                want_zcode.then(|| scope.spawn(|| scan_zcode(Path::new(&request.zcode_path), window, cancel)));
+            let zcode = want_zcode.then(|| {
+                scope.spawn(|| scan_zcode(Path::new(&request.zcode_path), window, cancel))
+            });
             let custom = custom::scan(&custom::location(&home), window, cancel);
             let join = |handle: Option<std::thread::ScopedJoinHandle<'_, _>>| match handle {
                 Some(handle) => handle

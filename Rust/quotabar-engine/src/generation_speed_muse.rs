@@ -374,9 +374,14 @@ mod tests {
         // A T3 fallback root with a response from today: taking it would replace the native
         // reading and lose the older native history.
         let alternate = home.path().join("alternate");
-        write(&alternate.join("sessions/a/session.jsonl"), &[row("t3", now_ms - 1_000, 2_000, 100)]);
         write(
-            &home.path().join(".t3/userdata/usage-muse-home-cache-v1.json"),
+            &alternate.join("sessions/a/session.jsonl"),
+            &[row("t3", now_ms - 1_000, 2_000, 100)],
+        );
+        write(
+            &home
+                .path()
+                .join(".t3/userdata/usage-muse-home-cache-v1.json"),
             &[json!({"version": 1, "entries": {"one": alternate}})],
         );
         // The native response is eight days old: outside the fixed week bucket, inside history.
@@ -387,7 +392,10 @@ mod tests {
 
         let cancel = CancelToken::default();
         let reading = scan(home.path(), &|_: &str| None, window, &cancel, false).unwrap();
-        assert_eq!(reading.today.samples, 0, "the eight-day-old response is not today's");
+        assert_eq!(
+            reading.today.samples, 0,
+            "the eight-day-old response is not today's"
+        );
         assert_eq!(reading.points.len(), 1);
         assert_eq!(
             reading.points[0][0], native_finished,
@@ -400,10 +408,19 @@ mod tests {
             &home.path().join(".quotabar/muse-history.json"),
             &[json!({"version": 1, "directories": [extra]})],
         );
-        write(&extra.join("session.jsonl"), &[row("extra", now_ms - 2_000, 1_000, 30)]);
+        write(
+            &extra.join("session.jsonl"),
+            &[row("extra", now_ms - 2_000, 1_000, 30)],
+        );
         let reading = scan(home.path(), &|_: &str| None, window, &cancel, false).unwrap();
-        assert_eq!(reading.today.tokens, 30.0, "only the extra's today response is counted");
-        assert!(reading.points.iter().any(|point| point[0] == native_finished));
+        assert_eq!(
+            reading.today.tokens, 30.0,
+            "only the extra's today response is counted"
+        );
+        assert!(reading
+            .points
+            .iter()
+            .any(|point| point[0] == native_finished));
     }
 }
 

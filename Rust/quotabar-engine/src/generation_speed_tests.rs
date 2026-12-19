@@ -114,8 +114,15 @@ fn history_window_keeps_older_points_without_widening_the_week_bucket() {
             window,
         );
     }
-    assert_eq!(reading.week.samples, 1, "the named week bucket keeps seven days");
-    assert_eq!(reading.points.len(), 2, "the retained history keeps both responses");
+    assert_eq!(
+        reading.week.samples, 1,
+        "the named week bucket keeps seven days"
+    );
+    assert_eq!(
+        reading.points.len(),
+        2,
+        "the retained history keeps both responses"
+    );
 
     reading.add(
         &Sample {
@@ -126,7 +133,11 @@ fn history_window_keeps_older_points_without_widening_the_week_bucket() {
         },
         window,
     );
-    assert_eq!(reading.points.len(), 2, "responses before the history window are dropped");
+    assert_eq!(
+        reading.points.len(),
+        2,
+        "responses before the history window are dropped"
+    );
 
     reading.add(
         &Sample {
@@ -137,9 +148,24 @@ fn history_window_keeps_older_points_without_widening_the_week_bucket() {
         },
         window,
     );
-    assert_eq!(reading.points.len(), 3, "a response exactly at the history start is kept");
-    assert_eq!(reading.week.samples, 1, "and it still does not widen the week bucket");
-    assert_eq!(reading.models.week.values().map(|totals| totals.samples).sum::<usize>(), 1);
+    assert_eq!(
+        reading.points.len(),
+        3,
+        "a response exactly at the history start is kept"
+    );
+    assert_eq!(
+        reading.week.samples, 1,
+        "and it still does not widen the week bucket"
+    );
+    assert_eq!(
+        reading
+            .models
+            .week
+            .values()
+            .map(|totals| totals.samples)
+            .sum::<usize>(),
+        1
+    );
 }
 
 #[test]
