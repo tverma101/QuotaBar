@@ -144,7 +144,8 @@ pub fn ingest_json(app_data_dir: &Path, instance_id: &str, payload_json: &str) -
                     THEN COALESCE(excluded.output_tokens, usage_daily.output_tokens)
                     ELSE COALESCE(usage_daily.output_tokens, excluded.output_tokens) END,
                 cost_usd = CASE
-                    WHEN ((excluded.cost_usd IS NOT NULL) >= (usage_daily.cost_usd IS NOT NULL))
+                    WHEN ((excluded.total_tokens IS NOT NULL) + (excluded.input_tokens IS NOT NULL) + (excluded.output_tokens IS NOT NULL)
+                        >= (usage_daily.total_tokens IS NOT NULL) + (usage_daily.input_tokens IS NOT NULL) + (usage_daily.output_tokens IS NOT NULL))
                     THEN COALESCE(excluded.cost_usd, usage_daily.cost_usd)
                     ELSE COALESCE(usage_daily.cost_usd, excluded.cost_usd) END,
                 source = CASE
@@ -334,6 +335,40 @@ mod tests {
         assert_eq!(rows[0].output_tokens, Some(400));
         assert!((rows[0].cost_usd.unwrap() - 2.5).abs() < f64::EPSILON);
         assert_eq!(rows[0].source, "cursor_billing");
+    }
+
+    #[test]
+    fn partial_projection_with_cost_cannot_rewrite_complete_days_cost() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_settings(dir.path(), true);
+        let complete = r#"{"daily":[{"date":"2026-05-01","totalTokens":1000,"inputTokens":600,"outputTokens":400,"totalCost":2.5}]}"#;
+        ingest_json(dir.path(), "claude", complete).unwrap();
+        let partial = r#"{"daily":[{"date":"2026-05-01","totalTokens":300,"totalCost":9.9}]}"#;
+        ingest_json(dir.path(), "claude", partial).unwrap();
+
+        let rows = list_recent(dir.path(), 10, Some("claude")).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].total_tokens, Some(1000));
+        assert_eq!(rows[0].input_tokens, Some(600));
+        assert_eq!(rows[0].output_tokens, Some(400));
+        assert!((rows[0].cost_usd.unwrap() - 2.5).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn partial_projection_with_cost_fills_missing_cost() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_settings(dir.path(), true);
+        let complete_without_cost = r#"{"daily":[{"date":"2026-05-01","totalTokens":1000,"inputTokens":600,"outputTokens":400}]}"#;
+        ingest_json(dir.path(), "claude", complete_without_cost).unwrap();
+        let partial_with_cost = r#"{"daily":[{"date":"2026-05-01","totalTokens":300,"totalCost":2.5}]}"#;
+        ingest_json(dir.path(), "claude", partial_with_cost).unwrap();
+
+        let rows = list_recent(dir.path(), 10, Some("claude")).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].total_tokens, Some(1000));
+        assert_eq!(rows[0].input_tokens, Some(600));
+        assert_eq!(rows[0].output_tokens, Some(400));
+        assert!((rows[0].cost_usd.unwrap() - 2.5).abs() < f64::EPSILON);
     }
 
     #[test]
