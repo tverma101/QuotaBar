@@ -64,18 +64,17 @@ struct DashboardContentView: View {
         )
     }
 
-    /// The Total Spend card needs a provider to aggregate: an enabled spend-capable provider, a
-    /// removed provider's retained history, or (while the setting is on) a turned-off one that
-    /// actually has last-known data.
+    /// The Total Spend card needs a provider to aggregate: an enabled spend-capable provider, or a
+    /// dormant/removed one that actually has saved history (so the card never appears empty).
     private var showsTotalSpendCard: Bool {
-        showTotalSpend && (
-            layout.hasSpendCapableProvider
-                || !container.dataStore.includedRetainedHistory.isEmpty
-                || (layout.showsDisabledProviderUsage
-                    && layout.dormantSpendCapableProviders.contains {
-                        container.dataStore.snapshots[$0.id] != nil
-                    })
-        )
+        guard showTotalSpend else { return false }
+        if layout.hasSpendCapableProvider { return true }
+        return !ProviderUsageVisibility.dormantSpendProviders(
+            turnedOff: layout.dormantSpendCapableProviders,
+            retained: container.dataStore.includedRetainedHistory.map(\.provider),
+            showsDisabledProviderUsage: layout.showsDisabledProviderUsage,
+            hasSavedHistory: { container.dataStore.snapshots[$0]?.usageHistory != nil }
+        ).isEmpty
     }
 
     @ViewBuilder

@@ -40,12 +40,12 @@ extension LayoutStore {
 
     /// Turned-off providers that still ship the local spend tiles, in the user's provider order.
     ///
-    /// The Total Spend card counts these from their retained history. Disabling a provider only hides
-    /// its card and stops its refreshes — it does not erase the usage it already recorded — so leaving
-    /// them out of the combined figure understated real spend (a heavily used provider that was turned
-    /// off simply vanished from every period). Their live spend tiles are frozen at the last refresh
-    /// and cannot be trusted as "today", so the card re-windows their dated history instead; see
-    /// `TotalSpendAggregator.slice(for:period:history:)`.
+    /// The Total Spend card counts these from their retained history. Disabling a provider stops its
+    /// refreshes and hides its menu bar metrics — it does not erase the usage it already recorded — so
+    /// leaving them out of the combined figure understated real spend (a heavily used provider that was
+    /// turned off simply vanished from every period). Their live spend tiles are frozen at the last
+    /// refresh and cannot be trusted as "today", so the card re-windows their dated history instead;
+    /// see `TotalSpendAggregator.slice(for:period:history:)`.
     var dormantSpendCapableProviders: [Provider] {
         derived(\.dormantSpendCapableProviders) { spendCapableProviders { !isProviderEnabled($0) } }
     }

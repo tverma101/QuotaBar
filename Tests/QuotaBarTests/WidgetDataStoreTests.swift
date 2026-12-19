@@ -2626,6 +2626,59 @@ final class WidgetDataStoreTests: XCTestCase {
         )
     }
 
+    func testTurnedOffProviderSpendTileHidesItsFrozenLegacyLine() throws {
+        let now = TestLocalInstant.date(2026, 11, 25, 12)
+        let provider = Provider(id: "devin", displayName: "Devin", icon: .providerMark("devin"))
+        let tiles = WidgetDescriptor.spendTiles(provider: provider)
+        let today = try XCTUnwrap(tiles.first { $0.metricLabel == "Today" })
+        let store = WidgetDataStore(
+            registry: WidgetRegistry(providers: [provider], descriptors: tiles), providers: [],
+            defaults: makeUserDefaults("dormant-frozen-tile"),
+            isProviderEnabled: { _ in false },
+            now: { now }
+        )
+        store.snapshots = [provider.id: ProviderSnapshot.make(
+            provider: provider, plan: nil,
+            lines: [.values(label: "Today", values: [.init(number: 12.34, kind: .dollars)])],
+            refreshedAt: now.addingTimeInterval(-40 * 24 * 60 * 60)
+        )]
+
+        XCTAssertFalse(
+            store.data(for: today).hasData,
+            "a turned-off provider's frozen Today tile must not claim to be today"
+        )
+    }
+
+    func testTurnedOffProviderSpendTileUsesSavedHistoryEvenWhenStampedToday() throws {
+        let now = TestLocalInstant.date(2026, 11, 25, 12)
+        let provider = Provider(id: "devin", displayName: "Devin", icon: .providerMark("devin"))
+        let tiles = WidgetDescriptor.spendTiles(provider: provider)
+        let today = try XCTUnwrap(tiles.first { $0.metricLabel == "Today" })
+        let store = WidgetDataStore(
+            registry: WidgetRegistry(providers: [provider], descriptors: tiles), providers: [],
+            defaults: makeUserDefaults("dormant-history-tile"),
+            isProviderEnabled: { _ in false },
+            now: { now }
+        )
+        store.snapshots = [provider.id: ProviderSnapshot.make(
+            provider: provider, plan: nil,
+            // A today stamp would take the legacy shortcut for an enabled provider; a turned-off
+            // one must still rebuild the period from its dated history.
+            lines: [.values(label: "Today", values: [.init(number: 12.34, kind: .dollars)])],
+            refreshedAt: now,
+            usageHistory: ProviderUsageHistory(series: DailyUsageSeries(daily: [
+                DailyUsageEntry(
+                    date: DailyUsageAccumulator.dayKey(from: now),
+                    totalTokens: 10, costUSD: 3, costIsComplete: true
+                )
+            ]))
+        )]
+
+        let data = store.data(for: today)
+        XCTAssertTrue(data.hasData)
+        XCTAssertEqual(data.values.filter { $0.kind == .dollars }.map(\.number), [3])
+    }
+
     private func makeUserDefaults(_ name: String) -> UserDefaults {
         let suiteName = "OpenUsageTests.\(name).\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!

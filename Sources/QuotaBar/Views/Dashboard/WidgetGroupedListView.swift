@@ -33,15 +33,19 @@ struct WidgetGroupedListView: View {
         )
         let pooledSiblingIDs = Set(codexPool.dropFirst())
         let claudeGroups = groups.filter { ProviderAccountID.family(of: $0.id) == "claude" }
-        let historyGroups = claudeGroups.filter { dataStore.isClaudeHistoryOnly(providerID: $0.id) }
-        let historyIDs = Set(historyGroups.map(\.id))
-        let host = claudeGroups.first { group in
-            !historyIDs.contains(group.id) && group.hasVisibleRow { widget in
-                guard let descriptor = layout.descriptor(for: widget) else { return false }
-                return descriptor.isSpendTile || descriptor.historyResource != nil
+        let claudeHost = ProviderUsageVisibility.claudeCombinedHistoryHost(
+            claudeGroups: claudeGroups,
+            isProviderEnabled: layout.isProviderEnabled,
+            isHistoryOnly: { dataStore.isClaudeHistoryOnly(providerID: $0) },
+            hasVisibleHistoryRow: { group in
+                group.hasVisibleRow { widget in
+                    guard let descriptor = layout.descriptor(for: widget) else { return false }
+                    return descriptor.isSpendTile || descriptor.historyResource != nil
+                }
             }
-        } ?? historyGroups.first
-        let extraHistoryIDs = historyGroups.map(\.id).filter { $0 != host?.id }
+        )
+        let host = claudeHost.host
+        let extraHistoryIDs = claudeHost.extraHistoryIDs
         LazyVStack(alignment: .leading, spacing: density.sectionSpacing) {
             ForEach(groups.filter { !pooledSiblingIDs.contains($0.id) && !extraHistoryIDs.contains($0.id) }) { group in
                 ProviderSectionView(
@@ -504,7 +508,8 @@ struct ProviderSectionView: View {
                     providerID: providerID,
                     onToggleResetDisplay: { dataStore.resetDisplayMode.toggle() },
                     onToggleMeterStyle: { dataStore.meterStyle.toggle() },
-                    presentation: .stat
+                    presentation: .stat,
+                    allowsLiveActions: layout.isProviderEnabled(providerID)
                 )
                 .contentShape(Rectangle())
                 .contextMenu { rowMenu(entry.descriptor, providerID: providerID) }
@@ -581,7 +586,8 @@ struct ProviderSectionView: View {
             providerID: providerID,
             onToggleResetDisplay: { dataStore.resetDisplayMode.toggle() },
             onToggleMeterStyle: { dataStore.meterStyle.toggle() },
-            condensedTop: condensedTop
+            condensedTop: condensedTop,
+            allowsLiveActions: layout.isProviderEnabled(providerID)
         )
             .contentShape(Rectangle())
             .opacity(activeMetricID == descriptor.id ? 0 : 1)

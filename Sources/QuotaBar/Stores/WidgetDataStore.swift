@@ -2838,6 +2838,10 @@ final class WidgetDataStore {
     ) -> MetricLine? {
         guard let snapshot else { return nil }
         guard let window = spendHistoryWindow(selection: selection, snapshot: snapshot) else {
+            // A turned-off provider's spend tiles are frozen at its last refresh, so they must
+            // never be presented as the current period. Total Spend already refuses them; the
+            // card has to as well, or "Today $12" can describe a day weeks ago.
+            guard isProviderEnabled(snapshot.providerID) else { return nil }
             return selection.legacyLineLabel.flatMap { snapshot.line(label: $0) }
         }
         guard let history = snapshot.usageHistory else { return nil }
@@ -2870,13 +2874,19 @@ final class WidgetDataStore {
         let calendar = Calendar.current
         let window = (day: calendar.startOfDay(for: now()), calendar: calendar)
         let stamp = snapshot.historyRefreshedAt ?? snapshot.refreshedAt
-        return selection.legacyLineLabel == nil || !window.calendar.isDate(stamp, inSameDayAs: window.day)
-            ? window : nil
+        // A turned-off provider never refreshes, so its saved history is always re-windowed; the
+        // same-day shortcut only trusts a stamp from a provider that could still update it.
+        if isProviderEnabled(snapshot.providerID),
+           selection.legacyLineLabel != nil,
+           window.calendar.isDate(stamp, inSameDayAs: window.day) {
+            return nil
+        }
+        return window
     }
 
     /// Saved history for unavailable and turned-off providers, keyed by provider ID.
     ///
-    /// Disabling a provider stops its refreshes and hides its card; it deliberately keeps the
+    /// Disabling a provider stops its refreshes and hides its menu bar metrics; it deliberately keeps the
     /// already-computed history on disk, because the same records should still count as usage that
     /// happened. The card re-windows that history for the selected period instead of trusting the
     /// frozen spend tiles, which still describe the day they were last computed.

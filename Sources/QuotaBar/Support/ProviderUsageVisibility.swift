@@ -25,15 +25,36 @@ enum ProviderUsageVisibility {
         }
     }
 
+    /// Which Claude group hosts the combined history card, and the history-only groups folded into
+    /// it. Only enabled groups may host or fold: a turned-off host would remove an enabled
+    /// history-only group from the dashboard and render its history under an "Off" card.
+    static func claudeCombinedHistoryHost(
+        claudeGroups: [ProviderGroup],
+        isProviderEnabled: (String) -> Bool,
+        isHistoryOnly: (String) -> Bool,
+        hasVisibleHistoryRow: (ProviderGroup) -> Bool
+    ) -> (host: ProviderGroup?, extraHistoryIDs: [String]) {
+        let enabledGroups = claudeGroups.filter { isProviderEnabled($0.provider.id) }
+        let historyGroups = enabledGroups.filter { isHistoryOnly($0.provider.id) }
+        let historyIDs = Set(historyGroups.map(\.id))
+        let host = enabledGroups.first { group in
+            !historyIDs.contains(group.id) && hasVisibleHistoryRow(group)
+        } ?? historyGroups.first
+        return (host, historyGroups.map(\.id).filter { $0 != host?.id })
+    }
+
     /// Providers whose saved history Total Spend folds in on top of the enabled spend-capable set:
-    /// turned-off providers while the setting is on, plus removed providers' retained history
-    /// (which keeps its own per-provider include/exclude).
+    /// turned-off providers while the setting is on (only those with saved history, so the card
+    /// never names or appears for a provider that contributes nothing), plus removed providers'
+    /// retained history (which keeps its own per-provider include/exclude).
     static func dormantSpendProviders(
         turnedOff: [Provider],
         retained: [Provider],
-        showsDisabledProviderUsage: Bool
+        showsDisabledProviderUsage: Bool,
+        hasSavedHistory: (String) -> Bool = { _ in true }
     ) -> [Provider] {
-        (showsDisabledProviderUsage ? turnedOff : []) + retained
+        let shownOff = showsDisabledProviderUsage ? turnedOff.filter { hasSavedHistory($0.id) } : []
+        return shownOff + retained
     }
 
     /// Provider IDs Usage History lists, in the caller's order. Turned-off providers keep their
