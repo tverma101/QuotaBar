@@ -46,7 +46,7 @@ extension FreebuffDesktopUsageScanner {
         parseMetrics: @Sendable (String) -> [String: Any]?, now: Date, calendar: Calendar,
         pricing: ModelPricing, modelIdentity: inout FreebuffModelIdentity
     ) throws -> (Scan, Date?) {
-        let hosted = try hostedReceipts.compactMap { try Self.deriveTurn($0.scannerRow, parseMetrics: parseMetrics) }
+        let hosted = hostedReceipts.compactMap { Self.deriveTurn($0.scannerRow, parseMetrics: parseMetrics) }
         let turnsByDatabase = [hosted] + records.map(\.rows)
         let unreadableRows = records.reduce(0) { $0 + $1.unreadableRows }
         var accumulator = DailyUsageAccumulator()
@@ -128,7 +128,7 @@ extension FreebuffDesktopUsageScanner {
             DiagnosticGate.logOnce(for: "auth.freebuff.history.unreadable-rows") {
                 AppLog.warn(
                     LogTag.auth("freebuff"),
-                    "\(unreadableRows) local history row(s) had no identifier or timestamp and were skipped"
+                    "\(unreadableRows) local history row(s) had no identifier, timestamp, or readable metrics and were skipped"
                 )
             }
         }
@@ -170,7 +170,7 @@ extension FreebuffDesktopUsageScanner {
             )
             // Value fingerprints cover the entire accounting input, including fields that may be
             // edited in place. Only rows in the new projection survive, so deletes are exact too.
-            guard let turn = try cached[fingerprint] ?? deriveTurn(row, parseMetrics: parseMetrics) else {
+            guard let turn = cached[fingerprint] ?? deriveTurn(row, parseMetrics: parseMetrics) else {
                 unreadable += 1
                 continue
             }
@@ -185,12 +185,12 @@ extension FreebuffDesktopUsageScanner {
     private static func deriveTurn(
         _ row: [String: Any],
         parseMetrics: @Sendable (String) -> [String: Any]?
-    ) throws -> DerivedTurn? {
+    ) -> DerivedTurn? {
         let id = text(row["id"])
         guard !id.isEmpty, let stamp = Double(text(row["timestamp"])), stamp.isFinite else { return nil }
-        guard let metrics = parseMetrics(text(row["metrics"])) else {
-            throw FreebuffUsageError.localHistoryUnreadable
-        }
+        // Unparseable metrics make this row unreadable, not the whole history: callers count and
+        // log skipped rows, matching a missing identifier or timestamp above.
+        guard let metrics = parseMetrics(text(row["metrics"])) else { return nil }
         let usage = metrics["usage"] as? [String: Any]
         let recordedModel = (usage?["model"] as? String)?.nilIfEmpty
         let savedModel = recordedModel ?? text(row["selectedModel"]).nilIfEmpty
