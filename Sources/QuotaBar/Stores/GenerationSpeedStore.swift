@@ -58,6 +58,8 @@ final class GenerationSpeedStore {
     ) -> Bool {
         guard !didFail, let report else { return false }
         guard now.timeIntervalSince(report.scannedAt) < age else { return false }
+        // Day buckets move at midnight, so a report from before midnight is stale even when young.
+        guard Calendar.current.isDate(report.scannedAt, inSameDayAs: now) else { return false }
         guard requiredDays <= scannedHistoryDays else { return false }
         guard let requiredSources else { return true }
         guard let scannedSources else { return true }

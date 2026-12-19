@@ -127,6 +127,19 @@ fn history_window_keeps_older_points_without_widening_the_week_bucket() {
         window,
     );
     assert_eq!(reading.points.len(), 2, "responses before the history window are dropped");
+
+    reading.add(
+        &Sample {
+            finished_ms: window.history_ms.unwrap(),
+            duration_ms: 1_000,
+            output_tokens: 40,
+            model: None,
+        },
+        window,
+    );
+    assert_eq!(reading.points.len(), 3, "a response exactly at the history start is kept");
+    assert_eq!(reading.week.samples, 1, "and it still does not widen the week bucket");
+    assert_eq!(reading.models.week.values().map(|totals| totals.samples).sum::<usize>(), 1);
 }
 
 #[test]

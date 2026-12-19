@@ -228,7 +228,11 @@ struct GenerationSpeedReading: Sendable, Decodable {
     /// Assign a presentation label while keeping the model key used for period comparisons.
     func withModelDisplayNames(_ name: (String) -> String?) -> Self {
         var copy = self
-        let ids = Set(models.today.keys).union(models.yesterday.keys).union(models.week.keys)
+        let ids = Set(models.today.keys)
+            .union(models.yesterday.keys)
+            .union(models.week.keys)
+            // Longer ranges fold points outside the fixed buckets, so their models need names too.
+            .union(pointModels ?? [])
         copy.modelDisplayNames = ids.reduce(into: [:]) { result, id in
             guard !id.isEmpty else { return }
             let raw = id.hasPrefix("\t") ? String(id.dropFirst()) : id
@@ -245,10 +249,10 @@ struct GenerationSpeedReading: Sendable, Decodable {
         }
     }
 
-    /// Whether the source ever recorded timed responses in the fixed buckets. Distinguishes a
-    /// quiet period from a tool that has never produced timing at all.
+    /// Whether the source ever recorded timed responses in the fixed buckets or the retained
+    /// history. Distinguishes a quiet period from a tool that has never produced timing at all.
     var hasAnySamples: Bool {
-        today.samples > 0 || yesterday.samples > 0 || week.samples > 0
+        today.samples > 0 || yesterday.samples > 0 || week.samples > 0 || points?.isEmpty == false
     }
 }
 
@@ -304,8 +308,8 @@ struct GenerationSpeedReport: Sendable, Decodable {
         return standard + custom
     }
 
-    /// Standard source keys to scan for the enabled providers. Standalone tools with no provider
-    /// card (Pi) scan only when their own key is explicitly enabled and their data exists.
+    /// Standard source keys to scan for the enabled providers. Pi has no provider card, so its
+    /// key only matters for a persisted/legacy enablement; it also requires local session data.
     static func enabledSourceKeys(for enabledProviderIDs: Set<String>, includePi: Bool) -> [String] {
         let enabledFamilies = Set(enabledProviderIDs.map(ProviderAccountID.family(of:)))
         return GenerationSpeedSource.allCases.compactMap { source in

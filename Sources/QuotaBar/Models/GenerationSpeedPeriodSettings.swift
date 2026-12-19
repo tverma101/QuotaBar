@@ -23,11 +23,16 @@ struct GenerationSpeedPeriodSettings: Codable, Equatable, Sendable {
 
     subscript(slot: GenerationSpeedPeriodSlot) -> SpendPeriodSettings.Selection {
         get {
-            switch slot {
+            let value = switch slot {
             case .first: first
             case .middle: middle
             case .last: last
             }
+            // A decoded value skips the setter's clamp; keep the displayed period inside the
+            // scan bound even if stored defaults were edited or written by a newer version.
+            var clamped = value
+            clamped.customDays = min(max(value.customDays, SpendPeriodSettings.Selection.dayRange.lowerBound), Self.maxDays)
+            return clamped
         }
         set {
             var value = newValue

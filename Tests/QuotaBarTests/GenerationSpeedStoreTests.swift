@@ -165,6 +165,35 @@ final class GenerationSpeedStoreTests: XCTestCase {
             GenerationSpeedReport.enabledSourceKeys(for: ["pi"], includePi: true),
             ["pi"]
         )
+
+        // Retained points outside the fixed buckets also count as timing for the section row.
+        var pointsOnly = GenerationSpeedReading()
+        pointsOnly.points = [.init(finishedMs: 0, durationMs: 1_000, outputTokens: 10, model: 0)]
+        XCTAssertTrue(pointsOnly.hasAnySamples)
+        XCTAssertFalse(GenerationSpeedReading().hasAnySamples)
+    }
+
+    func testAMidnightCrossingReportIsNotFresh() async throws {
+        let calendar = Calendar.current
+        var components = calendar.dateComponents([.year, .month, .day], from: Date())
+        components.hour = 23
+        components.minute = 59
+        components.second = 55
+        let late = try XCTUnwrap(calendar.date(from: components))
+        let after = late.addingTimeInterval(10)
+        XCTAssertFalse(calendar.isDate(late, inSameDayAs: after), "the fixture must cross midnight")
+
+        let store = GenerationSpeedStore()
+        var scans = 0
+        let scan: @MainActor () async throws -> GenerationSpeedReport = {
+            scans += 1
+            return self.report(scannedAt: late)
+        }
+        await store.load(force: false, now: late, scan: scan)
+        XCTAssertEqual(scans, 1)
+        // Ten seconds later the age check alone would reuse it, but the day buckets moved.
+        await store.load(force: false, now: after, scan: scan)
+        XCTAssertEqual(scans, 2)
     }
 
     func testStoreRescansWhenNewSourceIsEnabledButNotWhenSourceIsRemoved() async {
