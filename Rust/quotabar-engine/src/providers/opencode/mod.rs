@@ -9,6 +9,7 @@ pub mod client;
 pub mod mapper;
 mod native_fold;
 pub mod scanner;
+pub mod sources;
 
 #[cfg(test)]
 mod tests;
@@ -375,6 +376,14 @@ impl OpenCodeProvider {
         let databases =
             auth::history_databases(&data_directory, &config.additional_history_directories)
                 .map_err(|_| ScanError::DatabaseUnreadable)?;
+        let extra_providers = sources::extra_provider_ids(&self.home).map_err(|error| {
+            qlog!(
+                Warn,
+                host::plugin_tag(ID),
+                "OpenCode history settings unreadable: {error}"
+            );
+            ScanError::Incomplete(format!("OpenCode history settings: {error}"))
+        })?;
         let sources = FoldSources {
             claude_roots: config
                 .claude_roots
@@ -398,6 +407,7 @@ impl OpenCodeProvider {
             codex_account_identity_keys: config.codex_account_identity_keys.clone(),
             router_account_identity_keys: config.router_account_identity_keys.clone(),
             claude_account_configs: config.claude_account_configs.clone(),
+            extra_providers: Vec::new(),
         };
         let sources = FoldSources {
             claude_roots: if config.gateway_claude {
@@ -450,6 +460,7 @@ impl OpenCodeProvider {
             } else {
                 Vec::new()
             },
+            extra_providers,
         };
         let days = UsageHistoryWindow::lifetime_days(ctx.now, crate::accounting::DayZone::Local);
         scanner::scan(

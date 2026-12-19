@@ -110,6 +110,9 @@ struct OpenCodeUsageScanner: Sendable {
     /// (see `~/.hermes/tools/muse-opencode-go-bridge/`), so its `goal_usage_attribution`
     /// with `reported:true` is Go-billed. Empty by default; production wires real discovery.
     var museRoots: @Sendable () -> [URL]
+    /// Extra OpenCode `providerID`s (e.g. `subq`) configured via `~/.quotabar/opencode-history.json`
+    /// to sum into spend tiles and history without touching Go caps. Empty by default so tests stay hermetic.
+    var extraProviderIDs: @Sendable () throws -> [String]
     private let readFailureReporter: UsageLogReadFailureReporter
 
     init(
@@ -121,6 +124,7 @@ struct OpenCodeUsageScanner: Sendable {
         hermesStateDBPath: @escaping @Sendable () throws -> String? = { nil },
         routerLedgerPaths: @escaping @Sendable () throws -> [String] = { [] },
         museRoots: @escaping @Sendable () -> [URL] = { [] },
+        extraProviderIDs: @escaping @Sendable () throws -> [String] = { [] },
         readFailureWarning: UsageLogReadFailureReporter.Warning? = nil
     ) {
         self.sqlite = sqlite
@@ -131,6 +135,7 @@ struct OpenCodeUsageScanner: Sendable {
         self.hermesStateDBPath = hermesStateDBPath
         self.routerLedgerPaths = routerLedgerPaths
         self.museRoots = museRoots
+        self.extraProviderIDs = extraProviderIDs
         self.readFailureReporter = UsageLogReadFailureReporter(
             logTag: LogTag.plugin("opencode"),
             warning: readFailureWarning
@@ -532,6 +537,12 @@ struct OpenCodeUsageScanner: Sendable {
         var anchorMs: Double?
         var checked: Set<String> = []
         var failures: [String: String] = [:]
+        let normalizedExtraProviders = Set(
+            try extraProviderIDs().filter {
+                OpenCodeHistorySources.isValidProviderID($0) && !Self.hostedProviderIDs.contains($0)
+            }
+        ).sorted()
+        let trackedProviders = Self.hostedProviderIDs + normalizedExtraProviders
 
         for path in paths {
             // sqlite3 is a synchronous subprocess (bounded per statement). A disable cannot stop the
@@ -563,11 +574,12 @@ struct OpenCodeUsageScanner: Sendable {
                 // Stored rows are a safe superset — their older cutoff keeps rows the live
                 // `date >= scanSince` filter then drops — so window drift needs no re-read.
                 if let cached = cachedRows(path: path, schema: schema, stamp: stamp,
-                                           maximumTimestampMs: maximumTimestampMs) {
+                                           maximumTimestampMs: maximumTimestampMs,
+                                           extraProviderIDs: normalizedExtraProviders) {
                     rows.append(contentsOf: cached)
                 } else {
                     var chunks: [String] = []
-                    for sql in OpenCodeDatabaseSQL.dataSQLChunks(cutoffMs: cutoffMs, nowMs: nowMs, schema: schema) {
+                    for sql in OpenCodeDatabaseSQL.dataSQLChunks(cutoffMs: cutoffMs, nowMs: nowMs, schema: schema, providers: trackedProviders) {
                         guard !Task.isCancelled else { return nil }
                         guard let json = try JSONLAccountingWorkPacer.shared.perform({
                             try sqlite.queryValue(path: path, sql: sql)
@@ -589,7 +601,8 @@ struct OpenCodeUsageScanner: Sendable {
                             rows.append(contentsOf: parsedRows)
                         }
                         if queryFailure == nil {
-                            persistChunks(chunks, path: path, stamp: stamp, schema: schema)
+                            persistChunks(chunks, path: path, stamp: stamp, schema: schema,
+                                          extraProviderIDs: normalizedExtraProviders)
                         }
                     }
                 }
@@ -1600,9 +1613,10 @@ struct OpenCodeUsageScanner: Sendable {
     /// by one aggregate fingerprint query. `nil` is unproven — the caller takes the live read
     /// path exactly as before, so a stale record can never leak into the fold.
     private func cachedRows(path: String, schema: OpenCodeDatabaseSchema, stamp: String?,
-                            maximumTimestampMs: Double) -> [Row]? {
+                            maximumTimestampMs: Double, extraProviderIDs: [String]) -> [Row]? {
         guard let stamp,
-              let record = OpenCodeDatabaseRowsCache.readAnyRevision(path: path)
+              let record = OpenCodeDatabaseRowsCache.readAnyRevision(path: path),
+              (record.extraProviderIDs ?? []) == extraProviderIDs
         else { return nil }
         let proven = record.revisionStamp == stamp
             || (record.contentFingerprint.map { fingerprint in
@@ -1625,7 +1639,7 @@ struct OpenCodeUsageScanner: Sendable {
     /// relies on. The fingerprint query runs once per real read and lets later WAL churn
     /// resolve without the chunked re-read.
     private func persistChunks(_ chunks: [String], path: String, stamp: String?,
-                             schema: OpenCodeDatabaseSchema) {
+                             schema: OpenCodeDatabaseSchema, extraProviderIDs: [String]) {
         guard let stamp,
               OpenCodeDatabaseSchemaProbe.revisionStamp(path: path) == stamp else { return }
         let fingerprint = (try? sqlite.queryValue(
@@ -1636,7 +1650,8 @@ struct OpenCodeUsageScanner: Sendable {
                 schema: OpenCodeDatabaseRowsCache.schema,
                 revisionStamp: stamp,
                 chunks: chunks,
-                contentFingerprint: fingerprint
+                contentFingerprint: fingerprint,
+                extraProviderIDs: extraProviderIDs
             ),
             path: path
         )

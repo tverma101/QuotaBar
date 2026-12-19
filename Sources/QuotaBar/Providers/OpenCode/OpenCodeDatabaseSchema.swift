@@ -125,24 +125,34 @@ enum OpenCodeDatabaseSQL {
     /// The data query as serial time-bounded chunks: each covers `[lower, lower+span)` except the
     /// last, which stays open-ended so future-dated rows still reach the parser's rejection path.
     /// Results concatenate — the row shape is identical to the single-statement query.
-    static func dataSQLChunks(cutoffMs: Int, nowMs: Int, schema: OpenCodeDatabaseSchema) -> [String] {
+    static func dataSQLChunks(
+        cutoffMs: Int,
+        nowMs: Int,
+        schema: OpenCodeDatabaseSchema,
+        providers: [String] = OpenCodeUsageScanner.hostedProviderIDs
+    ) -> [String] {
         var statements: [String] = []
         var lower = cutoffMs
         while lower + dataChunkSpanMs <= nowMs {
-            statements.append(dataSQL(cutoffMs: lower, beforeMs: lower + dataChunkSpanMs, schema: schema))
+            statements.append(dataSQL(cutoffMs: lower, beforeMs: lower + dataChunkSpanMs, schema: schema, providers: providers))
             lower += dataChunkSpanMs
         }
-        statements.append(dataSQL(cutoffMs: lower, schema: schema))
+        statements.append(dataSQL(cutoffMs: lower, schema: schema, providers: providers))
         return statements
     }
 
     /// The hosted assistant rows inside the scan window.
-    static func dataSQL(cutoffMs: Int, beforeMs: Int? = nil, schema: OpenCodeDatabaseSchema) -> String {
+    static func dataSQL(
+        cutoffMs: Int,
+        beforeMs: Int? = nil,
+        schema: OpenCodeDatabaseSchema,
+        providers: [String] = OpenCodeUsageScanner.hostedProviderIDs
+    ) -> String {
         let source = sourceSQL(
             schema: schema.effective,
             cutoffMs: cutoffMs,
             beforeMs: beforeMs,
-            providers: OpenCodeUsageScanner.hostedProviderIDs
+            providers: providers
         )
         return """
         WITH source AS (
@@ -203,14 +213,18 @@ enum OpenCodeDatabaseSQL {
     }
 
     /// A cheap "does this database hold any hosted usage" probe.
-    static func probeSQL(schema: OpenCodeDatabaseSchema) -> String {
+    static func probeSQL(
+        schema: OpenCodeDatabaseSchema,
+        providers: [String] = OpenCodeUsageScanner.hostedProviderIDs
+    ) -> String {
+        let list = providerList(providers)
         switch schema.effective {
         case .v2:
             return """
             SELECT 1 FROM session_message
             WHERE type = 'assistant'
               AND json_valid(data)
-              AND \(providerExpression(v2: true)) IN \(providerList())
+              AND \(providerExpression(v2: true)) IN \(list)
               AND json_type(data,'$.cost') IN ('integer','real')
             LIMIT 1;
             """
@@ -222,13 +236,13 @@ enum OpenCodeDatabaseSQL {
                 SELECT 1 FROM session_message
                 WHERE type = 'assistant'
                   AND json_valid(data)
-                  AND \(providerExpression(v2: true)) IN \(providerList())
+                  AND \(providerExpression(v2: true)) IN \(list)
                   AND json_type(data,'$.cost') IN ('integer','real')
             ) OR EXISTS (
                 SELECT 1 FROM message
                 WHERE json_extract(data,'$.role') = 'assistant'
                   AND json_valid(data)
-                  AND \(providerExpression(v2: false)) IN \(providerList())
+                  AND \(providerExpression(v2: false)) IN \(list)
                   AND json_type(data,'$.cost') IN ('integer','real')
             );
             """
@@ -237,7 +251,7 @@ enum OpenCodeDatabaseSQL {
             SELECT 1 FROM message
             WHERE json_valid(data)
               AND json_extract(data,'$.role') = 'assistant'
-              AND \(providerExpression(v2: false)) IN \(providerList())
+              AND \(providerExpression(v2: false)) IN \(list)
               AND json_type(data,'$.cost') IN ('integer','real')
             LIMIT 1;
             """
