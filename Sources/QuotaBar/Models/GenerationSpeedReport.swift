@@ -39,6 +39,20 @@ enum GenerationSpeedSource: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    /// Key used by Rust's `generationSpeedScan` `enabledSources` filter.
+    var scanKey: String {
+        switch self {
+        case .claude: "claude"
+        case .codex: "codex"
+        case .antigravity: "antigravity"
+        case .freebuff: "freebuff"
+        case .muse: "muse"
+        case .opencode: "opencode"
+        case .pi: "pi"
+        case .zcode: "zcode"
+        }
+    }
+
     init?(dashboardProviderID: String) {
         guard let source = Self.allCases.first(where: { $0.dashboardProviderID == dashboardProviderID }) else {
             return nil
@@ -289,6 +303,55 @@ struct GenerationSpeedReport: Sendable, Decodable {
         let standard = GenerationSpeedSource.allCases.map {
             Section(id: .standard($0), title: $0.rawValue, reading: report?[$0])
         }
+        let custom = report?.customProviders.map {
+            Section(id: .custom($0.provider.id), title: $0.provider.name, reading: $0.reading)
+        } ?? []
+        return standard + custom
+    }
+
+    /// Standard source keys to scan for the enabled providers (and Pi only when its local directory exists).
+    static func enabledSourceKeys(for enabledProviderIDs: Set<String>, includePi: Bool) -> [String] {
+        let enabledFamilies = Set(enabledProviderIDs.map(ProviderAccountID.family(of:)))
+        return GenerationSpeedSource.allCases.compactMap { source in
+            if let providerID = source.dashboardProviderID {
+                return enabledFamilies.contains(providerID) ? source.scanKey : nil
+            }
+            return includePi ? source.scanKey : nil
+        }
+    }
+
+    /// Sections synced with enabled providers and ordered to match the dashboard/Customize order.
+    /// Standalone tools with no provider card (such as Pi) appear only when they have timed responses
+    /// in the selected period or a read failure.
+    static func visibleSections(
+        for report: Self?,
+        enabledProviderIDs: Set<String>,
+        orderedProviderIDs: [String],
+        period: GenerationSpeedPeriod? = nil
+    ) -> [Section] {
+        let enabledFamilies = Set(enabledProviderIDs.map(ProviderAccountID.family(of:)))
+        var familyOrder: [String: Int] = [:]
+        for id in orderedProviderIDs {
+            let family = ProviderAccountID.family(of: id)
+            if familyOrder[family] == nil {
+                familyOrder[family] = familyOrder.count
+            }
+        }
+        let standard = GenerationSpeedSource.allCases.compactMap { source -> (Int, Section)? in
+            let reading = report?[source]
+            if let providerID = source.dashboardProviderID {
+                guard enabledFamilies.contains(providerID) else { return nil }
+                let rank = familyOrder[providerID] ?? (familyOrder.count + (GenerationSpeedSource.allCases.firstIndex(of: source) ?? 0))
+                return (rank, Section(id: .standard(source), title: source.rawValue, reading: reading))
+            }
+            guard let reading else { return nil }
+            let hasSamples = period.map { reading.totals(for: $0).samples > 0 } ?? (reading.week.samples > 0)
+            guard hasSamples || reading.issue == .unavailable else { return nil }
+            let rank = familyOrder.count + (GenerationSpeedSource.allCases.firstIndex(of: source) ?? 0)
+            return (rank, Section(id: .standard(source), title: source.rawValue, reading: reading))
+        }
+        .sorted { $0.0 < $1.0 }
+        .map(\.1)
         let custom = report?.customProviders.map {
             Section(id: .custom($0.provider.id), title: $0.provider.name, reading: $0.reading)
         } ?? []

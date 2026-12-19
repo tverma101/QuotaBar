@@ -37,6 +37,7 @@ fn request(home: &TempDir) -> ScanRequest {
         window: window(),
         request_id: None,
         include_points: true,
+        enabled_sources: None,
     }
 }
 
@@ -640,4 +641,22 @@ fn points_are_left_out_unless_requested() {
     let value = serde_json::to_value(&report).unwrap();
     assert_eq!(value["pi"]["points"], json!([]));
     assert_eq!(value["pi"]["pointModels"], json!([]));
+}
+
+#[test]
+fn enabled_sources_skips_disabled_sources() {
+    let home = TempDir::new().unwrap();
+    let path = home.path().join(".pi/agent/sessions/s.jsonl");
+    let start = window().today_ms + 1_000;
+    write_events(
+        &path,
+        &[
+            json!({"type": "message", "message": {"role": "assistant", "timestamp": start,
+                 "durationMs": 4_000, "responseId": "r", "usage": {"output": 200}}}),
+        ],
+    );
+    let mut request = request(&home);
+    request.enabled_sources = Some(vec!["claude".to_owned()]);
+    let report = scan_report(&request, &CancelToken::new()).unwrap();
+    assert_eq!(report.pi.today.samples, 0);
 }

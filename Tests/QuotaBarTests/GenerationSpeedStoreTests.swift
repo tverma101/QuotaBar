@@ -102,4 +102,56 @@ final class GenerationSpeedStoreTests: XCTestCase {
         XCTAssertEqual(rows.first(where: \.isRequested)?.totals.tokens, 7)
         XCTAssertEqual(rows.first(where: { $0.reportedName == nil })?.totals.tokens, 5)
     }
+
+    func testVisibleSectionsSyncWithEnabledProvidersOrderAndHideEmptyPi() {
+        var report = GenerationSpeedReport()
+        report.freebuff.today = GenerationSpeedTotals(tokens: 100, seconds: 1, samples: 1)
+        report.codex.today = GenerationSpeedTotals(tokens: 200, seconds: 2, samples: 2)
+        report.zcode.today = GenerationSpeedTotals(tokens: 300, seconds: 3, samples: 3)
+
+        let visible = GenerationSpeedReport.visibleSections(
+            for: report,
+            enabledProviderIDs: ["freebuff", "codex@work", "claude"],
+            orderedProviderIDs: ["freebuff", "codex@work", "claude"],
+            period: .today
+        )
+        XCTAssertEqual(visible.map(\.title), ["Freebuff", "Codex", "Claude"])
+
+        // Standalone Pi stays hidden when empty, and appears once it has timed responses.
+        report.pi.today = GenerationSpeedTotals(tokens: 50, seconds: 1, samples: 1)
+        let withPi = GenerationSpeedReport.visibleSections(
+            for: report,
+            enabledProviderIDs: ["codex@work"],
+            orderedProviderIDs: ["codex@work"],
+            period: .today
+        )
+        XCTAssertEqual(withPi.map(\.title), ["Codex", "Pi"])
+
+        let enabledKeys = GenerationSpeedReport.enabledSourceKeys(
+            for: ["codex@work", "zai", "cursor"],
+            includePi: false
+        )
+        XCTAssertEqual(enabledKeys, ["codex", "zcode"])
+    }
+
+    func testStoreRescansWhenNewSourceIsEnabledButNotWhenSourceIsRemoved() async {
+        let store = GenerationSpeedStore()
+        let now = Date()
+        var scans = 0
+        let scan: @MainActor () async throws -> GenerationSpeedReport = {
+            scans += 1
+            return self.report(scannedAt: now, tokens: Double(scans) * 100)
+        }
+
+        await store.load(force: false, now: now, requiredSources: ["claude", "codex"], scan: scan)
+        XCTAssertEqual(scans, 1)
+
+        // Removing a source keeps the cached report without rescanning.
+        await store.load(force: false, now: now.addingTimeInterval(2), requiredSources: ["claude"], scan: scan)
+        XCTAssertEqual(scans, 1)
+
+        // Enabling a previously unscanned source triggers a fresh scan.
+        await store.load(force: false, now: now.addingTimeInterval(3), requiredSources: ["claude", "freebuff"], scan: scan)
+        XCTAssertEqual(scans, 2)
+    }
 }

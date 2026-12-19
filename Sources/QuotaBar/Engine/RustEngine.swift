@@ -326,6 +326,7 @@ enum RustEngine {
         zcodePath: String,
         home: URL?,
         codexHomes: [String],
+        enabledSources: [String]? = nil,
         window: GenerationSpeedScanWindow,
         includePoints: Bool
     ) async throws -> GenerationSpeedReport {
@@ -338,6 +339,7 @@ enum RustEngine {
             "includePoints": includePoints,
             "requestId": requestID,
         ]
+        if let enabledSources { parameters["enabledSources"] = enabledSources }
         if let home { parameters["home"] = home.path }
         let request: [String: Any] = ["method": "generationSpeedScan", "params": parameters]
         let reply = await withTaskCancellationHandler {

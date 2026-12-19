@@ -142,7 +142,10 @@ struct DashboardView: View {
                     // EmptyView teardown — see `StatusItemController.hidePanel`.)
                     adoptStoreSlideStateAfterRemount()
                     seedHeightIfNeeded()
-                    GenerationSpeedDashboardView.readAhead(codexHomes: container.codexAccounts.registeredHomes)
+                    GenerationSpeedDashboardView.readAhead(
+                    codexHomes: container.codexAccounts.registeredHomes,
+                    enabledProviderIDs: Set(layout.orderedProviderIDs().filter { layout.isProviderEnabled($0) })
+                )
                 } else {
                     GenerationSpeedStore.shared.cancelPrefetch()
                     resetTransientState()
@@ -154,7 +157,10 @@ struct DashboardView: View {
                 guard transparency.popoverShown else { return }
                 adoptStoreSlideStateAfterRemount()
                 seedHeightIfNeeded()
-                GenerationSpeedDashboardView.readAhead(codexHomes: container.codexAccounts.registeredHomes)
+                GenerationSpeedDashboardView.readAhead(
+                    codexHomes: container.codexAccounts.registeredHomes,
+                    enabledProviderIDs: Set(layout.orderedProviderIDs().filter { layout.isProviderEnabled($0) })
+                )
             }
             // A screen switch can tear the list down mid-drag, in which case the gesture's
             // `onEnded` never fires — clear the lift here or its overlay survives onto the new
