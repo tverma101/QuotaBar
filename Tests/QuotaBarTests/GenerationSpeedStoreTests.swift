@@ -103,22 +103,33 @@ final class GenerationSpeedStoreTests: XCTestCase {
         XCTAssertEqual(rows.first(where: { $0.reportedName == nil })?.totals.tokens, 5)
     }
 
-    func testVisibleSectionsSyncWithEnabledProvidersOrderAndHideEmptyPi() {
+    func testVisibleSectionsSyncWithEnabledProvidersOrderAndHideUnsupportedSources() {
         var report = GenerationSpeedReport()
         report.freebuff.today = GenerationSpeedTotals(tokens: 100, seconds: 1, samples: 1)
         report.codex.today = GenerationSpeedTotals(tokens: 200, seconds: 2, samples: 2)
-        report.zcode.today = GenerationSpeedTotals(tokens: 300, seconds: 3, samples: 3)
 
+        // An enabled provider with no local timing at all is not listed.
         let visible = GenerationSpeedReport.visibleSections(
             for: report,
             enabledProviderIDs: ["freebuff", "codex@work", "claude"],
             orderedProviderIDs: ["freebuff", "codex@work", "claude"],
             selection: .init(preset: .today)
         )
-        XCTAssertEqual(visible.map(\.title), ["Freebuff", "Codex", "Claude"])
+        XCTAssertEqual(visible.map(\.title), ["Freebuff", "Codex"])
 
-        // Standalone Pi has no provider card: it stays hidden unless explicitly enabled, even
-        // with timed responses, and appears once its own key is enabled.
+        // Older timing keeps a quiet row in provider order, and a real read problem stays visible.
+        report.claude.week = GenerationSpeedTotals(tokens: 10, seconds: 1, samples: 1)
+        report.zcode.issue = .unavailable
+        let withQuiet = GenerationSpeedReport.visibleSections(
+            for: report,
+            enabledProviderIDs: ["freebuff", "codex@work", "claude", "zai"],
+            orderedProviderIDs: ["freebuff", "codex@work", "claude", "zai"],
+            selection: .init(preset: .today)
+        )
+        XCTAssertEqual(withQuiet.map(\.title), ["Freebuff", "Codex", "Claude", "ZCode"])
+
+        // Standalone Pi has no provider card: it needs its own enablement key, and stays hidden
+        // without data even when enabled.
         report.pi.today = GenerationSpeedTotals(tokens: 50, seconds: 1, samples: 1)
         let withoutPi = GenerationSpeedReport.visibleSections(
             for: report,
@@ -135,6 +146,15 @@ final class GenerationSpeedStoreTests: XCTestCase {
             selection: .init(preset: .today)
         )
         XCTAssertEqual(withPi.map(\.title), ["Codex", "Pi"])
+
+        report.pi = GenerationSpeedReading()
+        let piEnabledWithoutData = GenerationSpeedReport.visibleSections(
+            for: report,
+            enabledProviderIDs: ["codex@work", "pi"],
+            orderedProviderIDs: ["codex@work"],
+            selection: .init(preset: .today)
+        )
+        XCTAssertEqual(piEnabledWithoutData.map(\.title), ["Codex"])
 
         let enabledKeys = GenerationSpeedReport.enabledSourceKeys(
             for: ["codex@work", "zai", "cursor"],

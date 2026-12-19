@@ -304,7 +304,7 @@ struct GenerationSpeedResults: View {
 
     private func emptyState(for sections: [GenerationSpeedReport.Section]) -> some View {
         let description = sections.isEmpty
-            ? "Turn on a provider in Customize to track its response speed here."
+            ? "Timed responses from local tools appear here once they finish in this period."
             : "Timed responses from your enabled providers appear here once they finish in this period."
         return VStack(spacing: 6) {
             Image(systemName: "speedometer")
@@ -353,7 +353,7 @@ struct GenerationSpeedResults: View {
         switch reading?.issue {
         case .unsupported: "Timing Unavailable"
         case .unavailable: "Couldn’t Read Timing"
-        case nil: reading?.week.samples ?? 0 > 0 ? "None This Period" : "No Timed Responses"
+        case nil: reading?.hasAnySamples == true ? "None This Period" : "No Timed Responses"
         }
     }
 }

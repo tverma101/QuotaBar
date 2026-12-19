@@ -244,6 +244,12 @@ struct GenerationSpeedReading: Sendable, Decodable {
             return left.id < right.id
         }
     }
+
+    /// Whether the source ever recorded timed responses in the fixed buckets. Distinguishes a
+    /// quiet period from a tool that has never produced timing at all.
+    var hasAnySamples: Bool {
+        today.samples > 0 || yesterday.samples > 0 || week.samples > 0
+    }
 }
 
 struct GenerationSpeedReport: Sendable, Decodable {
@@ -310,9 +316,9 @@ struct GenerationSpeedReport: Sendable, Decodable {
         }
     }
 
-    /// Sections synced with enabled providers and ordered to match the dashboard/Customize order.
-    /// Standalone tools with no provider card (such as Pi) appear only when they have timed responses
-    /// in the selected period or a read failure.
+    /// Sections for enabled providers that have local timing data (in the selected period or
+    /// older) or a read problem, ordered to match the dashboard/Customize order. Standalone tools
+    /// with no provider card (such as Pi) also need their own enablement key.
     static func visibleSections(
         for report: Self?,
         enabledProviderIDs: Set<String>,
@@ -328,18 +334,20 @@ struct GenerationSpeedReport: Sendable, Decodable {
             }
         }
         let standard = GenerationSpeedSource.allCases.compactMap { source -> (Int, Section)? in
-            let reading = report?[source]
             if let providerID = source.dashboardProviderID {
                 guard enabledFamilies.contains(providerID) else { return nil }
-                let rank = familyOrder[providerID] ?? (familyOrder.count + (GenerationSpeedSource.allCases.firstIndex(of: source) ?? 0))
-                return (rank, Section(id: .standard(source), title: source.rawValue, reading: reading))
+            } else {
+                // A standalone tool has no provider card, so it needs its own enablement key.
+                guard enabledFamilies.contains("pi") else { return nil }
             }
-            guard let reading else { return nil }
-            // A standalone tool has no provider card, so it stays hidden until explicitly enabled.
-            guard enabledFamilies.contains("pi") else { return nil }
+            guard let reading = report?[source] else { return nil }
+            // Being enabled is not enough: only list a source the scan found on this Mac, with
+            // timing in the selected period, older timing, or a real read problem. Otherwise
+            // every enabled provider adds a random "No Timed Responses" row.
             let hasSamples = selection.map { $0.hasSamples(in: reading) } ?? (reading.week.samples > 0)
-            guard hasSamples || reading.issue == .unavailable else { return nil }
-            let rank = familyOrder.count + (GenerationSpeedSource.allCases.firstIndex(of: source) ?? 0)
+            guard hasSamples || reading.hasAnySamples || reading.issue != nil else { return nil }
+            let rank = source.dashboardProviderID.flatMap { familyOrder[$0] }
+                ?? (familyOrder.count + (GenerationSpeedSource.allCases.firstIndex(of: source) ?? 0))
             return (rank, Section(id: .standard(source), title: source.rawValue, reading: reading))
         }
         .sorted { $0.0 < $1.0 }
