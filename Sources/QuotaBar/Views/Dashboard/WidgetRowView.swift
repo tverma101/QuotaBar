@@ -33,6 +33,9 @@ struct WidgetRowView: View {
     /// one-liners into a single cluster (Compact a step harder).
     var condensedTop: Bool = false
     var presentation: Presentation = .row
+    /// False on a turned-off provider's card: its reset detail renders read-only, because claiming a
+    /// credit would refresh a provider the user switched off.
+    var allowsLiveActions: Bool = true
 
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
     @Environment(\.reduceAnimations) private var reduceAnimations
@@ -570,13 +573,15 @@ struct WidgetRowView: View {
             expiries: data.expiriesAt,
             onHoverChange: { inside in if followsHover { modelHover.detailHover(inside) } },
             onPinChange: followsHover ? { pinned in modelHover.setPinned(pinned) } : nil,
-            claim: (providerID.flatMap { codexResetClaimRouter?.service(for: $0) }
-                ?? (providerID == nil ? codexResetClaim : nil)).map { service in
+            claim: (allowsLiveActions ? (providerID.flatMap { codexResetClaimRouter?.service(for: $0) }
+                ?? (providerID == nil ? codexResetClaim : nil)) : nil).map { service in
                 { expiry, redeemRequestID in
                     await service.claim(creditExpiringAt: expiry, redeemRequestID: redeemRequestID)
                 }
             },
-            autoResetStatus: providerID.flatMap { codexAutoReset?.status(for: $0, enabled: autoUseResets) }
+            autoResetStatus: allowsLiveActions
+                ? providerID.flatMap { codexAutoReset?.status(for: $0, enabled: autoUseResets) }
+                : nil
         )
     }
 

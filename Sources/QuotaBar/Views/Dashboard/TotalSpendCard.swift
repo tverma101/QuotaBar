@@ -39,15 +39,16 @@ struct TotalSpendCard: View {
         layout.spendCapableProviders + dormantProviders
     }
 
-    /// Turned-off providers still counted from their saved history. Disabling a provider only hides
-    /// its card and stops its refreshes, so its recorded spend stays in the total while
+    /// Turned-off providers still counted from their saved history. Disabling a provider stops its
+    /// refreshes and hides its menu bar metrics, so its recorded spend stays in the total while
     /// `showsDisabledProviderUsage` is on (the default). Removed providers' retained history keeps
     /// its own per-provider include/exclude and is always counted here when included.
     private var dormantProviders: [Provider] {
         ProviderUsageVisibility.dormantSpendProviders(
             turnedOff: layout.dormantSpendCapableProviders,
             retained: dataStore.includedRetainedHistory.map(\.provider),
-            showsDisabledProviderUsage: layout.showsDisabledProviderUsage
+            showsDisabledProviderUsage: layout.showsDisabledProviderUsage,
+            hasSavedHistory: { dataStore.snapshots[$0]?.usageHistory != nil }
         )
     }
 

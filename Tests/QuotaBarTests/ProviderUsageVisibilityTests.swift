@@ -50,6 +50,40 @@ final class ProviderUsageVisibilityTests: XCTestCase {
             ["removed-source"],
             "removed providers' retained history keeps its own include/exclude"
         )
+        XCTAssertEqual(
+            ProviderUsageVisibility.dormantSpendProviders(
+                turnedOff: turnedOff, retained: retained, showsDisabledProviderUsage: true,
+                hasSavedHistory: { $0 != "zai" }
+            ).map(\.id),
+            ["removed-source"],
+            "a turned-off provider with nothing saved must not appear in or prop up Total Spend"
+        )
+    }
+
+    func testClaudeCombinedHostStaysOnAnEnabledGroup() {
+        let dormant = group("claude-dormant")
+        let historyOnly = group("claude-history")
+
+        // The dormant group comes first and has a visible row; order alone must not let it host the
+        // enabled history-only group's history under an Off card.
+        let result = ProviderUsageVisibility.claudeCombinedHistoryHost(
+            claudeGroups: [dormant, historyOnly],
+            isProviderEnabled: { $0 != "claude-dormant" },
+            isHistoryOnly: { $0 == "claude-history" },
+            hasVisibleHistoryRow: { _ in true }
+        )
+        XCTAssertEqual(result.host?.provider.id, "claude-history")
+        XCTAssertEqual(result.extraHistoryIDs, [])
+
+        let live = group("claude-live")
+        let withLiveHost = ProviderUsageVisibility.claudeCombinedHistoryHost(
+            claudeGroups: [live, historyOnly],
+            isProviderEnabled: { _ in true },
+            isHistoryOnly: { $0 == "claude-history" },
+            hasVisibleHistoryRow: { $0.provider.id == "claude-live" }
+        )
+        XCTAssertEqual(withLiveHost.host?.provider.id, "claude-live")
+        XCTAssertEqual(withLiveHost.extraHistoryIDs, ["claude-history"])
     }
 
     func testHistoryProviderIDsFollowTheSetting() {
