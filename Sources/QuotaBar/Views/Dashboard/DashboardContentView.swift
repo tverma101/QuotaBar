@@ -22,7 +22,7 @@ struct DashboardContentView: View {
     @AppStorage(TotalSpendSetting.key) private var showTotalSpend = true
 
     var body: some View {
-        let groups = layout.displayGroups
+        let groups = displayedGroups
         PopoverScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 // The one-time first-run hint sits above the provider sections (and above the
@@ -52,9 +52,30 @@ struct DashboardContentView: View {
         .modifier(DashboardScrollBehavior(activity: scrollActivity, onScrollingChanged: onScrollingChanged))
     }
 
+    /// Dashboard provider groups: every enabled provider, plus turned-off providers that still have a
+    /// last-known snapshot while `showsDisabledProviderUsage` is on. A provider that never refreshed is
+    /// left out even though it has placed metrics, so the dashboard doesn't fill with empty cards.
+    private var displayedGroups: [ProviderGroup] {
+        guard layout.showsDisabledProviderUsage else { return layout.displayGroups }
+        return layout.displayGroups.filter {
+            layout.isProviderEnabled($0.provider.id)
+                || container.dataStore.snapshots[$0.provider.id] != nil
+        }
+    }
+
+    /// The Total Spend card needs a provider to aggregate: an enabled spend-capable provider, a
+    /// removed provider's retained history, or (while the setting is on) a turned-off one.
+    private var showsTotalSpendCard: Bool {
+        showTotalSpend && (
+            layout.hasSpendCapableProvider
+                || !container.dataStore.includedRetainedHistory.isEmpty
+                || (layout.showsDisabledProviderUsage && !layout.dormantSpendCapableProviders.isEmpty)
+        )
+    }
+
     @ViewBuilder
     private func widgetContent(groups: [ProviderGroup]) -> some View {
-        if showTotalSpend, layout.hasSpendCapableProvider || !container.dataStore.includedRetainedHistory.isEmpty {
+        if showsTotalSpendCard {
             TotalSpendCard()
                 .padding(.bottom, density.sectionSpacing)
         }

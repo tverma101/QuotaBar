@@ -72,6 +72,15 @@ final class WidgetDataStore {
     /// The user's widget order (already enablement-filtered) that drives the menu-bar value. Injected
     /// so the store reads `LayoutStore.visiblePlaced` without owning it; defaults to registry order.
     private let orderedDescriptors: @MainActor () -> [WidgetDescriptor]
+    /// Every placed metric in the user's widget order, including turned-off providers. Feeds the
+    /// rendered display map, which stays a superset of the enabled set because the group layer
+    /// (`LayoutStore.displayGroups`) decides which provider cards are actually shown.
+    private let placedDescriptors: @MainActor () -> [WidgetDescriptor]
+    /// Whether turned-off providers keep showing their last-known usage. Injected from
+    /// `LayoutStore` (the setting's owner); defaults to on. Display only — refresh gating always
+    /// goes through `isProviderEnabled`. Read by the published spend totals; the dashboard's card
+    /// grouping reads `LayoutStore.displayGroups` directly.
+    private let showsDisabledProviderUsage: @MainActor () -> Bool
     /// Provider IDs the user hid from the menu-bar strip ("Show in menu bar" off). A closed-panel
     /// strip pass has nothing to paint for them, so refreshing their live meters every tick is pure
     /// waste — injected from `LayoutStore` like `orderedDescriptors`; empty in tests that don't care.
@@ -469,6 +478,8 @@ final class WidgetDataStore {
         defaults: UserDefaults = .standard,
         isProviderEnabled: @escaping @MainActor (String) -> Bool = { _ in true },
         orderedDescriptors: (@MainActor () -> [WidgetDescriptor])? = nil,
+        placedDescriptors: (@MainActor () -> [WidgetDescriptor])? = nil,
+        showsDisabledProviderUsage: (@MainActor () -> Bool)? = nil,
         pinnedMetricIDs: (@MainActor () -> Set<String>)? = nil,
         hiddenMenuBarProviderIDs: (@MainActor () -> Set<String>)? = nil,
         now: @escaping () -> Date = Date.init,
@@ -491,6 +502,8 @@ final class WidgetDataStore {
         self.defaults = defaults
         self.isProviderEnabled = isProviderEnabled
         self.orderedDescriptors = orderedDescriptors ?? { registry.descriptors }
+        self.placedDescriptors = placedDescriptors ?? orderedDescriptors ?? { registry.descriptors }
+        self.showsDisabledProviderUsage = showsDisabledProviderUsage ?? { true }
         self.pinnedMetricIDs = pinnedMetricIDs ?? { [] }
         self.hiddenMenuBarProviderIDs = hiddenMenuBarProviderIDs ?? { [] }
         self.now = now
@@ -2426,17 +2439,22 @@ final class WidgetDataStore {
         }
         if providerHeaderInfo != headers { providerHeaderInfo = headers }
 
+        // Display map: every placed metric that has a rendered snapshot, turned-off providers
+        // included. Visibility is decided by the group layer (`LayoutStore.displayGroups`), so the
+        // map must stay a superset in both setting states: consumers look rows up by descriptor id,
+        // and toggling Show Turned-Off Providers must not leave a dormant card reading "No data"
+        // until the next refresh. Extra dormant entries never leak into the menu bar or share cards.
         var resolved: [String: WidgetData] = [:]
-        for descriptor in orderedDescriptors()
-        where isProviderEnabled(descriptor.providerID) && snapshots[descriptor.providerID] != nil
-        {
+        for descriptor in placedDescriptors() where snapshots[descriptor.providerID] != nil {
             resolved[descriptor.id] = data(for: descriptor)
         }
         if widgetDataByDescriptorID != resolved { widgetDataByDescriptorID = resolved }
 
         let spendCapableIDs = Set(registry.descriptors.filter(\.isSpendTile).map(\.providerID))
-        let spendProviders = registry.providers.filter { spendCapableIDs.contains($0.id) }
-            + includedRetainedHistory.map(\.provider)
+        let spendProviders = registry.providers.filter {
+            spendCapableIDs.contains($0.id)
+                && (showsDisabledProviderUsage() || isProviderEnabled($0.id))
+        } + includedRetainedHistory.map(\.provider)
         let dormantHistories = dormantUsageHistories(for: spendProviders.map(\.id))
         var totals: [TotalSpendPeriod: TotalSpend] = [:]
         for period in TotalSpendPeriod.allCases {

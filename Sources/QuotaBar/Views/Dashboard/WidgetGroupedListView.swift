@@ -25,7 +25,12 @@ struct WidgetGroupedListView: View {
         // so pooled account legends can label accounts whose own sections never render.
         let displayNames = Dictionary(groups.map { ($0.provider.id, $0.provider.displayName) },
                                       uniquingKeysWith: { first, _ in first })
-        let codexPool = CodexAccountPool.poolIDs(in: groups.map(\.provider.id), enabled: combinesCodexAccounts)
+        // Pool only enabled Codex cards: a turned-off account's frozen meters must not render as
+        // live pooled accounts. It keeps its own standalone section instead.
+        let codexPool = CodexAccountPool.poolIDs(
+            in: groups.filter { layout.isProviderEnabled($0.provider.id) }.map(\.provider.id),
+            enabled: combinesCodexAccounts
+        )
         let pooledSiblingIDs = Set(codexPool.dropFirst())
         let claudeGroups = groups.filter { ProviderAccountID.family(of: $0.id) == "claude" }
         let historyGroups = claudeGroups.filter { dataStore.isClaudeHistoryOnly(providerID: $0.id) }

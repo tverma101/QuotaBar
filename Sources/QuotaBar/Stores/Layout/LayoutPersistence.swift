@@ -50,6 +50,9 @@ final class LayoutPersistence {
 
     func loadSuppressCodexMenuBar() -> Bool { defaults.bool(forKey: keys.suppressCodexMenuBar) }
     func loadShowsMenuBarUsage() -> Bool { defaults.bool(forKey: keys.showsMenuBarUsage, default: true) }
+    func loadShowsDisabledProviderUsage() -> Bool {
+        defaults.bool(forKey: keys.showsDisabledProviderUsage, default: true)
+    }
 
     func savePlaced(_ value: [PlacedWidget]) { encode(value, forKey: keys.placed) }
     func saveProviderOrder(_ value: [String]) { encode(value, forKey: keys.providerOrder) }
@@ -89,6 +92,9 @@ final class LayoutPersistence {
 
     func saveSuppressCodexMenuBar(_ value: Bool) { defaults.set(value, forKey: keys.suppressCodexMenuBar) }
     func saveShowsMenuBarUsage(_ value: Bool) { defaults.set(value, forKey: keys.showsMenuBarUsage) }
+    func saveShowsDisabledProviderUsage(_ value: Bool) {
+        defaults.set(value, forKey: keys.showsDisabledProviderUsage)
+    }
 
     /// Fail loudly: a swallowed encode would silently lose a layout change with no signal.
     private func encode<T: Encodable>(_ value: T, forKey key: String) {
@@ -128,6 +134,7 @@ final class LayoutPersistence {
         let hiddenMenuBarProviderIDs: String
         let suppressCodexMenuBar: String
         let showsMenuBarUsage: String
+        let showsDisabledProviderUsage: String
         let legacyHiddenMenuBarIconProviderIDs: String
 
         init(storageKey: String) {
@@ -147,6 +154,7 @@ final class LayoutPersistence {
             hiddenMenuBarProviderIDs = "\(storageKey).hiddenMenuBarProviderIDs"
             suppressCodexMenuBar = "\(storageKey).suppressCodexMenuBar"
             showsMenuBarUsage = "\(storageKey).showsMenuBarUsage"
+            showsDisabledProviderUsage = "\(storageKey).showsDisabledProviderUsage"
             legacyHiddenMenuBarIconProviderIDs = "\(storageKey).hiddenMenuBarIconProviderIDs"
         }
     }
