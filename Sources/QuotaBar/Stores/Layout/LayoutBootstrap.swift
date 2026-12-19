@@ -79,13 +79,6 @@ enum LayoutBootstrap {
             defaults: defaults
         )
         pinnedMetricIDs = defaultPinSeed.pinnedMetricIDs
-        let cappedPins = pinsTrimmedToCap(
-            pinnedMetricIDs,
-            registry: registry,
-            metricOrderByProvider: metricOrderByProvider
-        )
-        let didTrimPins = cappedPins != pinnedMetricIDs
-        pinnedMetricIDs = cappedPins
 
         // Expanded membership is a fresh-install default only. Existing layouts that predate the feature
         // keep every familiar metric above the caret unless the user later moves one.
@@ -122,6 +115,17 @@ enum LayoutBootstrap {
             expandedMetricIDs.subtract(newlyAlwaysShown)
             shouldPersistExpanded = true
         }
+
+        // Trim over-cap saved pins after expanded membership is loaded so the kept pins match the
+        // order the menu-bar strip renders: always-visible pins first, then expanded (On Demand) pins.
+        let cappedPins = pinsTrimmedToCap(
+            pinnedMetricIDs,
+            registry: registry,
+            metricOrderByProvider: metricOrderByProvider,
+            expandedMetricIDs: expandedMetricIDs
+        )
+        let didTrimPins = cappedPins != pinnedMetricIDs
+        pinnedMetricIDs = cappedPins
 
         // Optional default-expanded metrics enter below the caret the first time they are enabled. The
         // saved queue wins so an explicit user move is not recreated on the next launch — but a metric
@@ -315,19 +319,23 @@ enum LayoutBootstrap {
     /// The per-provider star cap is a rendering constraint, and every live pin path enforces it — but
     /// saved pins load without going through `canPin`. A saved set over the cap (providers merged or
     /// a metric reassigned to another provider in an update, a lowered cap, damaged defaults) would
-    /// render every excess value in the strip. Keep the first pins in each provider's metric order —
-    /// the order the strip renders — and drop the rest.
+    /// render every excess value in the strip. Keep the first pins in the order the strip renders —
+    /// always-visible pins in metric order, then expanded (On Demand) pins — and drop the rest.
     private static func pinsTrimmedToCap(
         _ pinnedMetricIDs: Set<String>,
         registry: WidgetRegistry,
-        metricOrderByProvider: [String: [String]]
+        metricOrderByProvider: [String: [String]],
+        expandedMetricIDs: Set<String>
     ) -> Set<String> {
         var trimmed = pinnedMetricIDs
         for provider in registry.providers {
             let ordered = metricOrderByProvider[provider.id]
                 ?? registry.descriptors(for: provider.id).map(\.id)
+            let pinned = ordered.filter { pinnedMetricIDs.contains($0) }
+            let renderOrdered = pinned.filter { !expandedMetricIDs.contains($0) }
+                + pinned.filter { expandedMetricIDs.contains($0) }
             var kept = 0
-            for id in ordered where pinnedMetricIDs.contains(id) {
+            for id in renderOrdered {
                 kept += 1
                 if kept > LayoutStore.maxPinsPerProvider {
                     trimmed.remove(id)
