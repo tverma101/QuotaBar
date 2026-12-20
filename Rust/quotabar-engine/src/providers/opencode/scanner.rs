@@ -2649,12 +2649,77 @@ mod tests {
         .unwrap();
         let built = extra_fold.accumulator.build();
         assert_eq!(
-            built.series.daily.iter().map(|day| day.total_tokens).sum::<i64>(),
+            built
+                .series
+                .daily
+                .iter()
+                .map(|day| day.total_tokens)
+                .sum::<i64>(),
             2_300
         );
-        let total_cost: f64 = built.series.daily.iter().filter_map(|day| day.cost_usd).sum();
+        let total_cost: f64 = built
+            .series
+            .daily
+            .iter()
+            .filter_map(|day| day.cost_usd)
+            .sum();
         assert!((total_cost - 1.25).abs() < 1e-9);
         assert!(extra_fold.go_costs.is_empty());
         assert_eq!(extra_fold.anchor_ms, None);
+    }
+
+    #[test]
+    fn extra_providers_cover_legacy_schema_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("opencode.db");
+        let now_ms: i64 = 1_780_000_000_000;
+        let since = now_ms as f64 / 1_000.0 - 86_400.0;
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE message (id TEXT PRIMARY KEY, time_created INTEGER, data TEXT);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO message VALUES ('subq_legacy', ?1, ?2)",
+            rusqlite::params![
+                now_ms,
+                r#"{"role":"assistant","modelID":"subq-savant-1.4","providerID":"subq","cost":0.75,"tokens":{"total":300}}"#
+            ],
+        )
+        .unwrap();
+        drop(conn);
+
+        let (default_rows, _) = query_rows_raw(&path, Schema::Legacy, since, &[]).unwrap();
+        assert!(default_rows.is_empty());
+
+        let extra = vec!["subq".to_string()];
+        let (raw_rows, raw_anchor) = query_rows_raw(&path, Schema::Legacy, since, &extra).unwrap();
+        let legacy_rows = query_rows(&path, Schema::Legacy, since, &extra).unwrap();
+        assert_eq!(sorted_debug(&raw_rows), sorted_debug(&legacy_rows));
+        assert_eq!(raw_rows.len(), 1);
+        assert_eq!(raw_rows[0].tokens, 300);
+        assert_eq!(raw_rows[0].cost, Some(0.75));
+        assert_eq!(raw_rows[0].provider.as_ref(), "subq");
+        assert_eq!(raw_anchor, None);
+
+        let (fold, _) = fold_native(
+            std::slice::from_ref(&path),
+            since,
+            since,
+            now_ms as f64 + 300_000.0,
+            &extra,
+            &CancelToken::new(),
+        )
+        .unwrap();
+        assert!(fold.go_costs.is_empty());
+        let tokens: i64 = fold
+            .accumulator
+            .build()
+            .series
+            .daily
+            .iter()
+            .map(|day| day.total_tokens)
+            .sum();
+        assert_eq!(tokens, 300);
     }
 }

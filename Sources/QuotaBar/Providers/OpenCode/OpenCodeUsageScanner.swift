@@ -72,6 +72,13 @@ struct OpenCodeUsageScanner: Sendable {
     /// Both write an authoritative `cost`; other (BYO-key) providerIDs log `cost: 0` and are out of scope.
     static let hostedProviderIDs = ["opencode-go", "opencode"]
     static let goProviderID = "opencode-go"
+
+    /// Sorted extra provider IDs from the configured list, excluding built-ins.
+    private static func normalizedExtraProviderIDs(_ values: [String]) -> [String] {
+        Set(values.filter {
+            OpenCodeHistorySources.isValidProviderID($0) && !hostedProviderIDs.contains($0)
+        }).sorted()
+    }
     private static let zenProviderID = "opencode"
 
     /// Per-statement wall-clock budget for this scanner's SQLite queries. OpenCode databases
@@ -537,11 +544,7 @@ struct OpenCodeUsageScanner: Sendable {
         var anchorMs: Double?
         var checked: Set<String> = []
         var failures: [String: String] = [:]
-        let normalizedExtraProviders = Set(
-            try extraProviderIDs().filter {
-                OpenCodeHistorySources.isValidProviderID($0) && !Self.hostedProviderIDs.contains($0)
-            }
-        ).sorted()
+        let normalizedExtraProviders = try Self.normalizedExtraProviderIDs(extraProviderIDs())
         let trackedProviders = Self.hostedProviderIDs + normalizedExtraProviders
 
         for path in paths {
@@ -1006,9 +1009,10 @@ struct OpenCodeUsageScanner: Sendable {
         )
     }
 
-    /// Cheap local probe for `hasLocalCredentials()`: does any tracked database hold at least one hosted
-    /// assistant row with a numeric cost? Read-only, no network. An unreadable data directory or
-    /// database counts as an OpenCode footprint so a selected provider can surface the real error.
+    /// Cheap local probe for `hasLocalCredentials()`: does any tracked database hold at least one
+    /// hosted or configured-extra assistant row with a numeric cost? Read-only, no network. An
+    /// unreadable data directory, settings file, or database counts as an OpenCode footprint so a
+    /// selected provider can surface the real error.
     func hasHostedUsage() -> Bool {
         let paths: [String]
         do {
@@ -1017,13 +1021,20 @@ struct OpenCodeUsageScanner: Sendable {
             AppLog.warn(LogTag.plugin("opencode"), "usage probe: data directory unreadable: \(error.localizedDescription)")
             return true
         }
+        let trackedProviders: [String]
+        do {
+            trackedProviders = Self.hostedProviderIDs + Self.normalizedExtraProviderIDs(try extraProviderIDs())
+        } catch {
+            AppLog.warn(LogTag.plugin("opencode"), "usage probe: OpenCode history settings unreadable: \(error.localizedDescription)")
+            return true
+        }
         for path in paths {
             do {
                 // The probe runs against the layout this database actually holds.
                 let schema = try OpenCodeDatabaseSchemaProbe.detect(sqlite: sqlite, path: path)
                 if let value = try sqlite.queryValue(
                     path: path,
-                    sql: OpenCodeDatabaseSQL.probeSQL(schema: schema)
+                    sql: OpenCodeDatabaseSQL.probeSQL(schema: schema, providers: trackedProviders)
                 ), !value.isEmpty {
                     return true
                 }

@@ -412,9 +412,11 @@ enum OpenCodeDatabaseSQL {
         return branches.joined(separator: "\n    UNION ALL\n")
     }
 
-    /// The hosted provider id list, as a SQL literal list.
+    /// The hosted provider id list, as a SQL literal list. Invalid ids are dropped defensively.
     private static func providerList(_ providers: [String] = OpenCodeUsageScanner.hostedProviderIDs) -> String {
-        "(" + providers.map { "'\($0)'" }.joined(separator: ",") + ")"
+        let valid = providers.filter(OpenCodeHistorySources.isValidProviderID)
+        let list = valid.isEmpty ? OpenCodeUsageScanner.hostedProviderIDs : valid
+        return "(" + list.map { "'\($0)'" }.joined(separator: ",") + ")"
     }
 
     /// The provider id of a row. The v2 layout nests it under `$.model`; the v1 layout keeps it at

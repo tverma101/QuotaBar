@@ -142,8 +142,24 @@ mod tests {
         .unwrap();
         assert!(extra_provider_ids(home.path()).is_err());
 
-        std::fs::write(dir.join("opencode-history.json"), r#"{"version":2,"providers":[]}"#)
-            .unwrap();
+        std::fs::write(
+            dir.join("opencode-history.json"),
+            r#"{"version":2,"providers":[]}"#,
+        )
+        .unwrap();
+        assert!(extra_provider_ids(home.path()).is_err());
+
+        std::fs::write(dir.join("opencode-history.json"), "{").unwrap();
+        assert!(extra_provider_ids(home.path()).is_err());
+
+        std::fs::write(
+            dir.join("opencode-history.json"),
+            format!(
+                r#"{{"version":1,"providers":["subq"]}}{}"#,
+                " ".repeat(65_536)
+            ),
+        )
+        .unwrap();
         assert!(extra_provider_ids(home.path()).is_err());
     }
 }

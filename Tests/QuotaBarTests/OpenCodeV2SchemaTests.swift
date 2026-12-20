@@ -293,6 +293,16 @@ final class OpenCodeV2SchemaTests: XCTestCase {
         XCTAssertFalse(scanner(path: path).hasHostedUsage())
     }
 
+    func testProbeUsesConfiguredExtraProviders() throws {
+        let path = try makeDatabase(v2TableSQL + v2Row(
+            id: "subq_1", at: "2026-07-01T00:00:00.000Z", model: "subq-savant-1.4", provider: "subq",
+            cost: "1.0", tokens: "{\"input\":10,\"output\":5}"
+        ))
+        XCTAssertFalse(scanner(path: path).hasHostedUsage())
+        XCTAssertTrue(scanner(path: path, extraProviderIDs: ["subq"]).hasHostedUsage())
+        XCTAssertFalse(scanner(path: path, extraProviderIDs: ["anthropic"]).hasHostedUsage())
+    }
+
     // MARK: - Accounting rules
 
     func testProviderReportedZeroCostIsPreserved() async throws {
@@ -417,8 +427,19 @@ final class OpenCodeV2SchemaTests: XCTestCase {
         XCTAssertEqual(try sources.providers(), [])
         try sources.setProviders(["subq", "opencode", "acme-gw:v2", "subq"])
         XCTAssertEqual(try sources.providers(), ["acme-gw:v2", "subq"])
+        let permissions = try FileManager.default.attributesOfItem(atPath: sources.file.path)[.posixPermissions]
+            as? NSNumber
+        XCTAssertEqual(permissions?.intValue, 0o600)
         XCTAssertThrowsError(try sources.setProviders(["bad'id"]))
         try sources.setProviders([])
         XCTAssertEqual(try sources.providers(), [])
+
+        try Data("not json".utf8).write(to: sources.file)
+        XCTAssertThrowsError(try sources.providers())
+        try Data("{\"version\":2,\"providers\":[]}".utf8).write(to: sources.file)
+        XCTAssertThrowsError(try sources.providers())
+        let oversized = Data(("{\"version\":1,\"providers\":[\"subq\"]}" + String(repeating: " ", count: 65_537)).utf8)
+        try oversized.write(to: sources.file)
+        XCTAssertThrowsError(try sources.providers())
     }
 }

@@ -161,32 +161,28 @@ mod tests {
         assert_eq!(cached.rates, fold.rates);
         assert_eq!(cached.go_costs, fold.go_costs);
         assert_eq!(cached.anchor_ms, fold.anchor_ms);
-        assert!(
-            FoldCheckpoint::new(
-                &source_paths,
-                since,
-                tile_since + 86_400.0,
-                now,
-                bound(now),
-                &[],
-            )
-            .unwrap()
-            .load(&reopened)
-            .is_none()
-        );
-        assert!(
-            FoldCheckpoint::new(
-                &source_paths,
-                since,
-                tile_since,
-                now,
-                bound(now),
-                &["subq".into()],
-            )
-            .unwrap()
-            .load(&reopened)
-            .is_none()
-        );
+        assert!(FoldCheckpoint::new(
+            &source_paths,
+            since,
+            tile_since + 86_400.0,
+            now,
+            bound(now),
+            &[],
+        )
+        .unwrap()
+        .load(&reopened)
+        .is_none());
+        assert!(FoldCheckpoint::new(
+            &source_paths,
+            since,
+            tile_since,
+            now,
+            bound(now),
+            &["subq".into()],
+        )
+        .unwrap()
+        .load(&reopened)
+        .is_none());
         // Advancing time keeps the stored fold correct (the same rows are all still in
         // bound); a clock step back below the stored bound must miss so now-future rows
         // cached in the totals are refolded instead of served.

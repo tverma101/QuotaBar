@@ -7,7 +7,9 @@ import Foundation
 /// child, or this app after an unload — skips the chunked whole-history read entirely instead of
 /// re-running bounded `sqlite3` queries over ~10 years of billing rows.
 enum OpenCodeDatabaseRowsCache {
-    static let schema = 1
+    /// v2 marks records that may hold rows for configured extra providers. Older binaries would
+    /// read those rows as built-in usage, so they reject records with a newer schema.
+    static let schema = 2
     /// Chunk JSON is already bounded by the sqlite3 marshaling cap; refuse only pathological stores.
     static let maximumRecordBytes = 256 * 1_024 * 1_024
     private static let mutationLock = NSLock()
@@ -45,9 +47,10 @@ enum OpenCodeDatabaseRowsCache {
 
     private static func load(path: String) -> Record? {
         autoreleasepool {
+            // Schema 1 records carry no extraProviderIDs (nil matches `[]`) and remain valid.
             guard let data = try? Data(contentsOf: fileURL(path: path)),
                   let record = try? JSONDecoder().decode(Record.self, from: data),
-                  record.schema == schema
+                  record.schema == schema || record.schema == 1
             else { return nil }
             return record
         }

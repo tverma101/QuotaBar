@@ -116,11 +116,12 @@ list. On macOS, automatic history mode picks up changes while QuotaBar is runnin
 `quotabar scan enqueue muse` there to request a scan in either mode. On Windows, use
 `quotabar-cli.exe scan muse-folders set <folder> ...` and refresh Muse Code in the app.
 
-For OpenCode, pass extra `providerID` values from `opencode.db` (for example `subq`) to include
-them in spend tiles, usage history, and local usage detection alongside `opencode-go` and
+For OpenCode on macOS, pass extra `providerID` values from `opencode.db` (for example `subq`) to
+include them in spend tiles, usage history, and local usage detection alongside `opencode-go` and
 `opencode`. The list lives in `~/.quotabar/opencode-history.json` with owner-only permissions and
 survives app updates. Go cap meters remain `opencode-go`-only. Run
-`quotabar scan opencode-providers set` with no IDs to clear the list.
+`quotabar scan opencode-providers set` with no IDs to clear the list, then
+`quotabar scan enqueue opencode` to request a scan. Windows has no equivalent command yet.
 
 ## Install on `PATH`
 
