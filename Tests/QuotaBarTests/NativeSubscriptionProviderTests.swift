@@ -204,7 +204,8 @@ final class NativeSubscriptionProviderTests: XCTestCase {
         let partial = await history.scan(now: now, pricing: TestPricing.bundled)
         XCTAssertEqual(partial?.series.daily.first?.totalTokens, 10)
         let caches = try FileManager.default.contentsOfDirectory(atPath: home.appendingPathComponent("completed-usage").path)
-        XCTAssertEqual(caches.count, 1)
+        XCTAssertEqual(caches.filter { $0.hasPrefix("muse-native-tails-") }.count, 1)
+        XCTAssertEqual(caches.filter { $0.hasPrefix(MuseLocalHistoryFoldCache.namespace + "-") }.count, 1)
 
         try handle.write(contentsOf: Data("}\n".utf8))
         let appended = await history.scan(now: now, pricing: TestPricing.bundled)
@@ -263,7 +264,10 @@ final class NativeSubscriptionProviderTests: XCTestCase {
         XCTAssertEqual(partial?.series.daily.first?.totalTokens, 10)
         let caches = try FileManager.default.contentsOfDirectory(
             atPath: tailDirectory.appendingPathComponent("completed-usage").path)
-        XCTAssertEqual(caches.count, 1, "the hot sub-threshold session earns a tail checkpoint")
+        XCTAssertEqual(caches.filter { $0.hasPrefix("muse-native-tails-") }.count, 1,
+                       "the hot sub-threshold session earns a tail checkpoint")
+        XCTAssertEqual(caches.filter { $0.hasPrefix(MuseLocalHistoryFoldCache.namespace + "-") }.count, 1,
+                       "the completed fold is persisted across workers")
 
         // Completing the partial line resumes from the checkpoint instead of re-reading the
         // whole 1.4 MiB prefix, and the row is counted once.
