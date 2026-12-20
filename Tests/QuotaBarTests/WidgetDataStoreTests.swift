@@ -2630,6 +2630,100 @@ final class WidgetDataStoreTests: XCTestCase {
         )
     }
 
+    func testRemoveSavedUsageDeletesTurnedOffProviderAndRefusesEnabled() {
+        let now = TestLocalInstant.date(2026, 11, 25, 12)
+        let offProvider = Provider(id: "hermes", displayName: "Hermes", icon: .providerMark("hermes"))
+        let onProvider = Provider(id: "devin", displayName: "Devin", icon: .providerMark("devin"))
+        let registry = WidgetRegistry(
+            providers: [offProvider, onProvider],
+            descriptors: WidgetDescriptor.spendTiles(provider: offProvider)
+                + WidgetDescriptor.spendTiles(provider: onProvider)
+        )
+        let defaults = makeUserDefaults("remove-saved-usage")
+        let cache = ProviderSnapshotCache(userDefaults: defaults, storageKey: "snapshots")
+        let history = ProviderUsageHistory(series: DailyUsageSeries(daily: [
+            DailyUsageEntry(
+                date: DailyUsageAccumulator.dayKey(from: now),
+                totalTokens: 1000, costUSD: 2, costIsComplete: true
+            )
+        ]))
+        cache.store(ProviderSnapshot.make(
+            provider: offProvider, plan: nil, lines: [], refreshedAt: now, usageHistory: history
+        ), now: now)
+        let onSnapshot = ProviderSnapshot.make(
+            provider: onProvider, plan: nil,
+            lines: [
+                .values(
+                    label: "Today",
+                    values: [
+                        MetricValue(number: 2, kind: .dollars, label: nil),
+                        MetricValue(number: 1000, kind: .count, label: "tokens")
+                    ]
+                )
+            ],
+            refreshedAt: now,
+            usageHistory: history
+        )
+        cache.store(onSnapshot, producedByIdentityKey: "acct-1", now: now)
+        let store = WidgetDataStore(
+            registry: registry, providers: [],
+            cache: cache,
+            defaults: defaults,
+            isProviderEnabled: { $0 == onProvider.id },
+            showsDisabledProviderUsage: { true },
+            now: { now },
+            providerIdentityKeys: [onProvider.id: "acct-1"]
+        )
+
+        let revisionBefore = store.historyPresentationRevision
+        XCTAssertFalse(store.removeSavedUsage(for: onProvider.id))
+        XCTAssertNotNil(store.snapshots[onProvider.id])
+        XCTAssertNotNil(cache.loadSnapshots(providerIDs: [onProvider.id])[onProvider.id])
+
+        XCTAssertTrue(store.removeSavedUsage(for: offProvider.id))
+        XCTAssertNil(store.snapshots[offProvider.id])
+        XCTAssertNil(cache.loadSnapshots(providerIDs: [offProvider.id])[offProvider.id])
+        XCTAssertGreaterThan(store.historyPresentationRevision, revisionBefore)
+        XCTAssertEqual(store.totalSpendByPeriod[.today]?.totalUSD, 2)
+    }
+
+    func testRemoveSavedUsageExcludesRetainedProviderHistory() {
+        let now = TestLocalInstant.date(2026, 11, 25, 12)
+        let removedID = "removed-provider"
+        let defaults = makeUserDefaults("remove-retained-usage")
+        let cache = ProviderSnapshotCache(userDefaults: defaults, storageKey: "snapshots")
+        let removedSnapshot = ProviderSnapshot(
+            providerID: removedID,
+            displayName: "Removed Provider",
+            lines: [],
+            refreshedAt: now,
+            usageHistory: ProviderUsageHistory(series: DailyUsageSeries(daily: [
+                DailyUsageEntry(
+                    date: DailyUsageAccumulator.dayKey(from: now),
+                    totalTokens: 500, costUSD: 1, costIsComplete: true
+                )
+            ]))
+        )
+        cache.store(removedSnapshot, now: now)
+        let store = WidgetDataStore(
+            registry: WidgetRegistry(providers: [], descriptors: []),
+            providers: [],
+            cache: cache,
+            defaults: defaults,
+            isProviderEnabled: { _ in false },
+            showsDisabledProviderUsage: { true },
+            now: { now }
+        )
+
+        XCTAssertEqual(store.includedRetainedHistory.map(\.id), [removedID])
+        XCTAssertTrue(store.removeSavedUsage(for: removedID))
+        XCTAssertTrue(store.includedRetainedHistory.isEmpty)
+        XCTAssertEqual(
+            defaults.stringArray(forKey: WidgetDataStore.excludedRetainedHistoryKey),
+            [removedID]
+        )
+    }
+
     func testTurnedOffProviderSpendTileHidesItsFrozenLegacyLine() throws {
         let now = TestLocalInstant.date(2026, 11, 25, 12)
         let provider = Provider(id: "devin", displayName: "Devin", icon: .providerMark("devin"))

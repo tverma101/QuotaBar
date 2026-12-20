@@ -185,6 +185,36 @@ final class WidgetDataStore {
         rebuildDerivedViewState(now: now())
     }
 
+    /// Remove saved usage for a turned-off or removed provider from All Time History, Total Spend,
+    /// and the dashboard. Removed providers' retained history is marked excluded so it stays hidden
+    /// across launches; turned-off registered providers drop their cached snapshot from memory and
+    /// disk until the user turns them back on and refreshes. Enabled providers are refused.
+    @discardableResult
+    func removeSavedUsage(for providerID: String) -> Bool {
+        if retainedHistory.contains(where: { $0.id == providerID }) {
+            guard !excludedRetainedHistoryIDs.contains(providerID) else { return false }
+            setRetainedHistoryIncluded(false, for: providerID)
+            return true
+        }
+        guard !isProviderEnabled(providerID),
+              localSnapshots[providerID] != nil || snapshots[providerID] != nil else {
+            return false
+        }
+        guard cache.removeSnapshot(providerID: providerID) else {
+            return false
+        }
+        let previous = localSnapshots.removeValue(forKey: providerID)
+        let historyChanged = previous?.usageHistory != nil
+        if historyChanged {
+            localHistoryRevision &+= 1
+            invalidateMergedHistoryCache()
+        }
+        AppLog.info(.cache, "removed saved usage for turned-off provider \(providerID)")
+        rebuildRenderedSnapshots()
+        if historyChanged { onLocalHistoryChanged?() }
+        return true
+    }
+
     func historyAccountIdentity(for providerID: String) -> String? {
         providerIdentityKeys[providerID]
     }

@@ -43,9 +43,20 @@ struct HistoryDashboardView: View {
             scope: .init(providers: selections, calendar: calendar, day: calendar.startOfDay(for: now)),
             revision: dataStore.historyPresentationRevision
         )
+        let offProviderIDs = Set(
+            providers.map(\.id).filter { !layout.isProviderEnabled($0) }
+                + retained.map(\.id)
+        )
         return PopoverScrollView {
             if let prepared, prepared.request.scope == request.scope {
-                HistoryDashboardContent(report: prepared.report, calendar: request.scope.calendar)
+                HistoryDashboardContent(
+                    report: prepared.report,
+                    calendar: request.scope.calendar,
+                    offProviderIDs: offProviderIDs,
+                    onRemoveProvider: { providerID in
+                        dataStore.removeSavedUsage(for: providerID)
+                    }
+                )
             } else {
                 ProgressView()
                     .controlSize(.small)
