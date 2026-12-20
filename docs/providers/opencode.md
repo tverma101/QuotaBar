@@ -226,7 +226,10 @@ zero, including free models; missing costs keep measured tokens with incomplete 
 QuotaBar reads the assistant-message `cost` and token fields from every `opencode*.db` in the data
 directory (stable is `opencode.db`, the preview line is `opencode-next.db` — all channels are unioned).
 The Go caps sum the `opencode-go` messages; the spend tiles and trend sum both `opencode-go` (Go) and
-`opencode` (Zen). Claude Code's session logs under `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR`),
+`opencode` (Zen), plus any extra `providerID` values configured with
+`quotabar scan opencode-providers set <provider-id> ...` (stored in
+`~/.quotabar/opencode-history.json`, leaving Go caps `opencode-go`-only and keeping other BYO-key
+providers excluded). Claude Code's session logs under `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR`),
 Codex rollouts under `~/.codex/sessions` + `archived_sessions` (or `$CODEX_HOME`), and Hermes'
 `~/.hermes/state.db` (or `$HERMES_HOME`) are scanned for gateway-billed sessions — model ids starting
 with `anthropic/opencode_go/` or `anthropic/opencode/` for Claude/Codex, `billing_provider`

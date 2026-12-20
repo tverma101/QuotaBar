@@ -272,28 +272,37 @@ pub fn has_local_credentials(home: &Path, env: &dyn Fn(&str) -> Option<String>) 
         Ok(files) => files,
         Err(_) => return true,
     };
+    let extra_providers = match super::sources::extra_provider_ids(home) {
+        Ok(providers) => providers,
+        Err(_) => return true,
+    };
     files
         .iter()
-        .any(|path| database_has_hosted_usage(path).unwrap_or(false))
+        .any(|path| database_has_hosted_usage(path, &extra_providers).unwrap_or(false))
 }
 
-fn database_has_hosted_usage(path: &Path) -> Result<bool, ()> {
+fn database_has_hosted_usage(path: &Path, extra_providers: &[String]) -> Result<bool, ()> {
+    let providers = super::sources::provider_list_sql(extra_providers);
     // Cheap probe: one representative layout. Unknown/missing tables fall back to the legacy table.
-    let v2 = "SELECT 1 FROM session_message WHERE type = 'assistant' AND json_valid(data) \
-              AND COALESCE(json_extract(data,'$.model.providerID'), json_extract(data,'$.providerID')) \
-                  IN ('opencode-go','opencode') LIMIT 1;";
-    let legacy = "SELECT 1 FROM message WHERE json_valid(data) \
-              AND json_extract(data,'$.role') = 'assistant' \
-              AND COALESCE(json_extract(data,'$.providerID'), json_extract(data,'$.model.providerID')) \
-                  IN ('opencode-go','opencode') LIMIT 1;";
-    if crate::sqlite::query_value_tolerating_missing_table(path, v2)
+    let v2 = format!(
+        "SELECT 1 FROM session_message WHERE type = 'assistant' AND json_valid(data) \
+         AND COALESCE(json_extract(data,'$.model.providerID'), json_extract(data,'$.providerID')) \
+             IN {providers} LIMIT 1;"
+    );
+    let legacy = format!(
+        "SELECT 1 FROM message WHERE json_valid(data) \
+         AND json_extract(data,'$.role') = 'assistant' \
+         AND COALESCE(json_extract(data,'$.providerID'), json_extract(data,'$.model.providerID')) \
+             IN {providers} LIMIT 1;"
+    );
+    if crate::sqlite::query_value_tolerating_missing_table(path, &v2)
         .map_err(|_| ())?
         .is_some()
     {
         return Ok(true);
     }
     Ok(
-        crate::sqlite::query_value_tolerating_missing_table(path, legacy)
+        crate::sqlite::query_value_tolerating_missing_table(path, &legacy)
             .map_err(|_| ())?
             .is_some(),
     )
@@ -327,5 +336,32 @@ mod tests {
             load_auth_file_keys(dir.path()),
             Err(AuthError::CredentialsUnreadable(_))
         ));
+    }
+
+    #[test]
+    fn detects_extra_provider_only_when_configured() {
+        let dir = tempfile::tempdir().unwrap();
+        let make_db = |name: &str, provider: &str| {
+            let path = dir.path().join(name);
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE session_message (id TEXT PRIMARY KEY, type TEXT NOT NULL, time_created INTEGER NOT NULL, data TEXT NOT NULL);",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO session_message VALUES ('m1', 'assistant', 1, ?1)",
+                [format!(
+                    r#"{{"cost":0.5,"tokens":{{"input":10,"output":5}},"model":{{"id":"subq-savant-1.4","providerID":"{provider}"}}}}"#
+                )],
+            )
+            .unwrap();
+            path
+        };
+        let subq_db = make_db("subq.db", "subq");
+        let anthropic_db = make_db("anthropic.db", "anthropic");
+        let extra = vec!["subq".to_string()];
+        assert_eq!(database_has_hosted_usage(&subq_db, &[]), Ok(false));
+        assert_eq!(database_has_hosted_usage(&subq_db, &extra), Ok(true));
+        assert_eq!(database_has_hosted_usage(&anthropic_db, &extra), Ok(false));
     }
 }

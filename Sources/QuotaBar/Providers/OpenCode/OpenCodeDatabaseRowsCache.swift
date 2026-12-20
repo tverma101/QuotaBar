@@ -22,6 +22,8 @@ enum OpenCodeDatabaseRowsCache {
         /// churn alone produces the same fingerprint, proving the stored chunks still describe
         /// the live projection. Nil on records written before the gate existed.
         var contentFingerprint: String?
+        /// Sorted extra provider IDs active when the chunks were queried. Nil matches `[]`.
+        var extraProviderIDs: [String]?
     }
 
     static func fileURL(path: String) -> URL {

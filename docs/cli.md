@@ -85,6 +85,8 @@ quotabar scan claude-folders            # list additional Claude history folders
 quotabar scan claude-folders set <folder> ...
 quotabar scan muse-folders              # list additional Muse Code sessions folders
 quotabar scan muse-folders set <folder> ...
+quotabar scan opencode-providers        # list extra OpenCode provider IDs
+quotabar scan opencode-providers set <provider-id> ...
 ```
 
 Mode and queue changes persist across relaunches. On-demand mode keeps live quota checks running
@@ -113,6 +115,12 @@ and survive app updates. Run `quotabar scan muse-folders set` with no folders to
 list. On macOS, automatic history mode picks up changes while QuotaBar is running. Use
 `quotabar scan enqueue muse` there to request a scan in either mode. On Windows, use
 `quotabar-cli.exe scan muse-folders set <folder> ...` and refresh Muse Code in the app.
+
+For OpenCode, pass extra `providerID` values from `opencode.db` (for example `subq`) to include
+them in spend tiles, usage history, and local usage detection alongside `opencode-go` and
+`opencode`. The list lives in `~/.quotabar/opencode-history.json` with owner-only permissions and
+survives app updates. Go cap meters remain `opencode-go`-only. Run
+`quotabar scan opencode-providers set` with no IDs to clear the list.
 
 ## Install on `PATH`
 

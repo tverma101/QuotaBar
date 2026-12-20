@@ -53,6 +53,7 @@ pub struct FoldSources {
     /// Alias map restricted to enabled cards, used for router/native source reconciliation.
     pub router_account_identity_keys: HashMap<String, String>,
     pub claude_account_configs: Vec<crate::providers::claude::ClaudeProviderConfig>,
+    pub extra_providers: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -236,8 +237,19 @@ pub fn scan(
     let maximum_timestamp = now + MAX_FUTURE_SECS;
     let maximum_timestamp_ms = maximum_timestamp * 1_000.0;
     let tile_since = tile_since_date(now);
+    let extra_providers = super::sources::normalize_provider_ids(&sources.extra_providers)
+        .map_err(|error| ScanError::Incomplete(format!("OpenCode history settings: {error}")))?;
     let checkpoint = (!database_paths.is_empty())
-        .then(|| FoldCheckpoint::new(database_paths, since, tile_since, now, maximum_timestamp_ms))
+        .then(|| {
+            FoldCheckpoint::new(
+                database_paths,
+                since,
+                tile_since,
+                now,
+                maximum_timestamp_ms,
+                &extra_providers,
+            )
+        })
         .flatten();
     let store = (!cfg!(test) && checkpoint.is_some()).then(ScanStore::shared);
     let cached = checkpoint
@@ -252,6 +264,7 @@ pub fn scan(
                 since,
                 tile_since,
                 maximum_timestamp_ms,
+                &extra_providers,
                 cancel,
             )?;
             if let Some((checkpoint, store)) = checkpoint
@@ -265,6 +278,7 @@ pub fn scan(
                         tile_since,
                         now,
                         maximum_timestamp_ms,
+                        &extra_providers,
                     ),
                     &fold,
                     &store,
@@ -330,6 +344,7 @@ fn fold_native(
     since: f64,
     tile_since: f64,
     maximum_timestamp_ms: f64,
+    extra_providers: &[String],
     cancel: &CancelToken,
 ) -> Result<(NativeFold, bool), ScanError> {
     let cutoff_ms = (since * 1000.0).floor() as i64;
@@ -346,7 +361,11 @@ fn fold_native(
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .get(path)
-            .filter(|entry| entry.cutoff_ms == cutoff_ms && Some(entry.signature) == signature)
+            .filter(|entry| {
+                entry.cutoff_ms == cutoff_ms
+                    && Some(entry.signature) == signature
+                    && entry.extra_providers.as_slice() == extra_providers
+            })
             .map(|entry| (entry.rows.clone(), entry.anchor_ms));
         if let Some((rows, cached_anchor)) = cached {
             if let Some(value) = cached_anchor.filter(|value| value.is_finite()) {
@@ -362,7 +381,7 @@ fn fold_native(
                 continue;
             }
         };
-        let (parsed, anchor) = match query_native(path, schema, since) {
+        let (parsed, anchor) = match query_native(path, schema, since, extra_providers) {
             Ok(parsed_and_anchor) => parsed_and_anchor,
             Err(error) => {
                 failures.push(format!("{}: {error}", path.display()));
@@ -404,6 +423,7 @@ fn fold_native(
                 CachedDatabase {
                     signature,
                     cutoff_ms,
+                    extra_providers: extra_providers.to_vec(),
                     rows: rows.clone(),
                     anchor_ms: anchor,
                 },
@@ -592,6 +612,7 @@ fn detect_schema(path: &Path) -> Result<Schema, String> {
 struct CachedDatabase {
     signature: DatabaseRevision,
     cutoff_ms: i64,
+    extra_providers: Vec<String>,
     rows: Arc<Vec<Row>>,
     anchor_ms: Option<f64>,
 }
@@ -617,8 +638,13 @@ type NativeRowsAndAnchor = Result<(Vec<Row>, Result<Option<f64>, String>), Strin
 /// malformed-row surface is exactly the old one. No process-local fingerprint reuse: a fresh
 /// worker always re-reads the rows this statement returns (the durable `FoldCheckpoint` in
 /// `native_fold` still serves an unchanged database before this runs).
-fn query_native(path: &Path, schema: Schema, since: f64) -> NativeRowsAndAnchor {
-    match query_rows_raw(path, schema, since) {
+fn query_native(
+    path: &Path,
+    schema: Schema,
+    since: f64,
+    extra_providers: &[String],
+) -> NativeRowsAndAnchor {
+    match query_rows_raw(path, schema, since, extra_providers) {
         Ok((rows, anchor)) => Ok((rows, Ok(anchor))),
         Err(error) => {
             let gate = format!("opencode.rawfallback.{}", path.display());
@@ -630,7 +656,7 @@ fn query_native(path: &Path, schema: Schema, since: f64) -> NativeRowsAndAnchor 
                     path.display()
                 );
             });
-            let rows = query_rows(path, schema, since)?;
+            let rows = query_rows(path, schema, since, extra_providers)?;
             Ok((rows, query_anchor(path, schema)))
         }
     }
@@ -639,11 +665,11 @@ fn query_native(path: &Path, schema: Schema, since: f64) -> NativeRowsAndAnchor 
 /// SQL prefilter over the raw `(id, time_created, data)` rows, plus one fused anchor row
 /// (`branch = -1`, `MIN(time_created)` over the unchanged anchor branches). The prefilter keeps
 /// the old query's row selection: assistant rows at or after the cutoff whose coalesced provider
-/// is hosted, with the mixed-schema legacy dedupe (`NOT EXISTS` a migrated `session_message`
-/// id) retained in SQL so a v2 copy retires its v1 twin regardless of the v2 copy's own
-/// type/time/provider.
-fn fused_raw_sql(schema: Schema, cutoff_ms: i64) -> String {
-    let providers = "('opencode-go','opencode')";
+/// is hosted (or explicitly configured in `~/.quotabar/opencode-history.json`), with the
+/// mixed-schema legacy dedupe (`NOT EXISTS` a migrated `session_message` id) retained in SQL so a
+/// v2 copy retires its v1 twin regardless of the v2 copy's own type/time/provider.
+fn fused_raw_sql(schema: Schema, cutoff_ms: i64, extra_providers: &[String]) -> String {
+    let providers = super::sources::provider_list_sql(extra_providers);
     let mut branches = Vec::new();
     // No `json_valid` in the fused prefilter: it costs a full JSON parse per scanned row.
     // Malformed payloads make the provider `json_extract` error instead, which trips the
@@ -712,9 +738,10 @@ fn query_rows_raw(
     path: &Path,
     schema: Schema,
     since: f64,
+    extra_providers: &[String],
 ) -> Result<(Vec<Row>, Option<f64>), String> {
     let cutoff_ms = (since * 1000.0).floor() as i64;
-    let sql = fused_raw_sql(schema, cutoff_ms);
+    let sql = fused_raw_sql(schema, cutoff_ms, extra_providers);
     let mut rows = Vec::new();
     let mut strings = RowStrings::default();
     let mut seen_ids: HashSet<RowIdKey> = HashSet::new();
@@ -756,7 +783,7 @@ fn query_rows_raw(
             }
             let timestamp = row.get_ref(2).map_err(|error| error.to_string())?;
             let data = row.get_ref(3).map_err(|error| error.to_string())?;
-            match decode_raw_row(branch == 0, timestamp, data, &mut strings) {
+            match decode_raw_row(branch == 0, timestamp, data, extra_providers, &mut strings) {
                 Ok(Some(parsed)) => rows.push(parsed),
                 Ok(None) => {}
                 Err(reason) => return fail(reason),
@@ -846,6 +873,7 @@ fn decode_raw_row(
     is_v2: bool,
     timestamp: rusqlite::types::ValueRef<'_>,
     data: rusqlite::types::ValueRef<'_>,
+    extra_providers: &[String],
     strings: &mut RowStrings,
 ) -> Result<Option<Row>, &'static str> {
     use rusqlite::types::ValueRef;
@@ -955,7 +983,9 @@ fn decode_raw_row(
         }
     };
     let provider = match provider_borrowed {
-        Some(value @ ("opencode-go" | "opencode")) => strings.name(value),
+        Some(value) if super::sources::is_tracked_provider(value, extra_providers) => {
+            strings.name(value)
+        }
         _ => return Err("usage row has an invalid provider"),
     };
     Ok(Some(Row {
@@ -969,9 +999,14 @@ fn decode_raw_row(
     }))
 }
 
-fn query_rows(path: &Path, schema: Schema, since: f64) -> Result<Vec<Row>, String> {
+fn query_rows(
+    path: &Path,
+    schema: Schema,
+    since: f64,
+    extra_providers: &[String],
+) -> Result<Vec<Row>, String> {
     let cutoff_ms = (since * 1000.0).floor() as i64;
-    let sql = data_sql(schema.effective(), cutoff_ms);
+    let sql = data_sql(schema.effective(), cutoff_ms, extra_providers);
     let mut rows = Vec::new();
     let mut strings = RowStrings::default();
     sqlite::for_each_row_within(
@@ -1141,8 +1176,8 @@ fn query_anchor(path: &Path, schema: Schema) -> Result<Option<f64>, String> {
     Ok(value.and_then(|text| text.trim().parse::<f64>().ok()))
 }
 
-fn data_sql(schema: Schema, cutoff_ms: i64) -> String {
-    let providers = "('opencode-go','opencode')";
+fn data_sql(schema: Schema, cutoff_ms: i64, extra_providers: &[String]) -> String {
+    let providers = super::sources::provider_list_sql(extra_providers);
     let token_total = r#"
         CASE
             WHEN total_type IN ('integer','real') AND total > 0 THEN total
@@ -2056,6 +2091,7 @@ mod tests {
                 since,
                 since,
                 maximum_timestamp_ms,
+                &[],
                 &CancelToken::new(),
             )
         };
@@ -2118,7 +2154,7 @@ mod tests {
         since: f64,
     ) -> Result<(Vec<Row>, Option<f64>), String> {
         Ok((
-            query_rows(path, schema, since)?,
+            query_rows(path, schema, since, &[])?,
             query_anchor(path, schema)?,
         ))
     }
@@ -2128,12 +2164,12 @@ mod tests {
         schema: Schema,
         since: f64,
     ) -> Result<(Vec<Row>, Option<f64>), String> {
-        let (rows, anchor) = query_native(path, schema, since)?;
+        let (rows, anchor) = query_native(path, schema, since, &[])?;
         Ok((rows, anchor?))
     }
 
     fn assert_parity(path: &Path, schema: Schema, since: f64) {
-        let (raw_rows, raw_anchor) = query_rows_raw(path, schema, since)
+        let (raw_rows, raw_anchor) = query_rows_raw(path, schema, since, &[])
             .unwrap_or_else(|error| panic!("raw path should not trip here: {error}"));
         let (legacy_rows, legacy_anchor) = legacy_rows_and_anchor(path, schema, since).unwrap();
         assert_eq!(sorted_debug(&raw_rows), sorted_debug(&legacy_rows));
@@ -2315,6 +2351,7 @@ mod tests {
             since,
             since,
             now_ms as f64 + 300_000.0,
+            &[],
             &CancelToken::new(),
         )
         .unwrap();
@@ -2352,13 +2389,14 @@ mod tests {
                 ),
             ],
         );
-        assert!(query_rows_raw(&path, Schema::V2, since).is_err());
+        assert!(query_rows_raw(&path, Schema::V2, since, &[]).is_err());
         assert!(matches!(
             fold_native(
                 std::slice::from_ref(&path),
                 since,
                 since,
                 now_ms as f64 + 300_000.0,
+                &[],
                 &CancelToken::new(),
             ),
             Err(ScanError::DatabaseUnreadable)
@@ -2465,7 +2503,7 @@ mod tests {
                 .unwrap();
             }
         }
-        assert!(query_rows_raw(&path, Schema::V2, since).is_err());
+        assert!(query_rows_raw(&path, Schema::V2, since, &[]).is_err());
         let (rows, _) = native_rows_and_anchor(&path, Schema::V2, since).unwrap();
         assert_eq!(rows.iter().map(|row| row.tokens).sum::<i64>(), 30);
 
@@ -2483,7 +2521,7 @@ mod tests {
             )
             .unwrap();
         }
-        assert!(query_rows_raw(&path, Schema::V2, since).is_err());
+        assert!(query_rows_raw(&path, Schema::V2, since, &[]).is_err());
         let (rows, _) = native_rows_and_anchor(&path, Schema::V2, since).unwrap();
         assert_eq!(rows.len(), 1);
 
@@ -2543,5 +2581,80 @@ mod tests {
             crate::accounting::DayZone::Local.local_date(tile_since_date(now)),
             Some(oldest)
         );
+    }
+
+    #[test]
+    fn extra_providers_count_in_spend_without_touching_go_caps_or_unrelated_providers() {
+        let dir = tempfile::tempdir().unwrap();
+        let now_ms: i64 = 1_780_000_000_000;
+        let since = now_ms as f64 / 1_000.0 - 86_400.0;
+        let path = v2_fixture_db(
+            dir.path(),
+            "subq.db",
+            &[
+                (
+                    "subq_paid",
+                    now_ms,
+                    r#"{"cost":1.25,"tokens":{"input":1000,"output":250,"reasoning":50,"cache":{"read":400,"write":0}},"model":{"id":"subq-savant-1.4","providerID":"subq"}}"#,
+                ),
+                (
+                    "zen_free",
+                    now_ms + 1,
+                    r#"{"cost":0,"tokens":{"input":500,"output":100},"model":{"id":"subq-savant-1.4-free","providerID":"opencode"}}"#,
+                ),
+                (
+                    "anthropic_byo",
+                    now_ms + 2,
+                    r#"{"cost":9.0,"tokens":{"total":999},"model":{"id":"claude-opus-4-7","providerID":"anthropic"}}"#,
+                ),
+            ],
+        );
+
+        let (default_fold, _) = fold_native(
+            std::slice::from_ref(&path),
+            since,
+            since,
+            now_ms as f64 + 300_000.0,
+            &[],
+            &CancelToken::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            default_fold
+                .accumulator
+                .build()
+                .series
+                .daily
+                .iter()
+                .map(|day| day.total_tokens)
+                .sum::<i64>(),
+            600
+        );
+        assert!(default_fold.go_costs.is_empty());
+
+        let extra = vec!["subq".to_string()];
+        let (raw_rows, raw_anchor) = query_rows_raw(&path, Schema::V2, since, &extra).unwrap();
+        let legacy_rows = query_rows(&path, Schema::V2, since, &extra).unwrap();
+        assert_eq!(sorted_debug(&raw_rows), sorted_debug(&legacy_rows));
+        assert_eq!(raw_anchor, None);
+
+        let (extra_fold, _) = fold_native(
+            std::slice::from_ref(&path),
+            since,
+            since,
+            now_ms as f64 + 300_000.0,
+            &extra,
+            &CancelToken::new(),
+        )
+        .unwrap();
+        let built = extra_fold.accumulator.build();
+        assert_eq!(
+            built.series.daily.iter().map(|day| day.total_tokens).sum::<i64>(),
+            2_300
+        );
+        let total_cost: f64 = built.series.daily.iter().filter_map(|day| day.cost_usd).sum();
+        assert!((total_cost - 1.25).abs() < 1e-9);
+        assert!(extra_fold.go_costs.is_empty());
+        assert_eq!(extra_fold.anchor_ms, None);
     }
 }
