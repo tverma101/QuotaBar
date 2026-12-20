@@ -209,25 +209,97 @@ struct MuseLocalHistory: Sendable {
             return nil
         }
         let nativeRoots = [nativeRoot]
-        guard let native = await receipts(under: nativeRoots, excluding: bridge, since: since, now: now) else { return nil }
+        let calendar = Calendar.current
+        let pricingToken = pricing.aggregateCacheToken
+        let bridgePath = bridge?.path ?? ""
+        let nativeRootPaths = Self.allowedRootPaths(nativeRoots, excluding: bridge).map(\.path)
+        let candidateExtraRoots = additional.filter { root in
+            !nativeRoots.contains { Self.contains($0.path, root.path) }
+        }
+        let extraRootPaths = Self.allowedRootPaths(candidateExtraRoots, excluding: bridge).map(\.path)
+        let cacheIdentity = (nativeRootPaths + ["|", bridgePath, "|"] + extraRootPaths).joined(separator: "\n")
+        let foldCache = MuseLocalHistoryFoldCache.cache(directory: tailCacheDirectory, identity: cacheIdentity)
+
+        guard let nativeFiles = Self.discoverFiles(under: nativeRoots, excluding: bridge, since: since) else {
+            return nil
+        }
+        let cachedFold = foldCache.read()
+        // If native files are present and the saved fold did not fall back to T3 roots, verify
+        // against native + extra files without discovering fallback roots or decoding any plist.
+        if !nativeFiles.isEmpty, let cachedFold, !cachedFold.usedFallback {
+            if let extraFiles = Self.discoverFiles(under: candidateExtraRoots, excluding: bridge, since: since) {
+                let inputs = MuseLocalHistoryFoldCache.Inputs(
+                    since: since, calendar: calendar, pricingToken: pricingToken, bridgePath: bridgePath,
+                    nativeRoots: nativeRootPaths, extraRoots: extraRootPaths, fallbackRoots: []
+                )
+                let digest = MuseLocalHistoryFoldCache.filesDigest(
+                    native: nativeFiles, fallback: [], extras: extraFiles
+                )
+                if cachedFold.matches(inputs: inputs, filesDigest: digest, now: now, maximum: maximum),
+                   JSONLScanning.filesStillMatch(nativeFiles),
+                   JSONLScanning.filesStillMatch(extraFiles) {
+                    return cachedFold.result
+                }
+            }
+        }
+
+        guard let native = await receipts(from: nativeFiles, roots: nativeRoots, excluding: bridge, since: since, now: now)
+        else { return nil }
         let inWindow = native.filter { $0.timestamp >= since && $0.timestamp <= maximum }
+        var nextFutureTimestamp = native.lazy.map(\.timestamp).filter { $0 > maximum }.min()
+        let usedFallback = inWindow.isEmpty
         let baselineRoots: [URL]
+        let fallbackFiles: [JSONLScanning.DiscoveredFile]
         var rows: [Receipt]
-        if inWindow.isEmpty {
+        if usedFallback {
             baselineRoots = t3Roots()
-            guard let fallback = await receipts(under: baselineRoots, excluding: bridge, since: since, now: now) else { return nil }
+            guard let discoveredFallback = Self.discoverFiles(under: baselineRoots, excluding: bridge, since: since) else {
+                return nil
+            }
+            fallbackFiles = discoveredFallback
+            guard let fallback = await receipts(from: fallbackFiles, roots: baselineRoots, excluding: bridge, since: since, now: now) else {
+                return nil
+            }
+            if let fallbackFuture = fallback.lazy.map(\.timestamp).filter({ $0 > maximum }).min() {
+                nextFutureTimestamp = nextFutureTimestamp.map { min($0, fallbackFuture) } ?? fallbackFuture
+            }
             rows = fallback.filter { $0.timestamp >= since && $0.timestamp <= maximum }
         } else {
             baselineRoots = nativeRoots
+            fallbackFiles = []
             rows = inWindow
         }
         let extraRoots = additional.filter { root in
             !baselineRoots.contains { Self.contains($0.path, root.path) }
         }
-        guard let extras = await receipts(under: extraRoots, excluding: bridge, since: since, now: now) else { return nil }
+        guard let extraFiles = Self.discoverFiles(under: extraRoots, excluding: bridge, since: since) else {
+            return nil
+        }
+        let fallbackRootPaths = usedFallback
+            ? Self.allowedRootPaths(baselineRoots, excluding: bridge).map(\.path)
+            : []
+        let resolvedExtraRootPaths = Self.allowedRootPaths(extraRoots, excluding: bridge).map(\.path)
+        let foldInputs = MuseLocalHistoryFoldCache.Inputs(
+            since: since, calendar: calendar, pricingToken: pricingToken, bridgePath: bridgePath,
+            nativeRoots: nativeRootPaths, extraRoots: resolvedExtraRootPaths, fallbackRoots: fallbackRootPaths
+        )
+        let foldDigest = MuseLocalHistoryFoldCache.filesDigest(
+            native: nativeFiles, fallback: fallbackFiles, extras: extraFiles
+        )
+        if let cachedFold, cachedFold.matches(inputs: foldInputs, filesDigest: foldDigest, now: now, maximum: maximum),
+           JSONLScanning.filesStillMatch(nativeFiles),
+           JSONLScanning.filesStillMatch(fallbackFiles),
+           JSONLScanning.filesStillMatch(extraFiles) {
+            return cachedFold.result
+        }
+        guard let extras = await receipts(from: extraFiles, roots: extraRoots, excluding: bridge, since: since, now: now)
+        else { return nil }
+        if let extraFuture = extras.lazy.map(\.timestamp).filter({ $0 > maximum }).min() {
+            nextFutureTimestamp = nextFutureTimestamp.map { min($0, extraFuture) } ?? extraFuture
+        }
         rows.append(contentsOf: extras.filter { $0.timestamp >= since && $0.timestamp <= maximum })
         var counted = Set<Receipt.ID>()
-        var days = DayLookup(calendar: .current)
+        var days = DayLookup(calendar: calendar)
         var totals: [String: [String: TokenTotal]] = [:]
         // One lookup per model. Each request is still priced on its own prompt size and time.
         var rates: [String: ModelRates?] = [:]
@@ -262,22 +334,61 @@ struct MuseLocalHistory: Sendable {
                 }
             }
         }
-        return result.build()
+        let scan = result.build()
+        if !Task.isCancelled,
+           JSONLScanning.filesStillMatch(nativeFiles),
+           JSONLScanning.filesStillMatch(fallbackFiles),
+           JSONLScanning.filesStillMatch(extraFiles) {
+            foldCache.write(MuseLocalHistoryFoldCache.Record(
+                inputs: foldInputs,
+                filesDigest: foldDigest,
+                usedFallback: usedFallback,
+                computedAt: now,
+                nextFutureTimestamp: nextFutureTimestamp,
+                result: scan
+            ))
+        }
+        return scan
     }
 
-    private func receipts(under roots: [URL], excluding bridge: URL?, since: Date, now: Date) async -> [Receipt]? {
-        let allowedRoots = Set(roots.filter { root in bridge.map { !Self.contains($0.path, root.path) } ?? true })
+    private static func allowedRootPaths(_ roots: [URL], excluding bridge: URL?) -> [URL] {
+        Set(roots.filter { root in bridge.map { !Self.contains($0.path, root.path) } ?? true })
             .sorted { $0.path < $1.path }
+    }
+
+    private static func discoverFiles(
+        under roots: [URL], excluding bridge: URL?, since: Date
+    ) -> [JSONLScanning.DiscoveredFile]? {
+        let allowedRoots = allowedRootPaths(roots, excluding: bridge)
+        guard !allowedRoots.isEmpty else { return [] }
         guard let found = MuseUsageScanner.usageFilesIfComplete(
-            under: allowedRoots, appendWitnessesSince: since
+            under: allowedRoots, appendWitnessesSince: nil
         ) else { return nil }
         var seen = Set<String>()
-        let files = found.filter { file in
-            let path = Self.canonical(URL(fileURLWithPath: file.path)).path
+        return found.filter { file in
+            let path = fastCanonicalPath(file.path, allowedRoots: allowedRoots)
             return allowedRoots.contains { Self.contains($0.path, path) }
                 && !(bridge.map { Self.contains($0.path, path) } ?? false) && seen.insert(path).inserted
         }
+    }
+
+    /// Avoid calling `resolvingSymlinksInPath()` on every file in a 1,000+ session tree when
+    /// `allowedRoots` are already canonical and `lstat` confirms the entry itself is not a symlink.
+    private static func fastCanonicalPath(_ rawPath: String, allowedRoots: [URL]) -> String {
+        var info = stat()
+        if lstat(rawPath, &info) == 0, (info.st_mode & S_IFMT) != S_IFLNK,
+           allowedRoots.contains(where: { Self.contains($0.path, rawPath) }),
+           !rawPath.contains("/../"), !rawPath.contains("/./") {
+            return rawPath
+        }
+        return Self.canonical(URL(fileURLWithPath: rawPath)).path
+    }
+
+    private func receipts(
+        from files: [JSONLScanning.DiscoveredFile], roots: [URL], excluding bridge: URL?, since: Date, now: Date
+    ) async -> [Receipt]? {
         guard !files.isEmpty else { return [] }
+        let allowedRoots = Self.allowedRootPaths(roots, excluding: bridge)
         let rows = OSAllocatedUnfairLock(initialState: [Receipt]())
         // Native and fallback source sets can both be visited in one pass. Separate their
         // checkpoints so rechecking an idle native directory cannot evict the fallback's history.

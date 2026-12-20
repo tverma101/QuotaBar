@@ -262,6 +262,28 @@ impl<P: LineParser> IncrementalScanner<P> {
         since_mtime: Option<f64>,
         cancel: &CancelToken,
     ) -> Result<Vec<FileItems<P::Item>>, ScanError> {
+        self.scan_inner(files, since_mtime, true, cancel)
+    }
+
+    /// Like [`Self::scan`], but leaves checkpoints outside `files` intact. Used by account-scoped
+    /// readers sharing a physical-root partition so filtering to one account's files never evicts
+    /// another account's cached parses.
+    pub fn scan_subset(
+        &self,
+        files: &[DiscoveredFile],
+        since_mtime: Option<f64>,
+        cancel: &CancelToken,
+    ) -> Result<Vec<FileItems<P::Item>>, ScanError> {
+        self.scan_inner(files, since_mtime, false, cancel)
+    }
+
+    fn scan_inner(
+        &self,
+        files: &[DiscoveredFile],
+        since_mtime: Option<f64>,
+        prune_removed: bool,
+        cancel: &CancelToken,
+    ) -> Result<Vec<FileItems<P::Item>>, ScanError> {
         let mut partition = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if !partition.loaded {
             partition.files = self.load_from_store();
@@ -332,17 +354,22 @@ impl<P: LineParser> IncrementalScanner<P> {
                 latest_timestamp: max_opt(entry.latest_committed, entry.latest_fragment),
             });
         }
-        let keep: std::collections::HashSet<&Path> =
-            in_window.iter().map(|f| f.path.as_path()).collect();
-        let removed: Vec<PathBuf> = partition
-            .files
-            .keys()
-            .filter(|p| !keep.contains(p.as_path()))
-            .cloned()
-            .collect();
-        for path in &removed {
-            partition.files.remove(path);
-        }
+        let removed: Vec<PathBuf> = if prune_removed {
+            let keep: std::collections::HashSet<&Path> =
+                in_window.iter().map(|f| f.path.as_path()).collect();
+            let stale: Vec<PathBuf> = partition
+                .files
+                .keys()
+                .filter(|p| !keep.contains(p.as_path()))
+                .cloned()
+                .collect();
+            for path in &stale {
+                partition.files.remove(path);
+            }
+            stale
+        } else {
+            Vec::new()
+        };
         if let Some(store) = self.store {
             let removed: Vec<String> = removed
                 .iter()

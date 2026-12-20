@@ -401,10 +401,12 @@ impl ClaudeLogScanner {
         now: f64,
         cancel: &CancelToken,
     ) -> Option<Source> {
-        let scanned = match self
-            .incremental_for(&identity)
-            .scan(files, Some(since), cancel)
-        {
+        let scanner = self.incremental_for(&identity);
+        let scanned = match if self.organization_id.is_some() {
+            scanner.scan_subset(files, Some(since), cancel)
+        } else {
+            scanner.scan(files, Some(since), cancel)
+        } {
             Ok(scanned) => scanned,
             Err(ScanError::Cancelled) => return None,
             Err(error) => {
@@ -436,6 +438,9 @@ impl ClaudeLogScanner {
 
     /// Drop this source's cached files when nothing is in scope any more (Swift scans an empty list).
     fn prune(&self, identity: &str, since: f64, cancel: &CancelToken) {
+        if self.organization_id.is_some() {
+            return;
+        }
         if let Err(error) = self
             .incremental_for(identity)
             .scan(&[], Some(since), cancel)
@@ -500,7 +505,12 @@ impl ClaudeLogScanner {
             .filter(|file| file.revision.mtime() >= since)
             .cloned()
             .collect();
-        if in_window.is_empty() || checkpoints.len() != in_window.len() {
+        // Account-scoped scans see a subset of the shared partition's files; the fold key below
+        // hashes the exact discovered `in_window` set and revisions, so any added, deleted,
+        // rotated, or corrupted file still misses even when other accounts' checkpoints remain.
+        if in_window.is_empty()
+            || (self.organization_id.is_none() && checkpoints.len() != in_window.len())
+        {
             return None;
         }
         if in_window
@@ -1085,6 +1095,68 @@ mod tests {
             ("b.jsonl", &[(20, 0)]),
             ("c.jsonl", &[(30, 5)]),
         ]
+    }
+
+    /// An org-scoped scanner sees only the subset of files its organization owns while sharing the
+    /// physical-root checkpoint partition with the unscoped scanner. Scanning its subset must not
+    /// prune the sibling account's checkpoints, and a warm restart must hit `fast_fold` for the
+    /// org-scoped account without decoding any checkpoint rows.
+    #[test]
+    fn fast_path_serves_account_subset_without_pruning_siblings() {
+        let partition = "claude-fast-path-subset";
+        let (home, store, _full) = cold_with(partition, &three_file_specs(), 160);
+        let pricing = ModelPricing::default();
+        let cancel = CancelToken::new();
+
+        let make_scoped = |org: &'static str| {
+            let incremental = Arc::new(ClaudeIncrementalScanner::new(
+                ClaudeLineParser::default(),
+                partition,
+                Some(store),
+            ));
+            let mut config = ClaudeLogConfig::new(home.path().to_path_buf());
+            config.env = Arc::new(|_| None);
+            config.organization_uuid = Some(org.to_string());
+            config.incremental = Some(incremental.clone());
+            config.fold_store = Some(store);
+            config.ownership_lookup = Some(Arc::new(|file| OwnershipLookup::Readable {
+                organization_id: Some(if file.path.ends_with("b.jsonl") {
+                    "org-b".to_string()
+                } else {
+                    "org-a".to_string()
+                }),
+                account_id: None,
+                is_ambiguous: false,
+            }));
+            (incremental, ClaudeLogScanner::new(config))
+        };
+
+        let (_inc_cold, cold_scoped) = make_scoped("org-b");
+        let scoped = complete_scan(&cold_scoped, 2, NOW, &pricing, &cancel);
+        assert_eq!(total_tokens(&scoped), 20);
+        assert_eq!(
+            store
+                .load_partition_revisions(partition, ClaudeLineParser::LAYOUT)
+                .len(),
+            3,
+            "org-scoped subset scan must not prune sibling checkpoints"
+        );
+
+        let (inc_warm, warm_scoped) = make_scoped("org-b");
+        assert_eq!(
+            complete_scan(&warm_scoped, 2, NOW, &pricing, &cancel),
+            scoped
+        );
+        assert_eq!(warm_scoped.aggregate_hits_for_test(), 1);
+        assert_eq!(inc_warm.decoded_rows_for_test(), 0);
+
+        let (inc_full_warm, full_warm) = fast_scanner(home.path(), store, partition, None);
+        assert_eq!(
+            total_tokens(&complete_scan(&full_warm, 2, NOW, &pricing, &cancel)),
+            160
+        );
+        assert_eq!(full_warm.aggregate_hits_for_test(), 1);
+        assert_eq!(inc_full_warm.decoded_rows_for_test(), 0);
     }
 
     /// Deleting a checkpointed file must not return the stale fold: the discovered set no

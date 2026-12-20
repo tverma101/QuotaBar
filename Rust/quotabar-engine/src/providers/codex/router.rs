@@ -407,6 +407,109 @@ struct FoldKey {
     days: usize,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PersistedRouterFold {
+    observed_at: f64,
+    oldest_in_window: Option<f64>,
+    next_future: Option<f64>,
+    result: Option<LogUsageScan>,
+}
+
+fn router_fold_store_key(key: &FoldKey, ledgers: &[PathBuf]) -> String {
+    let mut hasher = Sha256::new();
+    for path in ledgers {
+        let bytes = path.as_os_str().as_encoded_bytes();
+        hasher.update((bytes.len() as u64).to_le_bytes());
+        hasher.update(bytes);
+    }
+    let id = key.identity.as_deref().unwrap_or("");
+    hasher.update((id.len() as u64).to_le_bytes());
+    hasher.update(id.as_bytes());
+    hasher.update([u8::from(key.allows_unscoped_events)]);
+    hasher.update((key.days as u64).to_le_bytes());
+    let hex: String = hasher
+        .finalize()
+        .iter()
+        .take(12)
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("codex-router-fold-v1:{hex}")
+}
+
+fn router_fold_fingerprint(
+    files: &[DiscoveredFile],
+    aliases: &HashMap<String, String>,
+    pricing_token: &str,
+    zone: &str,
+) -> [u8; 16] {
+    let mut hasher = Sha256::new();
+    hasher.update((files.len() as u64).to_le_bytes());
+    for file in files {
+        let bytes = file.path.as_os_str().as_encoded_bytes();
+        hasher.update((bytes.len() as u64).to_le_bytes());
+        hasher.update(bytes);
+        hasher.update(file.revision.size.to_le_bytes());
+        hasher.update(file.revision.mtime_ns.to_le_bytes());
+        hasher.update(file.revision.ctime_ns.to_le_bytes());
+        hasher.update(file.revision.dev.to_le_bytes());
+        hasher.update(file.revision.ino.to_le_bytes());
+    }
+    let mut sorted_aliases: Vec<(&String, &String)> = aliases.iter().collect();
+    sorted_aliases.sort_unstable();
+    hasher.update((sorted_aliases.len() as u64).to_le_bytes());
+    for (k, v) in sorted_aliases {
+        hasher.update((k.len() as u64).to_le_bytes());
+        hasher.update(k.as_bytes());
+        hasher.update((v.len() as u64).to_le_bytes());
+        hasher.update(v.as_bytes());
+    }
+    hasher.update((pricing_token.len() as u64).to_le_bytes());
+    hasher.update(pricing_token.as_bytes());
+    hasher.update((zone.len() as u64).to_le_bytes());
+    hasher.update(zone.as_bytes());
+    let digest = hasher.finalize();
+    let mut out = [0u8; 16];
+    out.copy_from_slice(&digest[..16]);
+    out
+}
+
+fn router_opencode_store_key(ledgers: &[PathBuf], retention_days: usize) -> String {
+    let mut hasher = Sha256::new();
+    for path in ledgers {
+        let bytes = path.as_os_str().as_encoded_bytes();
+        hasher.update((bytes.len() as u64).to_le_bytes());
+        hasher.update(bytes);
+    }
+    hasher.update((retention_days as u64).to_le_bytes());
+    let hex: String = hasher
+        .finalize()
+        .iter()
+        .take(12)
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("codex-router-opencode-v1:{hex}")
+}
+
+fn encode_opencode_projection(
+    observed_at: f64,
+    next_future: Option<f64>,
+    events: &[RouterEvent],
+) -> Vec<u8> {
+    let mut w = crate::scan::Writer::new();
+    w.f64(observed_at);
+    w.opt_f64(next_future);
+    w.seq(events);
+    w.into_bytes()
+}
+
+fn decode_opencode_projection(bytes: &[u8]) -> Option<(f64, Option<f64>, Vec<RouterEvent>)> {
+    let mut r = crate::scan::Reader::new(bytes);
+    let observed_at = r.f64()?;
+    let next_future = r.opt_f64()?;
+    let events = r.seq()?;
+    r.is_empty().then_some((observed_at, next_future, events))
+}
+
 #[derive(Clone, Debug)]
 struct CachedFold {
     files: Vec<DiscoveredFile>,
@@ -501,13 +604,34 @@ impl CodexRouterScanner {
         };
         let days = days_back.max(1);
         let retention_days = days.max(35);
+        let since = now - (days.saturating_sub(1)) as f64 * 86_400.0;
+        let use_store = !cfg!(test);
+        let projection_key = router_opencode_store_key(&ledgers, retention_days);
+        let projection_fp = router_fold_fingerprint(&files, &HashMap::new(), "", "");
+        if use_store {
+            if let Some(bytes) = ScanStore::shared().load_result(&projection_key, &projection_fp) {
+                if let Some((observed_at, next_future, all_events)) =
+                    decode_opencode_projection(&bytes)
+                {
+                    if now >= observed_at
+                        && next_future.map_or(true, |future| now + 300.0 < future)
+                    {
+                        let filtered = all_events
+                            .into_iter()
+                            .filter(|event| event.timestamp >= since && event.timestamp <= now + 300.0)
+                            .collect();
+                        return Some(filtered);
+                    }
+                }
+            }
+        }
         let scanner = self.incremental_scanner(&ledgers, retention_days);
         let parsed = scanner.scan(&files, None, cancel).ok()?;
         if cancel.is_cancelled() {
             return None;
         }
-        let since = now - (days.saturating_sub(1)) as f64 * 86_400.0;
-        let mut events = Vec::new();
+        let mut all_events = Vec::new();
+        let mut next_future: Option<f64> = None;
         for file in &parsed {
             for event in file.iter() {
                 if cancel.is_cancelled() {
@@ -516,10 +640,16 @@ impl CodexRouterScanner {
                 if event.is_malformed() {
                     return None;
                 }
-                if !event.is_success() || event.timestamp > now + 300.0 {
+                if !event.is_success() {
                     continue;
                 }
-                if event.timestamp < since || !is_opencode_served(event) {
+                if event.timestamp > now + 300.0 {
+                    next_future = Some(
+                        next_future.map_or(event.timestamp, |next| next.min(event.timestamp)),
+                    );
+                    continue;
+                }
+                if !is_opencode_served(event) {
                     continue;
                 }
                 if event.opencode_measured_total().unwrap_or(0) <= 0
@@ -527,11 +657,22 @@ impl CodexRouterScanner {
                 {
                     continue;
                 }
-                events.push(event.clone());
+                all_events.push(event.clone());
             }
         }
-        ledger_scan_is_stable(&ledgers, self.optional_default_ledger.as_deref(), &files)
-            .then_some(events)
+        if !ledger_scan_is_stable(&ledgers, self.optional_default_ledger.as_deref(), &files) {
+            return None;
+        }
+        if use_store && !cancel.is_cancelled() {
+            let encoded = encode_opencode_projection(now, next_future, &all_events);
+            ScanStore::shared().store_result(&projection_key, &projection_fp, &encoded);
+        }
+        Some(
+            all_events
+                .into_iter()
+                .filter(|event| event.timestamp >= since)
+                .collect(),
+        )
     }
 
     pub fn scan_result(
@@ -583,6 +724,42 @@ impl CodexRouterScanner {
             }
         }
 
+        let use_store = !cfg!(test);
+        let store_key = router_fold_store_key(&key, &ledgers);
+        let store_fp = router_fold_fingerprint(&files, &aliases, &pricing_token, &zone);
+        if use_store {
+            if let Some(bytes) = ScanStore::shared().load_result(&store_key, &store_fp) {
+                if let Ok(persisted) = serde_json::from_slice::<PersistedRouterFold>(&bytes) {
+                    if persisted.observed_at.is_finite()
+                        && now >= persisted.observed_at
+                        && persisted
+                            .oldest_in_window
+                            .map_or(true, |oldest| oldest >= window_since)
+                        && persisted.next_future.map_or(true, |next| now < next)
+                    {
+                        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+                        if cache.len() >= 16 && !cache.contains_key(&key) {
+                            cache.clear();
+                        }
+                        cache.insert(
+                            key,
+                            CachedFold {
+                                files,
+                                aliases,
+                                pricing_token,
+                                zone,
+                                observed_at: persisted.observed_at,
+                                oldest_in_window: persisted.oldest_in_window,
+                                next_future: persisted.next_future,
+                                result: persisted.result.clone(),
+                            },
+                        );
+                        return CodexRouterScanResult::Complete(persisted.result);
+                    }
+                }
+            }
+        }
+
         let retention_days = days.max(35);
         let scanner = self.incremental_scanner(&ledgers, retention_days);
         let parsed = match scanner.scan(&files, None, cancel) {
@@ -599,6 +776,8 @@ impl CodexRouterScanner {
             super::proxy::CodexProxyScanner::account_fingerprint(key.identity.as_deref());
         let expected_account_id = key.identity.as_deref();
         let mut accumulator = DailyUsageAccumulator::new();
+        let mut pricing_cache: HashMap<(String, String), Option<PricingResolution>> =
+            HashMap::new();
         let mut saw_rows = false;
         let mut oldest_in_window: Option<f64> = None;
         let mut next_future: Option<f64> = None;
@@ -671,7 +850,14 @@ impl CodexRouterScanner {
                 } else {
                     model
                 };
-                let resolved = resolve_router_pricing(model, event.timestamp, pricing);
+                let cache_key = (model.to_string(), day.clone());
+                let resolved = if let Some(cached) = pricing_cache.get(&cache_key) {
+                    cached.clone()
+                } else {
+                    let computed = resolve_router_pricing(model, event.timestamp, pricing);
+                    pricing_cache.insert(cache_key, computed.clone());
+                    computed
+                };
                 let Some(resolution) = resolved else {
                     if total > 0 {
                         accumulator.add_unknown_model(&day, model);
@@ -762,6 +948,17 @@ impl CodexRouterScanner {
         } else {
             None
         };
+        if use_store && !cancel.is_cancelled() {
+            let persisted = PersistedRouterFold {
+                observed_at: now,
+                oldest_in_window,
+                next_future,
+                result: result.clone(),
+            };
+            if let Ok(bytes) = serde_json::to_vec(&persisted) {
+                ScanStore::shared().store_result(&store_key, &store_fp, &bytes);
+            }
+        }
         let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         if cache.len() >= 16 && !cache.contains_key(&key) {
             cache.clear();
