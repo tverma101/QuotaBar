@@ -13,7 +13,12 @@ set -euo pipefail
 # Env:   CODESIGN_IDENTITY  override signing identity (exact name or hash)
 #        ALLOW_ADHOC_SIGNING "1" permits signing without a stable identity (grants reset on rebuild)
 #        CONFIG             "release" (default) or "debug"
-#        BUILD_JOBS         SwiftPM worker count (default: 2, to limit peak compiler memory)
+#        BUILD_JOBS         SwiftPM worker count (default: 8 for fast local builds, 2 for release/WMO)
+#        QUOTABAR_FAST_LOCAL  "1" (default when RELEASE=0 and path remapping is off) compiles Swift
+#                           in parallel incremental mode with -O -gnone and skips fat Rust LTO
+#                           (4x-10x+ faster rebuilds, ~3x lower peak memory). Set "0" for WMO release.
+#        QUOTABAR_REMAP_BUILD_PATHS  "1" remaps absolute checkout paths and verifies none remain
+#                           in staged binaries (always forced on for RELEASE=1).
 #        LOCAL_APP_VERSION  preserve an existing installed version for a local non-release build
 #        RELEASE            "1" requires a v-prefixed tag at HEAD and builds universal arm64 + x86_64
 #                           with the production app identity; install preserves the destination identity
@@ -133,12 +138,36 @@ QUOTABAR_LOCAL_PROVIDERS="${QUOTABAR_LOCAL_PROVIDERS:-0}"
 # be exported, not just set in this shell.
 export QUOTABAR_GOOGLE_PRIVATE_ACCESS QUOTABAR_LOCAL_PROVIDERS
 SWIFT_BUILD_FLAGS=()
-if [ "$CONFIG" = "release" ] || [ "$RELEASE" = "1" ]; then
+# Shipping releases always remap absolute paths and run full WMO + fat LTO. Local builds leave path
+# remapping off by default so per-worktree paths do not bust sccache or emit broken PCM debug paths;
+# pass QUOTABAR_REMAP_BUILD_PATHS=1 to opt back into path-remapped verification locally.
+if [ "$RELEASE" = "1" ]; then
+  QUOTABAR_REMAP_BUILD_PATHS=1
+else
+  QUOTABAR_REMAP_BUILD_PATHS="${QUOTABAR_REMAP_BUILD_PATHS:-0}"
+fi
+export QUOTABAR_REMAP_BUILD_PATHS
+if [ "$QUOTABAR_REMAP_BUILD_PATHS" = "1" ]; then
   SWIFT_BUILD_FLAGS+=(
     -Xswiftc -file-prefix-map -Xswiftc "$ROOT_DIR=/quotabar-source"
     -Xcc "-ffile-prefix-map=$ROOT_DIR=/quotabar-source"
   )
-  export QUOTABAR_REMAP_BUILD_PATHS=1
+fi
+FAST_LOCAL=0
+if [ "$RELEASE" != "1" ] && [ "$CONFIG" = "release" ] && [ "$QUOTABAR_REMAP_BUILD_PATHS" != "1" ] \
+  && [ "${QUOTABAR_FAST_LOCAL:-1}" = "1" ]; then
+  FAST_LOCAL=1
+  SWIFT_CONFIG="debug"
+  SWIFT_BUILD_FLAGS+=(
+    -Xswiftc -O
+    -Xswiftc -gnone
+    -Xcc -g0
+  )
+else
+  SWIFT_CONFIG="$CONFIG"
+  if [ "$RELEASE" != "1" ] && [ "$QUOTABAR_REMAP_BUILD_PATHS" != "1" ]; then
+    SWIFT_BUILD_FLAGS+=(-Xswiftc -gnone -Xcc -g0)
+  fi
 fi
 if [ "$QUOTABAR_GOOGLE_PRIVATE_ACCESS" = "1" ]; then
   if [ "$RELEASE" = "1" ]; then
@@ -338,7 +367,14 @@ if { [ -z "$CODESIGN_IDENTITY" ] || [ "$CODESIGN_IDENTITY" = "-" ]; } && [ "${AL
   exit 1
 fi
 
-BUILD_JOBS="${BUILD_JOBS:-2}"
+if [ "$FAST_LOCAL" = "1" ]; then
+  _default_jobs="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+  [ "$_default_jobs" -gt 8 ] && _default_jobs=8
+  BUILD_JOBS="${BUILD_JOBS:-$_default_jobs}"
+  unset _default_jobs
+else
+  BUILD_JOBS="${BUILD_JOBS:-2}"
+fi
 if [ "$RELEASE" = "1" ]; then
   echo "==> Rust core (universal arm64 + x86_64)"
   QUOTABAR_RUST_UNIVERSAL=1 bash "$ROOT_DIR/script/build_rust_core.sh"
@@ -361,9 +397,24 @@ if [ "$RELEASE" = "1" ]; then
     --scratch-path "$X86_64_SCRATCH" --triple x86_64-apple-macosx15.0 --show-bin-path)"
   RESOURCE_BUILD_DIR="$ARM64_BUILD_DIR"
 else
-  echo "==> swift build ($CONFIG, $BUILD_JOBS jobs, index store disabled)"
-  swift build -c "$CONFIG" -j "$BUILD_JOBS" --disable-index-store ${SWIFT_BUILD_FLAGS[@]+"${SWIFT_BUILD_FLAGS[@]}"}
-  BUILD_DIR="$(swift build -c "$CONFIG" -j "$BUILD_JOBS" --disable-index-store ${SWIFT_BUILD_FLAGS[@]+"${SWIFT_BUILD_FLAGS[@]}"} --show-bin-path)"
+  if [ "$FAST_LOCAL" = "1" ]; then
+    echo "==> swift build (fast-local -O incremental, $BUILD_JOBS jobs, debug info & index store disabled)"
+  else
+    echo "==> swift build ($SWIFT_CONFIG, $BUILD_JOBS jobs, index store disabled)"
+  fi
+  swift build -c "$SWIFT_CONFIG" -j "$BUILD_JOBS" --disable-index-store ${SWIFT_BUILD_FLAGS[@]+"${SWIFT_BUILD_FLAGS[@]}"}
+  CAP_SWIFT_CONFIG="$(tr '[:lower:]' '[:upper:]' <<< "${SWIFT_CONFIG:0:1}")${SWIFT_CONFIG:1}"
+  BUILD_DIR=""
+  for _candidate in "$ROOT_DIR/.build/out/Products/$CAP_SWIFT_CONFIG" "$ROOT_DIR/.build/arm64-apple-macosx/$SWIFT_CONFIG" "$ROOT_DIR/.build/x86_64-apple-macosx/$SWIFT_CONFIG"; do
+    if [ -x "$_candidate/$TARGET_NAME" ] && [ -x "$_candidate/quotabar-cli" ]; then
+      BUILD_DIR="$_candidate"
+      break
+    fi
+  done
+  unset _candidate CAP_SWIFT_CONFIG
+  if [ -z "$BUILD_DIR" ]; then
+    BUILD_DIR="$(swift build -c "$SWIFT_CONFIG" -j "$BUILD_JOBS" --disable-index-store ${SWIFT_BUILD_FLAGS[@]+"${SWIFT_BUILD_FLAGS[@]}"} --show-bin-path)"
+  fi
   BUILD_BINARY="$BUILD_DIR/$TARGET_NAME"
   BUILD_CLI_BINARY="$BUILD_DIR/quotabar-cli"
   RESOURCE_BUILD_DIR="$BUILD_DIR"
@@ -430,7 +481,7 @@ else
   chmod +x "$APP_BINARY"
 fi
 
-if [ "$CONFIG" = "release" ] || [ "$RELEASE" = "1" ]; then
+if [ "$RELEASE" = "1" ] || [ "$QUOTABAR_REMAP_BUILD_PATHS" = "1" ]; then
   # Remove the Darwin debug map, whose object paths are inserted by the linker.
   xcrun strip -S "$APP_BINARY" "$CLI_BINARY"
   # Check the actual staged files for any personal paths left by the toolchain.
@@ -457,9 +508,21 @@ shopt -u nullglob
 # the .icon file stem ("AppIcon"). The app floor is macOS 15, so a classic .icns
 # fallback is relevant there (the release build supplies one); this dev build only
 # stages the Assets.car and runs on the maintainer's current OS.
-echo "==> compiling app icon (actool)"
+ICON_CACHE_KEY="$(
+  {
+    printf 'min=%s\n' "$MIN_SYSTEM_VERSION"
+    find "$ROOT_DIR/assets/AppIcon.icon" -type f | LC_ALL=C sort | while IFS= read -r _icon_file; do
+      shasum -a 256 "$_icon_file"
+    done
+  } | shasum -a 256 | awk '{print $1}'
+)"
+ICON_CACHE_DIR="$ROOT_DIR/.build/icon-cache/$ICON_CACHE_KEY"
 PREBUILT_ICON_DIR="$ROOT_DIR/assets/AppIcon.prebuilt"
-if xcrun actool "$ROOT_DIR/assets/AppIcon.icon" --compile "$APP_RESOURCES" \
+if [ -f "$ICON_CACHE_DIR/Assets.car" ]; then
+  echo "==> reusing cached app icon ($ICON_CACHE_KEY)"
+  cp "$ICON_CACHE_DIR/Assets.car" "$APP_RESOURCES/Assets.car"
+  [ -f "$ICON_CACHE_DIR/AppIcon.icns" ] && cp "$ICON_CACHE_DIR/AppIcon.icns" "$APP_RESOURCES/AppIcon.icns"
+elif xcrun actool "$ROOT_DIR/assets/AppIcon.icon" --compile "$APP_RESOURCES" \
   --app-icon AppIcon \
   --enable-on-demand-resources NO \
   --development-region en \
@@ -468,7 +531,9 @@ if xcrun actool "$ROOT_DIR/assets/AppIcon.icon" --compile "$APP_RESOURCES" \
   --minimum-deployment-target "$MIN_SYSTEM_VERSION" \
   --output-partial-info-plist /dev/null \
   --output-format human-readable-text --errors --warnings; then
-  : # compiled the icon fresh
+  mkdir -p "$ICON_CACHE_DIR"
+  [ -f "$APP_RESOURCES/Assets.car" ] && cp "$APP_RESOURCES/Assets.car" "$ICON_CACHE_DIR/Assets.car"
+  [ -f "$APP_RESOURCES/AppIcon.icns" ] && cp "$APP_RESOURCES/AppIcon.icns" "$ICON_CACHE_DIR/AppIcon.icns"
 elif [ -f "$PREBUILT_ICON_DIR/Assets.car" ]; then
   # actool is broken on some toolchains; commit 08863d7 ships a prebuilt icon so release CI bypasses
   # it. Reuse the same prebuilt here, so a failed actool doesn't abort the dev build under set -e and
