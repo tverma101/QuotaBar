@@ -52,10 +52,7 @@ struct HistoryDashboardView: View {
                 HistoryDashboardContent(
                     report: prepared.report,
                     calendar: request.scope.calendar,
-                    offProviderIDs: offProviderIDs,
-                    onRemoveProvider: { providerID in
-                        dataStore.removeSavedUsage(for: providerID)
-                    }
+                    offProviderIDs: offProviderIDs
                 )
             } else {
                 ProgressView()

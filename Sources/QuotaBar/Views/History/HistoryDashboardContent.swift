@@ -9,7 +9,6 @@ struct HistoryDashboardContent: View {
     let report: HistoryReport
     var calendar: Calendar = .current
     var offProviderIDs: Set<String> = []
-    var onRemoveProvider: ((String) -> Void)? = nil
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
 
     var body: some View {
@@ -34,15 +33,13 @@ struct HistoryDashboardContent: View {
                     }
                 }
                 ForEach(report.sections) { section in
-                    let isOff = offProviderIDs.contains(section.providerID)
                     HistoryProviderCard(
                         section: section,
                         periodCost: report.range == .allTime ? report.lifetime.cost : report.last30.cost,
                         density: density,
                         range: report.range,
                         periodCostIsIncomplete: report.range == .allTime ? report.lifetime.hasIncompleteCost : report.last30.hasIncompleteCost,
-                        isProviderOff: isOff,
-                        onRemoveFromAllTime: isOff ? onRemoveProvider.map { remove in { remove(section.providerID) } } : nil
+                        isProviderOff: offProviderIDs.contains(section.providerID)
                     )
                 }
             }

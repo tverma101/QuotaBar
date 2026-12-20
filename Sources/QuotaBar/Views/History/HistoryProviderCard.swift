@@ -15,8 +15,6 @@ struct HistoryProviderCard: View {
 
     /// Whether the provider is currently turned off or removed, so its card shows an "Off" badge.
     var isProviderOff: Bool = false
-    /// Removes a turned-off or removed provider's saved usage from All Time History and Total Spend.
-    var onRemoveFromAllTime: (() -> Void)? = nil
 
     @Environment(LayoutStore.self) private var layout
     @State private var showsAllModels = false
@@ -44,13 +42,6 @@ struct HistoryProviderCard: View {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .cardSurface()
-        .contextMenu {
-            if let onRemoveFromAllTime {
-                Button("Remove from All Time", systemImage: "trash", role: .destructive) {
-                    onRemoveFromAllTime()
-                }
-            }
-        }
     }
 
     private var header: some View {
@@ -75,23 +66,6 @@ struct HistoryProviderCard: View {
                     .foregroundStyle(section.cost == nil ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.primary))
                     .monospacedDigit()
                     .fixedSize()
-                if let onRemoveFromAllTime {
-                    Menu {
-                        Button("Remove from All Time", systemImage: "trash", role: .destructive) {
-                            onRemoveFromAllTime()
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: density.supportingPointSize, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 20, height: 20)
-                            .contentShape(Rectangle())
-                    }
-                    .menuStyle(.button)
-                    .buttonStyle(.plain)
-                    .menuIndicator(.hidden)
-                    .accessibilityLabel("Actions for \(section.displayName)")
-                }
             }
             HStack(spacing: 4) {
                 Text(HistoryFormat.tokens(section.tokens, saturated: section.tokenCountSaturated))
@@ -105,7 +79,7 @@ struct HistoryProviderCard: View {
             .monospacedDigit()
             .lineLimit(1)
         }
-        .accessibilityElement(children: onRemoveFromAllTime == nil ? .combine : .contain)
+        .accessibilityElement(children: .combine)
     }
 
     /// "42%", only when there is more than one provider's cost to share and both amounts are
