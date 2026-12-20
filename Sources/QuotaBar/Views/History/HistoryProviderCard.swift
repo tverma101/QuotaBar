@@ -13,6 +13,9 @@ struct HistoryProviderCard: View {
     /// incomplete instead of printed as a precise "N% of cost".
     var periodCostIsIncomplete: Bool = false
 
+    /// Whether the provider is currently turned off or removed, so its card shows an "Off" badge.
+    var isProviderOff: Bool = false
+
     @Environment(LayoutStore.self) private var layout
     @State private var showsAllModels = false
     private static let collapsedModelCount = 4
@@ -54,6 +57,9 @@ struct HistoryProviderCard: View {
                     foregroundStyle: AnyShapeStyle(.primary)
                 )
                 .lineLimit(1)
+                if isProviderOff {
+                    ProviderPlanBadge(plan: "Off")
+                }
                 Spacer(minLength: 8)
                 Text(HistoryFormat.cost(section.cost, isPartial: section.hasIncompleteCost))
                     .font(.system(size: density.headerPointSize, weight: .bold))

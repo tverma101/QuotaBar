@@ -85,6 +85,16 @@ struct CustomizeProviderDetailView: View {
                 get: { container.enablement.isEnabled(providerID) },
                 set: { container.enablement.setEnabled($0, for: providerID) }
             ))
+            if !container.enablement.isEnabled(providerID),
+               container.dataStore.snapshots[providerID] != nil {
+                SettingsDivider()
+                SettingsActionButton("Remove Saved Usage", isDestructive: true) {
+                    if container.dataStore.removeSavedUsage(for: providerID) {
+                        layout.presentCustomizationNotice("Removed saved usage")
+                    }
+                }
+                SettingsCaption("Removes this provider’s saved usage from All Time History, Total Spend, and the dashboard until it is turned back on and refreshed.")
+            }
         }
     }
 

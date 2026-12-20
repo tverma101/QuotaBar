@@ -43,12 +43,35 @@ struct CustomizeProviderListView: View {
                 setupDiscoverySummary(for: available)
                 providerSection("Available Providers", groups: available)
             }
+            retainedHistorySection
             ProviderHealthSection()
         }
         .animation(Motion.spring, value: providerGroups.map(\.id))
         .animation(Motion.spring, value: container.providerSetupDiscovery.isScanning)
         .animation(Motion.spring, value: container.providerSetupDiscovery.foundProviderIDs)
         .onAppear { container.discoverLocalProviderSetups() }
+    }
+
+    @ViewBuilder
+    private var retainedHistorySection: some View {
+        let retained = container.dataStore.includedRetainedHistory
+        if !retained.isEmpty {
+            SettingsSection("Saved History") {
+                ForEach(retained, id: \.id) { history in
+                    SettingsRow(history.provider.displayName) {
+                        Button("Remove", role: .destructive) {
+                            if container.dataStore.removeSavedUsage(for: history.id) {
+                                layout.presentCustomizationNotice("Removed saved usage")
+                            }
+                        }
+                        .panelButtonStyle()
+                        .controlSize(.small)
+                        .accessibilityLabel("Remove saved usage for \(history.provider.displayName)")
+                    }
+                }
+                SettingsCaption("Removed providers keep their saved history in All Time and Total Spend until removed here.")
+            }
+        }
     }
 
     @ViewBuilder
@@ -130,6 +153,15 @@ struct CustomizeProviderListView: View {
         .reorderFrame(id: row.id, in: frameStore)
         .contextMenu {
             accountActions(for: accounts, isClaude: family == "Claude")
+            if !isEnabled, accounts.count == 1, container.dataStore.snapshots[row.id] != nil {
+                Button("Remove Saved Usage", role: .destructive) {
+                    MenuHostSafeNavigation.afterMenuDismiss {
+                        if container.dataStore.removeSavedUsage(for: row.id) {
+                            layout.presentCustomizationNotice("Removed saved usage")
+                        }
+                    }
+                }
+            }
             providerMoveActions(for: row.id)
         }
         .accessibilityActions {

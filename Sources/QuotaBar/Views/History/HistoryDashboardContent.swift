@@ -8,6 +8,7 @@ import SwiftUI
 struct HistoryDashboardContent: View {
     let report: HistoryReport
     var calendar: Calendar = .current
+    var offProviderIDs: Set<String> = []
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
 
     var body: some View {
@@ -37,7 +38,8 @@ struct HistoryDashboardContent: View {
                         periodCost: report.range == .allTime ? report.lifetime.cost : report.last30.cost,
                         density: density,
                         range: report.range,
-                        periodCostIsIncomplete: report.range == .allTime ? report.lifetime.hasIncompleteCost : report.last30.hasIncompleteCost
+                        periodCostIsIncomplete: report.range == .allTime ? report.lifetime.hasIncompleteCost : report.last30.hasIncompleteCost,
+                        isProviderOff: offProviderIDs.contains(section.providerID)
                     )
                 }
             }
