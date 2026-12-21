@@ -6,18 +6,32 @@ import Foundation
 /// each other's only disk checkpoint. Unrelated catalogue changes still use one file.
 enum CodexRouterAggregatePersistence {
     private static let mutationLock = NSLock()
+    private static let staleRecordRetention: TimeInterval = 7 * 86_400
+    private static let pruneInterval: TimeInterval = 86_400
+    nonisolated(unsafe) private static var lastPruneAt: Date?
 
-    static func fileURL(id: String) -> URL {
+    private static var defaultDirectory: URL {
         JSONLScanCachePaths.defaultDirectory
             .appendingPathComponent("codex-router-aggregate", isDirectory: true)
-            .appendingPathComponent("\(id).json")
+    }
+
+    static func fileURL(id: String) -> URL {
+        fileURL(id: id, in: defaultDirectory)
+    }
+
+    private static func fileURL(id: String, in directory: URL) -> URL {
+        directory.appendingPathComponent("\(id).json")
     }
 
     static func read(id: String) -> CodexRouterAggregateIndex.Record? {
+        read(id: id, in: defaultDirectory)
+    }
+
+    private static func read(id: String, in directory: URL) -> CodexRouterAggregateIndex.Record? {
         autoreleasepool {
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .secondsSince1970
-            guard let data = try? Data(contentsOf: fileURL(id: id)),
+            guard let data = try? Data(contentsOf: fileURL(id: id, in: directory)),
                   let record = try? decoder.decode(CodexRouterAggregateIndex.Record.self, from: data),
                   record.schema == CodexRouterAggregateIndex.schema
             else { return nil }
@@ -26,8 +40,19 @@ enum CodexRouterAggregatePersistence {
     }
 
     static func write(_ record: CodexRouterAggregateIndex.Record, id: String) throws {
+        try write(record, id: id, in: defaultDirectory, now: Date())
+    }
+
+    /// Internal entry point for deterministic prune tests.
+    static func write(
+        _ record: CodexRouterAggregateIndex.Record,
+        id: String,
+        in directory: URL,
+        now: Date = Date(),
+        pruneSynchronously: Bool = false
+    ) throws {
+        var pruneCutoff: Date?
         try mutationLock.withLock {
-            let directory = fileURL(id: id).deletingLastPathComponent()
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             // A separate kernel lock protects the two-file update across app/CLI processes. Atomic
             // individual writes also let readers safely inspect either completed checkpoint.
@@ -40,14 +65,46 @@ enum CodexRouterAggregatePersistence {
 
             let encoder = JSONEncoder()
             encoder.dateEncodingStrategy = .secondsSince1970
-            if let previous = read(id: id), previous.complete,
+            if let previous = read(id: id, in: directory), previous.complete,
                previous.key.matchesIgnoringPricing(record.key),
                previous.pricingDependencies != nil,
                previous.key.pricingToken != record.key.pricingToken,
                previous.pricingDependencies != record.pricingDependencies {
-                try encoder.encode(previous).write(to: fileURL(id: id + "-previous"), options: .atomic)
+                try encoder.encode(previous).write(
+                    to: fileURL(id: id + "-previous", in: directory),
+                    options: .atomic
+                )
             }
-            try encoder.encode(record).write(to: fileURL(id: id), options: .atomic)
+            try encoder.encode(record).write(to: fileURL(id: id, in: directory), options: .atomic)
+            if lastPruneAt.map({ now.timeIntervalSince($0) < pruneInterval }) != true {
+                lastPruneAt = now
+                pruneCutoff = now.addingTimeInterval(-staleRecordRetention)
+            }
+        }
+        guard let pruneCutoff else { return }
+        if pruneSynchronously {
+            pruneStaleRecords(in: directory, before: pruneCutoff)
+        } else {
+            DispatchQueue.global(qos: .utility).async {
+                pruneStaleRecords(in: directory, before: pruneCutoff)
+            }
+        }
+    }
+
+    /// Remove old fold records outside the aggregate write lock. The fold key includes the
+    /// day-window start, so records untouched for a week cannot serve a current scan. Freshly
+    /// written records always get a new mtime and are never candidates.
+    static func pruneStaleRecords(in directory: URL, before cutoff: Date) {
+        let files = (try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: nil
+        )) ?? []
+        for url in files where url.pathExtension == "json" {
+            guard let stamp = AppendOnlyFileProbe.stamp(at: url),
+                  stamp.modificationDate < cutoff else { continue }
+            url.withUnsafeFileSystemRepresentation { path in
+                guard let path else { return }
+                _ = Darwin.unlink(path)
+            }
         }
     }
 
