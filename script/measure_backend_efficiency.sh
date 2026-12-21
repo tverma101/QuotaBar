@@ -179,8 +179,8 @@ if [[ "${QUOTABAR_BENCH_CLAUDE_ONLY:-0}" == "1" ]]; then
   exit 0
 fi
 
-echo "==> Building the Rust static library for the Swift pass"
-bash script/build_rust_core.sh >/dev/null
+echo "==> Building the Rust static library for the Swift pass (shipping profile)"
+RELEASE=1 bash script/build_rust_core.sh >/dev/null
 
 echo "==> Engine: full batch, fold-only batch, 100k-row SQLite scan"
 cargo test --release --locked --manifest-path Rust/quotabar-engine/Cargo.toml \

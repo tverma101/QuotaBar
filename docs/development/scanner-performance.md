@@ -23,6 +23,27 @@ The app and worker share a CPU allowance. Measure work removed under the same al
 ungoverned, interactive and scheduled runs separately. Increasing worker parallelism does not
 increase the scheduled CPU allowance.
 
+## Shipped Local Refresh Work
+
+Between four-hour history sweeps, `LocalHistoryChangeSchedule` uses stat-only probes to decide which
+providers need a narrow fold. Watched sources include OpenCode databases, Claude trees (including
+nested subagent logs, Cowork sandboxes, and user-selected history folders), Codex session and
+archived trees, router homes, FCC's proxy SQLite database, Antigravity conversations, Grok sessions,
+Hermes's state database, pi sessions, the OpenCode Muse bridge, Z.ai's SQLite/LevelDB stores, and
+Cursor meters. Recursive probes cache directory mtimes plus the newest active file per directory
+and a small global active set, so new files, nested subdirectories, and appends to concurrently
+active files are detected without reading logs. Changes to Claude, Codex, Hermes, pi, or the OpenCode
+Muse bridge also queue enabled OpenCode cards because OpenCode folds those sources.
+
+Warm folds reuse persisted compact results or incremental state. Claude gateway folds, Muse,
+Antigravity, Codex sessions/router scans, and Devin's session database (binary cache with automatic
+legacy-JSON migration) all avoid full decoding while their source revisions and fold inputs match.
+OpenCode v2 SQLite sessions keep a frozen prefix plus a bounded tail, verified by row counts, rowids,
+file identity, and `time_updated`/`time_created` aggregates; only changed tail rows are decoded.
+Cursor's usage CSV parser streams records instead of materializing the whole file. Local non-release
+builds and ordinary CI skip fat LTO for parallel incremental codegen; shipping builds and the
+benchmark scripts use the LTO profile.
+
 ## Design
 
 1. **Validate before loading parsed records.** Discover the eligible sources once for the requested

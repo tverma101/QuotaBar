@@ -625,6 +625,7 @@ impl AntigravityProvider {
         let AntigravityScanResult {
             scan,
             has_read_failures,
+            ..
         } = self.scanner.scan(days, ctx.now, pricing, &ctx.cancel);
         if ctx.is_cancelled() {
             return None;

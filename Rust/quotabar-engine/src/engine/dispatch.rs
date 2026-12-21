@@ -171,6 +171,24 @@ pub(super) fn dispatch(engine: &Engine, method: &str, params: Value) -> Result<V
         "pricingStatus" => Ok(crate::pricing::shared().status()),
         "pricingRefresh" => {
             let p: PricingRefreshParams = from_params_or_default(params)?;
+            if p.join_only.unwrap_or(false) && !p.background.unwrap_or(false) {
+                let Some(store) = crate::pricing::shared_if_initialized() else {
+                    // No pricing store exists, so no refresh or discovery can be running.
+                    // Return the status fields callers read instead of an empty object.
+                    return Ok(json!({
+                        "loaded": false,
+                        "refreshRunning": false,
+                        "discoveryRunning": false,
+                        "aggregateCacheToken": null,
+                    }));
+                };
+                let deadline = p
+                    .max_seconds
+                    .filter(|s| s.is_finite() && *s > 0.0)
+                    .map(|s| std::time::Instant::now() + std::time::Duration::from_secs_f64(s));
+                store.join_pricing_activity(deadline);
+                return Ok(store.status());
+            }
             let store = crate::pricing::shared();
             if p.background.unwrap_or(false) {
                 let _ = store.current(false);
@@ -179,11 +197,7 @@ pub(super) fn dispatch(engine: &Engine, method: &str, params: Value) -> Result<V
                     .max_seconds
                     .filter(|s| s.is_finite() && *s > 0.0)
                     .map(|s| std::time::Instant::now() + std::time::Duration::from_secs_f64(s));
-                if p.join_only.unwrap_or(false) {
-                    store.join_pricing_activity(deadline);
-                } else {
-                    store.refresh_now_deadline(deadline);
-                }
+                store.refresh_now_deadline(deadline);
             }
             Ok(store.status())
         }

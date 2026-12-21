@@ -22,8 +22,9 @@ enum ProviderRefreshContext {
     ///   history-exporting provider needs, without re-reading live quota APIs. Runs for
     ///   full refresh requests, visible retry follow-up, and the separate maintenance history
     ///   deadline (five minutes with iCloud Sync), not on meter ticks or panel presentation.
-    ///   The store's merge recovers the meters onto the fresh history. Scheduled and narrow accounting
-    ///   passes run paced; a visible manual retry opts into the interactive CPU budget separately.
+    ///   The store's merge recovers the meters onto the fresh history. Scheduled passes run paced;
+    ///   narrow resumes (including local-history change folds) use the interactive CPU budget while
+    ///   the panel is visible and stay paced while hidden.
     enum Scope: Sendable, Equatable, Hashable {
         case menuBar
         case panelMeters
@@ -176,6 +177,17 @@ enum ProviderRefreshContext {
                 }
             }
         }
+    }
+
+    /// True when local accounting work should run under the background CPU budget (0.25 cores,
+    /// serialized incremental parsing). Interactive passes (manual ⌘R / Retry, full-scope refreshes,
+    /// and explicit interactive-budget retries) stay unpaced on the interactive allowance even when
+    /// `accountingCPUThrottleEnabled` is enabled for the Swift pacer's interactive ceiling.
+    static var usesBackgroundAccountingBudget: Bool {
+        accountingCPUThrottleEnabled
+            && !isManual
+            && !scope.isFull
+            && !accountingCPUInteractiveBudgetEnabled
     }
 
     static var detachedValues: DetachedValues {

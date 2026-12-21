@@ -144,8 +144,32 @@ public enum ScanWorkerCommand {
         }
     }
 
+    /// Process-wide flag set as soon as `ScanWorkerCommand.run` starts so even direct
+    /// `--scan-worker` invocations (without `QUOTABAR_IN_SCAN_WORKER=1`) never spawn a nested
+    /// scan-worker child process.
+    private final class ActiveState: @unchecked Sendable {
+        private let lock = NSLock()
+        private var active = false
+
+        var isActive: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return active
+        }
+
+        func markActive() {
+            lock.lock()
+            active = true
+            lock.unlock()
+        }
+    }
+
+    private static let activeState = ActiveState()
+    static var isRunningInProcess: Bool { activeState.isActive }
+
     @MainActor
     public static func run(arguments: [String], defaultsDomain: String) async -> Int32 {
+        activeState.markActive()
         ScanWorkerOrphanGuard.install()
         do {
             var options = try Options.parse(arguments)
@@ -271,15 +295,19 @@ public enum ScanWorkerCommand {
             // The engine revalidates pricing on detached threads (hourly catalog refresh and
             // unknown-model discovery) whose completion this short-lived process would otherwise
             // never survive: every worker could restart the same download and exit before it
-            // lands. Join in-flight work here — and, when the pass's policy allows revalidation,
-            // run due fetches — bounded so a slow network cannot consume the fold's deadline.
-            // Even a catalog-skipping pass joins: a missing catalog legitimately starts fetching
-            // inside the fold, and abandoning that download only makes the next worker restart it.
-            _ = try? await RustEngine.pricingRefresh(
-                background: false,
-                maxSeconds: 30,
-                joinOnly: options.skipModelCatalogRefresh
-            )
+            // lands. Skip this entirely for Swift-only workers (Freebuff / Muse), which never
+            // initialize the Rust engine or touch Rust pricing.
+            let swiftOnlyWorkerFamilies: Set<String> = ["freebuff", "muse"]
+            let needsRustPricingJoin = options.providerIDs.contains {
+                !swiftOnlyWorkerFamilies.contains(ProviderAccountID.family(of: $0))
+            }
+            if needsRustPricingJoin {
+                _ = try? await RustEngine.pricingRefresh(
+                    background: false,
+                    maxSeconds: 30,
+                    joinOnly: options.skipModelCatalogRefresh
+                )
+            }
             try writeResponse(response, encoder: encoder)
             return 0
         } catch {

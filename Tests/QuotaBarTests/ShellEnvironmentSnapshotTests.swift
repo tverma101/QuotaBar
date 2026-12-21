@@ -145,6 +145,46 @@ final class ShellEnvironmentSnapshotTests: XCTestCase {
         XCTAssertEqual(reader.value(for: "CODEX_HOME"), "/tmp/live")
     }
 
+    func testReaderPinsLocalHistoryPathKeysWithoutSpawningShellAndUpgradesLegacySnapshots() {
+        // A current snapshot pins newly added non-secret local-history path vars (including absence)
+        // without touching the login shell.
+        let cold = LoginShellEnvironment(runner: FixedRunner(stdout: "unused"))
+        let current = ShellEnvironmentSnapshot(
+            values: ["OPENCODE_DATA_DIR": "/tmp/opencode"],
+            capturedAt: Date()
+        )
+        let reader = ProcessEnvironmentReader(
+            processEnvironment: [:],
+            shellEnvironment: cold,
+            launchSnapshot: { current }
+        )
+        XCTAssertEqual(reader.value(for: "OPENCODE_DATA_DIR"), "/tmp/opencode")
+        XCTAssertNil(reader.value(for: "CODEX_ROUTER_STATE_DIR"))
+
+        // A pre-upgrade v1 snapshot (nil capturedKeyList) must NOT pin newly added keys as absent;
+        // it falls through to the live capture until the refresh task saves an updated snapshot.
+        let stdout = [
+            "__OPENUSAGE_ENV_BEGIN__",
+            "OPENCODE_DATA_DIR=/tmp/from-live-shell",
+            "PATH=/usr/bin",
+            "__OPENUSAGE_ENV_END__",
+        ].joined(separator: "\0")
+        let warm = LoginShellEnvironment(runner: FixedRunner(stdout: stdout))
+        XCTAssertTrue(warm.ensureCapturedForTesting())
+        let legacy = ShellEnvironmentSnapshot(
+            values: ["CODEX_HOME": "/tmp/legacy"],
+            capturedAt: Date(),
+            capturedKeyList: nil
+        )
+        let legacyReader = ProcessEnvironmentReader(
+            processEnvironment: [:],
+            shellEnvironment: warm,
+            launchSnapshot: { legacy }
+        )
+        XCTAssertEqual(legacyReader.value(for: "CODEX_HOME"), "/tmp/legacy")
+        XCTAssertEqual(legacyReader.value(for: "OPENCODE_DATA_DIR"), "/tmp/from-live-shell")
+    }
+
     private func makeScratchDefaults() -> UserDefaults {
         let suiteName = "OpenUsageTests.ShellEnvironmentSnapshot.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
