@@ -119,6 +119,16 @@ final class BackgroundRefreshTrigger: @unchecked Sendable {
         }
     }
 
+    /// Test hook: waits for queued `start()`/`stop()` work so tests do not guess with fixed sleeps.
+    func waitUntilIdleForTesting() {
+        queue.sync {}
+    }
+
+    /// Test hook: reports whether a debounced wake is currently scheduled on the trigger queue.
+    var hasPendingDebounceForTesting: Bool {
+        queue.sync { debounceWorkItem != nil }
+    }
+
     private func scheduleDebouncedWake() {
         debounceWorkItem?.cancel()
         let work = DispatchWorkItem { [weak self] in
