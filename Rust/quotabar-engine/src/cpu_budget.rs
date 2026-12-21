@@ -226,7 +226,47 @@ mod clock {
     }
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(target_os = "linux")]
+mod clock {
+    use std::time::Duration;
+
+    #[repr(C)]
+    struct Timespec {
+        // `c_long` matches time_t/long on every Linux architecture, including 32-bit.
+        tv_sec: std::os::raw::c_long,
+        tv_nsec: std::os::raw::c_long,
+    }
+
+    // From Linux's time.h; stable for the syscall's whole history.
+    const CLOCK_THREAD_CPUTIME_ID: std::os::raw::c_int = 3;
+
+    extern "C" {
+        fn clock_gettime(clock: std::os::raw::c_int, tp: *mut Timespec) -> std::os::raw::c_int;
+    }
+
+    /// Every thread is charged, including the main one: the Linux CLI's probes run on worker
+    /// threads, so there is no UI thread to exempt. A GUI shell that scans on its GTK main
+    /// thread would need the macOS-style exemption.
+    pub fn thread_cpu_time() -> Option<Duration> {
+        let mut timespec = Timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: clock_gettime writes one timespec through a live local pointer.
+        let ok = unsafe { clock_gettime(CLOCK_THREAD_CPUTIME_ID, &mut timespec) };
+        if ok != 0 {
+            return None;
+        }
+        // The kernel guarantees a non-negative time and 0 <= tv_nsec < 1e9; reject anything else
+        // rather than fabricate a duration.
+        Some(Duration::new(
+            u64::try_from(timespec.tv_sec).ok()?,
+            u32::try_from(timespec.tv_nsec).ok()?,
+        ))
+    }
+}
+
+#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
 mod clock {
     /// No shipped app runs here.
     pub fn thread_cpu_time() -> Option<std::time::Duration> {
@@ -273,7 +313,7 @@ mod tests {
 
     /// The contract scanners rely on: a loop that only checks for cancellation is limited, however
     /// many threads run it.
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
     #[test]
     fn a_loop_that_only_checks_cancellation_stays_inside_the_shared_allowance() {
         let mut cancel = CancelToken::new();
@@ -299,7 +339,7 @@ mod tests {
         assert!(share < 0.6, "four background threads used {share:.2} cores");
     }
 
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
     #[test]
     fn cancelling_ends_a_long_wait() {
         let mut cancel = CancelToken::new();

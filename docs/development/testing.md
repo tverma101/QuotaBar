@@ -24,6 +24,10 @@ macOS CI reuses compiled Rust dependencies from successful `main` runs. The Rust
 
 `bun run test` in `windows/` runs both test projects. App tests use jsdom, and provider and script tests use Node without browser setup. Both projects contribute to `bun run test:coverage`. Windows CI runs the frontend/provider suite in a parallel job while the installer job runs the native CLI/runtime tests, then builds the installer, checks runtime dependencies, runs the native Tauri app tests, and smoke-tests the installed app. A lightweight upload job publishes the QA installer artifact only after both test jobs pass, and quick update publishing waits for that job. Branch jobs and quick update builds use the faster optimized Rust profile and a 35-minute job limit. Release tags and manual QA runs use the distribution profile and a 45-minute limit.
 
+## Linux CI
+
+Linux CI runs the native CLI and provider-runtime tests from `windows/` plus the full Rust workspace suite on `ubuntu-24.04`. `script/ci_needs_linux.sh` routes it: changes to the CLI crates, either Rust workspace, bundled pricing catalogs, or the Linux workflow start the job, and an unavailable comparison baseline runs it too. `script/test_ci_workflow.sh` checks the Linux workflow alongside the macOS and Windows ones. See [Linux support](linux.md).
+
 ## Headless panel tests
 
 The panel tests do not launch QuotaBar or open its menu-bar panel. They host
