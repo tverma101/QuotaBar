@@ -596,20 +596,24 @@ final class NativeSubscriptionProviderTests: XCTestCase {
             hiddenInterval: .seconds(600), eventLatency: 0.02
         )
         watcher.setEnabled(true)
-        func waitForFolds(_ count: Int) async throws {
-            for _ in 0..<100 where folds < count { try await Task.sleep(for: .milliseconds(50)) }
+        func waitUntil(_ condition: @escaping () -> Bool, timeout: Duration = .seconds(5)) async throws {
+            let deadline = ContinuousClock.now + timeout
+            while !condition(), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
         }
-        try await waitForFolds(1)
+        try await waitUntil { folds == 1 }
         XCTAssertEqual(folds, 1, "enabling catches up once")
 
         for line in 0..<8 {
+            let handledBefore = watcher.observedChangeBatchCountForTesting
             try Data("\(line)\n".utf8).write(to: session)
-            try await Task.sleep(for: .milliseconds(100))
+            try await waitUntil { watcher.observedChangeBatchCountForTesting > handledBefore }
         }
         XCTAssertEqual(folds, 1, "writes behind a closed panel wait")
 
         visible = true
-        try await waitForFolds(2)
+        try await waitUntil { folds == 2 }
         XCTAssertEqual(folds, 2)
         watcher.setEnabled(false)
     }

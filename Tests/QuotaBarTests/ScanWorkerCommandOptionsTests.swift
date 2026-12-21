@@ -72,7 +72,7 @@ final class ScanWorkerCommandOptionsTests: XCTestCase {
         let response = await ScanWorkerCommand.collectUnpublishedSnapshots(
             options: options,
             providers: [antigravity, slowProvider, deferredProvider],
-            batchDeadline: .now + .seconds(2),
+            batchDeadline: .now + .milliseconds(300),
             defaultIdentityKey: { _ in nil }
         )
 

@@ -52,11 +52,11 @@ final class ScanCPUGovernorTests: XCTestCase {
             executable: "/bin/sh",
             arguments: ["-c", "(while :; do :; done) & (while :; do :; done) & while :; do :; done"],
             environment: [:],
-            timeout: 4
+            timeout: 2
         )) { error in
             guard case ProcessRunnerError.timedOut = error else { return XCTFail("\(error)") }
         }
-        let share = (Self.reapedChildCPU() - before) / 4
+        let share = (Self.reapedChildCPU() - before) / 2
         XCTAssertLessThan(share, 0.6)
     }
 
@@ -74,13 +74,27 @@ final class ScanCPUGovernorTests: XCTestCase {
     }
 
     func testCancellingEndsAPausedChildPromptly() async throws {
+        let existingChildren = Set(ProcessTree.children(of: getpid()))
         let task = Task.detached {
             // One sample spends the whole allowance, so the child is paused nearly all the time.
             try SystemProcessRunner()
                 .limited(to: ScanCPUBudget(coreFraction: 0.1, burst: 0.001))
                 .run(executable: "/bin/sh", arguments: ["-c", "while :; do :; done"], environment: [:], timeout: 30)
         }
-        try await Task.sleep(for: .milliseconds(700))
+        // Wait for the governor to stop the child instead of guessing with a fixed sleep.
+        let deadline = ContinuousClock.now + .seconds(2)
+        var pausedChild: pid_t?
+        while ContinuousClock.now < deadline, pausedChild == nil {
+            pausedChild = ProcessTree.children(of: getpid()).first {
+                !existingChildren.contains($0) && Self.isStopped($0)
+            }
+            if pausedChild == nil { try? await Task.sleep(for: .milliseconds(5)) }
+        }
+        guard pausedChild != nil else {
+            task.cancel()
+            _ = try? await task.value
+            return XCTFail("the limited child never paused before cancellation")
+        }
         let cancelled = ContinuousClock.now
         task.cancel()
         do {
@@ -110,6 +124,13 @@ final class ScanCPUGovernorTests: XCTestCase {
         XCTAssertEqual(ProcessTree.pids(root: process.processIdentifier).count, 2)
         XCTAssertGreaterThanOrEqual(used, 0.05)
         XCTAssertLessThan(used, 5, "mach ticks must be converted to seconds")
+    }
+
+    private static func isStopped(_ pid: pid_t) -> Bool {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.stride)
+        let result = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size)
+        return result == size && info.pbi_status == UInt32(SSTOP)
     }
 
     private static func reapedChildCPU() -> TimeInterval {
