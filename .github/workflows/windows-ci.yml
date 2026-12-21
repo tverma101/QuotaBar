@@ -68,6 +68,31 @@ jobs:
           node windows/scripts/update-feed.mjs --check-update-version "$UPDATE_VERSION" --current "$RUNNER_TEMP/current-feed.json"
           printf 'version=%s\n' "$UPDATE_VERSION" >> "$GITHUB_OUTPUT"
 
+  frontend:
+    name: Test Windows Frontend and Provider Runtime
+    needs: route
+    if: ${{ !cancelled() && (!inputs.update_version || needs.route.outputs.update_version != '') && (needs.route.result != 'success' || needs.route.outputs.windows != 'false') }}
+    runs-on: windows-2022
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: windows
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.2'
+
+      - name: Install Frontend Dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Test Frontend and Providers
+        timeout-minutes: 5
+        run: bun run test
+
   installer:
     name: Test and Build Windows Installer
     needs: route
@@ -107,10 +132,6 @@ jobs:
 
       - name: Install Frontend Dependencies
         run: bun install --frozen-lockfile
-
-      - name: Test Frontend and Providers
-        timeout-minutes: 5
-        run: bun run test
 
       - name: Test Native CLI and Provider Runtime
         run: cargo test --locked --release -p quotabar-core -p quotabar-cli
@@ -205,13 +226,35 @@ jobs:
           }
           ./scripts/smoke-installer.ps1 -Installer $installers[0].FullName
 
-      - name: Upload Windows QA Installer
+      - name: Upload Windows Installer Staging Artifact
         uses: actions/upload-artifact@v7
         with:
-          name: quotabar-windows-x64-qa
+          name: quotabar-windows-x64-staging
           path: |
             windows/target/**/bundle/nsis/*-setup.exe
             windows/target/**/bundle/nsis/*-setup.exe.sig
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+          overwrite: ${{ needs.route.outputs.update_version != '' }}
+
+  upload:
+    name: Upload Windows QA Installer
+    needs: [route, installer, frontend]
+    if: ${{ !cancelled() && needs.frontend.result == 'success' && needs.installer.result == 'success' && (!inputs.update_version || needs.route.outputs.update_version != '') && (needs.route.result != 'success' || needs.route.outputs.windows != 'false') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: quotabar-windows-x64-staging
+          path: windows-installer-staging
+      - uses: actions/upload-artifact@v7
+        with:
+          name: quotabar-windows-x64-qa
+          path: |
+            windows-installer-staging/**/*-setup.exe
+            windows-installer-staging/**/*-setup.exe.sig
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
@@ -219,7 +262,7 @@ jobs:
 
   publish-update:
     name: Publish Windows Quick Update
-    needs: [route, installer]
+    needs: [route, installer, frontend, upload]
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'tverma101/QuotaBar' && needs.route.outputs.update_version != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 10

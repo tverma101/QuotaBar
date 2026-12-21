@@ -145,6 +145,50 @@ class CIWorkflowContractTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Windows pull_request must classify the complete diff", result.stderr)
 
+    def test_rejects_missing_parallel_windows_frontend_job(self):
+        windows_text = WINDOWS_WORKFLOW.read_text(encoding="utf-8")
+        needle = "  frontend:\n"
+        self.assertIn(needle, windows_text, "fixture no longer matches Windows CI; update this test")
+        altered = windows_text.replace(needle, "  frontend-legacy:\n", 1)
+        result = self.run_contract(self.workflow, altered)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Windows frontend tests must run in a bounded parallel job", result.stderr)
+
+    def test_rejects_missing_windows_frontend_tests(self):
+        windows_text = WINDOWS_WORKFLOW.read_text(encoding="utf-8")
+        needle = "        run: bun run test\n"
+        self.assertIn(needle, windows_text, "fixture no longer matches Windows CI; update this test")
+        altered = windows_text.replace(needle, "        run: echo skipped\n", 1)
+        result = self.run_contract(self.workflow, altered)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Windows frontend job must run the frontend and provider tests", result.stderr)
+
+    def test_rejects_publisher_without_windows_frontend_tests(self):
+        windows_text = WINDOWS_WORKFLOW.read_text(encoding="utf-8")
+        needle = "    needs: [route, installer, frontend, upload]\n"
+        self.assertIn(needle, windows_text, "fixture no longer matches Windows CI; update this test")
+        altered = windows_text.replace(needle, "    needs: [route, installer, upload]\n", 1)
+        result = self.run_contract(self.workflow, altered)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("publisher must require successful frontend tests", result.stderr)
+
+    def test_rejects_windows_upload_without_frontend_gate(self):
+        windows_text = WINDOWS_WORKFLOW.read_text(encoding="utf-8")
+        needle = "needs.frontend.result == 'success' && "
+        self.assertIn(needle, windows_text, "fixture no longer matches Windows CI; update this test")
+        altered = windows_text.replace(needle, "", 1)
+        result = self.run_contract(self.workflow, altered)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Windows QA installer upload must wait for successful frontend tests and installer build", result.stderr)
+
+    def test_rejects_installer_uploading_qa_artifact_directly(self):
+        windows_text = WINDOWS_WORKFLOW.read_text(encoding="utf-8")
+        needle = "          name: quotabar-windows-x64-staging\n"
+        self.assertIn(needle, windows_text, "fixture no longer matches Windows CI; update this test")
+        altered = windows_text.replace(needle, "          name: quotabar-windows-x64-qa\n", 1)
+        result = self.run_contract(self.workflow, altered)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("installer must upload only a bounded staging artifact", result.stderr)
 
 class TemporaryGitRepoMixin:
     def run_git(self, repo, *args):
