@@ -53,6 +53,21 @@ final class LoginShellEnvironmentTests: XCTestCase {
         XCTAssertNil(env.value(for: "K"))
         XCTAssertEqual(runner.callCount, 0)
     }
+
+    func testZshCaptureDisablesMonitorAndZleWhileOtherShellsKeepStandardFlags() {
+        XCTAssertEqual(
+            LoginShellEnvironment.captureArguments(for: "/bin/zsh", command: "env"),
+            ["-o", "NO_MONITOR", "-o", "NO_ZLE", "-ilc", "env"]
+        )
+        XCTAssertEqual(
+            LoginShellEnvironment.captureArguments(for: "/opt/homebrew/bin/zsh", command: "env"),
+            ["-o", "NO_MONITOR", "-o", "NO_ZLE", "-ilc", "env"]
+        )
+        XCTAssertEqual(
+            LoginShellEnvironment.captureArguments(for: "/bin/bash", command: "env"),
+            ["-ilc", "env"]
+        )
+    }
 }
 
 /// Returns a fixed stdout and counts how many times it was invoked, so tests can assert the capture

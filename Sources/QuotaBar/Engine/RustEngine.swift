@@ -90,7 +90,7 @@ enum RustEngine {
             "scope": ProviderRefreshContext.scope.engineName,
             "isManual": ProviderRefreshContext.isManual,
             "skipModelCatalogRefresh": ProviderRefreshContext.skipModelCatalogRefresh,
-            "paced": ProviderRefreshContext.accountingCPUThrottleEnabled,
+            "paced": ProviderRefreshContext.usesBackgroundAccountingBudget,
             "includeIdentity": true,
             "requestId": requestID
         ]

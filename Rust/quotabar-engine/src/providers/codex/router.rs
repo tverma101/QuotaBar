@@ -613,12 +613,13 @@ impl CodexRouterScanner {
                 if let Some((observed_at, next_future, all_events)) =
                     decode_opencode_projection(&bytes)
                 {
-                    if now >= observed_at
-                        && next_future.map_or(true, |future| now + 300.0 < future)
+                    if now >= observed_at && next_future.map_or(true, |future| now + 300.0 < future)
                     {
                         let filtered = all_events
                             .into_iter()
-                            .filter(|event| event.timestamp >= since && event.timestamp <= now + 300.0)
+                            .filter(|event| {
+                                event.timestamp >= since && event.timestamp <= now + 300.0
+                            })
                             .collect();
                         return Some(filtered);
                     }
@@ -644,9 +645,8 @@ impl CodexRouterScanner {
                     continue;
                 }
                 if event.timestamp > now + 300.0 {
-                    next_future = Some(
-                        next_future.map_or(event.timestamp, |next| next.min(event.timestamp)),
-                    );
+                    next_future =
+                        Some(next_future.map_or(event.timestamp, |next| next.min(event.timestamp)));
                     continue;
                 }
                 if !is_opencode_served(event) {
@@ -850,7 +850,9 @@ impl CodexRouterScanner {
                 } else {
                     model
                 };
-                let cache_key = (model.to_string(), day.clone());
+                // `resolve_router_pricing` depends on the event timestamp only through the UTC
+                // date used for fallback models, not the local usage day key.
+                let cache_key = (model.to_string(), pricing_cache_day(event.timestamp));
                 let resolved = if let Some(cached) = pricing_cache.get(&cache_key) {
                     cached.clone()
                 } else {
@@ -1031,6 +1033,13 @@ fn pricing_candidates(model: &str) -> Vec<String> {
         remainder = rest;
     }
     candidates
+}
+
+fn pricing_cache_day(timestamp: f64) -> String {
+    format_iso8601(timestamp)
+        .get(..10)
+        .unwrap_or("")
+        .to_string()
 }
 
 fn pricing_fallback_model(model: &str, timestamp: f64) -> Option<String> {
@@ -1790,5 +1799,12 @@ mod tests {
             Some("gpt-6-luna".into())
         );
         assert_eq!(pricing_fallback_model("gpt-6-luna", 1_800_000_000.0), None);
+    }
+
+    #[test]
+    fn pricing_cache_day_uses_the_utc_date() {
+        assert_eq!(pricing_cache_day(0.0), "1970-01-01");
+        assert_eq!(pricing_cache_day(86_400.0), "1970-01-02");
+        assert_eq!(pricing_cache_day(1_800_000_000.0), "2027-01-15");
     }
 }

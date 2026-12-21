@@ -220,7 +220,7 @@ struct MuseLocalHistory: Sendable {
         let cacheIdentity = (nativeRootPaths + ["|", bridgePath, "|"] + extraRootPaths).joined(separator: "\n")
         let foldCache = MuseLocalHistoryFoldCache.cache(directory: tailCacheDirectory, identity: cacheIdentity)
 
-        guard let nativeFiles = Self.discoverFiles(under: nativeRoots, excluding: bridge, since: since) else {
+        guard var nativeFiles = Self.discoverFiles(under: nativeRoots, excluding: bridge, since: since) else {
             return nil
         }
         let cachedFold = foldCache.read()
@@ -243,6 +243,12 @@ struct MuseLocalHistory: Sendable {
             }
         }
 
+        // Cache miss: re-discover with discovery-time append witnesses so an active log appended
+        // before the fold starts is tolerated instead of aborting the entire Muse fold.
+        guard let nativeFilesForFold = Self.discoverFiles(
+            under: nativeRoots, excluding: bridge, since: since, withAppendWitnesses: true
+        ) else { return nil }
+        nativeFiles = nativeFilesForFold
         guard let native = await receipts(from: nativeFiles, roots: nativeRoots, excluding: bridge, since: since, now: now)
         else { return nil }
         let inWindow = native.filter { $0.timestamp >= since && $0.timestamp <= maximum }
@@ -253,7 +259,9 @@ struct MuseLocalHistory: Sendable {
         var rows: [Receipt]
         if usedFallback {
             baselineRoots = t3Roots()
-            guard let discoveredFallback = Self.discoverFiles(under: baselineRoots, excluding: bridge, since: since) else {
+            guard let discoveredFallback = Self.discoverFiles(
+                under: baselineRoots, excluding: bridge, since: since, withAppendWitnesses: true
+            ) else {
                 return nil
             }
             fallbackFiles = discoveredFallback
@@ -272,7 +280,9 @@ struct MuseLocalHistory: Sendable {
         let extraRoots = additional.filter { root in
             !baselineRoots.contains { Self.contains($0.path, root.path) }
         }
-        guard let extraFiles = Self.discoverFiles(under: extraRoots, excluding: bridge, since: since) else {
+        guard let extraFiles = Self.discoverFiles(
+            under: extraRoots, excluding: bridge, since: since, withAppendWitnesses: true
+        ) else {
             return nil
         }
         let fallbackRootPaths = usedFallback
@@ -357,12 +367,12 @@ struct MuseLocalHistory: Sendable {
     }
 
     private static func discoverFiles(
-        under roots: [URL], excluding bridge: URL?, since: Date
+        under roots: [URL], excluding bridge: URL?, since: Date, withAppendWitnesses: Bool = false
     ) -> [JSONLScanning.DiscoveredFile]? {
         let allowedRoots = allowedRootPaths(roots, excluding: bridge)
         guard !allowedRoots.isEmpty else { return [] }
         guard let found = MuseUsageScanner.usageFilesIfComplete(
-            under: allowedRoots, appendWitnessesSince: nil
+            under: allowedRoots, appendWitnessesSince: withAppendWitnesses ? since : nil
         ) else { return nil }
         var seen = Set<String>()
         return found.filter { file in

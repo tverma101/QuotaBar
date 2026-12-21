@@ -912,7 +912,7 @@ final class WidgetDataStore {
                 let fetched = await self.foldBatch.fetchFoldSnapshots(
                     providers: staleProviders,
                     engineConfigs: engineConfigs,
-                    paced: ProviderRefreshContext.accountingCPUThrottleEnabled
+                    paced: ProviderRefreshContext.usesBackgroundAccountingBudget
                 ) { providerID, snapshot, identityKey in
                     guard !Task.isCancelled, outcomes[providerID] == nil else { return }
                     let (_, taskID, task) = startProviderRefresh(

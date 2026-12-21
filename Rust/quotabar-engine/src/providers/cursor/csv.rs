@@ -125,49 +125,48 @@ fn stream_rows<H>(
         field.clear();
     };
 
-    let mut dispatch_row = |row_buf: &mut Vec<String>,
-                            cell_count: &mut usize|
-     -> Result<bool, CursorUsageCSVError> {
-        let len = *cell_count;
-        *cell_count = 0;
-        if header_state.is_none() {
-            headers.clear();
-            headers.reserve(len);
-            for (i, raw) in row_buf[..len].iter().enumerate() {
-                let s = if i == 0 {
-                    raw.strip_prefix('\u{FEFF}').unwrap_or(raw.as_str())
-                } else {
-                    raw.as_str()
-                };
-                headers.push(s.trim().to_string());
-            }
-            let mut seen = HashSet::with_capacity(headers.len());
-            for h in &headers {
-                if !seen.insert(h.as_str()) {
-                    return Err(CursorUsageCSVError::MalformedCSV);
+    let mut dispatch_row =
+        |row_buf: &mut Vec<String>, cell_count: &mut usize| -> Result<bool, CursorUsageCSVError> {
+            let len = *cell_count;
+            *cell_count = 0;
+            if header_state.is_none() {
+                headers.clear();
+                headers.reserve(len);
+                for (i, raw) in row_buf[..len].iter().enumerate() {
+                    let s = if i == 0 {
+                        raw.strip_prefix('\u{FEFF}').unwrap_or(raw.as_str())
+                    } else {
+                        raw.as_str()
+                    };
+                    headers.push(s.trim().to_string());
                 }
+                let mut seen = HashSet::with_capacity(headers.len());
+                for h in &headers {
+                    if !seen.insert(h.as_str()) {
+                        return Err(CursorUsageCSVError::MalformedCSV);
+                    }
+                }
+                if let Some(cb) = on_header.take() {
+                    header_state = Some(cb(&headers)?);
+                }
+                return Ok(true);
             }
-            if let Some(cb) = on_header.take() {
-                header_state = Some(cb(&headers)?);
+            if row_idx.is_multiple_of(256) && cancel.is_cancelled() {
+                return Ok(false);
             }
-            return Ok(true);
-        }
-        if row_idx.is_multiple_of(256) && cancel.is_cancelled() {
-            return Ok(false);
-        }
-        row_idx += 1;
-        if len == 1 && row_buf[0].is_empty() && headers.len() > 1 {
-            return Ok(true);
-        }
-        if len != headers.len() {
-            rejected_record_count += 1;
-            return Ok(true);
-        }
-        if let Some(ref state) = header_state {
-            on_row(state, &row_buf[..len]);
-        }
-        Ok(true)
-    };
+            row_idx += 1;
+            if len == 1 && row_buf[0].is_empty() && headers.len() > 1 {
+                return Ok(true);
+            }
+            if len != headers.len() {
+                rejected_record_count += 1;
+                return Ok(true);
+            }
+            if let Some(ref state) = header_state {
+                on_row(state, &row_buf[..len]);
+            }
+            Ok(true)
+        };
 
     while idx < bytes.len() {
         steps += 1;

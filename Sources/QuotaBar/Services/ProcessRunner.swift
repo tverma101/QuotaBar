@@ -158,7 +158,9 @@ struct SystemProcessRunner: ProcessRunning {
         let inputPipe = standardInput.map { _ in Pipe() }
         process.standardOutput = stdoutPipe
         process.standardError = stderrPipe
-        process.standardInput = inputPipe
+        // Never leave stdin nil: Foundation lets a child inherit the parent's controlling TTY,
+        // which stops interactive login shells (`zsh -ilc`) with SIGTTIN/SIGTTOU until timeout.
+        process.standardInput = inputPipe ?? FileHandle.nullDevice
 
         // Drain both pipes on background queues, started BEFORE the child runs. A child that writes
         // more than the OS pipe buffer (~64KB) would otherwise block on write, never exit, and trip the

@@ -50,6 +50,7 @@ final class ScanWorkerClient {
     /// lives in the signed app executable (for its Keychain identity), and tests plus bare
     /// `swift run` binaries have no such bundle to spawn.
     private var workerExecutableURL: URL? {
+        guard !ScanWorkerCommand.isRunningInProcess else { return nil }
         guard ProcessInfo.processInfo.environment["QUOTABAR_IN_SCAN_WORKER"] == nil else { return nil }
         guard ProcessInfo.processInfo.environment["QUOTABAR_DISABLE_SCAN_WORKER"] == nil else { return nil }
         // A visible retry owns a process-local manual action ID and one shared Keychain-dialog
@@ -92,7 +93,7 @@ final class ScanWorkerClient {
             return await inProcessFallback()
         }
         let scope = ProviderRefreshContext.scope
-        let paced = ProviderRefreshContext.accountingCPUThrottleEnabled
+        let paced = ProviderRefreshContext.usesBackgroundAccountingBudget
         let scopeArgument: String
         switch scope {
         case .localAccounting: scopeArgument = "local-accounting"
