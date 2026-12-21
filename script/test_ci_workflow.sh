@@ -82,6 +82,8 @@ end
   require_contract(benchmark && benchmark["if"] == benchmark_condition,
                    "#{driver} must run only when benchmarking is enabled")
 end
+require_contract(job.dig("env", "QUOTABAR_VERIFY_PARALLEL") == "1",
+                 "macOS CI must run independent Rust port stages in parallel")
 
 windows_workflow = YAML.load_file(ARGV.fetch(1))
 windows_events = windows_workflow["on"] || windows_workflow[true]

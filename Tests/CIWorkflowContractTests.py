@@ -75,6 +75,15 @@ class CIWorkflowContractTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("must use the distribution Rust profile", result.stderr)
 
+    def test_rejects_sequential_rust_port_ladder(self):
+        altered = self.substitute(
+            "      QUOTABAR_VERIFY_PARALLEL: '1'",
+            "      QUOTABAR_VERIFY_PARALLEL: '0'",
+        )
+        result = self.run_contract(altered)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("independent Rust port stages in parallel", result.stderr)
+
     def test_rejects_comment_only_pretend_suite(self):
         altered = self.substitute(
             "run: bash script/test_suites.sh", "run: |\n          # bash script/test_suites.sh\n          echo no tests"

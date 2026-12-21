@@ -211,24 +211,34 @@ final class CodexRouterProductionCacheTests: XCTestCase {
             CodexRouterAggregateIndex.recordURLsForTesting(path: ledger.path).first,
             "the first save must persist the record"
         )
-        let firstWrite = try XCTUnwrap(
-            FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date
-        )
-        Thread.sleep(forTimeInterval: 1.1)
+        // Pin the timestamp to an old date instead of sleeping: a deduplicated save must keep it,
+        // and a genuine rewrite must replace it with the current time.
+        let pinned = Date(timeIntervalSince1970: 1_700_000_000)
+        try FileManager.default.setAttributes([.modificationDate: pinned], ofItemAtPath: url.path)
+        func modificationDate() throws -> Date {
+            try XCTUnwrap(
+                FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date
+            )
+        }
 
         // Identical record → the resident copy matches, so no second write.
         CodexRouterAggregateIndex.shared.save(record(damagedLines: nil))
-        let afterDedup = try XCTUnwrap(
-            FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date
+        let afterDedup = try modificationDate()
+        XCTAssertEqual(
+            afterDedup.timeIntervalSince1970,
+            pinned.timeIntervalSince1970,
+            accuracy: 0.01,
+            "an identical save must not rewrite the record"
         )
-        XCTAssertEqual(firstWrite, afterDedup, "an identical save must not rewrite the record")
 
         // A genuinely changed record still persists.
         CodexRouterAggregateIndex.shared.save(record(damagedLines: 1))
-        let afterChange = try XCTUnwrap(
-            FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date
+        let afterChange = try modificationDate()
+        XCTAssertGreaterThan(
+            afterChange,
+            pinned.addingTimeInterval(60),
+            "a changed record must still be written"
         )
-        XCTAssertNotEqual(firstWrite, afterChange, "a changed record must still be written")
     }
 
     func testCancelledTransportStatusZeroDoesNotInvalidateOrInflateMeasuredHistory() async throws {

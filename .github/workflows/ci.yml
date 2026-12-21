@@ -67,6 +67,9 @@ jobs:
       CARGO_PROFILE_RELEASE_LTO: ${{ (inputs.performance || github.ref == 'refs/heads/codex/token-accounting-cpu-benchmark') && 'true' || 'off' }}
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ (inputs.performance || github.ref == 'refs/heads/codex/token-accounting-cpu-benchmark') && '1' || '16' }}
       QUOTABAR_CI_SWIFT_LINE_TABLES: '1'
+      # Public engine tests are independent of the private ladder and can share wall time.
+      # Swift build jobs stay at the script default of two for the 7 GB hosted arm64 runner.
+      QUOTABAR_VERIFY_PARALLEL: '1'
     steps:
       - uses: actions/checkout@v7
         with:
