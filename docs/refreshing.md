@@ -160,7 +160,8 @@ Claude, Codex, and pi spend history has a separate local-log parse cache under
 applies model-rate estimates, so pricing updates take effect without re-reading unchanged JSONL. On
 relaunch, an entry is reused only when its path, size, modification time, and parser version still match.
 Same-home cards share parsed data, and changing one source file rewrites only that file's record. Old files
-leave the cache as the history window advances, and identities unused for 35 days are removed. App writes
+leave the cache as the history window advances, and identities unused for 35 days are removed. Saved
+Codex Router fold records older than a week are pruned during later saves. App writes
 are debounced until after refresh; the one-shot CLI drains pending writes before it exits. Freebuff
 Desktop uses three checks so a refresh can reuse work across app and worker restarts:
 

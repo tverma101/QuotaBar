@@ -1093,7 +1093,10 @@ actor IncrementalJSONLScanner<Item: Codable & Sendable> {
             } else {
                 let hydrated = await hydrateResidentItemsBatch(identity: identity, requests: toHydrate)
                 guard !Task.isCancelled else { return nil }
-                let filesByPath = Dictionary(uniqueKeysWithValues: files.map { ($0.path, $0) })
+                let filesByPath = Dictionary(
+                    files.map { ($0.path, $0) },
+                    uniquingKeysWith: { _, latest in latest }
+                )
                 for request in toHydrate {
                     if let cached = hydrated[request.path] {
                         nextCache[request.path] = cached

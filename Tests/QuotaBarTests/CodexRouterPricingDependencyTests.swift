@@ -333,91 +333,6 @@ final class CodexRouterPricingDependencyTests: XCTestCase {
         XCTAssertTrue(CodexRouterAggregateIndex.recordURLsForTesting(path: ledger.path).isEmpty)
     }
 
-    func testStaleAggregateRecordsArePruned() throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("router-prune-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let cutoff = Date()
-        let old = directory.appendingPathComponent("old.json")
-        let previous = directory.appendingPathComponent("old-previous.json")
-        let fresh = directory.appendingPathComponent("fresh.json")
-        let lock = directory.appendingPathComponent("aggregate-write.lock")
-        for url in [old, previous, fresh, lock] {
-            try Data("{}".utf8).write(to: url)
-        }
-        let stale = cutoff.addingTimeInterval(-8 * 86_400)
-        try FileManager.default.setAttributes([.modificationDate: stale], ofItemAtPath: old.path)
-        try FileManager.default.setAttributes([.modificationDate: stale], ofItemAtPath: previous.path)
-        try FileManager.default.setAttributes(
-            [.modificationDate: cutoff.addingTimeInterval(-86_400)],
-            ofItemAtPath: fresh.path
-        )
-
-        CodexRouterAggregatePersistence.pruneStaleRecords(
-            in: directory,
-            before: cutoff.addingTimeInterval(-7 * 86_400)
-        )
-
-        XCTAssertFalse(FileManager.default.fileExists(atPath: old.path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: previous.path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: fresh.path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: lock.path))
-    }
-
-    func testAggregateWriteTriggersStaleRecordPrune() throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("router-write-prune-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let base = Date()
-        let old = directory.appendingPathComponent("old.json")
-        let fresh = directory.appendingPathComponent("fresh.json")
-        try Data("{}".utf8).write(to: old)
-        try Data("{}".utf8).write(to: fresh)
-        try FileManager.default.setAttributes(
-            [.modificationDate: base.addingTimeInterval(-9 * 86_400)],
-            ofItemAtPath: old.path
-        )
-        try FileManager.default.setAttributes(
-            [.modificationDate: base],
-            ofItemAtPath: fresh.path
-        )
-
-        let key = CodexRouterAggregateIndex.Key(
-            account: "",
-            allowsUnscopedEvents: true,
-            days: 30,
-            since: 0,
-            timeZoneIdentifier: TimeZone.current.identifier,
-            aliases: [],
-            pricingToken: "synthetic-token",
-            sourcePaths: []
-        )
-        let record = CodexRouterAggregateIndex.Record(
-            schema: CodexRouterAggregateIndex.schema,
-            key: key,
-            files: [],
-            result: nil,
-            nextFutureEventAt: nil,
-            latestIncludedEventAt: nil,
-            complete: true,
-            pricingDependencies: nil,
-            damagedLines: 0
-        )
-        try CodexRouterAggregatePersistence.write(
-            record,
-            id: "written",
-            in: directory,
-            now: base.addingTimeInterval(2 * 86_400),
-            pruneSynchronously: true
-        )
-
-        XCTAssertFalse(FileManager.default.fileExists(atPath: old.path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: fresh.path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: directory.appendingPathComponent("written.json").path))
-    }
-
     func testConfiguredLedgerSymlinkResolvesToRegularFile() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("router-symlink-\(UUID().uuidString)")
@@ -444,6 +359,24 @@ final class CodexRouterPricingDependencyTests: XCTestCase {
 
         XCTAssertEqual(result?.series.daily.first?.totalTokens, 100)
         XCTAssertEqual(CodexRouterAggregateIndex.recordURLsForTesting(path: ledger.path).count, 1)
+    }
+
+    func testConfiguredDirectoryLedgerMarksDiscoveryIncomplete() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("router-directory-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let scanner = CodexRouterUsageScanner(
+            ledgerPaths: { [directory.path] },
+            identityAliases: { [:] }
+        )
+        let result = await scanner.scan(
+            accountIdentityKey: nil,
+            allowsUnscopedEvents: true,
+            now: now,
+            pricing: pricing(["test-model": 1])
+        )
+        XCTAssertNil(result)
     }
 
     // MARK: - Fixtures

@@ -8,7 +8,7 @@ enum CodexRouterAggregatePersistence {
     private static let mutationLock = NSLock()
     private static let staleRecordRetention: TimeInterval = 7 * 86_400
     private static let pruneInterval: TimeInterval = 86_400
-    nonisolated(unsafe) private static var lastPruneAt: Date?
+    nonisolated(unsafe) private static var lastPruneAtByDirectory: [String: Date] = [:]
 
     private static var defaultDirectory: URL {
         JSONLScanCachePaths.defaultDirectory
@@ -49,7 +49,7 @@ enum CodexRouterAggregatePersistence {
         id: String,
         in directory: URL,
         now: Date = Date(),
-        pruneSynchronously: Bool = false
+        schedulePrune: ((URL, Date) -> Void)? = nil
     ) throws {
         var pruneCutoff: Date?
         try mutationLock.withLock {
@@ -76,14 +76,20 @@ enum CodexRouterAggregatePersistence {
                 )
             }
             try encoder.encode(record).write(to: fileURL(id: id, in: directory), options: .atomic)
-            if lastPruneAt.map({ now.timeIntervalSince($0) < pruneInterval }) != true {
-                lastPruneAt = now
+            let directoryKey = directory.standardizedFileURL.path
+            if lastPruneAtByDirectory[directoryKey].map({
+                now.timeIntervalSince($0) < pruneInterval
+            }) != true {
+                lastPruneAtByDirectory = lastPruneAtByDirectory.filter {
+                    now.timeIntervalSince($0.value) < pruneInterval
+                }
+                lastPruneAtByDirectory[directoryKey] = now
                 pruneCutoff = now.addingTimeInterval(-staleRecordRetention)
             }
         }
         guard let pruneCutoff else { return }
-        if pruneSynchronously {
-            pruneStaleRecords(in: directory, before: pruneCutoff)
+        if let schedulePrune {
+            schedulePrune(directory, pruneCutoff)
         } else {
             DispatchQueue.global(qos: .utility).async {
                 pruneStaleRecords(in: directory, before: pruneCutoff)
@@ -91,20 +97,31 @@ enum CodexRouterAggregatePersistence {
         }
     }
 
-    /// Remove old fold records outside the aggregate write lock. The fold key includes the
-    /// day-window start, so records untouched for a week cannot serve a current scan. Freshly
-    /// written records always get a new mtime and are never candidates.
+    /// Remove old fold records outside the aggregate write lock. The directory scan happens
+    /// without a lock; each unlink rechecks the file and holds the write lock for that short
+    /// critical section so a concurrent save cannot have its fresh record deleted.
     static func pruneStaleRecords(in directory: URL, before cutoff: Date) {
         let files = (try? FileManager.default.contentsOfDirectory(
             at: directory, includingPropertiesForKeys: nil
         )) ?? []
-        for url in files where url.pathExtension == "json" {
-            guard let stamp = AppendOnlyFileProbe.stamp(at: url),
-                  stamp.modificationDate < cutoff else { continue }
-            url.withUnsafeFileSystemRepresentation { path in
-                guard let path else { return }
-                _ = Darwin.unlink(path)
+        let candidates = files.filter { $0.pathExtension == "json" }
+        guard !candidates.isEmpty else { return }
+        let descriptor = Darwin.open(directory.appendingPathComponent("aggregate-write.lock").path,
+                                     O_CREAT | O_RDWR | O_CLOEXEC, mode_t(S_IRUSR | S_IWUSR))
+        guard descriptor >= 0 else { return }
+        defer { Darwin.close(descriptor) }
+        for url in candidates {
+            guard let initial = AppendOnlyFileProbe.stamp(at: url),
+                  initial.modificationDate < cutoff else { continue }
+            guard flock(descriptor, LOCK_EX) == 0 else { continue }
+            if let current = AppendOnlyFileProbe.stamp(at: url),
+               current.modificationDate < cutoff {
+                url.withUnsafeFileSystemRepresentation { path in
+                    guard let path else { return }
+                    _ = Darwin.unlink(path)
+                }
             }
+            _ = flock(descriptor, LOCK_UN)
         }
     }
 

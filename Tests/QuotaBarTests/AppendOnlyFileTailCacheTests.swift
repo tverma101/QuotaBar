@@ -44,6 +44,12 @@ final class AppendOnlyFileTailCacheTests: XCTestCase {
         for index in 0..<32 {
             let url = directory.appendingPathComponent(String(format: "%02d.jsonl", index))
             try Data("\(index)".utf8).write(to: url)
+            if index == 31 {
+                try FileManager.default.setAttributes(
+                    [.modificationDate: Date(timeIntervalSince1970: 500_000_000.75)],
+                    ofItemAtPath: url.path
+                )
+            }
             let values = try url.resourceValues(forKeys: [
                 .contentModificationDateKey, .attributeModificationDateKey,
             ])
