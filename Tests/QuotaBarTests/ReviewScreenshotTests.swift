@@ -38,6 +38,82 @@ final class ReviewScreenshotTests: XCTestCase {
         XCTAssertEqual(host.bounds.width, 320)
     }
 
+    func testDevinDisclosureRendersAtNarrowWidth() throws {
+        let suite = "quotabar.review.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let devin = DevinProvider()
+        let registry = WidgetRegistry(providers: [devin.provider], descriptors: devin.widgetDescriptors)
+        let weekly = try XCTUnwrap(registry.descriptor(id: "devin.weekly"))
+        let daily = try XCTUnwrap(registry.descriptor(id: "devin.daily"))
+        let trend = try XCTUnwrap(registry.descriptor(id: "devin.trend"))
+        let today = try XCTUnwrap(registry.descriptor(id: "devin.today"))
+        let yesterday = try XCTUnwrap(registry.descriptor(id: "devin.yesterday"))
+        let last30 = try XCTUnwrap(registry.descriptor(id: "devin.last30"))
+        // Subscription quotas stay Always Visible; token and spend usage sits behind the disclosure.
+        // Rows follow Devin's declaration order (Daily, then Weekly), as on a fresh install.
+        let quotaIDs = [daily.id, weekly.id]
+        let usageIDs = [trend.id, today.id, yesterday.id, last30.id]
+        let layout = LayoutStore(
+            registry: registry, defaults: defaults,
+            defaultMetricIDs: quotaIDs + usageIDs, defaultExpandedMetricIDs: usageIDs
+        )
+        let store = WidgetDataStore(registry: registry, providers: [], defaults: defaults)
+        // The Windows build reports Today / Yesterday / Last 30 Days, so the comparison uses that set.
+        store.spendPeriods.middle = .init(preset: .yesterday)
+        func spend(_ label: String, dollars: Double, tokens: Double) -> MetricLine {
+            .values(label: label, values: [
+                MetricValue(number: dollars, kind: .dollars),
+                MetricValue(number: tokens, kind: .count, label: "tokens")
+            ])
+        }
+        let trendTokens: [Double] = [
+            0.4, 0.9, 0.2, 1.4, 0.8, 0, 0.3, 1.1, 1.6, 0.7, 0.5, 1.9, 0.6, 0.2, 1.2,
+            0.9, 1.4, 0.3, 0, 0.8, 2.1, 1.3, 0.6, 1.0, 1.7, 0.4, 0.9, 1.5, 3.4, 1.2
+        ]
+        let trendPoints = trendTokens.enumerated().map { index, millions in
+            MetricChartPoint(value: millions * 1_000_000, label: "Day \(index + 1)")
+        }
+        store.snapshots = [devin.provider.id: .make(
+            provider: devin.provider, plan: "Max",
+            lines: [
+                .progress(label: weekly.metricLabel, used: 85, limit: 100, format: .percent),
+                .progress(label: daily.metricLabel, used: 42, limit: 100, format: .percent),
+                .chart(label: trend.metricLabel, points: trendPoints, note: "From local Devin sessions"),
+                spend(today.metricLabel, dollars: 4.12, tokens: 1_200_000),
+                spend(yesterday.metricLabel, dollars: 9.87, tokens: 3_400_000),
+                spend(last30.metricLabel, dollars: 142.50, tokens: 48_600_000)
+            ],
+            refreshedAt: Date()
+        )]
+        for descriptor in [weekly, daily, trend, today, yesterday, last30] {
+            XCTAssertTrue(store.data(for: descriptor).hasData, descriptor.id)
+        }
+        let group = try XCTUnwrap(layout.displayGroups.first)
+        XCTAssertEqual(group.alwaysShownWidgets.map(\.descriptorID), quotaIDs)
+        XCTAssertEqual(group.expandedWidgets.map(\.descriptorID), usageIDs)
+
+        func render(expanded: Bool) throws -> CGFloat {
+            _ = layout.setProviderExpanded(expanded, for: devin.provider.id)
+            let view = WidgetGroupedListView(groups: layout.displayGroups, reorderSpaceName: "review", reorderLift: .constant(nil))
+                .environment(layout)
+                .environment(store)
+                .environment(ProviderEnablementStore(defaults: defaults))
+                .environment(\.colorScheme, .dark)
+                .frame(width: 288)
+                .padding(16)
+                .background(PanelStyleSetting.fallback.trayColor)
+                .defaultAppStorage(defaults)
+            let host = NSHostingView(rootView: view)
+            host.appearance = NSAppearance(named: .darkAqua)
+            try capture(host, named: expanded ? "devin-expanded.png" : "devin-collapsed.png", minimumHeight: 75)
+            XCTAssertEqual(host.bounds.width, 320)
+            return host.bounds.height
+        }
+        let collapsedHeight = try render(expanded: false)
+        XCTAssertGreaterThan(try render(expanded: true), collapsedHeight)
+    }
+
     func testProviderHealthRendersAWarningAndARetry() throws {
         let provider = Provider(id: "codex", displayName: "Codex", icon: .providerMark("codex"))
         let view = SettingsSection("Provider Health") {

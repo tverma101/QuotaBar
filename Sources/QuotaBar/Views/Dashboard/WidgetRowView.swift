@@ -188,8 +188,7 @@ struct WidgetRowView: View {
             Text(spare)
                 .font(footerFont)
                 .foregroundStyle(Theme.meterFill(.warning))
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
+                .fixedSize(horizontal: false, vertical: true)
                 .hoverTooltip { state.tooltip }
         case .healthy where data.alwaysShowPacing:
             // "Always show pacing" surfaces the projection on the otherwise-silent on-track row: the
@@ -200,8 +199,7 @@ struct WidgetRowView: View {
                 Text(projection)
                     .font(footerFont)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         case .noData, .healthy, .level:
             EmptyView()
@@ -223,8 +221,7 @@ struct WidgetRowView: View {
             if let text {
                 Text(text)
                     .font(footerFont)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .foregroundStyle(severityColor(state.severity))
@@ -244,66 +241,38 @@ struct WidgetRowView: View {
         severity.map(Theme.meterFill) ?? AnyShapeStyle(Color.secondary)
     }
 
-    /// Quiet line under the meter: the pace warning, then secondary detail (or the Freebuff sessions
-    /// badge) on the left, the reset/limit context on the right. The sessions-badge footer stacks
-    /// the reset onto a second line when warning + badge + reset don't fit one line (see
-    /// `boundedFooterRow`), rather than truncating the badge and the reset together.
+    /// Keep the warning and reset together when they fit, but never truncate both
+    /// just to hold a single line (particularly with absolute reset times).
     private func hasBoundedFooter(_ state: WidgetData.MeterState) -> Bool {
         hasWarning(state) || data.boundedDetail != nil || !activeSessions.isEmpty
             || data.boundedTrailingText() != nil
     }
 
-    @ViewBuilder
     private func boundedFooterRow(_ state: WidgetData.MeterState) -> some View {
-        if data.boundedDetail == nil, !activeSessions.isEmpty, data.boundedTrailingText() != nil {
-            // Only the Freebuff Daily Hours row carries the sessions badge, and its footer can
-            // overflow the ~255pt line inside the 320pt panel: a pace warning ("Limit reached",
-            // "Limit in …", "~3% spare" — all fixed-size) plus the badge plus an absolute reset
-            // label ("Resets tomorrow at 11:59 PM") needs ~340pt, so the flexible badge and
-            // reset texts truncated together. Keep the one line when it fits; when it doesn't,
-            // stack the reset under the warning/badge at full size instead of squeezing either.
-            // The badge and reset are fixed-size in the one-line candidate so `ViewThatFits`
-            // measures the true one-line width, not an already-truncated squeeze. Copy and
-            // reading order (warning, badge, reset) are identical in both layouts.
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    warning(state)
-                    activeSessionsBadge
-                        .fixedSize(horizontal: true, vertical: false)
-                    Spacer(minLength: 8)
-                    trailingContext
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-                VStack(alignment: .leading, spacing: density.rowInnerSpacing) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        warning(state)
-                        activeSessionsBadge
-                    }
-                    trailingContext
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                }
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                warning(state).fixedSize(horizontal: true, vertical: false)
+                footerDetail.fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 0)
+                trailingContext.fixedSize(horizontal: true, vertical: false)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .font(footerFont)
-            .lineLimit(1)
-        } else {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
+
+            VStack(alignment: .leading, spacing: density.rowInnerSpacing) {
                 warning(state)
-                // Secondary figure (a percent meter's local dollar context, e.g. "$1.08 of $12"). The row's
-                // payload stays the reading; this is context. `boundedDetail` never reaches the tray.
-                if let detail = data.boundedDetail {
-                    Text(detail)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .layoutPriority(0)
-                } else if !activeSessions.isEmpty {
-                    activeSessionsBadge
-                }
-                Spacer(minLength: 8)
-                trailingContext
+                footerDetail
+                trailingContext.frame(maxWidth: .infinity, alignment: .trailing)
             }
-            .font(footerFont)
-            .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .font(footerFont)
+    }
+
+    @ViewBuilder
+    private var footerDetail: some View {
+        if let detail = data.boundedDetail {
+            Text(detail).foregroundStyle(.secondary)
+        } else if !activeSessions.isEmpty {
+            activeSessionsBadge
         }
     }
 
@@ -315,15 +284,21 @@ struct WidgetRowView: View {
     @ViewBuilder
     private var activeSessionsBadge: some View {
         let currentSessions = activeSessions
-        HStack(spacing: 4) {
-            Circle()
-                .fill(Color.accentColor)
-                .frame(width: 5, height: 5)
-            Text(currentSessions.count == 1 ? "1 session" : "\(currentSessions.count) sessions")
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .layoutPriority(0)
+        Button {
+            modelHover.presentForTap()
+        } label: {
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(Color.accentColor)
+                    .frame(width: 5, height: 5)
+                    .accessibilityHidden(true)
+                Text(currentSessions.count == 1 ? "1 session" : "\(currentSessions.count) sessions")
+                    .foregroundStyle(.secondary)
+            }
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityHint("Shows active sessions")
         .padding(.horizontal, 4)
         .padding(.vertical, 1)
         .background {
@@ -338,10 +313,6 @@ struct WidgetRowView: View {
             } else {
                 modelHover.inlineHover(false)
             }
-        }
-        .onTapGesture {
-            guard !currentSessions.isEmpty else { return }
-            modelHover.presentForTap()
         }
         .motionAwareHoverPopover(
             isPresented: Binding(
@@ -394,8 +365,6 @@ struct WidgetRowView: View {
         if data.hasMeterStyleToggle, let onToggleMeterStyle {
             Button(action: onToggleMeterStyle) { reading }
                 .buttonStyle(.plain)
-                // Plain text toggles must not keep a keyboard-navigation focus ring after click.
-                .focusEffectDisabled()
                 .hoverTooltip { data.meterStyleTooltip }
                 .accessibilityLabel(data.headline)
                 // The flip's result otherwise exists only in that hover tooltip.
@@ -417,7 +386,6 @@ struct WidgetRowView: View {
                     Text(text).foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
-                .focusEffectDisabled()
                 .hoverTooltip { data.resetTooltip() }
                 // The opposite format otherwise exists only in that hover tooltip.
                 .accessibilityHint(data.resetTooltip().map { "Show \($0)" } ?? "")
@@ -471,9 +439,9 @@ struct WidgetRowView: View {
     }
 
     private var unboundedRowContent: some View {
-        HStack(alignment: .center, spacing: 10) {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
             labelColumn
-            Spacer(minLength: 12)
+            Spacer(minLength: 0)
             interactiveValue(
                 VStack(alignment: .trailing, spacing: 2) {
                     HStack(spacing: 4) {
@@ -484,7 +452,7 @@ struct WidgetRowView: View {
                             .foregroundStyle(.primary) // the value is the row's payload — match the bounded headline
                             .contentTransition(.numericText())
                             .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
+                            .layoutPriority(1)
                             // Hover target is the value text itself, not the whole row — the same
                             // per-element pattern the bounded row uses for "x left" and "Resets in …". Reveals
                             // the exact figures the compact value shortens, or "No usage in this period" on a
@@ -512,7 +480,19 @@ struct WidgetRowView: View {
     /// The hover/tap machinery shared by the unbounded row's value and a stat cell's value: a quiet
     /// highlight chip, and the model-breakdown or resets popover anchored on the figure.
     private func interactiveValue<Content: View>(_ content: Content) -> some View {
-        content
+        Group {
+            if hasHoverPopover {
+                Button {
+                    modelHover.presentForTap()
+                } label: {
+                    content.contentShape(Rectangle().inset(by: -4))
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint(data.showsResetExpiries ? "Shows reset credit details" : "Shows usage by model")
+            } else {
+                content
+            }
+        }
             .background {
                 panelStyle.shape(cornerRadius: 6)
                     .fill(.quaternary)
@@ -538,14 +518,6 @@ struct WidgetRowView: View {
                 } else {
                     modelHover.inlineHover(false)
                 }
-            }
-            // Tap opens the same popover, with no dwell: hovering a small value is fiddly, and the
-            // 400 ms reveal outwaits a quick click. A tap only opens — closing belongs to hover-out
-            // and panel close, so a second tap can't tear the surface down. Only rows that actually
-            // have a popover respond — a tap on a plain row is a no-op, exactly like hovering it.
-            .onTapGesture {
-                guard hasHoverPopover else { return }
-                modelHover.presentForTap()
             }
             .motionAwareHoverPopover(
                 isPresented: Binding(
@@ -591,7 +563,7 @@ struct WidgetRowView: View {
     /// the first value large, and any further values ("1.6B tokens") beneath it, quieter.
     private var statCell: some View {
         let parts = statParts
-        return VStack(alignment: .leading, spacing: 5) {
+        return VStack(alignment: .leading, spacing: density.rowInnerSpacing) {
             HStack(spacing: 3) {
                 Text(data.title)
                     .microLabel(size: 9)
@@ -666,9 +638,8 @@ struct WidgetRowView: View {
                 // muted label against the bright value carries the name/value hierarchy.
                 .font(.system(size: density.supportingPointSize + 0.5))
                 .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-            unknownModelWarningIcon
+                .lineLimit(2)
+            unknownModelWarningIcon.fixedSize()
         }
     }
 

@@ -207,9 +207,9 @@ struct ProviderSectionView: View {
             onCopyScreenshot: { shareCard() }
         )
         // The header sits inside the card, on the rows' content edges.
-        .padding(.horizontal, 14)
-        .padding(.top, 12)
-        .padding(.bottom, 4)
+        .padding(.horizontal, WidgetRowView.horizontalInset)
+        .padding(.top, density.providerHeaderTopPadding)
+        .padding(.bottom, density.headerToCardSpacing / 2)
         .simultaneousGesture(DragGesture(minimumDistance: 8).onChanged { _ in
             guard layout.screen == .dashboard else { return }
             withAnimation(Motion.modeSwitch) { layout.showProviderReorder() }
@@ -292,7 +292,7 @@ struct ProviderSectionView: View {
         case metric(ResolvedRow)
         /// A run of two or more consecutive spend tiles (Today / Yesterday / Last 30 Days), laid out
         /// side by side as one stat strip instead of a stack of one-line rows.
-        case spendStrip([ResolvedRow])
+        case spendStrip([ResolvedRow], followsDisclosure: Bool)
         case divider
 
         var id: String {
@@ -302,27 +302,13 @@ struct ProviderSectionView: View {
                 // real "provider.metric" ids — so no "metric:" prefix (or its per-render
                 // interpolation) is needed.
                 row.descriptor.id
-            case .spendStrip(let rows):
+            case .spendStrip(let rows, _):
                 "spend-strip:" + rows.map(\.descriptor.id).joined(separator: ",")
             case .divider:
                 "expanded-divider"
             }
         }
 
-        /// Whether this row is a condensed one-liner that tucks under the text row above it.
-        func isCondensed(in condensedIDs: Set<String>) -> Bool {
-            if case .metric(let row) = self { return condensedIDs.contains(row.descriptor.id) }
-            return false
-        }
-
-        /// Whether this row is a metric. A card made only of a divider/caret has nothing to show,
-        /// which is what an emptied provider used to render.
-        var isMetric: Bool {
-            switch self {
-            case .metric, .spendStrip: return true
-            case .divider: return false
-            }
-        }
     }
 
     /// Everything a card needs, resolved once per render: the filtered rows, the card-row model, and
@@ -360,8 +346,7 @@ struct ProviderSectionView: View {
             cardRows: metricCardRows(
                 alwaysRows: rows.always,
                 expandedRows: rows.expanded,
-                hasExpandedMetrics: group.hasExpandedMetrics,
-                isExpanded: isExpanded
+                hasOnDemandMetric: rows.hasOnDemandMetric
             ),
             condensedIDs: condensedIDs,
             hasVisibleRow: rows.hasVisibleMetric
@@ -418,8 +403,8 @@ struct ProviderSectionView: View {
                     case .metric(let entry):
                         row(entry.descriptor, data: entry.data, in: providerID,
                             condensedTop: condensedIDs.contains(entry.descriptor.id))
-                    case .spendStrip(let entries):
-                        spendStrip(entries, in: providerID)
+                    case .spendStrip(let entries, let followsDisclosure):
+                        spendStrip(entries, in: providerID, followsDisclosure: followsDisclosure)
                     case .divider:
                         expandToggle(providerID: providerID, isExpanded: isExpanded)
                     }
@@ -457,22 +442,23 @@ struct ProviderSectionView: View {
     private func metricCardRows(
         alwaysRows: [ResolvedRow],
         expandedRows: [ResolvedRow],
-        hasExpandedMetrics: Bool,
-        isExpanded: Bool
+        hasOnDemandMetric: Bool
     ) -> [DashboardMetricCardRow] {
-        return Self.groupingSpendStrips(alwaysRows)
-            + (hasExpandedMetrics ? [.divider] : [])
-            + (isExpanded && !expandedRows.isEmpty ? Self.groupingSpendStrips(expandedRows) : [])
+        Self.groupingSpendStrips(alwaysRows)
+            + (hasOnDemandMetric ? [.divider] : [])
+            + Self.groupingSpendStrips(expandedRows, followsDisclosure: hasOnDemandMetric)
     }
 
     /// Card rows for one side of the caret, with each run of two or more consecutive spend tiles folded
     /// into a single strip. A lone spend tile stays a plain row.
-    private static func groupingSpendStrips(_ rows: [ResolvedRow]) -> [DashboardMetricCardRow] {
+    private static func groupingSpendStrips(
+        _ rows: [ResolvedRow], followsDisclosure: Bool = false
+    ) -> [DashboardMetricCardRow] {
         var result: [DashboardMetricCardRow] = []
         var run: [ResolvedRow] = []
         func flush() {
             if run.count >= 2 {
-                result.append(.spendStrip(run))
+                result.append(.spendStrip(run, followsDisclosure: followsDisclosure && result.isEmpty))
             } else {
                 result.append(contentsOf: run.map(DashboardMetricCardRow.metric))
             }
@@ -490,17 +476,13 @@ struct ProviderSectionView: View {
         return result
     }
 
-    /// Spend tiles side by side, three to a line, between hairlines. Each cell keeps its right-click
-    /// menu and value popover. Cells are not drag-reorder targets — reordering hit-tests vertically,
-    /// and cells in one line share a band — so spend-tile order is set in Customize.
-    private func spendStrip(_ entries: [ResolvedRow], in providerID: String) -> some View {
+    /// Put as many tiles on one line as fit without squeezing their figures.
+    /// Cells keep their context menu; reorder them in Customize.
+    private func spendStrip(_ entries: [ResolvedRow], in providerID: String, followsDisclosure: Bool) -> some View {
         LazyVGrid(
-            columns: Array(
-                repeating: GridItem(.flexible(), spacing: 10, alignment: .topLeading),
-                count: min(entries.count, 3)
-            ),
+            columns: [GridItem(.adaptive(minimum: entries.count == 2 ? 108 : 84, maximum: 160), spacing: 8, alignment: .topLeading)],
             alignment: .leading,
-            spacing: 12
+            spacing: density.spendStripPadding
         ) {
             ForEach(entries) { entry in
                 WidgetRowView(
@@ -515,17 +497,20 @@ struct ProviderSectionView: View {
                 .contextMenu { rowMenu(entry.descriptor, providerID: providerID) }
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .overlay(alignment: .top) { stripRule }
-        .padding(.vertical, 4)
+        .padding(.horizontal, WidgetRowView.horizontalInset)
+        .padding(.top, followsDisclosure ? density.rowInnerSpacing : density.spendStripPadding)
+        .padding(.bottom, density.spendStripPadding)
+        .overlay(alignment: .top) {
+            if !followsDisclosure { stripRule }
+        }
     }
 
     private var stripRule: some View {
-        Rectangle()
-            .fill(Theme.hairline)
-            .frame(height: 1)
-            .padding(.horizontal, 16)
+        disclosureRule.padding(.horizontal, WidgetRowView.horizontalInset)
+    }
+
+    private var disclosureRule: some View {
+        Rectangle().fill(Theme.hairline).frame(height: 1)
     }
 
     /// The centered caret at the bottom of a provider card that reveals or hides its On Demand metrics.
@@ -535,21 +520,20 @@ struct ProviderSectionView: View {
                 _ = layout.setProviderExpanded(!isExpanded, for: providerID)
             }
         } label: {
-            HStack(spacing: 4) {
+            HStack(spacing: 8) {
+                disclosureRule
                 Text(isExpanded ? "Less" : "More")
                     .microLabel(size: 9)
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
                 Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
                     .font(.system(size: 8, weight: .bold))
                     .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                disclosureRule
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 7)
-            .overlay(alignment: .top) {
-                Rectangle()
-                    .fill(Theme.hairline)
-                    .frame(height: 1)
-                    .padding(.horizontal, 16)
-            }
+            .padding(.horizontal, WidgetRowView.horizontalInset)
+            .frame(maxWidth: .infinity, minHeight: density.disclosureTargetHeight)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

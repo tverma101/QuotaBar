@@ -56,6 +56,18 @@ describe("useNowTicker", () => {
     expect(result.current).toBe(Date.parse("2026-02-03T00:00:00.000Z"))
   })
 
+  it("ticks exactly at the stop deadline even when it falls before the next regular tick", () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_000_000)
+    const { result } = renderHook(() =>
+      useNowTicker({ intervalMs: 1_000, stopAfterMs: 1_500 }),
+    )
+    act(() => vi.advanceTimersByTime(1_500))
+    expect(result.current).toBe(1_001_500)
+    act(() => vi.advanceTimersByTime(2_000))
+    expect(result.current).toBe(1_001_500)
+  })
+
   it("pauses ticks while the document is hidden", () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date("2026-02-03T00:00:00.000Z"))

@@ -47,6 +47,20 @@ final class TotalSpendAggregatorTests: XCTestCase {
         return .values(label: label, values: values, unknownModels: unknownModels)
     }
 
+    func testSpendShareBarKeepsSpaceForSegmentsAtNarrowWidths() {
+        let empty = TotalSpendShareBar.sizing(width: 284, segments: 0)
+        XCTAssertEqual(empty.barWidth, 0)
+        XCTAssertEqual(TotalSpendShareBar.sizing(width: 284, segments: 1).barWidth, 284)
+
+        let regular = TotalSpendShareBar.sizing(width: 284, segments: 3)
+        XCTAssertEqual(regular.gap, 2)
+        XCTAssertEqual(regular.barWidth + 2 * regular.gap, 284, accuracy: 0.001)
+
+        let dense = TotalSpendShareBar.sizing(width: 40, segments: 30)
+        XCTAssertGreaterThan(dense.barWidth, 0)
+        XCTAssertEqual(dense.barWidth + 29 * dense.gap, 40, accuracy: 0.001)
+    }
+
     func testSumsDollarsAndTokensAcrossProviders() {
         let snapshots = [
             "claude": snapshot(claude, lines: [spendLine("Today", dollars: 2.50, tokens: 100_000, estimated: true)]),

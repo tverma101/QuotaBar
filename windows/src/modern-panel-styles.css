@@ -13,6 +13,31 @@
   --panel-offset-shadow: #b4dc2c;
 }
 
+/*
+ * macOS paints the whole panel in its tray color for these styles (`PanelStyleSetting.trayHex`), an
+ * Offset card in the same color, and draws meters on `Theme.meterTrack` with `Theme.hairline` rules.
+ */
+[data-panel-style] {
+  --panel-tray: #ffffff;
+  --track: #e8e8e4;
+  --hairline: rgba(0, 0, 0, 0.08);
+}
+
+:root.dark [data-panel-style] {
+  --panel-tray: #0a0e0c;
+  --track: #27272c;
+  --hairline: rgba(255, 255, 255, 0.08);
+}
+
+[data-panel-style="flat"] { --panel-tray: #f6f6f4; }
+:root.dark [data-panel-style="flat"] { --panel-tray: #0c0c0e; }
+
+.app-panel-surface[data-panel-style] { background: var(--panel-tray); }
+
+/* The meter knob's halo matches whatever is behind the card's rows. */
+[data-panel-style] .modern-group-card { --meter-halo: var(--panel-tray); }
+[data-panel-style="soft"] .modern-group-card { --meter-halo: var(--panel-soft-fill); }
+
 [data-panel-style][data-shadow-color="mono"] { --panel-offset-shadow: var(--panel-ink); }
 [data-panel-style][data-shadow-color="cobalt"] { --panel-offset-shadow: #2f6fff; }
 [data-panel-style][data-shadow-color="violet"] { --panel-offset-shadow: #a45bff; }
@@ -33,6 +58,7 @@
 
 [data-panel-style="offset"] .modern-group-card {
   border-radius: 0;
+  background-color: var(--panel-tray);
   outline: 1px solid var(--panel-ink);
   outline-offset: -1px;
   background-color: var(--background);

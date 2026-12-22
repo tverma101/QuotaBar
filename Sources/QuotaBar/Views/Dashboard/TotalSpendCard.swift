@@ -75,8 +75,10 @@ struct TotalSpendCard: View {
             metricMenu
             Image(systemName: "info.circle")
                 .font(.system(size: 10))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
                 .hoverTooltip { infoTooltip }
+                .accessibilityLabel("Total spend coverage")
+                .accessibilityValue(infoTooltip)
             Spacer(minLength: 6)
             shareButton
         }
@@ -105,9 +107,9 @@ struct TotalSpendCard: View {
                 Image(systemName: "chevron.down")
                     .font(.system(size: 7, weight: .bold))
                     .foregroundStyle(.secondary)
-                    .frame(minHeight: 14)
-                    .contentShape(Rectangle())
             }
+            .frame(minHeight: density.disclosureTargetHeight)
+            .contentShape(Rectangle())
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
@@ -143,6 +145,7 @@ struct TotalSpendCard: View {
         case .tokens:
             coverageNote = "Saturated token totals are lower bounds; active-session usage can still grow."
         }
+        guard !names.isEmpty else { return "No spend sources are available. \(coverageNote)" }
         return "Only includes \(names.formatted(.list(type: .and))). \(coverageNote)"
     }
 
@@ -160,7 +163,7 @@ struct TotalSpendCard: View {
     // MARK: - Card
 
     private func card(projection: TotalSpendProjection) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: density == .compact ? 7 : 10) {
             header
             if projection.isEmpty {
                 periodPicker
@@ -169,7 +172,8 @@ struct TotalSpendCard: View {
                 TotalSpendHeroContent(projection: projection) { periodPicker }
             }
         }
-        .padding(16)
+        .padding(.horizontal, WidgetRowView.horizontalInset)
+        .padding(.vertical, density == .compact ? 10 : 14)
         .frame(maxWidth: .infinity)
         .cardSurface()
         .animation(Motion.spring, value: periodRawValue)
@@ -227,6 +231,6 @@ struct TotalSpendCard: View {
             .font(.system(size: density.supportingPointSize))
             .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 18)
+            .padding(.vertical, density == .compact ? 8 : 12)
     }
 }

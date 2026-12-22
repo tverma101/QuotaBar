@@ -100,6 +100,7 @@ export function useTrayIcon({
   uiLayout,
 }: UseTrayIconArgs) {
   const trayRef = useRef<TrayIcon | null>(null)
+  const trayPlatformRef = useRef<string | null>(null)
   const trayGaugeIconPathRef = useRef<string | null>(null)
   const trayUpdateTimerRef = useRef<number | null>(null)
   const trayUpdatePendingRef = useRef(false)
@@ -206,8 +207,10 @@ export function useTrayIcon({
       }
 
       const ink = getTrayForegroundHex(systemDarkRef.current)
-      const isWindows = typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent)
-      const isLinux = typeof navigator !== "undefined" && /Linux/i.test(navigator.userAgent) && !/Android/i.test(navigator.userAgent)
+      const platform = trayPlatformRef.current
+      const userAgent = typeof navigator !== "undefined" ? navigator.userAgent : ""
+      const isWindows = platform ? platform === "windows" : /Windows/i.test(userAgent)
+      const isLinux = platform ? platform === "linux" : /Linux/i.test(userAgent) && !/Android/i.test(userAgent)
 
       const applyTray = ({
         iconKey,
@@ -437,8 +440,12 @@ export function useTrayIcon({
 
       ; (async () => {
         try {
-          const tray = await TrayIcon.getById("tray")
+          const [tray, platform] = await Promise.all([
+            TrayIcon.getById("tray"),
+            invoke<string>("get_platform").catch(() => null),
+          ])
           if (cancelled) return
+          trayPlatformRef.current = platform
           trayRef.current = tray
           trayInitializedRef.current = true
 

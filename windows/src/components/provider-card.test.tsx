@@ -45,6 +45,53 @@ describe("ProviderCard", () => {
     vi.mocked(openUrl).mockClear()
   })
 
+  it("reveals on-demand metrics from the bottom disclosure and exposes disclosure state", async () => {
+    render(
+      <ProviderCard
+        name="Devin"
+        displayMode="left"
+        popover
+        onTitleClick={() => {}}
+        scopeFilter="overview"
+        skeletonLines={[
+          { type: "progress", label: "Weekly", scope: "overview" },
+          { type: "text", label: "7 Days", scope: "detail" },
+        ]}
+        lines={[
+          { type: "progress", label: "Weekly", used: 85, limit: 100, format: { kind: "percent" } },
+          { type: "text", label: "7 Days", value: "$216.15" },
+        ]}
+      />
+    )
+
+    const title = screen.getByRole("button", { name: "Devin" })
+    const toggle = screen.getByRole("button", { name: "Show more Devin metrics" })
+    // The header stays clean; the disclosure closes the card, below its Always Visible rows.
+    expect(title.parentElement).not.toContainElement(toggle)
+    expect(screen.getByRole("progressbar", { name: "Weekly" }).compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(toggle).toHaveTextContent("More")
+    expect(toggle).toHaveAttribute("aria-expanded", "false")
+    expect(document.getElementById(toggle.getAttribute("aria-controls")!)).not.toBeVisible()
+    expect(screen.getByRole("progressbar", { name: "Weekly" })).toHaveAttribute("aria-valuetext", "15% left")
+    expect(screen.queryByText("$216.15")).not.toBeInTheDocument()
+
+    toggle.focus()
+    await userEvent.keyboard("{Enter}")
+    expect(toggle).toHaveAccessibleName("Show fewer Devin metrics")
+    expect(toggle).toHaveAttribute("aria-expanded", "true")
+    expect(toggle).toHaveFocus()
+    expect(screen.getByText("$216.15")).toBeVisible()
+
+    await userEvent.keyboard("{Enter}")
+    expect(toggle).toHaveAccessibleName("Show more Devin metrics")
+    expect(screen.queryByText("$216.15")).not.toBeInTheDocument()
+  })
+
+  it("does not leave an empty provider card after a successful fetch with no selected metrics", () => {
+    render(<ProviderCard name="Empty" displayMode="used" lastUpdatedAt={Date.now()} />)
+    expect(screen.getByText(/no metrics selected/i)).toBeVisible()
+  })
+
   it("renders error state with retry", async () => {
     const onRetry = vi.fn()
     render(

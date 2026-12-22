@@ -7,6 +7,14 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* macOS `microLabel`: the dashboard's structural label (spend-strip headers, the card disclosure). */
+@utility micro-label {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  letter-spacing: 0.9px;
+  text-transform: uppercase;
+}
+
 @theme inline {
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);

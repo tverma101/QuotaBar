@@ -41,7 +41,9 @@ Before publishing, install from that image on a clean Mac user profile with Gate
 
 In GitHub Actions, open **Windows CI → Run workflow** and select `main`. Enter the approved beta
 version in `update_version` and leave `qa_version` blank. The version must be newer than the current
-Windows update and must have no Git tag.
+Windows update and must have no Git tag. The workflow checks both before starting the installer
+build, then checks again before publishing. If the version already has a tag, use the GitHub release
+workflow instead.
 
 Windows CI runs the usual tests and installer smoke test with the faster build profile. After those
 pass, **Publish Windows Quick Update** verifies the installer signature and publishes the installer
@@ -71,7 +73,7 @@ available if a later check offers the same version again or temporarily cannot r
 
 Use the workflows to edit the feed. Publishing a GitHub release runs **Update Feed**, which:
 
-- reads the release's installer `.sig`;
+- verifies the exact published installer and its `.sig` against the embedded update key;
 - writes the feed; and
 - refuses to move the feed to an older version.
 

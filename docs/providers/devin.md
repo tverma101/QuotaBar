@@ -19,7 +19,8 @@ When Devin reports your plan name, QuotaBar shows it beside the provider name.
 Token usage comes from the Devin CLI's local session database (`~/.local/share/devin/cli/sessions.db`)
 and per-session `log.jsonl` files. Ordinary Devin sessions count without an export flag. QuotaBar
 counts each measured request once, including requests recorded in both formats. See the
-[Windows Devin guide](../../windows/docs/providers/devin.md) for Windows paths.
+[Windows Devin guide](../../windows/docs/providers/devin.md) for Windows paths. Both apps use the
+same source-selection and accounting engine. Session data takes priority over transcript exports.
 
 When the session sources hold no measured calls, QuotaBar uses the ATIF transcript exports in
 `~/.local/share/devin/cli/transcripts`. Sessions launched with `devin --export` or run through

@@ -55,7 +55,7 @@ final class ProviderSectionVisibilityTests: XCTestCase {
         XCTAssertLessThan(snapshotReads, providers.count, "offscreen cards should not read their snapshots")
     }
 
-    func testCollapsedCardResolvesOnlyItsAlwaysVisibleMetrics() {
+    func testCollapsedCardStopsResolvingAfterTheFirstVisibleOnDemandMetric() {
         let always = ["session", "weekly"].map { PlacedWidget(descriptorID: $0) }
         let onDemand = ["today", "history"].map { PlacedWidget(descriptorID: $0) }
         var resolvedIDs: [String] = []
@@ -63,7 +63,8 @@ final class ProviderSectionVisibilityTests: XCTestCase {
             resolvedIDs.append($0.descriptorID)
             return $0.descriptorID
         }
-        XCTAssertEqual(resolvedIDs, ["session", "weekly"])
+        XCTAssertEqual(resolvedIDs, ["session", "weekly", "today"])
+        XCTAssertTrue(collapsed.hasOnDemandMetric)
         XCTAssertTrue(collapsed.hasVisibleMetric)
         XCTAssertTrue(collapsed.expanded.isEmpty)
 
@@ -84,6 +85,20 @@ final class ProviderSectionVisibilityTests: XCTestCase {
         XCTAssertEqual(resolvedIDs, ["unavailable", "empty", "today"])
         XCTAssertTrue(rows.hasVisibleMetric)
         XCTAssertTrue(rows.expanded.isEmpty)
+    }
+
+    func testInvisibleOnDemandMetricsDoNotProduceAnEmptyDisclosure() {
+        let always = [PlacedWidget(descriptorID: "weekly")]
+        let onDemand = [PlacedWidget(descriptorID: "unavailable")]
+        for isExpanded in [false, true] {
+            let rows = ProviderSectionVisibility.resolveMetrics(always: always, onDemand: onDemand, isExpanded: isExpanded) {
+                $0.descriptorID == "weekly" ? $0.descriptorID : nil
+            }
+            XCTAssertEqual(rows.always, ["weekly"])
+            XCTAssertTrue(rows.expanded.isEmpty)
+            XCTAssertTrue(rows.hasVisibleMetric)
+            XCTAssertFalse(rows.hasOnDemandMetric)
+        }
     }
 
     func testProviderSectionStaysVisibleForHeaderOnlyPlanAndStatusStates() {

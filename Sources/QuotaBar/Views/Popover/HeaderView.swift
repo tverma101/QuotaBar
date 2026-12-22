@@ -69,6 +69,13 @@ struct HeaderView: View {
         } label: {
             Label("About QuotaBar", systemImage: "info.circle")
         }
+        Button {
+            MenuHostSafeNavigation.afterMenuDismiss {
+                AboutPanel.openReleases()
+            }
+        } label: {
+            Label("View Downloads and Release Notes", systemImage: "arrow.up.right.square")
+        }
         Button(role: .destructive) { NSApplication.shared.terminate(nil) } label: {
             Label("Quit QuotaBar", systemImage: "power")
         }

@@ -19,9 +19,9 @@ struct UsageSparkline: View {
 
     /// Widest the bar strip grows to, and a floor so it can't collapse to a sliver next to a long title.
     private static let maxChartWidth: CGFloat = 150
-    private static let minChartWidth: CGFloat = 90
-    /// Per-bar floor (matches the original app) so a dense window never squashes bars below visibility.
-    private static let minBarWidth: CGFloat = 2
+    private static let minChartWidth: CGFloat = 64
+    /// Thirty bars plus their gaps must fit at the minimum strip width.
+    private static let minBarWidth: CGFloat = 1
 
     init(data: WidgetData) {
         self.data = data
@@ -42,18 +42,27 @@ struct UsageSparkline: View {
     }
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             Text(data.title)
                 .font(.system(size: density.supportingPointSize + 0.5, weight: .medium))
                 .foregroundStyle(.primary)
-                .lineLimit(1)
+                .lineLimit(2)
+                .layoutPriority(1)
             if canShowCost {
                 UsageTrendUnitSwitch(unit: $unit)
             }
-            Spacer(minLength: 8)
+            Spacer(minLength: 0)
             // Anchor the popover to the bar strip (not the whole row), so its arrow points straight up
             // at the chart rather than at the row's center, off to the left of the bars.
-            bars
+            Button {
+                hover.presentForTap()
+            } label: {
+                bars
+                    .accessibilityHidden(true)
+                    .frame(minHeight: density.disclosureTargetHeight)
+                    .contentShape(Rectangle())
+            }
+                .buttonStyle(.plain)
                 // Match the spend/reset value affordance: light the sparkline as soon as the pointer
                 // arrives, then hold the highlight while its detail popover is open so the chart still
                 // reads as the popover's source. `hover.dismiss()` clears both flags on panel close.
@@ -65,8 +74,8 @@ struct UsageSparkline: View {
                         .opacity(showChartHighlight ? 1 : 0)
                 }
                 .animation(.easeOut(duration: 0.12), value: showChartHighlight)
-                .accessibilityElement(children: .ignore)
                 .accessibilityLabel(accessibilityLabel)
+                .accessibilityHint("Shows the daily trend in detail")
                 // Only the bar strip is hoverable — hovering the title must not reveal the detail.
                 .contentShape(Rectangle())
                 .onContinuousHover { phase in
@@ -163,14 +172,14 @@ private struct UsageTrendUnitSwitch: View {
             Text(glyph)
                 .font(Theme.monoFont(size: 9))
                 .fontWeight(selected ? .semibold : .regular)
-                .foregroundStyle(selected ? AnyShapeStyle(.primary) : AnyShapeStyle(.tertiary))
-                .frame(width: 15, height: 13)
+                .foregroundStyle(selected ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+                .frame(width: 20, height: 18)
                 .background {
                     if selected {
                         panelStyle.shape(cornerRadius: 999).fill(Color.primary.opacity(panelStyle.isSquare ? 0.14 : 0.09))
                     }
                 }
-                .contentShape(Capsule())
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .animation(.easeOut(duration: 0.12), value: selected)
