@@ -324,6 +324,7 @@ class CINeedsLinuxDesktopClassifierTests(TemporaryGitRepoMixin, unittest.TestCas
                 ("Rust/quotabar-engine/Cargo.lock", "true"),
                 ("Sources/QuotaBar/Resources/pricing_litellm_snapshot.json", "true"),
                 ("Sources/QuotaBar/Resources/pricing_models_dev_snapshot.json", "true"),
+                ("Sources/QuotaBar/Resources/pricing_supplement.json", "true"),
                 (".github/workflows/linux-desktop-ci.yml", "true"),
                 ("script/ci_needs_linux_desktop.sh", "true"),
                 ("Sources/App.swift", "false"),
