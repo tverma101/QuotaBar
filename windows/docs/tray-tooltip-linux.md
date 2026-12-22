@@ -13,7 +13,7 @@ QuotaBar still sets the native tooltip where supported, and on **Linux** it also
 3. The first item should show **QuotaBar** and each enabled provider with a **percentage** on separate lines (same text as the intended hover tooltip).
 4. After a refresh or probe, open the menu again to see updated values.
 
-**Middle-click** the icon to open QuotaBar directly, the same as **Show Stats**.
+**Middle-click** the icon to open QuotaBar directly, the same as **Show Stats**. GNOME needs the AppIndicator extension (included with Ubuntu) to show the icon.
 
 ## Other platforms
 
@@ -25,5 +25,6 @@ On **Windows** and **macOS**, hover the tray icon to see the native tooltip; the
 |----------|--------|----------|
 | Linux | Tray menu → top disabled summary item | Usage lines match in-app / probe data |
 | Linux | Middle-click tray icon after usage loads | QuotaBar opens |
+| Linux | Turn on **Start hidden**, then restart QuotaBar | No window opens until you ask for one |
 | Windows | Hover tray icon | Tooltip with `QuotaBar` + provider `%` |
 | macOS | Hover tray icon (if tooltip supported) | Same as Windows |
