@@ -175,11 +175,12 @@ fn samples_for_file(
     }
     let samples = Arc::new(samples);
 
-    if before == after && samples.len() <= MAX_CACHE_RESPONSES_PER_FILE {
+    // A session that grew while it was read is stored at the size read, so the next scan resumes there.
+    if samples.len() <= MAX_CACHE_RESPONSES_PER_FILE {
         let entry = CacheEntry {
             path: path.to_path_buf(),
             source,
-            revision: after,
+            revision: before,
             samples: Arc::clone(&samples),
         };
         let mut cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
