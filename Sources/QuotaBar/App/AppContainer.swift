@@ -759,6 +759,10 @@ final class AppContainer {
                             ?? (providerIDs: [], bypassSnapshotCache: false, bypassFailureBackoff: false, skipModelCatalogRefresh: true)
                         group.providerIDs.formUnion(changedIDs)
                         group.bypassSnapshotCache = true
+                        // New models show up in these folds first. Only the four-hour sweep used to
+                        // revalidate catalogues, so a model released in between stayed unpriced.
+                        // The engine still limits this to one refresh an hour.
+                        group.skipModelCatalogRefresh = false
                         pendingNarrowResumes[.panelAccounting] = group
                     }
                 }

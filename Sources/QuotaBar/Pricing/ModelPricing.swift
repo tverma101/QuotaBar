@@ -81,7 +81,7 @@ final class ModelPricing: Sendable {
         openRouter: PricingCatalog
     ) -> String {
         // Bump when cost semantics change so unchanged rates cannot reuse stale dollars.
-        var parts: [String] = ["pricing-v4"]
+        var parts: [String] = ["pricing-v5"]
         func rateStamp(_ rates: ModelRates) -> String {
             let base = [
                 String(rates.inputPerMillion), String(rates.outputPerMillion),
@@ -268,7 +268,19 @@ final class ModelPricing: Sendable {
         if let canonical = canonicalName(for: model), openRouter.findExact(canonical) != nil { return true }
         let normalized = PricingCatalog.normalizedKey(model)
         if normalized != model, openRouter.findExact(normalized) != nil { return true }
-        return false
+        return openRouterSpellingVariant(model) != nil
+    }
+
+    /// OpenRouter's route for the same model and version under its own spelling. Anthropic's logs
+    /// write `claude-opus-5-6` or `claude-haiku-5-5-20261007`; OpenRouter lists `claude-opus-5.6`.
+    private func openRouterSpellingVariant(_ name: String) -> (key: String, rates: ModelRates)? {
+        if let variant = openRouter.findSeparatorVariant(name) { return variant }
+        guard let separator = name.lastIndex(where: { $0 == "-" || $0 == "@" }), separator != name.startIndex else {
+            return nil
+        }
+        let date = name[name.index(after: separator)...].utf8
+        guard date.count == 8, date.allSatisfy({ (48...57).contains($0) }) else { return nil }
+        return openRouter.findSeparatorVariant(String(name[..<separator]))
     }
 
     private func hasCuratedSupplementRate(_ model: String) -> Bool {
@@ -331,6 +343,9 @@ final class ModelPricing: Sendable {
             if let exact = openRouter.findExact(normalized) { return withSupplementFastMultiplier(name, exact.rates) }
             if let exact = primary.findExact(normalized) { return withSupplementFastMultiplier(name, exact.rates) }
         }
+        // The same model and version under OpenRouter's own spelling, so a new release prices as soon
+        // as OpenRouter lists it.
+        if let variant = openRouterSpellingVariant(name) { return withSupplementFastMultiplier(name, variant.rates) }
         if let fast = fastVariant(name) { return fast }
         if name.hasSuffix("-fast") { return secondary.findExact(name)?.rates }
         // A free-looking sibling must not inherit a paid catalog entry through the boundary-aware
@@ -386,6 +401,7 @@ final class ModelPricing: Sendable {
         if let entry = openRouter.findExact(base) { return (base, entry.rates) }
         return primary.findExact(base)
             ?? datedPrimaryEntry(for: base)
+            ?? openRouterSpellingVariant(base)
             ?? secondary.findExact(base)
     }
 

@@ -267,3 +267,14 @@ fn request_wide_long_context_uses_higher_tier_for_all_fields() {
     );
     assert!((short - flat_cost(1_000, 1.0) - flat_cost(1_000, 2.0)).abs() < 1e-9);
 }
+
+#[test]
+fn new_model_prices_from_open_router_under_its_own_spelling() {
+    let pricing = ModelPricing::from_bundled();
+    *pricing.open_router.write().unwrap() = load_compact_catalog(r#"{"models":{
+        "claude-next-7.8":{"i":4,"o":20,"cw":5,"cr":0.2}
+    }}"#);
+    assert_eq!(pricing.resolve("claude-next-7-8").unwrap().input_per_million, 4.0);
+    assert_eq!(pricing.resolve("claude-next-7-8-20261221").unwrap().input_per_million, 4.0);
+    assert!(!pricing.can_price("claude-next-7-9"));
+}

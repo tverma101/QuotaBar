@@ -7,14 +7,15 @@
 //! - `ModelPricing` reports each distinct name once per snapshot; the sink buffers at most 32.
 //! - Discovery never overlaps the hourly refresh, and an hourly OpenRouter fetch counts as the
 //!   attempt for every queued name.
-//! - At most one discovery fetch per five minutes, and a name stops queuing after three misses.
+//! - At most one discovery fetch per five minutes, and a name stops queuing after three misses. Both
+//!   limits live on disk: folds run in short-lived scan workers that would otherwise each start over.
 //! - Names are only a local hint: the only request this can make is the same public
 //!   `/api/v1/models` GET the hourly refresh uses. No name is ever sent anywhere.
 
 use super::resolve::ModelPricing;
-use super::store::{spawn, PricingStore, SourceId};
-use crate::qlog;
-use std::collections::{BTreeSet, HashMap};
+use super::store::{spawn, PricingStore, SourceId, StoreState};
+use crate::{paths, qlog};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
 const RETRY_INTERVAL: f64 = 5.0 * 60.0;
@@ -22,6 +23,8 @@ const MAX_MISS_STREAK: u32 = 3;
 const MAX_TRACKED: usize = 64;
 const MAX_NAME_LENGTH: usize = 200;
 const MAX_BUFFERED: usize = 32;
+/// Local only: names never leave the machine.
+const MISSES_FILE: &str = "discovery_misses.json";
 
 /// Bounded hand-off from `ModelPricing`'s report hook. Called from scanner threads, possibly
 /// thousands of times per pass; does the minimum.
@@ -55,7 +58,7 @@ pub(super) struct DiscoveryState {
     /// Name -> earliest time a round may fetch for it again.
     backoff: HashMap<String, f64>,
     /// Consecutive attempts without an exact OpenRouter rate.
-    miss_streaks: HashMap<String, u32>,
+    miss_streaks: BTreeMap<String, u32>,
     last_open_router_attempt: Option<f64>,
 }
 
@@ -116,8 +119,6 @@ impl DiscoveryState {
         self.bound_pending();
         let cutoff = now - RETRY_INTERVAL;
         self.backoff.retain(|_, until| *until >= cutoff);
-        let pending = &self.pending;
-        self.miss_streaks.retain(|name, _| pending.contains(name));
         if self.backoff.len() > MAX_TRACKED * 2 {
             let mut newest: Vec<(String, f64)> = self.backoff.drain().collect();
             newest.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -140,6 +141,21 @@ impl DiscoveryState {
                 self.pending.remove(name);
             }
         }
+        self.bound_misses();
+    }
+
+    /// Misses recorded by earlier processes. Garbage reads as no misses, which only costs a fetch.
+    pub(super) fn restore_misses(&mut self, data: &[u8]) {
+        self.miss_streaks = serde_json::from_slice(data).unwrap_or_default();
+        self.bound_misses();
+    }
+
+    /// Bounds the file by dropping names in reverse alphabetical order; a dropped name can only
+    /// earn a few more rate-limited fetches.
+    fn bound_misses(&mut self) {
+        while self.miss_streaks.len() > MAX_TRACKED * 2 {
+            self.miss_streaks.pop_last();
+        }
     }
 
     /// The hourly refresh fetched OpenRouter: count it as the attempt for every eligible name.
@@ -153,6 +169,25 @@ impl DiscoveryState {
 }
 
 impl PricingStore {
+    pub(super) fn read_discovery_misses(&self, state: &mut DiscoveryState) {
+        if let Ok(data) = std::fs::read(self.cache_dir().join(MISSES_FILE)) {
+            state.restore_misses(&data);
+        }
+    }
+
+    pub(super) fn write_discovery_misses(&self, state: &StoreState) {
+        let data = serde_json::to_vec(&state.discovery.miss_streaks).unwrap_or_default();
+        let result = std::fs::create_dir_all(self.cache_dir())
+            .and_then(|()| paths::write_atomic(&self.cache_dir().join(MISSES_FILE), &data));
+        if let Err(error) = result {
+            qlog!(
+                Warn,
+                "pricing",
+                "could not persist discovery misses: {error}"
+            );
+        }
+    }
+
     /// Queue names without a curated price or exact OpenRouter rate for a background revalidation.
     pub fn report_unknown_models<'a>(&self, names: impl IntoIterator<Item = &'a str>) {
         for name in names {
@@ -205,6 +240,10 @@ impl PricingStore {
         if self.failure_retry_blocked(state, SourceId::OpenRouter) {
             return None;
         }
+        // Another process may have fetched the catalogue this snapshot already includes.
+        if self.fetched_within(state, SourceId::OpenRouter, RETRY_INTERVAL) {
+            return None;
+        }
         let discovery = &mut state.discovery;
         if !discovery.outside_floor(now) {
             return None;
@@ -245,6 +284,7 @@ impl PricingStore {
         }
         state.discovery.back_off(&names, &state.pricing, now);
         state.discovery.apply_miss_streak(&names, &state.pricing);
+        self.write_discovery_misses(state);
         state.discovery.running = false;
         drop(guard);
         self.refresh_condvar().notify_all();
