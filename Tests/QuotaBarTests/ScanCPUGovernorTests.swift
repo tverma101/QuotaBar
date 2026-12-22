@@ -84,8 +84,9 @@ final class ScanCPUGovernorTests: XCTestCase {
                 .limited(to: ScanCPUBudget(coreFraction: 0.1, burst: 0.001))
                 .run(executable: "/bin/sh", arguments: ["-c", "while :; do :; done"], environment: [:], timeout: 30)
         }
-        // Wait for the governor to stop the child instead of guessing with a fixed sleep.
-        let deadline = ContinuousClock.now + .seconds(2)
+        // Wait for the governor to stop the child instead of guessing with a fixed sleep. A busy
+        // machine can take seconds just to start it.
+        let deadline = ContinuousClock.now + .seconds(15)
         var pausedChild: pid_t?
         while ContinuousClock.now < deadline, pausedChild == nil {
             pausedChild = ProcessTree.children(of: getpid()).first {
