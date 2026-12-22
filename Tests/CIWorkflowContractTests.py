@@ -10,8 +10,10 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "script" / "test_ci_workflow.sh"
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 WINDOWS_WORKFLOW = ROOT / ".github" / "workflows" / "windows-ci.yml"
+LINUX_DESKTOP_WORKFLOW = ROOT / ".github" / "workflows" / "linux-desktop-ci.yml"
 CLASSIFIER = ROOT / "script" / "ci_needs_macos.sh"
 WINDOWS_CLASSIFIER = ROOT / "script" / "ci_needs_windows.sh"
+LINUX_DESKTOP_CLASSIFIER = ROOT / "script" / "ci_needs_linux_desktop.sh"
 HISTORY = ROOT / "script" / "check_public_history.py"
 
 
@@ -20,7 +22,7 @@ class CIWorkflowContractTests(unittest.TestCase):
     def setUpClass(cls):
         cls.workflow = WORKFLOW.read_text(encoding="utf-8")
 
-    def run_contract(self, text, windows_text=None):
+    def run_contract(self, text, windows_text=None, linux_desktop_text=None):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "ci.yml"
             path.write_text(text, encoding="utf-8")
@@ -29,8 +31,13 @@ class CIWorkflowContractTests(unittest.TestCase):
                 WINDOWS_WORKFLOW.read_text(encoding="utf-8") if windows_text is None else windows_text,
                 encoding="utf-8",
             )
+            linux_desktop_path = Path(directory) / "linux-desktop-ci.yml"
+            linux_desktop_path.write_text(
+                LINUX_DESKTOP_WORKFLOW.read_text(encoding="utf-8") if linux_desktop_text is None else linux_desktop_text,
+                encoding="utf-8",
+            )
             return subprocess.run(
-                ["bash", str(SCRIPT), str(path), str(windows_path)],
+                ["bash", str(SCRIPT), str(path), str(windows_path), str(linux_desktop_path)],
                 capture_output=True,
                 text=True,
                 check=False,
@@ -135,6 +142,21 @@ class CIWorkflowContractTests(unittest.TestCase):
         result = self.run_contract(self.workflow, windows_text.replace(needle, "", 1))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Windows CI must run on release tag pushes", result.stderr)
+
+    def test_rejects_weakened_linux_desktop_workflow(self):
+        linux_text = LINUX_DESKTOP_WORKFLOW.read_text(encoding="utf-8")
+        trigger = "  pull_request:\n    branches: [main]\n"
+        for before, after, message in (
+            ("windows/scripts/linux-tray-smoke.py", "--version", "the tray smoke test"),
+            ("cargo test --locked --release -p quotabar\n", "echo skipped\n", "the native app tests"),
+            (trigger, trigger + "    paths: [windows/**]\n", "Linux desktop pull_request must classify the complete diff"),
+            ("needs.route.outputs.desktop != 'false'", "needs.route.outputs.desktop == 'true'", "unless routing explicitly selects false"),
+        ):
+            with self.subTest(message):
+                self.assertIn(before, linux_text, "fixture no longer matches Linux desktop CI; update this test")
+                result = self.run_contract(self.workflow, linux_desktop_text=linux_text.replace(before, after, 1))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
 
     def test_rejects_path_filtered_windows_pull_request(self):
         windows_text = WINDOWS_WORKFLOW.read_text(encoding="utf-8")
@@ -290,6 +312,35 @@ class CINeedsWindowsClassifierTests(TemporaryGitRepoMixin, unittest.TestCase):
             self.assertEqual(self.classify(repo, base), "false")
             self.assertEqual(self.classify(repo, ""), "true")
             self.assertEqual(self.classify(repo, "missing-base"), "true")
+
+
+class CINeedsLinuxDesktopClassifierTests(TemporaryGitRepoMixin, unittest.TestCase):
+    def test_routes_app_inputs_and_skips_macos_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            self.initialize_repo(repo)
+            for path, expected in (
+                ("windows/app.txt", "true"),
+                ("Rust/quotabar-engine/Cargo.lock", "true"),
+                ("Sources/QuotaBar/Resources/pricing_litellm_snapshot.json", "true"),
+                ("Sources/QuotaBar/Resources/pricing_models_dev_snapshot.json", "true"),
+                ("Sources/QuotaBar/Resources/pricing_supplement.json", "true"),
+                (".github/workflows/linux-desktop-ci.yml", "true"),
+                ("script/ci_needs_linux_desktop.sh", "true"),
+                ("Sources/App.swift", "false"),
+            ):
+                with self.subTest(path=path):
+                    base = self.short_oid(repo)
+                    self.write_file(repo, path, "change\n")
+                    self.commit_paths(repo, [path], "change input")
+                    self.assertEqual(self.classify(repo, base), expected)
+            self.assertEqual(self.classify(repo, "missing-base"), "true")
+
+    def classify(self, repo, base):
+        return subprocess.run(
+            ["bash", str(LINUX_DESKTOP_CLASSIFIER), base],
+            cwd=repo, capture_output=True, text=True, check=True,
+        ).stdout.strip()
 
 
 class CINeedsMacOSClassifierTests(TemporaryGitRepoMixin, unittest.TestCase):
