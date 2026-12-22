@@ -202,7 +202,38 @@ final class GenerationSpeedTests: XCTestCase {
         XCTAssertEqual(analytics.models.first?.change, 2)
         XCTAssertEqual(analytics.previousRate, 20)
         XCTAssertEqual(analytics.change, 2)
-        XCTAssertEqual(analytics.curve.samples.first?.speed, 60)
+        XCTAssertEqual(analytics.models.first?.curve.samples.first?.speed, 60)
+    }
+
+    func testCardShowsOneModelAtATimeStartingWithTheMostUsedNamedOne() {
+        let today = Int64(calendar.startOfDay(for: now).timeIntervalSince1970 * 1000)
+        // Six unnamed replies at 10 tokens/s, five "main" at 60, four "side" at 20.
+        let groups: [(count: Int, tokens: Int64)] = [(6, 10), (5, 60), (4, 20)]
+        let points = groups.enumerated().flatMap { index, group in
+            (1...group.count).map {
+                GenerationSpeedReading.Point(finishedMs: today + Int64($0) * 1_000, durationMs: 1_000,
+                                             outputTokens: group.tokens, model: index)
+            }
+        }
+        let analytics = GenerationSpeedAnalytics(
+            reading: .init(points: points, pointModels: ["", "main", "side"]),
+            selection: .init(preset: .month), now: now, calendar: calendar
+        )
+        XCTAssertEqual(analytics.models.map(\.id), ["main", "side", ""])
+
+        XCTAssertEqual(analytics.model(picked: nil)?.id, "main")
+        XCTAssertEqual(analytics.model(picked: nil)?.value(.speed), 60)
+        XCTAssertEqual(analytics.model(picked: "side")?.value(.speed), 20)
+        XCTAssertEqual(analytics.model(picked: "side")?.curve.samples.compactMap(\.speed).max(), 20)
+        XCTAssertEqual(analytics.model(picked: "")?.value(.speed), 10)
+        // A picked model without replies in the period falls back to the default.
+        XCTAssertEqual(analytics.model(picked: "gone")?.id, "main")
+
+        let unnamed = GenerationSpeedAnalytics(
+            reading: .init(points: Array(points.prefix(6)), pointModels: [""]),
+            selection: .init(preset: .month), now: now, calendar: calendar
+        )
+        XCTAssertEqual(unnamed.model(picked: nil)?.id, "")
     }
 
     func testModelComparisonsDoNotUseOtherModelsInTheProvider() throws {

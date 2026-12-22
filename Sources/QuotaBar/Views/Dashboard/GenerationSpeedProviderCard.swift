@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// One source's speed, built like the Total Spend card: typical speed and average reply time together
-/// with one in focus (tap to swap), a line per model with both readings, and the period as a curve.
+/// One source's speed, one model at a time: the shown model's typical speed and average reply time with
+/// one in focus (tap to swap), a line per model (tap to show it), and the shown model's period as a curve.
 struct GenerationSpeedProviderCard: View {
     @AppStorage(PanelStyleSetting.key) private var panelStyle = PanelStyleSetting.fallback
     let section: GenerationSpeedReport.Section
@@ -13,8 +13,11 @@ struct GenerationSpeedProviderCard: View {
     /// Shared by every card, so a swap keeps them comparable.
     @AppStorage(GenerationSpeedFocus.key) private var focusRaw = GenerationSpeedFocus.speed.rawValue
     @State private var showsAllModels = false
+    /// The model picked in this card; the most used one until then.
+    @State private var pickedModelID: String?
     private static let collapsedModelCount = 3
 
+    private var shown: GenerationSpeedAnalytics.Model? { analytics.model(picked: pickedModelID) }
     private var focus: GenerationSpeedFocus { GenerationSpeedFocus(rawValue: focusRaw) ?? .speed }
 
     var body: some View {
@@ -22,11 +25,11 @@ struct GenerationSpeedProviderCard: View {
             header
         } rows: {
             VStack(alignment: .leading, spacing: 10) {
-                if analytics.models.count <= 1 { singleModel }
+                shownModel
                 figures
                 if analytics.models.count > 1 { modelList }
-                if let typical = value(focus), analytics.curve.extremes(focus) != nil {
-                    GenerationSpeedCurveView(curve: analytics.curve, focus: focus, typical: typical)
+                if let shown, let typical = value(focus), shown.curve.extremes(focus) != nil {
+                    GenerationSpeedCurveView(curve: shown.curve, focus: focus, typical: typical)
                 }
             }
             .padding(.horizontal, WidgetRowView.horizontalInset)
@@ -111,17 +114,17 @@ struct GenerationSpeedProviderCard: View {
     }
 
     private func value(_ focus: GenerationSpeedFocus) -> Double? {
-        focus == .speed ? analytics.typicalRate : analytics.totals.averageSeconds
+        shown?.value(focus)
     }
 
     // MARK: - Models
 
-    /// The only model, named under the title: the figures already carry its readings.
-    @ViewBuilder
-    private var singleModel: some View {
-        let model = analytics.models.first
-        let change = (model?.id ?? "").isEmpty ? analytics.change : model?.change
-        HStack(spacing: 8) {
+    /// Names the model the figures and the line belong to.
+    private var shownModel: some View {
+        let model = shown
+        let isOnlyModel = analytics.models.count <= 1
+        let change = isOnlyModel && (model?.id ?? "").isEmpty ? analytics.change : model?.change
+        return HStack(spacing: 8) {
             Text((model?.name ?? "Unattributed") + (model?.isRequested == true ? " · requested" : ""))
                 .lineLimit(1)
                 .truncationMode(.middle)
@@ -140,8 +143,16 @@ struct GenerationSpeedProviderCard: View {
         let visible = showsAllModels ? models : Array(models.prefix(Self.collapsedModelCount))
         return VStack(spacing: density == .compact ? 8 : 10) {
             ForEach(visible) { model in
-                GenerationSpeedModelRow(model: model, focus: focus, highest: highest,
-                                        comparison: selection.previousLabel, density: density)
+                Button {
+                    withAnimation(Motion.spring) { pickedModelID = model.id }
+                } label: {
+                    GenerationSpeedModelRow(model: model, focus: focus, highest: highest, isShown: model.id == shown?.id,
+                                            comparison: selection.previousLabel, density: density)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(model.id == shown?.id ? .isSelected : [])
+                .accessibilityHint("Shows this model’s speed")
             }
             if models.count > Self.collapsedModelCount {
                 Button {
@@ -229,6 +240,8 @@ private struct GenerationSpeedModelRow: View {
     let model: GenerationSpeedAnalytics.Model
     let focus: GenerationSpeedFocus
     let highest: Double
+    /// Whether the card's figures and line are this model's.
+    let isShown: Bool
     let comparison: String?
     let density: DensitySetting
 
@@ -267,7 +280,7 @@ private struct GenerationSpeedModelRow: View {
                 Capsule().fill(Theme.meterTrack)
                     .overlay(alignment: .leading) {
                         if let value = value(focus), highest > 0 {
-                            Capsule().fill(Theme.activityMark)
+                            Capsule().fill(Theme.activityMark.opacity(isShown ? 1 : 0.4))
                                 .frame(width: max(3, proxy.size.width * CGFloat(value / highest)))
                         }
                     }
@@ -280,7 +293,7 @@ private struct GenerationSpeedModelRow: View {
 
     private var name: some View {
         Text(model.name)
-            .font(.system(size: density.supportingPointSize + 0.5))
+            .font(.system(size: density.supportingPointSize + 0.5, weight: isShown ? .semibold : .regular))
             .lineLimit(1)
             .truncationMode(.middle)
     }

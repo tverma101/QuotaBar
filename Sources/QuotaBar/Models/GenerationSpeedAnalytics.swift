@@ -1,7 +1,7 @@
 import Foundation
 
 /// One source's speed for a period, built from the scan's timed responses: the headline rate and its
-/// change against the period before, the typical (median) reply, a curve over time, and each model.
+/// change against the period before, the typical (median) reply, and each model with its curve over time.
 struct GenerationSpeedAnalytics: Sendable {
     static let sourceMinimumSamples = 5
     static let modelMinimumSamples = 3
@@ -16,6 +16,7 @@ struct GenerationSpeedAnalytics: Sendable {
         let medianRate: Double?
         let previousRate: Double?
         let displayName: String?
+        let curve: GenerationSpeedCurve
 
         var change: Double? {
             guard let rate, let previousRate, previousRate > 0 else { return nil }
@@ -39,7 +40,6 @@ struct GenerationSpeedAnalytics: Sendable {
     let totals: GenerationSpeedTotals
     let medianRate: Double?
     let models: [Model]
-    let curve: GenerationSpeedCurve
     let previousRate: Double?
     /// Writing speed with start-up and prompt reading separated out, when the source needs it.
     /// A period with too few calls for its own fit uses the 7-day one (`streamingSpansWeek`).
@@ -47,12 +47,17 @@ struct GenerationSpeedAnalytics: Sendable {
     let streamingSpansWeek: Bool
 
     var rate: Double? { totals.rate }
-    var typicalRate: Double? { medianRate ?? rate }
 
     /// Fractional change against the previous period, when both sides have a rate.
     var change: Double? {
         guard let rate, let previousRate, previousRate > 0 else { return nil }
         return rate / previousRate - 1
+    }
+
+    /// The model a card shows: the picked one while it has replies, otherwise the first: the most
+    /// used, with unnamed replies last.
+    func model(picked id: String?) -> Model? {
+        models.first { $0.id == id } ?? models.first
     }
 
     var hasResponses: Bool { totals.samples > 0 }
@@ -100,7 +105,7 @@ struct GenerationSpeedAnalytics: Sendable {
             ? calendar.date(byAdding: .day, value: -1, to: range.lowerBound).map { $0..<range.lowerBound }
             : nil
 
-        var replies: [GenerationSpeedCurve.Reply] = []
+        var repliesByName: [String: [GenerationSpeedCurve.Reply]] = [:]
         var allRates: [Double] = []
         var modelRates: [Int: [Double]] = [:]
         var previous = GenerationSpeedTotals()
@@ -114,7 +119,8 @@ struct GenerationSpeedAnalytics: Sendable {
                 let rate = Double(point.outputTokens) * 1000 / Double(max(1, point.durationMs))
                 allRates.append(rate)
                 modelRates[point.model, default: []].append(rate)
-                replies.append(.init(finishedAt: finished, rate: rate, seconds: Double(point.durationMs) / 1000))
+                let name = pointModels.indices.contains(point.model) ? pointModels[point.model] : ""
+                repliesByName[name, default: []].append(.init(finishedAt: finished, rate: rate, seconds: Double(point.durationMs) / 1000))
             } else if previousRange?.contains(finished) == true {
                 previous.add(point.totals)
                 if pointModels.indices.contains(point.model) {
@@ -140,7 +146,8 @@ struct GenerationSpeedAnalytics: Sendable {
                     previousRate: model.id.isEmpty ? nil : prior.flatMap {
                         $0.samples >= Self.comparisonMinimumSamples ? $0.rate : nil
                     },
-                    displayName: model.displayName
+                    displayName: model.displayName,
+                    curve: GenerationSpeedCurve(replies: repliesByName[model.id] ?? [], range: range)
                 )
             }
         } else {
@@ -159,7 +166,8 @@ struct GenerationSpeedAnalytics: Sendable {
                     previousRate: id.isEmpty ? nil : previousModelTotals[id].flatMap {
                         $0.samples >= Self.comparisonMinimumSamples ? $0.rate : nil
                     },
-                    displayName: reading.modelDisplayNames?[id]
+                    displayName: reading.modelDisplayNames?[id],
+                    curve: GenerationSpeedCurve(replies: repliesByName[id] ?? [], range: range)
                 )
             }
             .sorted { left, right in
@@ -169,7 +177,6 @@ struct GenerationSpeedAnalytics: Sendable {
             }
         }
         medianRate = Self.median(allRates, minimumSamples: Self.sourceMinimumSamples)
-        curve = GenerationSpeedCurve(replies: replies, range: range)
         let own = bucket.flatMap { reading.streaming(for: $0) }
         streaming = own ?? reading.streaming(for: .week)
         streamingSpansWeek = bucket == .week || (own == nil && streaming != nil)
