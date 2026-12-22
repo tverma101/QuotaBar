@@ -5,14 +5,15 @@ repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 workflow_path="${1:-$repo_root/.github/workflows/ci.yml}"
 windows_workflow_path="${2:-$repo_root/.github/workflows/windows-ci.yml}"
 linux_desktop_workflow_path="${3:-$repo_root/.github/workflows/linux-desktop-ci.yml}"
-if [[ $# -gt 3 || ! -f "$workflow_path" || ! -f "$windows_workflow_path" || ! -f "$linux_desktop_workflow_path" ]]; then
+linux_workflow_path="${4:-$repo_root/.github/workflows/linux-ci.yml}"
+if [[ $# -gt 4 || ! -f "$workflow_path" || ! -f "$windows_workflow_path" || ! -f "$linux_workflow_path" || ! -f "$linux_desktop_workflow_path" ]]; then
     printf 'QuotaBar CI workflow not found (or too many arguments): %s\n' "$workflow_path" >&2
     exit 1
 fi
 
 # Parse YAML rather than grepping comments or retired OpenUsage paths. Ruby and
 # its bundled YAML parser are present on the supported macOS CI runner.
-ruby - "$workflow_path" "$windows_workflow_path" "$linux_desktop_workflow_path" <<'RUBY'
+ruby - "$workflow_path" "$windows_workflow_path" "$linux_desktop_workflow_path" "$linux_workflow_path" <<'RUBY'
 require "yaml"
 
 path = ARGV.fetch(0)
@@ -198,6 +199,42 @@ require_contract(download && download["with"] == {
   require_contract(windows_events.dig(event, "branches")&.include?("main"), "Windows #{event} must check main")
   %w[paths paths-ignore].each do |filter|
     require_contract(!windows_events.fetch(event).key?(filter), "Windows #{event} must classify the complete diff")
+  end
+end
+
+linux_workflow = YAML.load_file(ARGV.fetch(3))
+linux_events = linux_workflow["on"] || linux_workflow[true]
+require_contract(linux_events.key?("workflow_dispatch"), "Linux CI must support manual dispatch")
+linux_route = linux_workflow.dig("jobs", "route")
+linux_job = linux_workflow.dig("jobs", "check")
+require_contract(linux_route.dig("outputs", "linux") == "${{ steps.changes.outputs.linux }}",
+                 "Linux route job must classify Linux changes")
+require_contract(linux_route["steps"].any? { |step| step.is_a?(Hash) && step["run"].to_s.include?('bash script/ci_needs_linux.sh "$base"') },
+                 "Linux route job must run the Linux change classifier")
+route_checkout = linux_route["steps"].find { |step| step["uses"].to_s.start_with?("actions/checkout@") }
+require_contract(route_checkout && route_checkout.dig("with", "fetch-depth") == 2 &&
+                 route_checkout.dig("with", "persist-credentials") == false,
+                 "Linux route checkout must fetch the PR base and disable credential persistence")
+linux_condition = "${{ !cancelled() && (needs.route.result != 'success' || needs.route.outputs.linux != 'false') }}"
+require_contract(linux_job.is_a?(Hash) && linux_job["needs"] == "route" && linux_job["if"] == linux_condition &&
+                 linux_job["runs-on"] == "ubuntu-24.04" && linux_job["timeout-minutes"] == 30,
+                 "Linux CLI job must run on ubuntu-24.04 with change routing and a time bound")
+linux_steps = linux_job["steps"]
+linux_checkout = linux_steps.find { |step| step["uses"].to_s.start_with?("actions/checkout@") }
+require_contract(linux_checkout && linux_checkout.dig("with", "persist-credentials") == false,
+                 "Linux checkout must disable credential persistence")
+linux_runs = linux_steps.map { |step| step["run"].to_s }
+require_contract(linux_runs.any? { |run| run.include?("libdbus-1-dev") && run.include?("cmake") },
+                 "Linux CLI job must install the native build dependencies")
+cli_test = linux_steps.find { |step| step["run"].to_s.strip == "cargo test --locked --release -p quotabar-core -p quotabar-cli" }
+require_contract(cli_test && cli_test["working-directory"] == "windows",
+                 "Linux CLI job must run the same native CLI and provider runtime tests as Windows CI in windows")
+require_contract(linux_runs.any? { |run| run.strip == "cargo test --locked --release --workspace --manifest-path Rust/Cargo.toml" },
+                 "Linux CLI job must run the full Rust workspace suite")
+%w[push pull_request].each do |event|
+  require_contract(linux_events.dig(event, "branches")&.include?("main"), "Linux #{event} must check main")
+  %w[paths paths-ignore].each do |filter|
+    require_contract(!linux_events.fetch(event).key?(filter), "Linux #{event} must classify the complete diff")
   end
 end
 puts "QuotaBar CI routing and test-suite contracts passed"

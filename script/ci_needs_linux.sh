@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Selects the Linux CLI/provider-runtime CI leg. It builds the portable Rust crates
+# (windows/crates/quotabar-core and quotabar-cli) plus the shared engine they link,
+# so changes to any of those, to the workspace manifests, or to this workflow run it.
+set -euo pipefail
+
+if [[ -n "${1-}" ]] && git diff --quiet --no-ext-diff --no-renames "$1" HEAD -- \
+    windows/crates \
+    windows/Cargo.toml \
+    windows/Cargo.lock \
+    windows/plugins \
+    Rust/quotabar-engine \
+    Rust/quotabar-core \
+    Rust/Cargo.toml \
+    Rust/Cargo.lock \
+    Sources/QuotaBar/Resources/pricing_litellm_snapshot.json \
+    Sources/QuotaBar/Resources/pricing_models_dev_snapshot.json \
+    Sources/QuotaBar/Resources/pricing_supplement.json \
+    .github/workflows/linux-ci.yml \
+    script/ci_needs_linux.sh; then
+    printf 'false\n'
+else
+    # Run Linux checks if the base is unavailable or Git cannot compare the full diff.
+    printf 'true\n'
+fi
