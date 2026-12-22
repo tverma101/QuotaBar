@@ -85,6 +85,31 @@ end
 require_contract(job.dig("env", "QUOTABAR_VERIFY_PARALLEL") == "1",
                  "macOS CI must run independent Rust port stages in parallel")
 
+linux_desktop = YAML.load_file(File.join(File.dirname(ARGV.fetch(1)), "linux-desktop-ci.yml"))
+linux_desktop_events = linux_desktop["on"] || linux_desktop[true]
+%w[push pull_request].each do |event|
+  require_contract(linux_desktop_events.dig(event, "branches")&.include?("main"), "Linux desktop #{event} must check main")
+  %w[paths paths-ignore].each do |filter|
+    require_contract(!linux_desktop_events.fetch(event).key?(filter),
+                     "Linux desktop #{event} must classify the complete diff")
+  end
+end
+linux_desktop_job = linux_desktop.dig("jobs", "desktop")
+require_contract(linux_desktop.dig("permissions", "contents") == "read" && linux_desktop_job["permissions"].nil?,
+                 "Linux desktop CI must stay read-only")
+require_contract(linux_desktop_job["needs"] == "route" &&
+                 linux_desktop_job["if"] == "${{ !cancelled() && (needs.route.result != 'success' || needs.route.outputs.desktop != 'false') }}",
+                 "Linux desktop job must run unless routing explicitly selects false")
+linux_desktop["jobs"].each do |name, linux_job|
+  checkout = linux_job["steps"].find { |step| step["uses"].to_s.start_with?("actions/checkout@") }
+  require_contract(checkout && checkout.dig("with", "persist-credentials") == false,
+                   "Linux desktop #{name} checkout must disable credential persistence")
+end
+linux_desktop_runs = linux_desktop_job["steps"].map { |step| step["run"].to_s.strip }
+require_contract(linux_desktop_runs.include?("cargo test --locked --release -p quotabar") &&
+                 linux_desktop_runs.any? { |run| run.end_with?("windows/scripts/linux-tray-smoke.py") },
+                 "Linux desktop job must run the native app tests and the tray smoke test")
+
 windows_workflow = YAML.load_file(ARGV.fetch(1))
 windows_events = windows_workflow["on"] || windows_workflow[true]
 require_contract(windows_events.dig("push", "tags")&.include?("v*"), "Windows CI must run on release tag pushes")
