@@ -2,7 +2,7 @@ import XCTest
 @testable import QuotaBar
 
 /// Covers the Total Spend card's aggregation and metric projection: which providers contribute,
-/// how slices rank per metric, Cost/MTok math, and when the combined number counts as estimated.
+/// how slices rank per metric, how both metrics pair up, and when the combined number counts as estimated.
 final class TotalSpendAggregatorTests: XCTestCase {
     private let claude = Provider(id: "claude", displayName: "Claude", icon: .providerMark("claude"))
     private let codex = Provider(id: "codex", displayName: "Codex", icon: .providerMark("codex"))
@@ -76,7 +76,7 @@ final class TotalSpendAggregatorTests: XCTestCase {
         XCTAssertEqual(total.slices.map(\.provider.id), ["claude"])
     }
 
-    func testTokensOnlyLineContributesTokensButNotSpendOrCostPerMtok() {
+    func testTokensOnlyLineContributesTokensButNotSpend() {
         let tokensOnly = spendLine("Today", dollars: nil, tokens: 500_000)
         let snapshots = ["claude": snapshot(claude, lines: [tokensOnly])]
 
@@ -87,14 +87,13 @@ final class TotalSpendAggregatorTests: XCTestCase {
         XCTAssertEqual(total.slices.first?.amountUSD, 0)
 
         XCTAssertTrue(total.projection(for: .cost).isEmpty)
-        XCTAssertTrue(total.projection(for: .costPerMtok).isEmpty)
 
         let tokens = total.projection(for: .tokens)
         XCTAssertEqual(tokens.slices.map(\.provider.id), ["claude"])
         XCTAssertEqual(tokens.centerValue, 500_000, accuracy: 0.0001)
     }
 
-    func testDollarsOnlyLineContributesSpendButNotCostPerMtok() {
+    func testDollarsOnlyLineContributesSpendButNotTokens() {
         let dollarsOnly = spendLine("Today", dollars: 4.00, tokens: nil)
         let snapshots = ["claude": snapshot(claude, lines: [dollarsOnly])]
 
@@ -102,7 +101,6 @@ final class TotalSpendAggregatorTests: XCTestCase {
 
         XCTAssertEqual(total.projection(for: .cost).centerValue, 4.00, accuracy: 0.0001)
         XCTAssertTrue(total.projection(for: .tokens).isEmpty)
-        XCTAssertTrue(total.projection(for: .costPerMtok).isEmpty)
     }
 
     func testTotalIsEstimatedWhenAnySliceIsEstimated() {
@@ -115,40 +113,7 @@ final class TotalSpendAggregatorTests: XCTestCase {
 
         XCTAssertTrue(total.isEstimated)
         XCTAssertTrue(total.projection(for: .cost).isEstimated)
-        XCTAssertTrue(total.projection(for: .costPerMtok).isEstimated)
         XCTAssertFalse(total.projection(for: .tokens).isEstimated)
-    }
-
-    func testCostPerMtokRanksByRateAndBlendsTotals() {
-        // Claude: $10 / 1M tokens = $10/MTok
-        // Cursor: $30 / 1M tokens = $30/MTok — ranks first by rate
-        let snapshots = [
-            "claude": snapshot(claude, lines: [spendLine("Today", dollars: 10, tokens: 1_000_000)]),
-            "cursor": snapshot(cursor, lines: [spendLine("Today", dollars: 30, tokens: 1_000_000)])
-        ]
-
-        let total = TotalSpendAggregator.total(for: .today, providers: [claude, cursor], snapshots: snapshots)
-        let rates = total.projection(for: .costPerMtok)
-
-        XCTAssertEqual(rates.slices.map(\.provider.id), ["cursor", "claude"])
-        XCTAssertEqual(rates.slices[0].displayAmount, 30, accuracy: 0.0001)
-        XCTAssertEqual(rates.slices[1].displayAmount, 10, accuracy: 0.0001)
-        // Blended center: ($40 / 2M) * 1e6 = $20/MTok
-        XCTAssertEqual(rates.centerValue, 20, accuracy: 0.0001)
-    }
-
-    func testCostPerMtokExcludesIncompleteProvidersFromBlend() {
-        let snapshots = [
-            "claude": snapshot(claude, lines: [spendLine("Today", dollars: 10, tokens: 1_000_000)]),
-            "codex": snapshot(codex, lines: [spendLine("Today", dollars: nil, tokens: 9_000_000)]),
-            "cursor": snapshot(cursor, lines: [spendLine("Today", dollars: 5, tokens: nil)])
-        ]
-
-        let total = TotalSpendAggregator.total(for: .today, providers: [claude, codex, cursor], snapshots: snapshots)
-        let rates = total.projection(for: .costPerMtok)
-
-        XCTAssertEqual(rates.slices.map(\.provider.id), ["claude"])
-        XCTAssertEqual(rates.centerValue, 10, accuracy: 0.0001)
     }
 
     func testMixedPricedAndUnpricedUsageShowsPricedSubtotalAndMarksPartial() {
@@ -169,17 +134,12 @@ final class TotalSpendAggregatorTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(cost.slices.first { $0.provider.id == "claude" }).displayAmountIsLowerBound)
         XCTAssertFalse(cost.hasActiveSessionData, "unknown models do not imply an active session")
 
-        let rate = total.projection(for: .costPerMtok)
-        XCTAssertEqual(rate.centerValue, 2_000, accuracy: 0.0001)
-        XCTAssertEqual(rate.slices.map(\.provider.id), ["codex"])
-        XCTAssertTrue(rate.hasIncompleteCost)
-
         let tokens = total.projection(for: .tokens)
         XCTAssertEqual(tokens.centerValue, 2_000, accuracy: 0.0001)
         XCTAssertFalse(tokens.hasIncompleteCost)
     }
 
-    func testActiveSessionIsPartialAndExcludedFromCostPerMtok() throws {
+    func testActiveSessionIsPartial() throws {
         let opencode = Provider(id: "opencode", displayName: "OpenCode", icon: .providerMark("opencode"))
         let snapshots = [
             "opencode": snapshot(opencode, lines: [spendLine(
@@ -196,10 +156,6 @@ final class TotalSpendAggregatorTests: XCTestCase {
         XCTAssertTrue(total.projection(for: .cost).centerValueIsLowerBound)
         XCTAssertTrue(total.projection(for: .cost).slices.first?.displayAmountIsLowerBound == true)
 
-        let rate = total.projection(for: .costPerMtok)
-        XCTAssertTrue(rate.slices.isEmpty)
-        XCTAssertTrue(rate.hasPartialData)
-
         let tokens = total.projection(for: .tokens)
         XCTAssertEqual(tokens.centerValue, 500, accuracy: 0.0001)
         XCTAssertTrue(tokens.hasPartialData)
@@ -209,7 +165,7 @@ final class TotalSpendAggregatorTests: XCTestCase {
         XCTAssertFalse(tokens.hasIncompleteCost)
     }
 
-    func testSaturatedTokenTotalsAreLowerBoundsAndExcludedFromCostPerMtok() {
+    func testSaturatedTokenTotalsAreLowerBounds() {
         let snapshots = [
             "claude": snapshot(claude, lines: [spendLine(
                 "Today", dollars: 2, tokens: Double(Int.max), tokenCountSaturated: true
@@ -220,12 +176,6 @@ final class TotalSpendAggregatorTests: XCTestCase {
         let cost = total.projection(for: .cost)
         XCTAssertEqual(cost.centerValue, 2, accuracy: 0.0001)
         XCTAssertEqual(cost.slices.map(\.provider.id), ["claude"])
-
-        let rate = total.projection(for: .costPerMtok)
-        XCTAssertTrue(rate.slices.isEmpty)
-        XCTAssertTrue(rate.hasIncompleteCost)
-        XCTAssertFalse(rate.hasActiveSessionData)
-        XCTAssertTrue(rate.hasSaturatedTokenData)
 
         let tokens = total.projection(for: .tokens)
         XCTAssertTrue(tokens.centerValueIsLowerBound)
@@ -261,7 +211,7 @@ final class TotalSpendAggregatorTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(projection.slices.first { $0.provider.id == "claude" }).displayAmountIsLowerBound)
     }
 
-    func testSourceMarkedDollarSubtotalStaysLowerBoundAndIsExcludedFromCostRate() throws {
+    func testSourceMarkedDollarSubtotalStaysLowerBound() throws {
         let line = MetricLine.values(label: "Last 30 Days", values: [
             MetricValue(number: 1e308, kind: .dollars, isLowerBound: true),
             MetricValue(number: 1_000, kind: .count, label: "tokens")
@@ -277,10 +227,6 @@ final class TotalSpendAggregatorTests: XCTestCase {
         XCTAssertTrue(cost.hasIncompleteCost)
         XCTAssertTrue(cost.centerValueIsLowerBound)
         XCTAssertTrue(try XCTUnwrap(cost.slices.first).displayAmountIsLowerBound)
-
-        let rate = total.projection(for: .costPerMtok)
-        XCTAssertTrue(rate.slices.isEmpty)
-        XCTAssertTrue(rate.hasIncompleteCost)
     }
 
     func testFiniteTokenSumsThatOverflowRemainFiniteLowerBounds() {
@@ -299,35 +245,6 @@ final class TotalSpendAggregatorTests: XCTestCase {
         XCTAssertEqual(projection.centerValue, Double.greatestFiniteMagnitude)
         XCTAssertTrue(projection.centerValueIsLowerBound)
         XCTAssertTrue(projection.hasPartialData)
-    }
-
-    func testCostPerMtokBlendsVeryLargeFiniteTokenCountsWithoutOverflow() {
-        let largeTokenCount = Double.greatestFiniteMagnitude
-        let snapshots = [
-            "claude": snapshot(claude, lines: [spendLine(
-                "Today", dollars: 1e308, tokens: largeTokenCount
-            )]),
-            "cursor": snapshot(cursor, lines: [spendLine(
-                "Today", dollars: 1e308, tokens: largeTokenCount
-            )])
-        ]
-        let total = TotalSpendAggregator.total(for: .today, providers: [claude, cursor], snapshots: snapshots)
-        let rates = total.projection(for: .costPerMtok)
-
-        XCTAssertTrue(rates.centerValue.isFinite)
-        XCTAssertEqual(rates.centerValue, (1e308 / largeTokenCount) * 1_000_000, accuracy: 0.0001)
-        XCTAssertEqual(rates.slices.count, 2)
-    }
-
-    func testVerifiedZeroCostUsageContributesTokensToBlendedCostRate() {
-        let snapshots = [
-            "claude": snapshot(claude, lines: [spendLine("Today", dollars: 10, tokens: 1_000_000)]),
-            "cursor": snapshot(cursor, lines: [spendLine("Today", dollars: 0, tokens: 1_000_000)])
-        ]
-        let total = TotalSpendAggregator.total(for: .today, providers: [claude, cursor], snapshots: snapshots)
-
-        XCTAssertEqual(total.projection(for: .costPerMtok).centerValue, 5, accuracy: 0.0001)
-        XCTAssertEqual(Set(total.projection(for: .costPerMtok).slices.map(\.provider.id)), Set(["claude", "cursor"]))
     }
 
     func testTokensProjectionRanksByTokenCount() {
@@ -371,13 +288,6 @@ final class TotalSpendAggregatorTests: XCTestCase {
         let familyCost = try XCTUnwrap(groupedCost.slices.first { $0.id == "codex" })
         XCTAssertEqual(familyCost.displayAmount, 14, accuracy: 0.0001)
         XCTAssertEqual(groupedCost.centerValue, total.projection(for: .cost).centerValue)
-
-        let standardRate = total.projection(for: .costPerMtok)
-        let groupedRate = total.dashboardProjection(for: .costPerMtok)
-        let familyRate = try XCTUnwrap(groupedRate.slices.first { $0.id == "codex" })
-        XCTAssertEqual(familyRate.displayAmount, 0.028, accuracy: 0.0001)
-        XCTAssertEqual(groupedRate.centerValue, standardRate.centerValue)
-        XCTAssertEqual(groupedRate.centerValue, (24 / 700_000_000) * 1_000_000, accuracy: 0.0001)
     }
 
     func testDashboardProjectionCostKeepsLowerBoundFromUnpricedSibling() throws {
@@ -404,36 +314,61 @@ final class TotalSpendAggregatorTests: XCTestCase {
         XCTAssertEqual(Set(groupedCost.accountsByFamily["codex"]?.map(\.id) ?? []), Set(["codex", "codex@work"]))
     }
 
-    func testDashboardProjectionRateOmitsIneligibleChildrenButKeepsProjectionFlags() throws {
-        let codexWork = Provider(id: "codex@work", displayName: "Codex — Work", icon: .providerMark("codex"))
-        let codexThird = Provider(id: "codex@third", displayName: "Codex — Third", icon: .providerMark("codex"))
-        let providers = [codex, codexWork, codexThird, cursor]
+    func testPairKeepsProvidersThatOnlyHaveTheOtherMetric() {
         let snapshots = [
-            "codex": snapshot(codex, lines: [spendLine("Today", dollars: 2, tokens: 100_000_000)]),
-            "codex@work": snapshot(codexWork, lines: [spendLine(
-                "Today", dollars: 12, tokens: 300_000_000, unknownModels: ["unknown-model"]
-            )]),
-            "codex@third": snapshot(codexThird, lines: [spendLine("Today", dollars: 0, tokens: 100_000_000)]),
-            "cursor": snapshot(cursor, lines: [spendLine("Today", dollars: 10, tokens: 200_000_000)])
+            "claude": snapshot(claude, lines: [spendLine("Today", dollars: 5, tokens: 100)]),
+            "codex": snapshot(codex, lines: [spendLine("Today", dollars: nil, tokens: 900)]),
+            "cursor": snapshot(cursor, lines: [spendLine("Today", dollars: 7, tokens: nil)])
         ]
-        let total = TotalSpendAggregator.total(for: .today, providers: providers, snapshots: snapshots)
+        let total = TotalSpendAggregator.total(for: .today, providers: [claude, codex, cursor], snapshots: snapshots)
 
-        let standardRate = total.projection(for: .costPerMtok)
-        let groupedRate = total.dashboardProjection(for: .costPerMtok)
+        let tokens = total.pair(focusing: .tokens)
+        XCTAssertEqual(tokens.rows.map(\.id), ["codex", "claude", "cursor"])
+        XCTAssertNil(tokens.rows[0].companion, "missing dollars are absent, not zero")
+        XCTAssertNil(tokens.rows[2].focused)
+        XCTAssertEqual(tokens.rows.compactMap(\.companion?.displayAmount).reduce(0, +), tokens.companion.centerValue)
 
-        XCTAssertEqual(Set(groupedRate.accountsByFamily["codex"]?.map(\.id) ?? []), Set(["codex", "codex@third"]))
-        let familyRate = try XCTUnwrap(groupedRate.slices.first { $0.id == "codex" })
-        XCTAssertEqual(familyRate.displayAmount, 0.01, accuracy: 0.0001)
-        XCTAssertEqual(groupedRate.centerValue, standardRate.centerValue)
-        XCTAssertEqual(groupedRate.hasIncompleteCost, standardRate.hasIncompleteCost)
-        XCTAssertTrue(groupedRate.hasIncompleteCost)
+        let cost = total.pair(focusing: .cost)
+        XCTAssertEqual(cost.rows.map(\.id), ["cursor", "claude", "codex"])
+        XCTAssertEqual(cost.focused, tokens.companion)
+        XCTAssertEqual(cost.companion, tokens.focused)
+    }
+
+    func testPairWithOnlyOneMetricIsNotEmpty() {
+        let snapshots = ["claude": snapshot(claude, lines: [spendLine("Today", dollars: nil, tokens: 500)])]
+        let total = TotalSpendAggregator.total(for: .today, providers: [claude], snapshots: snapshots)
+
+        XCTAssertFalse(total.pair(focusing: .cost).isEmpty, "the figures must stay up so focus can swap back")
+        XCTAssertTrue(TotalSpendAggregator.total(for: .today, providers: [claude], snapshots: [:])
+            .pair(focusing: .cost).isEmpty)
+    }
+
+    func testPairGroupsAFamilyTheSameWayUnderBothMetrics() throws {
+        let work = Provider(id: "codex@work", displayName: "Codex — Work", icon: .providerMark("codex"))
+        let snapshots = [
+            "codex": snapshot(codex, lines: [spendLine("Today", dollars: 2, tokens: 100)]),
+            "codex@work": snapshot(work, lines: [spendLine("Today", dollars: nil, tokens: 300)])
+        ]
+        let total = TotalSpendAggregator.total(for: .today, providers: [codex, work], snapshots: snapshots)
+
+        for metric in TotalSpendMetric.allCases {
+            let pair = total.pair(focusing: metric)
+            XCTAssertEqual(pair.rows.map(\.id), ["codex"])
+            XCTAssertNotNil(pair.rows.first?.focused)
+            XCTAssertNotNil(pair.rows.first?.companion)
+            XCTAssertEqual(Set(try XCTUnwrap(pair.accounts(in: "codex")).map(\.id)), ["codex", "codex@work"])
+        }
+    }
+
+    func testRetiredCostPerMtokSelectionIsNotAMetric() {
+        XCTAssertNil(TotalSpendMetric(rawValue: "costPerMtok"), "the card falls back to API Cost")
+        XCTAssertEqual(TotalSpendMetric(rawValue: "apiSpend"), .cost)
     }
 
     func testEmptyProjectionWhenNothingQualifies() {
         let total = TotalSpendAggregator.total(for: .today, providers: [claude], snapshots: [:])
         XCTAssertTrue(total.isEmpty)
         XCTAssertTrue(total.projection(for: .cost).isEmpty)
-        XCTAssertTrue(total.projection(for: .costPerMtok).isEmpty)
         XCTAssertTrue(total.projection(for: .tokens).isEmpty)
     }
 

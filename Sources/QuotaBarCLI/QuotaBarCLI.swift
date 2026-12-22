@@ -17,6 +17,16 @@ struct QuotaBarCLI {
                 FileHandle.standardOutput.write(data + Data([10]))
                 return
             }
+            if commandLine.first == "headless-panel" {
+                let arguments = Array(commandLine.dropFirst())
+                if arguments.isEmpty || ["help", "--help", "-h"].contains(arguments[0]) {
+                    print(await HeadlessPanelCommand.help)
+                    return
+                }
+                try await HeadlessPanelCommand.run(arguments, settingsDomain: AppBundleLocator.locate().bundleIdentifier)
+                // Views still hold timers and observers; nothing is left to save.
+                exit(0)
+            }
             if commandLine.first == "scan" {
                 try ScanCommand.parse(Array(commandLine.dropFirst())).run()
                 return
@@ -97,6 +107,7 @@ struct QuotaBarCLI {
            quotabar accounts --help
            quotabar scan --help
            quotabar customize --help
+           quotabar headless-panel --help
 
     Read limits through QuotaBar's shared five-minute cache. Usage is printed as JSON.
     Errors go to standard error.

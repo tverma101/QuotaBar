@@ -27,7 +27,7 @@ struct HistoryTimelineChartModel {
     let segments: [HistoryTimelineChartSegment]
 
     static func make(timeline: HistoryTokenTimeline, order: [String], palette: [String: Color],
-                     metric: HistoryTimelineMetric, calendar: Calendar) -> HistoryTimelineChartModel {
+                     metric: TotalSpendMetric, calendar: Calendar) -> HistoryTimelineChartModel {
         guard let first = timeline.buckets.first, let last = timeline.buckets.last else {
             // The timeline always seeds at least today's bucket; keep the empty case defined anyway.
             let day = timeline.total.date
@@ -84,10 +84,12 @@ struct HistoryTimelineChartModel {
 /// the chart model built from them.
 struct HistoryTimelineDerived {
     let timeline: HistoryTokenTimeline
-    let rangeProjection: TotalSpendProjection
+    let rangePair: TotalSpendPair
     let palette: [String: Color]
     let order: [String]
     let chartModel: HistoryTimelineChartModel
+
+    var rangeProjection: TotalSpendProjection { rangePair.focused }
 }
 
 /// Reuses the folded timeline (and per-metric projection/chart) while its inputs stay the same, so
@@ -113,24 +115,24 @@ final class HistoryTimelineDerivedCache {
     }
 
     func derived(series: [HistoryTokenSeries], through: Date, range: HistoryTimelineRange,
-                 metric: HistoryTimelineMetric, calendar: Calendar) -> HistoryTimelineDerived {
+                 metric: TotalSpendMetric, calendar: Calendar) -> HistoryTimelineDerived {
         let resolved = resolveTimeline(series: series, through: through, range: range, calendar: calendar)
         let entryKey = MetricEntryKey(range: range, metric: metric)
         if let entry = metricEntries[entryKey], entry.timelineKey == resolved.key {
-            return HistoryTimelineDerived(timeline: resolved.timeline, rangeProjection: entry.rangeProjection,
+            return HistoryTimelineDerived(timeline: resolved.timeline, rangePair: entry.rangePair,
                                           palette: entry.palette, order: entry.order, chartModel: entry.chartModel)
         }
         derivedCount += 1
-        let rangeProjection = resolved.timeline.projection(metric: metric)
-        let order = rangeProjection.slices.map(\.id)
-        // One palette over the range's ranked providers, shared by the chart and the hero's bar
-        // and legend so a provider's color is identical everywhere in the card.
-        let palette = TotalSpendPalette.palette(for: order)
+        let rangePair = resolved.timeline.pair(focusing: metric)
+        let order = rangePair.focused.slices.map(\.id)
+        // One palette for the chart and the hero's bar and legend, so a provider's color is identical
+        // everywhere in the card. Sorted, not ranked, so swapping focus doesn't reassign colors.
+        let palette = TotalSpendPalette.palette(for: rangePair.rows.map(\.id).sorted())
         let chartModel = HistoryTimelineChartModel.make(timeline: resolved.timeline, order: order,
                                                         palette: palette, metric: metric, calendar: calendar)
-        metricEntries[entryKey] = MetricEntry(timelineKey: resolved.key, rangeProjection: rangeProjection,
+        metricEntries[entryKey] = MetricEntry(timelineKey: resolved.key, rangePair: rangePair,
                                             palette: palette, order: order, chartModel: chartModel)
-        return HistoryTimelineDerived(timeline: resolved.timeline, rangeProjection: rangeProjection,
+        return HistoryTimelineDerived(timeline: resolved.timeline, rangePair: rangePair,
                                       palette: palette, order: order, chartModel: chartModel)
     }
 
@@ -163,12 +165,12 @@ final class HistoryTimelineDerivedCache {
 
     private struct MetricEntryKey: Hashable {
         let range: HistoryTimelineRange
-        let metric: HistoryTimelineMetric
+        let metric: TotalSpendMetric
     }
 
     private struct MetricEntry {
         let timelineKey: TimelineKey
-        let rangeProjection: TotalSpendProjection
+        let rangePair: TotalSpendPair
         let palette: [String: Color]
         let order: [String]
         let chartModel: HistoryTimelineChartModel

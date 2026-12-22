@@ -181,7 +181,7 @@ final class GenerationSpeedTests: XCTestCase {
         XCTAssertNil(scan.antigravity.week.rate)
     }
 
-    func testSpeedDetailsCalculateTrendPercentilesAndPreviousPeriod() throws {
+    func testSpeedDetailsCalculateMedianCurveAndPreviousPeriod() throws {
         let today = Int64(calendar.startOfDay(for: now).timeIntervalSince1970 * 1000)
         let pastPoints = (1...3).map {
             GenerationSpeedReading.Point(finishedMs: today - Int64($0) * 1_000, durationMs: 1_000, outputTokens: 20, model: 0)
@@ -197,14 +197,12 @@ final class GenerationSpeedTests: XCTestCase {
             points: pastPoints + recentPoints, pointModels: ["model"]
         )
         let analytics = GenerationSpeedAnalytics(reading: reading, period: .today, now: now, calendar: calendar)
-        let distribution = try XCTUnwrap(analytics.distribution)
-        XCTAssertEqual(distribution.median, 60)
-        XCTAssertEqual(distribution.p90, 92, accuracy: 0.001)
-        XCTAssertEqual(analytics.models.first?.distribution?.median, 60)
+        XCTAssertEqual(analytics.medianRate, 60)
+        XCTAssertEqual(analytics.models.first?.medianRate, 60)
         XCTAssertEqual(analytics.models.first?.change, 2)
         XCTAssertEqual(analytics.previousRate, 20)
         XCTAssertEqual(analytics.change, 2)
-        XCTAssertEqual(analytics.trend.filter { $0.rate != nil }.map(\.rate), [60])
+        XCTAssertEqual(analytics.curve.samples.first?.speed, 60)
     }
 
     func testModelComparisonsDoNotUseOtherModelsInTheProvider() throws {
