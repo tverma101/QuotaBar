@@ -1076,7 +1076,7 @@ export async function saveShowTotalSpend(value: boolean): Promise<void> {
 
 export async function loadTotalSpendMetric(): Promise<string> {
   const stored = await store.get<unknown>(TOTAL_SPEND_METRIC_KEY);
-  if (stored === "apiSpend" || stored === "costPerMtok" || stored === "tokens") {
+  if (stored === "apiSpend" || stored === "tokens") {
     return stored;
   }
   return DEFAULT_TOTAL_SPEND_METRIC;

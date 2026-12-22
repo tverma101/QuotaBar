@@ -1,4 +1,5 @@
-import { render, screen } from "@testing-library/react"
+import { render, screen, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
 import type { UsageDailyRow } from "@/lib/usage-daily"
 
@@ -8,7 +9,8 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async () => retainedRows),
 }))
 
-vi.mock("@/lib/settings", () => ({
+vi.mock("@/lib/settings", async (original) => ({
+  ...(await original<typeof import("@/lib/settings")>()),
   loadPersistUsageHistory: vi.fn(async () => true),
 }))
 
@@ -46,5 +48,25 @@ describe("UsageHistoryView cost copy", () => {
       await screen.findByText("Includes recorded provider billing where available; other totals are estimates from local logs."),
     ).toBeInTheDocument()
     expect(screen.queryByText("Estimated from local logs, not provider billing.")).toBeNull()
+  })
+})
+
+describe("UsageHistoryView accounts", () => {
+  it("shares one card between Codex accounts and opens each account's total", async () => {
+    const user = userEvent.setup()
+    retainedRows.splice(0, retainedRows.length,
+      { ...row("codex_logs", 2), instanceId: "codex", displayName: "Codex — Home" },
+      { ...row("codex_logs", 3), instanceId: "codex:work", displayName: "Codex — Work" },
+      row("cursor_transcripts", 1),
+    )
+    render(<UsageHistoryView nowMs={nowMs} onOpenSettings={() => {}} />)
+    const card = await screen.findByRole("button", { name: /2 accounts/ })
+    expect(within(card).getByText("$5.00")).toBeInTheDocument()
+    expect(card).toHaveTextContent("800 tokens")
+    expect(screen.queryByText("Codex — Work")).toBeNull()
+
+    await user.click(card)
+    expect(screen.getByText("Codex — Work").closest("li")).toHaveTextContent("Codex — Work$3.00400 tokens")
+    expect(screen.getByText("Codex — Home").closest("li")).toHaveTextContent("Codex — Home$2.00400 tokens")
   })
 })
