@@ -189,6 +189,7 @@ mod tests {
             today_ms,
             yesterday_ms: today_ms - DAY,
             week_ms: today_ms - 6 * DAY,
+            history_ms: None,
         }
     }
 

@@ -72,6 +72,15 @@ final class WidgetDataStore {
     /// The user's widget order (already enablement-filtered) that drives the menu-bar value. Injected
     /// so the store reads `LayoutStore.visiblePlaced` without owning it; defaults to registry order.
     private let orderedDescriptors: @MainActor () -> [WidgetDescriptor]
+    /// Every placed metric in the user's widget order, including turned-off providers. Feeds the
+    /// rendered display map, which stays a superset of the enabled set because the group layer
+    /// (`LayoutStore.displayGroups`) decides which provider cards are actually shown.
+    private let placedDescriptors: @MainActor () -> [WidgetDescriptor]
+    /// Whether turned-off providers keep showing their last-known usage. Injected from
+    /// `LayoutStore` (the setting's owner); defaults to on. Display only — refresh gating always
+    /// goes through `isProviderEnabled`. Read by the published spend totals; the dashboard's card
+    /// grouping reads `LayoutStore.displayGroups` directly.
+    private let showsDisabledProviderUsage: @MainActor () -> Bool
     /// Provider IDs the user hid from the menu-bar strip ("Show in menu bar" off). A closed-panel
     /// strip pass has nothing to paint for them, so refreshing their live meters every tick is pure
     /// waste — injected from `LayoutStore` like `orderedDescriptors`; empty in tests that don't care.
@@ -258,10 +267,11 @@ final class WidgetDataStore {
     /// providers that rendered a snapshot or are mid-refresh; `isRefreshing` is also patched at the
     /// `refreshingProviderIDs` mutation sites between rebuilds.
     var providerHeaderInfo: [String: ProviderHeaderInfo] = [:]
-    /// `data(for:)` resolved once per rebuild for every enabled ordered descriptor whose provider
-    /// has a rendered snapshot. `data(for:)` stays the resolver; views read this map instead of
-    /// re-resolving every row per render. A missing key means no snapshot backs the descriptor —
-    /// call `data(for:)` for the deterministic no-data value.
+    /// `data(for:)` resolved once per rebuild for every placed descriptor whose provider has a
+    /// rendered snapshot, turned-off providers included (the group layer decides what is shown).
+    /// `data(for:)` stays the resolver; views read this map instead of re-resolving every row per
+    /// render. A missing key means no snapshot backs the descriptor — call `data(for:)` for the
+    /// deterministic no-data value.
     var widgetDataByDescriptorID: [String: WidgetData] = [:]
     /// `TotalSpendAggregator.total` for every period, computed once per rebuild over the
     /// spend-capable provider set (registry order) with dormant providers folded from retained
@@ -451,6 +461,13 @@ final class WidgetDataStore {
         spendPeriods = SpendPeriodSettings()
     }
 
+    /// Rebuild the published derived state after a display-visibility preference changed. The
+    /// preference itself lives on `LayoutStore`; `AppContainer` wires its change callback here so
+    /// cached spend totals never describe the previous setting.
+    func usageVisibilityDidChange() {
+        rebuildDerivedViewState(now: now())
+    }
+
     func unloadProviderCachesForMemoryPressure() async {
         // The combined Claude dashboard snapshot is recomputable from the live snapshots.
         claudeCombinedHistoryCache = nil
@@ -469,6 +486,8 @@ final class WidgetDataStore {
         defaults: UserDefaults = .standard,
         isProviderEnabled: @escaping @MainActor (String) -> Bool = { _ in true },
         orderedDescriptors: (@MainActor () -> [WidgetDescriptor])? = nil,
+        placedDescriptors: (@MainActor () -> [WidgetDescriptor])? = nil,
+        showsDisabledProviderUsage: (@MainActor () -> Bool)? = nil,
         pinnedMetricIDs: (@MainActor () -> Set<String>)? = nil,
         hiddenMenuBarProviderIDs: (@MainActor () -> Set<String>)? = nil,
         now: @escaping () -> Date = Date.init,
@@ -491,6 +510,9 @@ final class WidgetDataStore {
         self.defaults = defaults
         self.isProviderEnabled = isProviderEnabled
         self.orderedDescriptors = orderedDescriptors ?? { registry.descriptors }
+        self.placedDescriptors = placedDescriptors ?? orderedDescriptors
+            ?? { registry.descriptors.filter { isProviderEnabled($0.providerID) } }
+        self.showsDisabledProviderUsage = showsDisabledProviderUsage ?? { true }
         self.pinnedMetricIDs = pinnedMetricIDs ?? { [] }
         self.hiddenMenuBarProviderIDs = hiddenMenuBarProviderIDs ?? { [] }
         self.now = now
@@ -890,7 +912,7 @@ final class WidgetDataStore {
                 let fetched = await self.foldBatch.fetchFoldSnapshots(
                     providers: staleProviders,
                     engineConfigs: engineConfigs,
-                    paced: ProviderRefreshContext.accountingCPUThrottleEnabled
+                    paced: ProviderRefreshContext.usesBackgroundAccountingBudget
                 ) { providerID, snapshot, identityKey in
                     guard !Task.isCancelled, outcomes[providerID] == nil else { return }
                     let (_, taskID, task) = startProviderRefresh(
@@ -1818,7 +1840,10 @@ final class WidgetDataStore {
         // A provider can refresh its live limits successfully while its optional local log/CSV scan
         // produces no result. Keep only the last-good normalized history in that case; the new plan,
         // limits, warnings, and timestamp still win. A non-nil empty history remains authoritative and
-        // clears the old rows, because it proves the scan completed and found no usage.
+        // clears the old rows, because it proves the scan completed and found no usage. The exception
+        // is a fold that carries `historyWarning`: its source was only partly readable, so the cache
+        // fences its lower/missing days against the retained history instead of letting the subset
+        // shrink the saved totals (see `ProviderSnapshotCache.retainingPriorDaysIfIncomplete`).
         // Full-scope refreshes replace the snapshot. Menu-bar, panel-meter, and fold-only scopes
         // merge their partial result even when forced: `force` bypasses cache/in-flight policy, while
         // the scope still controls which parts of this snapshot were actually recomputed.
@@ -2426,17 +2451,22 @@ final class WidgetDataStore {
         }
         if providerHeaderInfo != headers { providerHeaderInfo = headers }
 
+        // Display map: every placed metric that has a rendered snapshot, turned-off providers
+        // included. Visibility is decided by the group layer (`LayoutStore.displayGroups`), so the
+        // map must stay a superset in both setting states: consumers look rows up by descriptor id,
+        // and toggling Show Turned-Off Providers must not leave a dormant card reading "No data"
+        // until the next refresh. Extra dormant entries never leak into the menu bar or share cards.
         var resolved: [String: WidgetData] = [:]
-        for descriptor in orderedDescriptors()
-        where isProviderEnabled(descriptor.providerID) && snapshots[descriptor.providerID] != nil
-        {
+        for descriptor in placedDescriptors() where snapshots[descriptor.providerID] != nil {
             resolved[descriptor.id] = data(for: descriptor)
         }
         if widgetDataByDescriptorID != resolved { widgetDataByDescriptorID = resolved }
 
         let spendCapableIDs = Set(registry.descriptors.filter(\.isSpendTile).map(\.providerID))
-        let spendProviders = registry.providers.filter { spendCapableIDs.contains($0.id) }
-            + includedRetainedHistory.map(\.provider)
+        let spendProviders = registry.providers.filter {
+            spendCapableIDs.contains($0.id)
+                && (showsDisabledProviderUsage() || isProviderEnabled($0.id))
+        } + includedRetainedHistory.map(\.provider)
         let dormantHistories = dormantUsageHistories(for: spendProviders.map(\.id))
         var totals: [TotalSpendPeriod: TotalSpend] = [:]
         for period in TotalSpendPeriod.allCases {
@@ -2757,7 +2787,8 @@ final class WidgetDataStore {
             window: window.map { .init(now: $0.day, calendar: $0.calendar) },
             meterStyle: meterStyle,
             resetDisplayMode: resetDisplayMode,
-            alwaysShowPacing: alwaysShowPacing
+            alwaysShowPacing: alwaysShowPacing,
+            isProviderEnabled: isProviderEnabled(descriptor.providerID)
         )
         return projection.metrics.data(for: descriptor.id, key: key) {
             data(for: descriptor, from: snapshot)
@@ -2801,6 +2832,7 @@ final class WidgetDataStore {
         result.displayMode = meterStyle
         result.resetDisplayMode = resetDisplayMode
         result.alwaysShowPacing = alwaysShowPacing
+        result.allowsLiveActions = isProviderEnabled(descriptor.providerID)
         return result
     }
 
@@ -2811,6 +2843,10 @@ final class WidgetDataStore {
     ) -> MetricLine? {
         guard let snapshot else { return nil }
         guard let window = spendHistoryWindow(selection: selection, snapshot: snapshot) else {
+            // A turned-off provider's spend tiles are frozen at its last refresh, so they must
+            // never be presented as the current period. Total Spend already refuses them; the
+            // card has to as well, or "Today $12" can describe a day weeks ago.
+            guard isProviderEnabled(snapshot.providerID) else { return nil }
             return selection.legacyLineLabel.flatMap { snapshot.line(label: $0) }
         }
         guard let history = snapshot.usageHistory else { return nil }
@@ -2843,13 +2879,19 @@ final class WidgetDataStore {
         let calendar = Calendar.current
         let window = (day: calendar.startOfDay(for: now()), calendar: calendar)
         let stamp = snapshot.historyRefreshedAt ?? snapshot.refreshedAt
-        return selection.legacyLineLabel == nil || !window.calendar.isDate(stamp, inSameDayAs: window.day)
-            ? window : nil
+        // A turned-off provider never refreshes, so its saved history is always re-windowed; the
+        // same-day shortcut only trusts a stamp from a provider that could still update it.
+        if isProviderEnabled(snapshot.providerID),
+           selection.legacyLineLabel != nil,
+           window.calendar.isDate(stamp, inSameDayAs: window.day) {
+            return nil
+        }
+        return window
     }
 
     /// Saved history for unavailable and turned-off providers, keyed by provider ID.
     ///
-    /// Disabling a provider stops its refreshes and hides its card; it deliberately keeps the
+    /// Disabling a provider stops its refreshes and hides its menu bar metrics; it deliberately keeps the
     /// already-computed history on disk, because the same records should still count as usage that
     /// happened. The card re-windows that history for the selected period instead of trusting the
     /// frozen spend tiles, which still describe the day they were last computed.

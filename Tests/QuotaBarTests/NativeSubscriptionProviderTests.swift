@@ -204,7 +204,8 @@ final class NativeSubscriptionProviderTests: XCTestCase {
         let partial = await history.scan(now: now, pricing: TestPricing.bundled)
         XCTAssertEqual(partial?.series.daily.first?.totalTokens, 10)
         let caches = try FileManager.default.contentsOfDirectory(atPath: home.appendingPathComponent("completed-usage").path)
-        XCTAssertEqual(caches.count, 1)
+        XCTAssertEqual(caches.filter { $0.hasPrefix("muse-native-tails-") }.count, 1)
+        XCTAssertEqual(caches.filter { $0.hasPrefix(MuseLocalHistoryFoldCache.namespace + "-") }.count, 1)
 
         try handle.write(contentsOf: Data("}\n".utf8))
         let appended = await history.scan(now: now, pricing: TestPricing.bundled)
@@ -263,7 +264,10 @@ final class NativeSubscriptionProviderTests: XCTestCase {
         XCTAssertEqual(partial?.series.daily.first?.totalTokens, 10)
         let caches = try FileManager.default.contentsOfDirectory(
             atPath: tailDirectory.appendingPathComponent("completed-usage").path)
-        XCTAssertEqual(caches.count, 1, "the hot sub-threshold session earns a tail checkpoint")
+        XCTAssertEqual(caches.filter { $0.hasPrefix("muse-native-tails-") }.count, 1,
+                       "the hot sub-threshold session earns a tail checkpoint")
+        XCTAssertEqual(caches.filter { $0.hasPrefix(MuseLocalHistoryFoldCache.namespace + "-") }.count, 1,
+                       "the completed fold is persisted across workers")
 
         // Completing the partial line resumes from the checkpoint instead of re-reading the
         // whole 1.4 MiB prefix, and the row is counted once.
@@ -466,6 +470,52 @@ final class NativeSubscriptionProviderTests: XCTestCase {
     }
 
     @MainActor
+    func testFactoryCachesKeychainKeyAndRecoversOnRotation() throws {
+        func seal(token: String, key: Data) throws -> String {
+            let nonce = try AES.GCM.Nonce(data: Data(repeating: 3, count: 16))
+            let sealed = try AES.GCM.seal(
+                Data(#"{"access_token":"\#(token)"}"#.utf8),
+                using: SymmetricKey(data: key), nonce: nonce
+            )
+            return [Data(nonce), sealed.tag, sealed.ciphertext].map { $0.base64EncodedString() }.joined(separator: ":")
+        }
+        final class CountingKeychain: KeychainAccessing, @unchecked Sendable {
+            var value: String
+            var reads = 0
+            init(_ value: String) { self.value = value }
+            func readGenericPassword(service: String) throws -> String? {
+                reads += 1
+                return value
+            }
+            func writeGenericPassword(service: String, value: String) throws {}
+        }
+        let firstKey = Data(repeating: 1, count: 32)
+        let secondKey = Data(repeating: 2, count: 32)
+        let keychain = CountingKeychain(firstKey.base64EncodedString())
+        let cache = FactoryKeyCache()
+        let auth1 = FactoryAuthStore(
+            files: FakeFiles(["~/.factory/auth.v2.loginkeychain": try seal(token: "t1", key: firstKey)]),
+            keychain: keychain,
+            environment: FakeEnvironment(),
+            keyCache: cache
+        )
+        XCTAssertEqual(try auth1.login(allowInteraction: false).accessToken, "t1")
+        XCTAssertEqual(try auth1.login(allowInteraction: false).accessToken, "t1")
+        XCTAssertEqual(keychain.reads, 1)
+
+        // Rotated key invalidates the stale cached key and re-reads once.
+        keychain.value = secondKey.base64EncodedString()
+        let auth2 = FactoryAuthStore(
+            files: FakeFiles(["~/.factory/auth.v2.loginkeychain": try seal(token: "t2", key: secondKey)]),
+            keychain: keychain,
+            environment: FakeEnvironment(),
+            keyCache: cache
+        )
+        XCTAssertEqual(try auth2.login(allowInteraction: false).accessToken, "t2")
+        XCTAssertEqual(keychain.reads, 2)
+    }
+
+    @MainActor
     func testFactoryLegacyFallbackKeepsBothTokenAllowances() async throws {
         let http = RoutingHTTPClient { request in
             switch (request.method, request.url.path) {
@@ -546,20 +596,24 @@ final class NativeSubscriptionProviderTests: XCTestCase {
             hiddenInterval: .seconds(600), eventLatency: 0.02
         )
         watcher.setEnabled(true)
-        func waitForFolds(_ count: Int) async throws {
-            for _ in 0..<100 where folds < count { try await Task.sleep(for: .milliseconds(50)) }
+        func waitUntil(_ condition: @escaping () -> Bool, timeout: Duration = .seconds(5)) async throws {
+            let deadline = ContinuousClock.now + timeout
+            while !condition(), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
         }
-        try await waitForFolds(1)
+        try await waitUntil { folds == 1 }
         XCTAssertEqual(folds, 1, "enabling catches up once")
 
         for line in 0..<8 {
+            let handledBefore = watcher.observedChangeBatchCountForTesting
             try Data("\(line)\n".utf8).write(to: session)
-            try await Task.sleep(for: .milliseconds(100))
+            try await waitUntil { watcher.observedChangeBatchCountForTesting > handledBefore }
         }
         XCTAssertEqual(folds, 1, "writes behind a closed panel wait")
 
         visible = true
-        try await waitForFolds(2)
+        try await waitUntil { folds == 2 }
         XCTAssertEqual(folds, 2)
         watcher.setEnabled(false)
     }

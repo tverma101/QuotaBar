@@ -19,6 +19,24 @@ struct AppendOnlyFileModificationTimes: Codable, Equatable, Sendable {
 struct AppendOnlyFileStamp: Codable, Equatable, Sendable {
     var revision: AppendOnlyFileRevision
     var modificationTimes: AppendOnlyFileModificationTimes
+
+    var modificationDate: Date {
+        Self.date(seconds: modificationTimes.mtimeSeconds, nanoseconds: modificationTimes.mtimeNanoseconds)
+    }
+
+    var attributeModificationDate: Date {
+        Self.date(seconds: modificationTimes.ctimeSeconds, nanoseconds: modificationTimes.ctimeNanoseconds)
+    }
+
+    private static func date(seconds: Int64, nanoseconds: Int64) -> Date {
+        // Match Foundation's URLResourceValues conversion (reference-date seconds plus the
+        // fractional nanosecond part) so valid cached timestamps compare exactly without a
+        // resource-values fallback.
+        Date(
+            timeIntervalSinceReferenceDate:
+                TimeInterval(seconds - 978_307_200) + TimeInterval(nanoseconds) / 1_000_000_000
+        )
+    }
 }
 
 enum AppendOnlyFileProbe {
@@ -38,12 +56,28 @@ enum AppendOnlyFileProbe {
     static func stamp(at url: URL) -> AppendOnlyFileStamp? {
         // Follow symlinks in the kernel. Resolving each component in Foundation before asking for
         // the same file's inode and timestamps multiplied the cost of walking a large session tree.
-        var value = stat()
-        let found = url.withUnsafeFileSystemRepresentation { path in
-            guard let path else { return false }
-            return Darwin.fstatat(AT_FDCWD, path, &value, 0) == 0
+        url.withUnsafeFileSystemRepresentation { path -> AppendOnlyFileStamp? in
+            guard let path else { return nil }
+            return stamp(cPath: path)
         }
-        guard found, value.st_size >= 0 else { return nil }
+    }
+
+    /// Path-based variant for hot validation loops. Avoids allocating a `URL` when the caller
+    /// already has the discovered path string.
+    static func stamp(atPath path: String) -> AppendOnlyFileStamp? {
+        path.withCString { stamp(cPath: $0) }
+    }
+
+    private static func stamp(cPath path: UnsafePointer<CChar>) -> AppendOnlyFileStamp? {
+        var value = stat()
+        guard Darwin.fstatat(AT_FDCWD, path, &value, 0) == 0 else { return nil }
+        return stamp(from: value)
+    }
+
+    /// Converts an existing `stat` result without a second metadata syscall. Discovery paths
+    /// that already resolved symlinks can reuse one `lstat` for size, mtime, and ctime.
+    static func stamp(from value: stat) -> AppendOnlyFileStamp? {
+        guard value.st_size >= 0 else { return nil }
         return AppendOnlyFileStamp(
             revision: AppendOnlyFileRevision(
                 device: UInt64(value.st_dev),

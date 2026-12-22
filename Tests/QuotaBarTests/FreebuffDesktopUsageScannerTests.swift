@@ -112,6 +112,22 @@ final class FreebuffDesktopUsageScannerTests: XCTestCase {
                        "the readable rows still aggregate")
     }
 
+    func testMalformedMetricsJSONIsSkippedInsteadOfFailingTheFold() async throws {
+        // One receipt whose stored metrics JSON cannot be parsed (truncated or written by a
+        // different Desktop build) must not fail the whole history, like the unreadable rows
+        // above: the readable turns still aggregate and the bad row is counted and logged.
+        let sqlite = SQLite()
+        var corrupt = try row("turn:corrupt")
+        corrupt["metrics"] = #"{"usage":{"inputTokens":100,"#
+        sqlite.rows = [try row("turn:1"), corrupt, try row("turn:2")]
+        let scanner = FreebuffDesktopUsageScanner(sqlite: sqlite, databasePaths: { ["/fixture/not-a-real.db"] })
+
+        let result = try await scanner.scan(now: now)
+
+        XCTAssertEqual(result?.usage.series.daily.first?.totalTokens, 300,
+                       "the readable rows still aggregate past one malformed receipt")
+    }
+
     func testRowWithoutAnIdentifierIsSkippedInsteadOfFailingTheFold() async throws {
         let sqlite = SQLite()
         var broken = try row("turn:2")

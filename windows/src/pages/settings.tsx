@@ -1542,7 +1542,7 @@ export function SettingsPage({
                   className={cn(
                     "min-w-0 flex-auto truncate rounded-full px-[5px] py-[4px] text-[11.5px] tracking-[-0.01em] transition-colors",
                     selected
-                      ? "bg-segment-selected font-semibold text-foreground shadow-[0_1px_3px_rgba(0,0,0,0.18)]"
+                      ? "bg-segment-selected font-semibold text-foreground ring-1 ring-hairline shadow-[0_1px_3px_rgba(0,0,0,0.18)]"
                       : "font-medium text-muted-foreground hover:text-foreground",
                   )}
                   onClick={() => setModernTab(tab.id)}

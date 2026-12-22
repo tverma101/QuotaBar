@@ -20,7 +20,7 @@ final class PanelChromeReviewTests: XCTestCase {
         VStack(alignment: .leading, spacing: 12) {
             Text(title).font(.headline)
             topBar(.settings, defaults: defaults)
-            PeriodSegmentedControl(periods: GenerationSpeedPeriod.allCases, selection: .constant(.today)) { $0.rawValue }
+            PeriodSegmentedControl(periods: GenerationSpeedPeriodSlot.allCases, selection: .constant(.first)) { GenerationSpeedPeriodSettings()[$0].shortTitle }
             SettingsSection("Appearance") {
                 SettingsRow("Panel Style") {
                     SettingsMenuPicker(

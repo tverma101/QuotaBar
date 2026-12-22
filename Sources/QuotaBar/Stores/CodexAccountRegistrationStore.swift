@@ -10,7 +10,7 @@ import Observation
 @MainActor
 @Observable
 final class CodexAccountRegistrationStore {
-    static let storageKey = "openusage.codexRegisteredHomes.v1"
+    nonisolated static let storageKey = "openusage.codexRegisteredHomes.v1"
 
     private let defaults: UserDefaults
     private let homeDirectory: URL

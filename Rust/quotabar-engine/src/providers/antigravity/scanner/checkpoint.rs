@@ -44,7 +44,7 @@ impl DatabaseRevision {
             && self.journal.is_none_or(|sidecar| sidecar.size == 0)
     }
 
-    fn sidecar_state(self) -> Vec<u8> {
+    pub(super) fn sidecar_state(self) -> Vec<u8> {
         let mut writer = Writer::new();
         for sidecar in [self.wal, self.journal] {
             writer.bool(sidecar.is_some());
@@ -187,6 +187,10 @@ impl Checkpoint {
                 fragment_items: Vec::new(),
             });
         }
+    }
+
+    pub fn store(&self) -> &ScanStore {
+        &self.store
     }
 
     pub fn commit(self) {

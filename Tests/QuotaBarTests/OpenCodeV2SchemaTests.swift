@@ -83,14 +83,18 @@ final class OpenCodeV2SchemaTests: XCTestCase {
         return path
     }
 
-    private func scanner(path: String) -> OpenCodeUsageScanner {
-        OpenCodeUsageScanner(sqlite: NativeSQLiteAccessor(), databasePaths: { [path] })
+    private func scanner(path: String, extraProviderIDs: [String] = []) -> OpenCodeUsageScanner {
+        OpenCodeUsageScanner(
+            sqlite: NativeSQLiteAccessor(),
+            databasePaths: { [path] },
+            extraProviderIDs: { extraProviderIDs }
+        )
     }
 
     /// A scan with every gateway source switched off: these tests are about the database layer, so
     /// nothing outside the fixture may contribute.
-    private func scan(_ path: String) async throws -> OpenCodeUsageScan {
-        let scan = try await scanner(path: path).scan(now: now, gatewaySources: [])
+    private func scan(_ path: String, extraProviderIDs: [String] = []) async throws -> OpenCodeUsageScan {
+        let scan = try await scanner(path: path, extraProviderIDs: extraProviderIDs).scan(now: now, gatewaySources: [])
         return try XCTUnwrap(scan, "expected a scan")
     }
 
@@ -289,6 +293,16 @@ final class OpenCodeV2SchemaTests: XCTestCase {
         XCTAssertFalse(scanner(path: path).hasHostedUsage())
     }
 
+    func testProbeUsesConfiguredExtraProviders() throws {
+        let path = try makeDatabase(v2TableSQL + v2Row(
+            id: "subq_1", at: "2026-07-01T00:00:00.000Z", model: "subq-savant-1.4", provider: "subq",
+            cost: "1.0", tokens: "{\"input\":10,\"output\":5}"
+        ))
+        XCTAssertFalse(scanner(path: path).hasHostedUsage())
+        XCTAssertTrue(scanner(path: path, extraProviderIDs: ["subq"]).hasHostedUsage())
+        XCTAssertFalse(scanner(path: path, extraProviderIDs: ["anthropic"]).hasHostedUsage())
+    }
+
     // MARK: - Accounting rules
 
     func testProviderReportedZeroCostIsPreserved() async throws {
@@ -371,5 +385,61 @@ final class OpenCodeV2SchemaTests: XCTestCase {
         let scan = try await scan(path)
         XCTAssertEqual(totalTokens(scan), 15)
         XCTAssertEqual(totalCost(scan), 1.0, accuracy: 0.0001)
+    }
+
+    func testExtraProvidersCountInSpendOnlyWhenConfigured() async throws {
+        let path = try makeDatabase(
+            v2TableSQL
+                + v2Row(
+                    id: "subq_paid", at: "2026-07-12T10:00:00.000Z", model: "subq-savant-1.4",
+                    provider: "subq", cost: "1.25",
+                    tokens: "{\"input\":1000,\"output\":250,\"reasoning\":50,\"cache\":{\"read\":400,\"write\":0}}"
+                )
+                + v2Row(
+                    id: "zen_free", at: "2026-07-12T10:05:00.000Z", model: "subq-savant-1.4-free",
+                    provider: "opencode", cost: "0",
+                    tokens: "{\"input\":500,\"output\":100,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}"
+                )
+                + v2Row(
+                    id: "anthropic_byo", at: "2026-07-12T10:10:00.000Z", model: "claude-opus-4-7",
+                    provider: "anthropic", cost: "9.0", tokens: "{\"total\":999}"
+                )
+        )
+
+        let baseline = try await scan(path)
+        XCTAssertEqual(totalTokens(baseline), 600)
+        XCTAssertEqual(totalCost(baseline), 0.0, accuracy: 1e-9)
+
+        let result = try await scan(path, extraProviderIDs: ["subq"])
+        XCTAssertEqual(totalTokens(result), 2_300)
+        XCTAssertEqual(totalCost(result), 1.25, accuracy: 1e-9)
+        XCTAssertNil(result.goWindows, "extra providers and opencode must not create Go cap windows")
+        XCTAssertEqual(modelRow(result, "subq-savant-1.4")?.costUSD, 1.25)
+    }
+
+    func testOpenCodeHistorySourcesRoundTripAndValidation() throws {
+        let home = FileManager.default.temporaryDirectory
+            .appendingPathComponent("opencode-sources-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.trashItem(at: home, resultingItemURL: nil) }
+
+        let sources = OpenCodeHistorySources(home: home)
+        XCTAssertEqual(try sources.providers(), [])
+        try sources.setProviders(["subq", "opencode", "acme-gw:v2", "subq"])
+        XCTAssertEqual(try sources.providers(), ["acme-gw:v2", "subq"])
+        let permissions = try FileManager.default.attributesOfItem(atPath: sources.file.path)[.posixPermissions]
+            as? NSNumber
+        XCTAssertEqual(permissions?.intValue, 0o600)
+        XCTAssertThrowsError(try sources.setProviders(["bad'id"]))
+        try sources.setProviders([])
+        XCTAssertEqual(try sources.providers(), [])
+
+        try Data("not json".utf8).write(to: sources.file)
+        XCTAssertThrowsError(try sources.providers())
+        try Data("{\"version\":2,\"providers\":[]}".utf8).write(to: sources.file)
+        XCTAssertThrowsError(try sources.providers())
+        let oversized = Data(("{\"version\":1,\"providers\":[\"subq\"]}" + String(repeating: " ", count: 65_537)).utf8)
+        try oversized.write(to: sources.file)
+        XCTAssertThrowsError(try sources.providers())
     }
 }

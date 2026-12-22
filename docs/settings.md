@@ -25,7 +25,7 @@ Open Settings with the gear in the top bar, with **⌘,** while the popover is s
 
 ## Menu Bar Metrics
 
-Open this page from Settings, Customize, or QuotaBar’s right-click menu. Every provider and account has a visibility switch. The **Stars** button opens its menu bar metric choices.
+Open this page from **Settings** or QuotaBar’s right-click menu. Enabled providers and accounts appear here with a menu bar visibility switch. Click a provider row to open it in **Customize**, where you star and organize its metrics.
 
 | Setting | Options | What it does |
 |---|---|---|
@@ -44,7 +44,8 @@ To choose which providers use the snooze threshold, open **Customize → Provide
 | Show Usage As | Used / Left | Whether bounded metrics read "48% used" or "52% left" — same toggle as clicking a headline. |
 | Reset Times | Countdown / Exact time | "Resets in 3h 25m" vs "Resets today at 6:38 PM" — same toggle as clicking a reset label. |
 | Always Show Pacing | Off / On | Off (default) shows pacing only when a metric is close to or over its limit. On surfaces it on every metric with a reset window: on-track rows gain their projection ("~33% left at reset") and an even-pace tick marking where steady use would put you right now. Metrics without a reset window have no pace to show. |
-| Show Total Spend | On / Off | Whether the cross-provider [Total Spend](dashboard.md#total-spend) card shows at the top of the dashboard. On by default; the card appears whenever at least one enabled provider tracks spend (Claude, Codex, Cursor, Grok, OpenCode). |
+| Show Turned-Off Providers | On / Off | On by default. Keeps a turned-off provider's last-known usage in the dashboard, [Total Spend](dashboard.md#total-spend) and History instead of dropping it the moment you disable it. Turned-off providers are still never refreshed, and the menu bar keeps showing only enabled providers. Removed providers' saved history has its own include/exclude control. |
+| Show Total Spend | On / Off | Whether the cross-provider [Total Spend](dashboard.md#total-spend) card shows at the top of the dashboard. On by default; the card appears whenever at least one provider tracks spend (Claude, Codex, Cursor, Freebuff, Grok, OpenCode) — an enabled one, or a turned-off one with saved history while Show Turned-Off Providers is on. |
 | First / Middle / Last Period | preset or custom days | The three periods shown on provider spend rows and the Total Spend switcher. |
 
 The default periods are

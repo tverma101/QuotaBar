@@ -82,6 +82,8 @@ end
   require_contract(benchmark && benchmark["if"] == benchmark_condition,
                    "#{driver} must run only when benchmarking is enabled")
 end
+require_contract(job.dig("env", "QUOTABAR_VERIFY_PARALLEL") == "1",
+                 "macOS CI must run independent Rust port stages in parallel")
 
 windows_workflow = YAML.load_file(ARGV.fetch(1))
 windows_events = windows_workflow["on"] || windows_workflow[true]
@@ -91,15 +93,30 @@ quick_input = windows_events.dig("workflow_dispatch", "inputs", "update_version"
 require_contract(quick_input && quick_input["type"] == "string" && quick_input["required"] == false,
                  "Windows quick updates must require an explicit version to publish")
 windows_distribution = "github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && !inputs.update_version)"
+windows_condition = "${{ !cancelled() && (!inputs.update_version || needs.route.outputs.update_version != '') && (needs.route.result != 'success' || needs.route.outputs.windows != 'false') }}"
 windows_route = windows_workflow.dig("jobs", "route")
+windows_frontend_job = windows_workflow.dig("jobs", "frontend")
 windows_job = windows_workflow.dig("jobs", "installer")
+upload_job = windows_workflow.dig("jobs", "upload")
 publisher = windows_workflow.dig("jobs", "publish-update")
 require_contract(windows_route.dig("outputs", "windows") == "${{ steps.changes.outputs.windows }}",
                  "Windows route job must classify Windows changes")
 require_contract(windows_route.dig("outputs", "update_version") == "${{ steps.update.outputs.version }}",
                  "installer version must come from the quick update preflight")
-require_contract(windows_job["needs"] == "route" &&
-                 windows_job["if"] == "${{ !cancelled() && (!inputs.update_version || needs.route.outputs.update_version != '') && (needs.route.result != 'success' || needs.route.outputs.windows != 'false') }}",
+require_contract(windows_frontend_job.is_a?(Hash) &&
+                 windows_frontend_job["name"] == "Test Windows Frontend and Provider Runtime" &&
+                 windows_frontend_job["needs"] == "route" &&
+                 windows_frontend_job["if"] == windows_condition &&
+                 windows_frontend_job["runs-on"] == "windows-2022" &&
+                 windows_frontend_job["timeout-minutes"] == 15,
+                 "Windows frontend tests must run in a bounded parallel job")
+frontend_checkout = windows_frontend_job["steps"].find { |step| step["uses"].to_s.start_with?("actions/checkout@") }
+require_contract(frontend_checkout && frontend_checkout.dig("with", "persist-credentials") == false,
+                 "Windows frontend checkout must disable credential persistence")
+frontend_runs = windows_frontend_job["steps"].map { |step| step["run"].to_s.strip }
+require_contract(frontend_runs.include?("bun run test"),
+                 "Windows frontend job must run the frontend and provider tests")
+require_contract(windows_job["needs"] == "route" && windows_job["if"] == windows_condition,
                  "installer must honor quick update preflight and ordinary change routing")
 require_contract(windows_job["timeout-minutes"] == "${{ (#{windows_distribution}) && 45 || 35 }}",
                  "Windows CI must bound branch and distribution jobs")
@@ -108,12 +125,41 @@ require_contract(windows_job["timeout-minutes"] == "${{ (#{windows_distribution}
   require_contract(value == "${{ (#{windows_distribution}) && '#{release}' || '#{ci}' }}",
                    "release tags and QA must use the distribution Rust profile and quick updates must use the faster CI profile")
 end
-require_contract(publisher && publisher["needs"] == %w[route installer] &&
+windows_steps = windows_job["steps"]
+windows_runs = windows_steps.map { |step| step["run"].to_s.strip }
+require_contract(windows_runs.include?("cargo test --locked --release -p quotabar-core -p quotabar-cli"),
+                 "Windows installer job must run the native CLI and provider runtime tests")
+require_contract(!windows_runs.include?("bun run test"),
+                 "Windows installer job must leave frontend tests to the parallel frontend job")
+build_index = windows_steps.index { |step| step["name"] == "Build x64 Installer" }
+require_contract(build_index,
+                 "Windows installer job must build the x64 installer")
+staging_upload = windows_steps.find { |step| step["uses"].to_s.start_with?("actions/upload-artifact@") }
+require_contract(staging_upload && staging_upload.dig("with", "name") == "quotabar-windows-x64-staging" &&
+                 staging_upload.dig("with", "if-no-files-found") == "error",
+                 "installer must upload only a bounded staging artifact for the gated QA upload")
+require_contract(upload_job.is_a?(Hash) &&
+                 upload_job["name"] == "Upload Windows QA Installer" &&
+                 upload_job["needs"] == %w[route installer frontend] &&
+                 upload_job["if"].to_s.include?("needs.frontend.result == 'success'") &&
+                 upload_job["if"].to_s.include?("needs.installer.result == 'success'") &&
+                 upload_job["if"].to_s.include?("needs.route.outputs.windows != 'false'") &&
+                 upload_job["runs-on"] == "ubuntu-24.04" &&
+                 upload_job["timeout-minutes"] == 10,
+                 "Windows QA installer upload must wait for successful frontend tests and installer build")
+upload_download = upload_job["steps"].find { |step| step["uses"].to_s.start_with?("actions/download-artifact@") }
+upload_publish = upload_job["steps"].find { |step| step["uses"].to_s.start_with?("actions/upload-artifact@") }
+require_contract(upload_download && upload_download.dig("with", "name") == "quotabar-windows-x64-staging" &&
+                 upload_publish && upload_publish.dig("with", "name") == "quotabar-windows-x64-qa" &&
+                 upload_publish.dig("with", "if-no-files-found") == "error",
+                 "Windows QA upload job must publish the staging installer only after both test jobs pass")
+require_contract(publisher && publisher["needs"] == %w[route installer frontend upload] &&
                  publisher["if"] == "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'tverma101/QuotaBar' && needs.route.outputs.update_version != ''",
-                 "publisher must require a successful installer job and a validated dispatch on QuotaBar main")
+                 "publisher must require successful frontend tests, a successful installer build, and a completed QA installer upload on QuotaBar main")
 require_contract(windows_workflow.dig("permissions", "contents") == "read" &&
                  publisher.dig("permissions", "contents") == "write" &&
-                 windows_route["permissions"].nil? && windows_job["permissions"].nil?,
+                 windows_route["permissions"].nil? && windows_frontend_job["permissions"].nil? &&
+                 windows_job["permissions"].nil? && upload_job["permissions"].nil?,
                  "only the publisher may write the Windows update feed")
 require_contract(publisher["timeout-minutes"] == 10 && publisher.dig("concurrency", "group") == "update-feed" &&
                  publisher.dig("concurrency", "cancel-in-progress") == false,

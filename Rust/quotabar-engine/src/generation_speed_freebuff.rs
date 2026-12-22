@@ -44,7 +44,7 @@ pub(super) fn scan(
     let mut databases: Vec<_> = projects
         .filter_map(|entry| entry.ok().map(|entry| entry.path().join("desktop-v2.db")))
         // A store untouched since the window opened cannot hold a call that finished inside it.
-        .filter(|path| changed_since(path, window.week_ms))
+        .filter(|path| changed_since(path, window.history_start_ms()))
         .collect();
     databases.sort();
     for path in databases {
@@ -59,7 +59,7 @@ pub(super) fn scan(
         };
         let result = (|| -> rusqlite::Result<()> {
             let mut statement = connection.prepare(RECEIPTS)?;
-            let mut rows = statement.query(params![window.week_ms, window.now_ms])?;
+            let mut rows = statement.query(params![window.history_start_ms(), window.now_ms])?;
             while !cancel.is_cancelled() {
                 let Some(row) = rows.next()? else { break };
                 let sample = Sample {

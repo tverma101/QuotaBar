@@ -81,20 +81,42 @@ struct GenerationSpeedAnalytics: Sendable {
         let today = calendar.startOfDay(for: now)
         let day = { (offset: Int) in calendar.date(byAdding: .day, value: offset, to: today) ?? today }
         let range: Range<Date>
-        let previousRange: Range<Date>?
         switch period {
         case .today:
             range = today..<max(today, now).addingTimeInterval(0.001)
-            previousRange = day(-1)..<today
         case .yesterday:
             range = day(-1)..<today
-            previousRange = day(-2)..<day(-1)
         case .week:
             range = day(-6)..<max(today, now).addingTimeInterval(0.001)
-            previousRange = nil
         }
+        self.init(reading: reading, range: range, byHour: period != .week, bucket: period, now: now, calendar: calendar)
+    }
 
-        let slots = Self.trendSlots(range: range, byHour: period != .week, calendar: calendar)
+    /// A configurable period: any trailing day count, folded from the scan's timed responses.
+    init(reading: GenerationSpeedReading, selection: SpendPeriodSettings.Selection, now: Date, calendar: Calendar = .current) {
+        self.init(
+            reading: reading,
+            range: selection.dateRange(through: now, calendar: calendar),
+            byHour: selection.days == 1,
+            bucket: selection.matchingBucket,
+            now: now,
+            calendar: calendar
+        )
+    }
+
+    private init(
+        reading: GenerationSpeedReading,
+        range: Range<Date>,
+        byHour: Bool,
+        bucket: GenerationSpeedPeriod?,
+        now: Date,
+        calendar: Calendar
+    ) {
+        let previousRange: Range<Date>? = byHour
+            ? calendar.date(byAdding: .day, value: -1, to: range.lowerBound).map { $0..<range.lowerBound }
+            : nil
+
+        let slots = Self.trendSlots(range: range, byHour: byHour, calendar: calendar)
         var trend = slots.map { TrendPoint(id: $0) }
         var allRates: [Double] = []
         var modelRates: [Int: [Double]] = [:]
@@ -123,39 +145,68 @@ struct GenerationSpeedAnalytics: Sendable {
             ratesByName[pointModels[index], default: []].append(contentsOf: rates)
         }
 
-        if period == .today { previousModelTotals = reading.models.yesterday }
-        totals = reading.totals(for: period)
-        distribution = GenerationSpeedDistribution(rates: allRates, minimumSamples: Self.sourceMinimumSamples)
-        models = reading.models(for: period).map { model in
-            let prior = previousModelTotals[model.id]
-            return Model(
-                id: model.id,
-                totals: model.totals,
-                distribution: GenerationSpeedDistribution(rates: ratesByName[model.id] ?? [],
-                                                          minimumSamples: Self.modelMinimumSamples),
-                previousRate: model.id.isEmpty ? nil : prior.flatMap {
-                    $0.samples >= Self.comparisonMinimumSamples ? $0.rate : nil
-                },
-                displayName: model.displayName
-            )
+        if let bucket {
+            if bucket == .today { previousModelTotals = reading.models.yesterday }
+            totals = reading.totals(for: bucket)
+            models = reading.models(for: bucket).map { model in
+                let prior = previousModelTotals[model.id]
+                return Model(
+                    id: model.id,
+                    totals: model.totals,
+                    distribution: GenerationSpeedDistribution(rates: ratesByName[model.id] ?? [],
+                                                              minimumSamples: Self.modelMinimumSamples),
+                    previousRate: model.id.isEmpty ? nil : prior.flatMap {
+                        $0.samples >= Self.comparisonMinimumSamples ? $0.rate : nil
+                    },
+                    displayName: model.displayName
+                )
+            }
+        } else {
+            // A range with no matching bucket is folded from its own timed responses.
+            var totalsByName: [String: GenerationSpeedTotals] = [:]
+            for point in points where range.contains(point.finishedAt) {
+                let name = pointModels.indices.contains(point.model) ? pointModels[point.model] : ""
+                totalsByName[name, default: .init()].add(point.totals)
+            }
+            totals = totalsByName.values.reduce(into: GenerationSpeedTotals()) { $0.add($1) }
+            models = totalsByName.map { id, totals in
+                Model(
+                    id: id,
+                    totals: totals,
+                    distribution: GenerationSpeedDistribution(rates: ratesByName[id] ?? [],
+                                                              minimumSamples: Self.modelMinimumSamples),
+                    previousRate: id.isEmpty ? nil : previousModelTotals[id].flatMap {
+                        $0.samples >= Self.comparisonMinimumSamples ? $0.rate : nil
+                    },
+                    displayName: reading.modelDisplayNames?[id]
+                )
+            }
+            .sorted { left, right in
+                if left.id.isEmpty != right.id.isEmpty { return right.id.isEmpty }
+                if left.totals.samples != right.totals.samples { return left.totals.samples > right.totals.samples }
+                return left.id < right.id
+            }
         }
+        distribution = GenerationSpeedDistribution(rates: allRates, minimumSamples: Self.sourceMinimumSamples)
         self.trend = trend.contains(where: { $0.totals.samples > 0 }) ? trend : []
-        let own = reading.streaming(for: period)
+        let own = bucket.flatMap { reading.streaming(for: $0) }
         streaming = own ?? reading.streaming(for: .week)
-        streamingSpansWeek = period == .week || (own == nil && streaming != nil)
-        if period == .today {
+        streamingSpansWeek = bucket == .week || (own == nil && streaming != nil)
+        if bucket == .today {
             previousRate = reading.yesterday.samples >= Self.comparisonMinimumSamples ? reading.yesterday.rate : nil
         } else {
             previousRate = previous.samples >= Self.comparisonMinimumSamples ? previous.rate : nil
         }
     }
 
-    /// Hour slots for a single day (through the current hour for Today), day slots for 7 Days.
+    /// Hour slots for a single day, day slots for up to a month, week slots beyond that.
     private static func trendSlots(range: Range<Date>, byHour: Bool, calendar: Calendar) -> [Date] {
-        let component: Calendar.Component = byHour ? .hour : .day
+        let days = calendar.dateComponents([.day], from: range.lowerBound, to: range.upperBound).day ?? 1
+        let component: Calendar.Component = byHour ? .hour : (days <= 31 ? .day : .weekOfYear)
+        let limit = byHour || days <= 31 ? 32 : 26
         var slots: [Date] = []
         var cursor = range.lowerBound
-        while cursor < range.upperBound, slots.count < 26 {
+        while cursor < range.upperBound, slots.count < limit {
             slots.append(cursor)
             guard let next = calendar.date(byAdding: component, value: 1, to: cursor), next > cursor else { break }
             cursor = next

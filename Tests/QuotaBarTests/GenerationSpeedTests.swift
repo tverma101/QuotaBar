@@ -31,6 +31,106 @@ final class GenerationSpeedTests: XCTestCase {
         XCTAssertEqual(window.todayMs - window.weekMs, (6 * 24 + 1) * 60 * 60 * 1000)
     }
 
+    func testScanWindowRetainsConfiguredHistoryWithoutMovingTheWeek() {
+        let month = GenerationSpeedScanWindow(now: now, calendar: calendar, historyDays: 30)
+        XCTAssertEqual(month.todayMs - month.historyMs, 29 * 24 * 60 * 60 * 1000)
+        XCTAssertEqual(month.todayMs - month.weekMs, 6 * 24 * 60 * 60 * 1000)
+        // A one-day request never shrinks the retained history below the original week.
+        let week = GenerationSpeedScanWindow(now: now, calendar: calendar, historyDays: 1)
+        XCTAssertEqual(week.historyMs, week.weekMs)
+    }
+
+    func testSpeedSelectionsCoverWholeTrailingDays() throws {
+        let today = calendar.startOfDay(for: now)
+        XCTAssertEqual(
+            SpendPeriodSettings.Selection(preset: .today).dateRange(through: now, calendar: calendar),
+            today..<now.addingTimeInterval(0.001)
+        )
+        XCTAssertEqual(
+            SpendPeriodSettings.Selection(preset: .yesterday).dateRange(through: now, calendar: calendar),
+            try XCTUnwrap(calendar.date(byAdding: .day, value: -1, to: today))..<today
+        )
+        let week = SpendPeriodSettings.Selection(preset: .week).dateRange(through: now, calendar: calendar)
+        XCTAssertEqual(calendar.dateComponents([.day], from: week.lowerBound, to: today).day, 6)
+        let month = SpendPeriodSettings.Selection(preset: .month).dateRange(through: now, calendar: calendar)
+        XCTAssertEqual(calendar.dateComponents([.day], from: month.lowerBound, to: today).day, 29)
+        XCTAssertEqual(SpendPeriodSettings.Selection(preset: .week).matchingBucket, .week)
+        XCTAssertNil(SpendPeriodSettings.Selection(preset: .month).matchingBucket)
+    }
+
+    func testConfigurableSpeedPeriodFoldsPointsBeyondTheWeekBucket() {
+        let tenDaysAgo = calendar.startOfDay(for: now)
+            .addingTimeInterval(-10 * 24 * 60 * 60 + 3_600)
+        let point = GenerationSpeedReading.Point(
+            finishedMs: Int64(tenDaysAgo.timeIntervalSince1970 * 1000),
+            durationMs: 2_000, outputTokens: 100, model: 0
+        )
+        let reading = GenerationSpeedReading(
+            week: .init(tokens: 10, seconds: 1, samples: 1),
+            models: .init(week: ["m": .init(tokens: 10, seconds: 1, samples: 1)]),
+            points: [point], pointModels: ["m"]
+        )
+        let month = GenerationSpeedAnalytics(
+            reading: reading, selection: .init(preset: .month), now: now, calendar: calendar
+        )
+        XCTAssertEqual(month.totals.samples, 1)
+        XCTAssertEqual(month.totals.tokens, 100)
+        XCTAssertEqual(month.models.map(\.id), ["m"])
+        // The stock week view keeps using the scan's own bucket, which excludes the older point.
+        let week = GenerationSpeedAnalytics(reading: reading, period: .week, now: now, calendar: calendar)
+        XCTAssertEqual(week.totals.samples, 1)
+        XCTAssertEqual(week.totals.tokens, 10)
+    }
+
+    func testPointOnlyModelKeepsItsDisplayName() {
+        // Mirrors a 30-day view: this model has no responses in the fixed 7-day buckets, so its
+        // display name can only be assigned from the retained points.
+        let old = now.addingTimeInterval(-21 * 24 * 60 * 60)
+        let point = GenerationSpeedReading.Point(
+            finishedMs: Int64(old.timeIntervalSince1970 * 1000),
+            durationMs: 2_000, outputTokens: 100, model: 0
+        )
+        let reading = GenerationSpeedReading(points: [point], pointModels: ["m-096e75164d"])
+            .withModelDisplayNames { $0 == "m-096e75164d" ? "DeepSeek V4.1 Flash Fast" : nil }
+        let month = GenerationSpeedAnalytics(
+            reading: reading, selection: .init(preset: .month), now: now, calendar: calendar
+        )
+        XCTAssertEqual(month.models.map(\.id), ["m-096e75164d"])
+        XCTAssertEqual(month.models.map(\.name), ["DeepSeek V4.1 Flash Fast"])
+    }
+
+    func testSpeedPeriodSettingsClampAndMigrateTheOldSelection() {
+        let defaults = UserDefaults(suiteName: "speed-period-\(UUID().uuidString)")!
+        GenerationSpeedPeriodSettings.migrateLegacySlot(defaults)
+        XCTAssertEqual(defaults.integer(forKey: GenerationSpeedPeriodSettings.slotKey), 0)
+
+        defaults.set("7 Days", forKey: GenerationSpeedPeriodSettings.legacyPeriodKey)
+        defaults.removeObject(forKey: GenerationSpeedPeriodSettings.slotKey)
+        GenerationSpeedPeriodSettings.migrateLegacySlot(defaults)
+        XCTAssertEqual(
+            GenerationSpeedPeriodSlot(rawValue: defaults.integer(forKey: GenerationSpeedPeriodSettings.slotKey)),
+            .last
+        )
+
+        var settings = GenerationSpeedPeriodSettings()
+        settings[.last] = .init(preset: .custom, customDays: 5_000)
+        XCTAssertEqual(settings[.last].customDays, GenerationSpeedPeriodSettings.maxDays)
+        XCTAssertEqual(settings.historyDays, GenerationSpeedPeriodSettings.maxDays)
+        settings.save(defaults)
+        XCTAssertEqual(GenerationSpeedPeriodSettings.load(defaults), settings)
+
+        // A decoded (or externally edited) value is clamped when read, not just when set.
+        let decodedWide = GenerationSpeedPeriodSettings(
+            first: .init(preset: .custom, customDays: 5_000),
+            middle: .init(preset: .yesterday),
+            last: .init(preset: .week)
+        )
+        // The stored field stays untouched: it is the read that clamps, not decoding.
+        XCTAssertEqual(decodedWide.first.customDays, 5_000)
+        XCTAssertEqual(decodedWide[.first].customDays, GenerationSpeedPeriodSettings.maxDays)
+        XCTAssertEqual(decodedWide.historyDays, GenerationSpeedPeriodSettings.maxDays)
+    }
+
     func testPeriodDragHitTestingMatchesThePaintedTrack() {
         let size = CGSize(width: 300, height: 28)
         let geometry = PeriodSegmentedControl<GenerationSpeedPeriod>.self

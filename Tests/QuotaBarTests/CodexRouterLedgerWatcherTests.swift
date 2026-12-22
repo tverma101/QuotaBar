@@ -44,7 +44,7 @@ final class CodexRouterLedgerWatcherTests: XCTestCase {
             ledgerPaths: { [ledger.path] },
             center: center,
             debounceNanoseconds: 50_000_000,
-            wakeGate: BackgroundRefreshGate(minimumInterval: 1.5)
+            wakeGate: BackgroundRefreshGate(minimumInterval: 0.5)
         )
         watcher.start()
         defer { watcher.stop() }

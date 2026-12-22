@@ -22,11 +22,11 @@ A provider card can also show **quick-link buttons** pinned at the bottom of its
 
 ## Usage History
 
-Open **History** (or press **⌘2**) for lifetime usage retained across this Mac and synced Macs. Its top card mirrors the dashboard’s spend card: switch it between **Tokens** and **Cost** from its title, and copy a screenshot from its corner. It opens on all retained history (“Since Jun 2026”), with **30 Days** and **90 Days** beside it, and a stacked chart of daily usage by provider (weekly totals for long histories). Point at a column to read its totals under the chart; click it to show that day’s or week’s provider breakdown, and click again to go back. Each provider's model list starts with its highest-token models, including free and unpriced ones. Estimated costs carry an **Est.** label.
+Open **History** (or press **⌘2**) for lifetime usage retained across this Mac and synced Macs. Turned-off providers are listed too while **Show Turned-Off Providers** is on, using their saved history. Its top card mirrors the dashboard’s spend card: switch it between **Tokens** and **Cost** from its title, and copy a screenshot from its corner. It opens on all retained history (“Since Jun 2026”), with **30 Days** and **90 Days** beside it, and a stacked chart of daily usage by provider (weekly totals for long histories). Point at a column to read its totals under the chart; click it to show that day’s or week’s provider breakdown, and click again to go back. Each provider's model list starts with its highest-token models, including free and unpriced ones. Estimated costs carry an **Est.** label.
 
 ## Total Spend
 
-When any enabled provider tracks daily spend (Claude, Codex, Cursor, Grok, Freebuff, or OpenCode), a card sits above the provider sections. The title is a pull-down menu for **Cost**, **Cost/MTok**, or **Tokens**. The card remembers your choice across restarts and defaults to Cost. The switcher starts with **Today**, **7 Days**, and **30 Days**. Set any of the three periods in **Settings → Usage & Spend**. The large amount, provider breakdown bar, and ranked legend follow the selected metric:
+When any provider tracks daily spend (Claude, Codex, Cursor, Grok, Freebuff, or OpenCode), a card sits above the provider sections. That includes a turned-off provider while **Show Turned-Off Providers** is on. The title is a pull-down menu for **Cost**, **Cost/MTok**, or **Tokens**. The card remembers your choice across restarts and defaults to Cost. The switcher starts with **Today**, **7 Days**, and **30 Days**. Set any of the three periods in **Settings → Usage & Spend**. The large amount, provider breakdown bar, and ranked legend follow the selected metric:
 
 - **Cost** — the combined dollars, with each provider's amount and share of the total (biggest spender first).
 - **Cost/MTok** — the blended dollars-per-million-tokens rate across providers that have both spend and tokens; the legend lists each provider's own rate without shares because rates do not add.
@@ -34,7 +34,7 @@ When any enabled provider tracks daily spend (Claude, Codex, Cursor, Grok, Freeb
 
 Claude and Codex each get one line when several accounts contribute. Expand that line to see the account breakdown.
 
-The total also counts providers you've turned **off**. Disabling a provider stops its refreshes and hides its card, but it doesn't erase the usage it already recorded — leaving it out understated real spend, most visibly when a heavily used provider was switched off. A turned-off provider's own spend rows are frozen at whenever it last refreshed, so the card can't trust them as "today"; it rebuilds each period from that provider's saved day-by-day history instead, which keeps every day in its real place. Only the combined figure includes it — the provider's own card stays hidden. The same cost coverage rules apply whether a provider is on or off: a structural accounting gap hides its dollar total for that period, but its measured tokens still count.
+The total also counts providers you've turned **off**. Disabling a provider stops its refreshes and hides its menu bar metrics, but it doesn't erase the usage it already recorded — leaving it out understated real spend, most visibly when a heavily used provider was switched off. A turned-off provider's own spend rows are frozen at whenever it last refreshed, so the card can't trust them as "today"; it rebuilds each period from that provider's saved day-by-day history instead, which keeps every day in its real place. The same cost coverage rules apply whether a provider is on or off: a structural accounting gap hides its dollar total for that period, but its measured tokens still count. Turn off **Show Turned-Off Providers** in [Usage & Spend](settings.md#usage--spend) to leave them out again.
 
 When a source drops out of discovery, its saved usage still appears in History and counts toward Total Spend. Its live quota returns when QuotaBar rediscovers the account. Use the [macOS CLI](cli.md#retained-history-and-menu-bar-visibility-on-macos) to exclude saved history from totals and include it again later.
 
@@ -42,15 +42,15 @@ The amount is compact so Cost/MTok and large totals stay readable; hover it for 
 
 ## Token Speed
 
-Open the **Speed** tab (or press **⌘3**) for measured output speed. Use the refresh button beside its period picker to rescan local timing. Each source groups its measured models together. Model rows show their own rate and compare with the same model in the previous day when enough timed responses are available. With several models in a card, a line meter places each against the card's fastest model. Each card also shows response counts and a speed trend with its peak; point at a bar to read that hour's or day's rate. When a card is narrow, its name stays readable and the count drops the word "responses". Routed model IDs like `openrouter/deepseek-v4-flash` or `deepseek/deepseek-v4-flash` drop their routing prefix so the provider card name leads. When enough responses were sampled, the card also shows median and top-10-percent rates. Long model lists start collapsed, and each card expands independently. Results without a recorded model appear under
+Open the **Speed** tab (or press **⌘3**) for measured output speed. Use the refresh button beside its period picker to rescan local timing. Press and hold a period segment to choose what it shows: Today, Yesterday, 7 or 30 days, or a custom number of days up to 90. Longer ranges read more local history. Only sources with local timing data (in the selected range or older) or a read problem are listed, so enabled providers that never recorded timing don't add empty rows. Each source groups its measured models together. Model rows show their own rate and compare with the same model in the previous day when enough timed responses are available. With several models in a card, a line meter places each against the card's fastest model. Each card also shows response counts and a speed trend with its peak; point at a bar to read that hour's or day's rate. When a card is narrow, its name stays readable and the count drops the word "responses". Routed model IDs like `openrouter/deepseek-v4-flash` or `deepseek/deepseek-v4-flash` drop their routing prefix so the provider card name leads. When enough responses were sampled, the card also shows median and top-10-percent rates. Long model lists start collapsed, and each card expands independently. Results without a recorded model appear under
 **Unattributed**. [Custom providers](cli.md#custom-provider-usage-on-macos) can bundle several
 subscriptions into one row and receive timing records from a coding agent or proxy.
 
-Choose **Today**, **Yesterday**, or **7 Days** by clicking a period or pressing, sliding, and
-releasing. The same gesture works on the dashboard’s spend periods. To customize a spend
-period, hold that segment in place or choose **Edit Period** from its context menu. Pick a
-preset or enter a custom number of days. The setting also applies to the corresponding period
-on provider spend rows.
+Choose a period by clicking a segment or pressing, sliding, and releasing. Hold a segment in
+place or choose **Edit Period** from its context menu to customize it: pick a preset or enter a
+custom number of days (Token Speed keeps up to 90). The same gesture works on the dashboard’s
+spend periods, where the setting also applies to the corresponding period on provider spend
+rows.
 
 Rates divide recorded output tokens by the sum of their measured response time. A dash means
 there is no usable measurement for that period. **Partial** means some local timing history
@@ -64,7 +64,6 @@ could not be read.
 | Freebuff | Start through finish of each auto-run manager call, including reading its prompt | The call’s model, named from the saved Freebuff model list |
 | Muse Code | Recorded model-call duration | The model named in the native completion |
 | OpenCode | First token through end of the stream, counting reasoning tokens | The call’s model ID |
-| Pi | Request start through the finished reply | The reply’s model |
 | ZCode | First token through completion | The usage row’s model ID |
 
 Freebuff Desktop records timing for auto-run manager calls. Chat turns supply token counts without timing. Because each manager call’s time includes reading its
@@ -75,10 +74,12 @@ versions that do not record a first-token time are left out.
 Codex skips responses containing output items that lack matching spans, including tool calls whose
 argument-generation time is missing. Timing boundaries vary by source, so compare rates within one
 source. Transcript sampling covers up to 128 recently changed files per CLI. The latest seven
-calendar days include today. Changing periods uses the current snapshot.
+calendar days include today. Changing a Speed period can widen the history it reads, so it may
+rescan instead of reusing the current snapshot.
 
 Opening Token Speed or clicking its refresh button reads local files. A result from the last 20
-seconds is shown again without rereading. After you first use Token Speed, opening the popover also
+seconds is shown again without rereading, unless the day has changed: the Today and Yesterday
+buckets move at midnight, so a result from before it is rescanned. After you first use Token Speed, opening the popover also
 reads it in the background so the screen is ready when you switch to it. Token Speed makes no
 provider requests.
 
@@ -136,7 +137,7 @@ The bar pinned to the bottom of the popover. On the left: the app version, and a
 
 Select **Customize** in the top bar or press **Return** from Usage. Open **Menu Bar Metrics** at the top to show or hide usage for any provider or account. Open a provider to edit its dashboard layout and setup.
 
-**Enabled Providers** lists the providers on your dashboard and **Available Providers** lists the rest. Turn a provider off to hide its dashboard and menu bar metrics while keeping its setup. Drag enabled providers by their grip to reorder them, or use **Move Up** and **Move Down** in the row’s context menu. Open a provider to edit its details.
+**Enabled Providers** lists the providers on your dashboard and **Available Providers** lists the rest. Turn a provider off to stop its refreshes and hide its menu bar metrics while keeping its setup; its dashboard card stays visible with last-known data unless **Show Turned-Off Providers** is off (Settings → Usage & Spend). Drag enabled providers by their grip to reorder them, or use **Move Up** and **Move Down** in the row’s context menu. Open a provider to edit its details.
 
 Claude sources and Codex accounts share a row that reports how many are enabled. Open the row and select an account or source to change its settings. Use the row’s context menu to enable or disable the whole group. Dragging a grouped row moves the whole family. A fresh install starts with Claude, Codex, Grok Build, Freebuff, and any registered Codex account cards on.
 

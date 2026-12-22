@@ -123,6 +123,7 @@ enum ShareCardRenderer {
         let view = ShareCardView(
             provider: group.provider,
             plan: dataStore.plan(for: group.provider.id),
+            isOff: !layout.isProviderEnabled(group.provider.id),
             rows: rows,
             appearance: appearance,
             expandBoundaryIndex: isExpanded ? alwaysRows.count : nil

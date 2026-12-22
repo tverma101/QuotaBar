@@ -4,10 +4,12 @@ import SwiftUI
 /// card, and the three spend periods it shows.
 struct UsageSettingsSection: View {
     @Environment(WidgetDataStore.self) private var dataStore
+    @Environment(LayoutStore.self) private var layout
     @AppStorage(TotalSpendSetting.key) private var showTotalSpend = true
 
     var body: some View {
         @Bindable var store = dataStore
+        @Bindable var layoutStore = layout
         SettingsSection("Usage & Spend") {
             SettingsRow("Show Usage As") {
                 SettingsMenuPicker("Show Usage As", selection: $store.meterStyle,
@@ -24,6 +26,10 @@ struct UsageSettingsSection: View {
                     .settingsSwitchStyle()
                     .hoverTooltip("Show how you're pacing on every metric with a reset window, not just ones near their limit")
             }
+            // Turned-off providers keep their last-known rows, spend share, and history by default;
+            // they are never refreshed either way.
+            SettingsToggleRow("Show Turned-Off Providers", isOn: $layoutStore.showsDisabledProviderUsage)
+            SettingsCaption("Keeps a turned-off provider's last-known usage in the dashboard, Total Spend and History. Turned-off providers are not refreshed.")
             SettingsDivider()
             // The dashboard's cross-provider Total Spend card; at least one enabled spend-capable
             // provider must exist, so this toggle can't conjure it up alone.

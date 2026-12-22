@@ -262,3 +262,45 @@ fn scans_v1_and_v2_rows_once_during_migration() {
     assert_eq!(scan.log_scan.series.daily.len(), 1);
     assert_eq!(scan.log_scan.series.daily[0].total_tokens, 100);
 }
+
+#[test]
+fn panel_meters_succeeds_for_local_only_database_and_fetches_go_when_logged_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("opencode");
+    std::fs::create_dir_all(&data).unwrap();
+    create_v2_database(&data.join("opencode.db"));
+
+    let provider = OpenCodeProvider::with_parts(
+        dir.path().to_path_buf(),
+        dir.path().to_path_buf(),
+        Arc::new(FakeHttp {
+            status: 200,
+            body: r#"{"usage":{"rolling":{"status":"ok","percent":25},"weekly":{"status":"ok","percent":35},"monthly":{"status":"ok","percent":45}}}"#,
+        }),
+    );
+
+    // Local-only OpenCode (no Go keys): panelMeters succeeds without NotLoggedIn backoff,
+    // and full scan publishes history with no false "OpenCode not detected" warning.
+    let mut meters_ctx = context(&data);
+    meters_ctx.scope = Scope::PanelMeters;
+    let local_meters = provider.refresh(&meters_ctx);
+    assert_eq!(local_meters.error_category, None);
+    assert_eq!(local_meters.warning, None);
+
+    let local_full = provider.refresh(&context(&data));
+    assert_eq!(local_full.error_category, None);
+    assert_eq!(local_full.warning, None);
+    assert!(local_full.usage_history.is_some());
+
+    // With a Go key: panelMeters fetches live Go quota meters without scanning local history.
+    std::fs::write(
+        data.join(auth::AUTH_FILE),
+        r#"{"opencode-go":{"type":"api","key":"sk-go"}}"#,
+    )
+    .unwrap();
+    let go_meters = provider.refresh(&meters_ctx);
+    assert_eq!(go_meters.error_category, None);
+    assert_eq!(go_meters.plan.as_deref(), Some("Go"));
+    assert!(go_meters.lines.iter().any(|line| line.label() == "Session"));
+    assert!(go_meters.usage_history.is_none());
+}

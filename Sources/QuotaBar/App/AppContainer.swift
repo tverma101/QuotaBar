@@ -159,6 +159,8 @@ final class AppContainer {
             providers: providers,
             isProviderEnabled: { [enablement] in enablement.isEnabled($0) },
             orderedDescriptors: { [layout] in layout.visiblePlaced.compactMap { layout.descriptor(for: $0) } },
+            placedDescriptors: { [layout] in layout.placed.compactMap { layout.descriptor(for: $0) } },
+            showsDisabledProviderUsage: { [layout] in layout.showsDisabledProviderUsage },
             pinnedMetricIDs: { [layout] in layout.pinnedMetricIDs },
             hiddenMenuBarProviderIDs: { [layout] in layout.effectiveHiddenMenuBarProviderIDs },
             notificationSettings: { notificationSettings },
@@ -167,6 +169,9 @@ final class AppContainer {
             vmBoxHistoryDirectory: VMBoxUsageHistory.defaultDirectory
         )
         let iCloudSync = ICloudUsageSyncStore(dataStore: dataStore)
+        layout.onShowsDisabledProviderUsageChange = { [weak dataStore] in
+            dataStore?.usageVisibilityDidChange()
+        }
         let ledgerWatcher = CodexRouterLedgerWatcher()
         // Re-enabling a provider should fetch it promptly, so clear any leftover failure backoff before
         // the enablement wake refreshes. `weak` breaks the cycle (dataStore already captures enablement).
@@ -609,6 +614,7 @@ final class AppContainer {
                 uptime: ProcessInfo.processInfo.systemUptime
             )
             var devinHistoryRefresh = DevinHistoryRefreshSchedule()
+            var localHistoryChanges = LocalHistoryChangeSchedule()
             @MainActor func ledgerUsageIsVisible() -> Bool {
                 automaticHistoryEnabled && dataStore.hasEnabledProviderFamily("codex")
                     && (transparency.popoverShown || dataStore.closedPanelLedgerWakeAffectsVisibleMetrics())
@@ -621,7 +627,7 @@ final class AppContainer {
             /// providers, re-deferred the members still busy, and chained the next full pass. Each
             /// resume instead folds only the deferred provider set, keeping its own bypass flags.
             var pendingNarrowResumes: [ProviderRefreshContext.Scope:
-                (providerIDs: Set<String>, bypassSnapshotCache: Bool, bypassFailureBackoff: Bool)] = [:]
+                (providerIDs: Set<String>, bypassSnapshotCache: Bool, bypassFailureBackoff: Bool, skipModelCatalogRefresh: Bool)] = [:]
             /// Accounting folds run in a tracked task so they cannot block the next meter deadline.
             var pendingHistoryAccountingPass = false
             /// A scheduled history deadline must perform a new fold even when its cached snapshot has
@@ -733,10 +739,28 @@ final class AppContainer {
                        now: Date(), uptime: nowUptime
                    ) {
                     var group = pendingNarrowResumes[.panelAccounting]
-                        ?? (providerIDs: [], bypassSnapshotCache: false, bypassFailureBackoff: false)
+                        ?? (providerIDs: [], bypassSnapshotCache: false, bypassFailureBackoff: false, skipModelCatalogRefresh: true)
                     group.providerIDs.insert("devin")
                     group.bypassSnapshotCache = true
                     pendingNarrowResumes[.panelAccounting] = group
+                }
+                if quotaRefreshDue, automaticHistoryEnabled, accountingTask == nil, !pendingHistoryAccountingPass {
+                    let onBatteryOrLowPower = ProcessInfo.processInfo.isLowPowerModeEnabled || PowerSourceInfo.isOnBattery
+                    let changedIDs = localHistoryChanges.requestChangedProviderIDs(
+                        enabledProviderIDs: dataStore.enabledHistoryScanProviderIDs,
+                        historyRefreshedAt: { dataStore.localHistoryRefreshAt(for: $0) },
+                        isVisible: transparency.popoverShown,
+                        onBatteryOrLowPower: onBatteryOrLowPower,
+                        now: Date(),
+                        uptime: nowUptime
+                    )
+                    if !changedIDs.isEmpty {
+                        var group = pendingNarrowResumes[.panelAccounting]
+                            ?? (providerIDs: [], bypassSnapshotCache: false, bypassFailureBackoff: false, skipModelCatalogRefresh: true)
+                        group.providerIDs.formUnion(changedIDs)
+                        group.bypassSnapshotCache = true
+                        pendingNarrowResumes[.panelAccounting] = group
+                    }
                 }
                 let ledgerDue = automaticHistoryEnabled && accountingTask == nil
                     && automaticAccounting.ledgerWait(at: nowUptime, iCloudSyncEnabled: syncEnabled) == 0
@@ -839,6 +863,9 @@ final class AppContainer {
                                 pendingHistoryAccountingPass = true
                             }
                         }
+                        if dataStore.hasEnabledProviderFamily("cursor") {
+                            localHistoryChanges.observeCursorSnapshot(dataStore.snapshots["cursor"])
+                        }
                     }
 
                     let hasNarrowAccountingResume = pendingNarrowResumes[.localAccounting] != nil
@@ -876,12 +903,13 @@ final class AppContainer {
                             bypassSnapshotCache = bypassSnapshotCache || covered.bypassSnapshotCache
                             bypassFailureBackoff = bypassFailureBackoff || covered.bypassFailureBackoff
                         }
-                        let narrowResumes: [(scope: ProviderRefreshContext.Scope, providerIDs: Set<String>, bypassSnapshotCache: Bool, bypassFailureBackoff: Bool)] =
+                        let narrowResumes: [(scope: ProviderRefreshContext.Scope, providerIDs: Set<String>, bypassSnapshotCache: Bool, bypassFailureBackoff: Bool, skipModelCatalogRefresh: Bool)] =
                             [ProviderRefreshContext.Scope.localAccounting, .panelAccounting].compactMap { scope in
                                 pendingNarrowResumes.removeValue(forKey: scope).map {
-                                    (scope, $0.providerIDs, $0.bypassSnapshotCache, $0.bypassFailureBackoff)
+                                    (scope, $0.providerIDs, $0.bypassSnapshotCache, $0.bypassFailureBackoff, $0.skipModelCatalogRefresh)
                                 }
                             }
+                        let narrowUsesInteractiveBudget = transparency.popoverShown
                         // Scheduled accounting is background bookkeeping: pace the engine batch members
                         // (the paced flag caps each at a fraction of a core) and cap concurrency so the
                         // periodic history sweep cannot stack one 100%-core fold per provider.
@@ -914,17 +942,20 @@ final class AppContainer {
                                 await ProviderRefreshContext.$scope.withValue(resume.scope) {
                                     await ProviderRefreshContext.$skipModelCatalogRefresh.withValue(
                                         resume.scope == .localAccounting
-                                            || resume.providerIDs.isSubset(of: ["muse", "devin"])
+                                            || resume.skipModelCatalogRefresh
+                                            || resume.providerIDs.isSubset(of: ["muse", "devin", "freebuff"])
                                     ) {
-                                        await ProviderRefreshContext.$accountingCPUThrottleEnabled.withValue(true) {
-                                            await dataStore.refreshAll(
-                                                bypassSnapshotCache: resume.bypassSnapshotCache,
-                                                bypassFailureBackoff: resume.bypassFailureBackoff,
-                                                maxConcurrentProviders: resume.scope == .panelAccounting
-                                                    ? (serializeAccountingProviders ? 1 : 2)
-                                                    : (overSoftMemoryLimit ? 1 : nil),
-                                                onlyProviderIDs: resume.providerIDs
-                                            )
+                                        await ProviderRefreshContext.$accountingCPUInteractiveBudgetEnabled.withValue(narrowUsesInteractiveBudget) {
+                                            await ProviderRefreshContext.$accountingCPUThrottleEnabled.withValue(true) {
+                                                await dataStore.refreshAll(
+                                                    bypassSnapshotCache: resume.bypassSnapshotCache,
+                                                    bypassFailureBackoff: resume.bypassFailureBackoff,
+                                                    maxConcurrentProviders: resume.scope == .panelAccounting
+                                                        ? (serializeAccountingProviders ? 1 : 2)
+                                                        : (overSoftMemoryLimit ? 1 : nil),
+                                                    onlyProviderIDs: resume.providerIDs
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -997,7 +1028,7 @@ final class AppContainer {
                         let providerID = name == MuseHistoryWatcher.didChangeNotification ? "muse" : "freebuff"
                         guard automaticHistoryEnabled, dataStore.hasEnabledProviderFamily(providerID) else { continue }
                         var group = pendingNarrowResumes[.panelAccounting]
-                            ?? (providerIDs: [], bypassSnapshotCache: false, bypassFailureBackoff: false)
+                            ?? (providerIDs: [], bypassSnapshotCache: false, bypassFailureBackoff: false, skipModelCatalogRefresh: true)
                         group.providerIDs.insert(providerID)
                         group.bypassSnapshotCache = true
                         pendingNarrowResumes[.panelAccounting] = group
@@ -1040,10 +1071,11 @@ final class AppContainer {
                         // scope's scheduled pass here re-folded every enabled provider for one
                         // deferred member — the dominant source of redundant accounting batches.
                         var group = pendingNarrowResumes[request.scope]
-                            ?? (providerIDs: [], bypassSnapshotCache: false, bypassFailureBackoff: false)
+                            ?? (providerIDs: [], bypassSnapshotCache: false, bypassFailureBackoff: false, skipModelCatalogRefresh: false)
                         group.providerIDs.insert(request.providerID)
                         group.bypassSnapshotCache = group.bypassSnapshotCache || request.bypassSnapshotCache
                         group.bypassFailureBackoff = group.bypassFailureBackoff || request.bypassFailureBackoff
+                        group.skipModelCatalogRefresh = false
                         pendingNarrowResumes[request.scope] = group
                     }
                     AppLog.info(

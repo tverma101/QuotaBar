@@ -2554,6 +2554,168 @@ final class WidgetDataStoreTests: XCTestCase {
         XCTAssertFalse(reloaded.alwaysShowPacing)
     }
 
+    func testDisplayMapKeepsATurnedOffProvidersLastKnownRows() async {
+        let provider = Provider(id: "test", displayName: "Test", icon: .providerMark("codex"))
+        let descriptor = WidgetDescriptor(
+            id: "test.session", providerID: provider.id, metricLabel: "Session",
+            sample: WidgetData(title: "Session", icon: provider.icon, kind: .percent, used: 0, limit: 100)
+        )
+        let runtime = TestProviderRuntime(
+            provider: provider,
+            descriptors: [descriptor],
+            snapshot: ProviderSnapshot.make(
+                provider: provider, plan: nil,
+                lines: [.progress(label: "Session", used: 25, limit: 100, format: .percent)],
+                refreshedAt: Date()
+            )
+        )
+        let registry = WidgetRegistry(providers: [provider], descriptors: [descriptor])
+        var enabled = true
+        let defaults = makeUserDefaults("display-map-disabled")
+        let store = WidgetDataStore(
+            registry: registry, providers: [runtime],
+            cache: ProviderSnapshotCache(userDefaults: defaults, storageKey: "snapshots"),
+            defaults: defaults,
+            isProviderEnabled: { _ in enabled },
+            orderedDescriptors: { enabled ? [descriptor] : [] },
+            placedDescriptors: { [descriptor] }
+        )
+
+        await store.refreshAll()
+        XCTAssertNotNil(store.widgetDataByDescriptorID[descriptor.id])
+
+        enabled = false
+        store.providerEnablementDidChange(changedProviderIDs: [provider.id])
+        XCTAssertNotNil(
+            store.widgetDataByDescriptorID[descriptor.id],
+            "the dashboard can still render a turned-off provider's last-known rows"
+        )
+    }
+
+    func testTotalSpendDropsTurnedOffProvidersWhenTheSettingIsOff() {
+        let now = TestLocalInstant.date(2026, 11, 25, 12)
+        let provider = Provider(id: "devin", displayName: "Devin", icon: .providerMark("devin"))
+        let registry = WidgetRegistry(
+            providers: [provider], descriptors: WidgetDescriptor.spendTiles(provider: provider)
+        )
+        var showDisabled = true
+        let defaults = makeUserDefaults("spend-disabled-provider")
+        let store = WidgetDataStore(
+            registry: registry, providers: [],
+            cache: ProviderSnapshotCache(userDefaults: defaults, storageKey: "snapshots"),
+            defaults: defaults,
+            isProviderEnabled: { _ in false },
+            showsDisabledProviderUsage: { showDisabled },
+            now: { now }
+        )
+        let snapshot = ProviderSnapshot.make(
+            provider: provider, plan: nil, lines: [], refreshedAt: now,
+            usageHistory: ProviderUsageHistory(series: DailyUsageSeries(daily: [
+                DailyUsageEntry(
+                    date: DailyUsageAccumulator.dayKey(from: now),
+                    totalTokens: 10, costUSD: 5, costIsComplete: true
+                )
+            ]))
+        )
+        store.snapshots = [provider.id: snapshot]
+
+        store.usageVisibilityDidChange()
+        XCTAssertEqual(store.totalSpendByPeriod[.today]?.totalUSD, 5)
+
+        showDisabled = false
+        store.usageVisibilityDidChange()
+        XCTAssertEqual(
+            store.totalSpendByPeriod[.today]?.totalUSD, 0,
+            "the published totals must describe the current setting, not the previous one"
+        )
+    }
+
+    func testTurnedOffProviderSpendTileHidesItsFrozenLegacyLine() throws {
+        let now = TestLocalInstant.date(2026, 11, 25, 12)
+        let provider = Provider(id: "devin", displayName: "Devin", icon: .providerMark("devin"))
+        let tiles = WidgetDescriptor.spendTiles(provider: provider)
+        let today = try XCTUnwrap(tiles.first { $0.metricLabel == "Today" })
+        let defaults = makeUserDefaults("dormant-frozen-tile")
+        let store = WidgetDataStore(
+            registry: WidgetRegistry(providers: [provider], descriptors: tiles), providers: [],
+            cache: ProviderSnapshotCache(userDefaults: defaults, storageKey: "snapshots"),
+            defaults: defaults,
+            isProviderEnabled: { _ in false },
+            now: { now }
+        )
+        store.snapshots = [provider.id: ProviderSnapshot.make(
+            provider: provider, plan: nil,
+            lines: [.values(label: "Today", values: [.init(number: 12.34, kind: .dollars)])],
+            refreshedAt: now.addingTimeInterval(-40 * 24 * 60 * 60)
+        )]
+
+        XCTAssertFalse(
+            store.data(for: today).hasData,
+            "a turned-off provider's frozen Today tile must not claim to be today"
+        )
+    }
+
+    func testTurnedOffProviderSpendTileUsesSavedHistoryEvenWhenStampedToday() throws {
+        let now = TestLocalInstant.date(2026, 11, 25, 12)
+        let provider = Provider(id: "devin", displayName: "Devin", icon: .providerMark("devin"))
+        let tiles = WidgetDescriptor.spendTiles(provider: provider)
+        let today = try XCTUnwrap(tiles.first { $0.metricLabel == "Today" })
+        let defaults = makeUserDefaults("dormant-history-tile")
+        let store = WidgetDataStore(
+            registry: WidgetRegistry(providers: [provider], descriptors: tiles), providers: [],
+            cache: ProviderSnapshotCache(userDefaults: defaults, storageKey: "snapshots"),
+            defaults: defaults,
+            isProviderEnabled: { _ in false },
+            now: { now }
+        )
+        store.snapshots = [provider.id: ProviderSnapshot.make(
+            provider: provider, plan: nil,
+            // A today stamp would take the legacy shortcut for an enabled provider; a turned-off
+            // one must still rebuild the period from its dated history.
+            lines: [.values(label: "Today", values: [.init(number: 12.34, kind: .dollars)])],
+            refreshedAt: now,
+            usageHistory: ProviderUsageHistory(series: DailyUsageSeries(daily: [
+                DailyUsageEntry(
+                    date: DailyUsageAccumulator.dayKey(from: now),
+                    totalTokens: 10, costUSD: 3, costIsComplete: true
+                )
+            ]))
+        )]
+
+        let data = store.data(for: today)
+        XCTAssertTrue(data.hasData)
+        XCTAssertEqual(data.values.filter { $0.kind == .dollars }.map(\.number), [3])
+    }
+
+    func testDormantSpendRowDoesNotReuseTheEnabledRowsCachedValue() throws {
+        let now = TestLocalInstant.date(2026, 11, 25, 12)
+        let provider = Provider(id: "devin", displayName: "Devin", icon: .providerMark("devin"))
+        let tiles = WidgetDescriptor.spendTiles(provider: provider)
+        let today = try XCTUnwrap(tiles.first { $0.metricLabel == "Today" })
+        var enabled = true
+        let defaults = makeUserDefaults("dormant-row-cache")
+        let store = WidgetDataStore(
+            registry: WidgetRegistry(providers: [provider], descriptors: tiles), providers: [],
+            cache: ProviderSnapshotCache(userDefaults: defaults, storageKey: "snapshots"),
+            defaults: defaults,
+            isProviderEnabled: { _ in enabled },
+            now: { now }
+        )
+        store.snapshots = [provider.id: ProviderSnapshot.make(
+            provider: provider, plan: nil,
+            lines: [.values(label: "Today", values: [.init(number: 12.34, kind: .dollars)])],
+            refreshedAt: now
+        )]
+        let projection = store.dashboardSnapshot(for: provider.id)
+        XCTAssertTrue(store.dashboardData(for: today, in: projection).hasData)
+
+        enabled = false
+        XCTAssertFalse(
+            store.dashboardData(for: today, in: projection).hasData,
+            "the enabled-era cached row must not survive the provider being turned off"
+        )
+    }
+
     private func makeUserDefaults(_ name: String) -> UserDefaults {
         let suiteName = "OpenUsageTests.\(name).\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!

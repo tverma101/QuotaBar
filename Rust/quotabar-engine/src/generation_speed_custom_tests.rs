@@ -49,6 +49,7 @@ fn window() -> ScanWindow {
         today_ms: NOW - 30_000,
         yesterday_ms: NOW - 86_430_000,
         week_ms: NOW - 604_830_000,
+        history_ms: None,
     }
 }
 

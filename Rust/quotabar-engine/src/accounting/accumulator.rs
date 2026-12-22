@@ -261,6 +261,94 @@ impl DailyUsageAccumulator {
         self.api_estimate_incomplete_days.insert(day.to_string());
     }
 
+    /// Merge another accumulator's per-day totals into this one. Used to combine independent
+    /// database folds without replaying every historical row.
+    pub fn merge_accumulator(&mut self, other: &Self) {
+        for (day, &tokens) in &other.tokens_by_day {
+            let prior = self.tokens_by_day.get(day).copied().unwrap_or(0);
+            if tokens > 0 && prior > i64::MAX - tokens {
+                self.token_count_saturated_days.insert(day.clone());
+            }
+            self.tokens_by_day
+                .insert(day.clone(), adding_saturating(prior, tokens));
+        }
+        // Merge finite cost subtotals before propagating overflow markers. An overflowed
+        // accumulator keeps the finite subtotal accumulated before the overflow; merging must
+        // retain that subtotal on the destination instead of dropping it.
+        for (day, &cost) in &other.cost_by_day {
+            if self.overflowed_cost_days.contains(day) {
+                self.incomplete_cost_days.insert(day.clone());
+                continue;
+            }
+            match adding_finite_cost(self.cost_by_day.get(day).copied(), cost) {
+                Some(total) => {
+                    self.cost_by_day.insert(day.clone(), total);
+                }
+                None => {
+                    self.overflowed_cost_days.insert(day.clone());
+                    self.incomplete_cost_days.insert(day.clone());
+                }
+            }
+        }
+        for day in &other.overflowed_cost_days {
+            self.overflowed_cost_days.insert(day.clone());
+            self.incomplete_cost_days.insert(day.clone());
+        }
+        for day in &other.estimated_cost_days {
+            self.estimated_cost_days.insert(day.clone());
+        }
+        for day in &other.overflowed_api_estimate_days {
+            self.overflowed_api_estimate_days.insert(day.clone());
+            self.api_estimate_by_day.remove(day);
+            self.api_estimate_incomplete_days.insert(day.clone());
+        }
+        for (day, &cost) in &other.api_estimate_by_day {
+            self.add_api_estimate(day, cost);
+        }
+        for day in &other.api_estimate_incomplete_days {
+            self.api_estimate_incomplete_days.insert(day.clone());
+        }
+        for (day, models) in &other.unknown_models_by_day {
+            self.unknown_models_by_day
+                .entry(day.clone())
+                .or_default()
+                .extend(models.iter().cloned());
+        }
+        for (day, models) in &other.named_unpriced_models_by_day {
+            self.named_unpriced_models_by_day
+                .entry(day.clone())
+                .or_default()
+                .extend(models.iter().cloned());
+        }
+        for day in &other.incomplete_cost_days {
+            self.incomplete_cost_days.insert(day.clone());
+        }
+        for day in &other.structural_incomplete_cost_days {
+            self.structural_incomplete_cost_days.insert(day.clone());
+        }
+        for (day, models) in &other.incomplete_model_costs_by_day {
+            self.incomplete_model_costs_by_day
+                .entry(day.clone())
+                .or_default()
+                .extend(models.iter().cloned());
+        }
+        for day in &other.token_count_saturated_days {
+            self.token_count_saturated_days.insert(day.clone());
+        }
+        for day in &other.unmeasured_usage_days {
+            self.unmeasured_usage_days.insert(day.clone());
+        }
+        for (day, models) in &other.models_by_day {
+            let target = self.models_by_day.entry(day.clone()).or_default();
+            for (identity, acc) in models {
+                target
+                    .entry(identity.clone())
+                    .and_modify(|existing| existing.merge(acc))
+                    .or_insert_with(|| acc.clone());
+            }
+        }
+    }
+
     /// Assemble the scan: per-day tokens/cost (days sorted newest-first), the per-day model breakdown
     /// and the unknown-model set. Days with unpriced rows carry all tokens and any known priced
     /// subtotal; `api_estimate_by_day` carries the public-API-rate comparison when any row could be
@@ -395,6 +483,71 @@ impl Totals {
             self.cost_is_complete = false;
         }
     }
+
+    fn merge(&mut self, other: &Self) {
+        if other.tokens > 0 && self.tokens > i64::MAX - other.tokens {
+            self.token_count_saturated = true;
+        }
+        self.tokens = adding_saturating(self.tokens, other.tokens);
+        self.token_count_saturated = self.token_count_saturated || other.token_count_saturated;
+        // Keep the finite subtotal retained by an overflowed source, then mark the destination
+        // overflowed. Checking `other.cost_overflowed` first would drop that subtotal.
+        if let Some(cost) = other.cost_usd {
+            if !self.cost_overflowed {
+                match adding_finite_cost(self.cost_usd, cost) {
+                    Some(total) => self.cost_usd = Some(total),
+                    None => {
+                        self.cost_overflowed = true;
+                        self.cost_is_complete = false;
+                    }
+                }
+            }
+        }
+        if other.cost_overflowed {
+            self.cost_overflowed = true;
+            self.cost_is_complete = false;
+        }
+        if !other.cost_is_complete {
+            self.cost_is_complete = false;
+        }
+    }
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use super::*;
+
+    #[test]
+    fn merging_overflowed_totals_keeps_the_finite_subtotal() {
+        let mut source = Totals::default();
+        source.absorb(10, Some(1e308), true, false);
+        source.absorb(10, Some(1e308), true, false);
+        assert!(source.cost_overflowed);
+        assert_eq!(source.cost_usd, Some(1e308));
+
+        let mut destination = Totals::default();
+        destination.merge(&source);
+        assert!(destination.cost_overflowed);
+        assert_eq!(destination.cost_usd, Some(1e308));
+        assert!(!destination.cost_is_complete);
+        assert_eq!(destination.tokens, 20);
+    }
+
+    #[test]
+    fn merging_overflowed_accumulators_keeps_the_finite_subtotal() {
+        let day = "2025-01-01";
+        let mut source = DailyUsageAccumulator::new();
+        source.add(day, 10, Some(1e308), "m");
+        source.add(day, 10, Some(1e308), "m");
+        assert!(source.overflowed_cost_days.contains(day));
+
+        let mut destination = DailyUsageAccumulator::new();
+        destination.merge_accumulator(&source);
+        assert_eq!(destination.cost_by_day.get(day), Some(&1e308));
+        assert!(destination.overflowed_cost_days.contains(day));
+        assert!(destination.incomplete_cost_days.contains(day));
+        assert_eq!(destination.tokens_by_day.get(day), Some(&20));
+    }
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -453,6 +606,16 @@ impl ModelAccumulator {
         self.totals.cost_is_complete = false;
         if let Some(existing) = self.spellings.get_mut(&spelling.to_lowercase()) {
             existing.totals.cost_is_complete = false;
+        }
+    }
+
+    fn merge(&mut self, other: &Self) {
+        self.totals.merge(&other.totals);
+        for (key, value) in &other.spellings {
+            self.spellings
+                .entry(key.clone())
+                .and_modify(|existing| existing.totals.merge(&value.totals))
+                .or_insert_with(|| value.clone());
         }
     }
 
