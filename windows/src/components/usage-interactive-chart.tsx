@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from "react"
+import { timelineDayKey } from "@/lib/history-token-timeline"
 import { cn, formatCountNumber } from "@/lib/utils"
 
 export type InteractiveChartPoint = {
@@ -41,10 +42,6 @@ type UsageInteractiveChartProps = {
   rangeOptions?: ChartRangeKey[]
 }
 
-function todayDayKey(): string {
-  return new Date().toISOString().slice(0, 10)
-}
-
 function filterByRange(
   points: InteractiveChartPoint[],
   range: ChartRangeKey,
@@ -55,7 +52,7 @@ function filterByRange(
     if (rangeFilterKey) {
       return points.filter((p) => rangeFilterKey(p.key, 1))
     }
-    const today = todayDayKey()
+    const today = timelineDayKey(new Date())
     return points.filter((p) => p.key === today)
   }
   const days = Number(range)
@@ -65,7 +62,7 @@ function filterByRange(
   const cutoff = new Date()
   cutoff.setHours(0, 0, 0, 0)
   cutoff.setDate(cutoff.getDate() - days)
-  const cutoffKey = cutoff.toISOString().slice(0, 10)
+  const cutoffKey = timelineDayKey(cutoff)
   return points.filter((p) => p.key >= cutoffKey)
 }
 

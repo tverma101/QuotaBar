@@ -2589,7 +2589,7 @@ fn inject_cursor_logs<'js>(
                     })
                     .unwrap_or_default();
                 let since = if since.is_empty() {
-                    (chrono::Utc::now().date_naive() - chrono::Duration::days(30))
+                    (chrono::Local::now().date_naive() - chrono::Duration::days(30))
                         .format("%Y%m%d")
                         .to_string()
                 } else {

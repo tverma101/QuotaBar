@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
 
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Local, NaiveDate};
 use serde::Serialize;
 
 const CHARS_PER_TOKEN: u64 = 4;
@@ -64,19 +64,9 @@ fn parse_since_day(since: &str) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(since, "%Y-%m-%d").ok()
 }
 
-fn day_key_from_mtime(modified: SystemTime) -> String {
-    let dt: DateTime<Utc> = modified.into();
-    dt.format("%Y-%m-%d").to_string()
-}
-
-fn date_from_day_key(key: &str) -> Option<NaiveDate> {
-    if key.len() < 10 {
-        return None;
-    }
-    let y: i32 = key.get(0..4)?.parse().ok()?;
-    let m: u32 = key.get(5..7)?.parse().ok()?;
-    let d: u32 = key.get(8..10)?.parse().ok()?;
-    NaiveDate::from_ymd_opt(y, m, d)
+/// The calendar day on this computer, like every other local history source.
+fn local_day(modified: SystemTime) -> NaiveDate {
+    DateTime::<Local>::from(modified).date_naive()
 }
 
 #[cfg(test)]
@@ -144,7 +134,7 @@ fn walk_transcripts_dir(dir: &Path, out: &mut Vec<PathBuf>) {
 /// Aggregate estimated tokens per calendar day from transcript files modified on/after `since` (YYYYMMDD or YYYY-MM-DD).
 pub fn query_daily_since(since: &str) -> (CursorLogsStatus, Vec<CursorDailyUsage>) {
     let since_date = parse_since_day(since)
-        .unwrap_or_else(|| Utc::now().date_naive() - chrono::Duration::days(30));
+        .unwrap_or_else(|| Local::now().date_naive() - chrono::Duration::days(30));
 
     let projects = cursor_agent_home().join("projects");
     let mut files = Vec::new();
@@ -161,10 +151,7 @@ pub fn query_daily_since(since: &str) -> (CursorLogsStatus, Vec<CursorDailyUsage
         let Ok(modified) = meta.modified() else {
             continue;
         };
-        let day_key = day_key_from_mtime(modified);
-        let Some(file_day) = date_from_day_key(&day_key) else {
-            continue;
-        };
+        let file_day = local_day(modified);
         if file_day < since_date {
             continue;
         }
@@ -177,13 +164,11 @@ pub fn query_daily_since(since: &str) -> (CursorLogsStatus, Vec<CursorDailyUsage
         if tokens == 0 {
             continue;
         }
-        *by_day.entry(day_key).or_insert(0) += tokens;
+        *by_day.entry(file_day.to_string()).or_insert(0) += tokens;
     }
     cache.finish_scan(
         &scanned_paths,
-        |mtime| {
-            DateTime::<Utc>::from(*mtime).date_naive() >= since_date
-        },
+        |mtime| local_day(*mtime) >= since_date,
         USAGE_FILE_CACHE_MAX_FILES,
     );
 
@@ -235,11 +220,19 @@ mod tests {
             std::env::set_var("CURSOR_AGENT_HOME", dir.path());
         }
 
-        let since = yyyymmdd(Utc::now().date_naive() - chrono::Duration::days(1));
+        let since = yyyymmdd(Local::now().date_naive() - chrono::Duration::days(1));
         let (status, daily) = query_daily_since(&since);
         assert_eq!(status, CursorLogsStatus::Ok);
         assert_eq!(daily.len(), 1);
         assert_eq!(daily[0].total_tokens, 10);
+
+        // Written at 23:30 local time, which is already the next day in UTC across the Americas.
+        let late = Local::now().date_naive().and_hms_opt(0, 0, 0).unwrap() - chrono::Duration::minutes(30);
+        let late = late.and_local_timezone(Local).unwrap();
+        std::fs::File::options().write(true).open(&jsonl).unwrap()
+            .set_modified(late.into()).expect("set mtime");
+        let (_, daily) = query_daily_since(&since);
+        assert_eq!(daily[0].date, late.date_naive().to_string());
 
         // SAFETY: test-only env restore; single-threaded test.
         unsafe {
