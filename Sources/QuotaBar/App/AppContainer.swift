@@ -761,7 +761,7 @@ final class AppContainer {
                         group.bypassSnapshotCache = true
                         // New models show up in these folds first. Only the four-hour sweep used to
                         // revalidate catalogues, so a model released in between stayed unpriced.
-                        // The engine still limits this to one refresh an hour.
+                        // The engine limits this to one refresh an hour, or a few sooner for a model it can't price.
                         group.skipModelCatalogRefresh = false
                         pendingNarrowResumes[.panelAccounting] = group
                     }

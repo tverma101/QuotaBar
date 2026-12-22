@@ -277,4 +277,9 @@ fn new_model_prices_from_open_router_under_its_own_spelling() {
     assert_eq!(pricing.resolve("claude-next-7-8").unwrap().input_per_million, 4.0);
     assert_eq!(pricing.resolve("claude-next-7-8-20261221").unwrap().input_per_million, 4.0);
     assert!(!pricing.can_price("claude-next-7-9"));
+
+    *pricing.open_router.write().unwrap() = load_compact_catalog(r#"{"models":{
+        "claude-next-7.8":{"i":4,"o":20,"cw":5,"cr":0.2,"fast":2}
+    }}"#);
+    assert_eq!(pricing.resolve("claude-next-7-8-fast").unwrap().input_per_million, 8.0);
 }
