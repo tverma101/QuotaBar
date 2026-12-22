@@ -2,13 +2,13 @@ import { describe, expect, it } from "vitest"
 import type { PluginOutput } from "@/lib/plugin-types"
 import {
   aggregateTotalSpend,
-  formatTotalSpendCenter,
   metricFromStored,
   metricToStored,
   parseDollarsFromValue,
   parseTokensFromValue,
-  projectTotalSpend,
   spendCapableProviders,
+  sumAmounts,
+  totalSpendRows,
   type TotalSpendProvider,
 } from "@/lib/total-spend"
 
@@ -35,7 +35,9 @@ describe("total-spend parsing", () => {
 
   it("round-trips stored metric keys", () => {
     expect(metricFromStored("apiSpend")).toBe("cost")
-    expect(metricFromStored("costPerMtok")).toBe("costPerMtok")
+    expect(metricFromStored("tokens")).toBe("tokens")
+    // The retired Cost/MTok choice reads as cost.
+    expect(metricFromStored("costPerMtok")).toBe("cost")
     expect(metricToStored("cost")).toBe("apiSpend")
   })
 })
@@ -77,10 +79,8 @@ describe("aggregateTotalSpend", () => {
     expect(total.slices.reduce((n, s) => n + s.amountUSD, 0)).toBeCloseTo(9.75)
     expect(total.slices.reduce((n, s) => n + s.tokenCount, 0)).toBe(600_000)
 
-    const spend = projectTotalSpend(total, "cost")
-    expect(spend.slices.map((s) => s.provider.id)).toEqual(["cursor", "claude"])
-    expect(spend.centerValue).toBeCloseTo(9.75)
-    expect(spend.isEstimated).toBe(true)
+    expect(totalSpendRows(total, "cost").map((row) => row.id)).toEqual(["cursor", "claude"])
+    expect(total.slices.some((slice) => slice.estimated)).toBe(true)
   })
 
   it("excludes providers without the period line", () => {
@@ -129,61 +129,44 @@ describe("aggregateTotalSpend", () => {
     expect(total.slices[0]?.tokenCount).toBe(50_000)
   })
 
-  it("projects costPerMtok by rate and blends the center", () => {
-    const outputs = {
-      claude: output([
-        {
-          type: "text",
-          label: "Today",
-          value: "$10",
-          modelBreakdown: [{ model: "a", tokens: 1_000_000, costUsd: 10, percent: 100 }],
-        },
-      ]),
-      cursor: output([
-        {
-          type: "text",
-          label: "Today",
-          value: "$30",
-          modelBreakdown: [{ model: "b", tokens: 1_000_000, costUsd: 30, percent: 100 }],
-        },
-      ]),
-    }
+  it("shows both amounts per provider, ranked by the focus, with a missing one unknown", () => {
+    const line = (value: string) => output([{ type: "text", label: "Today", value }])
     const total = aggregateTotalSpend({
       period: "Today",
-      providers: [claude, cursor],
-      outputs,
+      providers: [claude, codex, cursor],
+      outputs: { claude: line("$50.00 · 100K tokens"), codex: line("2M tokens"), cursor: line("$1.00 · 900K tokens") },
     })
-    const rates = projectTotalSpend(total, "costPerMtok")
-    expect(rates.slices.map((s) => s.provider.id)).toEqual(["cursor", "claude"])
-    expect(rates.centerValue).toBeCloseTo(20)
+    const byCost = totalSpendRows(total, "cost")
+    expect(byCost.map((row) => row.id)).toEqual(["claude", "cursor", "codex"])
+    expect(byCost[2]).toMatchObject({ cost: null, tokens: { value: 2_000_000 } })
+    expect(totalSpendRows(total, "tokens").map((row) => row.id)).toEqual(["codex", "cursor", "claude"])
+    expect(sumAmounts(byCost.map((row) => row.cost))?.value).toBe(51)
+    expect(sumAmounts(byCost.map((row) => row.tokens))?.value).toBe(3_000_000)
+    expect(sumAmounts([null, null])).toBeNull()
   })
 
-  it("tokens projection ignores dollars and estimate flag", () => {
-    const outputs = {
-      claude: output([
-        {
-          type: "text",
-          label: "Today",
-          value: "$50 · Estimated",
-          modelBreakdown: [{ model: "a", tokens: 100_000, costUsd: 50, percent: 100 }],
-        },
-      ]),
-      cursor: output([
-        {
-          type: "text",
-          label: "Today",
-          value: "$1",
-          modelBreakdown: [{ model: "b", tokens: 900_000, costUsd: 1, percent: 100 }],
-        },
-      ]),
-    }
-    const tokens = projectTotalSpend(
-      aggregateTotalSpend({ period: "Today", providers: [claude, cursor], outputs }),
-      "tokens",
-    )
-    expect(tokens.slices.map((s) => s.provider.id)).toEqual(["cursor", "claude"])
-    expect(tokens.centerValue).toBe(1_000_000)
-    expect(tokens.isEstimated).toBe(false)
+  it("folds Claude and Codex accounts into one line and leaves other providers apart", () => {
+    const line = (value: string) => output([{ type: "text", label: "Today", value }])
+    const total = aggregateTotalSpend({
+      period: "Today",
+      providers: [
+        { id: "codex", displayName: "Codex — Home" },
+        cursor,
+        { id: "codex:work", displayName: "Codex — Work" },
+        { id: "claude:solo", displayName: "Claude — Solo" },
+      ],
+      outputs: {
+        codex: line("$2.00 · 10K tokens"),
+        cursor: line("$4.00 · 10K tokens"),
+        "codex:work": line("$3.00 · 20K tokens"),
+        "claude:solo": line("$1.00 · 10K tokens"),
+      },
+    })
+    const rows = totalSpendRows(total, "cost")
+    expect(rows.map((row) => row.name)).toEqual(["Codex", "Cursor", "Claude — Solo"])
+    expect(rows[0]).toMatchObject({ cost: { value: 5 }, tokens: { value: 30_000 } })
+    expect(rows[0]!.accounts?.map((row) => row.name)).toEqual(["Codex — Work", "Codex — Home"])
+    expect(rows[2]!.accounts).toBeUndefined()
   })
 
   it("marks spend-capable providers that have period tiles", () => {
@@ -200,12 +183,5 @@ describe("aggregateTotalSpend", () => {
     }
     const capable = spendCapableProviders([claude, codex], outputs)
     expect(capable.map((p) => p.id)).toEqual(["claude"])
-  })
-})
-
-describe("formatTotalSpendCenter", () => {
-  it("formats cost and tokens", () => {
-    expect(formatTotalSpendCenter(9.75, "cost")).toEqual({ primary: "$9.75", unit: "total" })
-    expect(formatTotalSpendCenter(1_200_000, "tokens").unit).toBe("tokens")
   })
 })
