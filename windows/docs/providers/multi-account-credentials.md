@@ -154,9 +154,13 @@ Same as **Cursor**; Linux path: `~/.config/Cursor Nightly/User/globalStorage/sta
 
 ### Factory (Droid)
 
-1. Sign in with Factory CLI / app (`~/.factory/auth.v2.json` + `auth.v2.key`).
-2. Copy OAuth `accessToken` / `refreshToken` from decrypted auth, or paste tokens from a machine where Factory is logged in.
-3. **Add account** → paste access + refresh. See [factory.md](./factory.md).
+The account Droid is signed in to on this PC needs no setup. For another account:
+
+1. Get an access token from that account's Factory login.
+2. **Add account** → **Access token** = that token. See [factory.md](./factory.md).
+
+Do not paste the refresh token of a login Droid still uses: QuotaBar renews added accounts, which signs
+that Droid out.
 
 ### Fireworks AI
 

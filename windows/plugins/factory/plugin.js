@@ -346,7 +346,9 @@
     const auth = authState.auth
     if (!auth.access_token) {
       ctx.host.log.error("probe failed: no access_token in auth data")
-      throw LOGIN_EXPIRED
+      throw authState.source === "provider-account"
+        ? "This account has no access token. Add this Factory account again."
+        : LOGIN_EXPIRED
     }
 
     let accessToken = auth.access_token

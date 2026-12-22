@@ -45,6 +45,13 @@ describe("factory plugin", () => {
     expect(() => plugin.probe(ctx)).toThrow("Not logged in")
   })
 
+  it("asks for an added account again when it has no access token", async () => {
+    const ctx = makeCtx()
+    useAddedAccount(ctx, null)
+    const plugin = await loadPlugin()
+    expect(() => plugin.probe(ctx)).toThrow("Add this Factory account again")
+  })
+
   const future = () => makeJwt(Math.floor(Date.now() / 1000) + 3600)
   const limitsBody = (fields) => ({ status: 200, bodyText: JSON.stringify({
     usesTokenRateLimitsBilling: true, hasActiveSubscription: true, ...fields }) })
