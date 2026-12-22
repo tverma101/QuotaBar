@@ -84,6 +84,25 @@ impl PricingCatalog {
             .map(|(k, v)| (k.as_str(), v))
     }
 
+    /// The entry whose id differs from `model` only in separators (`claude-opus-5-6` against
+    /// OpenRouter's `claude-opus-5.6`). Every version digit must still match. Ids that collapse onto
+    /// one spelling with different rates are ambiguous and match nothing.
+    pub fn find_separator_variant(&self, model: &str) -> Option<(&str, &ModelRates)> {
+        let wanted = normalized_key(model);
+        let mut best: Option<(&str, &ModelRates)> = None;
+        for (key, rates) in &self.entries {
+            if key.len() != wanted.len() || normalized_key(key) != wanted {
+                continue;
+            }
+            best = match best {
+                Some((_, current)) if current != rates => return None,
+                Some((current, _)) if current <= key.as_str() => best,
+                _ => Some((key.as_str(), rates)),
+            };
+        }
+        best
+    }
+
     /// Fuzzy lookup over every entry: the longest matching key wins, then the lexicographically
     /// smallest. Only called after exact lookups miss.
     pub fn find_fuzzy(&self, model: &str) -> Option<(&str, &ModelRates)> {

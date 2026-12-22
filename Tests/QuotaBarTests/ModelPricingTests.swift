@@ -142,6 +142,19 @@ final class ModelPricingTests: XCTestCase {
         XCTAssertEqual(resolved.cacheReadPerMillion, 0.5)
     }
 
+    /// Anthropic logs dashes, OpenRouter lists dots, and no other catalogue knows the model yet.
+    func testNewModelPricesFromOpenRouterUnderItsOwnSpelling() {
+        let pricing = ModelPricing(
+            supplement: PricingSupplement(), primary: PricingCatalog(), secondary: PricingCatalog(),
+            openRouter: PricingCatalog(entries: ["claude-next-7.8": rates(4, 20), "claude-next-7": rates(9, 90)])
+        )
+        for name in ["claude-next-7-8", "claude-next-7-8-20261221"] {
+            XCTAssertEqual(pricing.resolve(model: name)?.inputPerMillion, 4, name)
+            XCTAssertTrue(pricing.hasExactOpenRouterRate(name), name)
+        }
+        XCTAssertNil(pricing.resolve(model: "claude-next-7-9"))
+    }
+
     func testOpenRouterCatalogDoesNotFuzzyMatch() throws {
         let pricing = try makePricing(openRouter: ["vendor/gpt-5.6": rates(7, 14)])
 

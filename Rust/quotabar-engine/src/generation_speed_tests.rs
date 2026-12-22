@@ -732,3 +732,73 @@ fn enabled_sources_skips_disabled_sources() {
     let report = scan_report(&request, &CancelToken::new()).unwrap();
     assert_eq!(report.pi.today.samples, 0);
 }
+
+fn claude_response(id: &str, model: &str, start_ms: i64, tokens: i64) -> Vec<Value> {
+    vec![
+        json!({"type": "api-request", "timestamp": timestamp(start_ms)}),
+        json!({"type": "assistant", "timestamp": timestamp(start_ms + 1_000), "requestId": id,
+               "message": {"model": model, "stop_reason": "end_turn", "usage": {"output_tokens": tokens}}}),
+    ]
+}
+
+#[test]
+fn claude_counts_responses_that_sit_before_megabytes_of_tool_output() {
+    // Only the last 2 MiB used to be read, so a long session hid most of a new model's responses.
+    let home = TempDir::new().unwrap();
+    let mut events = claude_response("early", "claude-next-1", NOW - 60_000, 100);
+    events.push(json!({"type": "user", "message": "x".repeat(3 * 1024 * 1024)}));
+    events.extend(claude_response("late", "claude-next-1", NOW - 30_000, 50));
+    write_events(&home.path().join(".claude/projects/p/s.jsonl"), &events);
+
+    let claude = scan_report(&request(&home), &CancelToken::new())
+        .unwrap()
+        .claude;
+    assert_eq!(claude.models.today["claude-next-1"].samples, 2);
+    assert_eq!(claude.today.tokens, 150.0);
+    assert_eq!(claude.issue, None);
+}
+
+#[test]
+fn claude_append_keeps_early_responses_and_finishes_the_one_being_written() {
+    use std::io::Write;
+
+    let home = TempDir::new().unwrap();
+    let path = home.path().join(".claude/projects/p/s.jsonl");
+    let mut events = claude_response("early", "claude-next-1", NOW - 60_000, 100);
+    events.push(json!({"type": "user", "message": "x".repeat(2 * 1024 * 1024)}));
+    events.extend(claude_response("open", "claude-next-1", NOW - 30_000, 10));
+    write_events(&path, &events);
+    let req = request(&home);
+    let scan = || scan_report(&req, &CancelToken::new()).unwrap().claude.today;
+    assert_eq!(scan().tokens, 110.0);
+
+    let mut more = claude_response("open", "claude-next-1", NOW - 28_000, 70);
+    let mut writer = fs::OpenOptions::new().append(true).open(&path).unwrap();
+    writeln!(writer, "{}", more.remove(1)).unwrap();
+    assert_eq!(
+        scan(),
+        Totals {
+            tokens: 170.0,
+            seconds: 4.0,
+            samples: 2
+        }
+    );
+}
+
+#[test]
+fn more_than_a_hundred_recent_transcripts_are_all_read_without_a_warning() {
+    let home = TempDir::new().unwrap();
+    for index in 0..150 {
+        write_events(
+            &home
+                .path()
+                .join(format!(".claude/projects/p/{index}.jsonl")),
+            &claude_response(&format!("r{index}"), "claude-next-1", NOW - 60_000, 10),
+        );
+    }
+    let claude = scan_report(&request(&home), &CancelToken::new())
+        .unwrap()
+        .claude;
+    assert_eq!(claude.today.samples, 150);
+    assert_eq!(claude.issue, None);
+}

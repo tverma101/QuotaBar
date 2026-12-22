@@ -4,7 +4,9 @@
 //! 1. Supplement alias rules rewrite the slug to a canonical key (the raw name is the fallback).
 //! 2. Supplement pricing (exact): curated rates, Cursor-native models, cache details.
 //! 3. OpenRouter exact: live route prices and unique bare aliases.
-//! 4. LiteLLM exact, then the separator-normalized retry of 2-4.
+//! 4. LiteLLM exact, then the separator-normalized retry of 2-4, then the one OpenRouter route that
+//!    differs only in separators or a release date (`claude-opus-5-6` -> `claude-opus-5.6`), so a new
+//!    model prices as soon as OpenRouter lists it.
 //! 5. `-fast` suffix: price the base model scaled by its fast multiplier; with no multiplier, only an
 //!    exact models.dev fast entry may price it (never the standard-speed base rate).
 //! 6. LiteLLM fuzzy (boundary-aware), not for `-free` siblings.
@@ -190,7 +192,17 @@ impl ModelPricing {
             }
         }
         let normalized = normalized_key(model);
-        normalized != model && self.open_router.entries.contains_key(normalized.as_ref())
+        (normalized != model && self.open_router.entries.contains_key(normalized.as_ref()))
+            || self.open_router_spelling_variant(model).is_some()
+    }
+
+    /// OpenRouter's route for the same model and version under its own spelling. Anthropic's logs
+    /// write `claude-opus-5-6` or `claude-haiku-5-5-20261007`; OpenRouter lists `claude-opus-5.6`.
+    fn open_router_spelling_variant(&self, name: &str) -> Option<(&str, &ModelRates)> {
+        self.open_router.find_separator_variant(name).or_else(|| {
+            let undated = without_release_date(name)?;
+            self.open_router.find_separator_variant(undated)
+        })
     }
 
     fn has_curated_supplement_rate(&self, model: &str) -> bool {
@@ -207,7 +219,7 @@ impl ModelPricing {
     pub fn aggregate_cache_token(&self) -> &str {
         self.cache_token.get_or_init(|| {
             let mut hasher = Sha256::new();
-            hasher.update(b"engine-pricing-v1\n");
+            hasher.update(b"engine-pricing-v2\n");
             for (name, entries) in [
                 ("primary", &self.primary.entries),
                 ("secondary", &self.secondary.entries),
@@ -354,6 +366,9 @@ impl ModelPricing {
                 return Some(self.with_supplement_fast_multiplier(name, rates));
             }
         }
+        if let Some((_, rates)) = self.open_router_spelling_variant(name) {
+            return Some(self.with_supplement_fast_multiplier(name, rates));
+        }
         if let Some(fast) = self.fast_variant(name) {
             return Some(fast);
         }
@@ -409,8 +424,8 @@ impl ModelPricing {
             return Some((key.to_string(), rates));
         }
         self.dated_primary_entry(base).or_else(|| {
-            self.secondary
-                .find_exact(base)
+            self.open_router_spelling_variant(base)
+                .or_else(|| self.secondary.find_exact(base))
                 .map(|(k, r)| (k.to_string(), r))
         })
     }
@@ -476,6 +491,13 @@ fn last_segment(value: &str) -> &str {
         .filter(|s| !s.is_empty())
         .last()
         .unwrap_or(value)
+}
+
+/// `claude-haiku-5-5-20261007` -> `claude-haiku-5-5`.
+fn without_release_date(name: &str) -> Option<&str> {
+    let (base, date) = name.rsplit_once(['-', '@'])?;
+    (!base.is_empty() && date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()))
+        .then_some(base)
 }
 
 fn has_free_suffix(name: &str) -> bool {
