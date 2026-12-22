@@ -7,15 +7,29 @@ struct QuotaBarCLI {
     static func main() async {
         do {
             let commandLine = Array(CommandLine.arguments.dropFirst())
-            if commandLine.first == "customize" {
+            if let command = commandLine.first, ["customize", "settings"].contains(command) {
                 let subcommand = Array(commandLine.dropFirst())
                 if let first = subcommand.first, ["help", "--help", "-h"].contains(first) {
-                    print(ProviderCustomizationCLI.help)
+                    print(command == "settings" ? ProviderCustomizationCLI.settingsHelp : ProviderCustomizationCLI.help)
                     return
                 }
-                let data = try await ProviderCustomizationCLI.run(subcommand, bundleIdentifier: AppBundleLocator.locate().bundleIdentifier)
-                FileHandle.standardOutput.write(data + Data([10]))
+                let output = try await ProviderCustomizationCLI.run(
+                    command == "settings" ? ["settings"] + (subcommand.isEmpty ? ["list"] : subcommand) : subcommand,
+                    bundleIdentifier: AppBundleLocator.locate().bundleIdentifier
+                )
+                print(output.text)
+                output.notes.forEach { writeError("note: \($0)") }
                 return
+            }
+            if commandLine.first == "headless-panel" {
+                let arguments = Array(commandLine.dropFirst())
+                if arguments.isEmpty || ["help", "--help", "-h"].contains(arguments[0]) {
+                    print(await HeadlessPanelCommand.help)
+                    return
+                }
+                try await HeadlessPanelCommand.run(arguments, settingsDomain: AppBundleLocator.locate().bundleIdentifier)
+                // Views still hold timers and observers; nothing is left to save.
+                exit(0)
             }
             if commandLine.first == "scan" {
                 try ScanCommand.parse(Array(commandLine.dropFirst())).run()
@@ -95,8 +109,10 @@ struct QuotaBarCLI {
            quotabar --diagnose-tps [--warm-cache]
            quotabar provider --help
            quotabar accounts --help
+           quotabar headless-panel --help
            quotabar scan --help
            quotabar customize --help
+           quotabar settings --help
 
     Read limits through QuotaBar's shared five-minute cache. Usage is printed as JSON.
     Errors go to standard error.

@@ -38,14 +38,6 @@ struct CustomizeProviderListView: View {
         let enabled = providerGroups.filter { $0.members.contains(where: \.isEnabled) }
         let available = providerGroups.filter { !$0.members.contains(where: \.isEnabled) }
         VStack(alignment: .leading, spacing: density.sectionSpacing) {
-            SettingsPageRow(
-                systemImage: "menubar.rectangle",
-                title: SettingsPage.menuBarMetrics.rawValue,
-                subtitle: "Show, hide, or choose metrics"
-            ) {
-                withAnimation(Motion.modeSwitch) { layout.openMenuBarMetrics() }
-            }
-            .cardSurface()
             providerSection("Enabled Providers", groups: enabled)
             if !available.isEmpty {
                 setupDiscoverySummary(for: available)

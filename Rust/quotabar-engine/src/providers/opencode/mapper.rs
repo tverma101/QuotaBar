@@ -111,29 +111,20 @@ pub fn account_meter_lines(
             format!("{} of {}", dollars(remaining.max(0.0)), dollars(cap)),
         )
     };
-    vec![
-        row(
-            "Session",
-            usage.rolling.percent.unwrap_or(0),
-            usage.rolling.resets_at,
-            Some(SESSION_MS),
-            SESSION_CAP,
-        ),
-        row(
-            "Weekly",
-            usage.weekly.percent.unwrap_or(0),
-            usage.weekly.resets_at,
-            Some(WEEK_MS),
-            WEEKLY_CAP,
-        ),
-        row(
-            "Monthly",
-            usage.monthly.percent.unwrap_or(0),
-            usage.monthly.resets_at,
-            None,
-            MONTHLY_CAP,
-        ),
-    ]
+    // A window without a reported percent is unknown: omit its row instead of
+    // claiming 0% used with the full allowance remaining.
+    let windows = [
+        ("Session", &usage.rolling, Some(SESSION_MS), SESSION_CAP),
+        ("Weekly", &usage.weekly, Some(WEEK_MS), WEEKLY_CAP),
+        ("Monthly", &usage.monthly, None, MONTHLY_CAP),
+    ];
+    windows
+        .into_iter()
+        .filter_map(|(base, window, period, cap)| {
+            let percent = window.percent?;
+            Some(row(base, percent, window.resets_at, period, cap))
+        })
+        .collect()
 }
 
 fn sum_range(costs: &[(f64, f64)], start: f64, end: f64) -> f64 {
@@ -331,5 +322,35 @@ mod tests {
             }
             other => panic!("unexpected {other:?}"),
         }
+    }
+
+    #[test]
+    fn account_rows_omit_windows_without_percent() {
+        // A window whose percent is absent is unknown: omit its row instead of
+        // claiming 0% used with the full allowance remaining.
+        let usage = super::super::client::AccountUsage {
+            rolling: super::super::client::AccountWindow {
+                status: "ok".into(),
+                percent: None,
+                resets_at: None,
+            },
+            weekly: super::super::client::AccountWindow {
+                status: "ok".into(),
+                percent: Some(50),
+                resets_at: None,
+            },
+            monthly: super::super::client::AccountWindow {
+                status: "ok".into(),
+                percent: None,
+                resets_at: None,
+            },
+        };
+        let lines = account_meter_lines(&usage, None);
+        assert_eq!(
+            lines.len(),
+            1,
+            "missing percents must be omitted: {lines:?}"
+        );
+        assert_eq!(lines[0].label(), "Weekly");
     }
 }

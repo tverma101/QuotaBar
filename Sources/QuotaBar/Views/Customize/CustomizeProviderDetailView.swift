@@ -94,20 +94,13 @@ struct CustomizeProviderDetailView: View {
         let isVisible = layout.isMenuBarProviderVisible(for: providerID)
         let pinned = layout.pinnedMetrics(for: providerID)
         return SettingsSection("Menu Bar") {
-            if isCodex {
-                SettingsToggleRow("Hide All Codex Accounts", isOn: Binding(
-                    get: { layout.suppressCodexMenuBar },
-                    set: { layout.setSuppressCodexMenuBar($0) }
-                ))
-                SettingsDivider()
-            }
             SettingsToggleRow(isCodex ? "Show This Account’s Stars" : "Show Starred Metrics", isOn: Binding(
                 get: { layout.isMenuBarProviderVisible(for: providerID) },
                 set: { layout.setMenuBarProviderVisible($0, for: providerID) }
             ))
             .disabled(isSuppressed)
             if isSuppressed {
-                SettingsCaption("All Codex accounts are hidden. This account’s visibility and stars are saved.")
+                SettingsCaption("All Codex accounts are hidden in Settings → Menu Bar Metrics. This account’s visibility and stars are saved.")
             } else if isVisible && !container.enablement.isEnabled(providerID) {
                 SettingsCaption("Enable this provider to show its stars in the menu bar.")
             } else if isVisible && pinned.isEmpty {
@@ -209,8 +202,9 @@ struct CustomizeProviderDetailView: View {
 
     private func metricRow(_ metric: WidgetDescriptor, in providerID: String, alongside metrics: [WidgetDescriptor]) -> some View {
         let isActive = activeMetricID == metric.id
+        let title = container.dataStore.spendPeriods.title(for: metric)
         return CustomizeMetricRow(
-            title: container.dataStore.spendPeriods.selection(for: metric)?.title ?? metric.title,
+            title: title,
             // The grip is visual-only and publishes its frame (id "grip:<metric>") so the container
             // gesture can tell which row a drag started on. The drag gesture itself is on the section
             // stack, not the grip — see `metricDragGesture`.
@@ -218,8 +212,8 @@ struct CustomizeProviderDetailView: View {
                 AnyView(grip.reorderFrame(id: "grip:\(metric.id)", in: frameStore))
             },
             trailing: {
-                StarButton(metric: metric)
-                Toggle("Show \(metric.title) on Dashboard", isOn: Binding(
+                StarButton(metric: metric, title: title)
+                Toggle("Show \(title) on Dashboard", isOn: Binding(
                     get: { layout.isMetricEnabled(metric.id) },
                     set: { layout.setMetricEnabled(metric.id, $0) }
                 ))
@@ -322,7 +316,8 @@ struct CustomizeProviderDetailView: View {
     }
 
     private func makeLift(metricID: String, value: DragGesture.Value) -> ReorderLift? {
-        let title = layout.customizeDetail(for: providerID)?.metrics.first { $0.id == metricID }?.title ?? ""
+        let title = layout.registry.descriptor(id: metricID)
+            .map(container.dataStore.spendPeriods.title(for:)) ?? ""
         return ReorderLift.make(
             id: metricID,
             payload: .customizeMetric(title: title),
@@ -338,6 +333,8 @@ struct CustomizeProviderDetailView: View {
 /// the star and pops an orange denial pill. No tooltips.
 private struct StarButton: View {
     let metric: WidgetDescriptor
+    /// The row's visible name, which can differ from `metric.title` for spend periods.
+    let title: String
     @Environment(LayoutStore.self) private var layout
     @State private var shakeTrigger = 0
 
@@ -360,7 +357,7 @@ private struct StarButton: View {
             }
             .buttonStyle(.plain)
             .foregroundStyle(pinned ? Color.accentColor : Color.secondary)
-            .accessibilityLabel(pinned ? "Unstar \(metric.title)" : "Star \(metric.title) for Menu Bar")
+            .accessibilityLabel(pinned ? "Unstar \(title)" : "Star \(title) for Menu Bar")
             .denyShake(trigger: shakeTrigger)
             .animation(Motion.spring, value: pinned)
         }

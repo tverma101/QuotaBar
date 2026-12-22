@@ -41,9 +41,13 @@ final class CommandLineToolInstallerTests: XCTestCase {
     func testInstallAndUninstallOwnSymlink() throws {
         let fixture = try fixture()
         defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let suite = "cli-receipt-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
         let installer = CommandLineToolInstaller(
             sourcePath: fixture.source,
             destinationPath: fixture.destination,
+            defaults: defaults,
             performPrivileged: { operation, source, destination in
                 do {
                     switch operation {
@@ -93,6 +97,68 @@ final class CommandLineToolInstallerTests: XCTestCase {
         XCTAssertFalse(operationRan)
         XCTAssertNotNil(installer.errorMessage)
         XCTAssertEqual(try String(contentsOfFile: fixture.destination, encoding: .utf8), "foreign")
+    }
+
+    func testMovedBundleOffersOnlyItsRecordedStaleLinkForRemoval() throws {
+        let fixture = try fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let suite = "cli-receipt-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var removedTarget: String?
+        let mutate: @MainActor (CommandLineToolInstaller.Operation, String, String) -> CommandLineToolInstaller.OperationResult = {
+            operation, source, destination in
+            do {
+                switch operation {
+                case .install:
+                    try FileManager.default.createDirectory(
+                        atPath: (destination as NSString).deletingLastPathComponent, withIntermediateDirectories: true
+                    )
+                    try FileManager.default.createSymbolicLink(atPath: destination, withDestinationPath: source)
+                case .uninstall:
+                    removedTarget = source
+                    try FileManager.default.removeItem(atPath: destination)
+                }
+                return .success
+            } catch {
+                return .failure(error.localizedDescription)
+            }
+        }
+
+        let installed = CommandLineToolInstaller(sourcePath: fixture.source, destinationPath: fixture.destination,
+                                                 defaults: defaults, performPrivileged: mutate)
+        installed.install()
+        XCTAssertEqual(installed.status, .installed)
+
+        let movedBundle = fixture.root.appendingPathComponent("MovedQuotaBar.app")
+        try FileManager.default.moveItem(at: fixture.root.appendingPathComponent("QuotaBar.app"), to: movedBundle)
+        let moved = CommandLineToolInstaller(
+            sourcePath: movedBundle.appendingPathComponent(CommandLineToolInstaller.bundledHelperRelativePath).path,
+            destinationPath: fixture.destination, defaults: defaults, performPrivileged: mutate
+        )
+        XCTAssertEqual(moved.status, .staleOwnedLink)
+        moved.removeStaleLink()
+        XCTAssertEqual(removedTarget, fixture.source)
+        XCTAssertEqual(moved.status, .notInstalled)
+        moved.install()
+        XCTAssertEqual(moved.status, .installed)
+    }
+
+    func testBrokenLinkWithoutReceiptIsNeverAutomaticallyRemoved() throws {
+        let fixture = try fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        try FileManager.default.createDirectory(
+            atPath: (fixture.destination as NSString).deletingLastPathComponent, withIntermediateDirectories: true
+        )
+        let foreign = fixture.root.appendingPathComponent("Unrelated.app/Contents/Helpers/quotabar").path
+        try FileManager.default.createSymbolicLink(atPath: fixture.destination, withDestinationPath: foreign)
+        let installer = CommandLineToolInstaller(
+            sourcePath: fixture.source, destinationPath: fixture.destination,
+            performPrivileged: { _, _, _ in XCTFail("Refuse unrecorded targets"); return .failure("Refused") }
+        )
+        XCTAssertEqual(installer.status, .conflict)
+        installer.removeStaleLink()
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: fixture.destination), foreign)
     }
 
     func testForeignSymlinkIsNeverClaimedOrRemoved() throws {

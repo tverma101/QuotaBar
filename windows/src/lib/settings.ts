@@ -1,4 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { SPEED_PERIODS, type SpeedFocus, type SpeedPeriod } from "@/lib/generation-speed";
 import { LazyStore } from "@tauri-apps/plugin-store";
 import type { PluginMeta, ProbeTarget } from "@/lib/plugin-types";
 import { normalizeModernLayout, EMPTY_MODERN_LAYOUT, type ModernLayoutState } from "@/lib/modern-layout";
@@ -96,6 +97,10 @@ const GLOBAL_SHORTCUT_KEY = "globalShortcut";
 const START_ON_LOGIN_KEY = "startOnLogin";
 const START_HIDDEN_KEY = "startHidden";
 const HIDE_FROM_SCREEN_SHARE_KEY = "hideFromScreenShare";
+const ALWAYS_UPDATE_KEY = "alwaysUpdate";
+const LAST_AUTO_UPDATE_KEY = "lastAutoUpdateVersion";
+// Read and cleared by the desktop shell at launch (`LAUNCH_HIDDEN_ONCE_STORE_KEY` in lib.rs).
+const LAUNCH_HIDDEN_ONCE_KEY = "launchHiddenOnce";
 export const USAGE_ALERT_ENABLED_KEY = "usageAlertEnabled";
 export const USAGE_ALERT_THRESHOLD_KEY = "usageAlertThreshold";
 export const USAGE_ALERT_CUSTOM_THRESHOLD_KEY = "usageAlertCustomThreshold";
@@ -110,6 +115,7 @@ const SHOW_TRAY_ICON_KEY = "showTrayIcon";
 const SHOW_TRAY_INSIGHT_KEY = "showTrayInsight";
 const SHOW_TOTAL_SPEND_KEY = "showTotalSpend";
 const TOTAL_SPEND_METRIC_KEY = "totalSpendMetric";
+const TOKEN_SPEED_VIEW_KEY = "tokenSpeedView";
 const SHOW_ACCOUNT_IDENTITY_KEY = "showAccountIdentity";
 const PERSIST_USAGE_HISTORY_KEY = "persistUsageHistory";
 const USAGE_HISTORY_RETENTION_DAYS_KEY = "usageHistoryRetentionDays";
@@ -166,8 +172,11 @@ export const DEFAULT_SHOW_TRAY_ICON = true;
 export const DEFAULT_SHOW_TRAY_INSIGHT = true;
 export const DEFAULT_SHOW_TOTAL_SPEND = true;
 export const DEFAULT_TOTAL_SPEND_METRIC = "apiSpend";
+export type TokenSpeedView = { focus: SpeedFocus; period: SpeedPeriod };
+export const DEFAULT_TOKEN_SPEED_VIEW: TokenSpeedView = { focus: "speed", period: "7 Days" };
+/** Modern on Windows and Linux (WebKitGTK reports `X11;`, also under Wayland). */
 export const DEFAULT_UI_LAYOUT: UILayout =
-  typeof navigator !== "undefined" && /Windows NT/i.test(navigator.userAgent)
+  typeof navigator !== "undefined" && /Windows NT|X11;/i.test(navigator.userAgent)
     ? "modern"
     : "classic";
 export const DEFAULT_MODERN_DENSITY: ModernDensity = "regular";
@@ -933,6 +942,32 @@ export async function saveStartHidden(value: boolean): Promise<void> {
   await saveSettingWithRollback(START_HIDDEN_KEY, value);
 }
 
+export async function loadAlwaysUpdate(): Promise<boolean> {
+  return (await store.get<unknown>(ALWAYS_UPDATE_KEY)) === true;
+}
+
+export async function saveAlwaysUpdate(value: boolean): Promise<void> {
+  await saveSettingWithRollback(ALWAYS_UPDATE_KEY, value);
+}
+
+/**
+ * Records an automatic install before it starts. Returns false when this version was already tried:
+ * being offered it again means the install did not take, and repeating it would restart forever.
+ */
+export async function claimAutoUpdate(version: string): Promise<boolean> {
+  if ((await store.get<unknown>(LAST_AUTO_UPDATE_KEY)) === version) return false;
+  await saveSettings([
+    [LAST_AUTO_UPDATE_KEY, version],
+    [LAUNCH_HIDDEN_ONCE_KEY, version],
+  ]);
+  return true;
+}
+
+/** An automatic install failed, so a later install the user starts must open the window as usual. */
+export async function clearLaunchHiddenOnce(): Promise<void> {
+  await saveSettingWithRollback(LAUNCH_HIDDEN_ONCE_KEY, DELETE_SETTING);
+}
+
 export async function loadHideFromScreenShare(): Promise<boolean> {
   return (await store.get<unknown>(HIDE_FROM_SCREEN_SHARE_KEY)) === true;
 }
@@ -1090,7 +1125,7 @@ export async function saveShowTotalSpend(value: boolean): Promise<void> {
 
 export async function loadTotalSpendMetric(): Promise<string> {
   const stored = await store.get<unknown>(TOTAL_SPEND_METRIC_KEY);
-  if (stored === "apiSpend" || stored === "costPerMtok" || stored === "tokens") {
+  if (stored === "apiSpend" || stored === "tokens") {
     return stored;
   }
   return DEFAULT_TOTAL_SPEND_METRIC;
@@ -1098,6 +1133,18 @@ export async function loadTotalSpendMetric(): Promise<string> {
 
 export async function saveTotalSpendMetric(value: string): Promise<void> {
   await saveSettingWithRollback(TOTAL_SPEND_METRIC_KEY, value);
+}
+
+export async function loadTokenSpeedView(): Promise<TokenSpeedView> {
+  const stored = await store.get<Partial<TokenSpeedView>>(TOKEN_SPEED_VIEW_KEY);
+  return {
+    focus: stored?.focus === "responseTime" ? "responseTime" : DEFAULT_TOKEN_SPEED_VIEW.focus,
+    period: SPEED_PERIODS.find((period) => period === stored?.period) ?? DEFAULT_TOKEN_SPEED_VIEW.period,
+  };
+}
+
+export async function saveTokenSpeedView(view: TokenSpeedView): Promise<void> {
+  await saveSettingWithRollback(TOKEN_SPEED_VIEW_KEY, view);
 }
 
 export async function loadShowAccountIdentity(): Promise<boolean> {
@@ -1237,6 +1284,7 @@ export async function resetAllUserPreferences(): Promise<void> {
     [SHOW_TRAY_INSIGHT_KEY, DEFAULT_SHOW_TRAY_INSIGHT],
     [SHOW_TOTAL_SPEND_KEY, DEFAULT_SHOW_TOTAL_SPEND],
     [TOTAL_SPEND_METRIC_KEY, DEFAULT_TOTAL_SPEND_METRIC],
+    [TOKEN_SPEED_VIEW_KEY, DEFAULT_TOKEN_SPEED_VIEW],
     [SHOW_ACCOUNT_IDENTITY_KEY, DEFAULT_SHOW_ACCOUNT_IDENTITY],
     [UI_LAYOUT_KEY, DEFAULT_UI_LAYOUT],
     [MODERN_DENSITY_KEY, DEFAULT_MODERN_DENSITY],
@@ -1244,6 +1292,7 @@ export async function resetAllUserPreferences(): Promise<void> {
     [MODERN_LAYOUT_KEY, EMPTY_MODERN_LAYOUT],
     [PERSIST_USAGE_HISTORY_KEY, false],
     [HIDE_FROM_SCREEN_SHARE_KEY, false],
+    [ALWAYS_UPDATE_KEY, false],
     [USAGE_HISTORY_RETENTION_DAYS_KEY, DEFAULT_USAGE_HISTORY_RETENTION_DAYS],
   ]);
 }

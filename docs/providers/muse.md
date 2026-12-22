@@ -31,8 +31,10 @@ In automatic history mode, changes to Muse session logs queue a Muse-only histor
 most once a minute while the panel is open or a Muse spend metric is pinned to the menu bar. Behind
 a closed panel the refresh runs at most every 15 minutes, and opening the panel picks up waiting
 changes within a minute. Tool output, review logs, and hidden index folders do not trigger or enter
-history scans. On macOS, large session logs can resume from their last completed line across refresh
-workers. QuotaBar checks the file's identity and samples its earlier contents before resuming.
+history scans. On macOS, unchanged history reuses its completed daily totals across refresh workers,
+validated against the discovered session file revisions, day window, time zone, pricing, and bridge
+settings. When a large session log grows, it can resume from its last completed line across refresh
+workers after checking the file's identity and sampling its earlier contents.
 QuotaBar also catches up once when it starts or when you enable Muse. On-demand mode keeps history scans manual. These scans leave any saved quota meters in place.
 
 Usage from the OpenCode app stays with OpenCode. If you run a separate Muse-to-OpenCode Go bridge,

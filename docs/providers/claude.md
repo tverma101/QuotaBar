@@ -94,7 +94,9 @@ Local spend does not require a Claude OAuth login. If Claude Code uses an API-ke
 
 After checking source files and account ownership, unchanged local history reuses its completed daily
 totals — in memory while QuotaBar runs, and in the shared scan cache, so a fresh scan worker or app
-restart reuses them too, proven from file revisions alone without decoding the parsed-log cache. A
+restart reuses them too, proven from file revisions alone without decoding the parsed-log cache —
+including for account-scoped cards that share a physical config directory without pruning sibling
+accounts' checkpoints. A
 changed file list, file revision, pricing list, day window, time zone, or backwards clock rebuilds
 the fold. Incomplete reads keep the previous history and show a history warning.
 Optional null fields in current Claude logs are treated as absent. Attachment and tool-result

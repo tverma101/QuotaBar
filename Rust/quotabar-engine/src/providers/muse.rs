@@ -4,7 +4,7 @@
 //! files under `~/.local/share/muse/sessions`. Produces entries normalized for OpenCode gateway
 //! attribution (used by OpenCode in Batch 3C).
 
-use super::claude::util::since_date;
+use super::claude::util::{since_date, stable_fingerprint, zone_signature};
 use super::claude::ClaudeEntry;
 use crate::accounting::day_key;
 use crate::context::CancelToken;
@@ -14,8 +14,8 @@ use crate::pricing::TokenBreakdown;
 use crate::qlog;
 use crate::scan::discover::{DiscoveredFile, Revision};
 use crate::scan::{
-    first_future_dated, IncrementalScanner, LineError, LineParser, Reader, Record, ScanError,
-    ScanStore, Writer,
+    codec, fingerprint, fingerprint_discovered, first_future_dated, IncrementalScanner, LineError,
+    LineParser, Reader, Record, ScanError, ScanStore, Writer, FUTURE_TOLERANCE_SECONDS,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -245,9 +245,34 @@ pub fn discover_session_files(roots: &[PathBuf]) -> std::io::Result<Vec<Discover
     Ok(files)
 }
 
+struct StoredMuseFold {
+    max_latest: Option<f64>,
+    stored_at: f64,
+    entries: Vec<MuseEntry>,
+}
+
+impl Record for StoredMuseFold {
+    fn encode(&self, w: &mut Writer) {
+        w.opt_f64(self.max_latest);
+        w.f64(self.stored_at);
+        w.seq(&self.entries);
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Option<Self> {
+        Some(StoredMuseFold {
+            max_latest: r.opt_f64()?,
+            stored_at: r.f64()?,
+            entries: r.seq()?,
+        })
+    }
+}
+
 pub struct MuseUsageScanner {
     roots: Vec<PathBuf>,
     incremental: Option<Arc<IncrementalScanner<MuseLineParser>>>,
+    fold_store: Option<&'static ScanStore>,
+    #[cfg(test)]
+    fold_hits: std::sync::atomic::AtomicUsize,
 }
 
 impl MuseUsageScanner {
@@ -259,7 +284,25 @@ impl MuseUsageScanner {
         roots: Vec<PathBuf>,
         incremental: Option<Arc<IncrementalScanner<MuseLineParser>>>,
     ) -> Self {
-        MuseUsageScanner { roots, incremental }
+        let fold_store = incremental.is_none().then(ScanStore::shared);
+        MuseUsageScanner {
+            roots,
+            incremental,
+            fold_store,
+            #[cfg(test)]
+            fold_hits: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_fold_store(mut self, store: &'static ScanStore) -> Self {
+        self.fold_store = Some(store);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fold_hits_for_test(&self) -> usize {
+        self.fold_hits.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn parsed_entries_if_complete(
@@ -294,6 +337,19 @@ impl MuseUsageScanner {
             sorted.sort();
             sorted.join("\n")
         };
+        let gate = "muse.sessions.future-timestamp";
+        let store_key = format!("muse-gateway-v1:{}", stable_fingerprint(&identity));
+        let since_str = since.to_string();
+        let zone = zone_signature(since, now);
+        if let Some(entries) = self.fast_fold(
+            &identity, &store_key, &files, since, &since_str, &zone, now, cancel,
+        ) {
+            diagnostic_gate::clear(gate);
+            #[cfg(test)]
+            self.fold_hits
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return Some(entries);
+        }
         let scanner = self.scanner_for(&identity);
         let scanned = match scanner.scan(&files, Some(since), cancel) {
             Ok(s) => s,
@@ -307,7 +363,6 @@ impl MuseUsageScanner {
                 return None;
             }
         };
-        let gate = "muse.sessions.future-timestamp";
         if first_future_dated(&scanned, now).is_some() {
             diagnostic_gate::log_once(gate, || {
                 qlog!(
@@ -328,7 +383,71 @@ impl MuseUsageScanner {
                 }
             }
         }
+        if !cancel.is_cancelled() {
+            if let Some(store) = self.fold_store {
+                let fp = fingerprint(&scanned, &["muse-gateway", &identity, &since_str, &zone]);
+                let max_latest = scanned
+                    .iter()
+                    .filter_map(|file| file.latest_timestamp)
+                    .reduce(f64::max)
+                    .map(|latest| if latest.is_finite() { latest } else { f64::MAX });
+                let fold = StoredMuseFold {
+                    max_latest,
+                    stored_at: now,
+                    entries: out.clone(),
+                };
+                store.store_result(&store_key, &fp, &codec::to_bytes(&fold));
+            }
+        }
         Some(out)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fast_fold(
+        &self,
+        identity: &str,
+        store_key: &str,
+        files: &[DiscoveredFile],
+        since: f64,
+        since_str: &str,
+        zone: &str,
+        now: f64,
+        cancel: &CancelToken,
+    ) -> Option<Vec<MuseEntry>> {
+        if cancel.is_cancelled() || files.is_empty() {
+            return None;
+        }
+        let store = self.fold_store?;
+        let checkpoints = self.scanner_for(identity).checkpoint_revisions()?;
+        let in_window: Vec<DiscoveredFile> = files
+            .iter()
+            .filter(|file| file.revision.mtime() >= since)
+            .cloned()
+            .collect();
+        if in_window.is_empty() || checkpoints.len() != in_window.len() {
+            return None;
+        }
+        if in_window
+            .iter()
+            .any(|file| checkpoints.get(&file.path) != Some(&file.revision))
+        {
+            return None;
+        }
+        let fp = fingerprint_discovered(&in_window, &["muse-gateway", identity, since_str, zone]);
+        let bytes = store.load_result(store_key, &fp)?;
+        let fold = codec::from_bytes::<StoredMuseFold>(&bytes)?;
+        if !fold.stored_at.is_finite() || fold.stored_at > now {
+            return None;
+        }
+        if let Some(latest) = fold.max_latest {
+            if !latest.is_finite() || latest > now + FUTURE_TOLERANCE_SECONDS {
+                return None;
+            }
+        }
+        if cancel.is_cancelled() {
+            return None;
+        }
+        Some(fold.entries)
     }
 
     /// Normalize Muse entries into `ClaudeEntry` gateway rows for OpenCode's combined fold.
@@ -417,5 +536,63 @@ mod tests {
         let found = discover_session_files(&[root]).unwrap();
         assert_eq!(found.len(), 1);
         assert!(found[0].path.ends_with("s1/session.jsonl"));
+    }
+
+    #[test]
+    fn fast_fold_reuses_persisted_muse_entries_until_session_changes() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let session_dir = dir.path().join("sessions/s1");
+        std::fs::create_dir_all(&session_dir).unwrap();
+        let log = session_dir.join("session.jsonl");
+        let now = 1_796_854_800.0;
+        let ts_us = (now as i64 - 60) * 1_000_000;
+        let line = format!(
+            r#"{{"recorded_at":{ts_us},"payload":{{"event":{{"kind":"goal_usage_attribution","record":{{"model":"muse-spark-1.2-contributor","quantity":{{"reported":true,"unit":"tokens","input_tokens":1000,"output_tokens":200,"cached_tokens":700}}}}}}}}}}"#
+        );
+        std::fs::write(&log, format!("{line}\n")).unwrap();
+        let store: &'static ScanStore =
+            Box::leak(Box::new(ScanStore::at(dir.path().join("scan.sqlite3"))));
+        let cancel = CancelToken::new();
+
+        let make = || {
+            let inc = Arc::new(IncrementalScanner::new(
+                MuseLineParser,
+                "muse-fast-fold-test",
+                Some(store),
+            ));
+            let scanner =
+                MuseUsageScanner::new(vec![dir.path().join("sessions")], Some(inc.clone()))
+                    .with_fold_store(store);
+            (inc, scanner)
+        };
+
+        let (_inc_cold, cold_scanner) = make();
+        let cold = cold_scanner
+            .parsed_entries_if_complete(2, now, &cancel)
+            .unwrap();
+        assert_eq!(cold.len(), 1);
+        assert_eq!(cold[0].tokens.total_tokens(), 1200);
+
+        let (inc_warm, warm_scanner) = make();
+        let warm = warm_scanner
+            .parsed_entries_if_complete(2, now, &cancel)
+            .unwrap();
+        assert_eq!(warm, cold);
+        assert_eq!(warm_scanner.fold_hits_for_test(), 1);
+        assert_eq!(inc_warm.decoded_rows_for_test(), 0);
+
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&log)
+            .unwrap()
+            .write_all(format!("{line}\n").as_bytes())
+            .unwrap();
+        let (_inc_after, after_scanner) = make();
+        let after = after_scanner
+            .parsed_entries_if_complete(2, now, &cancel)
+            .unwrap();
+        assert_eq!(after.len(), 2);
+        assert_eq!(after_scanner.fold_hits_for_test(), 0);
     }
 }

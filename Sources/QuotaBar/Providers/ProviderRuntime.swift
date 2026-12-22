@@ -22,8 +22,9 @@ enum ProviderRefreshContext {
     ///   history-exporting provider needs, without re-reading live quota APIs. Runs for
     ///   full refresh requests, visible retry follow-up, and the separate maintenance history
     ///   deadline (five minutes with iCloud Sync), not on meter ticks or panel presentation.
-    ///   The store's merge recovers the meters onto the fresh history. Scheduled and narrow accounting
-    ///   passes run paced; a visible manual retry opts into the interactive CPU budget separately.
+    ///   The store's merge recovers the meters onto the fresh history. Scheduled passes run paced;
+    ///   narrow resumes (including local-history change folds) use the interactive CPU budget while
+    ///   the panel is visible and stay paced while hidden.
     enum Scope: Sendable, Equatable, Hashable {
         case menuBar
         case panelMeters
@@ -176,6 +177,17 @@ enum ProviderRefreshContext {
                 }
             }
         }
+    }
+
+    /// True when local accounting work should run under the background CPU budget (0.25 cores,
+    /// serialized incremental parsing). Interactive passes (manual ⌘R / Retry, full-scope refreshes,
+    /// and explicit interactive-budget retries) stay unpaced on the interactive allowance even when
+    /// `accountingCPUThrottleEnabled` is enabled for the Swift pacer's interactive ceiling.
+    static var usesBackgroundAccountingBudget: Bool {
+        accountingCPUThrottleEnabled
+            && !isManual
+            && !scope.isFull
+            && !accountingCPUInteractiveBudgetEnabled
     }
 
     static var detachedValues: DetachedValues {
@@ -360,6 +372,13 @@ protocol ProviderRuntime: AnyObject {
     /// Per-provider engine configuration for batched Rust refreshes (account cards, discovery
     /// overrides). Providers without configuration return `nil`.
     var engineConfig: EngineProviderConfig? { get }
+
+    /// Whether the stock accounting worker can fold this runtime. An override with its own history
+    /// sources returns false so every scope reaches the replacement's refresh method.
+    var usesAccountingWorker: Bool { get }
+
+    /// Display windows for runtimes that combine independent account meters into a dashboard pool.
+    var accountQuotaWindows: [ProviderAccountQuotaWindow] { get }
 }
 
 /// Request-scoped identity output for providers that can switch accounts while the app is running.
@@ -384,6 +403,8 @@ final class ProviderCacheIdentityResult: @unchecked Sendable {
 extension ProviderRuntime {
     var panelMetersRefreshIncludesHistory: Bool { false }
     var engineConfig: EngineProviderConfig? { nil }
+    var usesAccountingWorker: Bool { true }
+    var accountQuotaWindows: [ProviderAccountQuotaWindow] { [] }
 }
 
 /// Run a blocking, `Sendable` credential load off the MainActor.

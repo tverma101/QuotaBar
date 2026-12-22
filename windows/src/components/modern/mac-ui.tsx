@@ -22,7 +22,7 @@ export function NavBar({
   resetLabel?: string
 }) {
   return (
-    <header className="relative flex h-11 shrink-0 items-center justify-center border-b border-hairline bg-chrome px-3">
+    <header className="relative flex h-11 shrink-0 items-center justify-center border-b border-[var(--panel-rule)] bg-chrome px-3">
       <RoundButton className="absolute left-3" label="Back" onClick={onBack}>
         <ChevronLeft className="size-[18px]" strokeWidth={2.25} />
       </RoundButton>
@@ -120,7 +120,7 @@ export function GroupCard({
   style?: CSSProperties
 }) {
   return (
-    <div className={cn("modern-group-card rounded-[12px] bg-surface", className)} style={style}>
+    <div className={cn("modern-group-card rounded-[14px] bg-card", className)} style={style}>
       {children}
     </div>
   )
@@ -128,7 +128,7 @@ export function GroupCard({
 
 export function SectionHeader({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    <h3 className={cn("px-2 pb-1.5 text-[12px] font-semibold text-muted-foreground", className)}>
+    <h3 className={cn("px-2 pb-1.5 font-mono text-[9.5px] font-semibold uppercase tracking-[0.9px] text-muted-foreground", className)}>
       {children}
     </h3>
   )

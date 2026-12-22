@@ -14,6 +14,7 @@ fn window() -> ScanWindow {
         today_ms: today,
         yesterday_ms: today - DAY,
         week_ms: today - 6 * DAY,
+        history_ms: None,
     }
 }
 
@@ -37,6 +38,7 @@ fn request(home: &TempDir) -> ScanRequest {
         window: window(),
         request_id: None,
         include_points: true,
+        enabled_sources: None,
     }
 }
 
@@ -93,6 +95,77 @@ fn periods_aggregate_only_valid_completed_samples_with_their_own_duration() {
     assert_eq!(reading.models.today["fast"].samples, 1);
     assert_eq!(reading.models.today[""].tokens, 320.0);
     assert_eq!(reading.models.yesterday[""].seconds, 1.0);
+}
+
+#[test]
+fn history_window_keeps_older_points_without_widening_the_week_bucket() {
+    let mut window = window();
+    window.history_ms = Some(window.today_ms - 29 * DAY);
+    let mut reading = Reading::default();
+    let older = window.week_ms - DAY; // eight days back: outside the week, inside the history
+    for (finished_ms, output_tokens) in [(window.week_ms, 10), (older, 20)] {
+        reading.add(
+            &Sample {
+                finished_ms,
+                duration_ms: 1_000,
+                output_tokens,
+                model: None,
+            },
+            window,
+        );
+    }
+    assert_eq!(
+        reading.week.samples, 1,
+        "the named week bucket keeps seven days"
+    );
+    assert_eq!(
+        reading.points.len(),
+        2,
+        "the retained history keeps both responses"
+    );
+
+    reading.add(
+        &Sample {
+            finished_ms: window.history_ms.unwrap() - 1,
+            duration_ms: 1_000,
+            output_tokens: 30,
+            model: None,
+        },
+        window,
+    );
+    assert_eq!(
+        reading.points.len(),
+        2,
+        "responses before the history window are dropped"
+    );
+
+    reading.add(
+        &Sample {
+            finished_ms: window.history_ms.unwrap(),
+            duration_ms: 1_000,
+            output_tokens: 40,
+            model: None,
+        },
+        window,
+    );
+    assert_eq!(
+        reading.points.len(),
+        3,
+        "a response exactly at the history start is kept"
+    );
+    assert_eq!(
+        reading.week.samples, 1,
+        "and it still does not widen the week bucket"
+    );
+    assert_eq!(
+        reading
+            .models
+            .week
+            .values()
+            .map(|totals| totals.samples)
+            .sum::<usize>(),
+        1
+    );
 }
 
 #[test]
@@ -640,4 +713,92 @@ fn points_are_left_out_unless_requested() {
     let value = serde_json::to_value(&report).unwrap();
     assert_eq!(value["pi"]["points"], json!([]));
     assert_eq!(value["pi"]["pointModels"], json!([]));
+}
+
+#[test]
+fn enabled_sources_skips_disabled_sources() {
+    let home = TempDir::new().unwrap();
+    let path = home.path().join(".pi/agent/sessions/s.jsonl");
+    let start = window().today_ms + 1_000;
+    write_events(
+        &path,
+        &[
+            json!({"type": "message", "message": {"role": "assistant", "timestamp": start,
+                 "durationMs": 4_000, "responseId": "r", "usage": {"output": 200}}}),
+        ],
+    );
+    let mut request = request(&home);
+    request.enabled_sources = Some(vec!["claude".to_owned()]);
+    let report = scan_report(&request, &CancelToken::new()).unwrap();
+    assert_eq!(report.pi.today.samples, 0);
+}
+
+fn claude_response(id: &str, model: &str, start_ms: i64, tokens: i64) -> Vec<Value> {
+    vec![
+        json!({"type": "api-request", "timestamp": timestamp(start_ms)}),
+        json!({"type": "assistant", "timestamp": timestamp(start_ms + 1_000), "requestId": id,
+               "message": {"model": model, "stop_reason": "end_turn", "usage": {"output_tokens": tokens}}}),
+    ]
+}
+
+#[test]
+fn claude_counts_responses_that_sit_before_megabytes_of_tool_output() {
+    // Only the last 2 MiB used to be read, so a long session hid most of a new model's responses.
+    let home = TempDir::new().unwrap();
+    let mut events = claude_response("early", "claude-next-1", NOW - 60_000, 100);
+    events.push(json!({"type": "user", "message": "x".repeat(3 * 1024 * 1024)}));
+    events.extend(claude_response("late", "claude-next-1", NOW - 30_000, 50));
+    write_events(&home.path().join(".claude/projects/p/s.jsonl"), &events);
+
+    let claude = scan_report(&request(&home), &CancelToken::new())
+        .unwrap()
+        .claude;
+    assert_eq!(claude.models.today["claude-next-1"].samples, 2);
+    assert_eq!(claude.today.tokens, 150.0);
+    assert_eq!(claude.issue, None);
+}
+
+#[test]
+fn claude_append_keeps_early_responses_and_finishes_the_one_being_written() {
+    use std::io::Write;
+
+    let home = TempDir::new().unwrap();
+    let path = home.path().join(".claude/projects/p/s.jsonl");
+    let mut events = claude_response("early", "claude-next-1", NOW - 60_000, 100);
+    events.push(json!({"type": "user", "message": "x".repeat(2 * 1024 * 1024)}));
+    events.extend(claude_response("open", "claude-next-1", NOW - 30_000, 10));
+    write_events(&path, &events);
+    let req = request(&home);
+    let scan = || scan_report(&req, &CancelToken::new()).unwrap().claude.today;
+    assert_eq!(scan().tokens, 110.0);
+
+    let mut more = claude_response("open", "claude-next-1", NOW - 28_000, 70);
+    let mut writer = fs::OpenOptions::new().append(true).open(&path).unwrap();
+    writeln!(writer, "{}", more.remove(1)).unwrap();
+    assert_eq!(
+        scan(),
+        Totals {
+            tokens: 170.0,
+            seconds: 4.0,
+            samples: 2
+        }
+    );
+}
+
+#[test]
+fn more_than_a_hundred_recent_transcripts_are_all_read_without_a_warning() {
+    let home = TempDir::new().unwrap();
+    for index in 0..150 {
+        write_events(
+            &home
+                .path()
+                .join(format!(".claude/projects/p/{index}.jsonl")),
+            &claude_response(&format!("r{index}"), "claude-next-1", NOW - 60_000, 10),
+        );
+    }
+    let claude = scan_report(&request(&home), &CancelToken::new())
+        .unwrap()
+        .claude;
+    assert_eq!(claude.today.samples, 150);
+    assert_eq!(claude.issue, None);
 }

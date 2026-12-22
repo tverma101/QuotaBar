@@ -75,9 +75,9 @@ pub(super) fn scan(
         let result = (|| -> rusqlite::Result<()> {
             let mut statement = connection.prepare(RESPONSES)?;
             let mut rows = statement.query(params![
-                window.week_ms.saturating_sub(MAX_CALL_MS),
+                window.history_start_ms().saturating_sub(MAX_CALL_MS),
                 window.now_ms,
-                window.week_ms
+                window.history_start_ms()
             ])?;
             while !cancel.is_cancelled() {
                 let Some(row) = rows.next()? else { break };

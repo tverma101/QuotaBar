@@ -51,24 +51,22 @@ enum JSONLScanning {
     }
 
     private static func fileStillConsistent(_ file: DiscoveredFile) -> Bool {
-        let keys: Set<URLResourceKey> = [.fileSizeKey, .contentModificationDateKey, .attributeModificationDateKey]
-        guard !Task.isCancelled else { return false }
-        let url = URL(fileURLWithPath: file.path)
-        guard let revision = AppendOnlyFileProbe.revision(at: url),
-              file.size >= 0,
-              let values = try? url.resourceValues(forKeys: keys)
-        else { return false }
-        if revision.size > UInt64(file.size) {
+        guard !Task.isCancelled, file.size >= 0 else { return false }
+        // One stat covers size, mtime, and ctime. The Foundation resource-values check below
+        // remains as a fallback for any Date-conversion difference or real change.
+        guard let stamp = AppendOnlyFileProbe.stamp(atPath: file.path) else { return false }
+        if stamp.revision.size > UInt64(file.size) {
             // Appended since discovery — the normal case while an agent is running.
             return true
         }
-        guard values.fileSize == file.size,
-              values.contentModificationDate == file.mtime else { return false }
-        if let attributeMtime = values.attributeModificationDate,
-           let observedAttribute = file.attributeMtime {
-            guard attributeMtime == observedAttribute else { return false }
+        if matchesRawMetadata(file, stamp: stamp, allowMissingAttribute: true) {
+            return true
         }
-        return true
+        return resourceValuesMatch(
+            file,
+            at: URL(fileURLWithPath: file.path),
+            allowMissingAttribute: true
+        )
     }
 
     /// Recheck after asynchronous ownership/cache work; a discovered revision can change while its
@@ -81,25 +79,57 @@ enum JSONLScanning {
 
     static func fileStillMatches(_ file: DiscoveredFile) -> Bool {
         guard !Task.isCancelled else { return false }
-        let url = URL(fileURLWithPath: file.path)
-        guard let stamp = AppendOnlyFileProbe.stamp(at: url) else { return false }
+        guard let stamp = AppendOnlyFileProbe.stamp(atPath: file.path) else { return false }
         // The discovery witness already paired these exact filesystem timestamps and inode with
         // the Foundation dates. Each subsequent validation needs only one metadata lookup.
         if let witness = file.gatewayAppendWitness { return stamp == witness.stamp }
-        return matchesDiscoveredMetadata(file, at: url, stamp: stamp)
+        if matchesRawMetadata(file, stamp: stamp, allowMissingAttribute: false) {
+            return true
+        }
+        return matchesDiscoveredMetadataSlow(file, stamp: stamp)
     }
 
-    private static func matchesDiscoveredMetadata(
-        _ file: DiscoveredFile, at url: URL, stamp: AppendOnlyFileStamp
+    /// Fast comparison of `DiscoveredFile` metadata against one `stat` result. Returns false
+    /// when a raw timestamp differs so the caller can confirm against Foundation's exact Date
+    /// representation before treating the source as changed.
+    private static func matchesRawMetadata(
+        _ file: DiscoveredFile,
+        stamp: AppendOnlyFileStamp,
+        allowMissingAttribute: Bool
+    ) -> Bool {
+        guard file.size >= 0, stamp.revision.size == UInt64(file.size),
+              stamp.modificationDate == file.mtime else { return false }
+        if allowMissingAttribute, file.attributeMtime == nil { return true }
+        return stamp.attributeModificationDate == file.attributeMtime
+    }
+
+    private static func resourceValuesMatch(
+        _ file: DiscoveredFile,
+        at url: URL,
+        allowMissingAttribute: Bool
     ) -> Bool {
         let keys: Set<URLResourceKey> = [.fileSizeKey, .contentModificationDateKey, .attributeModificationDateKey]
-        guard file.size >= 0, stamp.revision.size == UInt64(file.size),
-              let values = try? url.resourceValues(forKeys: keys)
-        else { return false }
-        return values.fileSize == file.size
-            && values.contentModificationDate == file.mtime
-            && values.attributeModificationDate == file.attributeMtime
-            && AppendOnlyFileProbe.stamp(at: url) == stamp
+        guard let values = try? url.resourceValues(forKeys: keys),
+              values.fileSize == file.size,
+              values.contentModificationDate == file.mtime else { return false }
+        if !allowMissingAttribute {
+            return values.attributeModificationDate == file.attributeMtime
+        }
+        if let attributeMtime = values.attributeModificationDate,
+           let observedAttribute = file.attributeMtime {
+            return attributeMtime == observedAttribute
+        }
+        return true
+    }
+
+    private static func matchesDiscoveredMetadataSlow(
+        _ file: DiscoveredFile, stamp: AppendOnlyFileStamp
+    ) -> Bool {
+        guard file.size >= 0, stamp.revision.size == UInt64(file.size) else { return false }
+        let url = URL(fileURLWithPath: file.path)
+        guard resourceValuesMatch(file, at: url, allowMissingAttribute: false),
+              AppendOnlyFileProbe.stamp(at: url) == stamp else { return false }
+        return true
     }
 
     // Gateway logs can grow during a fold. Sample the discovered prefix using the same
@@ -119,7 +149,7 @@ enum JSONLScanning {
     private static func gatewayAppendWitness(for file: DiscoveredFile) -> GatewayAppendWitness? {
         let url = URL(fileURLWithPath: file.path)
         guard let stamp = AppendOnlyFileProbe.stamp(at: url),
-              matchesDiscoveredMetadata(file, at: url, stamp: stamp),
+              matchesDiscoveredMetadataSlow(file, stamp: stamp),
               let prefix = AppendOnlyFileProbe.anchor(at: url, endingAt: stamp.revision.size),
               let after = AppendOnlyFileProbe.stamp(at: url),
               after.revision.device == stamp.revision.device, after.revision.inode == stamp.revision.inode,
@@ -407,10 +437,12 @@ actor IncrementalJSONLScanner<Item: Codable & Sendable> {
             parseFile: parseFile
         )
         guard !Task.isCancelled else { return nil }
-        let checkedPaths = Set(parseResults.lazy.map(\.file.path))
-        let unreadablePaths = Set(parseResults.lazy.filter(\.readFailed).map(\.file.path))
-        await readFailureReporter.update(checkedPaths: checkedPaths, failingPaths: unreadablePaths)
-        guard !Task.isCancelled else { return nil }
+        if !parseResults.isEmpty {
+            let checkedPaths = Set(parseResults.lazy.map(\.file.path))
+            let unreadablePaths = Set(parseResults.lazy.filter(\.readFailed).map(\.file.path))
+            await readFailureReporter.update(checkedPaths: checkedPaths, failingPaths: unreadablePaths)
+            guard !Task.isCancelled else { return nil }
+        }
         // A scan is one publication unit. If any changed file could not be read or parsed, return no
         // result and leave the last-good cache untouched; publishing the readable subset made a
         // transient filesystem error look like usage had disappeared from the failed file.
@@ -527,10 +559,12 @@ actor IncrementalJSONLScanner<Item: Codable & Sendable> {
             parseFile: parseFile
         )
         guard !Task.isCancelled else { return false }
-        let checkedPaths = Set(parseResults.lazy.map(\.file.path))
-        let unreadablePaths = Set(parseResults.lazy.filter(\.readFailed).map(\.file.path))
-        await readFailureReporter.update(checkedPaths: checkedPaths, failingPaths: unreadablePaths)
-        guard !Task.isCancelled else { return false }
+        if !parseResults.isEmpty {
+            let checkedPaths = Set(parseResults.lazy.map(\.file.path))
+            let unreadablePaths = Set(parseResults.lazy.filter(\.readFailed).map(\.file.path))
+            await readFailureReporter.update(checkedPaths: checkedPaths, failingPaths: unreadablePaths)
+            guard !Task.isCancelled else { return false }
+        }
         // Do not publish a partial fold or replace stale cache records until every changed file has
         // been read and parsed. Callers treat false as an incomplete source and keep last-good data.
         guard parseResults.allSatisfy({ $0.items != nil }) else { return false }
@@ -1027,11 +1061,8 @@ actor IncrementalJSONLScanner<Item: Codable & Sendable> {
         var toParse: [JSONLScanning.DiscoveredFile] = []
         var toHydrate: [(path: String, expected: CachedFile)] = []
         var pendingHydration: [(path: String, expected: CachedFile)] = []
-        var filesByPath: [String: JSONLScanning.DiscoveredFile] = [:]
-        filesByPath.reserveCapacity(files.count)
 
         for file in files {
-            filesByPath[file.path] = file
             guard file.mtime >= since else { continue }
             if let cached = currentCache[file.path],
                cached.size == file.size,
@@ -1062,6 +1093,10 @@ actor IncrementalJSONLScanner<Item: Codable & Sendable> {
             } else {
                 let hydrated = await hydrateResidentItemsBatch(identity: identity, requests: toHydrate)
                 guard !Task.isCancelled else { return nil }
+                let filesByPath = Dictionary(
+                    files.map { ($0.path, $0) },
+                    uniquingKeysWith: { _, latest in latest }
+                )
                 for request in toHydrate {
                     if let cached = hydrated[request.path] {
                         nextCache[request.path] = cached
@@ -1354,7 +1389,8 @@ actor IncrementalJSONLScanner<Item: Codable & Sendable> {
         permitPool: JSONLParsePermitPool,
         parseFile: @Sendable @escaping (URL) -> [Item]?
     ) async -> [(file: JSONLScanning.DiscoveredFile, items: [Item]?, readFailed: Bool)] {
-        await withTaskGroup(
+        if files.isEmpty { return [] }
+        return await withTaskGroup(
             of: (Int, [Item]?, Bool).self,
             returning: [(file: JSONLScanning.DiscoveredFile, items: [Item]?, readFailed: Bool)].self
         ) { group in

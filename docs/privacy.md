@@ -101,8 +101,9 @@ To avoid re-reading unchanged Claude, Codex, and pi logs after every relaunch, Q
 parsed usage events in `~/Library/Application Support/QuotaBar/log-scan-cache/`. These records contain
 the usage metadata needed for local totals, including any per-event cost already recorded by a provider,
 but not raw JSONL lines or conversation text. They are private to your macOS account and are never sent
-to PostHog, a provider, or iCloud. Old source-file records are dropped as the scan window advances, and
-identity caches that have not been used for 35 days are removed. QuotaBar's pricing engine runs after
+to PostHog, a provider, or iCloud. Old source-file records are dropped as the scan window advances,
+identity caches that have not been used for 35 days are removed, and stale Codex Router folds
+older than a week are pruned during later saves. QuotaBar's pricing engine runs after
 the cache is read, so its computed aggregates and totals are not persisted in this cache. Separately,
 finished per-day usage totals (tokens, costs, and per-model sums — no event rows) are kept in
 `~/Library/Application Support/QuotaBar/log-usage-aggregates/` so a refresh over unchanged sources can

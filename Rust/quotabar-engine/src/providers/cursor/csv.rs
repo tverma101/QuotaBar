@@ -68,19 +68,28 @@ pub fn for_each_record(
     cancel: &CancelToken,
     mut on_record: impl FnMut(&[(&str, String)], &[String]),
 ) -> Result<CSVScanSummary, CursorUsageCSVError> {
-    for_each_record_with_header(
+    stream_rows(
         csv,
         cancel,
-        |_| Ok(()),
-        |pairs, headers| on_record(pairs, headers),
+        |headers| Ok(headers.to_vec()),
+        |headers_owned, row| {
+            let pairs: Vec<(&str, String)> = headers_owned
+                .iter()
+                .zip(row.iter())
+                .map(|(k, v)| (k.as_str(), v.clone()))
+                .collect();
+            on_record(&pairs, headers_owned);
+        },
     )
 }
 
-fn for_each_record_with_header(
+/// Stream RFC-4180 rows one at a time reusing a single row buffer so parsing a large usage export
+/// does not materialize a `Vec<Vec<String>>` or allocate a `HashMap` per row.
+fn stream_rows<H>(
     csv: &str,
     cancel: &CancelToken,
-    on_header: impl FnOnce(&[String]) -> Result<(), CursorUsageCSVError>,
-    mut on_record: impl FnMut(&[(&str, String)], &[String]),
+    on_header: impl FnOnce(&[String]) -> Result<H, CursorUsageCSVError>,
+    mut on_row: impl FnMut(&H, &[String]),
 ) -> Result<CSVScanSummary, CursorUsageCSVError> {
     if cancel.is_cancelled() {
         return Ok(CSVScanSummary {
@@ -89,86 +98,84 @@ fn for_each_record_with_header(
             rejected_record_count: 0,
         });
     }
-    let mut rows = parse_raw_rows(csv, cancel)?;
-    if cancel.is_cancelled() {
-        return Ok(CSVScanSummary {
-            is_structurally_complete: false,
-            was_cancelled: true,
-            rejected_record_count: 0,
-        });
-    }
-    if rows.is_empty() {
-        return Ok(CSVScanSummary {
-            is_structurally_complete: true,
-            was_cancelled: false,
-            rejected_record_count: 0,
-        });
-    }
-
-    let mut headers = rows.remove(0);
-    if let Some(first) = headers.first_mut() {
-        if let Some(stripped) = first.strip_prefix('\u{FEFF}') {
-            *first = stripped.to_string();
-        }
-    }
-    let trimmed_headers: Vec<String> = headers.iter().map(|h| h.trim().to_string()).collect();
-    let mut seen = HashSet::new();
-    for h in &trimmed_headers {
-        if !seen.insert(h.as_str()) {
-            return Err(CursorUsageCSVError::MalformedCSV);
-        }
-    }
-    on_header(&trimmed_headers)?;
-
-    let mut rejected_record_count = 0usize;
-    let mut pairs: Vec<(&str, String)> = Vec::with_capacity(trimmed_headers.len());
-    for (idx, row) in rows.into_iter().enumerate() {
-        if idx.is_multiple_of(256) && cancel.is_cancelled() {
-            return Ok(CSVScanSummary {
-                is_structurally_complete: false,
-                was_cancelled: true,
-                rejected_record_count,
-            });
-        }
-        if row.len() == 1 && row[0].is_empty() && trimmed_headers.len() > 1 {
-            continue;
-        }
-        if row.len() != trimmed_headers.len() {
-            rejected_record_count += 1;
-            continue;
-        }
-        pairs.clear();
-        for (k, v) in trimmed_headers.iter().zip(row.into_iter()) {
-            pairs.push((k.as_str(), v));
-        }
-        on_record(&pairs, &trimmed_headers);
-    }
-
-    Ok(CSVScanSummary {
-        is_structurally_complete: true,
-        was_cancelled: false,
-        rejected_record_count,
-    })
-}
-
-fn parse_raw_rows(
-    csv: &str,
-    cancel: &CancelToken,
-) -> Result<Vec<Vec<String>>, CursorUsageCSVError> {
     let bytes = csv.as_bytes();
-    let mut rows: Vec<Vec<String>> = Vec::new();
-    let mut current_row: Vec<String> = Vec::new();
-    let mut field = Vec::<u8>::new();
+    let mut headers: Vec<String> = Vec::new();
+    let mut header_state: Option<H> = None;
+    let mut row_idx = 0usize;
+    let mut rejected_record_count = 0usize;
+    let mut row_buf: Vec<String> = Vec::new();
+    let mut field: Vec<u8> = Vec::with_capacity(64);
     let mut in_quotes = false;
     let mut at_field_start = true;
     let mut just_closed_quote = false;
     let mut idx = 0usize;
     let mut steps = 0usize;
+    let mut on_header = Some(on_header);
+    let mut cell_count = 0usize;
+
+    let finish_cell = |row_buf: &mut Vec<String>, cell_count: &mut usize, field: &mut Vec<u8>| {
+        if *cell_count < row_buf.len() {
+            let slot = &mut row_buf[*cell_count];
+            slot.clear();
+            slot.push_str(&String::from_utf8_lossy(field));
+        } else {
+            row_buf.push(String::from_utf8_lossy(field).into_owned());
+        }
+        *cell_count += 1;
+        field.clear();
+    };
+
+    let mut dispatch_row =
+        |row_buf: &mut Vec<String>, cell_count: &mut usize| -> Result<bool, CursorUsageCSVError> {
+            let len = *cell_count;
+            *cell_count = 0;
+            if header_state.is_none() {
+                headers.clear();
+                headers.reserve(len);
+                for (i, raw) in row_buf[..len].iter().enumerate() {
+                    let s = if i == 0 {
+                        raw.strip_prefix('\u{FEFF}').unwrap_or(raw.as_str())
+                    } else {
+                        raw.as_str()
+                    };
+                    headers.push(s.trim().to_string());
+                }
+                let mut seen = HashSet::with_capacity(headers.len());
+                for h in &headers {
+                    if !seen.insert(h.as_str()) {
+                        return Err(CursorUsageCSVError::MalformedCSV);
+                    }
+                }
+                if let Some(cb) = on_header.take() {
+                    header_state = Some(cb(&headers)?);
+                }
+                return Ok(true);
+            }
+            if row_idx.is_multiple_of(256) && cancel.is_cancelled() {
+                return Ok(false);
+            }
+            row_idx += 1;
+            if len == 1 && row_buf[0].is_empty() && headers.len() > 1 {
+                return Ok(true);
+            }
+            if len != headers.len() {
+                rejected_record_count += 1;
+                return Ok(true);
+            }
+            if let Some(ref state) = header_state {
+                on_row(state, &row_buf[..len]);
+            }
+            Ok(true)
+        };
 
     while idx < bytes.len() {
         steps += 1;
         if steps.is_multiple_of(8192) && cancel.is_cancelled() {
-            return Ok(Vec::new());
+            return Ok(CSVScanSummary {
+                is_structurally_complete: false,
+                was_cancelled: true,
+                rejected_record_count,
+            });
         }
         let b = bytes[idx];
         if in_quotes {
@@ -181,9 +188,12 @@ fn parse_raw_rows(
                     just_closed_quote = true;
                     idx += 1;
                 }
+            } else if let Some(rel) = memchr::memchr(b'"', &bytes[idx..]) {
+                field.extend_from_slice(&bytes[idx..idx + rel]);
+                idx += rel;
             } else {
-                field.push(b);
-                idx += 1;
+                field.extend_from_slice(&bytes[idx..]);
+                idx = bytes.len();
             }
             continue;
         }
@@ -191,17 +201,21 @@ fn parse_raw_rows(
         if just_closed_quote {
             match b {
                 b',' => {
-                    current_row.push(String::from_utf8_lossy(&field).into_owned());
-                    field.clear();
+                    finish_cell(&mut row_buf, &mut cell_count, &mut field);
                     at_field_start = true;
                     just_closed_quote = false;
                     idx += 1;
                     continue;
                 }
                 b'\r' => {
-                    current_row.push(String::from_utf8_lossy(&field).into_owned());
-                    field.clear();
-                    rows.push(std::mem::take(&mut current_row));
+                    finish_cell(&mut row_buf, &mut cell_count, &mut field);
+                    if !dispatch_row(&mut row_buf, &mut cell_count)? {
+                        return Ok(CSVScanSummary {
+                            is_structurally_complete: false,
+                            was_cancelled: true,
+                            rejected_record_count,
+                        });
+                    }
                     at_field_start = true;
                     just_closed_quote = false;
                     idx += if idx + 1 < bytes.len() && bytes[idx + 1] == b'\n' {
@@ -212,9 +226,14 @@ fn parse_raw_rows(
                     continue;
                 }
                 b'\n' => {
-                    current_row.push(String::from_utf8_lossy(&field).into_owned());
-                    field.clear();
-                    rows.push(std::mem::take(&mut current_row));
+                    finish_cell(&mut row_buf, &mut cell_count, &mut field);
+                    if !dispatch_row(&mut row_buf, &mut cell_count)? {
+                        return Ok(CSVScanSummary {
+                            is_structurally_complete: false,
+                            was_cancelled: true,
+                            rejected_record_count,
+                        });
+                    }
                     at_field_start = true;
                     just_closed_quote = false;
                     idx += 1;
@@ -234,15 +253,19 @@ fn parse_raw_rows(
                 idx += 1;
             }
             b',' => {
-                current_row.push(String::from_utf8_lossy(&field).into_owned());
-                field.clear();
+                finish_cell(&mut row_buf, &mut cell_count, &mut field);
                 at_field_start = true;
                 idx += 1;
             }
             b'\r' => {
-                current_row.push(String::from_utf8_lossy(&field).into_owned());
-                field.clear();
-                rows.push(std::mem::take(&mut current_row));
+                finish_cell(&mut row_buf, &mut cell_count, &mut field);
+                if !dispatch_row(&mut row_buf, &mut cell_count)? {
+                    return Ok(CSVScanSummary {
+                        is_structurally_complete: false,
+                        was_cancelled: true,
+                        rejected_record_count,
+                    });
+                }
                 at_field_start = true;
                 idx += if idx + 1 < bytes.len() && bytes[idx + 1] == b'\n' {
                     2
@@ -251,16 +274,29 @@ fn parse_raw_rows(
                 };
             }
             b'\n' => {
-                current_row.push(String::from_utf8_lossy(&field).into_owned());
-                field.clear();
-                rows.push(std::mem::take(&mut current_row));
+                finish_cell(&mut row_buf, &mut cell_count, &mut field);
+                if !dispatch_row(&mut row_buf, &mut cell_count)? {
+                    return Ok(CSVScanSummary {
+                        is_structurally_complete: false,
+                        was_cancelled: true,
+                        rejected_record_count,
+                    });
+                }
                 at_field_start = true;
                 idx += 1;
             }
             _ => {
                 at_field_start = false;
-                field.push(b);
-                idx += 1;
+                let mut end = idx + 1;
+                while end < bytes.len() {
+                    let ch = bytes[end];
+                    if ch == b',' || ch == b'\n' || ch == b'\r' || ch == b'"' {
+                        break;
+                    }
+                    end += 1;
+                }
+                field.extend_from_slice(&bytes[idx..end]);
+                idx = end;
             }
         }
     }
@@ -268,11 +304,33 @@ fn parse_raw_rows(
     if in_quotes {
         return Err(CursorUsageCSVError::MalformedCSV);
     }
-    if !field.is_empty() || !current_row.is_empty() {
-        current_row.push(String::from_utf8_lossy(&field).into_owned());
-        rows.push(current_row);
+    if !field.is_empty() || cell_count > 0 {
+        finish_cell(&mut row_buf, &mut cell_count, &mut field);
+        if !dispatch_row(&mut row_buf, &mut cell_count)? {
+            return Ok(CSVScanSummary {
+                is_structurally_complete: false,
+                was_cancelled: true,
+                rejected_record_count,
+            });
+        }
     }
-    Ok(rows)
+
+    Ok(CSVScanSummary {
+        is_structurally_complete: true,
+        was_cancelled: false,
+        rejected_record_count,
+    })
+}
+
+#[derive(Clone, Copy, Default)]
+struct ColumnIndices {
+    date: usize,
+    model: usize,
+    cache_write: usize,
+    input: usize,
+    cache_read: usize,
+    output: usize,
+    cost: Option<usize>,
 }
 
 pub fn parse_usage_csv(
@@ -286,59 +344,63 @@ pub fn parse_usage_csv(
     let mut has_future_timestamp = false;
     let mut unpriced_grok_bot_row_count = 0usize;
     let mut header_seen = false;
-    let summary = for_each_record_with_header(
+    let summary = stream_rows(
         csv,
         cancel,
         |headers| {
             header_seen = true;
-            let header_set: HashSet<&str> = headers.iter().map(String::as_str).collect();
+            let positions: HashMap<&str, usize> = headers
+                .iter()
+                .enumerate()
+                .map(|(i, h)| (h.as_str(), i))
+                .collect();
             let missing: Vec<String> = REQUIRED_COLUMNS
                 .iter()
-                .filter(|col| !header_set.contains(**col))
+                .filter(|col| !positions.contains_key(**col))
                 .map(|s| (*s).to_string())
                 .collect();
             if !missing.is_empty() {
                 return Err(CursorUsageCSVError::MissingColumns(missing));
             }
-            Ok(())
+            Ok(ColumnIndices {
+                date: positions["Date"],
+                model: positions["Model"],
+                cache_write: positions["Input (w/ Cache Write)"],
+                input: positions["Input (w/o Cache Write)"],
+                cache_read: positions["Cache Read"],
+                output: positions["Output Tokens"],
+                cost: positions.get("Cost").copied(),
+            })
         },
-        |pairs, _| {
-            let map: HashMap<&str, &str> = pairs.iter().map(|(k, v)| (*k, v.as_str())).collect();
-            let Some(date_str) = map.get("Date").map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+        |cols, cells| {
+            let date_str = cells[cols.date].trim();
+            if date_str.is_empty() {
                 rejected_row_count += 1;
                 return;
-            };
+            }
             let Some(date) = parse_csv_date(date_str) else {
                 rejected_row_count += 1;
                 return;
             };
-            let model = map.get("Model").map(|s| s.trim()).unwrap_or("").to_string();
-            if model.is_empty() {
+            let model_trimmed = cells[cols.model].trim();
+            if model_trimmed.is_empty() {
                 rejected_row_count += 1;
                 return;
             }
 
-            let Some(cache_write) =
-                parse_grouped_token_int(map.get("Input (w/ Cache Write)").copied().unwrap_or(""))
-            else {
+            let Some(cache_write) = parse_grouped_token_int(&cells[cols.cache_write]) else {
                 rejected_row_count += 1;
                 return;
             };
-            let Some(input) =
-                parse_grouped_token_int(map.get("Input (w/o Cache Write)").copied().unwrap_or(""))
-            else {
+            let Some(input) = parse_grouped_token_int(&cells[cols.input]) else {
                 rejected_row_count += 1;
                 return;
             };
-            let Some(cache_read) =
-                parse_grouped_token_int(map.get("Cache Read").copied().unwrap_or(""))
-            else {
+            let Some(cache_read) = parse_grouped_token_int(&cells[cols.cache_read]) else {
                 rejected_row_count += 1;
                 return;
             };
-            let Some(output) =
-                parse_grouped_token_int(map.get("Output Tokens").copied().unwrap_or(""))
-            else {
+            let Some(output) = parse_grouped_token_int(&cells[cols.output]) else {
                 rejected_row_count += 1;
                 return;
             };
@@ -352,7 +414,7 @@ pub fn parse_usage_csv(
                 return;
             };
 
-            let reported_cost_dollars = map.get("Cost").copied().and_then(parse_cost_dollars);
+            let reported_cost_dollars = cols.cost.and_then(|i| parse_cost_dollars(&cells[i]));
             if row_token_count == 0 && reported_cost_dollars.unwrap_or(0.0) <= 0.0 {
                 return;
             }
@@ -361,6 +423,7 @@ pub fn parse_usage_csv(
                 return;
             }
 
+            let model = model_trimmed.to_string();
             let tokens = TokenBreakdown {
                 input,
                 cache_write_5m: cache_write,

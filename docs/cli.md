@@ -29,6 +29,12 @@ card, so existing usage keeps working unchanged as multi-account support arrives
 contains every matched provider; an ID that names nothing exits with an error. There is no aliasing
 or account-picking logic.
 
+## Installing or Moving the macOS App
+
+Put QuotaBar in Applications before installing the Terminal Helper in Settings. If you move
+QuotaBar after installing the helper and the old link is recognized, use **Remove Stale Link**
+and then **Install** from the new app. The app does not delete an unrecognized link or regular file.
+
 ## Customize Providers
 
 Use the same commands on macOS (`quotabar`) and Windows (`quotabar-cli.exe`). The desktop
@@ -47,6 +53,48 @@ quotabar customize metric <metric-id> <show|hide|always|on-demand|pin|unpin>
 `list` includes disabled providers. Copy the metric ID from `show` and quote IDs containing spaces.
 Windows calls the menu bar the system tray. **Always**, **On Demand**, and metric pins control the
 Modern Windows layout. Show and hide apply to provider dashboard metrics in both Windows layouts.
+
+### Names, Moves, and Layout Files on macOS
+
+These work on macOS only for now. Keep QuotaBar open; changes show right away, without a restart.
+
+```sh
+quotabar customize list --table
+quotabar customize metric codex "7 Days" pin
+quotabar customize move claude first
+quotabar customize move codex "7 Days" after Weekly
+quotabar customize reset codex
+quotabar customize undo
+quotabar customize export my-layout.json
+quotabar customize import my-layout.json
+```
+
+- **Names:** use the names you see in QuotaBar or the IDs from `list` and `show`. Capital letters,
+  spaces, and punctuation don't matter. A typo suggests the closest name.
+- **Accounts:** `codex` means every Codex account. When one account's ID is just `claude`, that name
+  changes only that account, and a note says so. Use `claude-family` for all Claude accounts.
+- **Move:** accounts of one family move together. Moving a metric next to another one puts it in the
+  same section, **Always Visible** or **On Demand**.
+- **Undo:** steps back through layout changes since QuotaBar opened, the same as **⌘Z**. It doesn't
+  cover settings, turning providers on or off, or menu bar visibility. `reset` clears it.
+- **Export:** saves the order, metrics, stars, and settings. It never includes account names, sign-ins,
+  API keys, or usage. It won't replace an existing file unless you add `--force`.
+- **Import:** checks the whole file first, so a bad file changes nothing. Accounts that aren't on this
+  Mac are skipped with a note. Launch at Login and analytics are never exported or imported.
+
+Output is JSON. Add `--table` for a readable view. Notes and errors go to standard error.
+
+### Settings on macOS
+
+```sh
+quotabar settings list --table
+quotabar settings set theme dark
+quotabar settings set density compact
+quotabar settings set middle-period 14-days
+```
+
+`settings list` shows each setting, its value, and the values it accepts. Names match the labels in
+Settings. The global shortcut, iCloud Sync, and Codex auto reset can only be changed in the app.
 
 ### Retained History and Menu Bar Visibility on macOS
 
@@ -79,6 +127,8 @@ quotabar scan claude-folders            # list additional Claude history folders
 quotabar scan claude-folders set <folder> ...
 quotabar scan muse-folders              # list additional Muse Code sessions folders
 quotabar scan muse-folders set <folder> ...
+quotabar scan opencode-providers        # list extra OpenCode provider IDs
+quotabar scan opencode-providers set <provider-id> ...
 ```
 
 Mode and queue changes persist across relaunches. On-demand mode keeps live quota checks running
@@ -107,6 +157,13 @@ and survive app updates. Run `quotabar scan muse-folders set` with no folders to
 list. On macOS, automatic history mode picks up changes while QuotaBar is running. Use
 `quotabar scan enqueue muse` there to request a scan in either mode. On Windows, use
 `quotabar-cli.exe scan muse-folders set <folder> ...` and refresh Muse Code in the app.
+
+For OpenCode on macOS, pass extra `providerID` values from `opencode.db` (for example `subq`) to
+include them in spend tiles, usage history, and local usage detection alongside `opencode-go` and
+`opencode`. The list lives in `~/.quotabar/opencode-history.json` with owner-only permissions and
+survives app updates. Go cap meters remain `opencode-go`-only. Run
+`quotabar scan opencode-providers set` with no IDs to clear the list, then
+`quotabar scan enqueue opencode` to request a scan. Windows has no equivalent command yet.
 
 ## Install on `PATH`
 
@@ -162,7 +219,8 @@ printf '%s\n' '{"responseId":"response-1","model":"my-model","firstOutputMs":179
 ```
 
 `model` may be omitted when the provider did not identify it. Give each response a stable ID
-within its subscription. An identical retry is counted once. If a retry changes any usage field,
+within its subscription. For Freebuff in-flight steps, use `<hosted run id>:<step id>` so
+QuotaBar can match the step to the run the history API reports. An identical retry is counted once. If a retry changes any usage field,
 the CLI rejects that batch and preserves the earlier receipt. The receiver accepts a live pipe,
 commits complete batches as they arrive, and prints recorded and duplicate counts when stdin
 closes. On error it exits nonzero. Previous batches remain committed, so retrying a stream with
@@ -222,6 +280,12 @@ fresh cache and refreshes missing or stale data in-process. It returns the last 
 when a refresh fails, with an error and a nonzero exit code. The tray app remains the only
 writer of the usage snapshot cache. Windows diagnostics (`quotabar.windows.diagnostics.v1`)
 include provider snapshots, freshness, warnings and errors.
+
+## Headless Panel on macOS
+
+`quotabar headless-panel` opens an invisible copy of the panel on your saved usage, clicks and hovers
+by label, and saves screenshots. Your real panel, settings, and pointer are untouched. See
+[Check the Interface Headlessly](development/debugging.md#check-the-interface-headlessly).
 
 ## Backend Diagnostics
 

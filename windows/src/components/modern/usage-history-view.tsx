@@ -1,34 +1,106 @@
 import { useEffect, useMemo, useState } from "react"
 import { invoke } from "@tauri-apps/api/core"
-import { History } from "lucide-react"
+import { ChevronDown, ChevronRight, History } from "lucide-react"
 import { HistoryTokenTimeline } from "@/components/modern/history-token-timeline"
 import { GroupCard } from "@/components/modern/mac-ui"
-import { formatMoney } from "@/lib/locale-format"
+import { useSpendFocus } from "@/hooks/app/use-spend-focus"
+import { formatCompactMoney, formatMoney } from "@/lib/locale-format"
 import type { UsageDailyRow } from "@/lib/usage-daily"
 import { loadPersistUsageHistory } from "@/lib/settings"
-import { formatCompactTokens, summarizeUsageHistory, type UsagePeriodTotal } from "@/lib/usage-history-summary"
-import { cn } from "@/lib/utils"
+import type { TotalSpendMetric } from "@/lib/total-spend"
+import {
+  formatCompactTokens,
+  summarizeUsageHistory,
+  type UsageHistoryProvider,
+  type UsagePeriodTotal,
+} from "@/lib/usage-history-summary"
 
 const money = (usd: number) => formatMoney(usd, { sourceCurrency: "USD" })
-
-function Est({ className }: { className?: string }) {
-  return <span className={cn("font-semibold text-muted-foreground", className)}>Est.</span>
-}
 
 function costText(total: UsagePeriodTotal): string {
   if (!total.costKnown) return "No cost data"
   return `${total.costIncomplete ? "≥" : ""}${money(total.cost)}`
 }
 
-function PeriodColumn({ title, total }: { title: string; total: UsagePeriodTotal }) {
+function tokensText(total: UsagePeriodTotal): string {
+  return `${formatCompactTokens(total.tokens)} tokens`
+}
+
+/** Both amounts as text, the one in focus first. */
+function amounts(total: UsagePeriodTotal, focus: TotalSpendMetric): [string, string] {
+  return focus === "cost" ? [costText(total), tokensText(total)] : [tokensText(total), costText(total)]
+}
+
+function PeriodColumn({ title, total, focus }: { title: string; total: UsagePeriodTotal; focus: TotalSpendMetric }) {
+  // Three columns share the card's width, so these are the compact amounts.
+  const tokens = <>{formatCompactTokens(total.tokens)} <span className="text-[11px] font-normal text-muted-foreground">tokens</span></>
+  const cost = total.costKnown ? `${total.costIncomplete ? "≥" : ""}${formatCompactMoney(total.cost)}` : "No cost data"
+  const [lead, other] = focus === "cost" ? [cost, tokens] : [tokens, cost]
   return (
     <div className="min-w-0 flex-1">
-      <p className="truncate text-[12px] font-semibold">
-        {title} {total.costKnown ? <Est className="text-[11px]" /> : null}
-      </p>
-      <p className="truncate text-[15px] font-bold tabular-nums">{costText(total)}</p>
-      <p className="truncate text-[11px] text-muted-foreground tabular-nums">{formatCompactTokens(total.tokens)} tokens</p>
+      <p className="truncate text-[12px] font-semibold">{title}</p>
+      <p className="truncate text-[15px] font-bold tabular-nums">{lead}</p>
+      <p className="truncate text-[11px] text-muted-foreground tabular-nums">{other}</p>
     </div>
+  )
+}
+
+/** One provider's totals. When several accounts share the card, its name opens each account's own. */
+function ProviderCard({ provider, focus }: { provider: UsageHistoryProvider; focus: TotalSpendMetric }) {
+  const [expanded, setExpanded] = useState(false)
+  const [lead, other] = amounts(provider, focus)
+  const [todayLead, todayOther] = amounts(provider.today, focus)
+  const Chevron = expanded ? ChevronDown : ChevronRight
+  const hasAccounts = provider.accounts.length > 0
+  const header = (
+    <>
+      <span className="flex items-baseline gap-2">
+        <span className="flex min-w-0 flex-1 items-center gap-1 text-[14px] font-semibold">
+          <span className="truncate" title={provider.displayName}>{provider.displayName}</span>
+          {hasAccounts ? <Chevron className="size-3.5 shrink-0 text-muted-foreground" strokeWidth={2.5} aria-hidden /> : null}
+        </span>
+        <span className="shrink-0 text-[14px] font-bold tabular-nums">{lead}</span>
+      </span>
+      <span className="block text-[12px] text-muted-foreground tabular-nums">
+        {other}
+        {hasAccounts ? ` · ${provider.accounts.length} accounts` : null}
+      </span>
+    </>
+  )
+  return (
+    <GroupCard className="px-[14px] py-[12px]">
+      {hasAccounts ? (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          className="block w-full rounded-[6px] text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          onClick={() => setExpanded((open) => !open)}
+        >
+          {header}
+        </button>
+      ) : (
+        header
+      )}
+      {expanded ? (
+        <ul className="mt-2 space-y-[6px] pl-4 text-[12px]">
+          {provider.accounts.map((account) => {
+            const [accountLead, accountOther] = amounts(account, focus)
+            return (
+              <li key={account.instanceId} className="flex items-baseline gap-2 tabular-nums">
+                <span className="min-w-0 flex-1 truncate" title={account.displayName}>{account.displayName}</span>
+                <span className="shrink-0">{accountLead}</span>
+                <span className="shrink-0 text-right text-[11px] text-muted-foreground">{accountOther}</span>
+              </li>
+            )
+          })}
+        </ul>
+      ) : null}
+      <div className="mt-2 flex items-baseline gap-2 text-[12px] tabular-nums">
+        <p className="flex-1 font-semibold">Today</p>
+        <p>{todayLead}</p>
+        <p className="text-[11px] text-muted-foreground">{todayOther}</p>
+      </div>
+    </GroupCard>
   )
 }
 
@@ -39,6 +111,7 @@ export function UsageHistoryView({
   nowMs: number
   onOpenSettings: () => void
 }) {
+  const { focus } = useSpendFocus()
   const [rows, setRows] = useState<UsageDailyRow[] | null>(null)
   const [status, setStatus] = useState<"loading" | "disabled" | "ready" | "error">("loading")
 
@@ -107,29 +180,13 @@ export function UsageHistoryView({
       {rows && <HistoryTokenTimeline rows={rows} day={day} />}
 
       <GroupCard className="flex gap-3 px-[14px] py-[12px]">
-        <PeriodColumn title="Today" total={summary.today} />
-        <PeriodColumn title="7 Days" total={summary.days7} />
-        <PeriodColumn title="30 Days" total={summary.days30} />
+        <PeriodColumn title="Today" total={summary.today} focus={focus} />
+        <PeriodColumn title="7 Days" total={summary.days7} focus={focus} />
+        <PeriodColumn title="30 Days" total={summary.days30} focus={focus} />
       </GroupCard>
 
       {summary.providers.map((provider) => (
-        <GroupCard key={provider.instanceId} className="px-[14px] py-[12px]">
-          <div className="flex items-baseline gap-2">
-            <p className="min-w-0 flex-1 truncate text-[14px] font-semibold" title={provider.displayName}>{provider.displayName}</p>
-            <p className="shrink-0 text-[12px] text-muted-foreground tabular-nums">{formatCompactTokens(provider.tokens)} tokens</p>
-            <p className="shrink-0 text-[13px] font-bold tabular-nums">
-              {provider.costKnown ? <Est className="mr-1 text-[11px]" /> : null}
-              {costText(provider)}
-            </p>
-          </div>
-          <div className="mt-2 flex items-start justify-between gap-2">
-            <p className="text-[12px] font-semibold">Today</p>
-            <div className="text-right tabular-nums">
-              <p className="text-[13px]">{costText(provider.today)}</p>
-              <p className="text-[11px] text-muted-foreground">{formatCompactTokens(provider.today.tokens)} tokens</p>
-            </div>
-          </div>
-        </GroupCard>
+        <ProviderCard key={provider.instanceId} provider={provider} focus={focus} />
       ))}
 
       <p className="px-2 text-[11px] text-muted-foreground">

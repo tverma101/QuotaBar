@@ -14,10 +14,14 @@ use crate::accounting::{format_day, DailyUsageAccumulator, DayZone, LogUsageScan
 use crate::context::CancelToken;
 use crate::host;
 use crate::pricing::{ModelPricing, TokenBreakdown};
+use crate::providers::claude::util::zone_signature;
 use crate::qlog;
+use crate::scan::ScanStore;
 use checkpoint::{Checkpoint, DatabaseRevision};
 use chrono::NaiveDate;
 use rusqlite::{params, Connection, OpenFlags};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -93,6 +97,62 @@ fn folds() -> &'static Mutex<FoldCache> {
 pub struct AntigravityScanResult {
     pub scan: Option<LogUsageScan>,
     pub has_read_failures: bool,
+    #[cfg(test)]
+    pub whole_fold_hit: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredAntigravityFold {
+    oldest_included: Option<f64>,
+    newest_excluded: Option<f64>,
+    scan: Option<LogUsageScan>,
+}
+
+fn whole_fold_key(home: &Path) -> String {
+    let mut hasher = Sha256::new();
+    let bytes = home.as_os_str().as_encoded_bytes();
+    hasher.update(bytes.len().to_le_bytes());
+    hasher.update(bytes);
+    format!("antigravity-fold-v1:{:x}", hasher.finalize())
+}
+
+fn whole_fold_fingerprint(
+    sources: &[(PathBuf, DatabaseRevision)],
+    zone: DayZone,
+    since: f64,
+    now: f64,
+    pricing_token: &str,
+) -> Vec<u8> {
+    let mut hasher = Sha256::new();
+    match zone {
+        DayZone::Local => {
+            hasher.update([0u8]);
+            let sig = zone_signature(since, now);
+            hasher.update(sig.len().to_le_bytes());
+            hasher.update(sig.as_bytes());
+        }
+        DayZone::Fixed(offset) => {
+            hasher.update([1u8]);
+            hasher.update(offset.local_minus_utc().to_le_bytes());
+        }
+    }
+    hasher.update(pricing_token.len().to_le_bytes());
+    hasher.update(pricing_token.as_bytes());
+    hasher.update((sources.len() as u64).to_le_bytes());
+    for (path, rev) in sources {
+        let bytes = path.as_os_str().as_encoded_bytes();
+        hasher.update(bytes.len().to_le_bytes());
+        hasher.update(bytes);
+        hasher.update(rev.main.size.to_le_bytes());
+        hasher.update(rev.main.mtime_ns.to_le_bytes());
+        hasher.update(rev.main.ctime_ns.to_le_bytes());
+        hasher.update(rev.main.dev.to_le_bytes());
+        hasher.update(rev.main.ino.to_le_bytes());
+        let sidecar = rev.sidecar_state();
+        hasher.update(sidecar.len().to_le_bytes());
+        hasher.update(&sidecar);
+    }
+    hasher.finalize().to_vec()
 }
 
 pub struct AntigravityScanner {
@@ -117,6 +177,14 @@ impl AntigravityScanner {
         AntigravityScanner {
             home,
             checkpoint_path: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn with_checkpoint(home: PathBuf, checkpoint_path: PathBuf) -> Self {
+        AntigravityScanner {
+            home,
+            checkpoint_path: Some(checkpoint_path),
         }
     }
 
@@ -182,20 +250,16 @@ impl AntigravityScanner {
         }
 
         let discovery_complete = !read_failures;
-        let mut checkpoint = self.checkpoint_path.clone().map(Checkpoint::open);
-        let mut accumulator = DailyUsageAccumulator::new();
-        let mut day_keys: HashMap<NaiveDate, String> = HashMap::new();
         let mut indexes = HashMap::new();
         let mut sources: Vec<(PathBuf, DatabaseRevision)> = Vec::new();
+        let mut unreadable_paths: Vec<PathBuf> = Vec::new();
         for (path, acp) in paths {
             if cancel.is_cancelled() {
                 return AntigravityScanResult::default();
             }
             let Ok(revision) = DatabaseRevision::read(&path) else {
                 read_failures = true;
-                if let Some(cache) = checkpoint.as_mut() {
-                    cache.keep_previous(&path);
-                }
+                unreadable_paths.push(path);
                 continue;
             };
             let revision = DatabaseRevision {
@@ -215,11 +279,49 @@ impl AntigravityScanner {
                 }
             }
         }
-        for (path, revision) in sources {
+        // Stat-only whole-fold shortcut: when every conversation database revision, time-zone
+        // signature, and pricing token match the stored fold and the sliding `since` boundary has
+        // not crossed any included or excluded event, skip opening and decoding all per-conversation
+        // checkpoint rows in `antigravity.sqlite3`.
+        let fold_key_and_fp = (discovery_complete && !read_failures).then(|| {
+            (
+                whole_fold_key(&self.home),
+                whole_fold_fingerprint(&sources, zone, since, now, pricing.aggregate_cache_token()),
+            )
+        });
+        if let (Some(cp_path), Some((fold_key, fold_fp))) =
+            (self.checkpoint_path.as_ref(), fold_key_and_fp.as_ref())
+        {
+            if let Some(bytes) = ScanStore::at(cp_path.clone()).load_result(fold_key, fold_fp) {
+                if let Ok(stored) = serde_json::from_slice::<StoredAntigravityFold>(&bytes) {
+                    let included_ok = stored.oldest_included.is_none_or(|t| t >= since);
+                    let excluded_ok = stored.newest_excluded.is_none_or(|t| t < since);
+                    if included_ok && excluded_ok && !cancel.is_cancelled() {
+                        return AntigravityScanResult {
+                            scan: stored.scan,
+                            has_read_failures: false,
+                            #[cfg(test)]
+                            whole_fold_hit: true,
+                        };
+                    }
+                }
+            }
+        }
+        let mut checkpoint = self.checkpoint_path.clone().map(Checkpoint::open);
+        if let Some(cache) = checkpoint.as_mut() {
+            for path in &unreadable_paths {
+                cache.keep_previous(path);
+            }
+        }
+        let mut accumulator = DailyUsageAccumulator::new();
+        let mut day_keys: HashMap<NaiveDate, String> = HashMap::new();
+        let mut oldest_included: Option<f64> = None;
+        let mut newest_excluded: Option<f64> = None;
+        for (path, revision) in &sources {
             if cancel.is_cancelled() {
                 return AntigravityScanResult::default();
             }
-            let result = self.read_fold(&path, revision, checkpoint.as_mut(), cancel);
+            let result = self.read_fold(path, *revision, checkpoint.as_mut(), cancel);
             if cancel.is_cancelled() {
                 return AntigravityScanResult::default();
             }
@@ -228,8 +330,8 @@ impl AntigravityScanner {
                 incomplete => {
                     read_failures = true;
                     let last_good = checkpoint.as_mut().and_then(|cache| {
-                        cache.keep_previous(&path);
-                        cache.last_good(&path, revision).map(Arc::from)
+                        cache.keep_previous(path);
+                        cache.last_good(path, *revision).map(Arc::from)
                     });
                     last_good.or_else(|| incomplete.map(|(events, _)| events))
                 }
@@ -239,6 +341,14 @@ impl AntigravityScanner {
                     if cancel.is_cancelled() {
                         return AntigravityScanResult::default();
                     }
+                    let ts = event.timestamp_seconds as f64;
+                    if ts < since {
+                        newest_excluded =
+                            Some(newest_excluded.map_or(ts, |current| current.max(ts)));
+                    } else {
+                        oldest_included =
+                            Some(oldest_included.map_or(ts, |current| current.min(ts)));
+                    }
                     accumulate(event, since, pricing, &mut accumulator, zone, &mut day_keys);
                 }
             }
@@ -246,13 +356,28 @@ impl AntigravityScanner {
         if cancel.is_cancelled() {
             return AntigravityScanResult::default();
         }
+        let scan = accumulator.build();
+        let scan_opt = (!scan.series.daily.is_empty()).then_some(scan);
         if let Some(checkpoint) = checkpoint.filter(|_| discovery_complete) {
+            if !read_failures {
+                if let Some((fold_key, fold_fp)) = fold_key_and_fp.as_ref() {
+                    let stored = StoredAntigravityFold {
+                        oldest_included,
+                        newest_excluded,
+                        scan: scan_opt.clone(),
+                    };
+                    if let Ok(bytes) = serde_json::to_vec(&stored) {
+                        checkpoint.store().store_result(fold_key, fold_fp, &bytes);
+                    }
+                }
+            }
             checkpoint.commit();
         }
-        let scan = accumulator.build();
         AntigravityScanResult {
-            scan: (!scan.series.daily.is_empty()).then_some(scan),
+            scan: scan_opt,
             has_read_failures: read_failures,
+            #[cfg(test)]
+            whole_fold_hit: false,
         }
     }
 
@@ -1705,6 +1830,61 @@ mod tests {
         );
         assert!(result.has_read_failures);
         assert_eq!(result.scan.unwrap().series.daily[0].total_tokens, 15);
+        AntigravityScanner::unload_caches();
+    }
+
+    #[test]
+    fn whole_fold_cache_hits_across_fresh_scanners_and_respects_window_and_db_changes() {
+        AntigravityScanner::unload_caches();
+        let dir = TempDir::new().unwrap();
+        let convs = dir.path().join(".gemini/antigravity/conversations");
+        fs::create_dir_all(&convs).unwrap();
+        let db = convs.join("conv.db");
+        let checkpoint = dir.path().join("antigravity.sqlite3");
+        let timestamp = 1_800_000_000u64;
+        seed(
+            &db,
+            &[(1, Some(generation_with_bot("g1", 100, 50, timestamp)))],
+        );
+        let pricing = pricing();
+        let cancel = CancelToken::new();
+
+        let cold =
+            AntigravityScanner::with_checkpoint(dir.path().to_path_buf(), checkpoint.clone());
+        let first = cold.scan(30, timestamp as f64 + 60.0, &pricing, &cancel);
+        assert!(!first.whole_fold_hit);
+        assert_eq!(
+            first.scan.as_ref().unwrap().series.daily[0].total_tokens,
+            150
+        );
+
+        // Fresh scanner (simulating a new scan worker) hits the persisted whole-fold cache.
+        AntigravityScanner::unload_caches();
+        let warm =
+            AntigravityScanner::with_checkpoint(dir.path().to_path_buf(), checkpoint.clone());
+        let second = warm.scan(30, timestamp as f64 + 120.0, &pricing, &cancel);
+        assert!(second.whole_fold_hit);
+        assert_eq!(second.scan, first.scan);
+
+        // Advancing `since` past `oldest_included` must miss and drop the expired event.
+        let expired =
+            AntigravityScanner::with_checkpoint(dir.path().to_path_buf(), checkpoint.clone());
+        let third = expired.scan(1, timestamp as f64 + 2.0 * 86_400.0, &pricing, &cancel);
+        assert!(!third.whole_fold_hit);
+        assert!(third.scan.is_none());
+
+        // Mutating the conversation DB invalidates the whole-fold cache and picks up the new row.
+        Connection::open(&db)
+            .unwrap()
+            .execute(
+                "INSERT INTO gen_metadata (idx, data) VALUES (?1, ?2)",
+                params![2i64, generation_with_bot("g2", 200, 100, timestamp + 10)],
+            )
+            .unwrap();
+        let updated = AntigravityScanner::with_checkpoint(dir.path().to_path_buf(), checkpoint);
+        let fourth = updated.scan(30, timestamp as f64 + 180.0, &pricing, &cancel);
+        assert!(!fourth.whole_fold_hit);
+        assert_eq!(fourth.scan.unwrap().series.daily[0].total_tokens, 450);
         AntigravityScanner::unload_caches();
     }
 }

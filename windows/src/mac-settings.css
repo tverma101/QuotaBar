@@ -7,10 +7,18 @@
 
 .mac-settings section {
   border: 0;
-  border-radius: 12px;
-  background: var(--surface);
+  border-radius: 14px;
+  background: var(--card);
   padding: 12px 14px;
   box-shadow: none;
+}
+
+/* Match cardSurface(): Offset groups sit on the tray, Soft groups on the soft fill. */
+[data-panel-style="offset"] .mac-settings section {
+  background: var(--background);
+}
+[data-panel-style="soft"] .mac-settings section {
+  background: var(--panel-soft-fill);
 }
 
 .mac-settings section section {

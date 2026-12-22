@@ -75,6 +75,7 @@ impl FoldCheckpoint {
         tile_since: f64,
         now: f64,
         maximum_timestamp_ms: f64,
+        extra_providers: &[String],
     ) -> Option<Self> {
         let mut revisions = Vec::with_capacity(paths.len());
         let mut key = Sha256::new();
@@ -93,6 +94,7 @@ impl FoldCheckpoint {
                 tile_since,
                 zone_signature(since, now),
                 revisions,
+                extra_providers,
             ))
             .ok()?,
             maximum_timestamp_ms,
@@ -133,7 +135,8 @@ mod tests {
         let since = now - 864_000.0;
         let tile_since = now - 172_800.0;
         let bound = |at: f64| (at + 300.0) * 1_000.0;
-        let checkpoint = || FoldCheckpoint::new(&source_paths, since, tile_since, now, bound(now));
+        let checkpoint =
+            || FoldCheckpoint::new(&source_paths, since, tile_since, now, bound(now), &[]);
         let mut accumulator = DailyUsageAccumulator::new();
         accumulator.add("2027-01-14", 200, Some(0.008), "fixture-model");
         let fold = NativeFold {
@@ -158,12 +161,28 @@ mod tests {
         assert_eq!(cached.rates, fold.rates);
         assert_eq!(cached.go_costs, fold.go_costs);
         assert_eq!(cached.anchor_ms, fold.anchor_ms);
-        assert!(
-            FoldCheckpoint::new(&source_paths, since, tile_since + 86_400.0, now, bound(now),)
-                .unwrap()
-                .load(&reopened)
-                .is_none()
-        );
+        assert!(FoldCheckpoint::new(
+            &source_paths,
+            since,
+            tile_since + 86_400.0,
+            now,
+            bound(now),
+            &[],
+        )
+        .unwrap()
+        .load(&reopened)
+        .is_none());
+        assert!(FoldCheckpoint::new(
+            &source_paths,
+            since,
+            tile_since,
+            now,
+            bound(now),
+            &["subq".into()],
+        )
+        .unwrap()
+        .load(&reopened)
+        .is_none());
         // Advancing time keeps the stored fold correct (the same rows are all still in
         // bound); a clock step back below the stored bound must miss so now-future rows
         // cached in the totals are refolded instead of served.
@@ -172,7 +191,8 @@ mod tests {
             since,
             tile_since,
             now + 3_600.0,
-            bound(now + 3_600.0)
+            bound(now + 3_600.0),
+            &[],
         )
         .unwrap()
         .load(&reopened)
@@ -182,7 +202,8 @@ mod tests {
             since,
             tile_since,
             now - 3_600.0,
-            bound(now - 3_600.0)
+            bound(now - 3_600.0),
+            &[],
         )
         .unwrap()
         .load(&reopened)

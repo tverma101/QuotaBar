@@ -54,6 +54,32 @@ struct CachedNativeFold {
     result: Option<LogUsageScan>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PersistedNativeFold {
+    observed_at: f64,
+    oldest_in_window: Option<f64>,
+    result: Option<LogUsageScan>,
+}
+
+fn native_fold_fingerprint(
+    file_fingerprint: &[u8; 32],
+    days_back: usize,
+    pricing_token: &str,
+    zone: &str,
+) -> [u8; 16] {
+    let mut hasher = Sha256::new();
+    hasher.update(file_fingerprint);
+    hasher.update((days_back as u64).to_le_bytes());
+    hasher.update((pricing_token.len() as u64).to_le_bytes());
+    hasher.update(pricing_token.as_bytes());
+    hasher.update((zone.len() as u64).to_le_bytes());
+    hasher.update(zone.as_bytes());
+    let digest = hasher.finalize();
+    let mut out = [0u8; 16];
+    out.copy_from_slice(&digest[..16]);
+    out
+}
+
 pub struct CodexSessionScanner {
     homes: Vec<PathBuf>,
     peer_homes: Vec<PathBuf>,
@@ -61,6 +87,8 @@ pub struct CodexSessionScanner {
     shared_attribution: Option<SharedAttribution>,
     scanner: Arc<IncrementalScanner<CodexLineParser>>,
     fold_cache: Arc<Mutex<Option<CachedNativeFold>>>,
+    fold_store: Option<&'static ScanStore>,
+    native_cache_key: String,
     gateway_cache_key: String,
 }
 
@@ -81,6 +109,8 @@ impl CodexSessionScanner {
             shared_attribution,
             scanner: shared.scanner,
             fold_cache: shared.fold_cache,
+            fold_store: Some(ScanStore::shared()),
+            native_cache_key: format!("codex-native-v1:{partition}"),
             gateway_cache_key: format!("codex-gateway-v1:{partition}"),
         }
     }
@@ -109,6 +139,8 @@ impl CodexSessionScanner {
                 None,
             )),
             fold_cache: Arc::new(Mutex::new(None)),
+            fold_store: None,
+            native_cache_key: format!("codex-native-v1:{partition}"),
             gateway_cache_key: format!("codex-gateway-v1:{partition}"),
         }
     }
@@ -150,6 +182,32 @@ impl CodexSessionScanner {
                         .map_or(true, |oldest| oldest >= since)
                 {
                     return CodexScanResult::Complete(cached.result.clone());
+                }
+            }
+        }
+        let persisted_fp = native_fold_fingerprint(&fingerprint, days_back, &pricing_token, &zone);
+        if let Some(store) = self.fold_store {
+            if let Some(bytes) = store.load_result(&self.native_cache_key, &persisted_fp) {
+                if let Ok(persisted) = serde_json::from_slice::<PersistedNativeFold>(&bytes) {
+                    if persisted.observed_at.is_finite()
+                        && now >= persisted.observed_at
+                        && persisted
+                            .oldest_in_window
+                            .map_or(true, |oldest| oldest >= since)
+                    {
+                        let result = persisted.result.clone();
+                        *self.fold_cache.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some(CachedNativeFold {
+                                fingerprint,
+                                days_back,
+                                pricing_token,
+                                zone,
+                                observed_at: persisted.observed_at,
+                                oldest_in_window: persisted.oldest_in_window,
+                                result: result.clone(),
+                            });
+                        return CodexScanResult::Complete(result);
+                    }
                 }
             }
         }
@@ -203,6 +261,22 @@ impl CodexSessionScanner {
     }
 
     fn store_fold(&self, fold: CachedNativeFold) {
+        if let Some(store) = self.fold_store {
+            let fp = native_fold_fingerprint(
+                &fold.fingerprint,
+                fold.days_back,
+                &fold.pricing_token,
+                &fold.zone,
+            );
+            let persisted = PersistedNativeFold {
+                observed_at: fold.observed_at,
+                oldest_in_window: fold.oldest_in_window,
+                result: fold.result.clone(),
+            };
+            if let Ok(bytes) = serde_json::to_vec(&persisted) {
+                store.store_result(&self.native_cache_key, &fp, &bytes);
+            }
+        }
         *self.fold_cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(fold);
     }
 

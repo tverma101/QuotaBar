@@ -110,7 +110,7 @@ fn scan_json_matches_the_swift_coding_keys_and_round_trips() {
 }
 
 #[test]
-fn lifetime_coverage_survives_pruning_of_thirty_day_model_details() {
+fn lifetime_coverage_and_model_details_survive_retention() {
     let old_day = "2026-06-12"; // 31 days before 2026-07-13
     let source = ProviderUsageHistory {
         series: series(vec![
@@ -137,11 +137,18 @@ fn lifetime_coverage_survives_pruning_of_thirty_day_model_details() {
     .normalizing();
 
     let retained = source.retaining_history(now(), utc());
-    assert!(
-        retained.model_usage.is_none(),
-        "the old day's model rows leave the 30-day detail window"
+    // Swift contract: model detail is retained for the lifetime report, not pruned to the
+    // 30-day detail window, so All Time sections keep the old day's rows and unknown names.
+    let old_models = retained
+        .model_usage
+        .as_ref()
+        .and_then(|m| m.daily.iter().find(|d| d.date == old_day))
+        .expect("old day model rows survive retention");
+    assert_eq!(old_models.models.len(), 2);
+    assert_eq!(
+        retained.unknown_models_by_day.get(old_day),
+        Some(&set(&["mystery-model"]))
     );
-    assert!(retained.unknown_models_by_day.get(old_day).is_none());
     assert_eq!(
         retained.partial_days,
         Some(set(&[old_day])),

@@ -248,14 +248,7 @@ final class CodexRouterAggregateIndex: @unchecked Sendable {
             try? FileManager.default.removeItem(at: Self.fileURL(id: id))
         }
         // Test cleanup includes records evicted from the resident bound.
-        let directory = Self.fileURL(id: "").deletingLastPathComponent()
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .secondsSince1970
-        for url in (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? [] {
-            guard url.pathExtension == "json", let data = try? Data(contentsOf: url),
-                  let record = try? decoder.decode(Record.self, from: data),
-                  record.files.contains(where: { $0.path == resolved || $0.path == path })
-            else { continue }
+        for url in Self.recordURLs(matching: path, resolved: resolved) {
             try? FileManager.default.removeItem(at: url)
         }
     }
@@ -277,18 +270,35 @@ final class CodexRouterAggregateIndex: @unchecked Sendable {
     /// behind, so the tests count these instead of guessing at the cache directory.
     static func recordURLsForTesting(path: String) -> [URL] {
         let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        return Self.recordURLs(matching: path, resolved: resolved)
+    }
+
+    /// Record files whose `files` list names `path`. A large cache directory can hold thousands
+    /// of unrelated records; check the JSON-escaped path bytes before paying a full decode.
+    private static func recordURLs(matching path: String, resolved: String) -> [URL] {
         let directory = fileURL(id: "").deletingLastPathComponent()
+        let candidates = (try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: nil
+        )) ?? []
+        let fragments = Set([path, resolved].compactMap(encodedJSONStringBody))
+        guard !fragments.isEmpty else { return [] }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .secondsSince1970
         var urls: [URL] = []
-        for url in (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? [] {
-            guard url.pathExtension == "json", let data = try? Data(contentsOf: url),
+        for url in candidates where url.pathExtension == "json" {
+            guard let data = try? Data(contentsOf: url),
+                  fragments.contains(where: { data.range(of: $0) != nil }),
                   let record = try? decoder.decode(Record.self, from: data),
                   record.files.contains(where: { $0.path == resolved || $0.path == path })
             else { continue }
             urls.append(url)
         }
         return urls
+    }
+
+    private static func encodedJSONStringBody(_ value: String) -> Data? {
+        guard let encoded = try? JSONEncoder().encode(value), encoded.count >= 2 else { return nil }
+        return Data(encoded.dropFirst().dropLast())
     }
 
     func checkpoint(

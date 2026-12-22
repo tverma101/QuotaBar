@@ -53,6 +53,7 @@ pub struct FoldSources {
     /// Alias map restricted to enabled cards, used for router/native source reconciliation.
     pub router_account_identity_keys: HashMap<String, String>,
     pub claude_account_configs: Vec<crate::providers::claude::ClaudeProviderConfig>,
+    pub extra_providers: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,28 +64,28 @@ pub enum ScanError {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct Row {
-    ms: f64,
+pub(super) struct Row {
+    pub ms: f64,
     /// Local calendar day of `ms`; computed once when the row is parsed so an unchanged cached
     /// database does not reformat a day key for every row on every refresh.
-    day: Arc<str>,
-    cost: Option<f64>,
-    tokens: i64,
-    saturated: bool,
-    model: Arc<str>,
-    provider: Arc<str>,
+    pub day: Arc<str>,
+    pub cost: Option<f64>,
+    pub tokens: i64,
+    pub saturated: bool,
+    pub model: Arc<str>,
+    pub provider: Arc<str>,
 }
 
 /// The database repeats a small set of dates, model names, and provider IDs across many rows.
 /// Only the rows retain these strings after the query finishes.
 #[derive(Default)]
-struct RowStrings {
+pub(super) struct RowStrings {
     dates: HashMap<Option<chrono::NaiveDate>, Arc<str>>,
     names: HashSet<Arc<str>>,
 }
 
 impl RowStrings {
-    fn day(&mut self, timestamp: f64) -> Arc<str> {
+    pub(super) fn day(&mut self, timestamp: f64) -> Arc<str> {
         let date = crate::accounting::DayZone::Local.local_date(timestamp);
         self.dates
             .entry(date)
@@ -97,7 +98,7 @@ impl RowStrings {
             .clone()
     }
 
-    fn name(&mut self, value: &str) -> Arc<str> {
+    pub(super) fn name(&mut self, value: &str) -> Arc<str> {
         if let Some(shared) = self.names.get(value) {
             return shared.clone();
         }
@@ -236,8 +237,19 @@ pub fn scan(
     let maximum_timestamp = now + MAX_FUTURE_SECS;
     let maximum_timestamp_ms = maximum_timestamp * 1_000.0;
     let tile_since = tile_since_date(now);
+    let extra_providers = super::sources::normalize_provider_ids(&sources.extra_providers)
+        .map_err(|error| ScanError::Incomplete(format!("OpenCode history settings: {error}")))?;
     let checkpoint = (!database_paths.is_empty())
-        .then(|| FoldCheckpoint::new(database_paths, since, tile_since, now, maximum_timestamp_ms))
+        .then(|| {
+            FoldCheckpoint::new(
+                database_paths,
+                since,
+                tile_since,
+                now,
+                maximum_timestamp_ms,
+                &extra_providers,
+            )
+        })
         .flatten();
     let store = (!cfg!(test) && checkpoint.is_some()).then(ScanStore::shared);
     let cached = checkpoint
@@ -247,11 +259,14 @@ pub fn scan(
     let native = match cached {
         Some(native) => native,
         None => {
-            let (fold, cacheable) = fold_native(
+            let (fold, cacheable) = fold_native_with_store(
                 database_paths,
                 since,
                 tile_since,
+                now,
                 maximum_timestamp_ms,
+                &extra_providers,
+                store,
                 cancel,
             )?;
             if let Some((checkpoint, store)) = checkpoint
@@ -265,9 +280,10 @@ pub fn scan(
                         tile_since,
                         now,
                         maximum_timestamp_ms,
+                        &extra_providers,
                     ),
                     &fold,
-                    &store,
+                    store,
                 );
             }
             fold
@@ -325,15 +341,65 @@ pub fn scan(
     }))
 }
 
+#[cfg(test)]
+pub(super) fn fold_native_for_test(
+    database_paths: &[PathBuf],
+    since: f64,
+    tile_since: f64,
+    maximum_timestamp_ms: f64,
+) -> NativeFold {
+    fold_native(
+        database_paths,
+        since,
+        tile_since,
+        maximum_timestamp_ms,
+        &[],
+        &CancelToken::new(),
+    )
+    .expect("full native fold")
+    .0
+}
+
+#[allow(dead_code)]
 fn fold_native(
     database_paths: &[PathBuf],
     since: f64,
     tile_since: f64,
     maximum_timestamp_ms: f64,
+    extra_providers: &[String],
     cancel: &CancelToken,
 ) -> Result<(NativeFold, bool), ScanError> {
+    fold_native_with_store(
+        database_paths,
+        since,
+        tile_since,
+        maximum_timestamp_ms / 1_000.0 - MAX_FUTURE_SECS,
+        maximum_timestamp_ms,
+        extra_providers,
+        None,
+        cancel,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fold_native_with_store(
+    database_paths: &[PathBuf],
+    since: f64,
+    tile_since: f64,
+    now: f64,
+    maximum_timestamp_ms: f64,
+    extra_providers: &[String],
+    store: Option<&ScanStore>,
+    cancel: &CancelToken,
+) -> Result<(NativeFold, bool), ScanError> {
+    use super::incremental_db::{fold_database_incremental, IncrementalOutcome};
+
     let cutoff_ms = (since * 1000.0).floor() as i64;
     let mut row_sets: Vec<Arc<Vec<Row>>> = Vec::new();
+    let mut combined_accumulator = DailyUsageAccumulator::new();
+    let mut combined_rate_totals: HashMap<(String, String), (f64, f64)> = HashMap::new();
+    let mut combined_go_costs: Vec<(f64, f64)> = Vec::new();
+    let mut incremental_max_row_ms: Option<f64> = None;
     let mut anchor_ms: Option<f64> = None;
     let mut failures = Vec::new();
     let mut all_anchors_verified = true;
@@ -346,7 +412,11 @@ fn fold_native(
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .get(path)
-            .filter(|entry| entry.cutoff_ms == cutoff_ms && Some(entry.signature) == signature)
+            .filter(|entry| {
+                entry.cutoff_ms == cutoff_ms
+                    && Some(entry.signature) == signature
+                    && entry.extra_providers.as_slice() == extra_providers
+            })
             .map(|entry| (entry.rows.clone(), entry.anchor_ms));
         if let Some((rows, cached_anchor)) = cached {
             if let Some(value) = cached_anchor.filter(|value| value.is_finite()) {
@@ -362,7 +432,43 @@ fn fold_native(
                 continue;
             }
         };
-        let (parsed, anchor) = match query_native(path, schema, since) {
+        if schema.reads_v2() && store.is_some() {
+            match fold_database_incremental(
+                path,
+                schema,
+                since,
+                tile_since,
+                now,
+                extra_providers,
+                store,
+                cancel,
+            ) {
+                IncrementalOutcome::Ready(result) => {
+                    combined_accumulator.merge_accumulator(&result.accumulator);
+                    for (key, (cost, tokens)) in result.rate_totals {
+                        let entry = combined_rate_totals.entry(key).or_insert((0.0, 0.0));
+                        entry.0 += cost;
+                        entry.1 += tokens;
+                    }
+                    combined_go_costs.extend(result.go_costs);
+                    if let Some(value) = result.anchor_ms.filter(|value| value.is_finite()) {
+                        anchor_ms = Some(anchor_ms.map_or(value, |existing| existing.min(value)));
+                    }
+                    if let Some(ms) = result.max_row_ms {
+                        incremental_max_row_ms =
+                            Some(incremental_max_row_ms.map_or(ms, |cur| cur.max(ms)));
+                    }
+                    continue;
+                }
+                IncrementalOutcome::Cancelled => return Err(ScanError::Cancelled),
+                IncrementalOutcome::Unreadable(error) => {
+                    failures.push(format!("{}: {error}", path.display()));
+                    continue;
+                }
+                IncrementalOutcome::Fallback(_) => {}
+            }
+        }
+        let (parsed, anchor) = match query_native(path, schema, since, extra_providers) {
             Ok(parsed_and_anchor) => parsed_and_anchor,
             Err(error) => {
                 failures.push(format!("{}: {error}", path.display()));
@@ -404,6 +510,7 @@ fn fold_native(
                 CachedDatabase {
                     signature,
                     cutoff_ms,
+                    extra_providers: extra_providers.to_vec(),
                     rows: rows.clone(),
                     anchor_ms: anchor,
                 },
@@ -430,10 +537,11 @@ fn fold_native(
     // future row joins once time reaches it and a clock step back rejects rows cached as
     // valid, both without re-querying SQLite on the warm path. Zero-token/zero-cost rows
     // never reach the cache (see `parse_row`), matching the oracle's bookkeeping-row pass.
-    if row_sets
-        .iter()
-        .flat_map(|rows| rows.iter())
-        .any(|row| row.ms > maximum_timestamp_ms)
+    if incremental_max_row_ms.is_some_and(|ms| ms > maximum_timestamp_ms)
+        || row_sets
+            .iter()
+            .flat_map(|rows| rows.iter())
+            .any(|row| row.ms > maximum_timestamp_ms)
     {
         qlog!(
             Warn,
@@ -442,14 +550,12 @@ fn fold_native(
         );
         return Err(ScanError::DatabaseUnreadable);
     }
-    let rates = effective_rates(row_sets.iter().flat_map(|rows| rows.iter()), tile_since);
-    let mut accumulator = DailyUsageAccumulator::new();
-    let mut go_costs = Vec::new();
     for row in row_sets.iter().flat_map(|rows| rows.iter()) {
+        accumulate_rate_total(&mut combined_rate_totals, row, tile_since);
         if row.ms / 1000.0 < since {
             continue;
         }
-        accumulator.add_with(
+        combined_accumulator.add_with(
             &row.day,
             row.tokens,
             row.cost,
@@ -461,15 +567,16 @@ fn fold_native(
         );
         if row.provider.as_ref() == GO_PROVIDER_ID {
             if let Some(cost) = row.cost {
-                go_costs.push((row.ms, cost));
+                combined_go_costs.push((row.ms, cost));
             }
         }
     }
+    let rates = finalize_rates(combined_rate_totals);
     Ok((
         NativeFold {
-            accumulator,
+            accumulator: combined_accumulator,
             rates,
-            go_costs,
+            go_costs: combined_go_costs,
             anchor_ms,
             maximum_timestamp_ms,
         },
@@ -497,54 +604,50 @@ fn since_date(days_back: usize, now: f64) -> f64 {
         .unwrap_or(now - days as f64 * 86_400.0)
 }
 
-fn effective_rates<'a>(
-    rows: impl Iterator<Item = &'a Row>,
+pub(super) fn accumulate_rate_total(
+    totals: &mut HashMap<(String, String), (f64, f64)>,
+    row: &Row,
     tile_since: f64,
-) -> HashMap<(String, String), f64> {
-    // Borrow each row's model/provider while totalling: the common case is thousands of rows for a
-    // handful of routes, so cloning the pair per row was pure allocation churn.
-    let mut totals: HashMap<(&'a str, &'a str), (f64, f64)> = HashMap::new();
-    for row in rows {
-        if row.ms / 1000.0 < tile_since
-            || row.tokens <= 0
-            || row.saturated
-            || row.cost.is_none()
-            || row
-                .model
-                .eq_ignore_ascii_case(ModelUsageEntry::UNATTRIBUTED)
-        {
-            continue;
-        }
-        let model = row.model.as_ref();
-        if model.starts_with("muse-")
-            || matches!(
-                model,
-                "deepseek-v4-pro" | "deepseek/deepseek-v4-pro" | "space-bunny-free"
-            )
-        {
-            continue;
-        }
-        let entry = totals
-            .entry((model, row.provider.as_ref()))
-            .or_insert((0.0, 0.0));
-        entry.0 += row.cost.unwrap_or(0.0);
-        entry.1 += row.tokens as f64;
+) {
+    if row.ms / 1000.0 < tile_since
+        || row.tokens <= 0
+        || row.saturated
+        || row.cost.is_none()
+        || row
+            .model
+            .eq_ignore_ascii_case(ModelUsageEntry::UNATTRIBUTED)
+    {
+        return;
     }
+    let model = row.model.as_ref();
+    if model.starts_with("muse-")
+        || matches!(
+            model,
+            "deepseek-v4-pro" | "deepseek/deepseek-v4-pro" | "space-bunny-free"
+        )
+    {
+        return;
+    }
+    let entry = totals
+        .entry((model.to_string(), row.provider.to_string()))
+        .or_insert((0.0, 0.0));
+    entry.0 += row.cost.unwrap_or(0.0);
+    entry.1 += row.tokens as f64;
+}
+
+pub(super) fn finalize_rates(
+    totals: HashMap<(String, String), (f64, f64)>,
+) -> HashMap<(String, String), f64> {
     totals
         .into_iter()
-        .filter_map(|((model, provider), (cost, tokens))| {
-            (tokens > 0.0 && cost.is_finite()).then(|| {
-                (
-                    (model.to_string(), provider.to_string()),
-                    (cost / tokens).clamp(0.0, 1e-3),
-                )
-            })
+        .filter_map(|(key, (cost, tokens))| {
+            (tokens > 0.0 && cost.is_finite()).then(|| (key, (cost / tokens).clamp(0.0, 1e-3)))
         })
         .collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Schema {
+pub(super) enum Schema {
     Legacy,
     V2,
     Mixed,
@@ -552,11 +655,11 @@ enum Schema {
 }
 
 impl Schema {
-    fn reads_v2(self) -> bool {
+    pub(super) fn reads_v2(self) -> bool {
         matches!(self, Schema::V2 | Schema::Mixed)
     }
 
-    fn reads_legacy(self) -> bool {
+    pub(super) fn reads_legacy(self) -> bool {
         matches!(self, Schema::Legacy | Schema::Mixed | Schema::Unknown)
     }
 
@@ -592,6 +695,7 @@ fn detect_schema(path: &Path) -> Result<Schema, String> {
 struct CachedDatabase {
     signature: DatabaseRevision,
     cutoff_ms: i64,
+    extra_providers: Vec<String>,
     rows: Arc<Vec<Row>>,
     anchor_ms: Option<f64>,
 }
@@ -617,8 +721,13 @@ type NativeRowsAndAnchor = Result<(Vec<Row>, Result<Option<f64>, String>), Strin
 /// malformed-row surface is exactly the old one. No process-local fingerprint reuse: a fresh
 /// worker always re-reads the rows this statement returns (the durable `FoldCheckpoint` in
 /// `native_fold` still serves an unchanged database before this runs).
-fn query_native(path: &Path, schema: Schema, since: f64) -> NativeRowsAndAnchor {
-    match query_rows_raw(path, schema, since) {
+fn query_native(
+    path: &Path,
+    schema: Schema,
+    since: f64,
+    extra_providers: &[String],
+) -> NativeRowsAndAnchor {
+    match query_rows_raw(path, schema, since, extra_providers) {
         Ok((rows, anchor)) => Ok((rows, Ok(anchor))),
         Err(error) => {
             let gate = format!("opencode.rawfallback.{}", path.display());
@@ -630,7 +739,7 @@ fn query_native(path: &Path, schema: Schema, since: f64) -> NativeRowsAndAnchor 
                     path.display()
                 );
             });
-            let rows = query_rows(path, schema, since)?;
+            let rows = query_rows(path, schema, since, extra_providers)?;
             Ok((rows, query_anchor(path, schema)))
         }
     }
@@ -639,11 +748,11 @@ fn query_native(path: &Path, schema: Schema, since: f64) -> NativeRowsAndAnchor 
 /// SQL prefilter over the raw `(id, time_created, data)` rows, plus one fused anchor row
 /// (`branch = -1`, `MIN(time_created)` over the unchanged anchor branches). The prefilter keeps
 /// the old query's row selection: assistant rows at or after the cutoff whose coalesced provider
-/// is hosted, with the mixed-schema legacy dedupe (`NOT EXISTS` a migrated `session_message`
-/// id) retained in SQL so a v2 copy retires its v1 twin regardless of the v2 copy's own
-/// type/time/provider.
-fn fused_raw_sql(schema: Schema, cutoff_ms: i64) -> String {
-    let providers = "('opencode-go','opencode')";
+/// is hosted (or explicitly configured in `~/.quotabar/opencode-history.json`), with the
+/// mixed-schema legacy dedupe (`NOT EXISTS` a migrated `session_message` id) retained in SQL so a
+/// v2 copy retires its v1 twin regardless of the v2 copy's own type/time/provider.
+fn fused_raw_sql(schema: Schema, cutoff_ms: i64, extra_providers: &[String]) -> String {
+    let providers = super::sources::provider_list_sql(extra_providers);
     let mut branches = Vec::new();
     // No `json_valid` in the fused prefilter: it costs a full JSON parse per scanned row.
     // Malformed payloads make the provider `json_extract` error instead, which trips the
@@ -672,7 +781,7 @@ fn fused_raw_sql(schema: Schema, cutoff_ms: i64) -> String {
         "SELECT branch, id, time_created, data FROM ({}) \
          UNION ALL SELECT -1, NULL, MIN(time_created), NULL FROM ({});",
         branches.join(" UNION ALL "),
-        anchor_branches_sql_within(schema, false)
+        anchor_branches_sql_within(schema, false, Some(cutoff_ms))
     )
 }
 
@@ -696,7 +805,7 @@ fn row_id_key(value: rusqlite::types::ValueRef<'_>) -> RowIdKey {
     }
 }
 
-fn parse_anchor_value(value: rusqlite::types::ValueRef<'_>) -> Option<f64> {
+pub(super) fn parse_anchor_value(value: rusqlite::types::ValueRef<'_>) -> Option<f64> {
     use rusqlite::types::ValueRef;
     match value {
         ValueRef::Integer(value) => Some(value as f64),
@@ -712,9 +821,10 @@ fn query_rows_raw(
     path: &Path,
     schema: Schema,
     since: f64,
+    extra_providers: &[String],
 ) -> Result<(Vec<Row>, Option<f64>), String> {
     let cutoff_ms = (since * 1000.0).floor() as i64;
-    let sql = fused_raw_sql(schema, cutoff_ms);
+    let sql = fused_raw_sql(schema, cutoff_ms, extra_providers);
     let mut rows = Vec::new();
     let mut strings = RowStrings::default();
     let mut seen_ids: HashSet<RowIdKey> = HashSet::new();
@@ -741,7 +851,12 @@ fn query_rows_raw(
                     return fail("duplicate anchor row");
                 }
                 anchor_seen = true;
-                anchor_ms = parse_anchor_value(row.get_ref(2).map_err(|error| error.to_string())?);
+                if let Some(value) =
+                    parse_anchor_value(row.get_ref(2).map_err(|error| error.to_string())?)
+                        .filter(|v| v.is_finite())
+                {
+                    anchor_ms = Some(anchor_ms.map_or(value, |existing| existing.min(value)));
+                }
                 return Ok(());
             }
             if branch != 0 && branch != 1 {
@@ -756,9 +871,24 @@ fn query_rows_raw(
             }
             let timestamp = row.get_ref(2).map_err(|error| error.to_string())?;
             let data = row.get_ref(3).map_err(|error| error.to_string())?;
-            match decode_raw_row(branch == 0, timestamp, data, &mut strings) {
-                Ok(Some(parsed)) => rows.push(parsed),
-                Ok(None) => {}
+            match decode_raw_row_with_anchor(
+                branch == 0,
+                timestamp,
+                data,
+                extra_providers,
+                &mut strings,
+            ) {
+                Ok((parsed, row_anchor)) => {
+                    if branch == 0 {
+                        if let Some(value) = row_anchor.filter(|v| v.is_finite()) {
+                            anchor_ms =
+                                Some(anchor_ms.map_or(value, |existing| existing.min(value)));
+                        }
+                    }
+                    if let Some(parsed) = parsed {
+                        rows.push(parsed);
+                    }
+                }
                 Err(reason) => return fail(reason),
             }
             Ok(())
@@ -842,12 +972,13 @@ fn optional_nonneg(value: &Option<Value>) -> Result<f64, &'static str> {
     }
 }
 
-fn decode_raw_row(
+pub(super) fn decode_raw_row_with_anchor(
     is_v2: bool,
     timestamp: rusqlite::types::ValueRef<'_>,
     data: rusqlite::types::ValueRef<'_>,
+    extra_providers: &[String],
     strings: &mut RowStrings,
-) -> Result<Option<Row>, &'static str> {
+) -> Result<(Option<Row>, Option<f64>), &'static str> {
     use rusqlite::types::ValueRef;
     let ms = match timestamp {
         ValueRef::Integer(value) => value as f64,
@@ -865,6 +996,18 @@ fn decode_raw_row(
     // string escapes in borrowed fields all fail here and trip the legacy fallback.
     let raw: RawMessage<'_> =
         serde_json::from_slice(data).map_err(|_| "usage row does not decode")?;
+    let provider_borrowed: Option<&str> = {
+        let from_model = raw.model.as_ref().and_then(|model| model.provider_id);
+        let from_top = raw.provider_id;
+        if is_v2 {
+            from_model.or(from_top)
+        } else {
+            from_top.or(from_model)
+        }
+    };
+    let go_anchor_ms = (provider_borrowed == Some(GO_PROVIDER_ID)
+        && raw.cost.as_ref().is_some_and(Value::is_number))
+    .then_some(ms);
     let cost_number = value_number(&raw.cost);
     let cost_absent = raw.cost.is_none();
     // `data_sql`'s token-total CASE, in order. The legacy query yields its `-1` sentinel
@@ -923,7 +1066,7 @@ fn decode_raw_row(
     let saturated = raw_tokens > 1e15;
     let tokens = raw_tokens.min(1e15) as i64;
     if tokens == 0 && cost.unwrap_or(0.0) == 0.0 {
-        return Ok(None);
+        return Ok((None, go_anchor_ms));
     }
     let model_borrowed: Option<&str> = {
         let from_model = raw.model.as_ref().and_then(|model| model.id);
@@ -945,33 +1088,34 @@ fn decode_raw_row(
             }
         }
     };
-    let provider_borrowed: Option<&str> = {
-        let from_model = raw.model.as_ref().and_then(|model| model.provider_id);
-        let from_top = raw.provider_id;
-        if is_v2 {
-            from_model.or(from_top)
-        } else {
-            from_top.or(from_model)
-        }
-    };
     let provider = match provider_borrowed {
-        Some(value @ ("opencode-go" | "opencode")) => strings.name(value),
+        Some(value) if super::sources::is_tracked_provider(value, extra_providers) => {
+            strings.name(value)
+        }
         _ => return Err("usage row has an invalid provider"),
     };
-    Ok(Some(Row {
-        ms,
-        day: strings.day(ms / 1000.0),
-        cost,
-        tokens,
-        saturated,
-        model,
-        provider,
-    }))
+    Ok((
+        Some(Row {
+            ms,
+            day: strings.day(ms / 1000.0),
+            cost,
+            tokens,
+            saturated,
+            model,
+            provider,
+        }),
+        go_anchor_ms,
+    ))
 }
 
-fn query_rows(path: &Path, schema: Schema, since: f64) -> Result<Vec<Row>, String> {
+fn query_rows(
+    path: &Path,
+    schema: Schema,
+    since: f64,
+    extra_providers: &[String],
+) -> Result<Vec<Row>, String> {
     let cutoff_ms = (since * 1000.0).floor() as i64;
-    let sql = data_sql(schema.effective(), cutoff_ms);
+    let sql = data_sql(schema.effective(), cutoff_ms, extra_providers);
     let mut rows = Vec::new();
     let mut strings = RowStrings::default();
     sqlite::for_each_row_within(
@@ -1107,10 +1251,14 @@ fn parse_rows(text: &str) -> Result<Vec<Row>, String> {
 }
 
 fn anchor_branches_sql(schema: Schema) -> String {
-    anchor_branches_sql_within(schema, true)
+    anchor_branches_sql_within(schema, true, None)
 }
 
-fn anchor_branches_sql_within(schema: Schema, valid_check: bool) -> String {
+fn anchor_branches_sql_within(
+    schema: Schema,
+    valid_check: bool,
+    v2_before_ms: Option<i64>,
+) -> String {
     let valid = if valid_check {
         "AND json_valid(data) "
     } else {
@@ -1118,8 +1266,11 @@ fn anchor_branches_sql_within(schema: Schema, valid_check: bool) -> String {
     };
     let mut parts = Vec::new();
     if schema.effective().reads_v2() {
+        let before_clause = v2_before_ms
+            .map(|cutoff| format!("AND time_created < {cutoff} "))
+            .unwrap_or_default();
         parts.push(format!(
-            "SELECT time_created FROM session_message WHERE type = 'assistant' {valid}\
+            "SELECT time_created FROM session_message WHERE type = 'assistant' {before_clause}{valid}\
              AND COALESCE(json_extract(data,'$.model.providerID'), json_extract(data,'$.providerID')) = 'opencode-go' \
              AND json_type(data,'$.cost') IN ('integer','real')"
         ));
@@ -1141,8 +1292,8 @@ fn query_anchor(path: &Path, schema: Schema) -> Result<Option<f64>, String> {
     Ok(value.and_then(|text| text.trim().parse::<f64>().ok()))
 }
 
-fn data_sql(schema: Schema, cutoff_ms: i64) -> String {
-    let providers = "('opencode-go','opencode')";
+fn data_sql(schema: Schema, cutoff_ms: i64, extra_providers: &[String]) -> String {
+    let providers = super::sources::provider_list_sql(extra_providers);
     let token_total = r#"
         CASE
             WHEN total_type IN ('integer','real') AND total > 0 THEN total
@@ -2056,6 +2207,7 @@ mod tests {
                 since,
                 since,
                 maximum_timestamp_ms,
+                &[],
                 &CancelToken::new(),
             )
         };
@@ -2118,7 +2270,7 @@ mod tests {
         since: f64,
     ) -> Result<(Vec<Row>, Option<f64>), String> {
         Ok((
-            query_rows(path, schema, since)?,
+            query_rows(path, schema, since, &[])?,
             query_anchor(path, schema)?,
         ))
     }
@@ -2128,12 +2280,12 @@ mod tests {
         schema: Schema,
         since: f64,
     ) -> Result<(Vec<Row>, Option<f64>), String> {
-        let (rows, anchor) = query_native(path, schema, since)?;
+        let (rows, anchor) = query_native(path, schema, since, &[])?;
         Ok((rows, anchor?))
     }
 
     fn assert_parity(path: &Path, schema: Schema, since: f64) {
-        let (raw_rows, raw_anchor) = query_rows_raw(path, schema, since)
+        let (raw_rows, raw_anchor) = query_rows_raw(path, schema, since, &[])
             .unwrap_or_else(|error| panic!("raw path should not trip here: {error}"));
         let (legacy_rows, legacy_anchor) = legacy_rows_and_anchor(path, schema, since).unwrap();
         assert_eq!(sorted_debug(&raw_rows), sorted_debug(&legacy_rows));
@@ -2315,6 +2467,7 @@ mod tests {
             since,
             since,
             now_ms as f64 + 300_000.0,
+            &[],
             &CancelToken::new(),
         )
         .unwrap();
@@ -2352,13 +2505,14 @@ mod tests {
                 ),
             ],
         );
-        assert!(query_rows_raw(&path, Schema::V2, since).is_err());
+        assert!(query_rows_raw(&path, Schema::V2, since, &[]).is_err());
         assert!(matches!(
             fold_native(
                 std::slice::from_ref(&path),
                 since,
                 since,
                 now_ms as f64 + 300_000.0,
+                &[],
                 &CancelToken::new(),
             ),
             Err(ScanError::DatabaseUnreadable)
@@ -2465,7 +2619,7 @@ mod tests {
                 .unwrap();
             }
         }
-        assert!(query_rows_raw(&path, Schema::V2, since).is_err());
+        assert!(query_rows_raw(&path, Schema::V2, since, &[]).is_err());
         let (rows, _) = native_rows_and_anchor(&path, Schema::V2, since).unwrap();
         assert_eq!(rows.iter().map(|row| row.tokens).sum::<i64>(), 30);
 
@@ -2483,7 +2637,7 @@ mod tests {
             )
             .unwrap();
         }
-        assert!(query_rows_raw(&path, Schema::V2, since).is_err());
+        assert!(query_rows_raw(&path, Schema::V2, since, &[]).is_err());
         let (rows, _) = native_rows_and_anchor(&path, Schema::V2, since).unwrap();
         assert_eq!(rows.len(), 1);
 
@@ -2543,5 +2697,212 @@ mod tests {
             crate::accounting::DayZone::Local.local_date(tile_since_date(now)),
             Some(oldest)
         );
+    }
+
+    #[test]
+    fn extra_providers_count_in_spend_without_touching_go_caps_or_unrelated_providers() {
+        let dir = tempfile::tempdir().unwrap();
+        let now_ms: i64 = 1_780_000_000_000;
+        let since = now_ms as f64 / 1_000.0 - 86_400.0;
+        let path = v2_fixture_db(
+            dir.path(),
+            "subq.db",
+            &[
+                (
+                    "subq_paid",
+                    now_ms,
+                    r#"{"cost":1.25,"tokens":{"input":1000,"output":250,"reasoning":50,"cache":{"read":400,"write":0}},"model":{"id":"subq-savant-1.4","providerID":"subq"}}"#,
+                ),
+                (
+                    "zen_free",
+                    now_ms + 1,
+                    r#"{"cost":0,"tokens":{"input":500,"output":100},"model":{"id":"subq-savant-1.4-free","providerID":"opencode"}}"#,
+                ),
+                (
+                    "anthropic_byo",
+                    now_ms + 2,
+                    r#"{"cost":9.0,"tokens":{"total":999},"model":{"id":"claude-opus-4-7","providerID":"anthropic"}}"#,
+                ),
+            ],
+        );
+
+        let (default_fold, _) = fold_native(
+            std::slice::from_ref(&path),
+            since,
+            since,
+            now_ms as f64 + 300_000.0,
+            &[],
+            &CancelToken::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            default_fold
+                .accumulator
+                .build()
+                .series
+                .daily
+                .iter()
+                .map(|day| day.total_tokens)
+                .sum::<i64>(),
+            600
+        );
+        assert!(default_fold.go_costs.is_empty());
+
+        let extra = vec!["subq".to_string()];
+        let (raw_rows, raw_anchor) = query_rows_raw(&path, Schema::V2, since, &extra).unwrap();
+        let legacy_rows = query_rows(&path, Schema::V2, since, &extra).unwrap();
+        assert_eq!(sorted_debug(&raw_rows), sorted_debug(&legacy_rows));
+        assert_eq!(raw_anchor, None);
+
+        let (extra_fold, _) = fold_native(
+            std::slice::from_ref(&path),
+            since,
+            since,
+            now_ms as f64 + 300_000.0,
+            &extra,
+            &CancelToken::new(),
+        )
+        .unwrap();
+        let built = extra_fold.accumulator.build();
+        assert_eq!(
+            built
+                .series
+                .daily
+                .iter()
+                .map(|day| day.total_tokens)
+                .sum::<i64>(),
+            2_300
+        );
+        let total_cost: f64 = built
+            .series
+            .daily
+            .iter()
+            .filter_map(|day| day.cost_usd)
+            .sum();
+        assert!((total_cost - 1.25).abs() < 1e-9);
+        assert!(extra_fold.go_costs.is_empty());
+        assert_eq!(extra_fold.anchor_ms, None);
+    }
+
+    #[test]
+    fn extra_providers_cover_legacy_schema_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("opencode.db");
+        let now_ms: i64 = 1_780_000_000_000;
+        let since = now_ms as f64 / 1_000.0 - 86_400.0;
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE message (id TEXT PRIMARY KEY, time_created INTEGER, data TEXT);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO message VALUES ('subq_legacy', ?1, ?2)",
+            rusqlite::params![
+                now_ms,
+                r#"{"role":"assistant","modelID":"subq-savant-1.4","providerID":"subq","cost":0.75,"tokens":{"total":300}}"#
+            ],
+        )
+        .unwrap();
+        drop(conn);
+
+        let (default_rows, _) = query_rows_raw(&path, Schema::Legacy, since, &[]).unwrap();
+        assert!(default_rows.is_empty());
+
+        let extra = vec!["subq".to_string()];
+        let (raw_rows, raw_anchor) = query_rows_raw(&path, Schema::Legacy, since, &extra).unwrap();
+        let legacy_rows = query_rows(&path, Schema::Legacy, since, &extra).unwrap();
+        assert_eq!(sorted_debug(&raw_rows), sorted_debug(&legacy_rows));
+        assert_eq!(raw_rows.len(), 1);
+        assert_eq!(raw_rows[0].tokens, 300);
+        assert_eq!(raw_rows[0].cost, Some(0.75));
+        assert_eq!(raw_rows[0].provider.as_ref(), "subq");
+        assert_eq!(raw_anchor, None);
+
+        let (fold, _) = fold_native(
+            std::slice::from_ref(&path),
+            since,
+            since,
+            now_ms as f64 + 300_000.0,
+            &extra,
+            &CancelToken::new(),
+        )
+        .unwrap();
+        assert!(fold.go_costs.is_empty());
+        let tokens: i64 = fold
+            .accumulator
+            .build()
+            .series
+            .daily
+            .iter()
+            .map(|day| day.total_tokens)
+            .sum();
+        assert_eq!(tokens, 300);
+    }
+
+    #[test]
+    fn incremental_store_path_persists_and_rejects_future_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("opencode.db");
+        let store = ScanStore::at(dir.path().join("scan-cache.sqlite"));
+        let now_ms: i64 = 1_780_000_000_000;
+        let now = now_ms as f64 / 1_000.0;
+        let since = now - 86_400.0;
+        let cutoff_ms = (since * 1_000.0).floor() as i64;
+        let maximum_ms = (now + 300.0) * 1_000.0;
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             CREATE TABLE session_message (
+                 id TEXT PRIMARY KEY,
+                 type TEXT NOT NULL,
+                 time_created INTEGER NOT NULL,
+                 time_updated INTEGER NOT NULL,
+                 data TEXT NOT NULL
+             );",
+        )
+        .unwrap();
+        let insert = |conn: &rusqlite::Connection, id: &str, created_ms: i64, tokens: i64| {
+            conn.execute(
+                "INSERT INTO session_message (id, type, time_created, time_updated, data) \
+                 VALUES (?1, 'assistant', ?2, ?3, ?4)",
+                rusqlite::params![
+                    id,
+                    created_ms,
+                    created_ms + 10,
+                    format!(
+                        r#"{{"model":{{"id":"gpt-5.5","providerID":"opencode"}},"tokens":{{"total":{tokens}}},"cost":0.01}}"#
+                    )
+                ],
+            )
+            .unwrap();
+        };
+        insert(&conn, "a", cutoff_ms + 1_000, 100);
+        drop(conn);
+
+        let cancel = CancelToken::new();
+        let fold = || {
+            fold_native_with_store(
+                std::slice::from_ref(&path),
+                since,
+                since,
+                now,
+                maximum_ms,
+                &[],
+                Some(&store),
+                &cancel,
+            )
+        };
+        let (first, cacheable) = fold().unwrap();
+        assert!(cacheable);
+        let (second, cacheable) = fold().unwrap();
+        assert!(cacheable);
+        assert_eq!(first.accumulator.build(), second.accumulator.build());
+        assert_eq!(first.rates, second.rates);
+        assert_eq!(first.anchor_ms, second.anchor_ms);
+
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        insert(&conn, "future", now_ms + 3_600_000, 100);
+        drop(conn);
+        assert!(matches!(fold().err(), Some(ScanError::DatabaseUnreadable)));
     }
 }

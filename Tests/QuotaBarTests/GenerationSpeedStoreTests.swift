@@ -4,6 +4,11 @@ import XCTest
 
 @MainActor
 final class GenerationSpeedStoreTests: XCTestCase {
+    /// A fixed local-noon date keeps the same-day freshness guard deterministic near midnight.
+    private static func fixedNoon() -> Date {
+        Calendar.current.date(from: DateComponents(year: 2026, month: 6, day: 15, hour: 12))!
+    }
+
     private func report(scannedAt: Date, tokens: Double = 100) -> GenerationSpeedReport {
         var report = GenerationSpeedReport()
         report.opencode.today = GenerationSpeedTotals(tokens: tokens, seconds: 1, samples: 1)
@@ -13,7 +18,7 @@ final class GenerationSpeedStoreTests: XCTestCase {
 
     func testReopeningReusesAFreshReportAndRefreshForcesANewScan() async {
         let store = GenerationSpeedStore()
-        let now = Date()
+        let now = Self.fixedNoon()
         var scans = 0
         let scan: @MainActor () async throws -> GenerationSpeedReport = {
             scans += 1
@@ -35,7 +40,7 @@ final class GenerationSpeedStoreTests: XCTestCase {
     func testFailedScanKeepsThePreviousReport() async {
         struct Failure: Error {}
         let store = GenerationSpeedStore()
-        let now = Date()
+        let now = Self.fixedNoon()
         await store.load(force: false, now: now) { self.report(scannedAt: now) }
         await store.load(force: true, now: now) { throw Failure() }
         XCTAssertTrue(store.didFail)
@@ -46,23 +51,24 @@ final class GenerationSpeedStoreTests: XCTestCase {
         let defaults = UserDefaults(suiteName: UUID().uuidString)!
         let store = GenerationSpeedStore()
         var scans = 0
-        store.readAhead(defaults: defaults) {
+        let now = Self.fixedNoon()
+        store.readAhead(defaults: defaults, now: now) {
             scans += 1
-            return self.report(scannedAt: Date())
+            return self.report(scannedAt: now)
         }
-        await store.load(force: false) { self.report(scannedAt: Date()) }
+        await store.load(force: false, now: now) { self.report(scannedAt: now) }
         XCTAssertEqual(scans, 0)
 
         defaults.set(true, forKey: GenerationSpeedStore.visitedKey)
         let stale = GenerationSpeedStore()
-        stale.readAhead(defaults: defaults) {
+        stale.readAhead(defaults: defaults, now: now) {
             scans += 1
-            return self.report(scannedAt: Date())
+            return self.report(scannedAt: now)
         }
         // The screen's load waits for the read already running instead of starting a second one.
-        await stale.load(force: false) {
+        await stale.load(force: false, now: now) {
             scans += 10
-            return self.report(scannedAt: Date())
+            return self.report(scannedAt: now)
         }
         XCTAssertEqual(scans, 1)
         XCTAssertNotNil(stale.report)
@@ -72,7 +78,7 @@ final class GenerationSpeedStoreTests: XCTestCase {
         let defaults = UserDefaults(suiteName: UUID().uuidString)!
         defaults.set(true, forKey: GenerationSpeedStore.visitedKey)
         let store = GenerationSpeedStore()
-        let now = Date()
+        let now = Self.fixedNoon()
         await store.load(force: false, now: now) { self.report(scannedAt: now) }
 
         store.readAhead(defaults: defaults, now: now.addingTimeInterval(GenerationSpeedStore.freshness + 60)) {
@@ -82,7 +88,7 @@ final class GenerationSpeedStoreTests: XCTestCase {
         let read = expectation(description: "an old report is read ahead")
         store.readAhead(defaults: defaults, now: now.addingTimeInterval(GenerationSpeedStore.readAheadFreshness + 1)) {
             read.fulfill()
-            return self.report(scannedAt: Date())
+            return self.report(scannedAt: now)
         }
         await fulfillment(of: [read], timeout: 5)
     }
@@ -101,5 +107,119 @@ final class GenerationSpeedStoreTests: XCTestCase {
         XCTAssertEqual(rows.filter { $0.name == "Fast" }.count, 3)
         XCTAssertEqual(rows.first(where: \.isRequested)?.totals.tokens, 7)
         XCTAssertEqual(rows.first(where: { $0.reportedName == nil })?.totals.tokens, 5)
+    }
+
+    func testVisibleSectionsSyncWithEnabledProvidersOrderAndHideUnsupportedSources() {
+        var report = GenerationSpeedReport()
+        report.freebuff.today = GenerationSpeedTotals(tokens: 100, seconds: 1, samples: 1)
+        report.codex.today = GenerationSpeedTotals(tokens: 200, seconds: 2, samples: 2)
+
+        // An enabled provider with no local timing at all is not listed.
+        let visible = GenerationSpeedReport.visibleSections(
+            for: report,
+            enabledProviderIDs: ["freebuff", "codex@work", "claude"],
+            orderedProviderIDs: ["freebuff", "codex@work", "claude"],
+            selection: .init(preset: .today)
+        )
+        XCTAssertEqual(visible.map(\.title), ["Freebuff", "Codex"])
+
+        // Older timing keeps a quiet row in provider order, and a real read problem stays visible.
+        report.claude.week = GenerationSpeedTotals(tokens: 10, seconds: 1, samples: 1)
+        report.zcode.issue = .unavailable
+        let withQuiet = GenerationSpeedReport.visibleSections(
+            for: report,
+            enabledProviderIDs: ["freebuff", "codex@work", "claude", "zai"],
+            orderedProviderIDs: ["freebuff", "codex@work", "claude", "zai"],
+            selection: .init(preset: .today)
+        )
+        XCTAssertEqual(withQuiet.map(\.title), ["Freebuff", "Codex", "Claude", "ZCode"])
+
+        // Standalone Pi has no provider card: it needs its own enablement key, and stays hidden
+        // without data even when enabled.
+        report.pi.today = GenerationSpeedTotals(tokens: 50, seconds: 1, samples: 1)
+        let withoutPi = GenerationSpeedReport.visibleSections(
+            for: report,
+            enabledProviderIDs: ["codex@work"],
+            orderedProviderIDs: ["codex@work"],
+            selection: .init(preset: .today)
+        )
+        XCTAssertEqual(withoutPi.map(\.title), ["Codex"])
+
+        let withPi = GenerationSpeedReport.visibleSections(
+            for: report,
+            enabledProviderIDs: ["codex@work", "pi"],
+            orderedProviderIDs: ["codex@work"],
+            selection: .init(preset: .today)
+        )
+        XCTAssertEqual(withPi.map(\.title), ["Codex", "Pi"])
+
+        report.pi = GenerationSpeedReading()
+        let piEnabledWithoutData = GenerationSpeedReport.visibleSections(
+            for: report,
+            enabledProviderIDs: ["codex@work", "pi"],
+            orderedProviderIDs: ["codex@work"],
+            selection: .init(preset: .today)
+        )
+        XCTAssertEqual(piEnabledWithoutData.map(\.title), ["Codex"])
+
+        let enabledKeys = GenerationSpeedReport.enabledSourceKeys(
+            for: ["codex@work", "zai", "cursor"],
+            includePi: true
+        )
+        XCTAssertEqual(enabledKeys, ["codex", "zcode"])
+        XCTAssertEqual(
+            GenerationSpeedReport.enabledSourceKeys(for: ["pi"], includePi: true),
+            ["pi"]
+        )
+
+        // Retained points outside the fixed buckets also count as timing for the section row.
+        var pointsOnly = GenerationSpeedReading()
+        pointsOnly.points = [.init(finishedMs: 0, durationMs: 1_000, outputTokens: 10, model: 0)]
+        XCTAssertTrue(pointsOnly.hasAnySamples)
+        XCTAssertFalse(GenerationSpeedReading().hasAnySamples)
+    }
+
+    func testAMidnightCrossingReportIsNotFresh() async throws {
+        let calendar = Calendar.current
+        var components = calendar.dateComponents([.year, .month, .day], from: Date())
+        components.hour = 23
+        components.minute = 59
+        components.second = 55
+        let late = try XCTUnwrap(calendar.date(from: components))
+        let after = late.addingTimeInterval(10)
+        XCTAssertFalse(calendar.isDate(late, inSameDayAs: after), "the fixture must cross midnight")
+
+        let store = GenerationSpeedStore()
+        var scans = 0
+        let scan: @MainActor () async throws -> GenerationSpeedReport = {
+            scans += 1
+            return self.report(scannedAt: late)
+        }
+        await store.load(force: false, now: late, scan: scan)
+        XCTAssertEqual(scans, 1)
+        // Ten seconds later the age check alone would reuse it, but the day buckets moved.
+        await store.load(force: false, now: after, scan: scan)
+        XCTAssertEqual(scans, 2)
+    }
+
+    func testStoreRescansWhenNewSourceIsEnabledButNotWhenSourceIsRemoved() async {
+        let store = GenerationSpeedStore()
+        let now = Self.fixedNoon()
+        var scans = 0
+        let scan: @MainActor () async throws -> GenerationSpeedReport = {
+            scans += 1
+            return self.report(scannedAt: now, tokens: Double(scans) * 100)
+        }
+
+        await store.load(force: false, now: now, requiredSources: ["claude", "codex"], scan: scan)
+        XCTAssertEqual(scans, 1)
+
+        // Removing a source keeps the cached report without rescanning.
+        await store.load(force: false, now: now.addingTimeInterval(2), requiredSources: ["claude"], scan: scan)
+        XCTAssertEqual(scans, 1)
+
+        // Enabling a previously unscanned source triggers a fresh scan.
+        await store.load(force: false, now: now.addingTimeInterval(3), requiredSources: ["claude", "freebuff"], scan: scan)
+        XCTAssertEqual(scans, 2)
     }
 }

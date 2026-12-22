@@ -329,6 +329,7 @@ impl PricingStore {
         }
         state.loaded = true;
         state.source_states = self.read_source_states();
+        self.read_discovery_misses(&mut state.discovery);
         self.rebuild_pricing(state);
     }
 
@@ -463,6 +464,15 @@ impl PricingStore {
         }
     }
 
+    /// A stamp in the future counts as expired, like `is_due`.
+    pub(super) fn fetched_within(&self, state: &StoreState, source: SourceId, age: f64) -> bool {
+        state
+            .source_states
+            .get(&source)
+            .and_then(|s| s.fetched_at)
+            .is_some_and(|fetched| (0.0..age).contains(&(self.now() - fetched)))
+    }
+
     pub(super) fn failure_retry_blocked(&self, state: &StoreState, source: SourceId) -> bool {
         state
             .source_states
@@ -514,6 +524,7 @@ impl PricingStore {
             // attempt instead of repeating the same GET from discovery seconds later.
             let now = self.now();
             state.discovery.absorb_external_attempt(&state.pricing, now);
+            self.write_discovery_misses(state);
         }
         state.refresh_running = false;
         drop(guard);

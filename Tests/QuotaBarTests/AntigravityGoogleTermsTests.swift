@@ -4,10 +4,14 @@ import XCTest
 /// Public builds must follow Google's Antigravity terms: no Google login reads, no Google or
 /// Antigravity endpoints, and no local language-server probing. Only local conversation history is read.
 final class AntigravityGoogleTermsTests: XCTestCase {
-    func testDefaultBuildIsPublicAndReadsOnlyLocalHistory() {
-        // The test target is compiled without QUOTABAR_GOOGLE_PRIVATE_ACCESS, like every public build.
+    func testBuildUsesTheExpectedQuotaPolicy() {
+        #if QUOTABAR_GOOGLE_PRIVATE_ACCESS
+        XCTAssertTrue(GoogleTermsPolicy.allowsPrivateGoogleAccess)
+        XCTAssertEqual(AntigravityQuotaAccess.current, .ownerBuild)
+        #else
         XCTAssertFalse(GoogleTermsPolicy.allowsPrivateGoogleAccess)
         XCTAssertEqual(AntigravityQuotaAccess.current, .publicBuild)
+        #endif
         XCTAssertFalse(AntigravityQuotaAccess.publicBuild.readsLiveQuota)
         XCTAssertFalse(AntigravityQuotaAccess.publicBuild.readsLocalLanguageServer)
         XCTAssertFalse(AntigravityQuotaAccess.publicBuild.usesGoogleCloudCode)

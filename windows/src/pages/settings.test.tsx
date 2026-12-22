@@ -81,6 +81,7 @@ vi.mock("@/lib/settings", async (importOriginal) => {
 
 import { openUrl } from "@tauri-apps/plugin-opener"
 import { SettingsPage } from "@/pages/settings"
+import { useAlwaysUpdateStore } from "@/stores/always-update-store"
 import { I18nProvider } from "@/components/i18n-provider"
 
 function renderSettings(props: React.ComponentProps<typeof SettingsPage>) {
@@ -708,12 +709,14 @@ describe("SettingsPage", () => {
   it("clears the OS global shortcut when resetting all settings", async () => {
     tauriMocks.isTauri.mockReturnValue(true)
     vi.spyOn(window, "confirm").mockReturnValue(true)
+    useAlwaysUpdateStore.setState({ alwaysUpdate: true })
     renderSettings({ ...defaultProps })
 
     await userEvent.click(screen.getByRole("button", { name: "Reset all settings" }))
 
     await waitFor(() => {
       expect(settingsMocks.resetAllUserPreferences).toHaveBeenCalled()
+      expect(useAlwaysUpdateStore.getState().alwaysUpdate).toBe(false)
       expect(tauriMocks.invoke).toHaveBeenCalledWith("update_global_shortcut", {
         shortcut: null,
       })

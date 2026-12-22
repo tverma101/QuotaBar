@@ -19,6 +19,7 @@ import { useReduceAnimations } from "@/hooks/app/use-reduce-animations"
 import { useSettingsUIScale } from "@/hooks/app/use-settings-ui-scale"
 import { useTrayIcon } from "@/hooks/app/use-tray-icon"
 import { useAppUpdate } from "@/hooks/use-app-update"
+import { useAlwaysUpdate } from "@/hooks/use-always-update"
 import { useUsageAlert } from "@/hooks/app/use-usage-alert"
 import { useNotificationFocus } from "@/hooks/app/use-notification-focus"
 import { usePanelHideReset } from "@/hooks/app/use-panel-hide-reset"
@@ -185,6 +186,7 @@ function App() {
 
 
   const { updateStatus, triggerInstall, checkForUpdates } = useAppUpdate()
+  useAlwaysUpdate(updateStatus, triggerInstall)
 
   const { scheduleTrayIconUpdate, traySettingsPreview } = useTrayIcon({
     pluginsMeta,

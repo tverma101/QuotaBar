@@ -1,5 +1,6 @@
 import Observation
 import os
+import ServiceManagement
 import XCTest
 @testable import QuotaBar
 
@@ -88,6 +89,26 @@ final class LaunchAtLoginSettingTests: XCTestCase {
         setting.refreshStatus()
 
         XCTAssertFalse(invalidated.withLock { $0 })
+    }
+
+    func testPendingApprovalKeepsRequestVisibleAndCanBeCancelled() {
+        var nativeStatus = SMAppService.Status.notRegistered
+        var requests: [Bool] = []
+        let setting = LaunchAtLoginSetting(systemStatus: { nativeStatus }, setEnabled: {
+            requests.append($0)
+            nativeStatus = $0 ? .requiresApproval : .notRegistered
+        })
+
+        setting.update(to: true)
+        XCTAssertTrue(setting.isRequested)
+        XCTAssertTrue(setting.needsApproval)
+        XCTAssertFalse(setting.isEnabled)
+        setting.update(to: true)
+
+        setting.update(to: false)
+        XCTAssertEqual(requests, [true, false])
+        XCTAssertFalse(setting.isRequested)
+        XCTAssertFalse(setting.needsApproval)
     }
 
     private enum TestError: Error {

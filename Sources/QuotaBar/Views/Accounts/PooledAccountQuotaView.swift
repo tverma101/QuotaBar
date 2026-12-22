@@ -5,10 +5,7 @@ import SwiftUI
 /// followed by a numbered legend row per account with its own reading and reset time. Every account is its
 /// own quota pool, so this bundles them instead of repeating a full card per sign-in.
 struct PooledAccountQuotaView: View {
-    struct Window: Hashable {
-        let title: String
-        let meterLabel: String
-    }
+    typealias Window = ProviderAccountQuotaWindow
 
     static let codexWindows = [
         Window(title: "Session", meterLabel: "Session"),
@@ -140,7 +137,11 @@ struct PooledAccountQuotaView: View {
     }
 
     /// Accounts in a pool usually share a plan, so each counts equally toward the pooled reading.
+    @ViewBuilder
     private func windowSection(_ window: Window) -> some View {
-        PooledQuotaWindowSection(title: window.title, entries: entries(for: window.meterLabel), displayMode: displayMode)
+        let entries = entries(for: window.meterLabel)
+        if !window.hidesWhenUnused || entries.contains(where: { $0.remainingFraction <= 0.9995 }) {
+            PooledQuotaWindowSection(title: window.title, entries: entries, displayMode: displayMode)
+        }
     }
 }

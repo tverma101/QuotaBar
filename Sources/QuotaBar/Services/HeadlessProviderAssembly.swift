@@ -221,14 +221,14 @@ struct HeadlessProviderAssembly {
                 CursorProvider.cacheIdentityKeyForLaunch()
             }
             providerIdentityKeys["antigravity"] = await loadOffMainActor {
-                AntigravityAuthStore().cacheIdentityKeyForLaunch()
+                ProviderCatalog.antigravityCacheIdentityKey()
             }
         } else {
             deferredIdentityKeyLoaders["cursor"] = {
                 await loadOffMainActor { CursorProvider.cacheIdentityKeyForLaunch() }
             }
             deferredIdentityKeyLoaders["antigravity"] = {
-                await loadOffMainActor { AntigravityAuthStore().cacheIdentityKeyForLaunch() }
+                await loadOffMainActor { ProviderCatalog.antigravityCacheIdentityKey() }
             }
         }
         if let openCodeAccountInventory {

@@ -97,6 +97,27 @@ final class MenuBarSnoozeStoreTests: XCTestCase {
         XCTAssertTrue(status?.text.contains("Resets in") == true)
     }
 
+    func testExpiredWindowDoesNotSnoozeProviderOrScheduleAnotherWake() {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = MenuBarSnoozeStore(defaults: defaults)
+        store.isEnabled = true
+        let provider = Provider(id: "codex", displayName: "Codex", icon: .providerMark("codex"))
+        let descriptor = WidgetDescriptor.percent(id: "codex.weekly", provider: provider, title: "Weekly")
+        let data = WidgetData(
+            title: "Weekly", icon: .providerMark("codex"), kind: .percent,
+            used: 100, limit: 100, displayMode: .remaining, resetsAt: now
+        )
+        let group = ProviderMetrics(provider: provider, alwaysShownMetrics: [descriptor], expandedMetrics: [])
+        let before = now.addingTimeInterval(-1)
+
+        XCTAssertTrue(store.isSnoozed(providerID: provider.id, pinnedMetrics: [descriptor], data: { _ in data }, now: before))
+        XCTAssertEqual(store.nextWake(groups: [group], visibleProviderIDs: [provider.id], data: { _ in data }, now: before), now)
+        XCTAssertNil(store.nextWake(groups: [group], visibleProviderIDs: [], data: { _ in data }, now: before))
+        XCTAssertFalse(store.isSnoozed(providerID: provider.id, pinnedMetrics: [descriptor], data: { _ in data }, now: now))
+        XCTAssertNil(store.nextWake(groups: [group], visibleProviderIDs: [provider.id], data: { _ in data }, now: now))
+    }
+
     func testThresholdBands() {
         let (defaults, suite) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }

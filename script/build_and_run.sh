@@ -13,7 +13,12 @@ set -euo pipefail
 # Env:   CODESIGN_IDENTITY  override signing identity (exact name or hash)
 #        ALLOW_ADHOC_SIGNING "1" permits signing without a stable identity (grants reset on rebuild)
 #        CONFIG             "release" (default) or "debug"
-#        BUILD_JOBS         SwiftPM worker count (default: 2, to limit peak compiler memory)
+#        BUILD_JOBS         SwiftPM worker count (default: 8 for fast local builds, 2 for release/WMO)
+#        QUOTABAR_FAST_LOCAL  "1" (default when RELEASE=0 and path remapping is off) compiles Swift
+#                           in parallel incremental mode with -O -gnone and skips fat Rust LTO
+#                           (4x-10x+ faster rebuilds, ~3x lower peak memory). Set "0" for WMO release.
+#        QUOTABAR_REMAP_BUILD_PATHS  "1" remaps absolute checkout paths and verifies none remain
+#                           in staged binaries (always forced on for RELEASE=1).
 #        LOCAL_APP_VERSION  preserve an existing installed version for a local non-release build
 #        RELEASE            "1" requires a v-prefixed tag at HEAD and builds universal arm64 + x86_64
 #                           with the production app identity; install preserves the destination identity
@@ -23,8 +28,77 @@ set -euo pipefail
 #                         live limits (local language server, Keychain login, Google Cloud Code).
 #                         Google's terms prohibit that for third-party apps, so it is off by default
 #                         and refused with RELEASE=1. See docs/providers/antigravity.md.
+#        QUOTABAR_LOCAL_PROVIDERS  "1" compiles local provider overrides from
+#                         Sources/QuotaBar/LocalProviders. See docs/development/local-providers.md.
+#        QUOTABAR_BUILD_PROFILE  owner build profile sourced before the defaults (default
+#                         ~/.config/quotabar/build.env). Use `: "${VAR:=value}"` assignments so an
+#                         explicit environment variable still wins.
+#        ALLOW_PUBLIC_OVER_PRIVATE  "1" permits `install` to replace an installed private owner
+#                         build with a public one. Without it that replacement is refused.
 
 MODE="${1:-run}"
+# Resolve the checkout before sourcing: a profile may `cd`, and a relative invocation would then
+# point ROOT_DIR (and dist/, .build) at the wrong directory.
+ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+
+# A local owner profile keeps flags such as QUOTABAR_GOOGLE_PRIVATE_ACCESS across rebuilds from
+# any checkout, so a plain `install` cannot silently change the installed app's flavor. It is
+# sourced before the defaults below, so `: "${VAR:=value}"` assignments there lose to an explicit
+# environment variable but win over a built-in default.
+LOCAL_BUILD_PROFILE="${QUOTABAR_BUILD_PROFILE:-$HOME/.config/quotabar/build.env}"
+# The install override comes from the command line only, never from the profile.
+ALLOW_PUBLIC_OVER_PRIVATE="${ALLOW_PUBLIC_OVER_PRIVATE:-0}"
+if [ -e "$LOCAL_BUILD_PROFILE" ] || [ -L "$LOCAL_BUILD_PROFILE" ]; then
+  if [ ! -f "$LOCAL_BUILD_PROFILE" ] || [ ! -r "$LOCAL_BUILD_PROFILE" ]; then
+    echo "local build profile $LOCAL_BUILD_PROFILE is not a readable file" >&2
+    exit 1
+  fi
+  bash -n "$LOCAL_BUILD_PROFILE" || {
+    echo "local build profile has a syntax error: $LOCAL_BUILD_PROFILE" >&2
+    exit 1
+  }
+  echo "==> local build profile: $LOCAL_BUILD_PROFILE"
+  # Load the profile in a subshell, so it cannot define functions, change IFS or shell options,
+  # install traps, or otherwise touch this script. `set -a` makes its assignments exportable and
+  # only plain variable assignments are imported back.
+  # shellcheck disable=SC2016
+  if ! _QUOTABAR_PROFILE_ENV=$(bash -c '
+      set -euo pipefail
+      set -a
+      source "$1" || exit 1
+      set +x
+      printf "\n__QUOTABAR_PROFILE_OK__\n"
+      export -p
+    ' _ "$LOCAL_BUILD_PROFILE"); then
+    echo "local build profile failed to load: $LOCAL_BUILD_PROFILE" >&2
+    exit 1
+  fi
+  case "$_QUOTABAR_PROFILE_ENV" in
+    *__QUOTABAR_PROFILE_OK__*) ;;
+    *)
+      echo "local build profile exited before finishing: $LOCAL_BUILD_PROFILE" >&2
+      exit 1
+      ;;
+  esac
+  _QUOTABAR_PROFILE_ENV="${_QUOTABAR_PROFILE_ENV#*__QUOTABAR_PROFILE_OK__}"
+  while IFS= read -r _quotabar_line; do
+    case "$_quotabar_line" in
+      "declare -x "*) ;;
+      *) continue ;;
+    esac
+    _quotabar_name="${_quotabar_line#declare -x }"
+    _quotabar_name="${_quotabar_name%%=*}"
+    case "$_quotabar_name" in
+      # Shell state, process identity and this script's own decisions are never imported.
+      IFS|PATH|HOME|PWD|OLDPWD|PS1|PS2|PS4|SHELLOPTS|BASHOPTS|BASH_*|EUID|UID|PPID|SHLVL|_ \
+        |RANDOM|SECONDS|LINENO|FUNCNAME|GROUPS|DIRSTACK|PIPESTATUS|CDPATH|GLOBIGNORE|ENV \
+        |PROMPT_COMMAND|MODE|ALLOW_PUBLIC_OVER_PRIVATE)
+        continue ;;
+    esac
+    eval "$_quotabar_line"
+  done <<<"$_QUOTABAR_PROFILE_ENV"
+  unset _QUOTABAR_PROFILE_ENV _quotabar_line _quotabar_name
+fi
 CONFIG="${CONFIG:-release}"
 
 TARGET_NAME="QuotaBar"                  # SwiftPM target / binary name
@@ -43,16 +117,57 @@ else
 fi
 BUNDLE_ID="${BUNDLE_ID:-$DEFAULT_BUNDLE_ID}"
 ICLOUD_CONTAINER_ID="${ICLOUD_CONTAINER_ID:-iCloud.$BUNDLE_ID}"
+# These values are interpolated into Info.plist and the keychain access group, so keep them to
+# identifier-safe characters: a quote or XML/plist metacharacter could corrupt bundle metadata.
+if [[ ! "$BUNDLE_ID" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]]; then
+  echo "invalid bundle id: $BUNDLE_ID" >&2
+  exit 1
+fi
+if [[ ! "$ICLOUD_CONTAINER_ID" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]]; then
+  echo "invalid iCloud container id: $ICLOUD_CONTAINER_ID" >&2
+  exit 1
+fi
+if [ -n "${LOCAL_APP_VERSION:-}" ] && [[ ! "$LOCAL_APP_VERSION" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+  echo "invalid LOCAL_APP_VERSION: $LOCAL_APP_VERSION" >&2
+  exit 1
+fi
 MIN_SYSTEM_VERSION="15.0"
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 QUOTABAR_GOOGLE_PRIVATE_ACCESS="${QUOTABAR_GOOGLE_PRIVATE_ACCESS:-0}"
+QUOTABAR_LOCAL_PROVIDERS="${QUOTABAR_LOCAL_PROVIDERS:-0}"
+# Package.swift and the Rust build script read these from the environment, so profile values must
+# be exported, not just set in this shell.
+export QUOTABAR_GOOGLE_PRIVATE_ACCESS QUOTABAR_LOCAL_PROVIDERS
 SWIFT_BUILD_FLAGS=()
-if [ "$CONFIG" = "release" ] || [ "$RELEASE" = "1" ]; then
+# Shipping releases always remap absolute paths and run full WMO + fat LTO. Local builds leave path
+# remapping off by default so per-worktree paths do not bust sccache or emit broken PCM debug paths;
+# pass QUOTABAR_REMAP_BUILD_PATHS=1 to opt back into path-remapped verification locally.
+if [ "$RELEASE" = "1" ]; then
+  QUOTABAR_REMAP_BUILD_PATHS=1
+else
+  QUOTABAR_REMAP_BUILD_PATHS="${QUOTABAR_REMAP_BUILD_PATHS:-0}"
+fi
+export QUOTABAR_REMAP_BUILD_PATHS
+if [ "$QUOTABAR_REMAP_BUILD_PATHS" = "1" ]; then
   SWIFT_BUILD_FLAGS+=(
     -Xswiftc -file-prefix-map -Xswiftc "$ROOT_DIR=/quotabar-source"
     -Xcc "-ffile-prefix-map=$ROOT_DIR=/quotabar-source"
   )
-  export QUOTABAR_REMAP_BUILD_PATHS=1
+fi
+FAST_LOCAL=0
+if [ "$RELEASE" != "1" ] && [ "$CONFIG" = "release" ] && [ "$QUOTABAR_REMAP_BUILD_PATHS" != "1" ] \
+  && [ "${QUOTABAR_FAST_LOCAL:-1}" = "1" ]; then
+  FAST_LOCAL=1
+  SWIFT_CONFIG="debug"
+  SWIFT_BUILD_FLAGS+=(
+    -Xswiftc -O
+    -Xswiftc -gnone
+    -Xcc -g0
+  )
+else
+  SWIFT_CONFIG="$CONFIG"
+  if [ "$RELEASE" != "1" ] && [ "$QUOTABAR_REMAP_BUILD_PATHS" != "1" ]; then
+    SWIFT_BUILD_FLAGS+=(-Xswiftc -gnone -Xcc -g0)
+  fi
 fi
 if [ "$QUOTABAR_GOOGLE_PRIVATE_ACCESS" = "1" ]; then
   if [ "$RELEASE" = "1" ]; then
@@ -105,18 +220,64 @@ INSTALL_NEW_MOVED=0
 INSTALL_BACKUP_MOVED=0
 INSTALL_COMMITTED=0
 
+# Refuses to replace the installed app with a different identity or a less capable build. The
+# installed bundle can change during a long build, so re-run this immediately before the swap.
+assert_install_replacement_allowed() {
+  [ -e "$INSTALL_DEST" ] || return 0
+  local installed_id installed_google installed_local
+  installed_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$INSTALL_DEST/Contents/Info.plist" 2>/dev/null || true)
+  if [ "$installed_id" != "$BUNDLE_ID" ]; then
+    echo "refusing to replace $INSTALL_DEST with a different app identity (installed: ${installed_id:-unknown}, requested: $BUNDLE_ID)" >&2
+    exit 1
+  fi
+  [ "$ALLOW_PUBLIC_OVER_PRIVATE" = "1" ] && return 0
+  installed_google=$(/usr/libexec/PlistBuddy -c 'Print :QuotaBarGooglePrivateAccess' "$INSTALL_DEST/Contents/Info.plist" 2>/dev/null || true)
+  installed_local=$(/usr/libexec/PlistBuddy -c 'Print :QuotaBarLocalProviders' "$INSTALL_DEST/Contents/Info.plist" 2>/dev/null || true)
+  # An owner build carries access the public build lacks. A missing marker means the installed
+  # app predates it and may itself be an owner build, so fail closed in that case too.
+  if [ "$QUOTABAR_GOOGLE_PRIVATE_ACCESS" != "1" ]; then
+    case "$installed_google" in
+      false) : ;;
+      "")
+        echo "refusing to replace $INSTALL_DEST: it has no Google-access marker, so it may be an owner build; set ALLOW_PUBLIC_OVER_PRIVATE=1 if it is public" >&2
+        exit 1
+        ;;
+      *)
+        echo "refusing to replace an owner build with Google live limits ($INSTALL_DEST, marker: $installed_google) with a public build; rebuild with QUOTABAR_GOOGLE_PRIVATE_ACCESS=1 or set ALLOW_PUBLIC_OVER_PRIVATE=1" >&2
+        exit 1
+        ;;
+    esac
+  fi
+  if [ "$QUOTABAR_LOCAL_PROVIDERS" != "1" ]; then
+    case "$installed_local" in
+      false) : ;;
+      "")
+        echo "refusing to replace $INSTALL_DEST: it has no local-provider marker, so it may be an owner build; set ALLOW_PUBLIC_OVER_PRIVATE=1 if it is public" >&2
+        exit 1
+        ;;
+      *)
+        echo "refusing to replace an owner build with local provider overrides ($INSTALL_DEST, marker: $installed_local) with a public build; rebuild with QUOTABAR_LOCAL_PROVIDERS=1 or set ALLOW_PUBLIC_OVER_PRIVATE=1" >&2
+        exit 1
+        ;;
+    esac
+  fi
+}
+
+assert_staged_marker() {
+  local found
+  found=$(/usr/libexec/PlistBuddy -c "Print :$1" "$INSTALL_STAGE/Contents/Info.plist" 2>/dev/null || true)
+  if [ "$found" != "$2" ]; then
+    echo "staged install flavor mismatch for $1: expected $2, found ${found:-none}" >&2
+    exit 1
+  fi
+}
+
 if [ "$MODE" = "install" ]; then
   if [ ! -d /Applications ] || [ ! -w /Applications ]; then
     echo "cannot install: /Applications is not writable by the current user" >&2
     exit 1
   fi
-  if [ -e "$INSTALL_DEST" ]; then
-    INSTALLED_BUNDLE_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$INSTALL_DEST/Contents/Info.plist" 2>/dev/null || true)
-    if [ "$INSTALLED_BUNDLE_ID" != "$BUNDLE_ID" ]; then
-      echo "refusing to replace $INSTALL_DEST with a different app identity (installed: ${INSTALLED_BUNDLE_ID:-unknown}, requested: $BUNDLE_ID)" >&2
-      exit 1
-    fi
-  fi
+  assert_install_replacement_allowed
 fi
 
 bundle_is_running() {
@@ -206,7 +367,14 @@ if { [ -z "$CODESIGN_IDENTITY" ] || [ "$CODESIGN_IDENTITY" = "-" ]; } && [ "${AL
   exit 1
 fi
 
-BUILD_JOBS="${BUILD_JOBS:-2}"
+if [ "$FAST_LOCAL" = "1" ]; then
+  _default_jobs="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+  [ "$_default_jobs" -gt 8 ] && _default_jobs=8
+  BUILD_JOBS="${BUILD_JOBS:-$_default_jobs}"
+  unset _default_jobs
+else
+  BUILD_JOBS="${BUILD_JOBS:-2}"
+fi
 if [ "$RELEASE" = "1" ]; then
   echo "==> Rust core (universal arm64 + x86_64)"
   QUOTABAR_RUST_UNIVERSAL=1 bash "$ROOT_DIR/script/build_rust_core.sh"
@@ -229,9 +397,24 @@ if [ "$RELEASE" = "1" ]; then
     --scratch-path "$X86_64_SCRATCH" --triple x86_64-apple-macosx15.0 --show-bin-path)"
   RESOURCE_BUILD_DIR="$ARM64_BUILD_DIR"
 else
-  echo "==> swift build ($CONFIG, $BUILD_JOBS jobs, index store disabled)"
-  swift build -c "$CONFIG" -j "$BUILD_JOBS" --disable-index-store ${SWIFT_BUILD_FLAGS[@]+"${SWIFT_BUILD_FLAGS[@]}"}
-  BUILD_DIR="$(swift build -c "$CONFIG" -j "$BUILD_JOBS" --disable-index-store ${SWIFT_BUILD_FLAGS[@]+"${SWIFT_BUILD_FLAGS[@]}"} --show-bin-path)"
+  if [ "$FAST_LOCAL" = "1" ]; then
+    echo "==> swift build (fast-local -O incremental, $BUILD_JOBS jobs, debug info & index store disabled)"
+  else
+    echo "==> swift build ($SWIFT_CONFIG, $BUILD_JOBS jobs, index store disabled)"
+  fi
+  swift build -c "$SWIFT_CONFIG" -j "$BUILD_JOBS" --disable-index-store ${SWIFT_BUILD_FLAGS[@]+"${SWIFT_BUILD_FLAGS[@]}"}
+  CAP_SWIFT_CONFIG="$(tr '[:lower:]' '[:upper:]' <<< "${SWIFT_CONFIG:0:1}")${SWIFT_CONFIG:1}"
+  BUILD_DIR=""
+  for _candidate in "$ROOT_DIR/.build/out/Products/$CAP_SWIFT_CONFIG" "$ROOT_DIR/.build/arm64-apple-macosx/$SWIFT_CONFIG" "$ROOT_DIR/.build/x86_64-apple-macosx/$SWIFT_CONFIG"; do
+    if [ -x "$_candidate/$TARGET_NAME" ] && [ -x "$_candidate/quotabar-cli" ]; then
+      BUILD_DIR="$_candidate"
+      break
+    fi
+  done
+  unset _candidate CAP_SWIFT_CONFIG
+  if [ -z "$BUILD_DIR" ]; then
+    BUILD_DIR="$(swift build -c "$SWIFT_CONFIG" -j "$BUILD_JOBS" --disable-index-store ${SWIFT_BUILD_FLAGS[@]+"${SWIFT_BUILD_FLAGS[@]}"} --show-bin-path)"
+  fi
   BUILD_BINARY="$BUILD_DIR/$TARGET_NAME"
   BUILD_CLI_BINARY="$BUILD_DIR/quotabar-cli"
   RESOURCE_BUILD_DIR="$BUILD_DIR"
@@ -298,7 +481,7 @@ else
   chmod +x "$APP_BINARY"
 fi
 
-if [ "$CONFIG" = "release" ] || [ "$RELEASE" = "1" ]; then
+if [ "$RELEASE" = "1" ] || [ "$QUOTABAR_REMAP_BUILD_PATHS" = "1" ]; then
   # Remove the Darwin debug map, whose object paths are inserted by the linker.
   xcrun strip -S "$APP_BINARY" "$CLI_BINARY"
   # Check the actual staged files for any personal paths left by the toolchain.
@@ -325,9 +508,21 @@ shopt -u nullglob
 # the .icon file stem ("AppIcon"). The app floor is macOS 15, so a classic .icns
 # fallback is relevant there (the release build supplies one); this dev build only
 # stages the Assets.car and runs on the maintainer's current OS.
-echo "==> compiling app icon (actool)"
+ICON_CACHE_KEY="$(
+  {
+    printf 'min=%s\n' "$MIN_SYSTEM_VERSION"
+    find "$ROOT_DIR/assets/AppIcon.icon" -type f | LC_ALL=C sort | while IFS= read -r _icon_file; do
+      shasum -a 256 "$_icon_file"
+    done
+  } | shasum -a 256 | awk '{print $1}'
+)"
+ICON_CACHE_DIR="$ROOT_DIR/.build/icon-cache/$ICON_CACHE_KEY"
 PREBUILT_ICON_DIR="$ROOT_DIR/assets/AppIcon.prebuilt"
-if xcrun actool "$ROOT_DIR/assets/AppIcon.icon" --compile "$APP_RESOURCES" \
+if [ -f "$ICON_CACHE_DIR/Assets.car" ]; then
+  echo "==> reusing cached app icon ($ICON_CACHE_KEY)"
+  cp "$ICON_CACHE_DIR/Assets.car" "$APP_RESOURCES/Assets.car"
+  [ -f "$ICON_CACHE_DIR/AppIcon.icns" ] && cp "$ICON_CACHE_DIR/AppIcon.icns" "$APP_RESOURCES/AppIcon.icns"
+elif xcrun actool "$ROOT_DIR/assets/AppIcon.icon" --compile "$APP_RESOURCES" \
   --app-icon AppIcon \
   --enable-on-demand-resources NO \
   --development-region en \
@@ -336,7 +531,9 @@ if xcrun actool "$ROOT_DIR/assets/AppIcon.icon" --compile "$APP_RESOURCES" \
   --minimum-deployment-target "$MIN_SYSTEM_VERSION" \
   --output-partial-info-plist /dev/null \
   --output-format human-readable-text --errors --warnings; then
-  : # compiled the icon fresh
+  mkdir -p "$ICON_CACHE_DIR"
+  [ -f "$APP_RESOURCES/Assets.car" ] && cp "$APP_RESOURCES/Assets.car" "$ICON_CACHE_DIR/Assets.car"
+  [ -f "$APP_RESOURCES/AppIcon.icns" ] && cp "$APP_RESOURCES/AppIcon.icns" "$ICON_CACHE_DIR/AppIcon.icns"
 elif [ -f "$PREBUILT_ICON_DIR/Assets.car" ]; then
   # actool is broken on some toolchains; commit 08863d7 ships a prebuilt icon so release CI bypasses
   # it. Reuse the same prebuilt here, so a failed actool doesn't abort the dev build under set -e and
@@ -373,6 +570,10 @@ cat >"$INFO_PLIST" <<PLIST
   <string>MIT licensed. Derived from OpenUsage by Robin Ebers.</string>
   <key>CFBundleVersion</key>
   <string>$APP_BUILD</string>
+  <key>QuotaBarGooglePrivateAccess</key>
+  $(if [ "$QUOTABAR_GOOGLE_PRIVATE_ACCESS" = "1" ]; then echo '<true/>'; else echo '<false/>'; fi)
+  <key>QuotaBarLocalProviders</key>
+  $(if [ "$QUOTABAR_LOCAL_PROVIDERS" = "1" ]; then echo '<true/>'; else echo '<false/>'; fi)
   <key>LSMinimumSystemVersion</key>
   <string>$MIN_SYSTEM_VERSION</string>
   <key>CFBundleIconName</key>
@@ -439,6 +640,10 @@ fi
 # Note the code, not this entitlement, is what stops the refresh-time Keychain dialogs: provider reads
 # go through `readGenericPasswordForRefresh`, which is silent unless the user asked for a refresh.
 DEVELOPMENT_TEAM="${DEVELOPMENT_TEAM:-LD48G22523}"
+if [[ ! "$DEVELOPMENT_TEAM" =~ ^[A-Z0-9]+$ ]]; then
+  echo "invalid DEVELOPMENT_TEAM: $DEVELOPMENT_TEAM" >&2
+  exit 1
+fi
 RESOLVED_ENTITLEMENTS="$DIST_DIR/$APP_DISPLAY.signed.entitlements.plist"
 /bin/cp "$SIGN_ENTITLEMENTS" "$RESOLVED_ENTITLEMENTS"
 if [ -n "$ICLOUD_PROVISIONING_PROFILE" ]; then
@@ -503,6 +708,7 @@ case "$MODE" in
     : # build + stage + sign only
     ;;
   install)
+    echo "==> install target: $INSTALL_DEST (bundle: $BUNDLE_ID, flavor: $([ "$QUOTABAR_GOOGLE_PRIVATE_ACCESS" = "1" ] && echo private-google || echo public))"
     # Copy into /Applications so the app is somewhere macOS actually looks.
     #
     # Running out of `dist/` is why this app was hard to find. A menu-bar app (LSUIElement) has no Dock
@@ -518,10 +724,17 @@ case "$MODE" in
       echo "staged install identity mismatch: expected $BUNDLE_ID, found $INSTALL_STAGE_ID" >&2
       exit 1
     fi
+    # The guard above reasons about the requested flavor; verify the staged app actually says it.
+    assert_staged_marker QuotaBarGooglePrivateAccess \
+      "$([ "$QUOTABAR_GOOGLE_PRIVATE_ACCESS" = "1" ] && echo true || echo false)"
+    assert_staged_marker QuotaBarLocalProviders \
+      "$([ "$QUOTABAR_LOCAL_PROVIDERS" = "1" ] && echo true || echo false)"
     echo "==> staged and signature verified: $INSTALL_STAGE"
 
     # Build and verify the replacement before stopping either copy. Stop only the exact bundle paths,
     # because dev and release builds share the QuotaBar process name but use different identities.
+    # Re-check the installed bundle: it may have changed while this build ran.
+    assert_install_replacement_allowed
     stop_running_bundle "$APP_BUNDLE"
     stop_running_bundle "$INSTALL_DEST"
 
