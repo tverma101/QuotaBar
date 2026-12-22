@@ -1389,6 +1389,7 @@ fn env_allowed_for_plugin(plugin_id: &str, name: &str) -> bool {
             ("openrouter", "OPENROUTER_API_KEY" | "OPENROUTER_KEY")
                 | ("copilot", "GH_CONFIG_DIR" | "LOCALAPPDATA" | "APPDATA")
                 | ("devin", "LOCALAPPDATA")
+                | ("kimi", "KIMI_CODE_HOME")
                 | (
                     "freebuff",
                     "APPDATA" | "CODEBUFF_API_KEY" | "FREEBUFF_CONFIG_DIR" | "NEXT_PUBLIC_CB_ENVIRONMENT"
@@ -4333,6 +4334,7 @@ abc
             ("openrouter", "OPENROUTER_KEY"),
             ("copilot", "GH_CONFIG_DIR"),
             ("devin", "LOCALAPPDATA"),
+            ("kimi", "KIMI_CODE_HOME"),
             ("freebuff", "APPDATA"),
             ("freebuff", "CODEBUFF_API_KEY"),
             ("freebuff", "FREEBUFF_CONFIG_DIR"),

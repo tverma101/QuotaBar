@@ -20,6 +20,30 @@ describe("kimi plugin", () => {
     expect(() => plugin.probe(ctx)).toThrow("Not logged in")
   })
 
+  it.each([
+    ["the Kimi Code folder over the retired CLI's", {}, "~/.kimi-code/credentials/kimi-code.json"],
+    ["KIMI_CODE_HOME", { KIMI_CODE_HOME: "D:\\kimi\\" }, "D:\\kimi/credentials/kimi-code.json"],
+  ])("reads the login from %s and saves the renewed token there", async (_name, env, path) => {
+    const ctx = makeCtx()
+    const stale = JSON.stringify({ access_token: "stale", refresh_token: "stale", expires_at: 1 })
+    ctx.host.env.get.mockImplementation((name) => env[name] ?? null)
+    ctx.host.fs.writeText(CRED_PATH, stale)
+    ctx.host.fs.writeText(path, JSON.stringify({ access_token: "old", refresh_token: "current", expires_at: 1 }))
+    ctx.host.http.request.mockImplementation((opts) => {
+      if (String(opts.url).includes("/api/oauth/token")) {
+        expect(opts.bodyText).toContain("refresh_token=current")
+        return { status: 200, bodyText: JSON.stringify({ access_token: "new", expires_in: 3600 }) }
+      }
+      expect(opts.headers.Authorization).toBe("Bearer new")
+      return { status: 200, bodyText: JSON.stringify({ usage: { limit: "100", used: "10" } }) }
+    })
+
+    const plugin = await loadPlugin()
+    expect(plugin.probe(ctx).lines.length).toBeGreaterThan(0)
+    expect(JSON.parse(ctx.host.fs.readText(path)).access_token).toBe("new")
+    expect(ctx.host.fs.readText(CRED_PATH)).toBe(stale)
+  })
+
   it("refreshes token and renders session + weekly usage", async () => {
     const ctx = makeCtx()
     ctx.host.fs.writeText(
