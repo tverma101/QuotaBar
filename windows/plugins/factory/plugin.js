@@ -1,11 +1,18 @@
 (function () {
-  const AUTH_V2_PATH = "~/.factory/auth.v2.file"
-  const AUTH_V2_KEY_PATH = "~/.factory/auth.v2.key"
+  // Droid encrypts its login; the key sits in the OS keyring, or beside the file when that is off.
+  const AUTH_V2_STORES = [
+    { path: "~/.factory/auth.v2.keyring", keyService: "Factory CLI", keyAccount: "auth-encryption-key" },
+    { path: "~/.factory/auth.v2.file", keyPath: "~/.factory/auth.v2.key" },
+  ]
   const AUTH_PATHS = ["~/.factory/auth.encrypted", "~/.factory/auth.json"]
   const KEYCHAIN_SERVICES = ["Factory Token", "Factory token", "Factory Auth", "Droid Auth"]
   const WORKOS_CLIENT_ID = "client_01HNM792M5G5G1A2THWPXKFMXB"
   const WORKOS_AUTH_URL = "https://api.workos.com/user_management/authenticate"
+  const LIMITS_URL = "https://api.factory.ai/api/billing/limits"
   const USAGE_URL = "https://api.factory.ai/api/organization/subscription/usage"
+  const HOUR_MS = 60 * 60 * 1000
+  const DAY_MS = 24 * HOUR_MS
+  const LOGIN_EXPIRED = "Droid's sign-in expired. Open Droid, then refresh this card."
   const TOKEN_REFRESH_THRESHOLD_MS = 24 * 60 * 60 * 1000 // 24 hours before expiry
 
   function decodeHexUtf8(hex) {
@@ -71,6 +78,7 @@
     if (!hasAccess && !(allowPartial && hasRefresh)) return null
 
     return {
+      organization_id: typeof raw.active_organization_id === "string" ? raw.active_organization_id : null,
       access_token: hasAccess ? accessToken : null,
       refresh_token: hasRefresh ? refreshToken : null,
     }
@@ -93,40 +101,31 @@
     return null
   }
 
-  function loadAuthFromV2File(ctx) {
-    if (!ctx.host.crypto || typeof ctx.host.crypto.decryptAes256Gcm !== "function") {
-      return null
-    }
-    if (!ctx.host.fs.exists(AUTH_V2_PATH) || !ctx.host.fs.exists(AUTH_V2_KEY_PATH)) {
-      return null
-    }
-
+  function loadAuthFromV2(ctx, store) {
+    if (!ctx.host.crypto || typeof ctx.host.crypto.decryptAes256Gcm !== "function") return null
+    if (!ctx.host.fs.exists(store.path)) return null
     try {
-      const envelope = ctx.host.fs.readText(AUTH_V2_PATH)
-      const key = ctx.host.fs.readText(AUTH_V2_KEY_PATH)
-      const decrypted = ctx.host.crypto.decryptAes256Gcm(envelope, key)
+      const key = store.keyPath
+        ? ctx.host.fs.readText(store.keyPath)
+        : ctx.host.keychain.readGenericPassword(store.keyService, store.keyAccount)
+      const decrypted = ctx.host.crypto.decryptAes256Gcm(ctx.host.fs.readText(store.path), key)
       const auth = parseAuthPayload(ctx, decrypted, { allowPartial: true })
-      if (!auth) {
-        ctx.host.log.warn("auth file exists but has no valid auth payload: " + AUTH_V2_PATH)
-        return null
+      if (auth) {
+        ctx.host.log.info("auth loaded from file: " + store.path)
+        return { auth, source: "file-v2" }
       }
-      ctx.host.log.info("auth loaded from file: " + AUTH_V2_PATH)
-      return {
-        auth,
-        source: "file-v2",
-        authPath: AUTH_V2_PATH,
-        authKey: key,
-        keychainService: null,
-      }
+      ctx.host.log.warn("auth file exists but has no valid auth payload: " + store.path)
     } catch (e) {
-      ctx.host.log.warn("auth file read failed: " + String(e))
-      return null
+      ctx.host.log.warn("auth file read failed: " + store.path + ": " + String(e))
     }
+    return null
   }
 
   function loadAuthFromFiles(ctx) {
-    const v2Auth = loadAuthFromV2File(ctx)
-    if (v2Auth) return v2Auth
+    for (const store of AUTH_V2_STORES) {
+      const v2Auth = loadAuthFromV2(ctx, store)
+      if (v2Auth) return v2Auth
+    }
 
     for (const authPath of AUTH_PATHS) {
       if (!ctx.host.fs.exists(authPath)) continue
@@ -139,7 +138,7 @@
           continue
         }
         ctx.host.log.info("auth loaded from file: " + authPath)
-        return { auth, source: "file", authPath, keychainService: null }
+        return { auth, source: "file" }
       } catch (e) {
         ctx.host.log.warn("auth file read failed: " + String(e))
       }
@@ -165,7 +164,7 @@
         }
 
         ctx.host.log.info("auth loaded from keychain: " + service)
-        return { auth, source: "keychain", authPath: null, keychainService: service }
+        return { auth, source: "keychain" }
       } catch (e) {
         ctx.host.log.info("keychain read failed (may not exist): " + String(e))
       }
@@ -185,7 +184,7 @@
       { allowPartial: true },
     )
     if (!auth) return null
-    return { auth, authPath: null, source: "provider-account" }
+    return { auth, source: "provider-account" }
   }
 
   function loadAuth(ctx) {
@@ -198,67 +197,8 @@
     const keychainAuth = loadAuthFromKeychain(ctx)
     if (keychainAuth) return keychainAuth
 
-    if (!ctx.host.fs.exists(AUTH_V2_PATH)) {
-      ctx.host.log.warn("auth file not found: " + AUTH_V2_PATH)
-    }
-    if (!ctx.host.fs.exists(AUTH_V2_KEY_PATH)) {
-      ctx.host.log.warn("auth file not found: " + AUTH_V2_KEY_PATH)
-    }
-    for (const authPath of AUTH_PATHS) {
-      if (!ctx.host.fs.exists(authPath)) {
-        ctx.host.log.warn("auth file not found: " + authPath)
-      }
-    }
-
+    ctx.host.log.warn("no readable Droid sign-in in ~/.factory or the system keyring")
     return null
-  }
-
-  function saveAuth(ctx, authState) {
-    const auth = authState && authState.auth ? authState.auth : null
-    if (!auth) return false
-
-    try {
-      if (authState.source === "file-v2" && authState.authPath && authState.authKey) {
-        if (!ctx.host.crypto || typeof ctx.host.crypto.encryptAes256Gcm !== "function") {
-          ctx.host.log.warn("auth persistence skipped: unsupported source " + authState.source)
-          return false
-        }
-        const envelope = ctx.host.crypto.encryptAes256Gcm(JSON.stringify(auth, null, 2), authState.authKey)
-        ctx.host.fs.writeText(authState.authPath, envelope)
-        ctx.host.log.info("auth file updated: " + authState.authPath)
-        return true
-      }
-
-      if (authState.source === "file" && authState.authPath) {
-        ctx.host.fs.writeText(authState.authPath, JSON.stringify(auth, null, 2))
-        ctx.host.log.info("auth file updated: " + authState.authPath)
-        return true
-      }
-
-      if (
-        authState.source === "keychain" &&
-        authState.keychainService &&
-        ctx.host.keychain &&
-        typeof ctx.host.keychain.writeGenericPassword === "function"
-      ) {
-        ctx.host.keychain.writeGenericPassword(authState.keychainService, JSON.stringify(auth))
-        ctx.host.log.info("auth keychain item updated: " + authState.keychainService)
-        return true
-      }
-
-      if (authState.source === "provider-account") {
-        return ctx.util.writeProviderCredential({
-          accessToken: auth.access_token || null,
-          refreshToken: auth.refresh_token || null,
-        })
-      }
-
-      ctx.host.log.warn("auth persistence skipped: unsupported source")
-      return false
-    } catch (e) {
-      ctx.host.log.warn("failed to save auth: " + String(e))
-      return false
-    }
   }
 
   function getAccessTokenExpiryMs(ctx, accessToken) {
@@ -281,6 +221,9 @@
 
   function refreshToken(ctx, authState) {
     const auth = authState.auth
+    // Droid's refresh token rotates on use. Renewing it here would sign the CLI out, so only
+    // accounts added to QuotaBar itself are renewed.
+    if (authState.source !== "provider-account") return null
     if (!auth.refresh_token) {
       ctx.host.log.warn("refresh skipped: no refresh token")
       return null
@@ -301,7 +244,7 @@
 
       if (resp.status === 400 || resp.status === 401) {
         ctx.host.log.error("refresh failed: status=" + resp.status)
-        throw "Session expired. Run `droid` to log in again."
+        throw "Session expired. Add this Factory account again."
       }
       if (resp.status < 200 || resp.status >= 300) {
         ctx.host.log.warn("refresh returned unexpected status: " + resp.status)
@@ -326,7 +269,10 @@
       }
 
       // Save updated auth
-      saveAuth(ctx, authState)
+      ctx.util.writeProviderCredential({
+        accessToken: auth.access_token,
+        refreshToken: auth.refresh_token,
+      })
       ctx.host.log.info("refresh succeeded")
 
       return newAccessToken
@@ -337,33 +283,57 @@
     }
   }
 
-  function fetchUsage(ctx, accessToken) {
-    var resp = ctx.util.request({
-      method: "POST",
-      url: USAGE_URL,
-      headers: {
-        Authorization: "Bearer " + accessToken,
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        "User-Agent": "QuotaBar",
-      },
-      bodyText: JSON.stringify({ useCache: true }),
-      timeoutMs: 10000,
-    })
-    if (resp.status === 405) {
-      ctx.host.log.info("POST returned 405, retrying with GET")
-      resp = ctx.util.request({
-        method: "GET",
-        url: USAGE_URL,
-        headers: {
-          Authorization: "Bearer " + accessToken,
-          Accept: "application/json",
-          "User-Agent": "QuotaBar",
-        },
-        timeoutMs: 10000,
-      })
+  function send(ctx, method, url, accessToken, organizationId) {
+    const headers = {
+      Authorization: "Bearer " + accessToken,
+      Accept: "application/json",
+      "User-Agent": "QuotaBar",
     }
-    return resp
+    if (organizationId && /^[\x21-\x7e]+$/.test(organizationId)) headers["X-Factory-Org-Id"] = organizationId
+    const request = { method, url, headers, timeoutMs: 10000 }
+    if (method === "POST") {
+      headers["Content-Type"] = "application/json"
+      request.bodyText = JSON.stringify({ useCache: true })
+    }
+    return ctx.util.request(request)
+  }
+
+  /** Current plans report rolling limits; plans without them still use the token-allowance endpoint. */
+  function fetchUsage(ctx, accessToken, organizationId) {
+    const limits = send(ctx, "GET", LIMITS_URL, accessToken, organizationId)
+    if (limits.status !== 404) {
+      if (limits.status < 200 || limits.status >= 300) return limits
+      const data = ctx.util.tryParseJson(limits.bodyText)
+      if (!data || data.usesTokenRateLimitsBilling !== false) return limits
+      if (!data.hasActiveSubscription) throw "Factory did not report a quota for this account."
+    }
+    const usage = send(ctx, "POST", USAGE_URL, accessToken, organizationId)
+    return usage.status === 405 ? send(ctx, "GET", USAGE_URL, accessToken, organizationId) : usage
+  }
+
+  function limitLines(ctx, limits) {
+    const pool = limits && limits.standard
+    if (!pool) throw "Usage response missing data. Try again later."
+    const lines = []
+    const windows = [
+      ["Session", pool.fiveHour, 5 * HOUR_MS],
+      ["Weekly", pool.weekly, 7 * DAY_MS],
+      ["Monthly", pool.monthly, 30 * DAY_MS],
+    ]
+    for (const [label, window, periodDurationMs] of windows) {
+      if (!window || window.unlimited === true) continue
+      if (typeof window.usedPercent !== "number") throw "Usage response invalid. Try again later."
+      lines.push(ctx.line.progress({
+        label,
+        used: Math.min(100, Math.max(0, window.usedPercent)),
+        limit: 100,
+        format: { kind: "percent" },
+        resetsAt: window.windowEnd ? ctx.util.toIso(window.windowEnd) : null,
+        periodDurationMs,
+      }))
+    }
+    if (!lines.length) throw "Factory did not report a quota for this account."
+    return lines
   }
 
   function probe(ctx) {
@@ -376,14 +346,17 @@
     const auth = authState.auth
     if (!auth.access_token) {
       ctx.host.log.error("probe failed: no access_token in auth data")
-      throw "Invalid auth file. Run `droid` to authenticate."
+      throw LOGIN_EXPIRED
     }
 
     let accessToken = auth.access_token
 
     // Check if token needs refresh
     const nowMs = Date.now()
-    if (needsRefresh(ctx, accessToken, nowMs)) {
+    if (authState.source !== "provider-account") {
+      const expiresAtMs = getAccessTokenExpiryMs(ctx, accessToken)
+      if (expiresAtMs !== null && nowMs >= expiresAtMs) throw LOGIN_EXPIRED
+    } else if (needsRefresh(ctx, accessToken, nowMs)) {
       ctx.host.log.info("token near expiry, refreshing")
       try {
         const refreshed = refreshToken(ctx, authState)
@@ -404,8 +377,9 @@
       resp = ctx.util.retryOnceOnAuth({
         request: (token) => {
           try {
-            return fetchUsage(ctx, token || accessToken)
+            return fetchUsage(ctx, token || accessToken, auth.organization_id)
           } catch (e) {
+            if (typeof e === "string") throw e
             ctx.host.log.error("usage request exception: " + String(e))
             if (didRefresh) {
               throw "Usage request failed after refresh. Try again."
@@ -427,7 +401,9 @@
 
     if (ctx.util.isAuthStatus(resp.status)) {
       ctx.host.log.error("usage returned auth error after all retries: status=" + resp.status)
-      throw "Token expired. Run `droid` to log in again."
+      throw authState.source === "provider-account"
+        ? "Session expired. Add this Factory account again."
+        : LOGIN_EXPIRED
     }
 
     if (resp.status < 200 || resp.status >= 300) {
@@ -441,6 +417,8 @@
     if (data === null) {
       throw "Usage response invalid. Try again later."
     }
+
+    if (data.usesTokenRateLimitsBilling === true) return { plan: null, lines: limitLines(ctx, data.limits) }
 
     const usage = data.usage
     if (!usage) {

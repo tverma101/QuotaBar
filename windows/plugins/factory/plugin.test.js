@@ -27,6 +27,12 @@ function makeEncryptedAuthV2(payload) {
   }
 }
 
+/** A Factory account added to QuotaBar, whose login QuotaBar owns and may renew. */
+function useAddedAccount(ctx, accessToken) {
+  ctx.util.readProviderCredential = () => ({ accessToken, refreshToken: "refresh" })
+  ctx.util.writeProviderCredential = vi.fn(() => true)
+}
+
 describe("factory plugin", () => {
   beforeEach(() => {
     delete globalThis.__openusage_plugin
@@ -37,6 +43,59 @@ describe("factory plugin", () => {
     const ctx = makeCtx()
     const plugin = await loadPlugin()
     expect(() => plugin.probe(ctx)).toThrow("Not logged in")
+  })
+
+  const future = () => makeJwt(Math.floor(Date.now() / 1000) + 3600)
+  const limitsBody = (fields) => ({ status: 200, bodyText: JSON.stringify({
+    usesTokenRateLimitsBilling: true, hasActiveSubscription: true, ...fields }) })
+
+  it("reads the Credential Manager login and shows current limits without touching Droid's files", async () => {
+    const ctx = makeCtx()
+    const login = makeEncryptedAuthV2({
+      access_token: future(), refresh_token: "droid-owned", active_organization_id: "org_1",
+    })
+    ctx.host.fs.writeText("~/.factory/auth.v2.keyring", login.envelope)
+    ctx.host.fs.writeText.mockClear()
+    ctx.host.keychain.readGenericPassword.mockImplementation((service, account) =>
+      service === "Factory CLI" && account === "auth-encryption-key" ? login.keyB64 : null)
+    ctx.host.http.request.mockReturnValue(limitsBody({ limits: { standard: {
+      fiveHour: { usedPercent: 0, windowEnd: null },
+      weekly: { usedPercent: 104, windowEnd: "2026-11-24T02:54:20.580Z" },
+      monthly: { usedPercent: 11, unlimited: true },
+    } } }))
+
+    const result = (await loadPlugin()).probe(ctx)
+    expect(result.lines.map((line) => [line.label, line.used])).toEqual([["Session", 0], ["Weekly", 100]])
+    expect(result.lines[1].resetsAt).toBe("2026-11-24T02:54:20.580Z")
+    expect(ctx.host.http.request).toHaveBeenCalledTimes(1)
+    const request = ctx.host.http.request.mock.calls[0][0]
+    expect(request.url).toContain("/api/billing/limits")
+    expect(request.headers["X-Factory-Org-Id"]).toBe("org_1")
+    expect(ctx.host.fs.writeText).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ["is expired", -60, 200],
+    ["is rejected", 3600, 401],
+  ])("asks to open Droid, and never renews its login, when it %s", async (_name, offset, status) => {
+    const ctx = makeCtx()
+    ctx.host.fs.writeText("~/.factory/auth.json", JSON.stringify({
+      access_token: makeJwt(Math.floor(Date.now() / 1000) + offset), refresh_token: "droid-owned",
+    }))
+    ctx.host.fs.writeText.mockClear()
+    ctx.host.http.request.mockReturnValue({ status, bodyText: "{}" })
+    const plugin = await loadPlugin()
+    expect(() => plugin.probe(ctx)).toThrow("Open Droid, then refresh")
+    expect(ctx.host.http.request.mock.calls.some(([req]) => req.url.includes("workos.com"))).toBe(false)
+    expect(ctx.host.fs.writeText).not.toHaveBeenCalled()
+  })
+
+  it("says so when the account has no quota", async () => {
+    const ctx = makeCtx()
+    ctx.host.fs.writeText("~/.factory/auth.json", JSON.stringify({ access_token: future() }))
+    ctx.host.http.request.mockReturnValue(limitsBody({ usesTokenRateLimitsBilling: false, hasActiveSubscription: false }))
+    const plugin = await loadPlugin()
+    expect(() => plugin.probe(ctx)).toThrow("did not report a quota")
   })
 
   it("throws when auth json is invalid", async () => {
@@ -50,7 +109,7 @@ describe("factory plugin", () => {
     const ctx = makeCtx()
     ctx.host.fs.writeText("~/.factory/auth.json", JSON.stringify({ refresh_token: "refresh" }))
     const plugin = await loadPlugin()
-    expect(() => plugin.probe(ctx)).toThrow("Invalid auth file")
+    expect(() => plugin.probe(ctx)).toThrow("Open Droid")
   })
 
   it("loads auth from auth.encrypted when auth.json is missing", async () => {
@@ -239,55 +298,6 @@ describe("factory plugin", () => {
     expect(() => plugin.probe(ctx)).toThrow("Not logged in")
   })
 
-  it("persists refreshed v2 auth back to auth.v2.file", async () => {
-    const ctx = makeCtx()
-    const nearExp = Math.floor(Date.now() / 1000) + 12 * 60 * 60
-    const futureExp = Math.floor(Date.now() / 1000) + 7 * 24 * 60 * 60
-    const authV2 = makeEncryptedAuthV2({
-      access_token: makeJwt(nearExp),
-      refresh_token: "refresh",
-    })
-    ctx.host.fs.writeText("~/.factory/auth.v2.file", authV2.envelope)
-    ctx.host.fs.writeText("~/.factory/auth.v2.key", authV2.keyB64)
-    ctx.host.fs.writeText.mockClear()
-
-    ctx.host.http.request.mockImplementation((opts) => {
-      if (String(opts.url).includes("workos.com")) {
-        return {
-          status: 200,
-          bodyText: JSON.stringify({
-            access_token: makeJwt(futureExp),
-            refresh_token: "new-refresh",
-          }),
-        }
-      }
-      return {
-        status: 200,
-        headers: {},
-        bodyText: JSON.stringify({
-          usage: {
-            startDate: 1770623326000,
-            endDate: 1772956800000,
-            standard: { orgTotalTokensUsed: 111, totalAllowance: 20000000 },
-            premium: { orgTotalTokensUsed: 0, totalAllowance: 0 },
-          },
-        }),
-      }
-    })
-
-    const plugin = await loadPlugin()
-    const result = plugin.probe(ctx)
-    expect(result.lines.find((line) => line.label === "Standard")).toBeTruthy()
-    expect(ctx.host.fs.writeText).toHaveBeenCalledTimes(1)
-    expect(ctx.host.fs.writeText).toHaveBeenCalledWith("~/.factory/auth.v2.file", expect.any(String))
-
-    const persistedEnvelope = ctx.host.fs.readText("~/.factory/auth.v2.file")
-    const persistedRaw = ctx.host.crypto.decryptAes256Gcm(persistedEnvelope, authV2.keyB64)
-    const persisted = JSON.parse(persistedRaw)
-    expect(persisted.refresh_token).toBe("new-refresh")
-    expect(persisted.access_token).toBe(makeJwt(futureExp))
-  })
-
   it("prefers auth.encrypted over stale auth.json when both exist", async () => {
     const ctx = makeCtx()
     const pastExp = Math.floor(Date.now() / 1000) - 1000
@@ -418,53 +428,6 @@ describe("factory plugin", () => {
     expect(ctx.host.keychain.readGenericPassword).toHaveBeenCalledWith("Factory token")
   })
 
-  it("refreshes keychain auth and writes back to keychain", async () => {
-    const ctx = makeCtx()
-    const nearExp = Math.floor(Date.now() / 1000) + 12 * 60 * 60 // force proactive refresh
-    const futureExp = Math.floor(Date.now() / 1000) + 7 * 24 * 60 * 60
-    ctx.host.keychain.readGenericPassword.mockImplementation((service) => {
-      if (service === "Factory Token") {
-        return JSON.stringify({
-          access_token: makeJwt(nearExp),
-          refresh_token: "refresh",
-        })
-      }
-      return null
-    })
-
-    ctx.host.http.request.mockImplementation((opts) => {
-      if (String(opts.url).includes("workos.com")) {
-        return {
-          status: 200,
-          bodyText: JSON.stringify({
-            access_token: makeJwt(futureExp),
-            refresh_token: "new-refresh",
-          }),
-        }
-      }
-      return {
-        status: 200,
-        headers: {},
-        bodyText: JSON.stringify({
-          usage: {
-            startDate: 1770623326000,
-            endDate: 1772956800000,
-            standard: { orgTotalTokensUsed: 0, totalAllowance: 20000000 },
-            premium: { orgTotalTokensUsed: 0, totalAllowance: 0 },
-          },
-        }),
-      }
-    })
-
-    const plugin = await loadPlugin()
-    plugin.probe(ctx)
-    expect(ctx.host.keychain.writeGenericPassword).toHaveBeenCalledTimes(1)
-    const [service, writtenPayload] = ctx.host.keychain.writeGenericPassword.mock.calls[0]
-    expect(service).toBe("Factory Token")
-    const parsed = JSON.parse(writtenPayload)
-    expect(parsed.refresh_token).toBe("new-refresh")
-  })
-
   it("fetches usage and formats standard tokens", async () => {
     const ctx = makeCtx()
     // Token expires in 7 days (no refresh needed)
@@ -576,10 +539,7 @@ describe("factory plugin", () => {
     // Token expires in 12 hours (within 24h threshold, needs refresh)
     const nearExp = Math.floor(Date.now() / 1000) + 12 * 60 * 60
     const futureExp = Math.floor(Date.now() / 1000) + 7 * 24 * 60 * 60
-    ctx.host.fs.writeText("~/.factory/auth.json", JSON.stringify({
-      access_token: makeJwt(nearExp),
-      refresh_token: "refresh",
-    }))
+    useAddedAccount(ctx, makeJwt(nearExp))
 
     let refreshCalled = false
     ctx.host.http.request.mockImplementation((opts) => {
@@ -613,17 +573,16 @@ describe("factory plugin", () => {
     plugin.probe(ctx)
 
     expect(refreshCalled).toBe(true)
-    // Verify auth file was updated
-    expect(ctx.host.fs.writeText).toHaveBeenCalled()
+    expect(ctx.util.writeProviderCredential).toHaveBeenCalledWith({
+      accessToken: makeJwt(futureExp),
+      refreshToken: "new-refresh",
+    })
   })
 
   it("falls back to existing token when proactive refresh throws", async () => {
     const ctx = makeCtx()
     const nearExp = Math.floor(Date.now() / 1000) + 12 * 60 * 60
-    ctx.host.fs.writeText("~/.factory/auth.json", JSON.stringify({
-      access_token: makeJwt(nearExp),
-      refresh_token: "refresh",
-    }))
+    useAddedAccount(ctx, makeJwt(nearExp))
 
     ctx.host.http.request.mockImplementation((opts) => {
       if (String(opts.url).includes("workos.com")) {
@@ -652,10 +611,7 @@ describe("factory plugin", () => {
     const ctx = makeCtx()
     const nearExp = Math.floor(Date.now() / 1000) + 12 * 60 * 60
     const currentToken = makeJwt(nearExp)
-    ctx.host.fs.writeText("~/.factory/auth.json", JSON.stringify({
-      access_token: currentToken,
-      refresh_token: "refresh",
-    }))
+    useAddedAccount(ctx, currentToken)
 
     let usageSawCurrentToken = false
     ctx.host.http.request.mockImplementation((opts) => {
@@ -695,10 +651,7 @@ describe("factory plugin", () => {
     const ctx = makeCtx()
     // Token expired
     const pastExp = Math.floor(Date.now() / 1000) - 1000
-    ctx.host.fs.writeText("~/.factory/auth.json", JSON.stringify({
-      access_token: makeJwt(pastExp),
-      refresh_token: "refresh",
-    }))
+    useAddedAccount(ctx, makeJwt(pastExp))
     ctx.host.http.request.mockReturnValue({ status: 401, headers: {}, bodyText: "{}" })
 
     const plugin = await loadPlugin()
@@ -787,10 +740,7 @@ describe("factory plugin", () => {
   it("throws specific error when post-refresh usage request fails", async () => {
     const ctx = makeCtx()
     const futureExp = Math.floor(Date.now() / 1000) + 7 * 24 * 60 * 60
-    ctx.host.fs.writeText("~/.factory/auth.json", JSON.stringify({
-      access_token: makeJwt(futureExp),
-      refresh_token: "refresh",
-    }))
+    useAddedAccount(ctx, makeJwt(futureExp))
 
     let usageCalls = 0
     ctx.host.http.request.mockImplementation((opts) => {
@@ -830,10 +780,7 @@ describe("factory plugin", () => {
   it("retries on 401 and succeeds after refresh", async () => {
     const ctx = makeCtx()
     const futureExp = Math.floor(Date.now() / 1000) + 7 * 24 * 60 * 60
-    ctx.host.fs.writeText("~/.factory/auth.json", JSON.stringify({
-      access_token: makeJwt(futureExp),
-      refresh_token: "refresh",
-    }))
+    useAddedAccount(ctx, makeJwt(futureExp))
 
     let usageCalls = 0
     ctx.host.http.request.mockImplementation((opts) => {
@@ -874,10 +821,7 @@ describe("factory plugin", () => {
   it("throws token expired after retry still fails", async () => {
     const ctx = makeCtx()
     const futureExp = Math.floor(Date.now() / 1000) + 7 * 24 * 60 * 60
-    ctx.host.fs.writeText("~/.factory/auth.json", JSON.stringify({
-      access_token: makeJwt(futureExp),
-      refresh_token: "refresh",
-    }))
+    useAddedAccount(ctx, makeJwt(futureExp))
 
     let usageCalls = 0
     ctx.host.http.request.mockImplementation((opts) => {
@@ -895,7 +839,7 @@ describe("factory plugin", () => {
     })
 
     const plugin = await loadPlugin()
-    expect(() => plugin.probe(ctx)).toThrow("Token expired")
+    expect(() => plugin.probe(ctx)).toThrow("Add this Factory account again")
   })
 
   it("retries with GET when POST returns 405", async () => {
@@ -912,6 +856,7 @@ describe("factory plugin", () => {
       if (opts.method === "POST" && String(opts.url).includes("usage")) {
         return { status: 405, headers: {}, bodyText: "" }
       }
+      if (String(opts.url).includes("/billing/limits")) return { status: 404, headers: {}, bodyText: "" }
       if (opts.method === "GET" && String(opts.url).includes("usage")) {
         return {
           status: 200,
@@ -1078,14 +1023,10 @@ describe("factory plugin", () => {
 
   it("continues with existing token when refresh cannot produce a new token", async () => {
     const nearExp = Math.floor(Date.now() / 1000) + 12 * 60 * 60
-    const baseAuth = JSON.stringify({
-      access_token: makeJwt(nearExp),
-      refresh_token: "refresh",
-    })
 
     const runCase = async (refreshResp) => {
       const ctx = makeCtx()
-      ctx.host.fs.writeText("~/.factory/auth.json", baseAuth)
+      useAddedAccount(ctx, makeJwt(nearExp))
       ctx.host.http.request.mockImplementation((opts) => {
         if (String(opts.url).includes("workos.com")) return refreshResp
         return {

@@ -1012,6 +1012,16 @@ fn windows_go_keyring_target(service: &str, user: &str) -> String {
     format!("{service}:{user}")
 }
 
+/// Credential Manager targets other tools use: go-keyring's `service:user`, then `service/user` from
+/// Node's `keytar` (Factory's Droid). Both store raw UTF-8.
+#[cfg(any(target_os = "windows", test))]
+fn windows_foreign_keyring_targets(service: &str, user: &str) -> Vec<String> {
+    if user.is_empty() {
+        return Vec::new();
+    }
+    vec![format!("{service}:{user}"), format!("{service}/{user}")]
+}
+
 /// `zalando/go-keyring` writes raw UTF-8 bytes to Windows Credential Manager.
 /// Rust `keyring::Entry::get_password` / `set_password` use UTF-16LE instead.
 #[cfg(any(target_os = "windows", test))]
@@ -1067,28 +1077,27 @@ fn read_windows_keyring_password(service: &str, account: Option<&str>) -> Result
     // These messages reach the log, so they name the service only: the target also holds the user name.
     let mut errors: Vec<String> = Vec::new();
 
-    if !user.is_empty() {
-        let go_target = windows_go_keyring_target(service, user);
-        match keyring::Entry::new_with_target(&go_target, service, user) {
+    for target in windows_foreign_keyring_targets(service, user) {
+        match keyring::Entry::new_with_target(&target, service, user) {
             Ok(entry) => {
                 // Prefer raw bytes: agy stores UTF-8; QuotaBar refresh may have stored UTF-16LE.
                 match entry.get_secret() {
                     Ok(secret) => match decode_windows_credential_blob(secret) {
                         Ok(password) => return Ok(password),
-                        Err(e) => errors.push(format!("go-keyring target {service} get_secret: {e}")),
+                        Err(e) => errors.push(format!("target {service} get_secret: {e}")),
                     },
-                    Err(e) => errors.push(format!("go-keyring target {service} get_secret: {e}")),
+                    Err(e) => errors.push(format!("target {service} get_secret: {e}")),
                 }
                 // Same target via get_password (UTF-16LE path inside the crate).
                 match entry.get_password() {
                     Ok(password) if !password.trim().is_empty() => return Ok(password),
                     Ok(_) => errors.push(format!(
-                        "go-keyring target {service} get_password: empty"
+                        "target {service} get_password: empty"
                     )),
-                    Err(e) => errors.push(format!("go-keyring target {service} get_password: {e}")),
+                    Err(e) => errors.push(format!("target {service} get_password: {e}")),
                 }
             }
-            Err(e) => errors.push(format!("go-keyring target {service}: {e}")),
+            Err(e) => errors.push(format!("target {service}: {e}")),
         }
     }
 
@@ -3857,6 +3866,26 @@ abc
         assert!(paths[0].starts_with("~/.config/Kiro/"));
         assert!(paths[1].contains("Library/Application Support/Kiro/"));
         assert!(paths[2].contains("AppData/Roaming/Kiro/"));
+    }
+
+    #[test]
+    fn windows_foreign_keyring_targets_cover_go_keyring_and_keytar() {
+        assert_eq!(
+            windows_foreign_keyring_targets("Factory CLI", "auth-encryption-key"),
+            ["Factory CLI:auth-encryption-key", "Factory CLI/auth-encryption-key"]
+        );
+        assert!(windows_foreign_keyring_targets("Factory CLI", "").is_empty());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_keyring_reads_a_keytar_credential() {
+        let service = format!("QuotaBar Test {}", std::process::id());
+        let entry = keyring::Entry::new_with_target(&format!("{service}/key"), &service, "key").unwrap();
+        entry.set_secret(b"c2VjcmV0LWtleQ==").unwrap();
+        let read = read_windows_keyring_password(&service, Some("key"));
+        entry.delete_credential().unwrap();
+        assert_eq!(read.as_deref(), Ok("c2VjcmV0LWtleQ=="));
     }
 
     #[cfg(target_os = "windows")]
