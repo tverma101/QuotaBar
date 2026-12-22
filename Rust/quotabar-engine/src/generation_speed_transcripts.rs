@@ -10,22 +10,23 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-const MAX_FILES: usize = 128;
-const MAX_TAIL_BYTES: u64 = 2 * 1024 * 1024;
-/// Codex sessions keep a week of turns in one file. Read that window once, then only the append.
-const MAX_CODEX_READ_BYTES: u64 = 32 * 1024 * 1024;
-/// Spans for a usage record sit a few dozen kilobytes before it. Re-read this much of the previous
-/// end so a turn split by the last scan still pairs.
-const CODEX_RESUME_OVERLAP: u64 = 1024 * 1024;
+const MAX_FILES: usize = 1_024;
+/// Long sessions reach hundreds of megabytes, mostly tool output, and responses sit throughout. Read
+/// each file once in bounded pieces, then only what was appended.
+const MAX_READ_BYTES: u64 = 512 * 1024 * 1024;
+/// A response's start marker or spans sit shortly before it. Re-read this much of the previous end so
+/// a response split by the last scan still pairs.
+const RESUME_OVERLAP: u64 = 1024 * 1024;
+const READ_BUFFER_BYTES: usize = 256 * 1024;
 /// Each source keeps its own budget. One shared 128-file budget was smaller than a normal week of
 /// Claude and Codex files together, so each scan evicted the files the next source needed and the
 /// warm Codex scan re-read every session.
 const MAX_CACHE_FILES_PER_SOURCE: usize = MAX_FILES;
-const MAX_CACHE_RESPONSES_PER_FILE: usize = 4_096;
+const MAX_CACHE_RESPONSES_PER_FILE: usize = 16_384;
 /// Bounds memory across all sources (roughly 30 MB of samples) when files are unusually dense.
 const MAX_CACHE_RESPONSES: usize = 262_144;
 
@@ -87,7 +88,7 @@ pub(super) fn scan(
     let mut seen = HashSet::new();
     for file in files.into_iter().take(MAX_FILES) {
         cancel.check()?;
-        if source == Source::Codex && file.revision.size > MAX_CODEX_READ_BYTES {
+        if file.revision.size > MAX_READ_BYTES {
             reading.issue = Some(ReadIssue::Unavailable);
         }
         let Some((samples, cache_hit)) = samples_for_file(&file.path, source, cancel)? else {
@@ -135,19 +136,14 @@ fn samples_for_file(
             cache.push_back(entry);
             return Ok(Some((samples, true)));
         }
-        // Same Codex session, grown by an append: keep samples from the part we already read.
-        if source == Source::Codex {
-            if let Some(index) = cache.iter().position(|entry| {
-                entry.path == path
-                    && entry.source == source
-                    && entry.revision.same_file(&revision)
-                    && revision.size > entry.revision.size
-            }) {
-                resume = Some((
-                    cache[index].revision.size,
-                    Arc::clone(&cache[index].samples),
-                ));
-            }
+        // Same session, grown by an append: keep samples from the part we already read.
+        if let Some(entry) = cache.iter().find(|entry| {
+            entry.path == path
+                && entry.source == source
+                && entry.revision.same_file(&revision)
+                && revision.size > entry.revision.size
+        }) {
+            resume = Some((entry.revision.size, Arc::clone(&entry.samples)));
         }
     }
 
@@ -159,13 +155,10 @@ fn samples_for_file(
     };
     let before = Revision::of(&metadata);
     let start = resume.as_ref().map_or_else(
-        || match source {
-            Source::Codex => before.size.saturating_sub(MAX_CODEX_READ_BYTES),
-            Source::Claude | Source::Pi => before.size.saturating_sub(MAX_TAIL_BYTES),
-        },
-        |(cached_size, _)| cached_size.saturating_sub(CODEX_RESUME_OVERLAP),
+        || before.size.saturating_sub(MAX_READ_BYTES),
+        |(cached_size, _)| cached_size.saturating_sub(RESUME_OVERLAP),
     );
-    let Ok((data, skip_first)) = read_range(&mut file, start, before.size) else {
+    let Ok(mut samples) = parse_range(&mut file, start, before.size, source, cancel)? else {
         return Ok(None);
     };
     let Ok(after) = Revision::read(path) else {
@@ -177,17 +170,17 @@ fn samples_for_file(
         return Ok(None);
     }
 
-    let mut samples = parse_transcript(&data, skip_first, source, cancel)?;
     if let Some((_, previous)) = resume {
-        samples = merge_samples(&previous, samples);
+        samples = merge_samples(&previous, samples, source);
     }
     let samples = Arc::new(samples);
 
-    if before == after && samples.len() <= MAX_CACHE_RESPONSES_PER_FILE {
+    // A session that grew while it was read is stored at the size read, so the next scan resumes there.
+    if samples.len() <= MAX_CACHE_RESPONSES_PER_FILE {
         let entry = CacheEntry {
             path: path.to_path_buf(),
             source,
-            revision: after,
+            revision: before,
             samples: Arc::clone(&samples),
         };
         let mut cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
@@ -239,61 +232,67 @@ fn insert_cache_entry(
     cache.push_back(entry);
 }
 
+/// Combine earlier samples with those from the re-read tail; both can hold the same response.
 fn merge_samples(
     previous: &[TimedResponse],
-    new_samples: Vec<TimedResponse>,
+    reread: Vec<TimedResponse>,
+    source: Source,
 ) -> Vec<TimedResponse> {
-    let mut merged = Vec::with_capacity(previous.len() + new_samples.len());
-    let mut seen = HashSet::with_capacity(previous.len() + new_samples.len());
-    for sample in previous.iter().cloned().chain(new_samples) {
-        if seen.insert(sample.0.clone()) {
-            merged.push(sample);
-        }
-    }
-    merged
+    let (first, second) = match source {
+        // A usage record is final, and its model may be named before the re-read tail.
+        Source::Codex => (previous.to_vec(), reread),
+        // Claude writes one response as several lines, so a later read can have more of it.
+        Source::Claude | Source::Pi => (reread, previous.to_vec()),
+    };
+    let mut seen = HashSet::with_capacity(first.len() + second.len());
+    first
+        .into_iter()
+        .chain(second)
+        .filter(|(id, _)| seen.insert(id.clone()))
+        .collect()
 }
 
-fn parse_transcript(
-    data: &[u8],
-    skip_first: bool,
+/// Parse complete lines from `start` to the metadata snapshot, one line in memory at a time. A line
+/// cut in half by `start`, or still being written at `end`, is ignored.
+fn parse_range(
+    file: &mut File,
+    start: u64,
+    end: u64,
     source: Source,
     cancel: &CancelToken,
-) -> Result<Vec<TimedResponse>, Cancelled> {
+) -> Result<io::Result<Vec<TimedResponse>>, Cancelled> {
     let mut parser = match source {
         Source::Claude => Parser::Claude(Claude::default()),
         Source::Codex => Parser::Codex(Codex::default()),
         Source::Pi => Parser::Pi,
     };
+    // Starting one byte early makes the first line empty when `start` is already a line boundary.
+    let mut skip_line = start > 0;
+    if let Err(error) = file.seek(SeekFrom::Start(start.saturating_sub(1))) {
+        return Ok(Err(error));
+    }
+    let length = end.saturating_sub(start.saturating_sub(1));
+    let mut reader = BufReader::with_capacity(READ_BUFFER_BYTES, file.take(length));
     let mut samples = Vec::new();
-    for line in data
-        .split_inclusive(|&byte| byte == b'\n')
-        .skip(usize::from(skip_first))
-    {
+    let mut line = Vec::new();
+    loop {
         cancel.check()?;
-        if line.ends_with(b"\n") {
-            match serde_json::from_slice(line) {
-                Ok(event) => samples.extend(parser.consume(&event)),
-                Err(_) => parser.invalidate(),
-            }
+        line.clear();
+        match reader.read_until(b'\n', &mut line) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(error) => return Ok(Err(error)),
+        }
+        if std::mem::take(&mut skip_line) || !line.ends_with(b"\n") {
+            continue;
+        }
+        match serde_json::from_slice(&line) {
+            Ok(event) => samples.extend(parser.consume(&event)),
+            Err(_) => parser.invalidate(),
         }
     }
     samples.extend(parser.finish());
-    Ok(samples)
-}
-
-/// Stop at the metadata snapshot and ignore a line cut in half by `start`.
-fn read_range(file: &mut File, start: u64, end: u64) -> io::Result<(Vec<u8>, bool)> {
-    let mut skip_first = false;
-    if start > 0 {
-        file.seek(SeekFrom::Start(start - 1))?;
-        let mut boundary = [0];
-        file.read_exact(&mut boundary)?;
-        skip_first = boundary[0] != b'\n';
-    }
-    let mut result = Vec::new();
-    file.take(end.saturating_sub(start))
-        .read_to_end(&mut result)?;
-    Ok((result, skip_first))
+    Ok(Ok(samples))
 }
 
 type TimedResponse = (String, Sample);
