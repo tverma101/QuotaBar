@@ -1,6 +1,6 @@
 # Settings
 
-Open Settings with the gear in the top bar, with **⌘,** while the popover is showing, or from the menu-bar icon’s context menu. Pick a page from the Settings index. Back or **Esc** returns to the index, then to the view you came from. **⌘,** closes Settings in one step. Manage individual providers, Codex accounts, and metric layout in [Customize](dashboard.md#customize).
+Open Settings with the gear in the top bar, with **⌘,** while the popover is showing, or from the menu-bar icon’s context menu. Pick a page from the Settings index. Back or **Esc** returns to the index, then to the view you came from. **⌘,** closes Settings in one step. Manage individual providers, Codex accounts, and metric layout in [Customize](dashboard.md#customize). On a Mac you can also change most settings [from the command line](cli.md#settings-on-macos).
 
 ## General
 

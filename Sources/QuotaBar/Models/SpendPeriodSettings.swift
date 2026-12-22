@@ -79,4 +79,10 @@ struct SpendPeriodSettings: Codable, Equatable {
         }
         return selection(for: period)
     }
+
+    /// The name shown for a metric. Spend rows are named after the period picked for their slot, so
+    /// the "Yesterday" slot reads "7 Days" when it shows a week.
+    func title(for descriptor: WidgetDescriptor) -> String {
+        selection(for: descriptor)?.title ?? descriptor.title
+    }
 }
