@@ -74,4 +74,5 @@ default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
 
 [dev-dependencies]
+quotabar-core = { path = "../crates/quotabar-core", features = ["test-support"] }
 serial_test = "3.5"
