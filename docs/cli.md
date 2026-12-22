@@ -54,6 +54,48 @@ quotabar customize metric <metric-id> <show|hide|always|on-demand|pin|unpin>
 Windows calls the menu bar the system tray. **Always**, **On Demand**, and metric pins control the
 Modern Windows layout. Show and hide apply to provider dashboard metrics in both Windows layouts.
 
+### Names, Moves, and Layout Files on macOS
+
+These work on macOS only for now. Keep QuotaBar open; changes show right away, without a restart.
+
+```sh
+quotabar customize list --table
+quotabar customize metric codex "7 Days" pin
+quotabar customize move claude first
+quotabar customize move codex "7 Days" after Weekly
+quotabar customize reset codex
+quotabar customize undo
+quotabar customize export my-layout.json
+quotabar customize import my-layout.json
+```
+
+- **Names:** use the names you see in QuotaBar or the IDs from `list` and `show`. Capital letters,
+  spaces, and punctuation don't matter. A typo suggests the closest name.
+- **Accounts:** `codex` means every Codex account. When one account's ID is just `claude`, that name
+  changes only that account, and a note says so. Use `claude-family` for all Claude accounts.
+- **Move:** accounts of one family move together. Moving a metric next to another one puts it in the
+  same section, **Always Visible** or **On Demand**.
+- **Undo:** steps back through layout changes since QuotaBar opened, the same as **⌘Z**. It doesn't
+  cover settings, turning providers on or off, or menu bar visibility. `reset` clears it.
+- **Export:** saves the order, metrics, stars, and settings. It never includes account names, sign-ins,
+  API keys, or usage. It won't replace an existing file unless you add `--force`.
+- **Import:** checks the whole file first, so a bad file changes nothing. Accounts that aren't on this
+  Mac are skipped with a note. Launch at Login and analytics are never exported or imported.
+
+Output is JSON. Add `--table` for a readable view. Notes and errors go to standard error.
+
+### Settings on macOS
+
+```sh
+quotabar settings list --table
+quotabar settings set theme dark
+quotabar settings set density compact
+quotabar settings set middle-period 14-days
+```
+
+`settings list` shows each setting, its value, and the values it accepts. Names match the labels in
+Settings. The global shortcut, iCloud Sync, and Codex auto reset can only be changed in the app.
+
 ### Retained History and Menu Bar Visibility on macOS
 
 ```sh

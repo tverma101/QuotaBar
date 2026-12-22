@@ -41,8 +41,8 @@ final class RetainedProviderHistoryTests: XCTestCase {
         }
         let store = makeStore()
         func run(_ args: [String]) throws -> ProviderCustomizationCLI.Response {
-            try ProviderCustomizationCLI.applyForCLI(ProviderCustomizationCLI.Request.parse(args),
-                registry: registry, layout: layout, enablement: enablement, dataStore: store)
+            try ProviderCustomizationCLI.apply(.parse(args), to: .testing(
+                registry: registry, layout: layout, enablement: enablement, dataStore: store, defaults: defaults))
         }
 
         XCTAssertEqual(store.includedRetainedHistory.map(\.id), ["codex", "retired-provider"])
