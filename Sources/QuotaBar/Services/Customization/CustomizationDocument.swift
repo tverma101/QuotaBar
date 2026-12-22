@@ -14,7 +14,8 @@ struct CustomizationDocument: Codable, Equatable {
 
     struct MetricLayout: Codable, Equatable {
         let id: String
-        /// The on-screen name when exported, to make the file readable. Ignored on import.
+        /// The on-screen name when exported, to make the file readable. Ignored on import. Left out for
+        /// a row that belongs to one account, because its name contains the account's.
         var title: String?
         let visible: Bool
         let onDemand: Bool
@@ -57,12 +58,15 @@ struct CustomizationDocument: Codable, Equatable {
             ProviderLayout(
                 id: id, enabled: stores.enablement.isEnabled(id), menuBarVisible: layout.isMenuBarProviderVisible(for: id),
                 metrics: layout.displayedMetrics(for: id).map { metric in
-                    MetricLayout(id: metric.id, title: stores.names.title(of: metric), visible: placed.contains(metric.id),
-                                 onDemand: layout.expandedMetricIDs.contains(metric.id), pinned: layout.isPinned(metric.id))
+                    MetricLayout(id: metric.id, title: Self.isAccountMetric(metric.id) ? nil : stores.names.title(of: metric),
+                                 visible: placed.contains(metric.id), onDemand: layout.expandedMetricIDs.contains(metric.id), pinned: layout.isPinned(metric.id))
                 }
             )
         }
     }
+
+    /// OpenCode gives each saved key its own rows: `opencode.session.account.<hash>`.
+    private static func isAccountMetric(_ id: String) -> Bool { id.hasPrefix("opencode.") && id.contains(".account.") }
 
     // MARK: - Import
 
@@ -120,21 +124,27 @@ struct CustomizationDocument: Codable, Equatable {
                 continue
             }
             let owned = stores.registry.descriptors(for: provider.id)
+            var metrics: [MetricLayout] = []
             for metric in provider.metrics {
                 guard seen.insert(metric.id).inserted else { throw Failure("\(metric.id) is listed twice.") }
                 guard let descriptor = owned.first(where: { $0.id == metric.id }) else {
+                    if Self.isAccountMetric(metric.id) {
+                        missing.append(metric.id)
+                        continue
+                    }
                     throw Failure("\(provider.id) has no metric \"\(metric.id)\". " + CustomizationNames.hint(
                         for: metric.id, among: owned.map(\.id), list: "quotabar customize show \(provider.id)"
                     ))
                 }
                 guard !metric.pinned || descriptor.pinnable else { throw Failure("\(metric.id) can't be pinned.") }
+                metrics.append(metric)
             }
-            let listed = Set(provider.metrics.map(\.id))
+            let listed = Set(metrics.map(\.id))
             let keptPins = stores.layout.pinnedMetrics(for: provider.id).count { !listed.contains($0.id) }
-            guard provider.metrics.count(where: \.pinned) + keptPins <= LayoutStore.maxPinsPerProvider else {
+            guard metrics.count(where: \.pinned) + keptPins <= LayoutStore.maxPinsPerProvider else {
                 throw Failure("\(provider.id) can pin up to \(LayoutStore.maxPinsPerProvider) metrics.")
             }
-            known.append(provider)
+            known.append(.init(id: provider.id, enabled: provider.enabled, menuBarVisible: provider.menuBarVisible, metrics: metrics))
         }
         return (known, missing)
     }

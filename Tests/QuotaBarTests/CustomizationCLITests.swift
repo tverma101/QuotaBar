@@ -168,7 +168,7 @@ final class CustomizationCLITests: XCTestCase {
         XCTAssertEqual(try set("snooze-threshold", "10"), "10%")
         XCTAssertEqual(try set("middle-period", "14 days"), "14-days")
         XCTAssertEqual(try set("middle-period", "30"), "30-days")
-        XCTAssertThrowsError(try set("middle-period", "0"))
+        for invalid in ["0", "-5", "1.5"] { XCTAssertThrowsError(try set("middle-period", invalid), invalid) }
         XCTAssertThrowsError(try set("middle-period", "4000 days"))
         XCTAssertThrowsError(try set("launch-at-login", "on"), "a macOS refusal is reported")
     }
@@ -250,6 +250,32 @@ final class CustomizationCLITests: XCTestCase {
         document.providers?.append(.init(id: "codex@ffffffff", enabled: true, menuBarVisible: true, metrics: []))
         let response = try CLI.apply(.parse(["import"], document: document), to: stores)
         XCTAssertTrue(try XCTUnwrap(response.notes?.first).contains("codex@ffffffff"))
+    }
+
+    func testOpenCodeAccountRowsStayPrivateAndSkipWhenMissing() throws {
+        let provider = Provider(id: "opencode", displayName: "OpenCode", icon: .providerMark("opencode"))
+        func stores(accounts: [String]) -> CustomizationStores {
+            let registry = WidgetRegistry(providers: [provider], descriptors: [
+                .percent(id: "opencode.session", provider: provider, title: "Session"),
+            ] + accounts.map {
+                .percent(id: "opencode.session.account.\($0)", provider: provider, title: "Session (me@example.com)")
+            })
+            let enablement = ProviderEnablementStore(defaults: defaults)
+            return .testing(
+                registry: registry,
+                layout: LayoutStore(registry: registry, defaults: defaults, isProviderEnabled: enablement.isEnabled),
+                enablement: enablement, defaults: defaults
+            )
+        }
+        let saved = CustomizationDocument(stores(accounts: ["aa", "bb"]))
+        let text = String(decoding: try JSONEncoder().encode(saved), as: UTF8.self)
+        XCTAssertTrue(text.contains("opencode.session.account.bb"))
+        XCTAssertFalse(text.contains("me@example.com"))
+
+        let response = try CLI.apply(.parse(["import"], document: saved), to: stores(accounts: ["aa"]))
+        let note = try XCTUnwrap(response.notes?.first)
+        XCTAssertTrue(note.contains("opencode.session.account.bb"))
+        XCTAssertFalse(note.contains("account.aa"))
     }
 
     // MARK: - Command line

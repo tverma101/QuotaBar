@@ -95,7 +95,9 @@ struct CustomizationSetting {
              read: { slug(store.spendPeriods[keyPath: slot].title) }) { text in
             var next = store.spendPeriods[keyPath: slot]
             let key = CustomizationNames.key(text)
-            let number = Int(key.replacing(/days?$/, with: "").replacing(/^last/, with: ""))
+            // The key drops punctuation, so -5 and 1.5 would otherwise read as 5 and 15.
+            let isWhole = text.firstMatch(of: /^\s*-|\d[.,]\d/) == nil
+            let number = isWhole ? Int(key.replacing(/days?$/, with: "").replacing(/^last/, with: "")) : nil
             switch (key, number) {
             case ("today", _), (_, 1): next.preset = .today
             case ("yesterday", _): next.preset = .yesterday
