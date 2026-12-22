@@ -239,6 +239,12 @@ when a refresh fails, with an error and a nonzero exit code. The tray app remain
 writer of the usage snapshot cache. Windows diagnostics (`quotabar.windows.diagnostics.v1`)
 include provider snapshots, freshness, warnings and errors.
 
+## Headless Panel on macOS
+
+`quotabar headless-panel` opens an invisible copy of the panel on your saved usage, clicks and hovers
+by label, and saves screenshots. Your real panel, settings, and pointer are untouched. See
+[Check the Interface Headlessly](development/debugging.md#check-the-interface-headlessly).
+
 ## Backend Diagnostics
 
 `--diagnose` prints `quotabar.diagnostics.v1` JSON instead of scalar limits. The report contains
