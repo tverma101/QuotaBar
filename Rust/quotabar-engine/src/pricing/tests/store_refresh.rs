@@ -184,3 +184,59 @@ fn join_pricing_activity_waits_for_inflight_discovery() {
         "discovery must have completed after the join"
     );
 }
+
+/// Serves one OpenRouter model and counts requests.
+struct CountingHttp(Arc<std::sync::atomic::AtomicUsize>);
+
+impl HttpClient for CountingHttp {
+    fn send(&self, _request: &Request, _cancel: &CancelToken) -> Result<Response, HttpError> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(Response {
+            status: 200,
+            headers: vec![],
+            body: br#"{"data":[{"id":"anthropic/claude-next-7.8","pricing":{"prompt":"0.000004","completion":"0.00002"}}],"total_count":1,"links":{"next":null}}"#
+                .to_vec(),
+        })
+    }
+}
+
+#[test]
+fn discovery_limits_hold_across_short_lived_workers() {
+    let dir = TempDir::new().unwrap();
+    let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    // Each call is a new scan worker: a fresh store over the same cache directory.
+    let worker = |now: f64, model: &str| {
+        let store = PricingStore::new(StoreConfig {
+            http: Arc::new(CountingHttp(Arc::clone(&fetches))),
+            cache_dir: Some(dir.path().to_path_buf()),
+            now: Arc::new(move || now),
+            source_urls: HashMap::from([(
+                SourceId::OpenRouter,
+                "https://openrouter.test/models".to_string(),
+            )]),
+            bundled: Arc::new(|_| None),
+        });
+        // Load the disk state without starting the hourly refresh this test does not cover.
+        let _ = store.status();
+        store.report_unknown_models([model]);
+        store.run_discovery_now(false);
+        let priced = store.current(true).resolve(model).is_some();
+        (fetches.load(Ordering::SeqCst), priced)
+    };
+    let start = 1_800_000_000.0;
+    assert_eq!(worker(start, "claude-next-7-8"), (1, true));
+    assert_eq!(
+        worker(start + 60.0, "mystery"),
+        (1, false),
+        "five-minute floor"
+    );
+    for attempt in 1..=3 {
+        let now = start + 400.0 * attempt as f64;
+        assert_eq!(worker(now, "mystery"), (1 + attempt, false));
+    }
+    assert_eq!(
+        worker(start + 2_000.0, "mystery"),
+        (4, false),
+        "three misses stop the name for later workers too"
+    );
+}

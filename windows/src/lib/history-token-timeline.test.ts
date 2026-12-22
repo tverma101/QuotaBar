@@ -1,8 +1,8 @@
+import { formatCompactMoney } from "@/lib/locale-format"
 import { describe, expect, it } from "vitest"
 import type { UsageDailyRow } from "@/lib/usage-daily"
 import {
   buildTokenTimeline,
-  formatCompactMoney,
   isSaturatedTokenCount,
   timelineDayKey,
   tokenTimelineSpan,

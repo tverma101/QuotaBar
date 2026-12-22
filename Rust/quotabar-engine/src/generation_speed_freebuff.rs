@@ -9,7 +9,7 @@ use super::{model_name, ReadIssue, Reading, Sample, ScanWindow};
 use crate::context::{CancelToken, Cancelled};
 use crate::sqlite;
 use rusqlite::params;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const RECEIPTS: &str = "\
     SELECT json_extract(r.manager_json, '$.finishedAt'), json_extract(r.manager_json, '$.durationMs'), \
@@ -25,27 +25,41 @@ const RECEIPTS: &str = "\
       AND typeof(json_extract(r.manager_json, '$.durationMs')) = 'integer' \
       AND typeof(json_extract(r.manager_json, '$.usage.outputTokens')) = 'integer'";
 
-pub(super) fn scan(
+/// Freebuff Desktop's project stores: `~/.config` everywhere, plus the roaming profile on Windows.
+pub(super) fn project_roots(
     home: &Path,
+    environment: &dyn Fn(&str) -> Option<String>,
+) -> Vec<PathBuf> {
+    let roaming = environment("APPDATA")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute());
+    [Some(home.join(".config")), roaming]
+        .into_iter()
+        .flatten()
+        .map(|config| config.join("freebuff-desktop/projects"))
+        .collect()
+}
+
+pub(super) fn scan(
+    roots: &[PathBuf],
     window: ScanWindow,
     cancel: &CancelToken,
 ) -> Result<Reading, Cancelled> {
     let mut reading = Reading::default();
     let mut calls = Vec::new();
-    let root = home.join(".config/freebuff-desktop/projects");
-    let projects = match std::fs::read_dir(&root) {
-        Ok(projects) => projects,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(reading),
-        Err(_) => {
-            reading.issue = Some(ReadIssue::Unavailable);
-            return Ok(reading);
+    let mut databases = Vec::new();
+    for root in roots {
+        match std::fs::read_dir(root) {
+            Ok(projects) => databases.extend(
+                projects
+                    .filter_map(|entry| entry.ok().map(|entry| entry.path().join("desktop-v2.db")))
+                    // A store untouched since the window opened cannot hold a call that finished inside it.
+                    .filter(|path| changed_since(path, window.history_start_ms())),
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => reading.issue = Some(ReadIssue::Unavailable),
         }
-    };
-    let mut databases: Vec<_> = projects
-        .filter_map(|entry| entry.ok().map(|entry| entry.path().join("desktop-v2.db")))
-        // A store untouched since the window opened cannot hold a call that finished inside it.
-        .filter(|path| changed_since(path, window.history_start_ms()))
-        .collect();
+    }
     databases.sort();
     for path in databases {
         cancel.check()?;
@@ -117,4 +131,27 @@ fn changed_since(path: &Path, since_ms: i64) -> bool {
             .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
             .is_some_and(|age| age.as_millis() as i64 >= since_ms)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::project_roots;
+    use std::path::Path;
+
+    #[test]
+    fn project_roots_add_the_roaming_profile_only_when_it_is_absolute() {
+        let home = std::env::temp_dir();
+        let roaming = home.join("Roaming");
+        let roots = |value: Option<&Path>| {
+            let value = value.map(|path| path.to_string_lossy().into_owned());
+            project_roots(&home, &|name| value.clone().filter(|_| name == "APPDATA"))
+        };
+        let default = home.join(".config/freebuff-desktop/projects");
+        assert_eq!(roots(None), [default.clone()]);
+        assert_eq!(roots(Some(Path::new("relative"))), [default.clone()]);
+        assert_eq!(
+            roots(Some(&roaming)),
+            [default, roaming.join("freebuff-desktop/projects")]
+        );
+    }
 }

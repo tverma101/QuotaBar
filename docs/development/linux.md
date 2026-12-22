@@ -1,6 +1,6 @@
 # Linux support
 
-The Rust provider runtime and terminal CLI run on Linux. The macOS SwiftUI app and its
+The desktop app, Rust provider runtime and terminal CLI run on Linux. The macOS SwiftUI app and its
 Swift CLI are macOS-only.
 
 | Component | Linux |
@@ -9,10 +9,29 @@ Swift CLI are macOS-only.
 | `windows/crates/quotabar-cli` (terminal CLI) | supported |
 | `Rust/quotabar-engine` (shared backend) | supported |
 | `Rust/quotabar-core` (macOS C ABI) | compiles and tests, but only the macOS app links it |
-| Tauri desktop shell | not covered by this CI; it keeps Linux tray/panel code and packaging |
+| `windows/src-tauri` (desktop app: tray, window, Debian package) | supported; tested by Linux Desktop CI |
 | macOS app and `Sources/QuotaBarCLI` | not supported |
 
-## Build and test
+## Install the desktop app
+
+There is no ready-made Linux download yet. On Ubuntu 24.04, install [Bun](https://bun.sh) and
+rustup stable, then build and install the package from this repository:
+
+```sh
+sudo apt-get update
+sudo apt-get install -y build-essential cmake pkg-config patchelf libssl-dev libdbus-1-dev \
+  libasound2-dev libxdo-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+cd windows
+bun install --frozen-lockfile
+bunx tauri build --bundles deb
+sudo apt-get install -y ./target/release/bundle/deb/*.deb
+```
+
+Open **QuotaBar** from the app menu and look for the gauge in the system tray. GNOME needs an
+AppIndicator extension to show tray icons; Ubuntu's desktop includes one. To update, pull the newer
+code, then build and install the package again.
+
+## Build and test the CLI and runtime
 
 Ubuntu 24.04 with rustup stable (1.89 or newer; the distro's `cargo` package is too old):
 

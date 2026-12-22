@@ -10,4 +10,7 @@ The macOS card reads Droid's existing sign-in and requests Factory's
 `api.factory.ai`. Older paid plans use the subscription usage endpoint. QuotaBar does not write to Droid's credentials or renew them. Droid's Keychain decryption key is cached in memory while QuotaBar runs so scheduled refreshes avoid repeated Keychain lookups; if Droid rotates the key, QuotaBar re-reads it automatically. If macOS needs permission to read the Keychain,
 use **Retry** in Customize → Provider Health. If the sign-in expired, sign in again through Droid first.
 
+On Windows, the card shows the same limits. It reads the login Droid keeps in `.factory` and Windows
+Credential Manager, and never changes it.
+
 Session, Weekly, Monthly, Standard, and Premium are visible by default when available, with no menu-bar pins.

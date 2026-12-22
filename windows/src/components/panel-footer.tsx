@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { AboutDialog } from "@/components/about-dialog";
 import { fireMotionShock } from "@/components/motion-field";
+import { UpdatePrompt } from "@/components/update-prompt";
 import { UpdateStatusLabel } from "@/components/update-status-label";
 import type { UpdateStatus } from "@/hooks/use-app-update";
 import { countdownTickerIntervalMs, useNowTicker } from "@/hooks/use-now-ticker";
@@ -51,6 +52,7 @@ export function PanelFooter({
 
   return (
     <>
+      <UpdatePrompt updateStatus={updateStatus} onUpdateInstall={onUpdateInstall} />
       <div className="flex justify-between items-center h-8 pt-1.5 border-t">
         <UpdateStatusLabel
           version={version}

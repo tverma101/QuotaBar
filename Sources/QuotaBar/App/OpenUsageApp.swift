@@ -111,51 +111,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let container = self?.container else {
                     throw ProviderCustomizationCLI.Failure("QuotaBar is opening. Try again in a moment.")
                 }
-                return try ProviderCustomizationCLI.applyForCLI(
-                    request, registry: container.registry, layout: container.layout,
-                    enablement: container.enablement, dataStore: container.dataStore
-                )
+                return try ProviderCustomizationCLI.apply(request, to: CustomizationStores(container: container))
             }
         }
-        let rawRegisteredHomes = UserDefaults.standard.stringArray(
-            forKey: CodexAccountRegistrationStore.storageKey
-        ) ?? []
-        let shouldDiscoverOpenCodeAccounts = ProviderEnablementStore()
-            .hasEnabledProviderFamily("opencode")
-        let discoverClaudeDesktopOrganizations = ProviderEnablementStore()
-            .hasEnabledProviderFamily("claude")
         _ = ProviderRefreshContext.withBackgroundContext {
             Task { [weak self] in
-                async let discoveryLoad = loadOffMainActor {
-                    ProviderAccountAssembly.scanForLaunch(
-                        waitsForLoginShell: true,
-                        rawRegisteredCodexHomes: rawRegisteredHomes,
-                        discoverClaudeDesktopOrganizations: discoverClaudeDesktopOrganizations,
-                        forceClaudeAccountDiscovery: completesClaudeReload
-                    )
-                }
-                async let cursorHistoryIdentityKeyLoad = loadOffMainActor {
-                    CursorProvider.cacheIdentityKeyForLaunch()
-                }
-                async let antigravityIdentityKeyLoad = loadOffMainActor {
-                    ProviderCatalog.antigravityCacheIdentityKey()
-                }
-                async let openCodeAccountLoad: OpenCodeGoAccountInventory? = shouldDiscoverOpenCodeAccounts
-                    ? OpenCodeProvider.discoverAccountInventory()
-                    : nil
-                let (discovery, cursorHistoryIdentityKey, antigravityIdentityKey, openCodeGoAccountInventory) = await (
-                    discoveryLoad,
-                    cursorHistoryIdentityKeyLoad,
-                    antigravityIdentityKeyLoad,
-                    openCodeAccountLoad
-                )
+                let inputs = await LaunchInputs.load(forceClaudeAccountDiscovery: completesClaudeReload)
                 guard let self else { return }
-                self.accountDiscovery = discovery
-                let assembly = ProviderAccountAssembly.make(
-                    observer: DefaultAccountObserver(),
-                    accountsStore: ProviderAccountsStore(),
-                    precomputedDiscovery: discovery
-                )
+                let assembly = inputs.assembly
+                self.accountDiscovery = inputs.discovery
                 self.accountAssembly = assembly
                 if completesCodexReload {
                     ProviderEnablementStore().enableNewlyRegisteredCodexAccounts(
@@ -165,11 +129,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 let container = AppContainer(
                     isFreshInstall: isFreshInstall,
-                    accountDiscovery: discovery,
+                    accountDiscovery: inputs.discovery,
                     accountAssembly: assembly,
-                    cursorHistoryIdentityKey: cursorHistoryIdentityKey,
-                    antigravityIdentityKey: antigravityIdentityKey,
-                    openCodeGoAccountInventory: openCodeGoAccountInventory,
+                    cursorHistoryIdentityKey: inputs.cursorHistoryIdentityKey,
+                    antigravityIdentityKey: inputs.antigravityIdentityKey,
+                    openCodeGoAccountInventory: inputs.openCodeGoAccountInventory,
                     onOpenCodeGoKeysChanged: { [weak self] in
                         self?.reloadAfterOpenCodeGoKeysChanged()
                     },

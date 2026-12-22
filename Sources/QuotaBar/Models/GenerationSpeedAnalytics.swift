@@ -1,29 +1,7 @@
 import Foundation
 
-/// Spread of per-response rates: the typical response and the fastest tenth.
-struct GenerationSpeedDistribution: Equatable, Sendable {
-    let p10: Double
-    let median: Double
-    let p90: Double
-
-    init?(rates: [Double], minimumSamples: Int) {
-        guard rates.count >= max(1, minimumSamples) else { return nil }
-        let sorted = rates.sorted()
-        func percentile(_ fraction: Double) -> Double {
-            let position = fraction * Double(sorted.count - 1)
-            let lower = Int(position.rounded(.down))
-            let upper = min(lower + 1, sorted.count - 1)
-            let weight = position - Double(lower)
-            return sorted[lower] * (1 - weight) + sorted[upper] * weight
-        }
-        p10 = percentile(0.1)
-        median = percentile(0.5)
-        p90 = percentile(0.9)
-    }
-}
-
 /// One source's speed for a period, built from the scan's timed responses: the headline rate and its
-/// change against the period before, the spread of per-response rates, a trend, and each model.
+/// change against the period before, the typical (median) reply, and each model with its curve over time.
 struct GenerationSpeedAnalytics: Sendable {
     static let sourceMinimumSamples = 5
     static let modelMinimumSamples = 3
@@ -34,9 +12,11 @@ struct GenerationSpeedAnalytics: Sendable {
         /// The wire key: empty when unattributed, tab-prefixed for a requested (not served) model.
         let id: String
         let totals: GenerationSpeedTotals
-        let distribution: GenerationSpeedDistribution?
+        /// The median reply's rate, when there are enough replies to have one.
+        let medianRate: Double?
         let previousRate: Double?
         let displayName: String?
+        let curve: GenerationSpeedCurve
 
         var change: Double? {
             guard let rate, let previousRate, previousRate > 0 else { return nil }
@@ -49,18 +29,17 @@ struct GenerationSpeedAnalytics: Sendable {
                 : GenerationSpeedReading.Model.shortened(isRequested ? String(id.dropFirst()) : id))
         }
         var rate: Double? { totals.rate }
-    }
+        /// The rate a row shows: the median, which a few odd replies can't skew, or the average of too few.
+        var typicalRate: Double? { medianRate ?? rate }
 
-    struct TrendPoint: Identifiable, Sendable {
-        let id: Date
-        var totals = GenerationSpeedTotals()
-        var rate: Double? { totals.rate }
+        func value(_ focus: GenerationSpeedFocus) -> Double? {
+            focus == .speed ? typicalRate : totals.averageSeconds
+        }
     }
 
     let totals: GenerationSpeedTotals
-    let distribution: GenerationSpeedDistribution?
+    let medianRate: Double?
     let models: [Model]
-    let trend: [TrendPoint]
     let previousRate: Double?
     /// Writing speed with start-up and prompt reading separated out, when the source needs it.
     /// A period with too few calls for its own fit uses the 7-day one (`streamingSpansWeek`).
@@ -75,7 +54,17 @@ struct GenerationSpeedAnalytics: Sendable {
         return rate / previousRate - 1
     }
 
+    /// The model a card shows: the picked one while it has replies, otherwise the first: the most
+    /// used, with unnamed replies last.
+    func model(picked id: String?) -> Model? {
+        models.first { $0.id == id } ?? models.first
+    }
+
     var hasResponses: Bool { totals.samples > 0 }
+
+    private static func median(_ rates: [Double], minimumSamples: Int) -> Double? {
+        rates.count >= minimumSamples ? GenerationSpeedCurve.median(rates) : nil
+    }
 
     init(reading: GenerationSpeedReading, period: GenerationSpeedPeriod, now: Date, calendar: Calendar = .current) {
         let today = calendar.startOfDay(for: now)
@@ -116,8 +105,7 @@ struct GenerationSpeedAnalytics: Sendable {
             ? calendar.date(byAdding: .day, value: -1, to: range.lowerBound).map { $0..<range.lowerBound }
             : nil
 
-        let slots = Self.trendSlots(range: range, byHour: byHour, calendar: calendar)
-        var trend = slots.map { TrendPoint(id: $0) }
+        var repliesByName: [String: [GenerationSpeedCurve.Reply]] = [:]
         var allRates: [Double] = []
         var modelRates: [Int: [Double]] = [:]
         var previous = GenerationSpeedTotals()
@@ -131,7 +119,8 @@ struct GenerationSpeedAnalytics: Sendable {
                 let rate = Double(point.outputTokens) * 1000 / Double(max(1, point.durationMs))
                 allRates.append(rate)
                 modelRates[point.model, default: []].append(rate)
-                if let slot = Self.slotIndex(for: finished, in: slots) { trend[slot].totals.add(point.totals) }
+                let name = pointModels.indices.contains(point.model) ? pointModels[point.model] : ""
+                repliesByName[name, default: []].append(.init(finishedAt: finished, rate: rate, seconds: Double(point.durationMs) / 1000))
             } else if previousRange?.contains(finished) == true {
                 previous.add(point.totals)
                 if pointModels.indices.contains(point.model) {
@@ -153,12 +142,12 @@ struct GenerationSpeedAnalytics: Sendable {
                 return Model(
                     id: model.id,
                     totals: model.totals,
-                    distribution: GenerationSpeedDistribution(rates: ratesByName[model.id] ?? [],
-                                                              minimumSamples: Self.modelMinimumSamples),
+                    medianRate: Self.median(ratesByName[model.id] ?? [], minimumSamples: Self.modelMinimumSamples),
                     previousRate: model.id.isEmpty ? nil : prior.flatMap {
                         $0.samples >= Self.comparisonMinimumSamples ? $0.rate : nil
                     },
-                    displayName: model.displayName
+                    displayName: model.displayName,
+                    curve: GenerationSpeedCurve(replies: repliesByName[model.id] ?? [], range: range)
                 )
             }
         } else {
@@ -173,12 +162,12 @@ struct GenerationSpeedAnalytics: Sendable {
                 Model(
                     id: id,
                     totals: totals,
-                    distribution: GenerationSpeedDistribution(rates: ratesByName[id] ?? [],
-                                                              minimumSamples: Self.modelMinimumSamples),
+                    medianRate: Self.median(ratesByName[id] ?? [], minimumSamples: Self.modelMinimumSamples),
                     previousRate: id.isEmpty ? nil : previousModelTotals[id].flatMap {
                         $0.samples >= Self.comparisonMinimumSamples ? $0.rate : nil
                     },
-                    displayName: reading.modelDisplayNames?[id]
+                    displayName: reading.modelDisplayNames?[id],
+                    curve: GenerationSpeedCurve(replies: repliesByName[id] ?? [], range: range)
                 )
             }
             .sorted { left, right in
@@ -187,8 +176,7 @@ struct GenerationSpeedAnalytics: Sendable {
                 return left.id < right.id
             }
         }
-        distribution = GenerationSpeedDistribution(rates: allRates, minimumSamples: Self.sourceMinimumSamples)
-        self.trend = trend.contains(where: { $0.totals.samples > 0 }) ? trend : []
+        medianRate = Self.median(allRates, minimumSamples: Self.sourceMinimumSamples)
         let own = bucket.flatMap { reading.streaming(for: $0) }
         streaming = own ?? reading.streaming(for: .week)
         streamingSpansWeek = bucket == .week || (own == nil && streaming != nil)
@@ -197,38 +185,6 @@ struct GenerationSpeedAnalytics: Sendable {
         } else {
             previousRate = previous.samples >= Self.comparisonMinimumSamples ? previous.rate : nil
         }
-    }
-
-    /// Hour slots for a single day, day slots for up to a month, week slots beyond that.
-    private static func trendSlots(range: Range<Date>, byHour: Bool, calendar: Calendar) -> [Date] {
-        let days = calendar.dateComponents([.day], from: range.lowerBound, to: range.upperBound).day ?? 1
-        let component: Calendar.Component = byHour ? .hour : (days <= 31 ? .day : .weekOfYear)
-        let limit = byHour || days <= 31 ? 32 : 26
-        var slots: [Date] = []
-        var cursor = range.lowerBound
-        while cursor < range.upperBound, slots.count < limit {
-            slots.append(cursor)
-            guard let next = calendar.date(byAdding: component, value: 1, to: cursor), next > cursor else { break }
-            cursor = next
-        }
-        return slots
-    }
-
-    /// The last slot that starts at or before the date (slots are sorted).
-    private static func slotIndex(for date: Date, in slots: [Date]) -> Int? {
-        var low = 0
-        var high = slots.count - 1
-        var found: Int?
-        while low <= high {
-            let mid = (low + high) / 2
-            if slots[mid] <= date {
-                found = mid
-                low = mid + 1
-            } else {
-                high = mid - 1
-            }
-        }
-        return found
     }
 }
 

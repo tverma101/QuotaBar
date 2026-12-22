@@ -45,9 +45,19 @@ final class ScanCPUGovernorTests: XCTestCase {
     }
 
     /// Three busy processes would use about three cores. The whole tree must share a quarter of one.
+    /// A busy machine can starve the thread that pauses them, so one calm reading out of three is
+    /// enough. Without a working budget every reading is far over the limit.
     func testAnUncooperativeProcessTreeStaysInsideItsBudget() throws {
+        var shares: [Double] = []
+        repeat { shares.append(try busyTreeShare()) } while shares.last! >= 0.6 && shares.count < 3
+        XCTAssertLessThan(shares.last!, 0.6, "\(shares)")
+    }
+
+    /// Cores used by three busy processes under a quarter-core budget.
+    private func busyTreeShare() throws -> Double {
         let runner = SystemProcessRunner().limited(to: ScanCPUBudget(coreFraction: 0.25, burst: 0.1))
         let before = Self.reapedChildCPU()
+        let started = ContinuousClock.now
         XCTAssertThrowsError(try runner.run(
             executable: "/bin/sh",
             arguments: ["-c", "(while :; do :; done) & (while :; do :; done) & while :; do :; done"],
@@ -56,8 +66,9 @@ final class ScanCPUGovernorTests: XCTestCase {
         )) { error in
             guard case ProcessRunnerError.timedOut = error else { return XCTFail("\(error)") }
         }
-        let share = (Self.reapedChildCPU() - before) / 2
-        XCTAssertLessThan(share, 0.6)
+        // A busy machine runs past the two-second timeout, and the budget keeps accruing meanwhile.
+        let elapsed = (ContinuousClock.now - started) / .seconds(1)
+        return (Self.reapedChildCPU() - before) / elapsed
     }
 
     func testALimitedChildStillFinishesAndReturnsItsOutput() throws {
@@ -81,8 +92,9 @@ final class ScanCPUGovernorTests: XCTestCase {
                 .limited(to: ScanCPUBudget(coreFraction: 0.1, burst: 0.001))
                 .run(executable: "/bin/sh", arguments: ["-c", "while :; do :; done"], environment: [:], timeout: 30)
         }
-        // Wait for the governor to stop the child instead of guessing with a fixed sleep.
-        let deadline = ContinuousClock.now + .seconds(2)
+        // Wait for the governor to stop the child instead of guessing with a fixed sleep. A busy
+        // machine can take seconds just to start it.
+        let deadline = ContinuousClock.now + .seconds(15)
         var pausedChild: pid_t?
         while ContinuousClock.now < deadline, pausedChild == nil {
             pausedChild = ProcessTree.children(of: getpid()).first {

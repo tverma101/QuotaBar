@@ -395,7 +395,7 @@ struct KeychainAuthenticationContextLease {
         interactiveQueryLease: KeychainInteractiveQueryLease? = nil
     ) throws {
         let context = LAContext()
-        context.interactionNotAllowed = !interactionAllowed
+        context.interactionNotAllowed = !interactionAllowed || HeadlessPanelSandbox.isActive
         let cancellationToken = ProviderRefreshContext.keychainReadCancellationToken
         guard !ProviderRefreshContext.credentialReadIsCancelled else {
             context.invalidate()

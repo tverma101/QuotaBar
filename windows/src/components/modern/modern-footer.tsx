@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
-import { ChevronDown, History, Info, Loader2, Power, Settings, SlidersHorizontal } from "lucide-react"
+import { ChevronDown, Gauge, History, Info, Loader2, Power, Settings, SlidersHorizontal } from "lucide-react"
 import { AboutDialog } from "@/components/about-dialog"
+import { UpdatePrompt } from "@/components/update-prompt"
 import { UpdateStatusLabel } from "@/components/update-status-label"
 import type { UpdateStatus } from "@/hooks/use-app-update"
 import { countdownTickerIntervalMs, useNowTicker } from "@/hooks/use-now-ticker"
@@ -21,6 +22,7 @@ type ModernFooterProps = {
   showOptions: boolean
   onOpenCustomize: () => void
   onOpenHistory: () => void
+  onOpenSpeed: () => void
   onOpenSettings: () => void
   onQuit: () => void
 }
@@ -46,6 +48,7 @@ export function ModernFooter({
   showOptions,
   onOpenCustomize,
   onOpenHistory,
+  onOpenSpeed,
   onOpenSettings,
   onQuit,
 }: ModernFooterProps) {
@@ -55,6 +58,7 @@ export function ModernFooter({
 
   return (
     <>
+      <UpdatePrompt updateStatus={updateStatus} onUpdateInstall={onUpdateInstall} className="px-[14px]" />
       <footer className="flex h-[52px] shrink-0 items-center justify-between gap-3 border-t border-[var(--panel-rule)] bg-chrome pl-[14px] pr-[12px]">
         <div className="flex min-w-0 flex-col items-start text-[12px] leading-[1.3] text-foreground/80">
           <UpdateStatusLabel
@@ -88,6 +92,7 @@ export function ModernFooter({
           <OptionsMenu
             onOpenCustomize={onOpenCustomize}
             onOpenHistory={onOpenHistory}
+            onOpenSpeed={onOpenSpeed}
             onOpenSettings={onOpenSettings}
             onShowAbout={onShowAbout}
             onQuit={onQuit}
@@ -102,12 +107,14 @@ export function ModernFooter({
 function OptionsMenu({
   onOpenCustomize,
   onOpenHistory,
+  onOpenSpeed,
   onOpenSettings,
   onShowAbout,
   onQuit,
 }: {
   onOpenCustomize: () => void
   onOpenHistory: () => void
+  onOpenSpeed: () => void
   onOpenSettings: () => void
   onShowAbout: () => void
   onQuit: () => void
@@ -176,6 +183,7 @@ function OptionsMenu({
         >
           <MenuItem icon={<SlidersHorizontal />} label="Customize" onSelect={choose(onOpenCustomize)} />
           <MenuItem icon={<History />} label="Usage History" onSelect={choose(onOpenHistory)} />
+          <MenuItem icon={<Gauge />} label="Token Speed" onSelect={choose(onOpenSpeed)} />
           <MenuItem icon={<Settings />} label="Settings" shortcut="Ctrl+," onSelect={choose(onOpenSettings)} />
           <div className="mx-[10px] my-[3px] h-px bg-hairline" role="separator" />
           <MenuItem icon={<Info />} label="About QuotaBar" onSelect={choose(onShowAbout)} />

@@ -19,7 +19,7 @@ function row(dayKey: string, tokens: number, cost: number | null, instanceId = "
 describe("summarizeUsageHistory", () => {
   const now = new Date(2026, 10, 25, 13)
 
-  it("uses inclusive local calendar dates and keeps accounts separate", () => {
+  it("uses inclusive local calendar dates and keeps each account inside its shared card", () => {
     const summary = summarizeUsageHistory([
       row("2026-11-25", 400, 4),
       row("2026-11-25", 50, null, "claude:work"),
@@ -46,7 +46,8 @@ describe("summarizeUsageHistory", () => {
     expect(summary.daily[0]).toEqual({ dayKey: "2026-10-27", tokens: 30 })
     expect(summary.daily.at(-3)).toEqual({ dayKey: "2026-11-23", tokens: 0 })
     expect(summary.daily.at(-1)).toEqual({ dayKey: "2026-11-25", tokens: 450 })
-    expect(summary.providers.map(({ instanceId, today }) => [instanceId, today.tokens])).toEqual([
+    expect(summary.providers.map(({ instanceId, today }) => [instanceId, today.tokens])).toEqual([["claude", 450]])
+    expect(summary.providers[0]!.accounts.map(({ instanceId, today }) => [instanceId, today.tokens])).toEqual([
       ["claude", 400],
       ["claude:work", 50],
     ])

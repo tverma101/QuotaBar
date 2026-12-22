@@ -89,15 +89,19 @@ final class AppContainer {
         openCodeGoAccountInventory: OpenCodeGoAccountInventory? = nil,
         onOpenCodeGoKeysChanged: @escaping @MainActor () -> Void = {},
         onOpenCodeEnablementRequiresCatalogReload: @escaping @MainActor () -> Void = {},
-        onClaudeEnablementRequiresCatalogReload: @escaping @MainActor () -> Void = {}
+        onClaudeEnablementRequiresCatalogReload: @escaping @MainActor () -> Void = {},
+        isHeadless: Bool = false
     ) {
         // Capture the user's login-shell environment off-main so provider keys exported in a shell
         // profile (e.g. OPENROUTER_API_KEY) resolve in a Finder/Dock-launched build, not only when
         // run from a terminal. Warmed here so the first refresh finds the cache ready.
-        LoginShellEnvironment.shared.prewarm()
+        // A headless panel only shows saved usage: it starts no refresh, reset claim, seeding,
+        // telemetry, or local server.
+        if !isHeadless { LoginShellEnvironment.shared.prewarm() }
         // Once the capture lands, persist its identity-relevant facts so the NEXT launch has them
         // even if that launch's own capture is slow (see `ShellEnvironmentSnapshot`).
-        self.shellEnvironmentSnapshotTask = ShellEnvironmentSnapshotStore(defaults: .standard).startRefreshTask()
+        self.shellEnvironmentSnapshotTask = isHeadless
+            ? Task {} : ShellEnvironmentSnapshotStore(defaults: .standard).startRefreshTask()
         // The launch account pass: which account is signed in at each family's default home. Feeds
         // the snapshot cache's account stamp and reconciles the account registry.
         let codexAccounts = CodexAccountRegistrationStore(
@@ -196,7 +200,7 @@ final class AppContainer {
         }
         // Fresh installs start with the owner-selected defaults; Customize setup discovery is separate.
         let onboarding = OnboardingStore()
-        self.seedTask = FirstRunSeeder.seedIfNeeded(
+        self.seedTask = isHeadless ? nil : FirstRunSeeder.seedIfNeeded(
             isFreshInstall: isFreshInstall,
             providers: providers,
             enablement: enablement,
@@ -204,7 +208,7 @@ final class AppContainer {
         )
         // Providers added by an update are registered for Customize but remain off. Runs every launch;
         // fresh installs were just baselined by FirstRunSeeder.
-        self.newProviderTask = NewProviderSeeder.reconcileIfNeeded(
+        self.newProviderTask = isHeadless ? nil : NewProviderSeeder.reconcileIfNeeded(
             providers: providers,
             enablement: enablement
         )
@@ -299,7 +303,7 @@ final class AppContainer {
         // the current configuration.
         let telemetryStore = TelemetryStore()
         let telemetry = TelemetryRecorder(
-            sink: PostHogTelemetrySink(enabled: telemetryStore.enabled),
+            sink: isHeadless ? InertTelemetrySink() : PostHogTelemetrySink(enabled: telemetryStore.enabled),
             store: telemetryStore,
             snapshot: { [registry, enablement, layout] in
                 // Report the *active* configuration: a metric whose provider is turned off is hidden
@@ -334,13 +338,14 @@ final class AppContainer {
             )
         })
         self.memoryPressureSource = Self.makeMemoryPressureSource(dataStore: dataStore)
-        self.refreshTask = Self.startPeriodicRefresh(
+        self.refreshTask = isHeadless ? Task {} : Self.startPeriodicRefresh(
             dataStore: dataStore,
             telemetry: telemetry,
             transparency: self.transparency,
             ledgerWatcher: ledgerWatcher,
             isICloudSyncEnabled: { iCloudSync.enabled }
         )
+        guard !isHeadless else { return }
         self.codexAutoReset.start()
         localAPI.start()
         // Become the notification-center delegate so banners show while frontmost — a menu-bar accessory
@@ -453,7 +458,7 @@ final class AppContainer {
         for key in [
             AppearanceSetting.key, TimeFormatSetting.key, DensitySetting.key, PanelStyleSetting.key, OffsetShadowColorSetting.key,
             ReduceAnimationsSetting.key, LogLevelSetting.key, TotalSpendSetting.key,
-            TotalSpendSetting.periodKey, TotalSpendSetting.metricKey,
+            TotalSpendSetting.periodKey, TotalSpendSetting.metricKey, GenerationSpeedFocus.key,
             AccountNamePrivacySetting.key, CodexAccountPoolSetting.key,
         ] {
             UserDefaults.standard.removeObject(forKey: key)
@@ -759,6 +764,10 @@ final class AppContainer {
                             ?? (providerIDs: [], bypassSnapshotCache: false, bypassFailureBackoff: false, skipModelCatalogRefresh: true)
                         group.providerIDs.formUnion(changedIDs)
                         group.bypassSnapshotCache = true
+                        // New models show up in these folds first. Only the four-hour sweep used to
+                        // revalidate catalogues, so a model released in between stayed unpriced.
+                        // The engine limits this to one refresh an hour, or a few sooner for a model it can't price.
+                        group.skipModelCatalogRefresh = false
                         pendingNarrowResumes[.panelAccounting] = group
                     }
                 }

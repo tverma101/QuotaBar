@@ -5,14 +5,15 @@ repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 workflow_path="${1:-$repo_root/.github/workflows/ci.yml}"
 windows_workflow_path="${2:-$repo_root/.github/workflows/windows-ci.yml}"
 linux_workflow_path="${3:-$repo_root/.github/workflows/linux-ci.yml}"
-if [[ $# -gt 3 || ! -f "$workflow_path" || ! -f "$windows_workflow_path" || ! -f "$linux_workflow_path" ]]; then
+linux_desktop_workflow_path="${4:-$repo_root/.github/workflows/linux-desktop-ci.yml}"
+if [[ $# -gt 4 || ! -f "$workflow_path" || ! -f "$windows_workflow_path" || ! -f "$linux_workflow_path" || ! -f "$linux_desktop_workflow_path" ]]; then
     printf 'QuotaBar CI workflow not found (or too many arguments): %s\n' "$workflow_path" >&2
     exit 1
 fi
 
 # Parse YAML rather than grepping comments or retired OpenUsage paths. Ruby and
 # its bundled YAML parser are present on the supported macOS CI runner.
-ruby - "$workflow_path" "$windows_workflow_path" "$linux_workflow_path" <<'RUBY'
+ruby - "$workflow_path" "$windows_workflow_path" "$linux_workflow_path" "$linux_desktop_workflow_path" <<'RUBY'
 require "yaml"
 
 path = ARGV.fetch(0)
@@ -85,6 +86,31 @@ end
 end
 require_contract(job.dig("env", "QUOTABAR_VERIFY_PARALLEL") == "1",
                  "macOS CI must run independent Rust port stages in parallel")
+
+linux_desktop = YAML.load_file(ARGV.fetch(3))
+linux_desktop_events = linux_desktop["on"] || linux_desktop[true]
+%w[push pull_request].each do |event|
+  require_contract(linux_desktop_events.dig(event, "branches")&.include?("main"), "Linux desktop #{event} must check main")
+  %w[paths paths-ignore].each do |filter|
+    require_contract(!linux_desktop_events.fetch(event).key?(filter),
+                     "Linux desktop #{event} must classify the complete diff")
+  end
+end
+linux_desktop_job = linux_desktop.dig("jobs", "desktop")
+require_contract(linux_desktop.dig("permissions", "contents") == "read" && linux_desktop_job["permissions"].nil?,
+                 "Linux desktop CI must stay read-only")
+require_contract(linux_desktop_job["needs"] == "route" &&
+                 linux_desktop_job["if"] == "${{ !cancelled() && (needs.route.result != 'success' || needs.route.outputs.desktop != 'false') }}",
+                 "Linux desktop job must run unless routing explicitly selects false")
+linux_desktop["jobs"].each do |name, linux_job|
+  checkout = linux_job["steps"].find { |step| step["uses"].to_s.start_with?("actions/checkout@") }
+  require_contract(checkout && checkout.dig("with", "persist-credentials") == false,
+                   "Linux desktop #{name} checkout must disable credential persistence")
+end
+linux_desktop_runs = linux_desktop_job["steps"].map { |step| step["run"].to_s.strip }
+require_contract(linux_desktop_runs.include?("cargo test --locked --release -p quotabar") &&
+                 linux_desktop_runs.any? { |run| run.end_with?("windows/scripts/linux-tray-smoke.py") },
+                 "Linux desktop job must run the native app tests and the tray smoke test")
 
 windows_workflow = YAML.load_file(ARGV.fetch(1))
 windows_events = windows_workflow["on"] || windows_workflow[true]

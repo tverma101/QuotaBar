@@ -35,8 +35,8 @@ final class PanelStyleReviewTests: XCTestCase {
         return VStack(alignment: .leading, spacing: 14) {
             Text(style.label).font(.headline)
             VStack(alignment: .leading, spacing: 10) {
-                Text("Cost").font(.caption.weight(.semibold))
-                TotalSpendHeroContent(projection: total.projection(for: .cost)) {
+                Text("API Cost").font(.caption.weight(.semibold))
+                TotalSpendHeroContent(pair: total.pair(focusing: .cost), onSwap: {}) {
                     PeriodSegmentedControl(periods: TotalSpendPeriod.allCases, selection: .constant(.today)) {
                         SpendPeriodSettings().selection(for: $0).shortTitle
                     }

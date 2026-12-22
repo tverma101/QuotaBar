@@ -143,6 +143,17 @@ enum HistoryDashboardAggregator {
         buildReport(input, now: now, calendar: calendar, range: range, shouldCancel: { false })!
     }
 
+    /// Card order for model rows: Recent leads with cost, All Time with tokens.
+    static func modelRowPrecedes(_ lhs: HistoryModelRow, _ rhs: HistoryModelRow, range: HistoryDateRange) -> Bool {
+        if range == .recent {
+            let lhsCost = lhs.cost ?? 0
+            let rhsCost = rhs.cost ?? 0
+            if lhsCost != rhsCost { return lhsCost > rhsCost }
+        }
+        if lhs.tokens != rhs.tokens { return lhs.tokens > rhs.tokens }
+        return lhs.slug.localizedStandardCompare(rhs.slug) == .orderedAscending
+    }
+
     private static func buildReport(
         _ input: Input, now: Date, calendar: Calendar, range: HistoryDateRange, shouldCancel: () -> Bool
     ) -> HistoryReport? {
@@ -438,15 +449,7 @@ enum HistoryDashboardAggregator {
                         tokenCountSaturated: value.tokenCountSaturated
                     )
                 }
-                .sorted { lhs, rhs in
-                    if range == .recent {
-                        let lhsCost = lhs.cost ?? 0
-                        let rhsCost = rhs.cost ?? 0
-                        if lhsCost != rhsCost { return lhsCost > rhsCost }
-                    }
-                    if lhs.tokens != rhs.tokens { return lhs.tokens > rhs.tokens }
-                    return lhs.slug.localizedStandardCompare(rhs.slug) == .orderedAscending
-                }
+                .sorted { modelRowPrecedes($0, $1, range: range) }
 
             sections.append(HistoryProviderSection(
                 providerID: providerID,
