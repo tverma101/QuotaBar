@@ -930,6 +930,12 @@ export async function claimAutoUpdate(version: string): Promise<boolean> {
   return true;
 }
 
+/** An automatic install failed, so a later install the user starts must open the window as usual. */
+export async function clearLaunchHiddenOnce(): Promise<void> {
+  await deleteStoreKey(LAUNCH_HIDDEN_ONCE_KEY);
+  await store.save();
+}
+
 export async function loadHideFromScreenShare(): Promise<boolean> {
   return (await store.get<unknown>(HIDE_FROM_SCREEN_SHARE_KEY)) === true;
 }

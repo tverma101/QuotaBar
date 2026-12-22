@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react"
 import { isTauri } from "@tauri-apps/api/core"
 import { getCurrentWindow } from "@tauri-apps/api/window"
 import type { UpdateStatus } from "@/hooks/use-app-update"
-import { claimAutoUpdate } from "@/lib/settings"
+import { claimAutoUpdate, clearLaunchHiddenOnce } from "@/lib/settings"
 import { useAlwaysUpdateStore } from "@/stores/always-update-store"
 
 const WINDOW_POLL_MS = 60 * 1000
@@ -13,6 +13,8 @@ export function useAlwaysUpdate(updateStatus: UpdateStatus, triggerInstall: () =
   const load = useAlwaysUpdateStore((state) => state.load)
   const triggerInstallRef = useRef(triggerInstall)
   triggerInstallRef.current = triggerInstall
+  const claimedRef = useRef(false)
+  const failed = updateStatus.status === "error"
   const readyVersion = updateStatus.status === "ready" ? updateStatus.version : null
 
   useEffect(() => {
@@ -28,8 +30,10 @@ export function useAlwaysUpdate(updateStatus: UpdateStatus, triggerInstall: () =
         if (await getCurrentWindow().isVisible()) return
         if (done) return
         done = true
-        if (await claimAutoUpdate(readyVersion)) triggerInstallRef.current()
-        else console.warn(`Update ${readyVersion} was already installed automatically once; asking instead.`)
+        if (await claimAutoUpdate(readyVersion)) {
+          claimedRef.current = true
+          triggerInstallRef.current()
+        } else console.warn(`Update ${readyVersion} was already installed automatically once; asking instead.`)
       } catch (error) {
         console.error("Automatic update failed:", error)
       }
@@ -41,4 +45,10 @@ export function useAlwaysUpdate(updateStatus: UpdateStatus, triggerInstall: () =
       clearInterval(timer)
     }
   }, [alwaysUpdate, readyVersion])
+
+  useEffect(() => {
+    if (!failed || !claimedRef.current) return
+    claimedRef.current = false
+    void clearLaunchHiddenOnce().catch((error) => console.error("Clear hidden launch failed:", error))
+  }, [failed])
 }

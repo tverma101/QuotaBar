@@ -2,12 +2,12 @@ import { act, renderHook } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { UpdateStatus } from "@/hooks/use-app-update"
 
-const { isVisible, claimAutoUpdate, loadAlwaysUpdate } = vi.hoisted(() => ({
-  isVisible: vi.fn(), claimAutoUpdate: vi.fn(), loadAlwaysUpdate: vi.fn(),
+const { isVisible, claimAutoUpdate, clearLaunchHiddenOnce, loadAlwaysUpdate } = vi.hoisted(() => ({
+  isVisible: vi.fn(), claimAutoUpdate: vi.fn(), clearLaunchHiddenOnce: vi.fn(async () => {}), loadAlwaysUpdate: vi.fn(),
 }))
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => true }))
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ isVisible }) }))
-vi.mock("@/lib/settings", () => ({ claimAutoUpdate, loadAlwaysUpdate, saveAlwaysUpdate: vi.fn() }))
+vi.mock("@/lib/settings", () => ({ claimAutoUpdate, clearLaunchHiddenOnce, loadAlwaysUpdate, saveAlwaysUpdate: vi.fn() }))
 
 import { useAlwaysUpdate } from "@/hooks/use-always-update"
 import { useAlwaysUpdateStore } from "@/stores/always-update-store"
@@ -16,7 +16,7 @@ const ready: UpdateStatus = { status: "ready", version: "1.2.0" }
 
 async function start(status: UpdateStatus = ready) {
   const install = vi.fn()
-  const view = renderHook(() => useAlwaysUpdate(status, install))
+  const view = renderHook((current: UpdateStatus) => useAlwaysUpdate(current, install), { initialProps: status })
   await act(() => vi.advanceTimersByTimeAsync(0))
   return { install, view }
 }
@@ -52,6 +52,13 @@ describe("useAlwaysUpdate", () => {
     loadAlwaysUpdate.mockResolvedValue(false)
     const { install } = await start()
     expect(install).not.toHaveBeenCalled()
+  })
+
+  it("forgets the hidden launch when its install fails", async () => {
+    const { install, view } = await start()
+    expect(install).toHaveBeenCalledTimes(1)
+    view.rerender({ status: "error", message: "Install failed" })
+    expect(clearLaunchHiddenOnce).toHaveBeenCalledTimes(1)
   })
 
   it("does not repeat a version that was already tried", async () => {
