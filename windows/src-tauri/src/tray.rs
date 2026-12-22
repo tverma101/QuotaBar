@@ -144,6 +144,10 @@ pub fn update_tray_usage_summary(summary: &str) {
             if let Ok(new_menu) = Menu::with_items(&ctx.app_handle, &items) {
                 if let Some(tray) = ctx.app_handle.tray_by_id("tray") {
                     let _ = tray.set_menu(Some(new_menu));
+                    // A new menu has new GTK items, so middle-click must be pointed at them again.
+                    if let Err(e) = crate::tray_linux::wire_tray_extras(&tray) {
+                        log::warn!("Linux tray secondary-activate wiring failed: {}", e);
+                    }
                 }
             }
             state.current_line_count = new_count;
