@@ -117,7 +117,7 @@ export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day
   const activeBucket = active == null ? null : timeline.buckets[active]
   // The pinned bucket wins the tab stop over a stale focus position.
   const tabStop = hoverIndex ?? pinnedIndex ?? focusIndex ?? last
-  const empty = timeline.providers.length === 0
+  const empty = !timeline.providers.some((provider) => provider.tokens > 0 || (provider.costUsd ?? 0) > 0)
 
   const changeRange = (next: TokenTimelineRange) => {
     setRange(next)

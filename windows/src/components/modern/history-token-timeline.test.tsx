@@ -227,3 +227,8 @@ it("floors share bar slivers and renormalizes shares to sum to one", () => {
   expect(shares[1]).toBeGreaterThan(0.019)
   expect(shares[1]).toBeLessThan(0.02)
 })
+
+it("says there is no data when every recorded day is zero", () => {
+  render(<HistoryTokenTimeline rows={[row("codex", "2026-12-11", 0, { costUsd: 0 })]} day={day} />)
+  expect(screen.getByText("No usage data for this period")).toBeInTheDocument()
+})
