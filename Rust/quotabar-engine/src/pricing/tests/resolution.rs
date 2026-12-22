@@ -586,3 +586,32 @@ fn unknown_model_cost_is_nil() {
     let pricing = make_pricing(None, none(), none(), none());
     assert!(est(&pricing, "mystery", &input_tokens(100)).is_none());
 }
+
+#[test]
+fn new_model_prices_from_open_router_under_its_own_spelling() {
+    // Anthropic logs dashes, OpenRouter lists dots. No other catalogue knows the model yet.
+    let (seen, hook) = recorder();
+    let routes = cat([
+        ("anthropic/claude-next-7.8", rates(4.0, 20.0)),
+        ("claude-next-7.8", rates(4.0, 20.0)),
+        ("claude-next-7", rates(9.0, 90.0)),
+    ]);
+    let pricing = ModelPricing::new(PricingSupplement::default(), none(), none(), routes, hook);
+    for name in [
+        "claude-next-7-8",
+        "claude-next-7-8-20261221",
+        "anthropic/claude-next-7-8",
+    ] {
+        assert_eq!(input_of(&pricing, name), Some(4.0), "{name}");
+        assert!(pricing.has_exact_open_router_rate(name), "{name}");
+    }
+    assert_eq!(input_of(&pricing, "claude-next-7-9"), None);
+    assert_eq!(*seen.lock().unwrap(), ["claude-next-7-9"]);
+}
+
+#[test]
+fn separator_variants_with_different_rates_are_ambiguous() {
+    let routes = cat([("m-1.2", rates(1.0, 1.0)), ("m.1-2", rates(2.0, 2.0))]);
+    let pricing = make_pricing(None, none(), none(), routes);
+    assert_eq!(input_of(&pricing, "m-1-2"), None);
+}

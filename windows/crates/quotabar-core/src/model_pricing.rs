@@ -262,6 +262,10 @@ impl PricingLookup<'_> {
                 return Some(self.with_supplement_fast_multiplier(name, r));
             }
         }
+        // The same model and version under OpenRouter's own spelling (`claude-opus-5.6`).
+        if let Some(r) = self.open_router_spelling_variant(name) {
+            return Some(self.with_supplement_fast_multiplier(name, r));
+        }
         if let Some(r) = self.fast_variant(name) {
             return Some(r);
         }
@@ -273,6 +277,10 @@ impl PricingLookup<'_> {
             }
         }
         self.secondary.get(name).map(|r| self.with_supplement_fast_multiplier(name, r))
+    }
+
+    fn open_router_spelling_variant(&self, name: &str) -> Option<&ModelRates> {
+        spelling_variant(self.open_router, name)
     }
 
     fn with_supplement_fast_multiplier(&self, name: &str, rates: &ModelRates) -> ModelRates {
@@ -316,6 +324,7 @@ impl PricingLookup<'_> {
             .get(base)
             .map(|r| (base.to_string(), r.clone()))
             .or_else(|| self.dated_primary_entry(base))
+            .or_else(|| self.open_router_spelling_variant(base).map(|r| (base.to_string(), r.clone())))
             .or_else(|| self.secondary.get(base).map(|r| (base.to_string(), r.clone())))
     }
 
@@ -391,6 +400,25 @@ impl PricingSupplement {
         }
         None
     }
+}
+
+/// The catalogue's route for the same model and version, ignoring separators and a release date.
+/// Ids that collapse onto one spelling with different rates match nothing.
+fn spelling_variant<'a>(catalog: &'a HashMap<String, ModelRates>, name: &str) -> Option<&'a ModelRates> {
+    let find = |name: &str| {
+        let wanted = normalized_key(name);
+        let mut matches = catalog
+            .iter()
+            .filter(|(key, _)| key.len() == wanted.len() && normalized_key(key) == wanted)
+            .map(|(_, rates)| rates);
+        let first = matches.next()?;
+        matches.all(|rates| rates == first).then_some(first)
+    };
+    find(name).or_else(|| {
+        let (base, date) = name.rsplit_once(['-', '@'])?;
+        let dated = !base.is_empty() && date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit());
+        dated.then(|| find(base)).flatten()
+    })
 }
 
 fn load_supplement(json: &str) -> PricingSupplement {

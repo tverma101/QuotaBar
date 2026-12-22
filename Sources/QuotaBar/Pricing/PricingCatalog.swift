@@ -74,6 +74,24 @@ struct PricingCatalog: Sendable, Equatable {
         entries[model].map { (model, $0) }
     }
 
+    /// The entry whose id differs from `model` only in separators (`claude-opus-5-6` against
+    /// OpenRouter's `claude-opus-5.6`). Every version digit must still match. Ids that collapse onto
+    /// one spelling with different rates are ambiguous and match nothing.
+    func findSeparatorVariant(_ model: String) -> (key: String, rates: ModelRates)? {
+        let wanted = Self.normalizedKey(model)
+        let length = wanted.utf8.count
+        var best: (key: String, rates: ModelRates)?
+        for (key, rates) in entries where key.utf8.count == length && Self.normalizedKey(key) == wanted {
+            if let current = best {
+                guard current.rates == rates else { return nil }
+                if key < current.key { best = (key, rates) }
+            } else {
+                best = (key, rates)
+            }
+        }
+        return best
+    }
+
     /// Fuzzy lookup over every entry; prefers the longest matching key (then the lexicographically
     /// smallest for determinism). Only called after exact lookups miss.
     func findFuzzy(_ model: String) -> (key: String, rates: ModelRates)? {

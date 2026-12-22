@@ -7,7 +7,7 @@ How QuotaBar turns token counts into estimated dollars across providers. OpenRou
 Prices are layered from four sources; when the same model appears in more than one, the earlier source wins:
 
 1. **Pricing supplement** — a bundled JSON file with aliases for provider log and CSV names, verified price overrides, and rates for gaps in public catalogues. QuotaBar also checks the public supplement hosted by OpenUsage upstream.
-2. **OpenRouter** — the live `/api/v1/models` catalogue supplies automatically discovered model IDs and published prompt/completion rates. Exact route IDs and unambiguous bare model IDs can match; OpenRouter entries are never fuzzy-matched.
+2. **OpenRouter** — the live `/api/v1/models` catalogue supplies automatically discovered model IDs and published prompt/completion rates. Exact route IDs and unambiguous bare model IDs can match, including the same model and version written with different separators; OpenRouter entries are never fuzzy-matched.
 3. **LiteLLM** — the community-maintained `model_prices_and_context_window.json`, used as a fallback for models OpenRouter does not list.
 4. **models.dev** — a final exact-ID gap-filler for models the earlier sources miss.
 
@@ -15,13 +15,14 @@ The app ships the supplement and LiteLLM and models.dev snapshots for offline us
 
 On Windows, the desktop app refreshes the same four sources on a single background worker and keeps each last usable catalog in its app data directory. The supplement, LiteLLM, and models.dev use ETag revalidation. Bundled prices are available offline, and models.dev IDs with conflicting prices remain unpriced by that source.
 
-During scheduled broad accounting passes, the long-lived app checks whether catalogue revalidation is due. Engine folds use the on-disk catalogues immediately; a later eligible fold picks up any saved refresh.
+During scheduled broad accounting passes, and when a local history change triggers a refresh, the long-lived app checks whether catalogue revalidation is due. Engine folds use the on-disk catalogues immediately; a later eligible fold picks up any saved refresh.
 
 A model without a curated price or an exact OpenRouter rate queues a public catalogue revalidation,
 even when LiteLLM or models.dev currently supplies a fallback estimate. Repeated names are combined,
 with at most one discovery fetch every five minutes. After three completed checks without an exact
 priced OpenRouter route, that name stops triggering discovery; normal hourly catalogue refreshes
-continue to find later releases. Unrelated catalogue rebuilds do not reset the miss cap. Failed
+continue to find later releases. Unrelated catalogue rebuilds do not reset the miss cap, and the cap
+and five-minute limit carry over between the short-lived processes that read usage history. Failed
 requests retain the existing 30-minute source backoff. Model names stay on the device: discovery only
 fetches the public catalogue. The next usage refresh picks up a newly available exact rate, and
 unchanged catalogue contents keep the same accounting cache identity. Ambiguous routes and models
@@ -35,7 +36,7 @@ LiteLLM and models.dev cache files also carry a retrieval timestamp. For models 
 
 ## How a model name resolves
 
-Log and CSV model names rarely match a catalog key exactly. Supplement alias rules first rewrite known provider slugs. QuotaBar then checks curated supplement rates, OpenRouter exact route IDs and unique bare model IDs, LiteLLM exact rates, fast-variant rules, LiteLLM fuzzy matches (provider prefixes, dated suffixes, and separator differences), and finally exact models.dev IDs. OpenRouter prices are never fuzzy-matched, which avoids choosing between similarly named routes. If a fallback supplies a rate but OpenRouter has no exact priced route, the model name is queued locally for catalog revalidation; a later exact OpenRouter rate wins automatically. Fast variants use an exact fast rate, or an exact base rate (including the newest matching date-suffixed LiteLLM entry) with a known model-specific multiplier; a fuzzy sibling never supplies the base rate.
+Log and CSV model names rarely match a catalog key exactly. Supplement alias rules first rewrite known provider slugs. QuotaBar then checks curated supplement rates, OpenRouter exact route IDs and unique bare model IDs, LiteLLM exact rates, the OpenRouter route that differs only in separators or a release date, fast-variant rules, LiteLLM fuzzy matches (provider prefixes, dated suffixes, and separator differences), and finally exact models.dev IDs. Claude logs write `claude-opus-5-6` while OpenRouter lists `claude-opus-5.6`; matching those two spellings prices a new Claude model as soon as OpenRouter publishes it. Two routes that share a spelling but have different rates match nothing. OpenRouter prices are never fuzzy-matched, which avoids choosing between similarly named routes. If a fallback supplies a rate but OpenRouter has no exact priced route, the model name is queued locally for catalog revalidation; a later exact OpenRouter rate wins automatically. Fast variants use an exact fast rate, or an exact base rate (including the newest matching date-suffixed LiteLLM entry) with a known model-specific multiplier; a fuzzy sibling never supplies the base rate.
 
 Codename (stealth) models get one extra exact retry: log slugs spelled with spaces or underscores are normalized to hyphens before the exact lookups are retried (`space bunny` → `space-bunny`), so the moment a public catalogue lists the codename — OpenRouter's stealth listings carry the model's real rates — discovery prices it. There is no manual mapping step: resolution, pricing, and the backfill of older days all happen automatically on later refreshes.
 
