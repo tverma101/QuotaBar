@@ -49,6 +49,8 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 const GLOBAL_SHORTCUT_STORE_KEY: &str = "globalShortcut";
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 const START_HIDDEN_STORE_KEY: &str = "startHidden";
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+const LAUNCH_HIDDEN_ONCE_STORE_KEY: &str = "launchHiddenOnce";
 
 /// Only an explicit `true` hides the window. A missing or non-boolean value keeps
 /// the historical Windows/Linux behavior of showing the main window on launch.
@@ -75,6 +77,29 @@ fn load_start_hidden(app: &tauri::AppHandle) -> bool {
             false
         }
     }
+}
+
+/// An automatic update stores the version it installs. Only the first launch of that version stays
+/// hidden, so a failed install never hides the window from someone opening the app.
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
+fn launched_by_automatic_update(stored: Option<&serde_json::Value>, current: &str) -> bool {
+    stored.and_then(serde_json::Value::as_str) == Some(current)
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+fn take_launched_by_automatic_update(app: &tauri::AppHandle) -> bool {
+    use tauri_plugin_store::StoreExt;
+
+    let Ok(store) = app.store("settings.json") else { return false };
+    let stored = store.get(LAUNCH_HIDDEN_ONCE_STORE_KEY);
+    if stored.is_none() {
+        return false;
+    }
+    store.delete(LAUNCH_HIDDEN_ONCE_STORE_KEY);
+    if let Err(error) = store.save() {
+        log::warn!("launchHiddenOnce could not be cleared: {error}");
+    }
+    launched_by_automatic_update(stored.as_ref(), &app.package_info().version.to_string())
 }
 const MAX_CONCURRENT_PROBES: usize = 4;
 
@@ -1599,7 +1624,12 @@ pub fn run() {
                 panel::init(app.handle())?;
                 #[cfg(target_os = "windows")]
                 apply_stored_screen_share_protection(app.handle());
-                if !from_cli && should_show_main_window_on_launch(load_start_hidden(app.handle())) {
+                let after_automatic_update = take_launched_by_automatic_update(app.handle());
+                if after_automatic_update {
+                    log::info!("an automatic update restarted QuotaBar; leaving the main window in the tray");
+                } else if !from_cli
+                    && should_show_main_window_on_launch(load_start_hidden(app.handle()))
+                {
                     panel::show_panel(app.handle());
                 } else {
                     log::info!("startHidden is set; leaving the main window in the tray");
@@ -1815,6 +1845,14 @@ mod tests {
         assert_eq!(account.credential.access_token.as_deref(), Some("work-token"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_the_installed_automatic_update_launches_hidden() {
+        let stored = serde_json::Value::String("1.2.0".to_string());
+        assert!(super::launched_by_automatic_update(Some(&stored), "1.2.0"));
+        assert!(!super::launched_by_automatic_update(Some(&stored), "1.1.0"));
+        assert!(!super::launched_by_automatic_update(None, "1.2.0"));
     }
 
     #[test]
