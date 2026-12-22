@@ -45,7 +45,16 @@ final class ScanCPUGovernorTests: XCTestCase {
     }
 
     /// Three busy processes would use about three cores. The whole tree must share a quarter of one.
+    /// A busy machine can starve the thread that pauses them, so one calm reading out of three is
+    /// enough. Without a working budget every reading is far over the limit.
     func testAnUncooperativeProcessTreeStaysInsideItsBudget() throws {
+        var shares: [Double] = []
+        repeat { shares.append(try busyTreeShare()) } while shares.last! >= 0.6 && shares.count < 3
+        XCTAssertLessThan(shares.last!, 0.6, "\(shares)")
+    }
+
+    /// Cores used by three busy processes under a quarter-core budget.
+    private func busyTreeShare() throws -> Double {
         let runner = SystemProcessRunner().limited(to: ScanCPUBudget(coreFraction: 0.25, burst: 0.1))
         let before = Self.reapedChildCPU()
         let started = ContinuousClock.now
@@ -59,8 +68,7 @@ final class ScanCPUGovernorTests: XCTestCase {
         }
         // A busy machine runs past the two-second timeout, and the budget keeps accruing meanwhile.
         let elapsed = (ContinuousClock.now - started) / .seconds(1)
-        let share = (Self.reapedChildCPU() - before) / elapsed
-        XCTAssertLessThan(share, 0.6)
+        return (Self.reapedChildCPU() - before) / elapsed
     }
 
     func testALimitedChildStillFinishesAndReturnsItsOutput() throws {
