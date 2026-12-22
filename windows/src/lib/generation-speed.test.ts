@@ -1,0 +1,71 @@
+import { describe, expect, it } from "vitest"
+import {
+  analyzeSpeed, formatReading, shownModel, speedScanWindow, speedSourceFor, type SpeedReading,
+} from "@/lib/generation-speed"
+
+const NOW = new Date(2026, 6, 15, 15, 0)
+const at = (daysAgo: number, hour = 12) => new Date(2026, 6, 15 - daysAgo, hour).getTime()
+const reading = (points: SpeedReading["points"], pointModels: string[], extra: Partial<SpeedReading> = {}): SpeedReading =>
+  ({ issue: null, points, pointModels, ...extra })
+
+describe("analyzeSpeed", () => {
+  it("measures each model on its own, most used first with unnamed replies last", () => {
+    const result = analyzeSpeed(reading([
+      [at(0), 1000, 100, 0], [at(0), 1000, 100, 0], [at(0), 1000, 100, 0], [at(0), 1000, 100, 0],
+      [at(0), 1000, 40, 1], [at(0), 1000, 50, 1], [at(0), 1000, 900, 1],
+      [at(0), 4000, 80, 2], [at(0), 2000, 40, 2],
+    ], ["", "openrouter/fast", "\tasked"]), "Today", NOW)
+    expect(result.samples).toBe(9)
+    expect(result.models.map((m) => [m.name, m.requested, m.samples])).toEqual([
+      ["fast", false, 3], ["asked", true, 2], ["Unattributed", false, 4],
+    ])
+    // Three replies use the median, so one odd reply can't lead; two use the average.
+    expect(result.models[0]!.speed).toBe(50)
+    expect(result.models[1]).toMatchObject({ speed: 20, responseTime: 3 })
+  })
+
+  it("keeps each period to its own calendar days", () => {
+    const source = reading([[at(0), 1000, 10, 0], [at(6, 0), 1000, 10, 0], [at(7, 23), 1000, 10, 0], [at(29, 0), 1000, 10, 0]], ["m"])
+    expect(analyzeSpeed(source, "Today", NOW).samples).toBe(1)
+    expect(analyzeSpeed(source, "7 Days", NOW).samples).toBe(2)
+    expect(analyzeSpeed(source, "30 Days", NOW).samples).toBe(4)
+    expect(speedScanWindow(NOW).historyMs).toBe(at(29, 0))
+  })
+
+  it("compares only today, and only with enough replies yesterday", () => {
+    const day = (daysAgo: number, tokens: number, count: number, model = 0) =>
+      Array.from({ length: count }, (): [number, number, number, number] => [at(daysAgo), 1000, tokens, model])
+    const source = reading([...day(0, 120, 1), ...day(1, 100, 3), ...day(0, 5, 1, 1), ...day(1, 5, 2, 1)], ["a", "b"])
+    const today = analyzeSpeed(source, "Today", NOW).models
+    expect(today.find((m) => m.id === "a")!.change).toBeCloseTo(0.2)
+    expect(today.find((m) => m.id === "b")!.change).toBeNull()
+    expect(analyzeSpeed(source, "7 Days", NOW).models[0]!.change).toBeNull()
+  })
+
+  it("uses the week's streaming estimate when today has none", () => {
+    const week = { tokensPerSecond: 80, startSeconds: 2, calls: 50 }
+    const today = { tokensPerSecond: 90, startSeconds: 1, calls: 20 }
+    const run = (value: typeof today | null, period: "Today" | "7 Days") =>
+      analyzeSpeed(reading([], [], { streaming: { today: value, yesterday: null, week } }), period, NOW)
+    expect(run(today, "Today")).toMatchObject({ streaming: today, streamingSpansWeek: false })
+    expect(run(null, "Today")).toMatchObject({ streaming: week, streamingSpansWeek: true })
+    expect(run(today, "7 Days")).toMatchObject({ streaming: week, streamingSpansWeek: true })
+  })
+
+  it("falls back to the most used model when the picked one has no replies", () => {
+    const { models } = analyzeSpeed(reading([[at(0), 1000, 1, 0], [at(0), 1000, 1, 0], [at(0), 1000, 1, 1]], ["a", "b"]), "Today", NOW)
+    expect(shownModel(models, "b")!.id).toBe("b")
+    expect(shownModel(models, "gone")!.id).toBe("a")
+    expect(shownModel([], "a")).toBeNull()
+  })
+})
+
+it("formats speeds and reply times", () => {
+  expect([0.05, 42.34, 134.4].map((v) => formatReading(v, "speed"))).toEqual(["<0.1", "42.3", "134"])
+  expect([4.26, 75].map((v) => formatReading(v, "responseTime"))).toEqual(["4.3s", "1m 15s"])
+  expect(formatReading(null, "speed")).toBe("—")
+})
+
+it("maps provider cards to the tool that records their timing", () => {
+  expect(["antigravity-ide", "zai", "opencode-go", "cursor"].map(speedSourceFor)).toEqual(["antigravity", "zcode", "opencode", null])
+})

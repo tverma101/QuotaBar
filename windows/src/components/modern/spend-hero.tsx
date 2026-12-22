@@ -1,13 +1,12 @@
 import { useState, type ReactNode } from "react"
-import { ArrowUpDown, ChevronDown, ChevronRight } from "lucide-react"
+import { ChevronDown, ChevronRight } from "lucide-react"
+import { FocusFigures } from "@/components/modern/focus-figures"
 import { ShareBar } from "@/components/modern/share-bar"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { formatSpendAmount, type SpendAmount, type SpendRow } from "@/lib/spend-rows"
-import { otherMetric, type TotalSpendMetric } from "@/lib/total-spend"
-import { cn } from "@/lib/utils"
+import { TOTAL_SPEND_METRIC_TITLE, otherMetric, type TotalSpendMetric } from "@/lib/total-spend"
 
 const UNIT: Record<TotalSpendMetric, string> = { cost: "API cost", tokens: "tokens" }
-const TITLE: Record<TotalSpendMetric, string> = { cost: "API Cost", tokens: "Tokens" }
 
 /**
  * Tokens and API cost together, with one in focus: the two figures (click to swap), the caller's
@@ -40,19 +39,16 @@ export function SpendHero({
       <Tooltip>
         <TooltipTrigger
           render={(props) => (
-            <button
+            <FocusFigures
               {...props}
-              type="button"
-              aria-label={`${label}. Swap Focus to ${TITLE[companion]}`}
-              className="flex w-full items-end justify-between gap-2 rounded-[6px] text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              onClick={onSwap}
-            >
-              <span className="min-w-0">
-                <Figure amount={totals[focus]} metric={focus} focused compact={compact} />
-                <Figure amount={totals[companion]} metric={companion} compact={compact} />
-              </span>
-              <ArrowUpDown className="mb-[3px] size-3.5 shrink-0 text-muted-foreground" strokeWidth={2} aria-hidden />
-            </button>
+              figures={[
+                { main: formatSpendAmount(totals[focus], focus), unit: UNIT[focus] },
+                { main: formatSpendAmount(totals[companion], companion), unit: UNIT[companion] },
+              ]}
+              label={`${label}. Swap Focus to ${TOTAL_SPEND_METRIC_TITLE[companion]}`}
+              compact={compact}
+              onSwap={onSwap}
+            />
           )}
         />
         <TooltipContent side="top" className="max-w-[240px] text-xs">
@@ -67,35 +63,6 @@ export function SpendHero({
         ))}
       </ul>
     </div>
-  )
-}
-
-function Figure({
-  amount,
-  metric,
-  focused,
-  compact,
-}: {
-  amount: SpendAmount
-  metric: TotalSpendMetric
-  focused?: boolean
-  compact?: boolean
-}) {
-  return (
-    <span
-      data-figure={focused ? "focused" : "companion"}
-      className={cn("flex items-baseline gap-1.5 truncate leading-tight", !focused && "text-muted-foreground")}
-    >
-      <span
-        className={cn(
-          "tabular-nums",
-          focused ? cn("font-light tracking-[-0.03em]", compact ? "text-[28px]" : "text-[34px]") : "text-[16px]",
-        )}
-      >
-        {formatSpendAmount(amount, metric)}
-      </span>
-      <span className={cn("text-muted-foreground", focused ? "text-[13px]" : "text-[12px]")}>{UNIT[metric]}</span>
-    </span>
   )
 }
 
