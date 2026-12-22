@@ -1625,13 +1625,14 @@ pub fn run() {
                 #[cfg(target_os = "windows")]
                 apply_stored_screen_share_protection(app.handle());
                 let after_automatic_update = take_launched_by_automatic_update(app.handle());
-                if !from_cli
-                    && !after_automatic_update
+                if after_automatic_update {
+                    log::info!("an automatic update restarted QuotaBar; leaving the main window in the tray");
+                } else if !from_cli
                     && should_show_main_window_on_launch(load_start_hidden(app.handle()))
                 {
                     panel::show_panel(app.handle());
                 } else {
-                    log::info!("startHidden is set or an automatic update restarted the app; leaving the main window in the tray");
+                    log::info!("startHidden is set; leaving the main window in the tray");
                 }
             }
 
