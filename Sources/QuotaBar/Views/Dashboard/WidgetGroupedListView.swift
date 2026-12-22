@@ -601,9 +601,11 @@ struct ProviderSectionView: View {
     /// star, then a divider before the two provider-/app-level actions.
     @ViewBuilder
     private func rowMenu(_ descriptor: WidgetDescriptor, providerID: String) -> some View {
-        Button("Hide") {
+        let hideDenial = layout.metricHideDenial(descriptor.id)
+        Button(hideDenial == nil ? "Hide" : "Keep an Always Visible metric") {
             layout.setMetricEnabled(descriptor.id, false)
         }
+        .disabled(hideDenial != nil)
         if descriptor.pinnable {
             // The strip only renders enabled providers, so say up front that a star on a
             // turned-off provider takes effect when it is turned back on.

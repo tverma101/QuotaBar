@@ -157,6 +157,12 @@ struct CustomizeProviderDetailView: View {
         VStack(alignment: .leading, spacing: density.sectionSpacing) {
             metricSection("Always Visible", metrics: group.alwaysShownMetrics, providerID: group.provider.id)
             metricSection("On Demand", metrics: group.expandedMetrics, providerID: group.provider.id)
+            if group.expandedMetrics.contains(where: { layout.isMetricEnabled($0.id) }) {
+                Text("Keep at least one enabled metric Always Visible.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .groupHeaderInset()
+            }
         }
     }
 

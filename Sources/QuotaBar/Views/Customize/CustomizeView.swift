@@ -17,6 +17,12 @@ struct CustomizeView: View {
 
     @State private var frameStore = ReorderFrameStore()
     @State private var scrollPosition = ScrollPosition(edge: .top)
+    @State private var providerListOffset: CGFloat = 0
+    @State private var lastRouteWasProviderList = true
+
+    private var showsProviderList: Bool {
+        !layout.isProviderReorderMode && layout.customizeProviderID == nil
+    }
 
     var body: some View {
         PopoverScrollView {
@@ -27,6 +33,11 @@ struct CustomizeView: View {
                 .reorderContent(in: reorderSpaceName, frameStore: frameStore)
         }
         .scrollPosition($scrollPosition)
+        .onScrollGeometryChange(for: CGFloat.self) { geometry in
+            max(0, geometry.contentOffset.y + geometry.contentInsets.top)
+        } action: { _, offset in
+            if showsProviderList && lastRouteWasProviderList { providerListOffset = offset }
+        }
         .onChange(of: layout.customizeProviderID) { _, _ in resetForNavigation() }
         .onChange(of: layout.isProviderReorderMode) { _, _ in resetForNavigation() }
         // The transient star/denial pill floats above the Customize content — the same capsule style
@@ -43,7 +54,12 @@ struct CustomizeView: View {
     }
 
     private func resetForNavigation() {
-        scrollPosition.scrollTo(edge: .top)
+        if showsProviderList {
+            if !lastRouteWasProviderList { scrollPosition.scrollTo(y: providerListOffset) }
+        } else {
+            scrollPosition.scrollTo(edge: .top)
+        }
+        lastRouteWasProviderList = showsProviderList
         reorderLift = nil
         layout.clearCustomizationNotice()
     }
