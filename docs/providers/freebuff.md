@@ -59,8 +59,22 @@ database has no match, QuotaBar searches it again only after it changes.
 
 ## Windows
 
-The Windows Freebuff provider has its own plugin and settings. Active Sessions counts
-occupied sessions and shows their expirations in UTC. Unused Desktop purchases are excluded.
+QuotaBar for Windows and Linux shows measured tokens for Today, Yesterday, and Last 30 Days. It
+does not show Freebuff limits, hours, or sessions.
+
+You do not need to sign in. QuotaBar reads Freebuff Desktop's history on this PC from
+`~/.config/freebuff-desktop` and, on Windows, `%APPDATA%\freebuff-desktop`. Nothing is sent anywhere.
+
+If you are also signed in to the Freebuff CLI, a full refresh adds runs that happened in a cloud box.
+An expired CLI login is skipped, and the tokens from this PC stay visible.
+
+| Card says | What to do |
+|---|---|
+| No Freebuff usage on this PC yet | Use Freebuff Desktop, then refresh. |
+| Freebuff's history on this PC could not be read | Refresh again. If it stays, attach the QuotaBar log to an issue. |
+| Usage history is incomplete | Some runs have no final token count yet, so the totals may be low. |
+
+Tokens used only in the Freebuff CLI are not saved on the PC in a form QuotaBar can count.
 
 ## Headless Check
 
