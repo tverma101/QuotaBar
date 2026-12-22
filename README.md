@@ -58,7 +58,7 @@ On Windows, follow the [Windows build and setup guide](windows/README.md).
 - **[Copilot](docs/providers/copilot.md)** — AI credits, extra usage, organization billing, chat and completions
 - **[Grok Build](docs/providers/cursor.md)** — credits, total usage, Grok Bot, model breakdowns, requests, on-demand, per-day spend
 - **[Devin](docs/providers/devin.md)** — weekly and daily quota, extra usage balance
-- **[Factory Droid](docs/providers/factory.md)** — subscription limits on macOS
+- **[Factory Droid](docs/providers/factory.md)** — subscription limits
 - **[Freebuff](docs/providers/freebuff.md)** — Daily Hours, Hours Balance, active sessions, and measured token and spend history
 - **[Grok](docs/providers/grok.md)** — weekly shared pool, pay-as-you-go, local daily spend
 - **[Hermes](docs/providers/hermes.md)** — session and weekly quota, local daily spend
