@@ -1276,7 +1276,9 @@ fn kimi_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     let mut seen = HashSet::new();
     // The CLI's own override moves its sessions; history from the default folders still counts.
-    for p in parse_env_dir_list("KIMI_CODE_HOME").unwrap_or_default() {
+    let configured = std::env::var("KIMI_CODE_HOME").unwrap_or_default();
+    if !configured.trim().is_empty() {
+        let p = expand_tilde(configured.trim());
         if p.is_dir() && seen.insert(p.clone()) {
             dirs.push(p);
         }
