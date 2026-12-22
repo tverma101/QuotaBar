@@ -59,6 +59,7 @@ if [[ ${1:-} == --build ]]; then
 
     printf '\n==> Headless panel opens every screen\n'
     panel_dir="$(mktemp -d)"
+    trap 'rm -rf "$panel_dir"' EXIT
     "$bin_dir/quotabar-cli" headless-panel --out "$panel_dir" \
         open usage shot usage open history shot history open speed shot speed \
         open customize shot customize open settings shot settings

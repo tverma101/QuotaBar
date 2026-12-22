@@ -175,6 +175,33 @@ final class HeadlessPanelTests: XCTestCase {
         XCTAssertNil(onDisk?.object(forKey: "quotabar.test.name"))
     }
 
+    func testAHeadlessRunNeverAllowsAKeychainDialog() throws {
+        let marker = "QUOTABAR_HEADLESS_PANEL_SANDBOXED"
+        let requests = Requests()
+        let interaction = KeychainUserInteraction(
+            getAllowed: { (errSecSuccess, false) },
+            setAllowed: { requests.values.append($0); return errSecSuccess }
+        )
+        _ = interaction.perform(allowInteraction: true) { errSecSuccess }
+        XCTAssertEqual(requests.values, [true, false])
+
+        setenv(marker, "1", 1)
+        defer { unsetenv(marker) }
+        requests.values = []
+        _ = interaction.perform(allowInteraction: true) { errSecSuccess }
+        XCTAssertEqual(requests.values, [false, false])
+        XCTAssertTrue(try KeychainAuthenticationContextLease(interactionAllowed: true).context.interactionNotAllowed)
+    }
+
+    private final class Requests: @unchecked Sendable { var values: [Bool] = [] }
+
+    func testOutputCannotContainTheHomeFolder() {
+        let home = NSHomeDirectory()
+        XCTAssertTrue(HeadlessPanelSandbox.contains(home, home))
+        XCTAssertTrue(HeadlessPanelSandbox.contains("/", home))
+        XCTAssertFalse(HeadlessPanelSandbox.contains(NSTemporaryDirectory(), home))
+    }
+
     func testSandboxAllowsOnlyItsOwnFolder() throws {
         let root = try temporaryFolder()
         let allowed = root.appendingPathComponent("allowed"), outside = root.appendingPathComponent("outside")

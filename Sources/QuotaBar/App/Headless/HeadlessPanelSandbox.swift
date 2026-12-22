@@ -12,6 +12,10 @@ enum HeadlessPanelSandbox {
         var errorDescription: String? { "The headless panel only runs sandboxed. \(reason)" }
     }
 
+    /// True in a process this sandbox restarted. Keychain dialogs come from a system process the sandbox
+    /// can't stop, so `KeychainUserInteraction` checks this before letting a read ask.
+    static var isActive: Bool { getenv(marker) != nil }
+
     static func profile(writable folders: [String]) -> String {
         let paths = folders.map { "(subpath \(quoted($0)))" }.joined(separator: " ")
         return """
@@ -37,6 +41,9 @@ enum HeadlessPanelSandbox {
             return
         }
         try FileManager.default.createDirectory(atPath: output, withIntermediateDirectories: true)
+        guard !contains(output, NSHomeDirectory()) else {
+            throw Unavailable(reason: "Choose a folder inside your home folder, or elsewhere, with --out.")
+        }
         guard let executable = Bundle.main.executablePath else { throw Unavailable(reason: "Its own path is unknown.") }
         setenv(marker, "1", 1)
         let arguments = [tool, "-p", profile(writable: [resolved(output), resolved(NSTemporaryDirectory())]), executable]
@@ -54,6 +61,12 @@ enum HeadlessPanelSandbox {
         close(descriptor)
         unlink(probe)
         throw Unavailable(reason: "The sandbox did not take effect.")
+    }
+
+    /// Whether `folder` is `other` or one of its parents, which would leave all of it writable.
+    static func contains(_ folder: String, _ other: String) -> Bool {
+        let parent = resolved(folder), child = resolved(other)
+        return parent == "/" || child == parent || child.hasPrefix(parent + "/")
     }
 
     /// Rules match real paths, and `/tmp` and `/var` are links.
