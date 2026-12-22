@@ -40,18 +40,6 @@ enum HistoryTimelineRange: String, CaseIterable {
     }
 }
 
-/// What the History card totals: the dashboard card's metric menu, minus the dashboard-only
-/// Cost/MTok and Token Speed entries. Listed in the dashboard menu's order.
-enum HistoryTimelineMetric: String, CaseIterable, Identifiable {
-    case cost
-    case tokens
-
-    var id: String { rawValue }
-
-    var spendMetric: TotalSpendMetric { self == .cost ? .cost : .tokens }
-    var title: String { spendMetric.title }
-}
-
 struct HistoryTokenTimeline {
     struct Bucket: Identifiable {
         let date: Date
@@ -90,7 +78,7 @@ struct HistoryTokenTimeline {
         var hasIncompleteCost: Bool { !incompleteCostProviders.isEmpty }
         var hasEstimatedCost: Bool { !estimatedCostProviders.isEmpty }
 
-        func amount(of providerID: String, metric: HistoryTimelineMetric) -> Double {
+        func amount(of providerID: String, metric: TotalSpendMetric) -> Double {
             switch metric {
             case .tokens: Double(tokensByProvider[providerID, default: 0])
             case .cost: costByProvider[providerID, default: 0]
@@ -223,11 +211,17 @@ struct HistoryTokenTimeline {
         return date.formatted(style)
     }
 
+    /// Both metrics for one bucket — or, with `nil`, for the whole span — as the dashboard card shows them.
+    func pair(for bucket: Bucket? = nil, focusing metric: TotalSpendMetric) -> TotalSpendPair {
+        TotalSpendPair(focused: projection(for: bucket, metric: metric),
+                       companion: projection(for: bucket, metric: metric.other))
+    }
+
     /// The dashboard card's projection for one bucket — or, with `nil`, for the whole span. Slices
     /// are ranked by the shown amounts (largest first, name as the tiebreak, like
     /// `TotalSpend.projection`). Tokens count a span's saturated days as a lower bound; Cost shows
     /// each known subtotal and marks it a lower bound when any of its days is incomplete.
-    func projection(for bucket: Bucket? = nil, metric: HistoryTimelineMetric = .tokens) -> TotalSpendProjection {
+    func projection(for bucket: Bucket? = nil, metric: TotalSpendMetric = .tokens) -> TotalSpendProjection {
         let span = bucket.flatMap { candidate in buckets.first { $0.id == candidate.id } } ?? total
         let contributions: [(series: HistoryTokenSeries, amount: Double, lowerBound: Bool, estimated: Bool)]
         contributions = providers.compactMap { series in
@@ -260,7 +254,7 @@ struct HistoryTokenTimeline {
             lowerBound = incompleteCost
         }
         return TotalSpendProjection(
-            metric: metric.spendMetric,
+            metric: metric,
             slices: ranked.map { contribution in
                 TotalSpendProjectedSlice(
                     provider: Provider(id: contribution.series.id, displayName: contribution.series.name,

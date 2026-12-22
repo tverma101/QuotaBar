@@ -171,8 +171,8 @@ session always trails the actual consumption — and keeps rising until the sess
 detects those sessions (`ended_at` not yet set) and marks the affected day's dollars and token count
 as imputed — a live session is never presented as a settled total. Once the session ends, the ledger finalizes and the numbers
 converge on the next refresh. The card's official account meters are unaffected and stay current.
-Usage History totals and model rows also show Partial for those days, and Total Spend excludes an
-active-session period from Cost/MTok. The local `/v1/usage` response adds `partial: true` while keeping
+Usage History totals and model rows also show Partial for those days, and Total Spend marks its
+amounts as lower bounds. The local `/v1/usage` response adds `partial: true` while keeping
 the current values available.
 If the Hermes database can't be read at all during a refresh (e.g. locked by a busy write), the whole
 fold fails closed: nothing narrower is published as if it were the complete card, the failure is logged

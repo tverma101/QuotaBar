@@ -25,30 +25,32 @@ enum TotalSpendPeriod: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// Which quantity the Total Spend card's ring, center, and legend show. The title menu persists this
-/// choice; the aggregator always collects both dollars and tokens so flipping modes doesn't re-scan.
-/// Raw value `apiSpend` is kept so existing installs don't lose their stored Cost selection.
+/// Which quantity leads the Total Spend card: it sets the large figure, the share bar, and the ranking,
+/// while the other one stays visible beside it. Tapping the figures swaps and persists the choice; the
+/// aggregator always collects both dollars and tokens so swapping doesn't re-scan.
+/// Raw value `apiSpend` is kept so existing installs don't lose their stored Cost selection. A stored
+/// choice this build no longer offers (the retired Cost/MTok) reads as Cost.
 enum TotalSpendMetric: String, CaseIterable, Identifiable, Sendable {
-    /// Menu order is declaration order: Cost → Cost/MTok → Tokens. Cost is the default.
+    /// Cost is the default.
     case cost = "apiSpend"
-    case costPerMtok
     case tokens
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .cost: "Cost"
-        case .costPerMtok: "Cost/MTok"
+        case .cost: "API Cost"
         case .tokens: "Tokens"
         }
     }
+
+    /// The metric a tap on the card's figures brings into focus.
+    var other: TotalSpendMetric { self == .cost ? .tokens : .cost }
 
     /// Empty-state copy when no provider qualifies for this metric in the selected period.
     var emptyMessage: String {
         switch self {
         case .cost: "No cost data for this period"
-        case .costPerMtok: "No cost-per-token data for this period"
         case .tokens: "No token data for this period"
         }
     }
@@ -68,13 +70,6 @@ struct TotalSpendSlice: Identifiable, Equatable {
     let hasIncompleteCost: Bool
 
     var id: String { provider.id }
-
-    /// Dollars per million tokens for this provider alone. `nil` when either side is missing.
-    var costPerMtok: Double? {
-        guard hasDollarAmount, tokenCount > 0 else { return nil }
-        let rate = (amountUSD / tokenCount) * 1_000_000
-        return rate.isFinite ? rate : nil
-    }
 }
 
 /// One provider's ready-to-draw contribution under a chosen metric: the amount that sizes the ring
@@ -133,7 +128,7 @@ struct TotalSpend: Equatable {
     /// Raw storage empty — no provider had dollars or tokens for the period.
     var isEmpty: Bool { slices.isEmpty }
 
-    /// Filters, ranks, and computes the center value for the title menu's selected metric.
+    /// Filters, ranks, and computes the center value for one metric.
     func projection(for metric: TotalSpendMetric) -> TotalSpendProjection {
         let included: [(slice: TotalSpendSlice, display: Double)] = slices.compactMap { slice in
             switch metric {
@@ -145,11 +140,6 @@ struct TotalSpend: Equatable {
             case .tokens:
                 guard slice.tokenCount > 0 else { return nil }
                 return (slice, slice.tokenCount)
-            case .costPerMtok:
-                guard !slice.hasIncompleteCost else { return nil }
-                guard !slice.tokenCountSaturated else { return nil }
-                guard let rate = slice.costPerMtok else { return nil }
-                return (slice, rate)
             }
         }
 
@@ -197,26 +187,6 @@ struct TotalSpend: Equatable {
             }
             center = total
             estimated = false
-        case .costPerMtok:
-            var weightedRate = 0.0
-            let largestTokenCount = ranked.map(\.slice.tokenCount).max() ?? 0
-            let normalizedTokenTotal = largestTokenCount > 0
-                ? ranked.reduce(0) { $0 + ($1.slice.tokenCount / largestTokenCount) }
-                : 0
-            if normalizedTokenTotal > 0, normalizedTokenTotal.isFinite {
-                for item in ranked {
-                    guard let rate = item.slice.costPerMtok else { continue }
-                    let weight = (item.slice.tokenCount / largestTokenCount) / normalizedTokenTotal
-                    let next = weightedRate + (rate * weight)
-                    guard next.isFinite else {
-                        aggregateCostOverflowed = true
-                        break
-                    }
-                    weightedRate = next
-                }
-            }
-            center = weightedRate
-            estimated = ranked.contains { $0.slice.estimated }
         }
 
         let hasIncompleteCost: Bool
@@ -224,12 +194,6 @@ struct TotalSpend: Equatable {
         switch metric {
         case .cost:
             hasIncompleteCost = aggregateCostOverflowed || slices.contains(where: \.hasIncompleteCost)
-            hasPartialData = hasIncompleteCost
-        case .costPerMtok:
-            hasIncompleteCost = aggregateCostOverflowed || slices.contains(where: {
-                $0.hasIncompleteCost || $0.tokenCountSaturated
-                    || ($0.hasDollarAmount && $0.tokenCount > 0 && $0.costPerMtok == nil)
-            })
             hasPartialData = hasIncompleteCost
         case .tokens:
             hasIncompleteCost = false
@@ -258,12 +222,17 @@ struct TotalSpend: Equatable {
         var result = projection(for: metric)
         let original = result.slices
         let grouped = Dictionary(grouping: original) { ProviderAccountID.family(of: $0.id) }
-        let rawByFamily = Dictionary(grouping: slices) { ProviderAccountID.family(of: $0.id) }
+        // Group by who used anything at all, not by who has this metric, so a family is one row under
+        // both metrics even when only one of its accounts has a price.
+        let rawByFamily = Dictionary(grouping: slices.filter { $0.hasDollarAmount || $0.tokenCount > 0 }) {
+            ProviderAccountID.family(of: $0.id)
+        }
         var accountsByFamily: [String: [TotalSpendProjectedSlice]] = [:]
         var emitted = Set<String>()
         let familySlices = original.compactMap { slice -> TotalSpendProjectedSlice? in
             let family = ProviderAccountID.family(of: slice.id)
-            guard ProviderAccountID.families.contains(family), let members = grouped[family], members.count > 1
+            guard ProviderAccountID.families.contains(family), let members = grouped[family],
+                  (rawByFamily[family]?.count ?? 0) > 1
             else { return slice }
             guard emitted.insert(family).inserted else { return nil }
             accountsByFamily[family] = members
@@ -282,6 +251,48 @@ struct TotalSpend: Equatable {
         }
         result.accountsByFamily = accountsByFamily
         return result
+    }
+
+    /// Both metrics at once for the dashboard card, with `metric` in focus.
+    func pair(focusing metric: TotalSpendMetric) -> TotalSpendPair {
+        TotalSpendPair(focused: dashboardProjection(for: metric), companion: dashboardProjection(for: metric.other))
+    }
+}
+
+/// The dashboard card's two metrics side by side. The focused one ranks the rows and sizes the bar.
+struct TotalSpendPair: Equatable {
+    let focused: TotalSpendProjection
+    let companion: TotalSpendProjection
+
+    /// One legend row. A side is nil when the provider has nothing for that metric, never zero.
+    struct Row: Identifiable, Equatable {
+        let provider: Provider
+        let focused: TotalSpendProjectedSlice?
+        let companion: TotalSpendProjectedSlice?
+
+        var id: String { provider.id }
+    }
+
+    var isEmpty: Bool { focused.isEmpty && companion.isEmpty }
+
+    /// Focus order, then providers that only have the other metric, so both columns add up to their
+    /// figures.
+    var rows: [Row] { Self.merge(focused.slices, companion.slices) }
+
+    /// A multi-account family's accounts, or nil when the row has nothing to disclose.
+    func accounts(in family: String) -> [Row]? {
+        let rows = Self.merge(focused.accountsByFamily[family] ?? [], companion.accountsByFamily[family] ?? [])
+        return rows.isEmpty ? nil : rows
+    }
+
+    private static func merge(
+        _ focused: [TotalSpendProjectedSlice], _ companion: [TotalSpendProjectedSlice]
+    ) -> [Row] {
+        let focusedIDs = Set(focused.map(\.id))
+        let companionByID = Dictionary(companion.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return focused.map { Row(provider: $0.provider, focused: $0, companion: companionByID[$0.id]) }
+            + companion.filter { !focusedIDs.contains($0.id) }
+                .map { Row(provider: $0.provider, focused: nil, companion: $0) }
     }
 }
 
