@@ -169,8 +169,9 @@ export const DEFAULT_SHOW_TOTAL_SPEND = true;
 export const DEFAULT_TOTAL_SPEND_METRIC = "apiSpend";
 export type TokenSpeedView = { focus: SpeedFocus; period: SpeedPeriod };
 export const DEFAULT_TOKEN_SPEED_VIEW: TokenSpeedView = { focus: "speed", period: "7 Days" };
+/** Modern on Windows and Linux (WebKitGTK reports `X11;`, also under Wayland). */
 export const DEFAULT_UI_LAYOUT: UILayout =
-  typeof navigator !== "undefined" && /Windows NT/i.test(navigator.userAgent)
+  typeof navigator !== "undefined" && /Windows NT|X11;/i.test(navigator.userAgent)
     ? "modern"
     : "classic";
 export const DEFAULT_MODERN_DENSITY: ModernDensity = "regular";
