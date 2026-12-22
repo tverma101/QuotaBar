@@ -59,6 +59,9 @@ struct ProviderSnapshot: Hashable, Sendable, Codable {
     var errorCategory: ErrorCategory?
     /// Active sessions for session countdowns (including linked local chat info when available).
     var activeSessions: [FreebuffActiveSession]?
+    /// nil leaves this portion of quota state untouched in a partial update. An empty array
+    /// records that the provider verified there are no account rows to show.
+    var accountQuotas: [ProviderAccountQuota]? = nil
 
     init(
         providerID: String,
@@ -245,6 +248,12 @@ struct ProviderSnapshot: Hashable, Sendable, Codable {
         }
         if !clearsPriorQuota && (merged.plan == nil || merged.plan?.isEmpty == true) {
             merged.plan = previous.plan
+        }
+        if merged.accountQuotas == nil, !clearsPriorQuota {
+            merged.accountQuotas = previous.accountQuotas
+            if previous.accountQuotas?.isEmpty == false, !incomingHasProgress {
+                merged.quotaRefreshedAt = previous.quotaRefreshedAt ?? previous.refreshedAt
+            }
         }
         if merged.activeSessions == nil {
             merged.activeSessions = clearsPriorQuota ? [] : previous.activeSessions

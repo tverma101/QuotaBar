@@ -114,6 +114,18 @@ final class LoginShellEnvironment: @unchecked Sendable {
         return captured
     }
 
+    /// Arguments for capturing a login + interactive shell environment. Under zsh, `-i` enables
+    /// job control (`MONITOR`) and line editing (`ZLE`) by default; when spawned without a
+    /// foreground TTY that causes zsh (or tcsetpgrp in user rc files) to stop on SIGTTIN/SIGTTOU
+    /// until the 5-second timeout kills it. Disabling `MONITOR` and `ZLE` keeps `.zshenv`,
+    /// `.zprofile`, and `.zshrc` sourcing intact while finishing in ~100ms.
+    static func captureArguments(for shell: String, command: String) -> [String] {
+        if (shell as NSString).lastPathComponent == "zsh" {
+            return ["-o", "NO_MONITOR", "-o", "NO_ZLE", "-ilc", command]
+        }
+        return ["-ilc", command]
+    }
+
     private func capture() -> [String: String] {
         let shell = ProcessInfo.processInfo.environment["SHELL"]?.nilIfEmpty ?? "/bin/zsh"
         // `-i -l -c`: interactive + login so both rc files (.zshrc/.bashrc) and profile files
@@ -123,7 +135,7 @@ final class LoginShellEnvironment: @unchecked Sendable {
         do {
             let result = try runner.run(
                 executable: shell,
-                arguments: ["-ilc", command],
+                arguments: Self.captureArguments(for: shell, command: command),
                 environment: [:],
                 timeout: Self.captureTimeout
             )

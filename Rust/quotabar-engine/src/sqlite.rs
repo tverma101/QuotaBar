@@ -51,8 +51,18 @@ pub fn open_read_only_within(
     path: &Path,
     timeout: Duration,
 ) -> Result<Option<Connection>, SqliteError> {
+    open_read_only_for_scan(path, false, timeout)
+}
+
+/// [`open_read_only_within`] with optional WAL shared-memory retry for multi-statement read-only
+/// transactions (`BEGIN DEFERRED TRANSACTION`) over another app's live WAL database.
+pub(crate) fn open_read_only_for_scan(
+    path: &Path,
+    allow_wal_retry: bool,
+    timeout: Duration,
+) -> Result<Option<Connection>, SqliteError> {
     let timeout = timeout.clamp(Duration::from_millis(100), MAX_QUERY_TIMEOUT);
-    open_for_query(path, false, deadline_in(timeout))
+    open_for_query(path, allow_wal_retry, deadline_in(timeout))
 }
 
 fn open_for_query(

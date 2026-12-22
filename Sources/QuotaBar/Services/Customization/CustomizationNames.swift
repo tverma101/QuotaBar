@@ -1,0 +1,123 @@
+import Foundation
+
+/// Turns what someone typed into the providers and metrics they mean: an exact ID first, then the
+/// names shown on screen. Case, spaces and punctuation don't matter.
+@MainActor
+struct CustomizationNames {
+    typealias Failure = ProviderCustomizationCLI.Failure
+
+    let registry: WidgetRegistry
+    let spendPeriods: SpendPeriodSettings
+
+    /// The metric's name as the dashboard and Customize show it.
+    func title(of metric: WidgetDescriptor) -> String { spendPeriods.title(for: metric) }
+
+    /// One provider, or every account in a family: `codex`, or `codex-family` when `codex` is also
+    /// the ID of a single account.
+    func providers(_ text: String) throws -> [Provider] {
+        if let exact = registry.provider(id: text) { return [exact] }
+        let wanted = Self.key(text)
+        guard !wanted.isEmpty else { throw Failure("Provide a provider name or ID.") }
+        for candidates in [registry.providers.filter { Self.key($0.id) == wanted },
+                           registry.providers.filter { Self.familyNames(of: $0).contains(wanted) },
+                           registry.providers.filter { Self.key($0.displayName) == wanted },
+                           registry.providers.filter { Self.key(Self.account(of: $0) ?? "") == wanted }] {
+            // Two unrelated providers can share a display name; accounts of one family are one answer.
+            guard let first = candidates.first else { continue }
+            let family = ProviderAccountID.family(of: first.id)
+            if candidates.count == 1 || candidates.allSatisfy({ ProviderAccountID.family(of: $0.id) == family }) {
+                return candidates
+            }
+            throw Failure("\"\(text)\" matches more than one provider: \(Self.list(candidates.map(\.id))). Use an ID.")
+        }
+        let known = registry.providers.flatMap { [$0.id, ProviderAccountID.family(of: $0.id), Self.family(of: $0)] }
+        throw Failure("Unknown provider \"\(text)\". " + Self.hint(for: text, among: known, list: "quotabar customize list"))
+    }
+
+    func metric(_ text: String, in provider: Provider) throws -> WidgetDescriptor {
+        let metrics = registry.descriptors(for: provider.id)
+        if let exact = metrics.first(where: { $0.id == text }) { return exact }
+        let wanted = Self.key(text)
+        let matches = metrics.filter { Self.key(title(of: $0)) == wanted }
+        if matches.count == 1 { return matches[0] }
+        guard matches.isEmpty else {
+            throw Failure("\(provider.displayName) shows \"\(text)\" more than once: \(Self.list(matches.map(\.id))). Use an ID.")
+        }
+        throw Failure("\(provider.displayName) has no metric \"\(text)\". " + Self.hint(
+            for: text, among: metrics.map(title(of:)), list: "quotabar customize show \(provider.id)"
+        ))
+    }
+
+    /// The named metric for each account that has it. An ID names one account's metric.
+    func metrics(_ text: String, in providers: [Provider]) throws -> [WidgetDescriptor] {
+        var found: [WidgetDescriptor] = []
+        var failure: (any Error)?
+        for provider in providers {
+            do { found.append(try metric(text, in: provider)) } catch { failure = failure ?? error }
+        }
+        if found.isEmpty, let failure { throw failure }
+        return found
+    }
+
+    /// A metric named without its provider: the full ID, or a name only one provider uses.
+    func metric(_ text: String) throws -> WidgetDescriptor {
+        if let exact = registry.descriptor(id: text) { return exact }
+        let wanted = Self.key(text)
+        let matches = registry.descriptors.filter { Self.key(title(of: $0)) == wanted }
+        if matches.count == 1 { return matches[0] }
+        guard matches.isEmpty else {
+            throw Failure("Several providers have \"\(text)\". Name one, for example: "
+                          + "quotabar customize metric \(ProviderAccountID.family(of: matches[0].providerID)) \"\(text)\" show")
+        }
+        throw Failure("Unknown metric \"\(text)\". " + Self.hint(
+            for: text, among: registry.descriptors.map(\.id) + registry.descriptors.map(title(of:)),
+            list: "quotabar customize show <provider>"
+        ))
+    }
+
+    // MARK: - Text matching
+
+    nonisolated static func key(_ text: String) -> String {
+        String(text.lowercased().unicodeScalars.filter(CharacterSet.alphanumerics.contains))
+    }
+
+    /// "Did you mean …?" when something is close, otherwise where to look.
+    nonisolated static func hint(for text: String, among names: [String], list command: String) -> String {
+        let wanted = key(text)
+        let limit = max(1, wanted.count / 3)
+        let closest = names.lazy.map { (name: $0, distance: distance(wanted, key($0))) }.min { $0.distance < $1.distance }
+        if let closest, closest.distance <= limit { return "Did you mean \"\(closest.name)\"?" }
+        return "Run '\(command)' to see the names."
+    }
+
+    nonisolated static func distance(_ first: String, _ second: String) -> Int {
+        let second = Array(second)
+        var row = Array(0...second.count)
+        for (i, a) in first.enumerated() {
+            var diagonal = row[0]
+            row[0] = i + 1
+            for (j, b) in second.enumerated() {
+                let substitution = diagonal + (a == b ? 0 : 1)
+                diagonal = row[j + 1]
+                row[j + 1] = min(substitution, diagonal + 1, row[j] + 1)
+            }
+        }
+        return row[second.count]
+    }
+
+    private static func familyNames(of provider: Provider) -> Set<String> {
+        let id = ProviderAccountID.family(of: provider.id)
+        guard ProviderAccountID.families.contains(id) else { return [] }
+        return [key(id), key("\(id)-family"), key(family(of: provider))]
+    }
+
+    private static func family(of provider: Provider) -> String {
+        AccountNameText.splitAccountSuffix(provider.displayName)?.family ?? provider.displayName
+    }
+
+    private static func account(of provider: Provider) -> String? {
+        AccountNameText.splitAccountSuffix(provider.displayName)?.account
+    }
+
+    private static func list(_ ids: [String]) -> String { ids.joined(separator: ", ") }
+}

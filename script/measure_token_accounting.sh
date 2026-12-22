@@ -10,6 +10,11 @@ if [[ ! "$repeat_count" =~ ^[1-9][0-9]*$ ]]; then
 fi
 
 cd "$repo_root"
+# Measure against the shipping Rust profile. The driver regression test supplies a stub PATH
+# without cargo, so skip the build there.
+if command -v cargo >/dev/null 2>&1; then
+  RELEASE=1 bash script/build_rust_core.sh >/dev/null
+fi
 failed_measurements=0
 passed_measurements=0
 collected_measurements=0

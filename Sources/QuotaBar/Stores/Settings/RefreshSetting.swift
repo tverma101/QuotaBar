@@ -13,7 +13,10 @@ enum RefreshSetting {
     static let onBatteryBackgroundMinutes = 2
     /// Background history is the app's largest recurring CPU consumer.
     static let backgroundHistoryMinutes = 4 * 60
-    static let automaticAccountingCooldown: TimeInterval = 60 * 60
+    /// Cooldown between automatic history worker starts (ledger, local-history changes, and narrow
+    /// resumes) so active usage updates within minutes while rapid writes coalesce into one worker
+    /// instead of spawning a worker per write.
+    static let automaticAccountingCooldown: TimeInterval = 5 * 60
     static let ledgerCollectionInterval: TimeInterval = 60
 
     /// Cache TTL / full-refresh wait while the panel is open. Fixed at 5 minutes so tests and

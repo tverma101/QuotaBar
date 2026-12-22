@@ -31,31 +31,54 @@ final class GenerationSpeedStore {
     private var generation = 0
     private var prefetchTask: Task<Void, Never>?
     private var prefetchID = 0
+    /// Which source keys were included in the cached `report`. `nil` means all sources were scanned.
+    private(set) var scannedSources: Set<String>?
+    /// How many trailing days of timing the cached `report` retained.
+    private(set) var scannedHistoryDays = 7
 
     /// Reads Token Speed in the background for people who have used it. Skipped while the kept
     /// report is fresh or a read is already running.
     func readAhead(
         defaults: UserDefaults = .standard,
         now: Date = Date(),
+        requiredSources: Set<String>? = nil,
+        requiredDays: Int = 7,
         scan: @escaping @MainActor () async throws -> GenerationSpeedReport
     ) {
-        guard defaults.bool(forKey: Self.visitedKey), !isFresh(now, within: Self.readAheadFreshness) else { return }
-        prefetch(now: now, scan: scan)
+        guard defaults.bool(forKey: Self.visitedKey),
+              !isFresh(now, within: Self.readAheadFreshness, covering: requiredSources, days: requiredDays) else { return }
+        prefetch(now: now, requiredSources: requiredSources, requiredDays: requiredDays, scan: scan)
     }
 
-    private func isFresh(_ now: Date, within age: TimeInterval = freshness) -> Bool {
+    private func isFresh(
+        _ now: Date,
+        within age: TimeInterval = freshness,
+        covering requiredSources: Set<String>? = nil,
+        days requiredDays: Int = 7
+    ) -> Bool {
         guard !didFail, let report else { return false }
-        return now.timeIntervalSince(report.scannedAt) < age
+        guard now.timeIntervalSince(report.scannedAt) < age else { return false }
+        // Day buckets move at midnight, so a report from before midnight is stale even when young.
+        guard Calendar.current.isDate(report.scannedAt, inSameDayAs: now) else { return false }
+        guard requiredDays <= scannedHistoryDays else { return false }
+        guard let requiredSources else { return true }
+        guard let scannedSources else { return true }
+        return requiredSources.isSubset(of: scannedSources)
     }
 
     /// Starts a background scan when the report is stale and none is already running. The screen's
     /// next `load` waits for it rather than starting a second scan.
-    func prefetch(now: Date = Date(), scan: @escaping @MainActor () async throws -> GenerationSpeedReport) {
-        guard prefetchTask == nil, !isLoading, !isFresh(now) else { return }
+    func prefetch(
+        now: Date = Date(),
+        requiredSources: Set<String>? = nil,
+        requiredDays: Int = 7,
+        scan: @escaping @MainActor () async throws -> GenerationSpeedReport
+    ) {
+        guard prefetchTask == nil, !isLoading, !isFresh(now, covering: requiredSources, days: requiredDays) else { return }
         prefetchID += 1
         let id = prefetchID
         prefetchTask = Task { [weak self] in
-            await self?.run(scan: scan)
+            await self?.run(sources: requiredSources, days: requiredDays, scan: scan)
             // A cancelled read must not clear a newer one started after it.
             if self?.prefetchID == id { self?.prefetchTask = nil }
         }
@@ -71,17 +94,23 @@ final class GenerationSpeedStore {
     func load(
         force: Bool,
         now: Date = Date(),
+        requiredSources: Set<String>? = nil,
+        requiredDays: Int = 7,
         scan: @MainActor () async throws -> GenerationSpeedReport
     ) async {
         if !force, let prefetchTask {
             await prefetchTask.value
-            if isFresh(now) || Task.isCancelled { return }
+            if isFresh(now, covering: requiredSources, days: requiredDays) || Task.isCancelled { return }
         }
-        if !force, isFresh(now) { return }
-        await run(scan: scan)
+        if !force, isFresh(now, covering: requiredSources, days: requiredDays) { return }
+        await run(sources: requiredSources, days: requiredDays, scan: scan)
     }
 
-    private func run(scan: @MainActor () async throws -> GenerationSpeedReport) async {
+    private func run(
+        sources: Set<String>?,
+        days: Int,
+        scan: @MainActor () async throws -> GenerationSpeedReport
+    ) async {
         generation += 1
         let current = generation
         isLoading = true
@@ -97,6 +126,8 @@ final class GenerationSpeedStore {
                 AppLog.error(.refresh, "\(source.rawValue) TPS timing could not be read completely")
             }
             report = updated
+            scannedSources = sources
+            scannedHistoryDays = max(7, days)
             didFail = false
         } catch is CancellationError {
             return

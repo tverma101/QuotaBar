@@ -20,7 +20,7 @@ final class ProcessRunnerTests: XCTestCase {
     /// Regression: stdin was written synchronously on the caller's thread, so a >64KB payload to
     /// a child that never reads it blocked past the deadline — and when the child later exited,
     /// the blocked write raised SIGPIPE and killed the whole app process. The deadline must now
-    /// fire at ~1s and the process must survive. (Before the fix this test died with SIGPIPE.)
+    /// fire near 0.25s and the process must survive. (Before the fix this test died with SIGPIPE.)
     func testLargeStdinToChildThatIgnoresItStillTimesOutAtDeadline() {
         let runner = SystemProcessRunner()
         let payload = Data(repeating: 0x61, count: 1_000_000)
@@ -31,14 +31,14 @@ final class ProcessRunnerTests: XCTestCase {
                 arguments: ["6"],
                 environment: [:],
                 standardInput: payload,
-                timeout: 1
+                timeout: 0.25
             )
         ) { error in
             guard case ProcessRunnerError.timedOut = error else {
                 return XCTFail("expected timedOut, got \(error)")
             }
         }
-        XCTAssertLessThan(Date().timeIntervalSince(startedAt), 4)
+        XCTAssertLessThan(Date().timeIntervalSince(startedAt), 2)
     }
 
     func testLargeStdinIsDeliveredToChildThatReadsIt() throws {

@@ -96,6 +96,22 @@ than a crash; `rm -rf .build/out/Intermediates.noindex/XCBuildData .build/.lock`
 ## Running / Testing Changes
 
 - There is no hot reload. The app is a long-lived menu-bar process, so **every code change requires a full rebuild and restart of the running app** to take effect — kill the running instance, rebuild, and relaunch before testing.
+- **Check the interface with the headless panel, never the real one.** Do not open, click, hover, or
+  screenshot the user's menu-bar panel, move their pointer, or use `diagnose_panel.swift --peek` or
+  `diagnose.sh show` for this. `quotabar headless-panel` runs the same interface invisibly on this
+  Mac's saved usage, sandboxed so it can't change settings, use the network, or take focus. It needs
+  no install or restart:
+
+  ```sh
+  swift build --disable-index-store
+  .build/debug/quotabar-cli headless-panel --dark --out <scratch folder> \
+    open history click Codex shot accounts open speed hover "Over Time@0.3,0.5" shot readout
+  ```
+
+  `list` prints every label a step can name. The images show real usage and can include account
+  emails, so never attach them to a PR unmasked. If a step can't do what you need, extend
+  `Sources/QuotaBar/App/Headless/` and `HeadlessPanelTests` instead of falling back to the real
+  panel. See [Check the Interface Headlessly](docs/development/debugging.md#check-the-interface-headlessly).
 
 ## Pull Requests
 
@@ -103,14 +119,7 @@ Before publishing or merging into this public repository, run `python3 script/ch
 
 Keep private coding-session links, signed private attachment URLs, credentials, and personal paths out of PR descriptions, reviews, and comments. Use anonymized screenshots attached directly to GitHub for visual changes.
 
-Every PR description must follow this structure so reviewers can skim it quickly:
-
-- **TL;DR** — open with a one- or two-sentence plain-English summary of the change.
-- **What was happening** — plain-English bullet points describing the prior behavior, bug, or gap that motivated the change.
-- **What this changes** — bullet points describing what the PR actually changes.
-- **Heads-up** (optional) — noteworthy things a reviewer or future maintainer should consider (risks, follow-ups, trade-offs).
-- **Tests** (optional) — how the change was verified.
-- **Screenshots** (optional in general, but **required for any PR that makes a visual change**) — images of the affected UI after the change.
+Every PR description must follow `.github/PULL_REQUEST_TEMPLATE.md` so reviewers can skim it quickly: summary, validation, optional assumptions and limits, and the review checklist. Screenshots are optional evidence in general, but visual changes require before/after screenshots attached directly to GitHub.
 
 ## Documentation
 

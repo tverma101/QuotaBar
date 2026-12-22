@@ -63,11 +63,13 @@ Engine-backed providers — credentials, API calls, mapping, and their local his
 - The cancellable `generationSpeedScan` method folds local TPS samples by provider, model, and period.
   Swift supplies the local-calendar boundaries. Sources are read on parallel threads, and
   Antigravity's conversation databases are read on up to six worker threads, so a cold scan waits
-  for the slowest store rather than the sum. Claude and Pi scan up to 128 recent transcript tails of
-  2 MiB apiece. Codex reads up to 32 MiB of a session once, then only its appended tail. Per-response
+  for the slowest store rather than the sum. Claude, Codex, and Pi stream up to 1,024 recent
+  transcripts line by line (at most the last 512 MiB of each), then read only what was appended. Per-response
   `points` stay empty unless the request sets `includePoints`; they are most of the reply size.
   The engine caches parsed timing samples in memory using file identity, size, modification time,
-  and change time. An unchanged file with no usable timing can hit the
+  and change time. Claude, Codex, and Pi each keep up to 1,024 cached files, so scanning one source
+  never evicts another's. A shared limit of about 262,000 cached responses bounds memory.
+  An unchanged file with no usable timing can hit the
   same cache. A replacement or edit triggers a fresh check, including for unknown formats. Partial
   reads stay out of the cache. Antigravity reads planner steps; Freebuff reads auto-run manager
   receipts; OpenCode reads `session_message` first-token and stream-end times; ZCode queries

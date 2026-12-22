@@ -26,6 +26,8 @@ import { SettingsRadioGroup } from "@/components/settings/settings-radio-group";
 import { ProviderIcon } from "@/components/provider-icon";
 import { GlobalShortcutSection } from "@/components/global-shortcut-section";
 import { LanguageRegionSection } from "@/components/settings/language-region-section";
+import { AlwaysUpdateSection } from "@/components/settings/always-update-section";
+import { useAlwaysUpdateStore } from "@/stores/always-update-store";
 import { ScreenShareSection } from "@/components/settings/screen-share-section";
 import { CodexEnrollment, type RegisteredCodexAccount } from "@/components/settings/codex-enrollment";
 import { CodexAutoResetSetting } from "@/components/settings/codex-auto-reset-setting";
@@ -773,6 +775,7 @@ function ResetAllSettingsSection({ onResetComplete }: { onResetComplete: () => v
     try {
       await resetAllUserPreferences();
       resetState();
+      useAlwaysUpdateStore.setState({ alwaysUpdate: false });
       onResetComplete();
       if (isTauri()) {
         try {
@@ -1552,7 +1555,7 @@ export function SettingsPage({
                   className={cn(
                     "min-h-6 flex-auto rounded-md px-1.5 py-1 text-[11.5px] tracking-[-0.01em] transition-colors focus-visible:outline-2 focus-visible:outline-ring",
                     selected
-                      ? "bg-segment-selected font-semibold text-foreground shadow-[0_1px_3px_rgba(0,0,0,0.18)]"
+                      ? "bg-segment-selected font-semibold text-foreground ring-1 ring-hairline shadow-[0_1px_3px_rgba(0,0,0,0.18)]"
                       : "font-medium text-muted-foreground hover:text-foreground",
                   )}
                   onClick={(event) => changeSettingsTab(tab.id, event.currentTarget)}
@@ -1966,6 +1969,7 @@ export function SettingsPage({
           Start hidden
         </label>
       </section>
+      <AlwaysUpdateSection />
       <ScreenShareSection />
       <DisplayOptionsSection />
       <LocalApiSection />

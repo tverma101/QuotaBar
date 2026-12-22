@@ -86,6 +86,47 @@ final class OpenCodeUsageScannerTests: XCTestCase {
                              "a changed fingerprint falls back to the chunked read")
     }
 
+    func testChangingExtraProvidersMissesCachedRows() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        OpenCodeDatabaseRowsCache.directoryOverride = directory
+        defer { OpenCodeDatabaseRowsCache.directoryOverride = nil }
+
+        let dbPath = directory.appendingPathComponent("opencode.db").path
+        try Data().write(to: URL(fileURLWithPath: dbPath))
+        let sqlite = OpenCodeFakeSQLite(data: [dbPath: db1])
+        sqlite.fingerprintResponses[dbPath] = "m:3:42:900"
+
+        let first = OpenCodeUsageScanner(
+            sqlite: sqlite, databasePaths: { [dbPath] }, extraProviderIDs: { ["subq"] }
+        )
+        _ = try await first.scan(now: now)
+        let chunkReads = sqlite.dataSQLs.count
+        XCTAssertGreaterThan(chunkReads, 0, "first scan reads the chunked projection")
+
+        let same = OpenCodeUsageScanner(
+            sqlite: sqlite, databasePaths: { [dbPath] }, extraProviderIDs: { ["subq"] }
+        )
+        _ = try await same.scan(now: now)
+        XCTAssertEqual(sqlite.dataSQLs.count, chunkReads,
+                       "an unchanged provider list reuses the cached rows")
+
+        let changed = OpenCodeUsageScanner(
+            sqlite: sqlite, databasePaths: { [dbPath] }, extraProviderIDs: { ["subq", "acme"] }
+        )
+        _ = try await changed.scan(now: now)
+        XCTAssertGreaterThan(sqlite.dataSQLs.count, chunkReads,
+                             "a changed provider list must re-read the cached rows")
+
+        let cleared = OpenCodeUsageScanner(
+            sqlite: sqlite, databasePaths: { [dbPath] }, extraProviderIDs: { [] }
+        )
+        _ = try await cleared.scan(now: now)
+        XCTAssertGreaterThan(sqlite.dataSQLs.count, chunkReads * 2,
+                             "a cleared provider list must re-read the cached rows")
+    }
+
     func testMissingDatabaseReturnsNil() async throws {
         let scanner = OpenCodeUsageScanner(sqlite: OpenCodeFakeSQLite(), databasePaths: { [] })
         let scan = try await scanner.scan(now: now)

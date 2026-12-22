@@ -355,22 +355,6 @@ final class StatusItemController: NSObject {
         return statusItems.first { $0.statusItem.button === button }
     }
 
-    /// Shared factory for the visible dashboard tree. Used on every `showPanel` so hide/show rebuilds
-    /// the same environment injection the panel had historically at init time.
-    private func makeDashboardRootView() -> AnyView {
-        AnyView(
-            DashboardView()
-                .reduceAnimationsWhenRequested()
-                .environment(container)
-                .environment(container.layout)
-                .environment(container.dataStore)
-                .environment(container.transparency)
-                .environment(container.codexAutoReset)
-                .environment(\.codexResetClaim, container.codexResetClaim)
-                .environment(\.codexResetClaimRouter, container.codexResetClaims)
-        )
-    }
-
     @objc private func statusButtonClicked(_ sender: Any?) {
         guard let entry = menuBarItem(for: sender) else {
             AppLog.error(.statusItem, "Status item action arrived without a known sender")
@@ -485,7 +469,7 @@ final class StatusItemController: NSObject {
 
         // Rebuild the dashboard tree only while visible. A closed panel keeps EmptyView so Observation
         // objects cannot accumulate off-screen for hours.
-        hostingController.rootView = makeDashboardRootView()
+        hostingController.rootView = container.dashboardRootView()
 
         // Presentation is deliberately snapshot-only. Opening used to force a full, uncached
         // provider batch, so every menu-bar tap fanned out across all provider accounting and

@@ -199,4 +199,59 @@ final class FreebuffDesktopAccountingCacheTests: XCTestCase {
         XCTAssertEqual(deletedSQLite.decodes, 0, "a delete needs no receipt decoding")
         XCTAssertEqual(totalTokens(deleted), 23_198)
     }
+
+    /// One malformed `manager_json` makes SQLite's JSON functions error out the whole projection
+    /// query, and one malformed `metrics_json` used to throw out of the Swift derivation — either
+    /// way a single corrupt receipt removed the entire measured history. Both must degrade to a
+    /// skipped row (the manager row drops out of the projection; the metrics row is counted as
+    /// unreadable), on the full read and on the fingerprint probe alike.
+    func testMalformedManagerAndMetricsJSONDoNotFailWholeHistory() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = root.appendingPathComponent("desktop-v2.db").path
+        let cache = root.appendingPathComponent("cache")
+        let now = TestLocalInstant.date(2026, 11, 10, 9)
+        let stamp = Int64(now.timeIntervalSince1970 * 1000)
+        var writer: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(path, &writer), SQLITE_OK)
+        defer { sqlite3_close(writer) }
+        func write(_ sql: String) throws {
+            guard sqlite3_exec(writer, sql, nil, nil, nil) == SQLITE_OK else {
+                throw SQLiteError.queryFailed(String(cString: sqlite3_errmsg(writer)))
+            }
+        }
+        try write("""
+            PRAGMA journal_mode=WAL;
+            PRAGMA wal_autocheckpoint=0;
+            CREATE TABLE threads(id TEXT PRIMARY KEY, harness_id TEXT, model TEXT, world_snapshot TEXT, title TEXT);
+            CREATE TABLE messages(seq INTEGER PRIMARY KEY, thread_id TEXT, request_id TEXT, role TEXT, ts INTEGER,
+                                  metrics_json TEXT);
+            CREATE TABLE auto_run_decision_receipts(id INTEGER, thread_id TEXT, created_at INTEGER, manager_json TEXT, updated_at INTEGER);
+            INSERT INTO threads VALUES ('t', 'codebuff', 'vendor/model', '{}', 'Before');
+            INSERT INTO messages VALUES
+                (1, 't', NULL, 'assistant', \(stamp), '{"usage":{"inputTokens":10,"outputTokens":1}}'),
+                (2, 't', NULL, 'assistant', \(stamp + 1000), '{"usage":{"inputTokens":');
+            INSERT INTO auto_run_decision_receipts VALUES
+                (1, 't', \(stamp), '{"harnessId":"codebuff","startedAt":\(stamp),"model":"vendor/model","usage":{"inputTokens":5,"outputTokens":1}}', \(stamp)),
+                (2, 't', \(stamp), 'not json{', \(stamp));
+            """)
+        func totalTokens(_ scan: FreebuffDesktopUsageScanner.Scan?) -> Int {
+            scan?.usage.series.daily.reduce(0) { $0 + $1.totalTokens } ?? -1
+        }
+
+        let initial = try await FreebuffDesktopUsageScanner(
+            databasePaths: { [path] }, accountingCacheDirectory: cache
+        ).scan(now: now)
+        XCTAssertEqual(totalTokens(initial), 17, "the good message (11) and good manager receipt (6) still count")
+
+        // An unrelated WAL write forces the fingerprint probe on the next warm scan; the probe
+        // wraps the same rows, so it must survive the malformed manager receipt too.
+        try write("UPDATE threads SET title = 'Renamed during chat'")
+        let probed = try await FreebuffDesktopUsageScanner(
+            databasePaths: { [path] }, accountingCacheDirectory: cache
+        ).scan(now: now)
+        XCTAssertEqual(totalTokens(probed), 17)
+        XCTAssertEqual(probed, initial)
+    }
 }

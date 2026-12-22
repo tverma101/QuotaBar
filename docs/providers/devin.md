@@ -25,7 +25,8 @@ When the session sources hold no measured calls, QuotaBar uses the ATIF transcri
 `~/.local/share/devin/cli/transcripts`. Sessions launched with `devin --export` or run through
 Devin Desktop can leave an export there. The tiles show "No data" when the local sources have no usage.
 
-Within a scan worker, QuotaBar reuses totals while the source data, reporting window,
+Within and across scan workers, QuotaBar stores its session-usage cache in a compact binary format
+(automatically migrating older JSON caches) and reuses totals while the source data, reporting window,
 and model prices stay the same. When the session database grows, QuotaBar updates the
 saved results and rechecks recent entries for corrections.
 In automatic history mode, changes to the session database, its SQLite write-ahead log, or a

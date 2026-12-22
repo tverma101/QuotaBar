@@ -21,7 +21,7 @@ final class AutomaticAccountingScheduleTests: XCTestCase {
         XCTAssertEqual(launches, [0, 14_400, 28_800, 43_200, 57_600, 72_000])
     }
 
-    func testRepeatedWritesAndRelaunchesShareTheHourlyBudget() async {
+    func testRepeatedWritesAndRelaunchesShareTheCooldownBudget() async {
         let name = "QuotaBarTests.AutomaticAccounting.\(UUID())"
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
@@ -40,8 +40,10 @@ final class AutomaticAccountingScheduleTests: XCTestCase {
                 schedule.recordStart(full: full, now: now, uptime: uptime)
             }
         }
-        XCTAssertEqual(launches.count, 18)
-        XCTAssertTrue(zip(launches.dropFirst(), launches).allSatisfy { $0 - $1 >= 3_600 })
+        let cooldown = RefreshSetting.automaticAccountingCooldown
+        XCTAssertTrue(zip(launches.dropFirst(), launches).allSatisfy { $0 - $1 >= cooldown })
+        XCTAssertLessThan(launches.count, 300, "cooldown must coalesce 1,440 per-minute writes")
+        XCTAssertGreaterThan(launches.count, 100, "five-minute cooldown must not stall active ledger updates for an hour")
     }
 
     func testLastAppendAndDeadlineSurviveReboot() async {
@@ -54,20 +56,20 @@ final class AutomaticAccountingScheduleTests: XCTestCase {
         schedule = AutomaticAccountingSchedule(
             defaults: defaults, cachedHistoryAt: nil, now: start.addingTimeInterval(100), uptime: 10
         )
-        XCTAssertEqual(schedule.ledgerWait(at: 10, iCloudSyncEnabled: false), 3_500)
-        XCTAssertEqual(schedule.ledgerWait(at: 3_510, iCloudSyncEnabled: false), 0)
-        schedule.recordStart(full: false, now: start.addingTimeInterval(3_600), uptime: 3_510)
-        XCTAssertNil(schedule.ledgerWait(at: 7_110, iCloudSyncEnabled: false))
+        XCTAssertEqual(schedule.ledgerWait(at: 10, iCloudSyncEnabled: false), 200)
+        XCTAssertEqual(schedule.ledgerWait(at: 210, iCloudSyncEnabled: false), 0)
+        schedule.recordStart(full: false, now: start.addingTimeInterval(300), uptime: 210)
+        XCTAssertNil(schedule.ledgerWait(at: 510, iCloudSyncEnabled: false))
     }
 
     func testWarmCacheDefersLaunchAndNearDueFullSweepCoversLedger() async {
         let name = "QuotaBarTests.AutomaticAccounting.\(UUID())"
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
-        let now = start.addingTimeInterval(12_600)
+        let now = start.addingTimeInterval(14_200)
         var schedule = AutomaticAccountingSchedule(defaults: defaults, cachedHistoryAt: start, now: now, uptime: 0)
         schedule.queueLedger(now: now, uptime: 0)
-        XCTAssertEqual(schedule.maintenanceWait(at: 0, iCloudSyncEnabled: false), 1_800)
+        XCTAssertEqual(schedule.maintenanceWait(at: 0, iCloudSyncEnabled: false), 200)
         XCTAssertNil(schedule.ledgerWait(at: 60, iCloudSyncEnabled: false))
     }
 

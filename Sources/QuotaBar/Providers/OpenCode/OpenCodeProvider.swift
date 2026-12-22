@@ -169,7 +169,8 @@ final class OpenCodeProvider: ProviderRuntime {
                     homeDirectory: FileManager.default.homeDirectoryForCurrentUser
                 )
             },
-            museRoots: { [OpenCodeUsageScanner.museSessionsRoot()] }
+            museRoots: { [OpenCodeUsageScanner.museSessionsRoot()] },
+            extraProviderIDs: { try OpenCodeHistorySources().providers() }
         ),
         usageClient: OpenCodeGoUsageClient = OpenCodeGoUsageClient(),
         pricing: @escaping @Sendable () async -> ModelPricing = { ModelPricingStore.shared.current() },

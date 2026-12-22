@@ -33,8 +33,8 @@ use crate::host::{self, diagnostic_gate};
 use crate::pricing::ModelPricing;
 use crate::qlog;
 use crate::scan::{
-    fingerprint, fingerprint_discovered, first_future_dated, DiscoveredFile, FileItems,
-    IncrementalScanner, ScanError, ScanStore, FUTURE_TOLERANCE_SECONDS,
+    codec, fingerprint, fingerprint_discovered, first_future_dated, DiscoveredFile, FileItems,
+    IncrementalScanner, Reader, Record, ScanError, ScanStore, Writer, FUTURE_TOLERANCE_SECONDS,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -63,6 +63,31 @@ struct StoredFold {
     max_latest: Option<f64>,
     stored_at: f64,
     result: LogUsageScan,
+}
+
+/// Persisted hosted-gateway projection (`gateway_entries`) encoded with the compact binary scan
+/// codec so OpenCode's short-lived scan worker reuses unchanged Claude logs without decoding
+/// megabytes of native Claude checkpoints.
+struct StoredGatewayFold {
+    max_latest: Option<f64>,
+    stored_at: f64,
+    entries: Vec<ClaudeEntry>,
+}
+
+impl Record for StoredGatewayFold {
+    fn encode(&self, w: &mut Writer) {
+        w.opt_f64(self.max_latest);
+        w.f64(self.stored_at);
+        w.seq(&self.entries);
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Option<Self> {
+        Some(StoredGatewayFold {
+            max_latest: r.opt_f64()?,
+            stored_at: r.f64()?,
+            entries: r.seq()?,
+        })
+    }
 }
 
 /// The latest contributing timestamp across a scanned source, for [`StoredFold`]. A non-finite
@@ -144,6 +169,8 @@ pub struct ClaudeLogScanner {
     gateway_cache: Mutex<Option<FoldCache<Vec<ClaudeEntry>>>>,
     #[cfg(test)]
     aggregate_hits: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    gateway_hits: std::sync::atomic::AtomicUsize,
 }
 
 /// One scan's source files, parsed and checked for completeness.
@@ -178,6 +205,8 @@ impl ClaudeLogScanner {
             gateway_cache: Mutex::new(None),
             #[cfg(test)]
             aggregate_hits: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            gateway_hits: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -185,6 +214,11 @@ impl ClaudeLogScanner {
     pub(crate) fn aggregate_hits_for_test(&self) -> usize {
         self.aggregate_hits
             .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn gateway_hits_for_test(&self) -> usize {
+        self.gateway_hits.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Scan the last `days_back` days of Claude logs. `None` when no Claude data directory or no log
@@ -361,16 +395,44 @@ impl ClaudeLogScanner {
             diagnostic_gate::clear(&self.future_gate_key("gateway", &identity));
             return Some(Vec::new());
         }
+        if hosted_gateway_only {
+            if let Some((key, entries)) =
+                self.fast_gateway_fold(&identity, &files, since, now, cancel)
+            {
+                diagnostic_gate::clear(&self.future_gate_key("gateway", &identity));
+                #[cfg(test)]
+                self.gateway_hits
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                *lock(&self.gateway_cache) = Some(FoldCache::new(key, now, entries.clone()));
+                return Some(entries);
+            }
+        }
         let source = self.scan_source("gateway", identity, &files, since, now, cancel)?;
         let key = self.fold_key(&source, "gateway", since, now, None);
+        let store_key = self.fold_store_key("gateway", &source.identity);
         if hosted_gateway_only {
             if let Some(cached) = lock(&self.gateway_cache)
                 .as_ref()
                 .and_then(|c| c.lookup(&key, now))
             {
+                #[cfg(test)]
+                self.gateway_hits
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 return Some(cached);
             }
             *lock(&self.gateway_cache) = None;
+            if let Some(store) = self.fold_store {
+                if let Some(bytes) = store.load_result(&store_key, &key) {
+                    if let Some(fold) = codec::from_bytes::<StoredGatewayFold>(&bytes) {
+                        #[cfg(test)]
+                        self.gateway_hits
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        *lock(&self.gateway_cache) =
+                            Some(FoldCache::new(key, now, fold.entries.clone()));
+                        return Some(fold.entries);
+                    }
+                }
+            }
         }
         let mut entries = dedup_source(&source);
         if cancel.is_cancelled() {
@@ -384,6 +446,14 @@ impl ClaudeLogScanner {
             });
             if entries.len() <= MAXIMUM_CACHED_GATEWAY_ENTRIES {
                 *lock(&self.gateway_cache) = Some(FoldCache::new(key, now, entries.clone()));
+                if let Some(store) = self.fold_store {
+                    let fold = StoredGatewayFold {
+                        max_latest: source_max_latest(&source),
+                        stored_at: now,
+                        entries: entries.clone(),
+                    };
+                    store.store_result(&store_key, &key, &codec::to_bytes(&fold));
+                }
             }
         }
         Some(entries)
@@ -401,10 +471,12 @@ impl ClaudeLogScanner {
         now: f64,
         cancel: &CancelToken,
     ) -> Option<Source> {
-        let scanned = match self
-            .incremental_for(&identity)
-            .scan(files, Some(since), cancel)
-        {
+        let scanner = self.incremental_for(&identity);
+        let scanned = match if self.organization_id.is_some() {
+            scanner.scan_subset(files, Some(since), cancel)
+        } else {
+            scanner.scan(files, Some(since), cancel)
+        } {
             Ok(scanned) => scanned,
             Err(ScanError::Cancelled) => return None,
             Err(error) => {
@@ -436,6 +508,9 @@ impl ClaudeLogScanner {
 
     /// Drop this source's cached files when nothing is in scope any more (Swift scans an empty list).
     fn prune(&self, identity: &str, since: f64, cancel: &CancelToken) {
+        if self.organization_id.is_some() {
+            return;
+        }
         if let Err(error) = self
             .incremental_for(identity)
             .scan(&[], Some(since), cancel)
@@ -500,7 +575,12 @@ impl ClaudeLogScanner {
             .filter(|file| file.revision.mtime() >= since)
             .cloned()
             .collect();
-        if in_window.is_empty() || checkpoints.len() != in_window.len() {
+        // Account-scoped scans see a subset of the shared partition's files; the fold key below
+        // hashes the exact discovered `in_window` set and revisions, so any added, deleted,
+        // rotated, or corrupted file still misses even when other accounts' checkpoints remain.
+        if in_window.is_empty()
+            || (self.organization_id.is_none() && checkpoints.len() != in_window.len())
+        {
             return None;
         }
         if in_window
@@ -531,6 +611,54 @@ impl ClaudeLogScanner {
             return None;
         }
         Some((key, fold.result))
+    }
+
+    /// Stat-only warm-restart proof for the persisted hosted-gateway projection (`gateway_entries`),
+    /// mirroring [`Self::fast_fold`] so OpenCode workers never decode unchanged Claude checkpoints.
+    fn fast_gateway_fold(
+        &self,
+        identity: &str,
+        files: &[DiscoveredFile],
+        since: f64,
+        now: f64,
+        cancel: &CancelToken,
+    ) -> Option<([u8; 16], Vec<ClaudeEntry>)> {
+        if cancel.is_cancelled() {
+            return None;
+        }
+        let store = self.fold_store?;
+        let checkpoints = self.incremental_for(identity).checkpoint_revisions()?;
+        let in_window: Vec<DiscoveredFile> = files
+            .iter()
+            .filter(|file| file.revision.mtime() >= since)
+            .cloned()
+            .collect();
+        if in_window.is_empty()
+            || (self.organization_id.is_none() && checkpoints.len() != in_window.len())
+        {
+            return None;
+        }
+        if in_window
+            .iter()
+            .any(|file| checkpoints.get(&file.path) != Some(&file.revision))
+        {
+            return None;
+        }
+        let key = self.fold_key_discovered(&in_window, "gateway", identity, since, now, None);
+        let bytes = store.load_result(&self.fold_store_key("gateway", identity), &key)?;
+        let fold = codec::from_bytes::<StoredGatewayFold>(&bytes)?;
+        if !fold.stored_at.is_finite() || fold.stored_at > now {
+            return None;
+        }
+        if let Some(latest) = fold.max_latest {
+            if !latest.is_finite() || latest > now + FUTURE_TOLERANCE_SECONDS {
+                return None;
+            }
+        }
+        if cancel.is_cancelled() {
+            return None;
+        }
+        Some((key, fold.entries))
     }
 
     fn fold_context(
@@ -1087,6 +1215,68 @@ mod tests {
         ]
     }
 
+    /// An org-scoped scanner sees only the subset of files its organization owns while sharing the
+    /// physical-root checkpoint partition with the unscoped scanner. Scanning its subset must not
+    /// prune the sibling account's checkpoints, and a warm restart must hit `fast_fold` for the
+    /// org-scoped account without decoding any checkpoint rows.
+    #[test]
+    fn fast_path_serves_account_subset_without_pruning_siblings() {
+        let partition = "claude-fast-path-subset";
+        let (home, store, _full) = cold_with(partition, &three_file_specs(), 160);
+        let pricing = ModelPricing::default();
+        let cancel = CancelToken::new();
+
+        let make_scoped = |org: &'static str| {
+            let incremental = Arc::new(ClaudeIncrementalScanner::new(
+                ClaudeLineParser::default(),
+                partition,
+                Some(store),
+            ));
+            let mut config = ClaudeLogConfig::new(home.path().to_path_buf());
+            config.env = Arc::new(|_| None);
+            config.organization_uuid = Some(org.to_string());
+            config.incremental = Some(incremental.clone());
+            config.fold_store = Some(store);
+            config.ownership_lookup = Some(Arc::new(|file| OwnershipLookup::Readable {
+                organization_id: Some(if file.path.ends_with("b.jsonl") {
+                    "org-b".to_string()
+                } else {
+                    "org-a".to_string()
+                }),
+                account_id: None,
+                is_ambiguous: false,
+            }));
+            (incremental, ClaudeLogScanner::new(config))
+        };
+
+        let (_inc_cold, cold_scoped) = make_scoped("org-b");
+        let scoped = complete_scan(&cold_scoped, 2, NOW, &pricing, &cancel);
+        assert_eq!(total_tokens(&scoped), 20);
+        assert_eq!(
+            store
+                .load_partition_revisions(partition, ClaudeLineParser::LAYOUT)
+                .len(),
+            3,
+            "org-scoped subset scan must not prune sibling checkpoints"
+        );
+
+        let (inc_warm, warm_scoped) = make_scoped("org-b");
+        assert_eq!(
+            complete_scan(&warm_scoped, 2, NOW, &pricing, &cancel),
+            scoped
+        );
+        assert_eq!(warm_scoped.aggregate_hits_for_test(), 1);
+        assert_eq!(inc_warm.decoded_rows_for_test(), 0);
+
+        let (inc_full_warm, full_warm) = fast_scanner(home.path(), store, partition, None);
+        assert_eq!(
+            total_tokens(&complete_scan(&full_warm, 2, NOW, &pricing, &cancel)),
+            160
+        );
+        assert_eq!(full_warm.aggregate_hits_for_test(), 1);
+        assert_eq!(inc_full_warm.decoded_rows_for_test(), 0);
+    }
+
     /// Deleting a checkpointed file must not return the stale fold: the discovered set no
     /// longer matches the checkpoint revisions, and the existing path re-folds the remainder.
     #[test]
@@ -1259,5 +1449,58 @@ mod tests {
             scanner.scan_result(2, NOW, &pricing, &cancel),
             ClaudeScanResult::Incomplete
         );
+    }
+
+    #[test]
+    fn fast_gateway_fold_reuses_persisted_entries_across_fresh_scanners() {
+        let home = tempfile::tempdir().unwrap();
+        let store: &'static ScanStore =
+            Box::leak(Box::new(ScanStore::at(home.path().join("scan.sqlite3"))));
+        write_logs(
+            home.path(),
+            "a.jsonl",
+            &[
+                record_at("m1", RECORD_TS, "anthropic/opencode_go/glm-5.2", 120, 30),
+                record_at("m2", RECORD_TS, "claude-sonnet-4", 500, 50),
+            ],
+        );
+        let cancel = CancelToken::new();
+        let partition = "claude-fast-gateway";
+
+        let (inc_cold, cold_scanner) = fast_scanner(home.path(), store, partition, None);
+        let cold = cold_scanner.gateway_entries(2, NOW, None, &cancel).unwrap();
+        assert_eq!(cold.len(), 1);
+        assert_eq!(cold[0].tokens.total_tokens(), 150);
+        assert_eq!(inc_cold.decoded_rows_for_test(), 0);
+
+        let (inc_warm, warm_scanner) = fast_scanner(home.path(), store, partition, None);
+        let warm = warm_scanner.gateway_entries(2, NOW, None, &cancel).unwrap();
+        assert_eq!(warm, cold);
+        assert_eq!(warm_scanner.gateway_hits_for_test(), 1);
+        assert_eq!(
+            inc_warm.decoded_rows_for_test(),
+            0,
+            "warm gateway fold must not decode checkpoint rows"
+        );
+
+        // Append a new gateway record and confirm invalidation picks it up.
+        let log = home.path().join(".claude/projects/a.jsonl");
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&log)
+            .unwrap()
+            .write_all(
+                format!(
+                    "{}\n",
+                    record_at("m3", RECORD_TS, "anthropic/opencode/big-pickle", 40, 10)
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        let (_inc_after, after_scanner) = fast_scanner(home.path(), store, partition, None);
+        let after = after_scanner
+            .gateway_entries(2, NOW, None, &cancel)
+            .unwrap();
+        assert_eq!(after.len(), 2);
     }
 }

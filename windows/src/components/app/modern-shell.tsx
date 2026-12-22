@@ -6,6 +6,7 @@ import { CustomizeAccountControls, CustomizeProviderDetail, CustomizeProviderLis
 import { GroupCard, MacSwitch, NavBar, SectionHeader } from "@/components/modern/mac-ui"
 import { ResetCustomizationButton } from "@/components/modern/reset-customization-button"
 import { ModernFooter } from "@/components/modern/modern-footer"
+import { TokenSpeedView } from "@/components/modern/token-speed-view"
 import { TotalSpendCard } from "@/components/modern/total-spend-card"
 import { UsageHistoryView } from "@/components/modern/usage-history-view"
 import { WelcomeHint } from "@/components/modern/welcome-hint"
@@ -22,6 +23,7 @@ import { useModernPanel } from "@/hooks/app/use-modern-panel"
 import { countdownTickerIntervalMs, useNowTicker } from "@/hooks/use-now-ticker"
 import { metricId } from "@/lib/metric-id"
 import { isMetricOnDemand } from "@/lib/metric-display"
+import { providerFamily } from "@/lib/provider-family"
 import { isBoundedManifestLine } from "@/lib/metric-registry"
 import { getProviderInstanceMeta, type UILayout } from "@/lib/settings"
 import { customizeFamily, groupCustomizeProviders } from "@/lib/customization"
@@ -36,6 +38,7 @@ type ModernScreen =
   | { id: "provider"; pluginId: string }
   | { id: "settings" }
   | { id: "history" }
+  | { id: "speed" }
 
 const DASHBOARD: ModernScreen = { id: "dashboard" }
 
@@ -197,6 +200,10 @@ export function ModernShell({
     [descriptors, pluginSettings, pluginsMeta, placedMetricIds, layoutActions.metricOrderByProvider, layoutActions.onDemandOverrides],
   )
 
+  const speedProviders = displayPlugins.map((p) => ({
+    baseProviderId: getProviderInstanceMeta(p.meta.id, pluginSettings, pluginsMeta)?.baseProviderId ?? providerFamily(p.meta.id),
+    iconUrl: p.meta.iconUrl,
+  }))
   const refreshing = displayPlugins.some((p) => p.loading)
   const enabledNames = displayPlugins.map((p) => p.meta.name)
 
@@ -316,6 +323,10 @@ export function ModernShell({
         <UsageHistoryView nowMs={nowMs} onOpenSettings={openSettings} />
       )
       break
+    case "speed":
+      title = "Token Speed"
+      content = <TokenSpeedView providers={speedProviders} compact={compact} />
+      break
   }
 
   return (
@@ -357,6 +368,7 @@ export function ModernShell({
           showOptions={screen.id === "dashboard"}
           onOpenCustomize={() => push({ id: "customize" })}
           onOpenHistory={() => push({ id: "history" })}
+          onOpenSpeed={() => push({ id: "speed" })}
           onOpenSettings={openSettings}
           onQuit={() => {
             if (isTauri()) invoke("quit_app").catch(console.error)

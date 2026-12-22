@@ -12,6 +12,20 @@ let rustCoreReleaseLibrary = URL(fileURLWithPath: #filePath)
     .appendingPathComponent("Rust/quotabar-core/\(rustTargetDirectory)/release")
     .path
 
+// Local provider sources are linked into this ignored directory for owner builds only.
+let environment = ProcessInfo.processInfo.environment
+let localProvidersDirectory = "LocalProviders"
+let localProvidersPath = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .appendingPathComponent("Sources/QuotaBar/\(localProvidersDirectory)")
+let hasLocalProviders = FileManager.default.fileExists(atPath: localProvidersPath.path)
+let includeLocalProviders = environment["QUOTABAR_LOCAL_PROVIDERS"] == "1"
+    && environment["RELEASE"] != "1"
+if includeLocalProviders && !FileManager.default.fileExists(
+    atPath: localProvidersPath.appendingPathComponent("LocalProviderOverrides.swift").path
+) {
+    fatalError("Link your local provider sources at Sources/QuotaBar/LocalProviders. See docs/development/local-providers.md.")
+}
+
 let package = Package(
     name: "QuotaBar",
     platforms: [
@@ -55,15 +69,15 @@ let package = Package(
                 .product(name: "PostHog", package: "posthog-ios")
             ],
             path: "Sources/QuotaBar",
+            exclude: hasLocalProviders && !includeLocalProviders ? [localProvidersDirectory] : [],
             resources: [
                 .copy("Resources/ProviderIcons"),
                 .copy("Resources/pricing_supplement.json"),
                 .copy("Resources/pricing_litellm_snapshot.json"),
                 .copy("Resources/pricing_models_dev_snapshot.json")
             ],
-            swiftSettings: [
-                .swiftLanguageMode(.v6)
-            ]
+            swiftSettings: [.swiftLanguageMode(.v6)]
+                + (includeLocalProviders ? [.define("QUOTABAR_LOCAL_PROVIDERS")] : [])
         ),
         .executableTarget(
             name: "QuotaBarApp",
@@ -85,9 +99,8 @@ let package = Package(
             name: "QuotaBarTests",
             dependencies: ["QuotaBar"],
             path: "Tests/QuotaBarTests",
-            swiftSettings: [
-                .swiftLanguageMode(.v6)
-            ]
+            swiftSettings: [.swiftLanguageMode(.v6)]
+                + (includeLocalProviders ? [.define("QUOTABAR_LOCAL_PROVIDERS")] : [])
         ),
         .testTarget(
             name: "QuotaBarCLITests",

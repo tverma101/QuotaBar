@@ -48,6 +48,16 @@ final class ShareCardRendererTests: XCTestCase {
         XCTAssertGreaterThan(rep.pixelsHigh, 0)
     }
 
+    func testOffProviderCardRendersWithPlanAndOffBadge() throws {
+        let provider = MockData.claude
+        let rows = MockData.descriptors(for: provider.id).map { $0.sample }
+        let card = ShareCardView(provider: provider, plan: "Max", isOff: true, rows: rows, appearance: .light)
+        let image = try XCTUnwrap(ShareCardRenderer.image(for: card))
+        let rep = try XCTUnwrap(image.representations.first)
+        XCTAssertEqual(rep.pixelsWide % Int(ShareCardView.width), 0)
+        XCTAssertGreaterThan(rep.pixelsHigh, 0)
+    }
+
     func testFailureSoundIsDisabledInTheXCTestHarness() {
         XCTAssertFalse(ShareCardRenderer.isFailureSoundEnabled)
     }

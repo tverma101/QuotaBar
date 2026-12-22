@@ -1940,6 +1940,9 @@ extension LayoutStoreTests {
             storageKey: "layout",
             isProviderEnabled: { enabled.contains($0) }
         )
+        // This pins the enablement-driven cache refresh, which is what the user sees with
+        // Show Turned-Off Providers off; the default-on behavior has its own test below.
+        store.showsDisabledProviderUsage = false
         XCTAssertTrue(store.displayGroups.contains { $0.provider.id == "codex" })
 
         enabled.remove("codex")
@@ -1947,6 +1950,57 @@ extension LayoutStoreTests {
 
         enabled.insert("codex")
         XCTAssertTrue(store.displayGroups.contains { $0.provider.id == "codex" })
+    }
+
+    func testTurnedOffProviderGroupsStayVisibleByDefaultAndFollowTheSetting() {
+        var enabled: Set<String> = ["claude", "codex", "cursor"]
+        let defaults = makeDefaults("DisabledProviderUsage")
+        let store = LayoutStore(
+            registry: .mock,
+            defaults: defaults,
+            storageKey: "layout",
+            isProviderEnabled: { enabled.contains($0) }
+        )
+        enabled.remove("codex")
+
+        XCTAssertTrue(store.showsDisabledProviderUsage, "showing turned-off usage is the default")
+        XCTAssertTrue(store.displayGroups.contains { $0.provider.id == "codex" })
+        XCTAssertFalse(store.visiblePlaced.contains { $0.descriptorID.hasPrefix("codex.") },
+                       "showing a turned-off provider's card must not make it refresh-eligible")
+        XCTAssertFalse(store.pinnedGroups.contains { $0.provider.id == "codex" },
+                       "the menu-bar strip stays enabled-only")
+
+        store.showsDisabledProviderUsage = false
+        XCTAssertFalse(store.displayGroups.contains { $0.provider.id == "codex" })
+
+        let reloaded = LayoutStore(
+            registry: .mock,
+            defaults: defaults,
+            storageKey: "layout",
+            isProviderEnabled: { enabled.contains($0) }
+        )
+        XCTAssertFalse(reloaded.showsDisabledProviderUsage, "the choice persists across launches")
+
+        reloaded.showsDisabledProviderUsage = true
+        XCTAssertTrue(reloaded.displayGroups.contains { $0.provider.id == "codex" })
+    }
+
+    func testTurnedOffProviderUsageSettingNotifiesDerivedStoresAndResets() {
+        let defaults = makeDefaults("DisabledProviderUsageCallback")
+        let store = LayoutStore(registry: .mock, defaults: defaults, storageKey: "layout")
+        var callbacks = 0
+        store.onShowsDisabledProviderUsageChange = { callbacks += 1 }
+
+        store.showsDisabledProviderUsage = false
+        XCTAssertEqual(callbacks, 1, "the data store rebuilds its published totals")
+        store.showsDisabledProviderUsage = false
+        XCTAssertEqual(callbacks, 1, "an unchanged value must not rebuild")
+
+        store.resetToDefault()
+        XCTAssertTrue(store.showsDisabledProviderUsage)
+        XCTAssertEqual(callbacks, 2)
+        let reloaded = LayoutStore(registry: .mock, defaults: defaults, storageKey: "layout")
+        XCTAssertTrue(reloaded.showsDisabledProviderUsage, "the reset is persisted")
     }
 
     func testProviderEnablementDidChangeHookRefreshesCaches() {
@@ -1957,6 +2011,7 @@ extension LayoutStoreTests {
             storageKey: "layout",
             isProviderEnabled: { enabled.contains($0) }
         )
+        store.showsDisabledProviderUsage = false
         _ = store.displayGroups
         // Flip enablement *inside* the closure without changing the signature shape the per-access
         // check sees — the explicit hook must still force a refresh on the next read.
@@ -2046,5 +2101,55 @@ extension LayoutStoreTests {
         let reloaded = upgradedVersion()
         XCTAssertFalse(reloaded.defaultExpandedOnEnableIDs.contains("cursor.credits"))
         XCTAssertTrue(reloaded.expandedMetricIDs.contains("cursor.credits"))
+    }
+}
+
+// MARK: - Pin cap on load
+
+extension LayoutStoreTests {
+    /// Every live pin path enforces the per-provider cap (`canPin`, the automatic seeders), but saved
+    /// pins loaded straight from defaults bypassed it. A saved set over the cap for one provider —
+    /// for example providers merged or a metric reassigned in an update — rendered every excess star
+    /// in the menu-bar strip. Loading now keeps the first pins in the order the strip renders
+    /// (always-visible pins, then expanded On Demand pins) up to the cap and persists the trim,
+    /// leaving other providers untouched.
+    func testSavedPinsOverProviderCapAreTrimmedOnLoad() {
+        let defaults = makeDefaults("PinCapTrimOnLoad")
+        saveStored([PlacedWidget(descriptorID: "claude.session")], forKey: "layout", in: defaults)
+        defaults.set(
+            ["claude.session", "claude.weekly", "claude.extra", "claude.today", "cursor.usage"],
+            forKey: "layout.menuBarPins"
+        )
+
+        let store = LayoutStore(registry: .mock, defaults: defaults, storageKey: "layout")
+        XCTAssertEqual(store.pinnedCount(forProvider: "claude"), LayoutStore.maxPinsPerProvider)
+        XCTAssertEqual(
+            Set(store.pinnedMetricIDs.filter { store.registry.descriptor(id: $0)?.providerID == "claude" }),
+            ["claude.session", "claude.weekly"],
+            "the first pins in metric order are kept"
+        )
+        XCTAssertTrue(store.isPinned("cursor.usage"), "other providers are untouched")
+
+        let reloaded = LayoutStore(registry: .mock, defaults: defaults, storageKey: "layout")
+        XCTAssertEqual(reloaded.pinnedCount(forProvider: "claude"), LayoutStore.maxPinsPerProvider)
+        XCTAssertEqual(Set(defaults.stringArray(forKey: "layout.menuBarPins") ?? []), reloaded.pinnedMetricIDs)
+    }
+
+    func testSavedPinCapKeepsAlwaysVisiblePinsBeforeExpandedPins() {
+        let defaults = makeDefaults("PinCapTrimExpandedOrder")
+        saveStored([PlacedWidget(descriptorID: "claude.session")], forKey: "layout", in: defaults)
+        defaults.set(["claude.session", "claude.extra"], forKey: "layout.expandedMetrics")
+        defaults.set(
+            ["claude.extra", "claude.session", "claude.today"],
+            forKey: "layout.menuBarPins"
+        )
+
+        let store = LayoutStore(registry: .mock, defaults: defaults, storageKey: "layout")
+        XCTAssertEqual(store.pinnedCount(forProvider: "claude"), LayoutStore.maxPinsPerProvider)
+        XCTAssertEqual(
+            Set(store.pinnedMetricIDs.filter { store.registry.descriptor(id: $0)?.providerID == "claude" }),
+            ["claude.session", "claude.today"],
+            "expanded pins sit below always-visible pins in the strip, so the cap drops them first"
+        )
     }
 }

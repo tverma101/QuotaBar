@@ -66,7 +66,10 @@ Installed Windows apps check QuotaBar's own update feed at launch and every 15 m
 `windows/latest.json` on this repository's `update-feed` branch. When it offers a newer version, the app
 downloads the installer from QuotaBar's GitHub repository and checks its signature against the public key built
 into the app. If the signature does not match, nothing is installed. The footer shows the download, then
-**Ready to update**, which installs the update and restarts QuotaBar. The downloaded installer stays
+**Ready to update**, which installs the update and restarts QuotaBar. A prompt also offers **Update Now**,
+**Always Update**, or **Later**. With **Always Update** on, a ready update installs once the QuotaBar window
+is closed and restarts in the tray. Each version is tried automatically once; if it is offered again,
+QuotaBar asks instead. The downloaded installer stays
 available if a later check offers the same version again or temporarily cannot reach the feed.
 
 Use the workflows to edit the feed. Publishing a GitHub release runs **Update Feed**, which:

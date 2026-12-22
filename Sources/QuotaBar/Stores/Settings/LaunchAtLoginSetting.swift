@@ -8,14 +8,17 @@ import ServiceManagement
 final class LaunchAtLoginSetting {
     static let failureMessage = "macOS wouldn't update Launch at Login. Check System Settings → Login Items."
 
-    private(set) var isEnabled: Bool
+    private(set) var status: SMAppService.Status
+    var isEnabled: Bool { status == .enabled }
+    var needsApproval: Bool { status == .requiresApproval }
+    var isRequested: Bool { isEnabled || needsApproval }
     private(set) var errorMessage: String?
 
-    private let currentStatus: () -> Bool
+    private let currentStatus: () -> SMAppService.Status
     private let setSystemEnabled: (Bool) throws -> Void
 
     init(
-        currentStatus: @escaping () -> Bool = { SMAppService.mainApp.status == .enabled },
+        systemStatus: @escaping () -> SMAppService.Status = { SMAppService.mainApp.status },
         setEnabled: @escaping (Bool) throws -> Void = { enabled in
             if enabled {
                 try SMAppService.mainApp.register()
@@ -24,31 +27,42 @@ final class LaunchAtLoginSetting {
             }
         }
     ) {
-        self.currentStatus = currentStatus
+        self.currentStatus = systemStatus
         self.setSystemEnabled = setEnabled
-        self.isEnabled = currentStatus()
+        self.status = systemStatus()
+    }
+
+    convenience init(
+        currentStatus: @escaping () -> Bool,
+        setEnabled: @escaping (Bool) throws -> Void
+    ) {
+        self.init(systemStatus: { currentStatus() ? .enabled : .notRegistered }, setEnabled: setEnabled)
+    }
+
+    func openLoginItems() {
+        SMAppService.openSystemSettingsLoginItems()
     }
 
     /// Reconcile changes made in System Settings without registering or unregistering the login item.
     func refreshStatus() {
-        let enabled = currentStatus()
-        guard enabled != isEnabled else { return }
-        isEnabled = enabled
+        let latest = currentStatus()
+        guard latest != status else { return }
+        status = latest
         errorMessage = nil
     }
 
     func update(to enabled: Bool) {
-        guard enabled != isEnabled else { return }
+        guard enabled != isRequested else { return }
         do {
             try setSystemEnabled(enabled)
-            isEnabled = currentStatus()
+            status = currentStatus()
             errorMessage = nil
         } catch {
             AppLog.error(
                 .config,
                 "Launch at Login \(enabled ? "register" : "unregister") failed: \(error.localizedDescription)"
             )
-            isEnabled = currentStatus()
+            status = currentStatus()
             errorMessage = Self.failureMessage
         }
     }

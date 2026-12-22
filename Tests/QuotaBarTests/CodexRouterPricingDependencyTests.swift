@@ -315,6 +315,70 @@ final class CodexRouterPricingDependencyTests: XCTestCase {
         }
     }
 
+    func testRecordLookupHandlesJSONEscapedLedgerPath() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("router-pricing-\"escaped\"-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let ledger = directory.appendingPathComponent("usage-events.jsonl")
+        defer {
+            CodexRouterUsageScanner.clearSharedTailCacheForTesting(path: ledger.path)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        try line(tokens: 100).write(to: ledger, atomically: true, encoding: .utf8)
+
+        _ = await scan(ledger, pricing: pricing(["test-model": 1]))
+        XCTAssertEqual(CodexRouterAggregateIndex.recordURLsForTesting(path: ledger.path).count, 1)
+
+        CodexRouterUsageScanner.clearSharedTailCacheForTesting(path: ledger.path)
+        XCTAssertTrue(CodexRouterAggregateIndex.recordURLsForTesting(path: ledger.path).isEmpty)
+    }
+
+    func testConfiguredLedgerSymlinkResolvesToRegularFile() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("router-symlink-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let ledger = directory.appendingPathComponent("real-events.jsonl")
+        let link = directory.appendingPathComponent("usage-events.jsonl")
+        defer {
+            CodexRouterUsageScanner.clearSharedTailCacheForTesting(path: ledger.path)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        try line(tokens: 100).write(to: ledger, atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: ledger)
+
+        let scanner = CodexRouterUsageScanner(
+            ledgerPaths: { [link.path] },
+            identityAliases: { [:] }
+        )
+        let result = await scanner.scan(
+            accountIdentityKey: nil,
+            allowsUnscopedEvents: true,
+            now: now,
+            pricing: pricing(["test-model": 1])
+        )
+
+        XCTAssertEqual(result?.series.daily.first?.totalTokens, 100)
+        XCTAssertEqual(CodexRouterAggregateIndex.recordURLsForTesting(path: ledger.path).count, 1)
+    }
+
+    func testConfiguredDirectoryLedgerMarksDiscoveryIncomplete() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("router-directory-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let scanner = CodexRouterUsageScanner(
+            ledgerPaths: { [directory.path] },
+            identityAliases: { [:] }
+        )
+        let result = await scanner.scan(
+            accountIdentityKey: nil,
+            allowsUnscopedEvents: true,
+            now: now,
+            pricing: pricing(["test-model": 1])
+        )
+        XCTAssertNil(result)
+    }
+
     // MARK: - Fixtures
 
     private func pricing(

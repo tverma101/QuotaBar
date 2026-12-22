@@ -12,7 +12,9 @@ bash script/test_suites.sh --build
 
 `test_suites.sh` builds and tests the Rust core, checks the CI workflow, exercises the shell measurement driver using a fake `swift` executable, runs every `*Tests.py` unittest file, then runs the complete SwiftPM test set. Use `--build` to check that the SwiftPM test build produced both the app and CLI. The Rust library and its tests use the same Cargo build directory. All tests run without provider credentials unless they are explicitly opted into live validation.
 
-The default is two Swift build/test jobs, with indexing disabled to lower peak memory use on smaller Macs. Override concurrency with `QUOTABAR_TEST_JOBS=1 bash script/test_suites.sh` if needed. Lower concurrency reduces memory pressure; it does not fix a real compiler or assertion failure.
+The default is two Swift build/test jobs, with indexing disabled to lower peak memory use on smaller Macs. Override concurrency with `QUOTABAR_TEST_JOBS=1 bash script/test_suites.sh` if needed. Lower concurrency reduces memory pressure; it does not fix a real compiler or assertion failure. Hosted macOS CI keeps that default for its 7 GB arm64 runner.
+
+`verify_rust_port.sh` runs its stages in order unless `QUOTABAR_VERIFY_PARALLEL=1` is set. Hosted macOS CI sets it so the independent public engine tests run while the private engine, archive, and Swift product checks run. The script still waits for every stage and reports each result. Local runs keep the sequential default; set `QUOTABAR_VERIFY_PARALLEL=0` to force it.
 
 ## macOS CI routing
 
@@ -20,7 +22,9 @@ Pull requests whose entire diff is documentation, Markdown, Windows code, or the
 
 macOS CI reuses compiled Rust dependencies from successful `main` runs. The Rust core and engine share one workspace lockfile, and CI builds each public and private configuration in its own directory. Standard CI keeps Rust optimization enabled with a faster link profile and generates Swift line tables for crash locations. Select **performance** on a manual CI run to measure synthetic accounting with the production Rust profile. The existing benchmark branch uses the same profile.
 
-`bun run test` in `windows/` runs both test projects. App tests use jsdom, and provider and script tests use Node without browser setup. Both projects contribute to `bun run test:coverage`. Windows CI tests the frontend, native app, CLI, and provider runtime, then smoke-tests the installer. Branch jobs and quick update builds use the faster optimized Rust profile and a 35-minute job limit. Release tags and manual QA runs use the distribution profile and a 45-minute limit.
+Linux Desktop CI runs when the Windows and Linux app or its shared inputs change. It builds and installs the Debian package, runs the native Tauri app tests, then checks the tray with `windows/scripts/linux-tray-smoke.py`. That script stands in for the desktop panel and confirms that a hidden start stays hidden, and that middle-click, Show Stats, and Quit work after the app replaces its tray menu. Run it on a Linux machine with `xvfb-run -a dbus-run-session -- python3 windows/scripts/linux-tray-smoke.py <path to quotabar>`.
+
+`bun run test` in `windows/` runs both test projects. App tests use jsdom, and provider and script tests use Node without browser setup. Both projects contribute to `bun run test:coverage`. Windows CI runs the frontend/provider suite in a parallel job while the installer job runs the native CLI/runtime tests, then builds the installer, checks runtime dependencies, runs the native Tauri app tests, and smoke-tests the installed app. A lightweight upload job publishes the QA installer artifact only after both test jobs pass, and quick update publishing waits for that job. Branch jobs and quick update builds use the faster optimized Rust profile and a 35-minute job limit. Release tags and manual QA runs use the distribution profile and a 45-minute limit.
 
 ## Headless panel tests
 

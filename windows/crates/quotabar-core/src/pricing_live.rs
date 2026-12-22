@@ -55,7 +55,7 @@ pub(super) fn schedule_refresh(pricing: &ModelPricing, name: Option<&str>) {
             !name.is_empty()
                 && name.len() <= super::MAX_CACHED_MODEL_BYTES
                 && !pricing.fallback.read().unwrap().supplement(&pricing.supplement).pricing.contains_key(name)
-                && !pricing.open_router.read().unwrap().contains_key(name)
+                && !lists(&pricing.open_router.read().unwrap(), name)
                 && state.misses.get(name).copied().unwrap_or_default() < 3
                 && (state.misses.contains_key(name) || state.misses.len() < 512)
         });
@@ -114,6 +114,11 @@ pub(super) fn schedule_refresh(pricing: &ModelPricing, name: Option<&str>) {
     }
 }
 
+/// Whether OpenRouter lists this model, under its own spelling or ours.
+fn lists(catalog: &HashMap<String, ModelRates>, name: &str) -> bool {
+    catalog.contains_key(name) || super::spelling_variant(catalog, name).is_some()
+}
+
 fn refresh_routes(client: &reqwest::blocking::Client, directory: &Path, discovered: Option<String>, pricing: &ModelPricing) {
         let result = fetch(client).and_then(|catalog| {
             let changed = *pricing.open_router.read().unwrap() != catalog;
@@ -126,8 +131,8 @@ fn refresh_routes(client: &reqwest::blocking::Client, directory: &Path, discover
         state.failed = result.is_err();
         match result {
             Ok((catalog, changed)) => {
-                state.misses.retain(|name, _| !catalog.contains_key(name));
-                if let Some(name) = discovered.filter(|name| !catalog.contains_key(name)) {
+                state.misses.retain(|name, _| !lists(&catalog, name));
+                if let Some(name) = discovered.filter(|name| !lists(&catalog, name)) {
                     *state.misses.entry(name).or_default() += 1;
                 }
                 if changed {

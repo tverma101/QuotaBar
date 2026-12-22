@@ -101,6 +101,47 @@ final class RefreshPacingRegressionTests: XCTestCase {
         XCTAssertEqual(observed.2, ScanCPUBudget.interactive.coreFraction, accuracy: 0.0001)
     }
 
+    func testUsesBackgroundAccountingBudgetStaysOffForInteractiveRefreshes() async {
+        // Manual full refresh (⌘R / menu refresh) must never pass background pacing to Rust/workers.
+        let manualFull = await withManualRefresh {
+            await withThrottledFullAccounting {
+                ProviderRefreshContext.usesBackgroundAccountingBudget
+            }
+        }
+        XCTAssertFalse(manualFull)
+
+        // Non-manual full-scope pass also runs at the interactive allowance.
+        let full = await withThrottledFullAccounting {
+            ProviderRefreshContext.usesBackgroundAccountingBudget
+        }
+        XCTAssertFalse(full)
+
+        // Visible retry history fold (`accountingCPUInteractiveBudgetEnabled = true`) stays interactive.
+        let interactiveRetry = await ProviderRefreshContext.$scope.withValue(.panelAccounting) {
+            await ProviderRefreshContext.$accountingCPUThrottleEnabled.withValue(true) {
+                await ProviderRefreshContext.$accountingCPUInteractiveBudgetEnabled.withValue(true) {
+                    ProviderRefreshContext.usesBackgroundAccountingBudget
+                }
+            }
+        }
+        XCTAssertFalse(interactiveRetry)
+
+        // Scheduled background accounting pass uses background pacing.
+        let scheduledBackground = await ProviderRefreshContext.$scope.withValue(.panelAccounting) {
+            await ProviderRefreshContext.$accountingCPUThrottleEnabled.withValue(true) {
+                ProviderRefreshContext.usesBackgroundAccountingBudget
+            }
+        }
+        XCTAssertTrue(scheduledBackground)
+
+        let scheduledLocal = await ProviderRefreshContext.$scope.withValue(.localAccounting) {
+            await ProviderRefreshContext.$accountingCPUThrottleEnabled.withValue(true) {
+                ProviderRefreshContext.usesBackgroundAccountingBudget
+            }
+        }
+        XCTAssertTrue(scheduledLocal)
+    }
+
     func testMeterPassDoesNotRunBeforeQuotaIsDue() {
         XCTAssertFalse(AppContainer.runsAllMeterRefresh(
             fullScopePassPending: false,

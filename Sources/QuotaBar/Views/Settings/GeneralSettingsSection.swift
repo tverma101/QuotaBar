@@ -12,11 +12,15 @@ struct GeneralSettingsSection: View {
     var body: some View {
         SettingsSection("General") {
             SettingsToggleRow("Launch at Login", isOn: Binding(
-                get: { launchAtLogin.isEnabled },
+                get: { launchAtLogin.isRequested },
                 set: { launchAtLogin.update(to: $0) }
             ))
             if let launchAtLoginError = launchAtLogin.errorMessage {
                 SettingsNotice(launchAtLoginError)
+            }
+            if launchAtLogin.needsApproval {
+                SettingsNotice("Approve QuotaBar in System Settings before it can launch at login.")
+                SettingsActionButton("Open Login Items") { launchAtLogin.openLoginItems() }
             }
             // Click-to-record field; its ⓧ clears the combo and disables the shortcut.
             SettingsRow("Global Shortcut") {

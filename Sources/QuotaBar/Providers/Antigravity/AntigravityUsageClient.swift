@@ -59,13 +59,16 @@ struct AntigravityUsageClient: Sendable {
     /// Loopback session that trusts the LS's self-signed cert; remote calls use full validation.
     var lsHTTP: HTTPClient
     var http: HTTPClient
+    var summaryUserAgent: String
 
     init(
         lsHTTP: HTTPClient = URLSessionHTTPClient(allowsInsecureLoopback: true),
-        http: HTTPClient = URLSessionHTTPClient()
+        http: HTTPClient = URLSessionHTTPClient(),
+        summaryUserAgent: String = "antigravity"
     ) {
         self.lsHTTP = lsHTTP
         self.http = http
+        self.summaryUserAgent = summaryUserAgent
     }
 
     /// Call a language-server RPC method. Returns nil on a transport failure (port not the live one).
@@ -113,7 +116,7 @@ struct AntigravityUsageClient: Sendable {
     /// A host can omit an entire quota pool. Consult the other host only when the first usable body
     /// cannot supply all shared meters; a failed supplemental host never discards measured limits.
     func cloudCodeSummaries(token: String) async throws -> CloudCodeBatchOutcome {
-        try await cloudCodeResponses(path: Self.quotaSummaryPath, token: token, userAgent: "antigravity", body: [:], collectSummaries: true)
+        try await cloudCodeResponses(path: Self.quotaSummaryPath, token: token, userAgent: summaryUserAgent, body: [:], collectSummaries: true)
     }
 
     private func cloudCodeResponses(
@@ -176,12 +179,16 @@ struct AntigravityUsageClient: Sendable {
     /// Exchange a Google refresh token for a fresh access token. Distinguishes a rejected OAuth client
     /// (`invalid_client`) from a dead refresh token (`invalid_grant`) and transient failures so the
     /// caller does not report expired sign-in when QuotaBar's client configuration was rejected.
-    func refreshGoogleToken(_ refreshToken: String) async throws -> TokenRefreshOutcome {
+    func refreshGoogleToken(
+        _ refreshToken: String,
+        clientID: String = AntigravityUsageClient.googleClientID,
+        clientSecret: String = AntigravityUsageClient.googleClientSecret
+    ) async throws -> TokenRefreshOutcome {
         try Task.checkCancellation()
         guard let url = URL(string: Self.googleOAuthURL) else { return .unavailable }
         let form = [
-            "client_id=\(Self.googleClientID.urlFormEncoded)",
-            "client_secret=\(Self.googleClientSecret.urlFormEncoded)",
+            "client_id=\(clientID.urlFormEncoded)",
+            "client_secret=\(clientSecret.urlFormEncoded)",
             "refresh_token=\(refreshToken.urlFormEncoded)",
             "grant_type=refresh_token"
         ].joined(separator: "&")

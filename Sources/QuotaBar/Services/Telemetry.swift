@@ -52,6 +52,14 @@ protocol TelemetrySink: AnyObject {
     func flush()
 }
 
+/// Sends nothing, for a headless panel.
+@MainActor
+final class InertTelemetrySink: TelemetrySink {
+    func capture(_ event: String, _ properties: [String: Any]) {}
+    func setOptionalAnalyticsEnabled(_ enabled: Bool) {}
+    func flush() {}
+}
+
 /// Anonymous PostHog sink. The transport always stays enabled once configured; optional
 /// provider events are gated in `TelemetryRecorder`. No `identify()`/`group()`/`alias()`,
 /// `personProfiles = .never`, and only IDs/counts/enums are ever sent — never free-form error messages.

@@ -138,7 +138,10 @@ opening the panel or Usage History recomputes carried or stale history.
 The Rust history scanner keeps a bounded in-memory cache of parsed accounting events and durable
 per-database checkpoints in `usage-accounting/antigravity.sqlite3` inside QuotaBar's Application
 Support folder, outside the disposable engine cache. The checkpoints contain measured model names,
-token counters, and timestamps, not conversation content. QuotaBar reuses retained, unchanged
+token counters, and timestamps, not conversation content. When every discovered store, the local
+time zone, the pricing list, and the reporting window are unchanged, QuotaBar reuses a persisted
+whole-fold result across scan workers without reopening the per-store checkpoint database. When any
+source changes, QuotaBar reuses retained, unchanged
 sources without reopening them, and every scan prices the measured tokens with the current price
 list. Only complete readings are written to memory or durable checkpoints; an incomplete reading
 never replaces a good checkpoint. The older engine-cache format could omit oversized tokens, so
@@ -202,3 +205,9 @@ Private builds only, best source first: the local language server discovered by 
 Thanks to [FelixIsaac](https://github.com/FelixIsaac) for identifying the conversation-database source and contributing the original SQLite/protobuf implementation in [issue #1120](https://github.com/robinebers/openusage/issues/1120) and [pull request #1058](https://github.com/robinebers/openusage/pull/1058).
 
 > Reverse-engineered from the app and language-server binary; endpoints and storage may change without notice.
+
+## Local Account Overrides
+
+An owner build can show per-account limits by quota window under **Accounts** on the Antigravity
+card. Account limits remain available while QuotaBar refreshes conversation history.
+See [Local Provider Overrides](../development/local-providers.md) for the build setup.

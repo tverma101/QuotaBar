@@ -43,6 +43,8 @@ final class MuseHistoryWatcher {
     private var wake: Task<Void, Never>?
     private var lastWake: ContinuousClock.Instant?
     private var enabled = false
+    /// Test hook: number of FSEvents batches that contained a watched change.
+    private(set) var observedChangeBatchCountForTesting = 0
 
     init(
         sources: @escaping () -> Sources = { MuseLocalHistory().watchSources },
@@ -144,7 +146,10 @@ final class MuseHistoryWatcher {
                 self.startStream()
             }
         }
-        if changed { scheduleWake() }
+        if changed {
+            observedChangeBatchCountForTesting += 1
+            scheduleWake()
+        }
     }
 
     /// A running agent writes its session file every second, so each wake is a full history fold.

@@ -1077,12 +1077,6 @@ actor CodexRouterUsageScanner {
         paths: [String],
         optionalDefaultPath: String?
     ) -> LedgerDiscovery {
-        let keys: Set<URLResourceKey> = [
-            .isRegularFileKey,
-            .fileSizeKey,
-            .contentModificationDateKey,
-            .attributeModificationDateKey
-        ]
         var files: [JSONLScanning.DiscoveredFile] = []
         var seen: Set<String> = []
         let optionalPath = optionalDefaultPath.map {
@@ -1097,20 +1091,15 @@ actor CodexRouterUsageScanner {
                 if standardized == optionalPath, errno == ENOENT { continue }
                 return LedgerDiscovery(files: files, complete: false)
             }
-            let values: URLResourceValues
-            do {
-                values = try url.resourceValues(forKeys: keys)
-            } catch {
-                return LedgerDiscovery(files: files, complete: false)
-            }
-            guard values.isRegularFile == true else {
+            guard (status.st_mode & S_IFMT) == S_IFREG,
+                  let stamp = AppendOnlyFileProbe.stamp(from: status) else {
                 return LedgerDiscovery(files: files, complete: false)
             }
             files.append(JSONLScanning.DiscoveredFile(
                 path: standardized,
-                size: values.fileSize ?? 0,
-                mtime: values.contentModificationDate ?? .distantPast,
-                attributeMtime: values.attributeModificationDate
+                size: Int(stamp.revision.size),
+                mtime: stamp.modificationDate,
+                attributeMtime: stamp.attributeModificationDate
             ))
         }
         return LedgerDiscovery(

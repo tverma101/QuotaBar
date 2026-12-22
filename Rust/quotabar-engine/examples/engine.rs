@@ -38,15 +38,17 @@ fn main() {
             json!({ "method": "hasLocalCredentials", "params": { "providerId": args[1] } })
         }
         Some("tps") => {
+            // `tps 30` retains thirty days, like a Speed period set to 30 Days.
+            let days = args.get(1).and_then(|days| days.parse().ok()).unwrap_or(7);
             // Rolling windows are close enough for a terminal check; the app uses local midnights.
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .expect("clock is after 1970")
                 .as_millis() as i64;
-            let day = 86_400_000;
+            let day: i64 = 86_400_000;
             json!({ "method": "generationSpeedScan", "params": {
                 "zcodePath": paths::home().join(".zcode/cli/db/db.sqlite"),
-                "window": { "nowMs": now, "todayMs": now - day, "yesterdayMs": now - 2 * day, "weekMs": now - 7 * day }
+                "window": { "nowMs": now, "todayMs": now - day, "yesterdayMs": now - 2 * day, "weekMs": now - 7 * day, "historyMs": now - days * day }
             }})
         }
         Some("refresh") if args.len() >= 2 => json!({
@@ -55,7 +57,7 @@ fn main() {
         }),
         _ => {
             eprintln!(
-                "usage: engine providers | tps | probe <provider> | refresh <provider> [scope]"
+                "usage: engine providers | tps [days] | probe <provider> | refresh <provider> [scope]"
             );
             std::process::exit(2);
         }

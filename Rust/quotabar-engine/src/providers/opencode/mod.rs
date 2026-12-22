@@ -6,9 +6,11 @@
 
 pub mod auth;
 pub mod client;
+mod incremental_db;
 pub mod mapper;
 mod native_fold;
 pub mod scanner;
+pub mod sources;
 
 #[cfg(test)]
 mod tests;
@@ -375,6 +377,14 @@ impl OpenCodeProvider {
         let databases =
             auth::history_databases(&data_directory, &config.additional_history_directories)
                 .map_err(|_| ScanError::DatabaseUnreadable)?;
+        let extra_providers = sources::extra_provider_ids(&self.home).map_err(|error| {
+            qlog!(
+                Warn,
+                host::plugin_tag(ID),
+                "OpenCode history settings unreadable: {error}"
+            );
+            ScanError::Incomplete(format!("OpenCode history settings: {error}"))
+        })?;
         let sources = FoldSources {
             claude_roots: config
                 .claude_roots
@@ -398,6 +408,7 @@ impl OpenCodeProvider {
             codex_account_identity_keys: config.codex_account_identity_keys.clone(),
             router_account_identity_keys: config.router_account_identity_keys.clone(),
             claude_account_configs: config.claude_account_configs.clone(),
+            extra_providers: Vec::new(),
         };
         let sources = FoldSources {
             claude_roots: if config.gateway_claude {
@@ -450,6 +461,7 @@ impl OpenCodeProvider {
             } else {
                 Vec::new()
             },
+            extra_providers,
         };
         let days = UsageHistoryWindow::lifetime_days(ctx.now, crate::accounting::DayZone::Local);
         scanner::scan(
@@ -515,7 +527,7 @@ impl ProviderRuntime for OpenCodeProvider {
                 )
             }
         };
-        let accounts = if ctx.scope.skips_local_accounting() || ctx.scope.suppresses_live_quota() {
+        let accounts = if ctx.scope.suppresses_live_quota() {
             GoAccountMeters {
                 meters: Vec::new(),
                 display_error: None,
@@ -529,7 +541,7 @@ impl ProviderRuntime for OpenCodeProvider {
             return cancelled_snapshot(&self.info, ctx);
         }
         if ctx.scope.skips_local_accounting() {
-            return self.meter_snapshot(accounts, ctx);
+            return self.meter_snapshot(accounts, &config, keys.is_empty(), ctx);
         }
         let pricing = self.pricing(ctx);
         let scan = match self.scan(&config, ctx, pricing.clone()) {
@@ -558,7 +570,13 @@ impl ProviderRuntime for OpenCodeProvider {
 }
 
 impl OpenCodeProvider {
-    fn meter_snapshot(&self, accounts: GoAccountMeters, ctx: &RefreshContext) -> ProviderSnapshot {
+    fn meter_snapshot(
+        &self,
+        accounts: GoAccountMeters,
+        config: &Config,
+        no_keys: bool,
+        ctx: &RefreshContext,
+    ) -> ProviderSnapshot {
         if !accounts.meters.is_empty() {
             let mut lines = accounts.meters.clone();
             MetricLine::append_no_data_if_needed(&mut lines);
@@ -570,24 +588,49 @@ impl OpenCodeProvider {
             snapshot.clears_prior_menu_bar_quota_state = Some(accounts.clears_prior_quota_state);
             return snapshot;
         }
-        let error = accounts
-            .display_error
-            .clone()
-            .map(|error| (error.message().to_string(), error_category(&error)));
-        match error {
-            Some((message, category)) => {
-                let mut snapshot = ProviderSnapshot::error(&self.info, &message, category, ctx.now);
-                snapshot.clears_prior_menu_bar_quota_state =
-                    Some(accounts.clears_prior_quota_state);
-                snapshot
+        if no_keys {
+            let data_dir = self.data_directory(config);
+            match auth::history_databases(&data_dir, &config.additional_history_directories) {
+                Ok(dbs) if dbs.is_empty() => {
+                    let mut snapshot = ProviderSnapshot::error(
+                        &self.info,
+                        "OpenCode not detected. Log in with OpenCode Go or use OpenCode locally first.",
+                        ErrorCategory::NotLoggedIn,
+                        ctx.now,
+                    );
+                    snapshot.clears_prior_menu_bar_quota_state = Some(true);
+                    return snapshot;
+                }
+                Ok(_) => {
+                    let mut lines = Vec::new();
+                    MetricLine::append_no_data_if_needed(&mut lines);
+                    let mut snapshot = ProviderSnapshot::new(&self.info, None, lines, ctx.now);
+                    snapshot.clears_prior_menu_bar_quota_state =
+                        Some(accounts.clears_prior_quota_state);
+                    return snapshot;
+                }
+                Err(error) => {
+                    let mut snapshot = ProviderSnapshot::error(
+                        &self.info,
+                        error.message(),
+                        ErrorCategory::CredentialAccess,
+                        ctx.now,
+                    );
+                    snapshot.clears_prior_menu_bar_quota_state =
+                        Some(accounts.clears_prior_quota_state);
+                    return snapshot;
+                }
             }
-            None => ProviderSnapshot::error(
-                &self.info,
-                "OpenCode not detected. Log in with OpenCode Go or use OpenCode locally first.",
-                ErrorCategory::NotLoggedIn,
-                ctx.now,
-            ),
         }
+        let mut lines = Vec::new();
+        MetricLine::append_no_data_if_needed(&mut lines);
+        let mut snapshot = ProviderSnapshot::new(&self.info, None, lines, ctx.now);
+        snapshot.warning = accounts
+            .display_error
+            .as_ref()
+            .map(|error| error.message().to_string());
+        snapshot.clears_prior_menu_bar_quota_state = Some(accounts.clears_prior_quota_state);
+        snapshot
     }
 
     fn history_snapshot(
@@ -674,8 +717,7 @@ impl OpenCodeProvider {
         snapshot.history_refreshed_at = Some(ctx.now);
         snapshot.warning = account_error
             .as_ref()
-            .map(|error| error.message().to_string())
-            .or_else(|| no_keys.then(|| "OpenCode not detected. Log in with OpenCode Go or use OpenCode locally first.".to_string()));
+            .map(|error| error.message().to_string());
         snapshot.clears_prior_menu_bar_quota_state = Some(accounts.clears_prior_quota_state);
         snapshot
     }

@@ -24,6 +24,11 @@ async function prepareCliSidecar() {
     const flags = env.CARGO_ENCODED_RUSTFLAGS?.split("\x1f") ?? env.RUSTFLAGS?.trim().split(/\s+/) ?? [];
     env.CARGO_ENCODED_RUSTFLAGS = [...flags.filter(Boolean), "-Ctarget-feature=+crt-static"].join("\x1f");
   }
+  if (!target.includes("windows")) {
+    // Recent Cargo keeps a `build/quotabar-cli` folder where tauri-build 2.6 copies the sidecar file,
+    // which fails with "Is a directory". Separate intermediates avoid it; Windows copies an `.exe`.
+    env.CARGO_BUILD_BUILD_DIR = path.join(root, "target", "cli-build");
+  }
   const cargo = spawn("cargo", args, { cwd: root, env, stdio: ["ignore", "pipe", "inherit"] });
   const completed = new Promise((resolve, reject) => {
     cargo.once("error", reject);

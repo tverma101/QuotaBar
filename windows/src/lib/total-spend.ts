@@ -1,13 +1,15 @@
+import { foldFamilies, providerFamily } from "@/lib/provider-family"
+import { rankSpendRows, type SpendAmount, type SpendRow } from "@/lib/spend-rows"
 import type { MetricLine, ModelSpendBreakdown, PluginOutput } from "@/lib/plugin-types"
 
 export const TOTAL_SPEND_PERIODS = ["Today", "Yesterday", "Last 30 Days"] as const
 export type TotalSpendPeriod = (typeof TOTAL_SPEND_PERIODS)[number]
 
-export const TOTAL_SPEND_METRICS = ["cost", "costPerMtok", "tokens"] as const
-export type TotalSpendMetric = (typeof TOTAL_SPEND_METRICS)[number]
+/** The two amounts a spend card shows together; the one in focus ranks the providers. */
+export type TotalSpendMetric = "cost" | "tokens"
 
 /** Persist key for Cost — matches upstream AppStorage raw value `apiSpend`. */
-export type TotalSpendMetricStored = "apiSpend" | "costPerMtok" | "tokens"
+export type TotalSpendMetricStored = "apiSpend" | "tokens"
 
 export const TOTAL_SPEND_PERIOD_SHORT: Record<TotalSpendPeriod, string> = {
   Today: "Today",
@@ -16,25 +18,21 @@ export const TOTAL_SPEND_PERIOD_SHORT: Record<TotalSpendPeriod, string> = {
 }
 
 export const TOTAL_SPEND_METRIC_TITLE: Record<TotalSpendMetric, string> = {
-  cost: "Cost",
-  costPerMtok: "Cost/MTok",
+  cost: "API Cost",
   tokens: "Tokens",
 }
 
-export const TOTAL_SPEND_METRIC_EMPTY: Record<TotalSpendMetric, string> = {
-  cost: "No cost data for this period",
-  costPerMtok: "No cost-per-token data for this period",
-  tokens: "No token data for this period",
-}
-
+/** A stored choice this build no longer offers (the retired Cost/MTok) reads as cost. */
 export function metricFromStored(raw: string | null | undefined): TotalSpendMetric {
-  if (raw === "costPerMtok") return "costPerMtok"
-  if (raw === "tokens") return "tokens"
-  return "cost"
+  return raw === "tokens" ? "tokens" : "cost"
 }
 
 export function metricToStored(metric: TotalSpendMetric): TotalSpendMetricStored {
   return metric === "cost" ? "apiSpend" : metric
+}
+
+export function otherMetric(metric: TotalSpendMetric): TotalSpendMetric {
+  return metric === "cost" ? "tokens" : "cost"
 }
 
 export type TotalSpendProvider = {
@@ -48,19 +46,6 @@ export type TotalSpendSlice = {
   amountUSD: number
   tokenCount: number
   estimated: boolean
-}
-
-export type TotalSpendProjectedSlice = {
-  provider: TotalSpendProvider
-  displayAmount: number
-  estimated: boolean
-}
-
-export type TotalSpendProjection = {
-  metric: TotalSpendMetric
-  slices: TotalSpendProjectedSlice[]
-  centerValue: number
-  isEstimated: boolean
 }
 
 export type TotalSpend = {
@@ -208,54 +193,34 @@ export function aggregateTotalSpend(args: {
   return { period: args.period, slices }
 }
 
-function costPerMtok(slice: TotalSpendSlice): number | null {
-  if (slice.amountUSD <= 0 || slice.tokenCount <= 0) return null
-  return (slice.amountUSD / slice.tokenCount) * 1_000_000
+/** One line per provider with both amounts, Claude and Codex accounts folded, ranked by the focus. */
+export function totalSpendRows(total: TotalSpend, focus: TotalSpendMetric): SpendRow[] {
+  const rows = total.slices.map((slice): SpendRow => ({
+    id: slice.provider.id,
+    name: slice.provider.displayName,
+    color: adaptiveTotalSpendColor(providerFamily(slice.provider.id), slice.provider.brandColor),
+    tokens: slice.tokenCount > 0 ? { value: slice.tokenCount } : null,
+    cost: slice.amountUSD > 0 ? { value: slice.amountUSD } : null,
+  }))
+  const folded = foldFamilies(rows, (row) => row.id, (family, name, accounts) => ({
+    id: family,
+    name,
+    color: accounts[0]!.color,
+    tokens: sumAmounts(accounts.map((account) => account.tokens)),
+    cost: sumAmounts(accounts.map((account) => account.cost)),
+    accounts: rankSpendRows(accounts, focus),
+  }))
+  return rankSpendRows(folded, focus)
 }
 
-export function projectTotalSpend(total: TotalSpend, metric: TotalSpendMetric): TotalSpendProjection {
-  const included: { slice: TotalSpendSlice; display: number }[] = []
-  for (const slice of total.slices) {
-    if (metric === "cost") {
-      if (slice.amountUSD <= 0) continue
-      included.push({ slice, display: slice.amountUSD })
-    } else if (metric === "tokens") {
-      if (slice.tokenCount <= 0) continue
-      included.push({ slice, display: slice.tokenCount })
-    } else {
-      const rate = costPerMtok(slice)
-      if (rate == null) continue
-      included.push({ slice, display: rate })
-    }
+/** Null when nothing contributed, so a card shows a dash instead of zero. */
+export function sumAmounts(amounts: SpendAmount[]): SpendAmount {
+  const known = amounts.filter((amount) => amount != null)
+  if (known.length === 0) return null
+  return {
+    value: known.reduce((sum, amount) => sum + amount.value, 0),
+    lowerBound: known.some((amount) => amount.lowerBound),
   }
-
-  included.sort((a, b) => {
-    if (a.display !== b.display) return b.display - a.display
-    return a.slice.provider.displayName.localeCompare(b.slice.provider.displayName)
-  })
-
-  const projected = included.map(({ slice, display }) => ({
-    provider: slice.provider,
-    displayAmount: display,
-    estimated: slice.estimated,
-  }))
-
-  let centerValue = 0
-  let isEstimated = false
-  if (metric === "cost") {
-    centerValue = included.reduce((sum, row) => sum + row.slice.amountUSD, 0)
-    isEstimated = included.some((row) => row.slice.estimated)
-  } else if (metric === "tokens") {
-    centerValue = included.reduce((sum, row) => sum + row.slice.tokenCount, 0)
-    isEstimated = false
-  } else {
-    const usd = included.reduce((sum, row) => sum + row.slice.amountUSD, 0)
-    const tokens = included.reduce((sum, row) => sum + row.slice.tokenCount, 0)
-    centerValue = tokens > 0 ? (usd / tokens) * 1_000_000 : 0
-    isEstimated = included.some((row) => row.slice.estimated)
-  }
-
-  return { metric, slices: projected, centerValue, isEstimated }
 }
 
 /** Stable brand tints for the ring (provider id → hex). Near-black brands use a mid gray on dark cards. */
@@ -290,34 +255,6 @@ export function totalSpendColor(providerId: string, brandColor?: string): string
     hash = (hash * 31 + providerId.charCodeAt(i)) & 0xffff
   }
   return FALLBACK_PALETTE[hash % FALLBACK_PALETTE.length]
-}
-
-export function formatTotalSpendCenter(
-  value: number,
-  metric: TotalSpendMetric,
-): { primary: string; unit: string } {
-  if (metric === "cost") {
-    return { primary: `$${value.toFixed(2)}`, unit: "total" }
-  }
-  if (metric === "costPerMtok") {
-    return { primary: `$${value < 10 ? value.toFixed(2) : value.toFixed(1)}`, unit: "/MTok" }
-  }
-  if (value >= 1_000_000) {
-    return { primary: `${(value / 1_000_000).toFixed(value >= 10_000_000 ? 1 : 2)}M`, unit: "tokens" }
-  }
-  if (value >= 1_000) {
-    return { primary: `${(value / 1_000).toFixed(value >= 10_000 ? 0 : 1)}K`, unit: "tokens" }
-  }
-  return { primary: String(Math.round(value)), unit: "tokens" }
-}
-
-export function formatTotalSpendLegend(value: number, metric: TotalSpendMetric): string {
-  if (metric === "cost" || metric === "costPerMtok") {
-    return `$${value.toFixed(2)}${metric === "costPerMtok" ? "/MTok" : ""}`
-  }
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`
-  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}K`
-  return String(Math.round(value))
 }
 
 /** Near-black / near-white brand colors (Cursor) follow the label color, like macOS. */

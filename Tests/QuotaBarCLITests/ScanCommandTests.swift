@@ -42,4 +42,12 @@ final class ScanCommandTests: XCTestCase {
                        .museFolders(["/archive/muse/sessions with spaces"]))
         XCTAssertThrowsError(try ScanCommand.parse(["muse-folders", "unknown"]))
     }
+
+    func testOpenCodeProviderCommands() throws {
+        XCTAssertEqual(try ScanCommand.parse(["opencode-providers"]), .opencodeProviders(nil))
+        XCTAssertEqual(try ScanCommand.parse(["opencode-providers", "set"]), .opencodeProviders([]))
+        XCTAssertEqual(try ScanCommand.parse(["opencode-providers", "set", "subq", "acme:v2"]),
+                       .opencodeProviders(["subq", "acme:v2"]))
+        XCTAssertThrowsError(try ScanCommand.parse(["opencode-providers", "unknown"]))
+    }
 }

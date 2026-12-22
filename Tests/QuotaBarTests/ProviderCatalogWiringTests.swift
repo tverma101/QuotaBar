@@ -104,7 +104,9 @@ final class ProviderCatalogWiringTests: XCTestCase {
 
     func testAntigravityProductionCatalogUsesTheBuildsQuotaBoundary() throws {
         let runtime = try XCTUnwrap(ProviderCatalog.make().first { $0.provider.id == "antigravity" })
+        #if !QUOTABAR_LOCAL_PROVIDERS
         XCTAssertTrue(runtime is RustAntigravityProvider)
+        #endif
         let quotaMeter = runtime.widgetDescriptors.first { $0.id == AntigravityMetric.geminiID }
         // Every build offers the Session row: public builds fill it from the user's own
         // `agy usage --json`, so it hides while `agy` has not reported limits.
@@ -401,7 +403,7 @@ final class ProviderCatalogWiringTests: XCTestCase {
     func testMuseAndFactoryUseApprovedMetricOrderAndPlacement() throws {
         let providers = ProviderCatalog.make()
         let expected = [
-            "factory": ["factory.session", "factory.weekly", "factory.standard", "factory.premium"],
+            "factory": ["factory.session", "factory.weekly", "factory.monthly", "factory.standard", "factory.premium"],
             "muse": ["muse.session", "muse.weekly", "muse.today", "muse.last30"]
         ]
         for (providerID, order) in expected {

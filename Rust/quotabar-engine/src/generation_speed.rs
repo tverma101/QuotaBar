@@ -50,6 +50,19 @@ pub struct ScanRequest {
     /// Without it they serialize as empty arrays, so the reply keeps one shape.
     #[serde(default)]
     pub include_points: bool,
+    /// Optional allowlist of standard source keys to scan (e.g. `["claude", "codex"]`).
+    /// When omitted (`None`), every source is scanned.
+    #[serde(default)]
+    pub enabled_sources: Option<Vec<String>>,
+}
+
+impl ScanRequest {
+    fn should_scan(&self, source: &str) -> bool {
+        match &self.enabled_sources {
+            None => true,
+            Some(list) => list.iter().any(|entry| entry == source),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -59,6 +72,19 @@ pub struct ScanWindow {
     today_ms: i64,
     yesterday_ms: i64,
     week_ms: i64,
+    /// Start of the retained history window when the screen asks for more than a week.
+    /// Omitted (or `None`) keeps the original seven-day behavior.
+    #[serde(default)]
+    history_ms: Option<i64>,
+}
+
+impl ScanWindow {
+    /// Lower bound for reading and keeping timed responses. The named today/yesterday/week
+    /// buckets still use their own boundaries; only the retained history widens.
+    fn history_start_ms(&self) -> i64 {
+        self.history_ms
+            .map_or(self.week_ms, |history| history.min(self.week_ms))
+    }
 }
 
 #[derive(Clone)]
@@ -116,8 +142,9 @@ struct Reading {
     files: Option<TranscriptFiles>,
     databases: Option<DatabaseFiles>,
     models: ModelPeriods,
-    /// Every timed response in the 7-day window as `[finished_ms, duration_ms, output_tokens,
-    /// model index]`, so the panel can draw trends and rate spreads without a second scan.
+    /// Every timed response in the retained history window as `[finished_ms, duration_ms,
+    /// output_tokens, model index]`, so the panel can draw trends and rate spreads without a
+    /// second scan.
     points: Vec<[i64; 4]>,
     /// Model names indexed by `points`; empty is unattributed timing, as in `models`.
     point_models: Vec<String>,
@@ -153,7 +180,7 @@ struct ModelPeriods {
 
 impl Reading {
     fn add(&mut self, sample: &Sample, window: ScanWindow) {
-        if !sample.is_valid(window.week_ms, window.now_ms) {
+        if !sample.is_valid(window.history_start_ms(), window.now_ms) {
             return;
         }
         // Empty is a wire key for unattributed timing. Validated model names are always non-empty.
@@ -173,12 +200,15 @@ impl Reading {
             sample.output_tokens,
             index as i64,
         ]);
-        self.week.add(sample);
-        self.models
-            .week
-            .entry(model.to_owned())
-            .or_default()
-            .add(sample);
+        // The named week bucket keeps its seven-day meaning even when the screen retains more.
+        if sample.finished_ms >= window.week_ms {
+            self.week.add(sample);
+            self.models
+                .week
+                .entry(model.to_owned())
+                .or_default()
+                .add(sample);
+        }
         if sample.finished_ms >= window.today_ms {
             self.today.add(sample);
             self.models
@@ -266,30 +296,56 @@ pub fn scan_report(
         .collect::<Vec<_>>();
     let pi_root = crate::providers::pi::sessions_directory(&home, &environment);
     let opencode_databases = opencode::databases(&home, &environment);
+    let freebuff_roots = freebuff::project_roots(&home, &environment);
 
-    // Sources are independent stores, so they are read side by side: the screen waits for the
-    // slowest one rather than the sum of all of them.
+    let want_claude = request.should_scan("claude");
+    let want_codex = request.should_scan("codex");
+    let want_antigravity = request.should_scan("antigravity");
+    let want_freebuff = request.should_scan("freebuff");
+    let want_muse = request.should_scan("muse");
+    let want_opencode = request.should_scan("opencode");
+    let want_pi = request.should_scan("pi");
+    let want_zcode = request.should_scan("zcode");
+
+    // Sources are independent stores, so enabled ones are read side by side: the screen waits for
+    // the slowest active one rather than the sum of all of them, and disabled ones spawn no thread.
     let (claude, codex, antigravity, freebuff, muse, opencode, pi, zcode, custom) =
         std::thread::scope(|scope| {
-            let claude = scope.spawn(|| {
-                transcripts::scan(&claude_roots, transcripts::Source::Claude, window, cancel)
+            let claude = want_claude.then(|| {
+                scope.spawn(|| {
+                    transcripts::scan(&claude_roots, transcripts::Source::Claude, window, cancel)
+                })
             });
-            let codex = scope.spawn(|| {
-                transcripts::scan(&codex_roots, transcripts::Source::Codex, window, cancel)
+            let codex = want_codex.then(|| {
+                scope.spawn(|| {
+                    transcripts::scan(&codex_roots, transcripts::Source::Codex, window, cancel)
+                })
             });
-            let antigravity = scope.spawn(|| scan_antigravity(&home, window, cancel));
-            let freebuff = scope.spawn(|| freebuff::scan(&home, window, cancel));
-            let muse = scope
-                .spawn(|| muse::scan(&home, &environment, window, cancel, request.home.is_none()));
-            let opencode = scope.spawn(|| opencode::scan(&opencode_databases, window, cancel));
-            let pi = scope
-                .spawn(|| transcripts::scan(&[pi_root], transcripts::Source::Pi, window, cancel));
-            let zcode = scope.spawn(|| scan_zcode(Path::new(&request.zcode_path), window, cancel));
+            let antigravity =
+                want_antigravity.then(|| scope.spawn(|| scan_antigravity(&home, window, cancel)));
+            let freebuff = want_freebuff
+                .then(|| scope.spawn(|| freebuff::scan(&freebuff_roots, window, cancel)));
+            let muse = want_muse.then(|| {
+                scope.spawn(|| {
+                    muse::scan(&home, &environment, window, cancel, request.home.is_none())
+                })
+            });
+            let opencode = want_opencode
+                .then(|| scope.spawn(|| opencode::scan(&opencode_databases, window, cancel)));
+            let pi = want_pi.then(|| {
+                scope.spawn(|| {
+                    transcripts::scan(&[pi_root], transcripts::Source::Pi, window, cancel)
+                })
+            });
+            let zcode = want_zcode.then(|| {
+                scope.spawn(|| scan_zcode(Path::new(&request.zcode_path), window, cancel))
+            });
             let custom = custom::scan(&custom::location(&home), window, cancel);
-            let join = |handle: std::thread::ScopedJoinHandle<'_, _>| {
-                handle
+            let join = |handle: Option<std::thread::ScopedJoinHandle<'_, _>>| match handle {
+                Some(handle) => handle
                     .join()
-                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+                None => Ok(Reading::default()),
             };
             (
                 join(claude),
@@ -341,6 +397,13 @@ pub fn scan_report(
 }
 
 impl Reading {
+    /// Whether any timed response landed in the retained history, including responses older
+    /// than the fixed week bucket. `add` fills `points` for every retained response before
+    /// `drop_points` runs, so this is the history-wide emptiness check.
+    fn has_history_samples(&self) -> bool {
+        !self.points.is_empty()
+    }
+
     fn drop_points(&mut self) {
         self.points = Vec::new();
         self.point_models = Vec::new();
@@ -374,7 +437,7 @@ fn scan_antigravity(
 ) -> Result<Reading, Cancelled> {
     let responses = crate::providers::antigravity::timing::scan_responses(
         home,
-        window.week_ms,
+        window.history_start_ms(),
         window.now_ms,
         cancel,
     )?;
@@ -443,7 +506,7 @@ fn scan_zcode(path: &Path, window: ScanWindow, cancel: &CancelToken) -> Result<R
     );
     let result = (|| -> rusqlite::Result<()> {
         let mut statement = connection.prepare(&sql)?;
-        let mut rows = statement.query(params![window.week_ms, window.now_ms])?;
+        let mut rows = statement.query(params![window.history_start_ms(), window.now_ms])?;
         while !cancel.is_cancelled() {
             let Some(row) = rows.next()? else { break };
             let finished_ms: i64 = row.get(0)?;

@@ -84,6 +84,21 @@ export function formatMoney(
   }).format(value)
 }
 
+/** "$34.5K", "$1.2M" — compact amount in the display currency for chart labels and list values. */
+export function formatCompactMoney(usd: number): string {
+  if (!Number.isFinite(usd)) return "—"
+  const currency = getEffectiveDisplayCurrency()
+  const value = currency === "USD" ? usd : convertFromUsd(usd, currency)
+  if (Math.abs(value) < 1_000) return formatMoney(usd, { sourceCurrency: "USD" })
+  return new Intl.NumberFormat(getEffectiveIntlLocale(), {
+    style: "currency",
+    currency,
+    notation: "compact",
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 1,
+  }).format(value)
+}
+
 /** @deprecated use formatMoney — kept for tray code paths during migration */
 export function formatUsdTrayAmount(amount: number): string {
   return formatMoney(amount, { sourceCurrency: "USD" })

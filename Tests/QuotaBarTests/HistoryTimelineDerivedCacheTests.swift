@@ -117,11 +117,16 @@ final class HistoryTimelineDerivedCacheTests: XCTestCase {
         let direct = HistoryTokenTimeline(series: series, through: now, range: .all, calendar: calendar)
         let cache = HistoryTimelineDerivedCache()
 
-        for metric in HistoryTimelineMetric.allCases {
+        for metric in TotalSpendMetric.allCases {
             let derived = cache.derived(series: series, through: now, range: .all, metric: metric, calendar: calendar)
             XCTAssertEqual(derived.rangeProjection, direct.projection(metric: metric),
                            "\(metric.title): cached range projection matches a direct fold")
-            XCTAssertEqual(Set(derived.palette.keys), Set(derived.order))
+            XCTAssertEqual(derived.rangePair.companion, direct.projection(metric: metric.other))
+            XCTAssertEqual(derived.palette,
+                           cache.derived(series: series, through: now, range: .all, metric: metric.other,
+                                         calendar: calendar).palette,
+                           "swapping focus keeps every provider's color")
+            XCTAssertTrue(Set(derived.order).isSubset(of: derived.palette.keys))
             XCTAssertEqual(derived.order, derived.rangeProjection.slices.map(\.id))
 
             let model = derived.chartModel

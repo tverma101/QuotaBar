@@ -174,14 +174,14 @@ pub(super) fn scan(
             return Ok(reading);
         }
     };
-    let mut roots = if reading.week.samples == 0 && reading.issue.is_none() {
+    let mut roots = if !reading.has_history_samples() && reading.issue.is_none() {
         crate::providers::muse_history::t3_roots(home, &native)
     } else {
         vec![native.clone()]
     };
     if !extra.is_empty() {
         let configured = configured_scanner(use_shared_cache, native_cache);
-        if reading.week.samples > 0 && reading.issue.is_none() {
+        if reading.has_history_samples() && reading.issue.is_none() {
             // Native already yielded valid samples, so it owns the result (no T3 fallback
             // roots) and its tree was just scanned with the bridge excluded. Scan only the
             // extras and merge, instead of re-reading native under the configured partition.
@@ -260,6 +260,7 @@ mod tests {
             today_ms: now_ms - 60_000,
             yesterday_ms: now_ms - 86_400_000,
             week_ms: now_ms - 604_800_000,
+            history_ms: None,
         };
         let row = |id: &str, source: Option<&str>, duration: Option<i64>, output: i64| {
             json!({
@@ -345,6 +346,82 @@ mod tests {
         assert_eq!(reading.today.samples, 3);
         assert_eq!(reading.models.today["example"].samples, 3);
     }
+
+    #[test]
+    fn muse_keeps_native_history_older_than_the_week_bucket() {
+        let home = tempfile::tempdir().unwrap();
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let day = 86_400_000;
+        let window = ScanWindow {
+            now_ms,
+            today_ms: now_ms - 60_000,
+            yesterday_ms: now_ms - day,
+            week_ms: now_ms - 7 * day,
+            history_ms: Some(now_ms - 29 * day),
+        };
+        let row = |id: &str, finished_ms: i64, duration: i64, output: i64| {
+            json!({
+                "schema_version": 1, "record_type": "event", "payload_type": "runtime.session",
+                "payload_schema_version": 3, "id": id, "recorded_at": finished_ms * 1_000,
+                "stream": {"kind":"session"}, "payload": {
+                    "source_run_record_id": null, "event": {
+                        "kind": "model_completed", "model": {"model_id":"example"}, "duration_ms": duration,
+                        "usage": {"input_tokens": 10_000, "output_tokens": output, "reasoning_tokens": 5}
+                    }
+                }
+            })
+        };
+        // A T3 fallback root with a response from today: taking it would replace the native
+        // reading and lose the older native history.
+        let alternate = home.path().join("alternate");
+        write(
+            &alternate.join("sessions/a/session.jsonl"),
+            &[row("t3", now_ms - 1_000, 2_000, 100)],
+        );
+        write(
+            &home
+                .path()
+                .join(".t3/userdata/usage-muse-home-cache-v1.json"),
+            &[json!({"version": 1, "entries": {"one": alternate}})],
+        );
+        // The native response is eight days old: outside the fixed week bucket, inside history.
+        let native_finished = now_ms - 8 * day;
+        let native =
+            crate::providers::muse::sessions_directory(home.path()).join("b/session.jsonl");
+        write(&native, &[row("native", native_finished, 1_000, 70)]);
+
+        let cancel = CancelToken::default();
+        let reading = scan(home.path(), &|_: &str| None, window, &cancel, false).unwrap();
+        assert_eq!(
+            reading.today.samples, 0,
+            "the eight-day-old response is not today's"
+        );
+        assert_eq!(reading.points.len(), 1);
+        assert_eq!(
+            reading.points[0][0], native_finished,
+            "native history outside the week bucket must survive, not be replaced by T3 roots"
+        );
+
+        // Configured extras merge into that native history instead of replacing it too.
+        let extra = home.path().join(".aaa-extra");
+        write(
+            &home.path().join(".quotabar/muse-history.json"),
+            &[json!({"version": 1, "directories": [extra]})],
+        );
+        write(
+            &extra.join("session.jsonl"),
+            &[row("extra", now_ms - 2_000, 1_000, 30)],
+        );
+        let reading = scan(home.path(), &|_: &str| None, window, &cancel, false).unwrap();
+        assert_eq!(
+            reading.today.tokens, 30.0,
+            "only the extra's today response is counted"
+        );
+        assert!(reading
+            .points
+            .iter()
+            .any(|point| point[0] == native_finished));
+    }
 }
 
 fn absolute_path(value: Option<String>) -> Option<PathBuf> {
@@ -388,7 +465,7 @@ fn eligible_files(
 ) -> Result<Vec<DiscoveredFile>, ReadIssue> {
     let mut files = crate::providers::muse::discover_session_files(roots)
         .map_err(|_| ReadIssue::Unavailable)?;
-    let since = window.week_ms as f64 / 1_000.0;
+    let since = window.history_start_ms() as f64 / 1_000.0;
     files.retain(|file| {
         file.revision.mtime() >= since && !bridge.is_some_and(|root| file.path.starts_with(root))
     });
@@ -401,7 +478,7 @@ fn scan_files(
     cancel: &CancelToken,
     cache: &IncrementalScanner<TimingParser>,
 ) -> Result<ScanOutcome, Cancelled> {
-    let since = window.week_ms as f64 / 1_000.0;
+    let since = window.history_start_ms() as f64 / 1_000.0;
     let paths = files.iter().map(|file| file.path.clone()).collect();
     let scanned = match cache.scan(&files, Some(since), cancel) {
         Ok(scanned) => scanned,
@@ -479,7 +556,7 @@ fn aggregate(
     for file in scanned {
         for Completion(id, sample) in file.iter() {
             cancel.check()?;
-            if sample.is_valid(window.week_ms, window.now_ms) && seen.insert(id) {
+            if sample.is_valid(window.history_start_ms(), window.now_ms) && seen.insert(id) {
                 reading.add(sample, window);
             }
         }

@@ -35,6 +35,8 @@ final class StatusItemImageUpdater {
     /// Minute-boundary repaint for timer segments (see `scheduleTimerTickIfNeeded`). Idle (`nil`) for
     /// a strip with no countdown pinned, so ordinary setups keep their event-driven renders.
     private var timerTickTask: Task<Void, Never>?
+    private var snoozeWakeTask: Task<Void, Never>?
+    private var snoozeWakeAt: Date?
 
     /// - Parameters:
     ///   - apply: sets the rendered image onto the status-item button.
@@ -52,6 +54,7 @@ final class StatusItemImageUpdater {
     deinit {
         pendingUpdateTask?.cancel()
         timerTickTask?.cancel()
+        snoozeWakeTask?.cancel()
     }
 
     /// Render now and re-arm on the next observable change.
@@ -119,10 +122,31 @@ final class StatusItemImageUpdater {
         }
     }
 
+    /// A hidden strip stays event-driven apart from one wake at the earliest snooze expiry.
+    private func scheduleSnoozeWake(at due: Date?) {
+        guard due != snoozeWakeAt else { return }
+        snoozeWakeTask?.cancel()
+        snoozeWakeTask = nil
+        snoozeWakeAt = due
+        guard let due else { return }
+        snoozeWakeTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: .seconds(max(0.01, due.timeIntervalSinceNow)), tolerance: .seconds(1))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.snoozeWakeTask = nil
+            self.snoozeWakeAt = nil
+            self.update()
+        }
+    }
+
     /// The pinned-metrics strip in the chosen style, or the app icon when nothing is pinned.
     private func renderButtonImage() -> NSImage {
         autoreleasepool {
             if !container.layout.showsMenuBarUsage {
+                scheduleSnoozeWake(at: nil)
                 updateTooltip?("QuotaBar, menu bar metrics are off")
                 return MenuBarIcon.image ?? MenuBarStripRenderer.fallbackIcon
             }
@@ -130,6 +154,7 @@ final class StatusItemImageUpdater {
             // replaced with the wordmark so a shared screen never carries usage numbers. Read inside the
             // observation closure so the render re-arms on capture-state changes too.
             if container.privacy.concealUsage {
+                scheduleSnoozeWake(at: nil)
                 updateTooltip?("QuotaBar, usage hidden while the screen is shared")
                 return MenuBarStripRenderer.privacyImage
                     ?? MenuBarIcon.image
@@ -139,9 +164,16 @@ final class StatusItemImageUpdater {
             let widgetData: (WidgetDescriptor) -> WidgetData = {
                 dataStore.widgetDataByDescriptorID[$0.id] ?? dataStore.data(for: $0)
             }
+            let now = Date()
+            let layout = container.layout
+            let groups = layout.pinnedGroups
             let content = MenuBarPresentation(
-                layout: container.layout, snooze: container.snooze, data: widgetData
+                layout: layout, snooze: container.snooze, now: now, data: widgetData
             ).content
+            let eligibleIDs = Set(groups.map(\.provider.id)).subtracting(layout.effectiveHiddenMenuBarProviderIDs)
+            scheduleSnoozeWake(at: container.snooze.nextWake(
+                groups: groups, visibleProviderIDs: eligibleIDs, data: widgetData, now: now
+            ))
             let tooltip = content.accessibilityText.isEmpty ? "QuotaBar" : content.accessibilityText
             updateTooltip?(tooltip)
             return MenuBarStripRenderer.image(for: content, style: container.layout.menuBarStyle)

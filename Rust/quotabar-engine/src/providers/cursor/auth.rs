@@ -1,5 +1,6 @@
 //! Cursor credential resolution across Cursor's SQLite state DB and macOS Keychain (`CursorAuthStore.swift`).
 
+use super::grok_bot::{GrokBotBackend, LiveGrokBot, NoGrokBot};
 use crate::context::RefreshContext;
 use crate::host::{
     self, auth_tag, diagnostic_gate, SecureAccount, SecureReadOutcome, SecureReadRequest,
@@ -49,6 +50,8 @@ pub fn new_unresolved_identity_key() -> String {
 pub enum CursorAuthSource {
     Sqlite,
     Keychain,
+    /// Grok Bot.app's login. Read-only: QuotaBar never renews or rewrites it.
+    GrokBot,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,6 +69,8 @@ pub enum CursorAuthError {
     CredentialsUnreadable,
     SessionExpired,
     TokenExpired,
+    /// Grok Bot's saved access token has expired. Grok Bot renews it when it runs.
+    DesktopLoginStale,
     Cancelled,
 }
 
@@ -81,6 +86,9 @@ impl CursorAuthError {
             }
             CursorAuthError::SessionExpired => "Session expired. Sign in to the Grok Build desktop app.",
             CursorAuthError::TokenExpired => "Token expired. Sign in to the Grok Build desktop app.",
+            CursorAuthError::DesktopLoginStale => {
+                "Grok Bot's sign-in has expired. Open Grok Bot so it can renew it, then refresh."
+            }
             CursorAuthError::Cancelled => "Cancelled.",
         }
     }
@@ -175,6 +183,7 @@ impl KeychainBackend for HostKeychainBackend {
 pub struct CursorAuthStore {
     sql: Arc<dyn SqlBackend>,
     keychain: Arc<dyn KeychainBackend>,
+    grok_bot: Arc<dyn GrokBotBackend>,
 }
 
 impl CursorAuthStore {
@@ -186,17 +195,30 @@ impl CursorAuthStore {
         CursorAuthStore {
             sql: Arc::new(LiveSqlBackend { path: db_path }),
             keychain: Arc::new(HostKeychainBackend),
+            grok_bot: Arc::new(LiveGrokBot::live()),
         }
     }
 
     pub fn with_backends(sql: Arc<dyn SqlBackend>, keychain: Arc<dyn KeychainBackend>) -> Self {
-        CursorAuthStore { sql, keychain }
+        CursorAuthStore {
+            sql,
+            keychain,
+            grok_bot: Arc::new(NoGrokBot),
+        }
+    }
+
+    pub fn with_grok_bot(mut self, grok_bot: Arc<dyn GrokBotBackend>) -> Self {
+        self.grok_bot = grok_bot;
+        self
     }
 
     pub fn has_local_credentials(&self) -> bool {
         match self.read_sqlite_snapshot() {
             Ok(Some(_)) | Err(()) => return true,
             Ok(None) => {}
+        }
+        if self.grok_bot.has_login() {
+            return true;
         }
         match self.read_keychain_item(KEYCHAIN_ACCESS_SERVICE, None) {
             Ok(Some(_))
@@ -232,7 +254,28 @@ impl CursorAuthStore {
             }));
         }
 
-        let kc_ctx = if sqlite_state.is_some() { None } else { ctx };
+        // Grok Bot.app holds the login people sign in with today. Use it whenever Cursor's own
+        // database cannot authenticate. If it is blocked or stale, remember why: an expired CLI
+        // login in Keychain must not hide the Grok Bot permission or renewal the user can act on.
+        let mut grok_bot_issue = None;
+        if !sqlite_can_auth {
+            match self.grok_bot.read_access_token(ctx) {
+                Ok(Some(token)) if !is_token_expired(&token, now) => {
+                    return Ok(Some(CursorAuthState {
+                        access_token: token,
+                        refresh_token: None,
+                        membership_type: None,
+                        source: CursorAuthSource::GrokBot,
+                    }));
+                }
+                Ok(Some(_)) => grok_bot_issue = Some(CursorAuthError::DesktopLoginStale),
+                Ok(None) => {}
+                Err(CursorAuthError::Cancelled) => return Err(CursorAuthError::Cancelled),
+                Err(err) => grok_bot_issue = Some(err),
+            }
+        }
+
+        let kc_ctx = if sqlite_can_auth { None } else { ctx };
         let kc_access = match self.read_keychain_item(KEYCHAIN_ACCESS_SERVICE, kc_ctx) {
             Ok(tok) => tok,
             Err(CursorAuthError::Cancelled) => return Err(CursorAuthError::Cancelled),
@@ -243,8 +286,9 @@ impl CursorAuthStore {
                         s
                     }));
                 }
-                return Err(CursorAuthError::CredentialPermissionRequired);
+                return Err(grok_bot_issue.unwrap_or(CursorAuthError::CredentialPermissionRequired));
             }
+            Err(err) if !sqlite_can_auth => return Err(grok_bot_issue.unwrap_or(err)),
             Err(_) => None,
         };
 
@@ -266,7 +310,7 @@ impl CursorAuthStore {
                         Err(CursorAuthError::Cancelled) => return Err(CursorAuthError::Cancelled),
                         Err(err) => {
                             if force_keychain_refresh_read || is_token_expired(&kc_tok, now) {
-                                return Err(err);
+                                return Err(grok_bot_issue.unwrap_or(err));
                             }
                             None
                         }
@@ -274,6 +318,11 @@ impl CursorAuthStore {
                 } else {
                     None
                 };
+                if is_token_expired(&kc_tok, now) && kc_refresh.is_none() {
+                    if let Some(issue) = grok_bot_issue {
+                        return Err(issue);
+                    }
+                }
                 return Ok(Some(CursorAuthState {
                     access_token: kc_tok,
                     refresh_token: kc_refresh,
@@ -283,6 +332,9 @@ impl CursorAuthStore {
             }
         }
 
+        if let Some(issue) = grok_bot_issue {
+            return Err(issue);
+        }
         if let Some(mut s) = sqlite_state {
             s.membership_type = membership;
             return Ok(Some(s));
@@ -343,6 +395,8 @@ impl CursorAuthStore {
                     return Err(CursorAuthError::CredentialsUnreadable);
                 }
             }
+            // Grok Bot renews its own login; QuotaBar never writes it.
+            CursorAuthSource::GrokBot => return Err(CursorAuthError::SessionExpired),
         }
         Ok(())
     }

@@ -1,12 +1,12 @@
 # Settings
 
-Open Settings with the gear in the top bar, with **⌘,** while the popover is showing, or from the menu-bar icon’s context menu. Pick a page from the Settings index. Back or **Esc** returns to the index, then to the view you came from. **⌘,** closes Settings in one step. Manage individual providers, Codex accounts, and metric layout in [Customize](dashboard.md#customize).
+Open Settings with the gear in the top bar, with **⌘,** while the popover is showing, or from the menu-bar icon’s context menu. Pick a page from the Settings index. Back or **Esc** returns to the index, then to the view you came from. **⌘,** closes Settings in one step. Manage individual providers, Codex accounts, and metric layout in [Customize](dashboard.md#customize). On a Mac you can also change most settings [from the command line](cli.md#settings-on-macos).
 
 ## General
 
 | Setting | Options | What it does |
 |---|---|---|
-| Launch at Login | on/off | Registers the app as a login item (the system's login-item registry is the source of truth). |
+| Launch at Login | on/off | Registers the app as a login item. If macOS requires approval, use **Open Login Items** to complete setup in System Settings. |
 | Global Shortcut | record a shortcut | Global shortcut that toggles the popover from anywhere. Click the field and press a combo; the ⓧ clears it and disables the shortcut. |
 
 **Upgrading from the legacy (pre-0.7) edition:** the old edition managed start-on-login with its own launcher file, which an in-place update left behind. That leftover could start the app a second time at every login and showed up in System Settings → Login Items under the signing company's name ("SUNSTORY LLC") instead of QuotaBar. The app now removes it automatically on launch — only when the file verifiably points at QuotaBar itself — so login starts exactly one copy, controlled by the Launch at Login toggle above.
@@ -25,7 +25,7 @@ Open Settings with the gear in the top bar, with **⌘,** while the popover is s
 
 ## Menu Bar Metrics
 
-Open this page from Settings, Customize, or QuotaBar’s right-click menu. Every provider and account has a visibility switch. The **Stars** button opens its menu bar metric choices.
+Open this page from **Settings** or QuotaBar’s right-click menu. Enabled providers and accounts appear here with a menu bar visibility switch. Click a provider row to open it in **Customize**, where you star and organize its metrics.
 
 | Setting | Options | What it does |
 |---|---|---|
@@ -44,7 +44,8 @@ To choose which providers use the snooze threshold, open **Customize → Provide
 | Show Usage As | Used / Left | Whether bounded metrics read "48% used" or "52% left" — same toggle as clicking a headline. |
 | Reset Times | Countdown / Exact time | "Resets in 3h 25m" vs "Resets today at 6:38 PM" — same toggle as clicking a reset label. |
 | Always Show Pacing | Off / On | Off (default) shows pacing only when a metric is close to or over its limit. On surfaces it on every metric with a reset window: on-track rows gain their projection ("~33% left at reset") and an even-pace tick marking where steady use would put you right now. Metrics without a reset window have no pace to show. |
-| Show Total Spend | On / Off | Whether the cross-provider [Total Spend](dashboard.md#total-spend) card shows at the top of the dashboard. On by default; the card appears whenever at least one enabled provider tracks spend (Claude, Codex, Cursor, Grok, OpenCode). |
+| Show Turned-Off Providers | On / Off | On by default. Keeps a turned-off provider's last-known usage in the dashboard, [Total Spend](dashboard.md#total-spend) and History instead of dropping it the moment you disable it. Turned-off providers are still never refreshed, and the menu bar keeps showing only enabled providers. Removed providers' saved history has its own include/exclude control. |
+| Show Total Spend | On / Off | Whether the cross-provider [Total Spend](dashboard.md#total-spend) card shows at the top of the dashboard. On by default; the card appears whenever at least one provider tracks spend (Claude, Codex, Cursor, Freebuff, Grok, OpenCode) — an enabled one, or a turned-off one with saved history while Show Turned-Off Providers is on. |
 | First / Middle / Last Period | preset or custom days | The three periods shown on provider spend rows and the Total Spend switcher. |
 
 The default periods are
@@ -64,7 +65,7 @@ QuotaBar can alert you with a macOS notification when a metric runs low or its p
 
 Alerts fire on a new crossing or pace worsening, then stay deduplicated while that condition is unchanged, so you do not get repeats on every refresh. A quota already in a bad state when QuotaBar launches establishes the baseline without alerting. If it recovers and later worsens again, the alert re-arms; a new reset period also clears the reset-based history. **Almost Out** is based only on the remaining share, so it also works for bounded balances without a reset window. **Cutting It Close** and **Will Run Out** require reset-window pace context. Metrics whose data cannot be read never alert. Turn all three triggers off to silence everything. When several alerts fire at once, they stack into a single grouped banner.
 
-All three alerts default off. The first time you turn one on, QuotaBar asks for notification permission; if you decline (or turn notifications off for QuotaBar in System Settings later), a warning mark appears on the Notifications header and an "Open System Settings" button shows under the toggles so you can re-enable them. A notification's title is the alert name, its subtitle names the provider and metric, and its body is the plain-language verdict. Tapping an alert opens the popover on the dashboard.
+All three alerts default off. The first time you turn one on, QuotaBar asks for notification permission; if you decline (or turn notifications off for QuotaBar in System Settings later), a warning mark appears on the Notifications header and an "Open System Settings" button shows under the toggles so you can re-enable them. If the permission request fails before a choice is recorded, use **Allow Notifications** to retry. A notification's title is the alert name, its subtitle names the provider and metric, and its body is the plain-language verdict. Tapping an alert opens the popover on the dashboard.
 
 ## Privacy & Sync
 
@@ -77,6 +78,8 @@ All three alerts default off. The first time you turn one on, QuotaBar asks for 
 | Share Anonymous Analytics | On / Off | On (default) shares extra anonymous usage analytics — provider-refresh summaries and error categories. Off stops that extra sharing; a daily activity ping still runs in builds with an analytics token configured, and the standard build sends nothing. Crash reports are never sent. See [Privacy & Usage Data](privacy.md) for exactly what is and isn't sent. |
 
 ### iCloud Sync
+
+QuotaBar checks that it can access its iCloud container before offering to turn sync on. If access is unavailable, check iCloud Drive and use **Check Availability Again** after the issue is resolved. You can still turn off existing sync.
 
 **Sync Across Macs** is off by default. Turning it on shares normalized QuotaBar history through the
 app's private iCloud container and combines machine-local tokens and spend across Macs signed into the
@@ -97,7 +100,7 @@ The **Command Line** section manages the terminal helper. **Advanced** contains 
 
 See [Logging](development/logging.md) for the full behavior: subsystem tags, the file size cap, and the guarantee that secrets are never written.
 
-**Reset All Settings…** restores default settings and customization. It clears the global shortcut, turns off Launch at Login and iCloud Sync, and restores metric placement, order, and menu bar stars. Claude, Codex, Grok Build, Freebuff, and registered Codex accounts turn on. Other providers turn off. The reset cannot be undone.
+**Reset All Settings…** restores default settings and customization. It clears the global shortcut, turns off Launch at Login and iCloud Sync, restores the default Combine Accounts preference, and restores metric placement, order, and menu bar stars. Claude, Codex, Grok Build, Freebuff, and registered Codex accounts turn on. Other providers turn off. The reset cannot be undone.
 
 The reset keeps your analytics choice, credentials, registered Codex home paths, and cached usage. Turning off iCloud Sync removes this Mac's synced history from shared iCloud data. Other Macs keep their own history.
 

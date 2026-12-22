@@ -449,6 +449,53 @@ final class FreebuffHostedUsageScannerTests: XCTestCase {
         XCTAssertEqual(provider.widgetDescriptors.first { $0.historyResource != nil }?.historyResource?.scope, .accountWide)
     }
 
+    /// A running run's hosted receipt trails the steps a local TPS feeder measured. The provider
+    /// must extend that same run from the ledger, keep the larger count, and never import ledger
+    /// runs the hosted store does not know.
+    @MainActor
+    func testProviderExtendsHostedReceiptWithLocallyMeasuredStepsOfTheSameRun() async throws {
+        let directory = temporaryDirectory()
+        defer { trash(directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let ledgerPath = directory.appendingPathComponent("provider-usage.sqlite3").path
+        let sqlite = NativeSQLiteAccessor()
+        try sqlite.execute(path: ledgerPath, sql: """
+            CREATE TABLE receipts(
+                provider_id TEXT NOT NULL, subscription_id TEXT NOT NULL, response_id TEXT NOT NULL,
+                model TEXT, first_output_ms INTEGER NOT NULL, finished_ms INTEGER NOT NULL,
+                output_tokens INTEGER NOT NULL,
+                PRIMARY KEY(provider_id, subscription_id, response_id)
+            ) WITHOUT ROWID;
+            INSERT INTO receipts VALUES('freebuff-box3', 'hosted', 'run-1:1', NULL, 0, 0, 120);
+            INSERT INTO receipts VALUES('freebuff-box3', 'hosted', 'run-1:2', NULL, 0, 0, 80);
+            INSERT INTO receipts VALUES('freebuff-box3', 'hosted', 'run-9:1', NULL, 0, 0, 999);
+            """)
+        let active = run(status: "running")
+        let http = HostedHTTP([
+            "/session": [HTTPResponse(statusCode: 404, headers: [:], body: Data())],
+            prefix + "chats": [try chats(active)], prefix + "chats/chat-1/runs": [try page([active])],
+            prefix + "runs/run-1/events": [try page([metric(100)], end: "1")],
+            "/catalog": [HTTPResponse(statusCode: 200, headers: [:], body: Data(#"{"protocol":1,"rows":[{"key":"vendor/model","displayName":"Model"}]}"#.utf8))]
+        ])
+        let date = now
+        let provider = FreebuffProvider(
+            historyScanner: FreebuffDesktopUsageScanner(databasePaths: { [] }),
+            hostedScanner: FreebuffHostedUsageScanner(cacheURL: nil),
+            authStore: FreebuffAuthStore(
+                files: FakeFiles(["/fixture/.config/manicode/credentials.json": #"{"default":{"authToken":"fixture-token"}}"#]),
+                keychain: FakeKeychain(), environment: FakeEnvironment(), homeDirectory: { URL(fileURLWithPath: "/fixture") }),
+            usageClient: FreebuffUsageClient(http: http), now: { date }, modelCatalog: FreebuffModelCatalog(cacheURL: nil),
+            receiptLedger: FreebuffReceiptLedger(sqlite: sqlite, path: ledgerPath),
+            defaults: hostedDefaults(), pricing: { .empty }
+        )
+        let snapshot = await provider.refresh()
+        guard case .values(_, let values, _, _, _, _) = snapshot.line(label: "Today") else {
+            return XCTFail("the extended hosted receipt must publish Today")
+        }
+        XCTAssertEqual(values.first { $0.kind == .count }?.number, 300,
+                       "100 hosted input tokens + the ledger's 200 measured output tokens")
+    }
+
     @MainActor
     func testMissingTokenReceiptPublishesCoverageWarningAndSurvivesMeterRefresh() async throws {
         let http = HostedHTTP([

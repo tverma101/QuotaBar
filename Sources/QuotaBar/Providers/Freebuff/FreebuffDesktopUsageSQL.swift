@@ -24,6 +24,13 @@ enum FreebuffDesktopUsageSQL {
           WHERE t.harness_id = 'codebuff' AND m.role = 'assistant'
         """
         guard includeManagers else { return messages }
+        // SQLite's JSON functions error on malformed JSON instead of returning NULL, and the
+        // planner does not honor written term order, so every extract is CASE-guarded: one
+        // corrupt receipt drops out (NULL never matches the filters below) instead of failing
+        // the whole projection and taking the measured history with it.
+        func managerJSON(_ expression: String) -> String {
+            "CASE WHEN json_valid(r.manager_json) THEN \(expression) END"
+        }
         return messages + """
 
           UNION ALL
@@ -31,21 +38,21 @@ enum FreebuffDesktopUsageSQL {
           SELECT
             COALESCE('mission-manager:' || r.thread_id || ':' || CAST(r.id AS TEXT), '') AS id,
             COALESCE(
-              CAST(json_extract(r.manager_json, '$.startedAt') AS TEXT),
+              CAST(\(managerJSON("json_extract(r.manager_json, '$.startedAt')")) AS TEXT),
               CAST(r.created_at AS TEXT), ''
             ) AS timestamp,
             json_object(
               'usage', json(json_set(
-                json_extract(r.manager_json, '$.usage'),
-                '$.model', json_extract(r.manager_json, '$.model')
+                \(managerJSON("json_extract(r.manager_json, '$.usage')")),
+                '$.model', \(managerJSON("json_extract(r.manager_json, '$.model')"))
               )),
-              'usageIncomplete', COALESCE(json_extract(r.manager_json, '$.usageIncomplete'), 0)
+              'usageIncomplete', COALESCE(\(managerJSON("json_extract(r.manager_json, '$.usageIncomplete')")), 0)
             ) || '' AS metrics,
             \(model) AS selectedModel
           FROM auto_run_decision_receipts r JOIN threads t ON t.id = r.thread_id
           WHERE t.harness_id = 'codebuff'
-            AND json_extract(r.manager_json, '$.harnessId') = 'codebuff'
-            AND json_type(r.manager_json, '$.usage') = 'object'
+            AND \(managerJSON("json_extract(r.manager_json, '$.harnessId')")) = 'codebuff'
+            AND \(managerJSON("json_type(r.manager_json, '$.usage')")) = 'object'
         """
     }
 
