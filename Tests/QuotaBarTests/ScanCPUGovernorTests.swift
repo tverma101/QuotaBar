@@ -48,6 +48,7 @@ final class ScanCPUGovernorTests: XCTestCase {
     func testAnUncooperativeProcessTreeStaysInsideItsBudget() throws {
         let runner = SystemProcessRunner().limited(to: ScanCPUBudget(coreFraction: 0.25, burst: 0.1))
         let before = Self.reapedChildCPU()
+        let started = ContinuousClock.now
         XCTAssertThrowsError(try runner.run(
             executable: "/bin/sh",
             arguments: ["-c", "(while :; do :; done) & (while :; do :; done) & while :; do :; done"],
@@ -56,7 +57,9 @@ final class ScanCPUGovernorTests: XCTestCase {
         )) { error in
             guard case ProcessRunnerError.timedOut = error else { return XCTFail("\(error)") }
         }
-        let share = (Self.reapedChildCPU() - before) / 2
+        // A busy machine runs past the two-second timeout, and the budget keeps accruing meanwhile.
+        let elapsed = (ContinuousClock.now - started) / .seconds(1)
+        let share = (Self.reapedChildCPU() - before) / elapsed
         XCTAssertLessThan(share, 0.6)
     }
 
