@@ -228,41 +228,26 @@ mod clock {
 
 #[cfg(target_os = "linux")]
 mod clock {
-    use std::time::Duration;
-
-    #[repr(C)]
-    struct Timespec {
-        // `c_long` matches time_t/long on every Linux architecture, including 32-bit.
-        tv_sec: std::os::raw::c_long,
-        tv_nsec: std::os::raw::c_long,
-    }
-
-    // From Linux's time.h; stable for the syscall's whole history.
-    const CLOCK_THREAD_CPUTIME_ID: std::os::raw::c_int = 3;
-
-    extern "C" {
-        fn clock_gettime(clock: std::os::raw::c_int, tp: *mut Timespec) -> std::os::raw::c_int;
-    }
+    use std::{mem::MaybeUninit, time::Duration};
 
     /// Every thread is charged, including the main one: the Linux CLI's probes run on worker
     /// threads, so there is no UI thread to exempt. A GUI shell that scans on its GTK main
     /// thread would need the macOS-style exemption.
     pub fn thread_cpu_time() -> Option<Duration> {
-        let mut timespec = Timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        // SAFETY: clock_gettime writes one timespec through a live local pointer.
-        let ok = unsafe { clock_gettime(CLOCK_THREAD_CPUTIME_ID, &mut timespec) };
+        // libc supplies the target's time_t/timespec ABI, including 32-bit time64 targets.
+        let mut timespec = MaybeUninit::<libc::timespec>::zeroed();
+        // SAFETY: clock_gettime writes one libc::timespec through a valid local pointer.
+        let ok =
+            unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, timespec.as_mut_ptr()) };
         if ok != 0 {
             return None;
         }
-        // The kernel guarantees a non-negative time and 0 <= tv_nsec < 1e9; reject anything else
-        // rather than fabricate a duration.
-        Some(Duration::new(
-            u64::try_from(timespec.tv_sec).ok()?,
-            u32::try_from(timespec.tv_nsec).ok()?,
-        ))
+        // SAFETY: a successful clock_gettime initialized the timespec.
+        let timespec = unsafe { timespec.assume_init() };
+        // Reject invalid times rather than normalizing or fabricating a duration.
+        let seconds = u64::try_from(timespec.tv_sec).ok()?;
+        let nanos = u32::try_from(timespec.tv_nsec).ok()?;
+        (nanos < 1_000_000_000).then(|| Duration::new(seconds, nanos))
     }
 }
 

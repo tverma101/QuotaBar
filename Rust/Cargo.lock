@@ -1124,6 +1124,7 @@ dependencies = [
  "chrono",
  "fancy-regex",
  "flate2",
+ "libc",
  "memchr",
  "pbkdf2",
  "regex-lite",
