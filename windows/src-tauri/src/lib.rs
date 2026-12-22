@@ -16,6 +16,7 @@ mod notification_windows;
 mod popover_geometry;
 mod codex_registration;
 mod codex_auto_reset;
+mod generation_speed;
 mod local_http_api;
 mod log_path;
 mod os_diagnostics;
@@ -1551,6 +1552,7 @@ pub fn run() {
             get_usage_insights,
             list_usage_daily,
             list_retained_usage_daily,
+            generation_speed::scan_generation_speed,
             query_cursor_usage_stats,
             clear_usage_history,
             get_platform,
