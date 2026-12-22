@@ -95,6 +95,10 @@ const GLOBAL_SHORTCUT_KEY = "globalShortcut";
 const START_ON_LOGIN_KEY = "startOnLogin";
 const START_HIDDEN_KEY = "startHidden";
 const HIDE_FROM_SCREEN_SHARE_KEY = "hideFromScreenShare";
+const ALWAYS_UPDATE_KEY = "alwaysUpdate";
+const LAST_AUTO_UPDATE_KEY = "lastAutoUpdateVersion";
+// Read and cleared by the desktop shell at launch (`LAUNCH_HIDDEN_ONCE_STORE_KEY` in lib.rs).
+const LAUNCH_HIDDEN_ONCE_KEY = "launchHiddenOnce";
 export const USAGE_ALERT_ENABLED_KEY = "usageAlertEnabled";
 export const USAGE_ALERT_THRESHOLD_KEY = "usageAlertThreshold";
 export const USAGE_ALERT_CUSTOM_THRESHOLD_KEY = "usageAlertCustomThreshold";
@@ -905,6 +909,27 @@ export async function saveStartHidden(value: boolean): Promise<void> {
   await store.save();
 }
 
+export async function loadAlwaysUpdate(): Promise<boolean> {
+  return (await store.get<unknown>(ALWAYS_UPDATE_KEY)) === true;
+}
+
+export async function saveAlwaysUpdate(value: boolean): Promise<void> {
+  await store.set(ALWAYS_UPDATE_KEY, value);
+  await store.save();
+}
+
+/**
+ * Records an automatic install before it starts. Returns false when this version was already tried:
+ * being offered it again means the install did not take, and repeating it would restart forever.
+ */
+export async function claimAutoUpdate(version: string): Promise<boolean> {
+  if ((await store.get<unknown>(LAST_AUTO_UPDATE_KEY)) === version) return false;
+  await store.set(LAST_AUTO_UPDATE_KEY, version);
+  await store.set(LAUNCH_HIDDEN_ONCE_KEY, version);
+  await store.save();
+  return true;
+}
+
 export async function loadHideFromScreenShare(): Promise<boolean> {
   return (await store.get<unknown>(HIDE_FROM_SCREEN_SHARE_KEY)) === true;
 }
@@ -1237,6 +1262,7 @@ export async function resetAllUserPreferences(): Promise<void> {
   await store.set(MODERN_LAYOUT_KEY, EMPTY_MODERN_LAYOUT);
   await store.set(PERSIST_USAGE_HISTORY_KEY, false);
   await store.set(HIDE_FROM_SCREEN_SHARE_KEY, false);
+  await store.set(ALWAYS_UPDATE_KEY, false);
   await store.set(USAGE_HISTORY_RETENTION_DAYS_KEY, DEFAULT_USAGE_HISTORY_RETENTION_DAYS);
   await store.save();
 }

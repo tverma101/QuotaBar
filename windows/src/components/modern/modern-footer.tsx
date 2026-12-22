@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { ChevronDown, History, Info, Loader2, Power, Settings, SlidersHorizontal } from "lucide-react"
 import { AboutDialog } from "@/components/about-dialog"
+import { UpdatePrompt } from "@/components/update-prompt"
 import { UpdateStatusLabel } from "@/components/update-status-label"
 import type { UpdateStatus } from "@/hooks/use-app-update"
 import { countdownTickerIntervalMs, useNowTicker } from "@/hooks/use-now-ticker"
@@ -55,6 +56,7 @@ export function ModernFooter({
 
   return (
     <>
+      <UpdatePrompt updateStatus={updateStatus} onUpdateInstall={onUpdateInstall} className="px-[14px]" />
       <footer className="flex h-[52px] shrink-0 items-center justify-between gap-3 border-t border-[var(--panel-rule)] bg-chrome pl-[14px] pr-[12px]">
         <div className="flex min-w-0 flex-col items-start text-[12px] leading-[1.3] text-foreground/80">
           <UpdateStatusLabel
