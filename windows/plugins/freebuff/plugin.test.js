@@ -95,6 +95,15 @@ describe("freebuff plugin", () => {
     expect(() => plugin.probe(ctx)).toThrow("could not be read")
   })
 
+  it("reports a cloud history failure instead of claiming no usage", async () => {
+    const ctx = makeCtx()
+    setEnv(ctx, { HOME: "/home/user", CODEBUFF_API_KEY: "valid" })
+    ctx.app.refreshHistory = true
+    mockRequest(ctx, () => ({ status: 503, bodyText: "" }))
+    const plugin = await loadPlugin()
+    expect(() => plugin.probe(ctx)).toThrow("cloud history could not be loaded")
+  })
+
   it("keeps local tokens and stays quiet when the saved login has expired", async () => {
     const ctx = makeCtx()
     setEnv(ctx, { HOME: "/home/user", CODEBUFF_API_KEY: "expired" })

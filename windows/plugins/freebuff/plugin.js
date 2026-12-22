@@ -306,7 +306,10 @@
     }
     if (totals[2] === null) {
       if (state.desktopError) throw "Freebuff's history on this PC could not be read. Refresh to try again."
-      if (!state.desktopFound && !Object.keys(state.runs).length) throw ERR_NO_HISTORY
+      if (!state.desktopFound && !Object.keys(state.runs).length) {
+        if (token && state.hostedError) throw "Freebuff's cloud history could not be loaded. Refresh to try again."
+        throw ERR_NO_HISTORY
+      }
       result.lines.push(ctx.line.text({ label: "Last 30 Days", value: "0 tokens" }))
     }
     if (incomplete) {
