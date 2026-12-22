@@ -177,7 +177,7 @@ Settings UI only — **credential injection not wired yet**. Usage still comes f
 
 ### Kimi Code
 
-1. Sign in with Kimi Code CLI (`~/.kimi/credentials/kimi-code.json`).
+1. Sign in with Kimi Code CLI (`~/.kimi-code/credentials/kimi-code.json`).
 2. Copy `access_token` / `refresh_token` from that file.
 3. **Add account** → paste. See [kimi.md](./kimi.md).
 
@@ -261,7 +261,7 @@ No credentials — dev/testing only.
 | Fireworks AI | API key | — | `FIREWORKS_API_KEY` |
 | Grok | CLI access | CLI refresh | `~/.grok/auth.json` |
 | JetBrains AI Assistant | — (not wired) | — | Local IDE auth |
-| Kimi | OAuth access | OAuth refresh | `~/.kimi/credentials/…` |
+| Kimi | OAuth access | OAuth refresh | `~/.kimi-code/credentials/…` |
 | Kiro | SSO / access | refresh if any | `kiro-auth-token.json`, `state.vscdb` |
 | MiniMax | API key | — | `MINIMAX_API_KEY` |
 | Neuralwatt | API key | — | `NEURALWATT_API_KEY` |
