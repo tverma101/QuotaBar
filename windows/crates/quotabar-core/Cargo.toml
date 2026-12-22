@@ -8,6 +8,10 @@ edition = "2024"
 name = "quotabar_core"
 path = "src/lib.rs"
 
+[features]
+# Lets other crates' tests encrypt accounts without the OS keychain. Never enable it for a build.
+test-support = []
+
 [dependencies]
 aes = "0.8.4"
 aes-gcm = "0.10.3"

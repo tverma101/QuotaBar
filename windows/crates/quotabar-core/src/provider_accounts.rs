@@ -10,6 +10,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
+#[cfg(feature = "test-support")]
+pub use crate::provider_accounts_crypto::set_test_master_key;
+
 const STORE_FILE: &str = "provider_accounts.json";
 static STORE_MUTATION: Mutex<()> = Mutex::new(());
 

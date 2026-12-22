@@ -22,13 +22,14 @@ pub struct EncryptedProviderAccountsFile {
     pub envelope: String,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static TEST_MASTER_KEY: std::sync::Mutex<Option<[u8; 32]>> = std::sync::Mutex::new(None);
 
 static CACHED_MASTER_KEY: std::sync::Mutex<Option<(PathBuf, [u8; 32])>> =
     std::sync::Mutex::new(None);
 
-#[cfg(test)]
+/// Tests must use this before touching saved accounts, or they read the real OS keychain.
+#[cfg(any(test, feature = "test-support"))]
 pub fn set_test_master_key(key: Option<[u8; 32]>) {
     *TEST_MASTER_KEY.lock().expect("test master key lock") = key;
     clear_cached_master_key();
@@ -83,7 +84,7 @@ fn master_key_bytes_with_cache_info(
     app_data_dir: &Path,
     allow_create: bool,
 ) -> io::Result<([u8; 32], bool)> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     {
         if let Some(key) = *TEST_MASTER_KEY.lock().expect("test master key lock") {
             return Ok((key, false));

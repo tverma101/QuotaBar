@@ -1823,6 +1823,7 @@ mod tests {
             uuid::Uuid::new_v4()
         ));
         std::fs::create_dir_all(&dir).unwrap();
+        provider_accounts::set_test_master_key(Some([7_u8; 32]));
 
         provider_accounts::upsert_account(
             &dir,
