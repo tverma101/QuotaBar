@@ -36,6 +36,12 @@ extension LayoutStore {
         }
     }
 
+    /// A provider's metrics in on-screen order: Always Visible, then On Demand. The saved order can mix them.
+    func displayedMetrics(for providerID: String) -> [WidgetDescriptor] {
+        let metrics = orderedSupportedMetrics(for: providerID)
+        return metrics.filter { !expandedMetricIDs.contains($0.id) } + metrics.filter { expandedMetricIDs.contains($0.id) }
+    }
+
     /// Moves a metric next to another, joining its section, or to the edge of the section it is in.
     func moveMetric(_ id: String, to placement: Placement, in providerID: String) {
         let divider = "\(providerID)::expanded-divider"

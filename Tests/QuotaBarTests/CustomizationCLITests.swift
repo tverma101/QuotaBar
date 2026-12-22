@@ -197,6 +197,17 @@ final class CustomizationCLITests: XCTestCase {
         XCTAssertEqual(try run("export", in: stores).document, saved)
     }
 
+    func testMetricsAreListedAsShownWhenTheSavedOrderMixesSections() throws {
+        let stores = makeStores()
+        stores.layout.metricOrderByProvider["zai"] = ["session", "today", "weekly", "yesterday", "last30"].map { "zai.\($0)" }
+        stores.layout.expandedMetricIDs = ["zai.today", "zai.yesterday"]
+        let shown = ["session", "weekly", "last30", "today", "yesterday"].map { "zai.\($0)" }
+        XCTAssertEqual(try run("show", "zai", in: stores).providers.first?.metrics?.map(\.id), shown)
+        let saved = CustomizationDocument(stores)
+        try CLI.apply(.parse(["import"], document: saved), to: stores)
+        XCTAssertEqual(CustomizationDocument(stores), saved)
+    }
+
     func testABadLayoutFileChangesNothing() throws {
         let stores = makeStores()
         let good = CustomizationDocument(stores)

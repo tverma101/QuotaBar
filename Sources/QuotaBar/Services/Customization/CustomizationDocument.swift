@@ -56,7 +56,7 @@ struct CustomizationDocument: Codable, Equatable {
         providers = layout.orderedProviderIDs().map { id in
             ProviderLayout(
                 id: id, enabled: stores.enablement.isEnabled(id), menuBarVisible: layout.isMenuBarProviderVisible(for: id),
-                metrics: layout.orderedSupportedMetrics(for: id).map { metric in
+                metrics: layout.displayedMetrics(for: id).map { metric in
                     MetricLayout(id: metric.id, title: stores.names.title(of: metric), visible: placed.contains(metric.id),
                                  onDemand: layout.expandedMetricIDs.contains(metric.id), pinned: layout.isPinned(metric.id))
                 }

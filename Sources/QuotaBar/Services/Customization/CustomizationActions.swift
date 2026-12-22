@@ -182,7 +182,7 @@ extension ProviderCustomizationCLI {
                 ProviderState(
                     id: id, name: provider.displayName, enabled: stores.enablement.isEnabled(id),
                     menuBarVisible: layout.isMenuBarProviderVisible(for: id),
-                    metrics: metrics ? layout.orderedSupportedMetrics(for: id).map { metric in
+                    metrics: metrics ? layout.displayedMetrics(for: id).map { metric in
                         MetricState(id: metric.id, title: stores.names.title(of: metric), visible: placed.contains(metric.id),
                                     onDemand: layout.expandedMetricIDs.contains(metric.id),
                                     pinned: layout.isPinned(metric.id), pinnable: metric.pinnable)
