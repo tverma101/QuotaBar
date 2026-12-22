@@ -1,4 +1,5 @@
 import { useMemo } from "react"
+import { timelineDayKey } from "@/lib/history-token-timeline"
 import type { UsageDailyRow } from "@/lib/usage-daily"
 import {
   UsageInteractiveChart,
@@ -79,11 +80,11 @@ export function UsageDailyChart({ rows, instanceFilter, className }: UsageDailyC
 }
 
 function formatDayLabel(dayKey: string): string {
-  const today = new Date().toISOString().slice(0, 10)
+  const today = timelineDayKey(new Date())
   if (dayKey === today) return `Today (${dayKey})`
   const yesterday = new Date()
   yesterday.setDate(yesterday.getDate() - 1)
-  const yesterdayKey = yesterday.toISOString().slice(0, 10)
+  const yesterdayKey = timelineDayKey(yesterday)
   if (dayKey === yesterdayKey) return `Yesterday (${dayKey})`
   const [y, m, d] = dayKey.split("-").map(Number)
   if (!y || !m || !d) return dayKey
