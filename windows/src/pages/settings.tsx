@@ -884,7 +884,7 @@ function UsageHistorySection() {
     try {
       const [data, daily] = await Promise.all([
         invoke<UsageHistoryRow[]>("list_usage_history", { limit: 500 }),
-        invoke<UsageDailyRow[]>("list_usage_daily", { limit: 120 }),
+        invoke<UsageDailyRow[]>("list_usage_daily", { days: 60 }),
       ]);
       setRows(data);
       setDailyRows(daily);
