@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { Info } from "lucide-react"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { GroupCard } from "@/components/modern/mac-ui"
+import { PeriodSegments } from "@/components/modern/period-segments"
 import { SpendHero } from "@/components/modern/spend-hero"
 import { useSpendFocus } from "@/hooks/app/use-spend-focus"
 import type { UsageDailyRow } from "@/lib/usage-daily"
@@ -152,29 +153,7 @@ export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day
     totals.tokens ? `${totals.tokens.lowerBound ? "≥" : ""}${totals.tokens.value.toLocaleString()} tokens` : null,
   ].filter((part) => part != null).join(" · ")
 
-  const periodPicker = (
-    <div className="flex rounded-full bg-segment p-[3px]" role="group" aria-label="Period">
-      {TOKEN_TIMELINE_RANGES.map((choice) => {
-        const selected = range === choice
-        return (
-          <button
-            key={choice}
-            type="button"
-            aria-pressed={selected}
-            className={cn(
-              "flex-1 rounded-full px-2 py-[5px] text-[13px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
-              selected
-                ? "bg-segment-selected font-semibold text-foreground ring-1 ring-hairline shadow-[0_1px_3px_rgba(0,0,0,0.18)]"
-                : "font-medium text-muted-foreground hover:text-foreground",
-            )}
-            onClick={() => changeRange(choice)}
-          >
-            {choice}
-          </button>
-        )
-      })}
-    </div>
-  )
+  const periodPicker = <PeriodSegments options={TOKEN_TIMELINE_RANGES} selected={range} onSelect={changeRange} />
 
   return (
     <section className="space-y-[4px]">

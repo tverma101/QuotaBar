@@ -296,6 +296,7 @@ pub fn scan_report(
         .collect::<Vec<_>>();
     let pi_root = crate::providers::pi::sessions_directory(&home, &environment);
     let opencode_databases = opencode::databases(&home, &environment);
+    let freebuff_roots = freebuff::project_roots(&home, &environment);
 
     let want_claude = request.should_scan("claude");
     let want_codex = request.should_scan("codex");
@@ -322,8 +323,8 @@ pub fn scan_report(
             });
             let antigravity =
                 want_antigravity.then(|| scope.spawn(|| scan_antigravity(&home, window, cancel)));
-            let freebuff =
-                want_freebuff.then(|| scope.spawn(|| freebuff::scan(&home, window, cancel)));
+            let freebuff = want_freebuff
+                .then(|| scope.spawn(|| freebuff::scan(&freebuff_roots, window, cancel)));
             let muse = want_muse.then(|| {
                 scope.spawn(|| {
                     muse::scan(&home, &environment, window, cancel, request.home.is_none())

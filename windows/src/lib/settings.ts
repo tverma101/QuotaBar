@@ -1,3 +1,4 @@
+import { SPEED_PERIODS, type SpeedFocus, type SpeedPeriod } from "@/lib/generation-speed";
 import { LazyStore } from "@tauri-apps/plugin-store";
 import type { PluginMeta, ProbeTarget } from "@/lib/plugin-types";
 import { normalizeModernLayout, EMPTY_MODERN_LAYOUT, type ModernLayoutState } from "@/lib/modern-layout";
@@ -109,6 +110,7 @@ const SHOW_TRAY_ICON_KEY = "showTrayIcon";
 const SHOW_TRAY_INSIGHT_KEY = "showTrayInsight";
 const SHOW_TOTAL_SPEND_KEY = "showTotalSpend";
 const TOTAL_SPEND_METRIC_KEY = "totalSpendMetric";
+const TOKEN_SPEED_VIEW_KEY = "tokenSpeedView";
 const SHOW_ACCOUNT_IDENTITY_KEY = "showAccountIdentity";
 const PERSIST_USAGE_HISTORY_KEY = "persistUsageHistory";
 const USAGE_HISTORY_RETENTION_DAYS_KEY = "usageHistoryRetentionDays";
@@ -165,6 +167,8 @@ export const DEFAULT_SHOW_TRAY_ICON = true;
 export const DEFAULT_SHOW_TRAY_INSIGHT = true;
 export const DEFAULT_SHOW_TOTAL_SPEND = true;
 export const DEFAULT_TOTAL_SPEND_METRIC = "apiSpend";
+export type TokenSpeedView = { focus: SpeedFocus; period: SpeedPeriod };
+export const DEFAULT_TOKEN_SPEED_VIEW: TokenSpeedView = { focus: "speed", period: "7 Days" };
 export const DEFAULT_UI_LAYOUT: UILayout =
   typeof navigator !== "undefined" && /Windows NT/i.test(navigator.userAgent)
     ? "modern"
@@ -1087,6 +1091,19 @@ export async function saveTotalSpendMetric(value: string): Promise<void> {
   await store.save();
 }
 
+export async function loadTokenSpeedView(): Promise<TokenSpeedView> {
+  const stored = await store.get<Partial<TokenSpeedView>>(TOKEN_SPEED_VIEW_KEY);
+  return {
+    focus: stored?.focus === "responseTime" ? "responseTime" : DEFAULT_TOKEN_SPEED_VIEW.focus,
+    period: SPEED_PERIODS.find((period) => period === stored?.period) ?? DEFAULT_TOKEN_SPEED_VIEW.period,
+  };
+}
+
+export async function saveTokenSpeedView(view: TokenSpeedView): Promise<void> {
+  await store.set(TOKEN_SPEED_VIEW_KEY, view);
+  await store.save();
+}
+
 export async function loadShowAccountIdentity(): Promise<boolean> {
   const stored = await store.get<unknown>(SHOW_ACCOUNT_IDENTITY_KEY);
   if (typeof stored === "boolean") return stored;
@@ -1230,6 +1247,7 @@ export async function resetAllUserPreferences(): Promise<void> {
   await store.set(SHOW_TRAY_INSIGHT_KEY, DEFAULT_SHOW_TRAY_INSIGHT);
   await store.set(SHOW_TOTAL_SPEND_KEY, DEFAULT_SHOW_TOTAL_SPEND);
   await store.set(TOTAL_SPEND_METRIC_KEY, DEFAULT_TOTAL_SPEND_METRIC);
+  await store.set(TOKEN_SPEED_VIEW_KEY, DEFAULT_TOKEN_SPEED_VIEW);
   await store.set(SHOW_ACCOUNT_IDENTITY_KEY, DEFAULT_SHOW_ACCOUNT_IDENTITY);
   await store.set(UI_LAYOUT_KEY, DEFAULT_UI_LAYOUT);
   await store.set(MODERN_DENSITY_KEY, DEFAULT_MODERN_DENSITY);

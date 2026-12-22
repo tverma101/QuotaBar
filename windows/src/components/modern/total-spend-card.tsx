@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react"
 import { Info } from "lucide-react"
+import { PeriodSegments } from "@/components/modern/period-segments"
 import { SpendHero } from "@/components/modern/spend-hero"
 import {
   Tooltip,
@@ -61,28 +62,7 @@ export function TotalSpendCard({ providers, outputs, compact, className }: Total
   const info = `Only includes ${capable.map((p) => p.displayName).join(", ")}.`
 
   const periodPicker = (
-    <div className="flex rounded-full bg-segment p-[3px]">
-      {TOTAL_SPEND_PERIODS.map((candidate) => {
-        const selected = candidate === period
-        return (
-          <button
-            key={candidate}
-            type="button"
-            aria-pressed={selected}
-            className={cn(
-              "flex-1 rounded-full px-2 text-[13px] transition-colors",
-              compact ? "py-[3px]" : "py-[5px]",
-              selected
-                ? "bg-segment-selected font-semibold text-foreground ring-1 ring-hairline shadow-[0_1px_3px_rgba(0,0,0,0.18)]"
-                : "font-medium text-muted-foreground hover:text-foreground",
-            )}
-            onClick={() => setPeriod(candidate)}
-          >
-            {TOTAL_SPEND_PERIOD_SHORT[candidate]}
-          </button>
-        )
-      })}
-    </div>
+    <PeriodSegments options={TOTAL_SPEND_PERIODS} selected={period} labels={TOTAL_SPEND_PERIOD_SHORT} compact={compact} onSelect={setPeriod} />
   )
 
   return (
