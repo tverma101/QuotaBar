@@ -96,6 +96,22 @@ than a crash; `rm -rf .build/out/Intermediates.noindex/XCBuildData .build/.lock`
 ## Running / Testing Changes
 
 - There is no hot reload. The app is a long-lived menu-bar process, so **every code change requires a full rebuild and restart of the running app** to take effect — kill the running instance, rebuild, and relaunch before testing.
+- **Check the interface with the headless panel, never the real one.** Do not open, click, hover, or
+  screenshot the user's menu-bar panel, move their pointer, or use `diagnose_panel.swift --peek` or
+  `diagnose.sh show` for this. `quotabar headless-panel` runs the same interface invisibly on this
+  Mac's saved usage, sandboxed so it can't change settings, use the network, or take focus. It needs
+  no install or restart:
+
+  ```sh
+  swift build --disable-index-store
+  .build/debug/quotabar-cli headless-panel --dark --out <scratch folder> \
+    open history click Codex shot accounts open speed hover "Over Time@0.3,0.5" shot readout
+  ```
+
+  `list` prints every label a step can name. The images show real usage and can include account
+  emails, so never attach them to a PR unmasked. If a step can't do what you need, extend
+  `Sources/QuotaBar/App/Headless/` and `HeadlessPanelTests` instead of falling back to the real
+  panel. See [Check the Interface Headlessly](docs/development/debugging.md#check-the-interface-headlessly).
 
 ## Pull Requests
 

@@ -17,6 +17,16 @@ struct QuotaBarCLI {
                 FileHandle.standardOutput.write(data + Data([10]))
                 return
             }
+            if commandLine.first == "headless-panel" {
+                let arguments = Array(commandLine.dropFirst())
+                if arguments.isEmpty || ["help", "--help", "-h"].contains(arguments[0]) {
+                    print(await HeadlessPanelCommand.help)
+                    return
+                }
+                try await HeadlessPanelCommand.run(arguments, settingsDomain: AppBundleLocator.locate().bundleIdentifier)
+                // Views still hold timers and observers; nothing is left to save.
+                exit(0)
+            }
             if commandLine.first == "scan" {
                 try ScanCommand.parse(Array(commandLine.dropFirst())).run()
                 return
@@ -95,6 +105,7 @@ struct QuotaBarCLI {
            quotabar --diagnose-tps [--warm-cache]
            quotabar provider --help
            quotabar accounts --help
+           quotabar headless-panel --help
            quotabar scan --help
            quotabar customize --help
 
