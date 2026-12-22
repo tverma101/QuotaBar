@@ -96,9 +96,15 @@ def wait_for(what: str, condition, seconds: float = 10):
 
 
 def close_window() -> None:
-    for window in windows():
-        subprocess.run(["xdotool", "windowactivate", "--sync", window, "key", "--clearmodifiers", "alt+F4"], check=True)
-    wait_for("the window closes to the tray", lambda: not windows())
+    def closed() -> bool:
+        # A key pressed while the window manager is still focusing a new window is lost, so press again.
+        for window in windows():
+            subprocess.run(["xdotool", "windowactivate", "--sync", window, "key", "--clearmodifiers", "alt+F4"],
+                           check=False, timeout=5)
+        time.sleep(0.5)
+        return not windows()
+
+    wait_for("the window closes to the tray", closed)
 
 
 def usage_lines() -> int:

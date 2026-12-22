@@ -4,8 +4,8 @@ set -euo pipefail
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 workflow_path="${1:-$repo_root/.github/workflows/ci.yml}"
 windows_workflow_path="${2:-$repo_root/.github/workflows/windows-ci.yml}"
-linux_workflow_path="${3:-$repo_root/.github/workflows/linux-ci.yml}"
-linux_desktop_workflow_path="${4:-$repo_root/.github/workflows/linux-desktop-ci.yml}"
+linux_desktop_workflow_path="${3:-$repo_root/.github/workflows/linux-desktop-ci.yml}"
+linux_workflow_path="${4:-$repo_root/.github/workflows/linux-ci.yml}"
 if [[ $# -gt 4 || ! -f "$workflow_path" || ! -f "$windows_workflow_path" || ! -f "$linux_workflow_path" || ! -f "$linux_desktop_workflow_path" ]]; then
     printf 'QuotaBar CI workflow not found (or too many arguments): %s\n' "$workflow_path" >&2
     exit 1
@@ -13,7 +13,7 @@ fi
 
 # Parse YAML rather than grepping comments or retired OpenUsage paths. Ruby and
 # its bundled YAML parser are present on the supported macOS CI runner.
-ruby - "$workflow_path" "$windows_workflow_path" "$linux_workflow_path" "$linux_desktop_workflow_path" <<'RUBY'
+ruby - "$workflow_path" "$windows_workflow_path" "$linux_desktop_workflow_path" "$linux_workflow_path" <<'RUBY'
 require "yaml"
 
 path = ARGV.fetch(0)
@@ -87,7 +87,7 @@ end
 require_contract(job.dig("env", "QUOTABAR_VERIFY_PARALLEL") == "1",
                  "macOS CI must run independent Rust port stages in parallel")
 
-linux_desktop = YAML.load_file(ARGV.fetch(3))
+linux_desktop = YAML.load_file(ARGV.fetch(2))
 linux_desktop_events = linux_desktop["on"] || linux_desktop[true]
 %w[push pull_request].each do |event|
   require_contract(linux_desktop_events.dig(event, "branches")&.include?("main"), "Linux desktop #{event} must check main")
@@ -202,7 +202,7 @@ require_contract(download && download["with"] == {
   end
 end
 
-linux_workflow = YAML.load_file(ARGV.fetch(2))
+linux_workflow = YAML.load_file(ARGV.fetch(3))
 linux_events = linux_workflow["on"] || linux_workflow[true]
 require_contract(linux_events.key?("workflow_dispatch"), "Linux CI must support manual dispatch")
 linux_route = linux_workflow.dig("jobs", "route")
