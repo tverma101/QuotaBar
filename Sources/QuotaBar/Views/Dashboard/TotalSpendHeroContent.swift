@@ -2,14 +2,18 @@ import SwiftUI
 
 /// The Total Spend body, shared by the live card and the share-card export so the PNG can't drift
 /// from what's on screen: the combined figure set large and light, an optional accessory under it (the
-/// live card's period control), a segmented share bar, and a ranked one-column legend with each
-/// provider's share. Slices come ranked by the selected metric from `TotalSpend.projection`, so the bar
-/// reads left to right in the same order the legend reads top to bottom.
+/// live card's period control), a segmented share bar, and a ranked one-column legend. Slices come
+/// ranked by the focused metric, so the bar reads left to right in the same order the legend reads top
+/// to bottom.
+///
+/// Both metrics show at once: the other total sits small under the focused one, and each legend row
+/// carries both amounts. Usage History's top card is the same view over its own range.
 ///
 /// A period or metric switch animates each provider's segment to its new width. Segments are keyed by
 /// provider ID, so a segment never changes color mid-animation.
 struct TotalSpendHeroContent<Accessory: View>: View {
-    let projection: TotalSpendProjection
+    private let pair: TotalSpendPair
+    private let onSwap: (() -> Void)?
     private let allowsAccountDisclosure: Bool
     /// Caller-supplied colors keyed by provider ID, so a surrounding chart can share this bar's and
     /// legend's exact colors. Nil keeps the standard per-provider palette.
@@ -22,9 +26,11 @@ struct TotalSpendHeroContent<Accessory: View>: View {
     private static var barHeight: CGFloat { 6 }
     private static var gap: CGFloat { 2 }
 
-    init(projection: TotalSpendProjection, allowsAccountDisclosure: Bool = true,
-         paletteOverride: [String: Color]? = nil, @ViewBuilder accessory: () -> Accessory) {
-        self.projection = projection
+    /// `onSwap` makes the figures a button that trades their places.
+    init(pair: TotalSpendPair, allowsAccountDisclosure: Bool = true, paletteOverride: [String: Color]? = nil,
+         onSwap: (() -> Void)? = nil, @ViewBuilder accessory: () -> Accessory) {
+        self.pair = pair
+        self.onSwap = onSwap
         self.allowsAccountDisclosure = allowsAccountDisclosure
         self.paletteOverride = paletteOverride
         self.accessory = accessory()
@@ -32,109 +38,92 @@ struct TotalSpendHeroContent<Accessory: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            figure
+            figures
             accessory
             shareBar
             legend
         }
     }
 
-    // MARK: - Figure
+    // MARK: - Figures
 
-    /// The combined value, split so cents (or the unit) sit smaller beside the main number.
-    private var figureParts: (main: String, minor: String?) {
-        let lowerBound = projection.centerValueIsLowerBound ? "≥" : ""
-        switch projection.metric {
-        case .cost:
-            let full = formatValue(projection.centerValue, style: .full)
-            if let dot = full.lastIndex(of: "."), full.distance(from: dot, to: full.endIndex) == 3 {
-                return (lowerBound + String(full[..<dot]), String(full[dot...]))
+    @ViewBuilder
+    private var figures: some View {
+        if let onSwap {
+            FocusSwapButton(
+                label: "\(accessibilityLabel(pair.focused)). \(accessibilityLabel(pair.companion))",
+                hint: "Swaps focus to \(pair.companion.metric.title)",
+                action: onSwap
+            ) {
+                figureStack
             }
-            return (lowerBound + full, nil)
-        case .tokens:
-            return (lowerBound + formatValue(projection.centerValue, style: .row), "tokens")
-        case .costPerMtok:
-            let center = MetricFormatter.totalSpendRingCenter(projection.centerValue, metric: .costPerMtok)
-            return (lowerBound + center.primary, "/ MTok")
+        } else {
+            figureStack
         }
     }
 
-    private var figure: some View {
-        let parts = figureParts
-        return HStack(alignment: .firstTextBaseline, spacing: 3) {
-            Text(parts.main)
-                .font(.system(size: density == .compact ? 32 : 40, weight: .light))
-                .tracking(-1.2)
-                .monospacedDigit()
-                .foregroundStyle(.primary)
-                .contentTransition(.numericText())
-            if let minor = parts.minor {
-                Text(minor)
-                    .font(.system(size: density == .compact ? 13 : 15, weight: .regular))
-                    .foregroundStyle(.secondary)
-                    .padding(.leading, 3)
+    /// Keyed by metric, so a swap moves and resizes each figure instead of rewriting its digits.
+    private var figureStack: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach([pair.focused, pair.companion], id: \.metric) { item in
+                figure(item, isFocused: item.metric == pair.focused.metric)
             }
         }
-        .lineLimit(1)
-        .minimumScaleFactor(0.5)
-        .hoverTooltip(centerTooltip)
+    }
+
+    /// The combined value and its unit, compact because both metrics share the card; the tooltip carries
+    /// the exact amount.
+    private func figureParts(_ item: TotalSpendProjection) -> (main: String, minor: String) {
+        let unit = item.metric == .cost ? "API cost" : "tokens"
+        guard !item.isEmpty else { return ("\u{2014}", unit) }
+        let lowerBound = item.centerValueIsLowerBound ? "≥" : ""
+        return (lowerBound + formatValue(item.centerValue, metric: item.metric, style: .row), unit)
+    }
+
+    private func figure(_ item: TotalSpendProjection, isFocused: Bool) -> some View {
+        let parts = figureParts(item)
+        return FocusFigure(main: parts.main, minor: parts.minor, isFocused: isFocused, density: density)
+        .hoverTooltip(centerTooltip(item))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilityLabel)
+        .accessibilityLabel(accessibilityLabel(item))
     }
 
-    private var accessibilityLabel: String {
-        let center = formatValue(projection.centerValue, style: .full)
-        let displayedCenter = projection.centerValueIsLowerBound ? "≥\(center)" : center
-        var notes: [String] = []
-        switch projection.metric {
-        case .cost:
-            if projection.hasIncompleteCost { notes.append("some cost data is incomplete; known subtotals are shown") }
-            if projection.hasActiveSessionData { notes.append("active-session usage can still grow") }
-        case .costPerMtok:
-            if projection.hasIncompleteCost { notes.append("providers with incomplete cost or saturated token counts are excluded") }
-        case .tokens:
-            if projection.hasActiveSessionData { notes.append("active-session usage can still grow") }
-            if projection.hasSaturatedTokenData { notes.append("saturated token totals are lower bounds") }
-        }
+    private func accessibilityLabel(_ item: TotalSpendProjection) -> String {
+        guard !item.isEmpty else { return item.metric.emptyMessage }
+        let center = formatValue(item.centerValue, metric: item.metric, style: .full)
+        let displayedCenter = item.centerValueIsLowerBound ? "≥\(center)" : center
+        let notes = coverageNotes(item)
         let partial = notes.isEmpty ? "" : ", " + notes.joined(separator: "; ")
-        switch projection.metric {
-        case .cost:
-            return "Total cost \(displayedCenter) across \(projection.slices.count) providers\(partial)"
-        case .tokens:
-            return "Total tokens \(displayedCenter) across \(projection.slices.count) providers"
-        case .costPerMtok:
-            return "Blended cost per megatoken \(displayedCenter) across \(projection.slices.count) providers\(partial)"
-        }
+        let name = item.metric == .cost ? "Total cost" : "Total tokens"
+        return "\(name) \(displayedCenter) across \(item.slices.count) providers\(partial)"
     }
 
-    private var centerTooltip: String {
-        let center = formatValue(projection.centerValue, style: .full)
-        let exact = projection.centerValueIsLowerBound ? "≥\(center)" : center
+    private func centerTooltip(_ item: TotalSpendProjection) -> String {
+        guard !item.isEmpty else { return item.metric.emptyMessage }
+        let center = formatValue(item.centerValue, metric: item.metric, style: .full)
+        let exact = item.centerValueIsLowerBound ? "≥\(center)" : center
+        return ([exact] + coverageNotes(item)).joined(separator: " · ")
+    }
+
+    private func coverageNotes(_ item: TotalSpendProjection) -> [String] {
+        guard item.hasPartialData else { return [] }
         var notes: [String] = []
-        if projection.hasPartialData {
-            switch projection.metric {
-            case .cost:
-                if projection.hasIncompleteCost {
-                    notes.append("Partial: known dollar subtotals are shown when other cost data is incomplete")
-                }
-                if projection.hasActiveSessionData { notes.append("Active-session usage can still grow") }
-            case .costPerMtok:
-                if projection.hasIncompleteCost {
-                    notes.append("Providers with incomplete cost or saturated token counts are excluded")
-                }
-            case .tokens:
-                if projection.hasActiveSessionData { notes.append("Active-session usage can still grow") }
-                if projection.hasSaturatedTokenData { notes.append("Saturated token totals are lower bounds") }
-            }
+        if item.metric == .cost, item.hasIncompleteCost {
+            notes.append("Partial: known dollar subtotals are shown when other cost data is incomplete")
         }
-        return notes.isEmpty ? exact : "\(exact) · \(notes.joined(separator: " · "))"
+        if item.hasActiveSessionData { notes.append("Active-session usage can still grow") }
+        if item.metric == .tokens, item.hasSaturatedTokenData {
+            notes.append("Saturated token totals are lower bounds")
+        }
+        return notes
     }
 
     // MARK: - Share bar
 
+    @ViewBuilder
     private var shareBar: some View {
-        let segments = TotalSpendShareBar.segments(for: projection)
-        return GeometryReader { proxy in
+        let segments = TotalSpendShareBar.segments(for: pair.focused)
+        GeometryReader { proxy in
             let usable = max(0, proxy.size.width - Self.gap * CGFloat(max(segments.count - 1, 0)))
             HStack(spacing: Self.gap) {
                 ForEach(segments) { segment in
@@ -152,63 +141,62 @@ struct TotalSpendHeroContent<Accessory: View>: View {
 
     private var paletteMap: [String: Color] {
         if let paletteOverride { return paletteOverride }
-        let ids = projection.slices.map(\.id)
-            + projection.accountsByFamily.values.flatMap { $0.map(\.id) }.sorted()
-        var seen = Set<String>()
-        return TotalSpendPalette.palette(for: ids.filter { seen.insert($0).inserted })
+        // Sorted, not ranked: swapping focus reorders the rows and must not reassign colors.
+        let ids = pair.rows.map(\.id) + [pair.focused, pair.companion].flatMap {
+            $0.accountsByFamily.values.flatMap { $0.map(\.id) }
+        }
+        return TotalSpendPalette.palette(for: Set(ids).sorted())
     }
 
     private func color(for providerID: String) -> Color {
         paletteMap[providerID] ?? TotalSpendPalette.color(for: providerID)
     }
 
-    /// One column in the bar's ranked order (largest first): full provider names, the amount, and —
-    /// for additive metrics — the provider's share of the total.
+    /// One column in the bar's ranked order (largest first): full provider names, the focused amount,
+    /// and beside it the other metric's amount.
     private var legend: some View {
-        let shares = TotalSpendShareBar.shareLabels(for: projection)
-        return VStack(alignment: .leading, spacing: density == .compact ? 6 : 8) {
-            ForEach(projection.slices) { slice in
-                legendEntries(for: slice, shares: shares)
+        VStack(alignment: .leading, spacing: density == .compact ? 6 : 8) {
+            ForEach(pair.rows) { row in
+                legendEntries(for: row)
             }
         }
     }
 
     @ViewBuilder
-    private func legendEntries(for slice: TotalSpendProjectedSlice, shares: [String: String]) -> some View {
-        if allowsAccountDisclosure, let accounts = projection.accountsByFamily[slice.id] {
-            let expanded = expandedFamilies.contains(slice.id)
+    private func legendEntries(for row: TotalSpendPair.Row) -> some View {
+        if allowsAccountDisclosure, let accounts = pair.accounts(in: row.id) {
+            let expanded = expandedFamilies.contains(row.id)
             VStack(alignment: .leading, spacing: density == .compact ? 6 : 8) {
                 Button {
-                    if expanded { expandedFamilies.remove(slice.id) } else { expandedFamilies.insert(slice.id) }
+                    if expanded { expandedFamilies.remove(row.id) } else { expandedFamilies.insert(row.id) }
                 } label: {
-                    legendRow(slice, share: shares[slice.id], disclosureExpanded: expanded)
+                    legendRow(row, disclosureExpanded: expanded)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityValue(expanded ? "Accounts expanded" : "Accounts collapsed")
                 if expanded {
                     ForEach(accounts) { account in
-                        legendRow(account, share: nil)
+                        legendRow(account)
                             .padding(.leading, 16)
                     }
                 }
             }
         } else {
-            legendRow(slice, share: shares[slice.id])
+            legendRow(row)
         }
     }
 
     private func legendRow(
-        _ slice: TotalSpendProjectedSlice,
-        share: String?,
+        _ row: TotalSpendPair.Row,
         disclosureExpanded: Bool? = nil
     ) -> some View {
         HStack(spacing: 8) {
             RoundedRectangle(cornerRadius: 2, style: .continuous)
-                .fill(color(for: slice.provider.id))
+                .fill(color(for: row.id))
                 .frame(width: 8, height: 8)
             AccountNameText(
-                text: slice.provider.displayName,
+                text: row.provider.displayName,
                 font: .system(size: density.supportingPointSize + 0.5),
                 foregroundStyle: AnyShapeStyle(.secondary)
             )
@@ -219,44 +207,42 @@ struct TotalSpendHeroContent<Accessory: View>: View {
                     .accessibilityHidden(true)
             }
             Spacer(minLength: 8)
-            // The legend abbreviates (`$7.12K`, `12.4M`); the figure above and its tooltip carry the
+            // The legend abbreviates (`$7.1K`, `12.4M`); the figure above and its tooltip carry the
             // exact total.
-            let value = formatValue(slice.displayAmount, style: .row)
-            Text(slice.displayAmountIsLowerBound ? "≥\(value)" : value)
+            Text(rowValue(row.focused, metric: pair.focused.metric))
                 .font(.system(size: density.supportingPointSize + 0.5))
                 .monospacedDigit()
                 .foregroundStyle(.primary)
                 .lineLimit(1)
                 .fixedSize()
-            if let share {
-                Text(share)
-                    .font(.system(size: density.supportingPointSize - 0.5))
-                    .monospacedDigit()
-                    .foregroundStyle(.tertiary)
-                    .frame(width: 32, alignment: .trailing)
-            }
+            Text(rowValue(row.companion, metric: pair.companion.metric))
+                .font(.system(size: density.supportingPointSize - 0.5))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .fixedSize()
+                .frame(width: 58, alignment: .trailing)
         }
     }
 
-    private func formatValue(_ value: Double, style: MetricFormatter.Style) -> String {
-        switch projection.metric {
-        case .cost:
-            return MetricFormatter.number(value, kind: .dollars, style: style)
-        case .tokens:
-            return MetricFormatter.number(value, kind: .count, style: style)
-        case .costPerMtok:
-            return MetricFormatter.costPerMtok(value, style: style)
-        }
+    private func rowValue(_ slice: TotalSpendProjectedSlice?, metric: TotalSpendMetric) -> String {
+        guard let slice else { return "\u{2014}" }
+        let value = formatValue(slice.displayAmount, metric: metric, style: .row)
+        return slice.displayAmountIsLowerBound ? "≥\(value)" : value
+    }
+
+    private func formatValue(_ value: Double, metric: TotalSpendMetric, style: MetricFormatter.Style) -> String {
+        MetricFormatter.number(value, kind: metric == .cost ? .dollars : .count, style: style)
     }
 }
 
 extension TotalSpendHeroContent where Accessory == EmptyView {
-    init(projection: TotalSpendProjection) {
-        self.init(projection: projection, allowsAccountDisclosure: false) { EmptyView() }
+    init(pair: TotalSpendPair) {
+        self.init(pair: pair, allowsAccountDisclosure: false) { EmptyView() }
     }
 }
 
-/// Share math for the Total Spend bar and legend, kept off the generic view so it stays testable.
+/// Share math for the Total Spend bar, kept off the generic view so it stays testable.
 enum TotalSpendShareBar {
     struct Segment: Identifiable, Equatable {
         let providerID: String
@@ -280,19 +266,6 @@ enum TotalSpendShareBar {
         return zip(projection.slices, floored).map { slice, share in
             Segment(providerID: slice.provider.id, share: share / sum)
         }
-    }
-
-    /// The legend's true share per provider ("61%", "<1%"). Cost per MTok is a rate, not an additive
-    /// amount, so it has no shares.
-    static func shareLabels(for projection: TotalSpendProjection) -> [String: String] {
-        guard projection.metric != .costPerMtok,
-              let shares = normalizedShares(for: projection) else { return [:] }
-        var labels: [String: String] = [:]
-        for (slice, share) in zip(projection.slices, shares) {
-            let percent = share * 100
-            labels[slice.provider.id] = percent > 0 && percent < 1 ? "<1%" : "\(Int(percent.rounded()))%"
-        }
-        return labels
     }
 
     private static func normalizedShares(for projection: TotalSpendProjection) -> [Double]? {

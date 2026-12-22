@@ -1,9 +1,11 @@
 import SwiftUI
 
-/// One provider's selected range: its API-equivalent cost and share of the total, then each model in
-/// that range with a bar sized to its tokens. Long model lists collapse behind a button.
+/// One provider's selected range: its tokens and API cost, led by the metric in focus on the card above,
+/// then its models in that range. When several accounts share the card, its name opens each account's own total.
 struct HistoryProviderCard: View {
     let section: HistoryProviderSection
+    /// The accounts added up in `section`; empty for a single-account card.
+    var accounts: [HistoryProviderSection] = []
     /// The selected range's cost across every provider, for this provider's share.
     let periodCost: Double?
     let density: DensitySetting
@@ -14,14 +16,25 @@ struct HistoryProviderCard: View {
     var periodCostIsIncomplete: Bool = false
 
     @Environment(LayoutStore.self) private var layout
-    @State private var showsAllModels = false
-    private static let collapsedModelCount = 4
+    @AppStorage(TotalSpendSetting.metricKey) private var metric = TotalSpendMetric.cost
+    @State var showsAccounts = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            header
+            if accounts.isEmpty {
+                header
+            } else {
+                Button {
+                    withAnimation(Motion.spring) { showsAccounts.toggle() }
+                } label: {
+                    header.contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityValue(showsAccounts ? "Accounts expanded" : "Accounts collapsed")
+                if showsAccounts { accountList }
+            }
             if section.hasIncompleteCost {
-                Text("Some usage couldn’t be priced, so this is a minimum.")
+                Text("Some usage couldn’t be priced; cost is a minimum.")
                     .font(.system(size: density.supportingPointSize - 2))
                     .foregroundStyle(.tertiary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -33,7 +46,7 @@ struct HistoryProviderCard: View {
                         .font(.system(size: density.supportingPointSize - 1, weight: .semibold))
                         .foregroundStyle(.secondary)
                 }
-                modelList
+                HistoryModelList(rows: section.rows, density: density, metric: metric)
             }
         }
         .padding(14)
@@ -44,7 +57,7 @@ struct HistoryProviderCard: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .center, spacing: 8) {
-                if let icon = layout.provider(id: section.providerID)?.icon {
+                if let icon {
                     ProviderIcon(source: icon, inset: 0.04)
                         .frame(width: density.headerIconSize, height: density.headerIconSize)
                 }
@@ -54,16 +67,26 @@ struct HistoryProviderCard: View {
                     foregroundStyle: AnyShapeStyle(.primary)
                 )
                 .lineLimit(1)
+                if !accounts.isEmpty {
+                    Image(systemName: showsAccounts ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
                 Spacer(minLength: 8)
-                Text(HistoryFormat.cost(section.cost, isPartial: section.hasIncompleteCost))
+                Text(amount(of: section, metric))
                     .font(.system(size: density.headerPointSize, weight: .bold))
-                    .foregroundStyle(section.cost == nil ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.primary))
+                    .foregroundStyle(amountStyle(of: section, metric))
                     .monospacedDigit()
                     .fixedSize()
             }
             HStack(spacing: 4) {
-                Text(HistoryFormat.tokens(section.tokens, saturated: section.tokenCountSaturated))
-                if let share {
+                Text("\(amount(of: section, metric.other)) \(metric == .cost ? "tokens" : "API cost")")
+                if !accounts.isEmpty {
+                    Text("·")
+                    Text("\(accounts.count) accounts")
+                }
+                if metric == .cost, let share {
                     Text("·")
                     Text(range == .allTime ? "\(share) of all-time cost" : "\(share) of 30-day cost")
                 }
@@ -76,6 +99,46 @@ struct HistoryProviderCard: View {
         .accessibilityElement(children: .combine)
     }
 
+    /// A card standing for several accounts has no account of its own to look an icon up by.
+    private var icon: IconSource? {
+        layout.provider(id: section.providerID)?.icon
+            ?? (accounts.isEmpty ? nil : .providerMark(section.providerID))
+    }
+
+    private var accountList: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            ForEach(accounts) { account in
+                HStack(spacing: 8) {
+                    AccountNameText(text: account.displayName, font: .system(size: density.supportingPointSize),
+                                    foregroundStyle: AnyShapeStyle(.secondary))
+                    Spacer(minLength: 8)
+                    Text(amount(of: account, metric))
+                        .font(.system(size: density.supportingPointSize))
+                        .foregroundStyle(amountStyle(of: account, metric))
+                        .fixedSize()
+                    Text(amount(of: account, metric.other))
+                        .font(.system(size: density.supportingPointSize - 1))
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                        .frame(width: 58, alignment: .trailing)
+                }
+                .monospacedDigit()
+            }
+        }
+        .padding(.leading, 16)
+    }
+
+    private func amount(of section: HistoryProviderSection, _ metric: TotalSpendMetric) -> String {
+        switch metric {
+        case .cost: HistoryFormat.cost(section.cost, isPartial: section.hasIncompleteCost)
+        case .tokens: HistoryFormat.compactTokens(section.tokens, saturated: section.tokenCountSaturated)
+        }
+    }
+
+    private func amountStyle(of section: HistoryProviderSection, _ metric: TotalSpendMetric) -> AnyShapeStyle {
+        metric == .cost && section.cost == nil ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.primary)
+    }
+
     /// "42%", only when there is more than one provider's cost to share and both amounts are
     /// complete — a share computed from lower-bound subtotals would present an estimate as exact.
     private var share: String? {
@@ -83,78 +146,5 @@ struct HistoryProviderCard: View {
               let cost = section.cost, let periodCost, periodCost > 0, cost < periodCost * 0.9995 else { return nil }
         let fraction = cost / periodCost
         return fraction < 0.01 ? "<1%" : fraction.formatted(.percent.precision(.fractionLength(0)))
-    }
-
-    private var modelList: some View {
-        let largest = section.rows.map(\.tokens).max() ?? 0
-        let visible = showsAllModels ? section.rows : Array(section.rows.prefix(Self.collapsedModelCount))
-        return VStack(alignment: .leading, spacing: 9) {
-            ForEach(visible) { row in
-                HistoryModelRowView(row: row, largestTokens: largest, density: density)
-            }
-            if section.rows.count > Self.collapsedModelCount {
-                Button {
-                    withAnimation(Motion.spring) { showsAllModels.toggle() }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(showsAllModels ? "Show Fewer Models" : "Show All \(section.rows.count) Models")
-                        Image(systemName: "chevron.down")
-                            .rotationEffect(.degrees(showsAllModels ? 180 : 0))
-                    }
-                    .font(.system(size: density.supportingPointSize - 1, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
-        }
-    }
-}
-
-/// A model's name and cost, with a bar sized to its tokens against the busiest model in the card.
-private struct HistoryModelRowView: View {
-    let row: HistoryModelRow
-    let largestTokens: Int
-    let density: DensitySetting
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(row.slug)
-                    .font(.system(size: density.supportingPointSize))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Spacer(minLength: 8)
-                Text(HistoryFormat.cost(row.cost, isPartial: row.hasIncompleteCost))
-                    .font(.system(size: density.supportingPointSize, weight: .semibold))
-                    .foregroundStyle(row.cost == nil ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.primary))
-                    .monospacedDigit()
-                    .fixedSize()
-            }
-            HStack(spacing: 8) {
-                GeometryReader { proxy in
-                    // The dashboard's line-meter look: a hairline track with a thin filled line.
-                    Capsule().fill(Theme.meterTrack)
-                        .frame(height: LineMeter.lineHeight)
-                        .overlay(alignment: .leading) {
-                            if row.tokens > 0, largestTokens > 0 {
-                                Capsule()
-                                    .fill(Theme.activityMark)
-                                    .frame(width: max(LineMeter.lineHeight,
-                                                      proxy.size.width * CGFloat(row.tokens) / CGFloat(largestTokens)))
-                            }
-                        }
-                        .frame(maxHeight: .infinity)
-                }
-                .frame(height: 6)
-                Text(HistoryFormat.tokens(row.tokens, saturated: row.tokenCountSaturated))
-                    .font(.system(size: density.supportingPointSize - 2))
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-                    .fixedSize()
-            }
-        }
-        .accessibilityElement(children: .combine)
     }
 }

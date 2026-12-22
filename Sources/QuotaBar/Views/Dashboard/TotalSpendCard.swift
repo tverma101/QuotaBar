@@ -1,13 +1,13 @@
 import AppKit
 import SwiftUI
 
-/// The dashboard's cross-provider Total Spend card: a mono title menu (Cost / Cost/MTok / Tokens) on
-/// top, then the combined figure set large, the period control, a segmented share bar (each provider's
-/// share of the selected metric), and a ranked one-column legend (`TotalSpendHeroContent`). Data comes
-/// from `TotalSpendAggregator` over
+/// The dashboard's cross-provider Total Spend card: tokens and API cost together, one in focus.
+/// A mono title names the focus; under it sit both combined figures (tap them to swap), the period
+/// control, a segmented share bar (each provider's share of the focused metric), and a ranked legend
+/// with both amounts (`TotalSpendHeroContent`). Data comes from `TotalSpendAggregator` over
 /// the same snapshots the provider cards render. Shown whenever any enabled provider tracks spend
 /// (`LayoutStore.hasSpendCapableProvider`) and the toggle at the top of Settings is on; a period
-/// (or metric) with nothing to show uses a quiet empty state instead of hiding the card.
+/// with nothing to show uses a quiet empty state instead of hiding the card.
 struct TotalSpendCard: View {
 
     @Environment(LayoutStore.self) private var layout
@@ -16,7 +16,7 @@ struct TotalSpendCard: View {
 
     /// The selected period survives popover closes and relaunches, like the meter-style toggles.
     @AppStorage(TotalSpendSetting.periodKey) private var periodRawValue = TotalSpendPeriod.today.rawValue
-    /// The selected metric (Cost / Cost/MTok / Tokens) survives the same way.
+    /// The focused metric (API Cost / Tokens) survives the same way.
     @AppStorage(TotalSpendSetting.metricKey) private var metricRawValue = TotalSpendMetric.cost.rawValue
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
     @State private var aggregationCache = TotalSpendAggregationCache()
@@ -63,16 +63,19 @@ struct TotalSpendCard: View {
     }
 
     var body: some View {
-        card(projection: total.dashboardProjection(for: metric))
+        card(pair: total.pair(focusing: metric))
     }
 
     // MARK: - Header
 
-    /// Top row inside the card: the metric menu as a mono label and the info mark on the left, the
+    /// Top row inside the card: the focused metric as a mono label and the info mark on the left, the
     /// share control on the right. The period control sits under the figure, on its own row.
     private var header: some View {
         HStack(spacing: 6) {
-            metricMenu
+            Text(metric.title)
+                .microLabel()
+                .lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
             Image(systemName: "info.circle")
                 .font(.system(size: 10))
                 .foregroundStyle(.tertiary)
@@ -80,40 +83,6 @@ struct TotalSpendCard: View {
             Spacer(minLength: 6)
             shareButton
         }
-    }
-
-    /// Title that is itself the metric switch — a plain pull-down with zero extra chrome. Picking a
-    /// metric only changes the ring; Token Speed is its own named item so it never opens by surprise.
-    private var metricMenu: some View {
-        Menu {
-            ForEach(TotalSpendMetric.allCases) { option in
-                Button {
-                    MenuHostSafeNavigation.afterMenuDismiss { metricRawValue = option.rawValue }
-                } label: {
-                    if option == metric {
-                        Label(option.title, systemImage: "checkmark")
-                    } else {
-                        Text(option.title)
-                    }
-                }
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Text(metric.title)
-                    .microLabel()
-                    .lineLimit(1)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 7, weight: .bold))
-                    .foregroundStyle(.secondary)
-                    .frame(minHeight: 14)
-                    .contentShape(Rectangle())
-            }
-        }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .accessibilityLabel("Total Spend Metric")
-        .accessibilityValue(metric.title)
     }
 
     /// Names the providers actually feeding the ring — the enabled spend-capable set — instead of a
@@ -134,15 +103,7 @@ struct TotalSpendCard: View {
             }
             return turnedOffIDs.contains(candidate.id) ? "\(name) (off)" : name
         }.filter { seen.insert($0).inserted }
-        let coverageNote: String
-        switch metric {
-        case .cost:
-            coverageNote = "Dollar totals show known subtotals when cost data is incomplete; active-session usage can still grow."
-        case .costPerMtok:
-            coverageNote = "Providers with incomplete cost or saturated token totals are excluded from the rate."
-        case .tokens:
-            coverageNote = "Saturated token totals are lower bounds; active-session usage can still grow."
-        }
+        let coverageNote = "Dollar totals show known subtotals when cost data is incomplete; saturated token totals are lower bounds; active-session usage can still grow."
         return "Only includes \(names.formatted(.list(type: .and))). \(coverageNote)"
     }
 
@@ -159,14 +120,16 @@ struct TotalSpendCard: View {
 
     // MARK: - Card
 
-    private func card(projection: TotalSpendProjection) -> some View {
+    private func card(pair: TotalSpendPair) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             header
-            if projection.isEmpty {
+            if pair.isEmpty {
                 periodPicker
-                emptyState(projection: projection)
+                emptyState
             } else {
-                TotalSpendHeroContent(projection: projection) { periodPicker }
+                TotalSpendHeroContent(pair: pair, onSwap: { metricRawValue = metric.other.rawValue }) {
+                    periodPicker
+                }
             }
         }
         .padding(16)
@@ -210,20 +173,10 @@ struct TotalSpendCard: View {
         }
     }
 
-    /// A metric/period combination with nothing to show mirrors the spend tiles' "No data" rule —
-    /// never a fabricated zero total.
-    private func emptyState(projection: TotalSpendProjection) -> some View {
-        let message: String
-        if projection.hasIncompleteCost {
-            switch metric {
-            case .cost: message = "No priced usage for this period"
-            case .costPerMtok: message = "No complete cost-per-token data for this period"
-            case .tokens: message = metric.emptyMessage
-            }
-        } else {
-            message = metric.emptyMessage
-        }
-        return Text(message)
+    /// A period with neither tokens nor dollars mirrors the spend tiles' "No data" rule — never a
+    /// fabricated zero total.
+    private var emptyState: some View {
+        Text("No usage data for this period")
             .font(.system(size: density.supportingPointSize))
             .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity)

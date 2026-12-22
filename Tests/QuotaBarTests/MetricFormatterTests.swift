@@ -67,30 +67,4 @@ final class MetricFormatterTests: XCTestCase {
         XCTAssertTrue(MetricFormatter.string(for: cost, style: .row).hasPrefix("≥"))
         XCTAssertTrue(MetricFormatter.string(for: cost, style: .full).hasPrefix("≥"))
     }
-
-    func testCostPerMtokAppendsUnitToDollarFormatting() {
-        XCTAssertEqual(MetricFormatter.costPerMtok(32, style: .tray), "$32/MTok")
-        XCTAssertEqual(MetricFormatter.costPerMtok(32.1, style: .row), "$32.10/MTok")
-        XCTAssertEqual(MetricFormatter.costPerMtok(32.1, style: .full), "$32.10/MTok")
-        XCTAssertEqual(MetricFormatter.costPerMtok(2059.07, style: .tray), "$2.1K/MTok")
-        XCTAssertEqual(MetricFormatter.costPerMtok(2059.07, style: .full), "$2,059.07/MTok")
-    }
-
-    func testTotalSpendRingCenterSplitsValueAndUnit() {
-        let cases: [(value: Double, metric: TotalSpendMetric, primary: String, unit: String)] = [
-            (533, .cost, "$533", "dollars"),
-            (2059.07, .cost, "$2.1K", "dollars"),
-            (12_400_000, .tokens, "12.4", "million"),
-            (1_500_000_000, .tokens, "1.5", "billion"),
-            (820.6, .tokens, "820.6", "tokens"),
-            (1.37, .costPerMtok, "$1.37", "MTok")
-        ]
-
-        for testCase in cases {
-            XCTAssertEqual(
-                MetricFormatter.totalSpendRingCenter(testCase.value, metric: testCase.metric),
-                .init(primary: testCase.primary, unit: testCase.unit)
-            )
-        }
-    }
 }

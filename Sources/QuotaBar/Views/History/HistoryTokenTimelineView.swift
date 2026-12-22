@@ -12,10 +12,10 @@ private enum HistoryTimelineSpanTitle {
     }
 }
 
-/// The top of the Usage History screen, built like the dashboard's Total Spend card: a mono metric
-/// menu (Cost / Tokens) with an info mark and a copy button, then the dashboard's own figure, share
-/// bar, and ranked legend (`TotalSpendHeroContent`) over the selected range — or over one clicked
-/// (pinned) chart column. The accessory slot holds the range switch, a stacked-column chart, and a
+/// The top of the Usage History screen, built like the dashboard's Total Spend card: a mono title with
+/// an info mark and a copy button, then the dashboard's own figures, share bar, and ranked legend
+/// (`TotalSpendHeroContent`) over the selected range — or over one clicked (pinned) chart column. The
+/// two cards share one focused metric, so tapping either card's figures swaps both. The accessory slot holds the range switch, a stacked-column chart, and a
 /// one-line caption. Pointing at a column only highlights it and reads its totals in the caption, so
 /// moving the mouse across the chart never reshuffles the figure, bar, and legend. The timeline fold
 /// lives in `HistoryTimelineDerivedCache` and the hover state in `HistoryTimelineChartSection`, so
@@ -31,19 +31,11 @@ struct HistoryTokenTimelineView: View {
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
 
     @State private var range = HistoryTimelineRange.all
-    @State private var metric: HistoryTimelineMetric
+    @AppStorage(TotalSpendSetting.metricKey) private var metric = TotalSpendMetric.cost
     @State private var pinnedBucketID: Date?
     /// Folds the timeline and its per-metric projection/chart once per (series, day, range,
     /// calendar, metric); hover and pin renders reuse it instead of refolding on every mouse move.
     @State private var derivedCache = HistoryTimelineDerivedCache()
-
-    init(report: HistoryReport, density: DensitySetting, calendar: Calendar,
-         metric: HistoryTimelineMetric = .tokens) {
-        self.report = report
-        self.density = density
-        self.calendar = calendar
-        _metric = State(initialValue: metric)
-    }
 
     private var motionEnabled: Bool { !reduceAnimations && !systemReduceMotion }
 
@@ -52,21 +44,21 @@ struct HistoryTokenTimelineView: View {
                                            range: range, metric: metric, calendar: calendar)
         let timeline = derived.timeline
         let pinned = bucket(pinnedBucketID, in: timeline)
-        // With nothing pinned the shown projection is the range projection folded into `derived`
+        // With nothing pinned the shown pair is the range pair folded into `derived`
         // above — computed once, not again per render.
-        let shown = pinned.map { timeline.projection(for: $0, metric: metric) } ?? derived.rangeProjection
+        let shown = pinned.map { timeline.pair(for: $0, focusing: metric) } ?? derived.rangePair
         VStack(alignment: .leading, spacing: 10) {
-            header(projection: shown, span: spanTitle(timeline, bucket: pinned))
-            if derived.rangeProjection.isEmpty {
+            header(pair: shown, span: spanTitle(timeline, bucket: pinned))
+            if derived.rangePair.isEmpty {
                 rangePicker
-                Text(metric.spendMetric.emptyMessage)
+                Text("No usage data for this period")
                     .font(.system(size: density.supportingPointSize))
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 18)
             } else {
-                TotalSpendHeroContent(projection: shown, allowsAccountDisclosure: false,
-                                      paletteOverride: derived.palette) {
+                TotalSpendHeroContent(pair: shown, allowsAccountDisclosure: false,
+                                      paletteOverride: derived.palette, onSwap: { metric = metric.other }) {
                     VStack(alignment: .leading, spacing: 8) {
                         rangePicker
                         HistoryTimelineChartSection(
@@ -119,11 +111,14 @@ struct HistoryTokenTimelineView: View {
 
     // MARK: - Header
 
-    /// The dashboard card's top row: the metric menu as a mono label and the info mark on the left,
+    /// The dashboard card's top row: the focused metric as a mono label and the info mark on the left,
     /// the copy control on the right.
-    private func header(projection: TotalSpendProjection, span: String) -> some View {
+    private func header(pair: TotalSpendPair, span: String) -> some View {
         HStack(spacing: 6) {
-            metricMenu
+            Text(metric.title)
+                .microLabel()
+                .lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
             Image(systemName: "info.circle")
                 .font(.system(size: 10))
                 .foregroundStyle(.tertiary)
@@ -134,53 +129,16 @@ struct HistoryTokenTimelineView: View {
                 .accessibilityValue(infoTooltip)
             Spacer(minLength: 6)
             CopyFeedbackButton(accessibilityLabel: "Copy \(metric.title) Screenshot") {
-                ShareCardRenderer.shareHistoryTimeline(projection: projection, title: metric.title, span: span,
+                ShareCardRenderer.shareHistoryTimeline(pair: pair, span: span,
                                                        appearance: colorScheme, layout: layout)
             }
         }
     }
 
-    private var metricMenu: some View {
-        Menu {
-            ForEach(HistoryTimelineMetric.allCases) { option in
-                Button {
-                    // The menu is NSMenu-hosted; change state only after it dismisses.
-                    MenuHostSafeNavigation.afterMenuDismiss { metric = option }
-                } label: {
-                    if option == metric {
-                        Label(option.title, systemImage: "checkmark")
-                    } else {
-                        Text(option.title)
-                    }
-                }
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Text(metric.title)
-                    .microLabel()
-                    .lineLimit(1)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 7, weight: .bold))
-                    .foregroundStyle(.secondary)
-                    .frame(minHeight: 14)
-                    .contentShape(Rectangle())
-            }
-        }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .accessibilityLabel("Usage History Metric")
-        .accessibilityValue(metric.title)
-        .accessibilityAddTraits(.isHeader)
-    }
-
     /// Names the providers whose retained history feeds the card, then how to read its figures.
     private var infoTooltip: String {
         let names = report.tokenSeries.map(\.name).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-        let note = switch metric {
-        case .tokens: "Saturated token totals are lower bounds."
-        case .cost: "Dollar totals are estimates where a provider records no cost; known subtotals are shown when cost data is incomplete."
-        }
+        let note = "Dollar totals are estimates where a provider records no cost; known subtotals are shown when cost data is incomplete. Saturated token totals are lower bounds."
         return "Includes retained local history from \(names.formatted(.list(type: .and))). \(note)"
     }
 }
@@ -192,7 +150,7 @@ struct HistoryTokenTimelineView: View {
 private struct HistoryTimelineChartSection: View {
     let derived: HistoryTimelineDerived
     let calendar: Calendar
-    let metric: HistoryTimelineMetric
+    let metric: TotalSpendMetric
     let range: HistoryTimelineRange
     /// Report generation the hover belongs to. A refresh (new generation), a range switch, or a
     /// metric switch clears the hover, matching the parent's selection clearing.
@@ -331,21 +289,18 @@ private struct HistoryTimelineChartSection: View {
 
     // MARK: - Caption
 
-    /// The shown span's name and the other metric's figure for it — cost under the Tokens view,
-    /// tokens under the Cost view. A column under the pointer is read out here instead (its name,
-    /// then both figures), leaving the card's figure and legend on the range or the pinned column.
+    /// The shown span's name, whose totals are the card's own figures. A column under the pointer is
+    /// read out here instead (its name, then both totals), leaving the card's figures and legend on the
+    /// range or the pinned column.
     private func caption() -> some View {
-        let other: HistoryTimelineMetric = metric == .tokens ? .cost : .tokens
         let readout: (title: String, detail: String?)
         if let hovered, hovered.id != pinnedBucket?.id {
-            let figures = [metric, other]
+            let figures = [metric, metric.other]
                 .filter { $0 == .tokens || !hovered.costByProvider.isEmpty }
                 .map { figureText(hovered, metric: $0) }
             readout = (spanTitle(bucket: hovered), figures.joined(separator: " · "))
         } else {
-            let span = pinnedBucket ?? timeline.total
-            let showsOther = other == .tokens || !span.costByProvider.isEmpty
-            readout = (spanTitle(bucket: pinnedBucket), showsOther ? figureText(span, metric: other) : nil)
+            readout = (spanTitle(bucket: pinnedBucket), nil)
         }
         return HStack(spacing: 6) {
             Text(readout.title)
@@ -362,7 +317,7 @@ private struct HistoryTimelineChartSection: View {
     }
 
     /// One span's total under a metric: "≥189.1B tokens", or "$8.7K Est." / "≥$1.2K".
-    private func figureText(_ span: HistoryTokenTimeline.Bucket, metric: HistoryTimelineMetric) -> String {
+    private func figureText(_ span: HistoryTokenTimeline.Bucket, metric: TotalSpendMetric) -> String {
         switch metric {
         case .tokens:
             let total = span.tokenTotal
