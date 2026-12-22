@@ -1,0 +1,136 @@
+name: macOS Update
+
+# Builds the public macOS app from main and offers it to installed copies and script/install.sh.
+# Run by hand with an owner-approved version. Leave "publish" off to build a candidate only.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Approved version (for example 0.7.10-beta.8)
+        required: true
+        type: string
+      publish:
+        description: Offer this build to users
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-update
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build macOS App
+    if: github.repository == 'tverma101/QuotaBar' && github.ref == 'refs/heads/main'
+    runs-on: macos-26
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      checks: read
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check Version and Tests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch --depth=1 origin refs/heads/update-feed
+          git show FETCH_HEAD:macos/latest.json > "$RUNNER_TEMP/latest.json" || mv "$RUNNER_TEMP/latest.json" "$RUNNER_TEMP/no-feed-yet"
+          python3 script/macos_update.py check-version "$VERSION" --current "$RUNNER_TEMP/latest.json"
+          tested="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?check_name=Build%20and%20Test" \
+            --jq '[.check_runs[] | select(.conclusion == "success")] | length')"
+          if [[ "$tested" == 0 ]]; then
+            echo '::error::The macOS tests have not passed on this commit. Run CI on main first.'
+            exit 1
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Load Signing Certificate
+        env:
+          CERTIFICATE: ${{ secrets.MACOS_SIGNING_CERTIFICATE }}
+          PASSWORD: ${{ secrets.MACOS_SIGNING_CERTIFICATE_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password="$(openssl rand -hex 24)"
+          base64 -D <<<"$CERTIFICATE" > "$RUNNER_TEMP/signing.p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 7200 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$RUNNER_TEMP/signing.p12" -k "$keychain" -P "$PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          identity="$(security find-identity -p codesigning "$keychain" | awk '/[0-9A-F]{40}/ { print $2; exit }')"
+          [[ -n "$identity" ]] || { echo '::error::The signing certificate did not load.'; exit 1; }
+          echo "CODESIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+      - name: Build Universal App
+        run: RELEASE=1 QUOTABAR_UPDATE_VERSION="$VERSION" bash script/build_and_run.sh build
+      - name: Package and Sign
+        env:
+          UPDATE_KEY: ${{ secrets.MACOS_UPDATE_PRIVATE_KEY }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/update"
+          archive="$RUNNER_TEMP/update/QuotaBar_${VERSION}_macos.zip"
+          ditto -c -k --keepParent dist/QuotaBar.app "$archive"
+          printf '%s\n' "$UPDATE_KEY" > "$RUNNER_TEMP/update-key.pem"
+          python3 script/macos_update.py sign "$archive" --key-file "$RUNNER_TEMP/update-key.pem"
+      - name: Check Packaged App
+        run: |
+          ditto -x -k "$RUNNER_TEMP/update/QuotaBar_${VERSION}_macos.zip" "$RUNNER_TEMP/packaged"
+          app="$RUNNER_TEMP/packaged/QuotaBar.app"
+          codesign --verify --deep --strict "$app"
+          [[ "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" == "$VERSION" ]]
+          for binary in "$app/Contents/MacOS/QuotaBar" "$app/Contents/Helpers/quotabar"; do
+            lipo "$binary" -verify_arch arm64 x86_64
+          done
+          if codesign -d --entitlements - "$app" 2>/dev/null | grep -q get-task-allow; then
+            echo '::error::A public build must not allow debugging.'
+            exit 1
+          fi
+          "$app/Contents/Helpers/quotabar" --help >/dev/null
+          open -g "$app"
+          sleep 10
+          pgrep -x QuotaBar >/dev/null || { echo '::error::QuotaBar did not stay open.'; exit 1; }
+          pkill -x QuotaBar
+      - uses: actions/upload-artifact@v7
+        with:
+          name: quotabar-macos-update
+          path: ${{ runner.temp }}/update
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    name: Publish macOS Update
+    needs: build
+    if: inputs.publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: update-feed
+      cancel-in-progress: false
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: update-feed
+          path: update-feed
+      - uses: actions/download-artifact@v8
+        with:
+          name: quotabar-macos-update
+          path: update
+      - name: Publish Tested App
+        run: |
+          python3 script/macos_update.py publish "$VERSION" --archive "update/QuotaBar_${VERSION}_macos.zip" \
+            --feed-dir update-feed --source-commit "$GITHUB_SHA"

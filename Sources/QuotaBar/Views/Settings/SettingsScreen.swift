@@ -52,6 +52,7 @@ struct SettingsScreen: View {
         case .general:
             GeneralSettingsSection(launchAtLogin: launchAtLogin,
                                    shortcutFieldGeneration: shortcutFieldGeneration)
+            UpdatesSettingsSection(updates: .shared)
         case .appearance:
             AppearanceSettingsSection()
         case .menuBarMetrics:

@@ -16,6 +16,7 @@ The code is grouped by role:
   storage key; `Stores/Layout/` holds the dashboard layout (order, visibility, stars, undo).
 - `Services/` — shared infrastructure (HTTP, the local API, process running).
 - `Support/` — small shared helpers (formatting, parsing, animations).
+- `Updates/` — the updater that only public builds turn on: feed, verification, replacement, and state.
 - `Views/` — the SwiftUI screens, one folder per area:
   - `Dashboard/` — the provider cards, metric rows, and Total Spend.
   - `Accounts/` — the combined card for several accounts of one provider, and its sign-in rows.
@@ -24,6 +25,7 @@ The code is grouped by role:
   - `Settings/` — one file per Settings section, built from the shared `SettingsComponents`.
   - `History/`, `ShareCard/` — the history dashboard and the shareable screenshot cards.
   - `Popover/` — the popover chrome: header, footer, scrolling, and panel sizing.
+  - `Updates/` — the dashboard's update question.
   - `Components/` — small reusable pieces (tooltips, pills, blurred account names, drag reordering).
 - `CQuotabarCore/` — C ABI for the [Rust engine](rust-core.md), which handles macOS provider refreshes
   and also exposes local scanning and pricing primitives.

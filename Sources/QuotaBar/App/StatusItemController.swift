@@ -535,6 +535,7 @@ final class StatusItemController: NSObject {
         highlight(nil)
         heightController.finishClosing()
         container.purgeClosedPanelCaches()
+        AppUpdateStore.shared.panelDidClose()
     }
 
     /// Drops keyboard focus inside the panel so a clicked plain-styled control (a metric row's
