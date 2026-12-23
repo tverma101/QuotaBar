@@ -2573,6 +2573,12 @@ final class WidgetDataStore {
         providerErrors[providerID]
     }
 
+    /// macOS blocked the Grok Build sign-in, so a manual retry can show the permission dialog.
+    /// The error category alone also covers unreadable credentials, which a permission cannot fix.
+    var grokBuildNeedsKeychainAccess: Bool {
+        errorMessage(for: "cursor") == CursorAuthError.credentialPermissionRequired.errorDescription
+    }
+
     /// The category attached to the latest rendered provider failure. Views use this only for
     /// provider-specific empty-state presentation; the localized message remains the user-facing copy.
     func errorCategory(for providerID: String) -> ErrorCategory? {

@@ -704,7 +704,7 @@ fn usage_export_window_starts_at_local_midnight_thirty_days_back() {
 }
 
 #[test]
-fn invalid_utf8_usage_csv_is_dropped_without_spend_lines() {
+fn invalid_usage_csv_reports_missing_history_without_spend_lines() {
     let access_tok = make_jwt(Some("google-oauth2|utf8-user"), Some(1_900_000_000));
     let sqlite = Arc::new(MemorySqlite::new(HashMap::from([(
         ACCESS_TOKEN_KEY.into(),
@@ -734,9 +734,75 @@ fn invalid_utf8_usage_csv_is_dropped_without_spend_lines() {
     c.now = NOW;
     let snap = provider.refresh(&c);
     assert!(snap.usage_history.is_none());
+    assert_eq!(
+        snap.history_warning.as_deref(),
+        Some(super::HISTORY_UNAVAILABLE)
+    );
     assert!(snap.lines.iter().all(|l| {
         !matches!(l, MetricLine::Values { values, .. } if values.iter().any(|v| v.kind == MetricKind::Dollars))
     }));
+}
+
+#[test]
+fn history_refresh_renews_a_rejected_export_login_once() {
+    for second_export_works in [true, false] {
+        let first = make_jwt(Some("google-oauth2|export-user"), Some(1_850_000_000));
+        let renewed = make_jwt(Some("google-oauth2|export-user"), Some(1_900_000_000));
+        let sqlite = Arc::new(MemorySqlite::new(HashMap::from([
+            (ACCESS_TOKEN_KEY.into(), first),
+            (REFRESH_TOKEN_KEY.into(), "fixture-refresh".into()),
+        ])));
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let new_access = renewed.clone();
+        let http = Arc::new(FnClient::new(move |request| {
+            let rejected = Ok(Response {
+                status: 401,
+                headers: vec![],
+                body: vec![],
+            });
+            match calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) {
+                0 => {
+                    assert!(request.url.starts_with(EXPORT_CSV_URL));
+                    rejected
+                }
+                1 => {
+                    assert_eq!(request.url, REFRESH_URL);
+                    json_ok(json!({ "access_token": new_access }))
+                }
+                2 => {
+                    assert!(request.url.starts_with(EXPORT_CSV_URL));
+                    if !second_export_works {
+                        return rejected;
+                    }
+                    Ok(Response {
+                        status: 200,
+                        headers: vec![],
+                        body: format!(
+                            "Date,Model,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Cost\n{},grok-bot-chat,0,100,0,5,0.01\n",
+                            crate::time::format_iso8601(NOW)
+                        )
+                        .into_bytes(),
+                    })
+                }
+                _ => panic!("the export must be retried only once"),
+            }
+        }));
+        let provider = CursorProvider::new(
+            CursorAuthStore::with_backends(sqlite.clone(), Arc::new(FakeKeychain::default())),
+            http,
+        )
+        .with_pricing_override(Arc::new(crate::pricing::ModelPricing::default()));
+        let mut c = RefreshContext::new(Scope::PanelAccounting);
+        c.now = NOW;
+        let snap = provider.refresh(&c);
+        assert!(snap.error_category.is_none());
+        assert_eq!(snap.history_warning.is_none(), second_export_works);
+        assert_eq!(
+            snap.usage_history.map(|h| h.series.daily[0].total_tokens),
+            second_export_works.then_some(105)
+        );
+        assert_eq!(sqlite.query_item(ACCESS_TOKEN_KEY).unwrap(), Some(renewed));
+    }
 }
 
 #[test]
