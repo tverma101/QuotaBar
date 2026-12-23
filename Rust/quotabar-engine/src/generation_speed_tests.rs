@@ -57,7 +57,7 @@ fn supplied_capy_calls_are_timed_by_model_and_period() {
     assert_eq!((capy.today.tokens, capy.today.seconds), (100.0, 2.0));
     assert_eq!(capy.yesterday.tokens, 80.0);
     assert_eq!(capy.point_models, ["a", "b"]);
-    assert!(capy.streaming.is_none(), "too few calls to estimate");
+    assert!(capy.writing.is_empty(), "too few calls to estimate");
 }
 
 #[test]
@@ -81,6 +81,7 @@ fn periods_aggregate_only_valid_completed_samples_with_their_own_duration() {
                 duration_ms,
                 output_tokens,
                 model: (output_tokens == 120).then(|| "fast".to_owned()),
+                prompt: None,
             },
             window,
         );
@@ -128,6 +129,7 @@ fn history_window_keeps_older_points_without_widening_the_week_bucket() {
                 duration_ms: 1_000,
                 output_tokens,
                 model: None,
+                prompt: None,
             },
             window,
         );
@@ -148,6 +150,7 @@ fn history_window_keeps_older_points_without_widening_the_week_bucket() {
             duration_ms: 1_000,
             output_tokens: 30,
             model: None,
+            prompt: None,
         },
         window,
     );
@@ -163,6 +166,7 @@ fn history_window_keeps_older_points_without_widening_the_week_bucket() {
             duration_ms: 1_000,
             output_tokens: 40,
             model: None,
+            prompt: None,
         },
         window,
     );
@@ -485,6 +489,7 @@ fn readings_keep_each_timed_response_as_a_point_with_its_model() {
                 duration_ms: 2_000,
                 output_tokens: 100,
                 model: model.map(str::to_owned),
+                prompt: None,
             },
             window,
         );
@@ -493,9 +498,9 @@ fn readings_keep_each_timed_response_as_a_point_with_its_model() {
     assert_eq!(
         reading.points,
         vec![
-            [window.today_ms + 10, 2_000, 100, 0],
-            [window.yesterday_ms + 10, 2_000, 100, 1],
-            [window.today_ms + 20, 2_000, 100, 0],
+            [window.today_ms + 10, 2_000, 100, 0, 2_000],
+            [window.yesterday_ms + 10, 2_000, 100, 1, 2_000],
+            [window.today_ms + 20, 2_000, 100, 0, 2_000],
         ]
     );
     let encoded = serde_json::to_value(&reading).unwrap();
@@ -539,7 +544,7 @@ fn pi_uses_recorded_durations_and_skips_failed_attempts() {
             samples: 2
         }
     );
-    assert_eq!(report.pi.points[0], [start + 4_000, 4_000, 200, 0]);
+    assert_eq!(report.pi.points[0], [start + 4_000, 4_000, 200, 0, 4_000]);
     assert_eq!(report.pi.point_models, vec!["glm-5".to_owned()]);
 }
 
@@ -819,4 +824,40 @@ fn more_than_a_hundred_recent_transcripts_are_all_read_without_a_warning() {
         .claude;
     assert_eq!(claude.today.samples, 150);
     assert_eq!(claude.issue, None);
+}
+
+#[test]
+fn claude_leaves_out_the_wait_for_new_and_cached_input() {
+    let home = TempDir::new().unwrap();
+    let start = window().today_ms + 60_000;
+    let events: Vec<Value> = (0..120_i64)
+        .flat_map(|index| {
+            let output = 100 + index * 37 % 1_900;
+            let fresh = index * 911 % 20_000;
+            let cached = index * 7_919 % 150_000;
+            // 100 tok/s after 2 s, reading 20 tokens/ms fresh (half of it cache writes), 200 cached.
+            let duration = 2_000 + fresh / 20 + cached / 200 + output * 10;
+            let sent = start + index * 60_000;
+            [
+                json!({"type": "api-request", "timestamp": timestamp(sent)}),
+                json!({"type": "assistant", "timestamp": timestamp(sent + duration), "requestId": format!("r{index}"),
+                    "message": {"model": "opus", "stop_reason": "end_turn", "usage": {
+                        "output_tokens": output, "input_tokens": fresh - fresh / 2,
+                        "cache_creation_input_tokens": fresh / 2, "cache_read_input_tokens": cached
+                    }}}),
+            ]
+        })
+        .collect();
+    write_events(&home.path().join(".claude/projects/p/s.jsonl"), &events);
+    let claude = scan_report(&request(&home), &CancelToken::new())
+        .unwrap()
+        .claude;
+    let estimate = claude.writing["opus"];
+    assert_eq!(estimate.calls, 120);
+    assert!(
+        (estimate.tokens_per_second - 100.0).abs() < 2.0,
+        "{estimate:?}"
+    );
+    assert!((estimate.start_seconds - 2.0).abs() < 0.1, "{estimate:?}");
+    assert!(claude.today.tokens / claude.today.seconds < 80.0);
 }

@@ -104,7 +104,7 @@ export function TokenSpeedView({
       ) : null}
       {active.length > 0 ? (
         <p className="px-2 text-[11px] text-muted-foreground">
-          Rates use timed output tokens. Compare models that use the same timing source.
+          Rates use timed output tokens. Speeds marked incl. wait count waiting too, so they read lower.
         </p>
       ) : null}
     </div>

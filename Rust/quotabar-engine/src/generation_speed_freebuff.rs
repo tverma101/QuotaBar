@@ -4,8 +4,7 @@
 //! is updated when its manager call finishes, so `updated_at` (a plain column) bounds the window
 //! before any JSON is parsed.
 
-use super::streaming::{self, Call};
-use super::{model_name, ReadIssue, Reading, Sample, ScanWindow};
+use super::{model_name, streaming, Prompt, ReadIssue, Reading, Sample, ScanWindow};
 use crate::context::{CancelToken, Cancelled};
 use crate::sqlite;
 use rusqlite::params;
@@ -46,7 +45,6 @@ pub(super) fn scan(
     cancel: &CancelToken,
 ) -> Result<Reading, Cancelled> {
     let mut reading = Reading::default();
-    let mut calls = Vec::new();
     let mut databases = Vec::new();
     for root in roots {
         match std::fs::read_dir(root) {
@@ -76,6 +74,14 @@ pub(super) fn scan(
             let mut rows = statement.query(params![window.history_start_ms(), window.now_ms])?;
             while !cancel.is_cancelled() {
                 let Some(row) = rows.next()? else { break };
+                let cached: Option<i64> = row.get(5)?;
+                let prompt = row.get::<_, Option<i64>>(4)?.map(|input| {
+                    let cached = cached.unwrap_or(0).clamp(0, input.max(0));
+                    Prompt {
+                        uncached: (input - cached).max(0),
+                        cached,
+                    }
+                });
                 let sample = Sample {
                     finished_ms: row.get(0)?,
                     duration_ms: row.get(1)?,
@@ -84,21 +90,8 @@ pub(super) fn scan(
                         .get::<_, Option<String>>(3)?
                         .as_deref()
                         .and_then(model_name),
+                    prompt,
                 };
-                // Calls without an input count can't be split into reading and writing time.
-                if let Some(input) = row.get::<_, Option<i64>>(4)? {
-                    let cached = row
-                        .get::<_, Option<i64>>(5)?
-                        .unwrap_or(0)
-                        .clamp(0, input.max(0));
-                    calls.push(Call {
-                        finished_ms: sample.finished_ms,
-                        duration_ms: sample.duration_ms,
-                        uncached_input: input - cached,
-                        cached_input: cached,
-                        output: sample.output_tokens,
-                    });
-                }
                 reading.add(&sample, window);
             }
             Ok(())
@@ -111,7 +104,7 @@ pub(super) fn scan(
             }
         }
     }
-    reading.streaming = streaming::estimate_periods(&calls, window);
+    streaming::separate_waiting(&mut reading);
     Ok(reading)
 }
 

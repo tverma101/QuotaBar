@@ -1,4 +1,4 @@
-import { SpeedCurve, median, type SpeedReply } from "@/lib/generation-speed-curve"
+import { SpeedCurve, typicalSpeed, type SpeedReply } from "@/lib/generation-speed-curve"
 import { formatCountNumber, getEffectiveIntlLocale } from "@/lib/locale-format"
 
 /** Which measurement leads a Token Speed card; the other stays visible beside it. */
@@ -17,21 +17,35 @@ const PERIOD_DAYS: Record<SpeedPeriod, number> = { Today: 1, "7 Days": 7, "30 Da
 
 export type SpeedSource = "claude" | "codex" | "antigravity" | "freebuff" | "muse" | "opencode" | "zcode"
 
-type StreamingEstimate = { tokensPerSecond: number; startSeconds: number; calls: number }
+/** How one model's replies split into waiting and writing. */
+type WritingEstimate = { tokensPerSecond: number; startSeconds: number; calls: number }
 
 /** One tool's timing from `scan_generation_speed`. */
 export type SpeedReading = {
   issue: "unavailable" | "unsupported" | null
-  /** Each timed response: finished at (ms), duration (ms), output tokens, index into `pointModels`. */
-  points: [number, number, number, number][]
+  /**
+   * Each timed response: finished at (ms), duration (ms), output tokens, index into `pointModels`, and
+   * the part of the duration spent writing (ms), which is all of it unless `writing` names the model.
+   */
+  points: [number, number, number, number, number][]
   /** Empty when unattributed, tab-prefixed for a requested (not served) model. */
   pointModels: string[]
-  streaming?: { today: StreamingEstimate | null; yesterday: StreamingEstimate | null; week: StreamingEstimate | null }
+  /** Models whose wait was estimated and left out of their writing time. */
+  writing?: Record<string, WritingEstimate>
 }
 
 export type SpeedReport = Record<SpeedSource, SpeedReading>
 
 export type SpeedScanWindow = { nowMs: number; todayMs: number; yesterdayMs: number; weekMs: number; historyMs: number }
+
+/** Tools whose recorded time also covers waiting for the first token, so their speeds read low. */
+const TIMES_WAITING: ReadonlySet<SpeedSource> = new Set<SpeedSource>(["claude", "freebuff", "muse"])
+
+/** What a model's speed covers, so a card that counts waiting isn't read as slow writing. */
+export function speedUnit(source: SpeedSource, model: SpeedModel): string {
+  if (model.estimated) return "tok/s est."
+  return TIMES_WAITING.has(source) ? "tok/s incl. wait" : "tok/s"
+}
 
 /** What each tool's recorded interval covers. Only rates from the same tool compare directly. */
 export const SPEED_SOURCES: Record<SpeedSource, { title: string; timing: string }> = {
@@ -89,6 +103,8 @@ export type SpeedModel = {
   name: string
   requested: boolean
   samples: number
+  /** Whether speeds leave out an estimated wait. */
+  estimated: boolean
   /** The median reply, which a few odd replies can't skew, or the average of too few. */
   speed: number | null
   /** Average reply time in seconds. */
@@ -102,9 +118,6 @@ export type SpeedAnalytics = {
   samples: number
   /** Most used first, with unnamed replies last. */
   models: SpeedModel[]
-  /** Writing speed with start-up and prompt reading separated out, when the source needs it. */
-  streaming: StreamingEstimate | null
-  streamingSpansWeek: boolean
 }
 
 /** Enough replies for a median to mean something. */
@@ -136,26 +149,30 @@ export function analyzeSpeed(reading: SpeedReading, period: SpeedPeriod, now: Da
   const start = startOfDay(now, -(PERIOD_DAYS[period] - 1))
   const end = now.getTime() + 1
   const previousStart = period === "Today" ? startOfDay(now, -1) : null
-  const byModel = new Map<string, { totals: Totals; replies: SpeedReply[] }>()
+  const byModel = new Map<string, { totals: Totals; writing: Totals; replies: SpeedReply[] }>()
   const previous = new Map<string, Totals>()
   let samples = 0
-  for (const [finishedMs, durationMs, tokens, model] of reading.points) {
+  for (const [finishedMs, durationMs, tokens, model, writingMs] of reading.points) {
     const id = reading.pointModels[model] ?? ""
     const seconds = durationMs / 1000
+    const writingSeconds = writingMs / 1000
     if (finishedMs >= start && finishedMs < end) {
-      const entry = byModel.get(id) ?? { totals: new Totals(), replies: [] }
+      const entry = byModel.get(id) ?? { totals: new Totals(), writing: new Totals(), replies: [] }
       entry.totals.add(tokens, seconds)
-      entry.replies.push({ finishedMs, speed: tokens / seconds, seconds })
+      entry.writing.add(tokens, writingSeconds)
+      // An estimated reply counts by its output, since a short one's timing is mostly the wait.
+      const weight = reading.writing?.[id] ? tokens : 1
+      entry.replies.push({ finishedMs, speed: tokens / writingSeconds, seconds, weight })
       byModel.set(id, entry)
       samples += 1
     } else if (previousStart != null && finishedMs >= previousStart && finishedMs < start) {
       const totals = previous.get(id) ?? new Totals()
-      totals.add(tokens, seconds)
+      totals.add(tokens, writingSeconds)
       previous.set(id, totals)
     }
   }
 
-  const models = [...byModel].map(([id, { totals, replies }]): SpeedModel => {
+  const models = [...byModel].map(([id, { totals, writing, replies }]): SpeedModel => {
     const prior = id ? previous.get(id) : undefined
     const priorRate = prior && prior.samples >= COMPARISON_MINIMUM_SAMPLES ? prior.rate : null
     return {
@@ -163,22 +180,17 @@ export function analyzeSpeed(reading: SpeedReading, period: SpeedPeriod, now: Da
       name: modelName(id),
       requested: id.startsWith("\t"),
       samples: totals.samples,
-      speed: replies.length >= MODEL_MINIMUM_SAMPLES ? median(replies.map((reply) => reply.speed)) : totals.rate,
+      estimated: reading.writing?.[id] != null,
+      speed: replies.length >= MODEL_MINIMUM_SAMPLES ? typicalSpeed(replies) : writing.rate,
       responseTime: totals.seconds / totals.samples,
-      change: priorRate && totals.rate ? totals.rate / priorRate - 1 : null,
+      change: priorRate && writing.rate ? writing.rate / priorRate - 1 : null,
       curve: new SpeedCurve(replies, start, end),
     }
   })
   models.sort(
     (a, b) => Number(a.id === "") - Number(b.id === "") || b.samples - a.samples || (a.id < b.id ? -1 : 1),
   )
-  const own = period === "Today" ? (reading.streaming?.today ?? null) : null
-  return {
-    samples,
-    models,
-    streaming: own ?? reading.streaming?.week ?? null,
-    streamingSpansWeek: own == null,
-  }
+  return { samples, models }
 }
 
 /** The model a card shows: the picked one while it has replies, otherwise the most used. */

@@ -34,7 +34,6 @@ struct GenerationSpeedProviderCard: View {
             }
             .padding(.horizontal, WidgetRowView.horizontalInset)
             .padding(.bottom, 12)
-            if let streaming = analytics.streaming { streamingStrip(streaming) }
         }
         .overlay {
             panelStyle.shape(cornerRadius: Theme.cardCornerRadius)
@@ -87,16 +86,17 @@ struct GenerationSpeedProviderCard: View {
     /// How this source's responses are timed, and what the estimates are drawn from.
     private var timingNote: String {
         let line = "Each point on the line covers the replies that finished around then."
-        guard let streaming = analytics.streaming else { return "\(section.timing) \(line)" }
-        let span = analytics.streamingSpansWeek ? " over 7 days" : ""
-        return "\(section.timing) \(line) Streaming is estimated from \(streaming.calls) calls\(span) by separating "
-            + "start-up and prompt reading from writing time."
+        guard analytics.models.contains(where: \.isEstimated) else { return "\(section.timing) \(line)" }
+        return "\(section.timing) \(line) Speeds marked est. leave out the wait before writing, prompt reading "
+            + "included, which is estimated from the model’s replies once there are 80. Response time still counts it."
     }
 
     // MARK: - Figures
 
     private var figures: some View {
-        let label = [focus, focus.other].map { "\($0.title) \(GenerationSpeedFormat.reading(value($0), $0, unit: true))" }
+        let label = [focus, focus.other].map { item in
+            "\(item.title) \(GenerationSpeedFormat.reading(value(item), item, unit: true))" + (item == .speed ? speedNote : "")
+        }
         return FocusSwapButton(
             label: label.joined(separator: ", "),
             hint: "Swaps focus to \(focus.other.title)",
@@ -106,7 +106,7 @@ struct GenerationSpeedProviderCard: View {
             VStack(alignment: .leading, spacing: 2) {
                 ForEach([focus, focus.other], id: \.self) { item in
                     FocusFigure(main: GenerationSpeedFormat.reading(value(item), item),
-                                minor: item == .speed ? "tok/s" : "avg response",
+                                minor: item == .speed ? speedUnit : "avg response",
                                 isFocused: item == focus, density: density)
                 }
             }
@@ -115,6 +115,17 @@ struct GenerationSpeedProviderCard: View {
 
     private func value(_ focus: GenerationSpeedFocus) -> Double? {
         shown?.value(focus)
+    }
+
+    private var speedNote: String {
+        if shown?.isEstimated == true { return ", estimated without waiting" }
+        return section.timesWaiting ? ", including waiting" : ""
+    }
+
+    /// Says what the shown speed covers, so a card that counts waiting isn't read as slow writing.
+    private var speedUnit: String {
+        if shown?.isEstimated == true { return "tok/s est." }
+        return section.timesWaiting ? "tok/s incl. wait" : "tok/s"
     }
 
     // MARK: - Models
@@ -140,6 +151,8 @@ struct GenerationSpeedProviderCard: View {
     private var modelList: some View {
         let models = analytics.models
         let highest = models.compactMap { $0.value(focus) }.max() ?? 0
+        // Only a mix of both kinds needs telling apart row by row.
+        let mixesWaiting = models.contains(where: \.isEstimated)
         let visible = showsAllModels ? models : Array(models.prefix(Self.collapsedModelCount))
         return VStack(spacing: density == .compact ? 8 : 10) {
             ForEach(visible) { model in
@@ -147,6 +160,7 @@ struct GenerationSpeedProviderCard: View {
                     withAnimation(Motion.spring) { pickedModelID = model.id }
                 } label: {
                     GenerationSpeedModelRow(model: model, focus: focus, highest: highest, isShown: model.id == shown?.id,
+                                            countsWaiting: mixesWaiting && !model.isEstimated,
                                             comparison: selection.previousLabel, density: density)
                         .contentShape(Rectangle())
                 }
@@ -173,50 +187,6 @@ struct GenerationSpeedProviderCard: View {
             }
         }
     }
-
-    // MARK: - Streaming
-
-    /// Writing speed with start-up separated out, for sources that only time whole calls.
-    private func streamingStrip(_ streaming: GenerationSpeedReading.StreamingEstimate) -> some View {
-        let span = analytics.streamingSpansWeek && selection.days != 7 ? "7-day estimate" : "estimate"
-        return HStack(alignment: .top, spacing: 10) {
-            stat("Streaming", GenerationSpeedFormat.rate(streaming.tokensPerSecond, unit: false), detail: span)
-            stat("Start Delay", GenerationSpeedFormat.seconds(streaming.startSeconds), detail: span)
-        }
-        .padding(.horizontal, WidgetRowView.horizontalInset)
-        .padding(.vertical, 12)
-        .overlay(alignment: .top) { GenerationSpeedRule() }
-    }
-
-    private func stat(_ title: String, _ value: String, detail: String) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(title)
-                .microLabel(size: 9)
-                .lineLimit(1)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(value)
-                    .font(.system(size: density.supportingPointSize + 3, weight: .medium))
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                Text(detail)
-                    .font(.system(size: density.supportingPointSize - 1.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
-    }
-}
-
-private struct GenerationSpeedRule: View {
-    var body: some View {
-        Rectangle()
-            .fill(Theme.hairline)
-            .frame(height: 1)
-            .padding(.horizontal, WidgetRowView.horizontalInset)
-    }
 }
 
 /// The provider mark for a built-in source, or a terminal glyph for tools without one.
@@ -242,6 +212,8 @@ private struct GenerationSpeedModelRow: View {
     let highest: Double
     /// Whether the card's figures and line are this model's.
     let isShown: Bool
+    /// Whether this row's speed counts waiting while others in the card leave it out.
+    let countsWaiting: Bool
     let comparison: String?
     let density: DensitySetting
 
@@ -252,12 +224,12 @@ private struct GenerationSpeedModelRow: View {
                 ViewThatFits(in: .horizontal) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         name.fixedSize()
-                        Text(model.isRequested ? "\(model.totals.samples.formatted()) · requested" : model.totals.samples.formatted())
+                        Text(model.totals.samples.formatted() + notes.map { " · \($0)" }.joined())
                             .font(.system(size: density.supportingPointSize - 0.5))
                             .foregroundStyle(.secondary)
                             .fixedSize()
                             .accessibilityLabel(GenerationSpeedFormat.responses(model.totals.samples)
-                                + (model.isRequested ? ", requested" : ""))
+                                + notes.map { ", \($0)" }.joined())
                     }
                     name
                 }
@@ -289,6 +261,10 @@ private struct GenerationSpeedModelRow: View {
             .accessibilityHidden(true)
         }
         .accessibilityElement(children: .combine)
+    }
+
+    private var notes: [String] {
+        (model.isRequested ? ["requested"] : []) + (countsWaiting ? ["incl. wait"] : [])
     }
 
     private var name: some View {

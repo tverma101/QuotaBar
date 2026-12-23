@@ -98,6 +98,7 @@ pub(super) fn scan(
                             .get::<_, Option<String>>(4)?
                             .as_deref()
                             .and_then(model_name),
+                        prompt: None,
                     },
                     window,
                 );

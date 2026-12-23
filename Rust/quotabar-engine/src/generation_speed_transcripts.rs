@@ -2,7 +2,9 @@
 //! Field semantics were cross-checked with Agent Speed's public measurement specification.
 //! <https://github.com/zoefix/agent-speed/blob/main/spec/METRICS.md>
 
-use super::{model_name, ReadIssue, Reading, Sample, ScanWindow, TranscriptFiles};
+use super::{
+    model_name, streaming, Prompt, ReadIssue, Reading, Sample, ScanWindow, TranscriptFiles,
+};
 use crate::context::{CancelToken, Cancelled};
 use crate::scan::{discover, Extensions, Revision};
 use crate::time::parse_iso8601;
@@ -110,6 +112,11 @@ pub(super) fn scan(
         }
     }
     reading.files = Some(stats);
+    // Claude times a request from when it was sent; Codex times only the writing. Pi's replies
+    // keep their whole time: the estimate has not been checked against its history.
+    if source == Source::Claude {
+        streaming::separate_waiting(&mut reading);
+    }
     Ok(reading)
 }
 
@@ -367,6 +374,7 @@ struct ClaudeResponse {
     tokens: i64,
     completed: bool,
     model: Option<String>,
+    prompt: Option<Prompt>,
 }
 
 impl Claude {
@@ -419,11 +427,18 @@ impl Claude {
                     | "model_context_window_exceeded"
             )
         );
-        let tokens = message
-            .as_ref()
-            .and_then(|message| message.usage.as_ref())
-            .and_then(|usage| usage.output_tokens)
-            .unwrap_or(0);
+        let usage = message.as_ref().and_then(|message| message.usage.as_ref());
+        let tokens = usage.and_then(|usage| usage.output_tokens).unwrap_or(0);
+        // Writing the cache still means reading those tokens for the first time.
+        let prompt = usage.and_then(|usage| {
+            Some(Prompt {
+                uncached: usage
+                    .input_tokens?
+                    .max(0)
+                    .saturating_add(usage.cache_creation_input_tokens.unwrap_or(0).max(0)),
+                cached: usage.cache_read_input_tokens.unwrap_or(0).max(0),
+            })
+        });
         let model = message
             .and_then(|message| message.model)
             .as_deref()
@@ -434,6 +449,7 @@ impl Claude {
                 if tokens > 0 {
                     active.tokens = tokens;
                 }
+                active.prompt = prompt.or(active.prompt);
                 active.completed |= completed;
                 if model.is_some() {
                     active.model = model;
@@ -454,6 +470,7 @@ impl Claude {
                 tokens,
                 completed,
                 model,
+                prompt,
             });
         }
         previous
@@ -468,6 +485,7 @@ impl Claude {
                 duration_ms: response.end.checked_sub(response.start)?,
                 output_tokens: response.tokens,
                 model: response.model,
+                prompt: response.prompt,
             },
         ))
     }
@@ -653,6 +671,7 @@ impl Codex {
                 duration_ms: duration,
                 output_tokens: tokens,
                 model,
+                prompt: None,
             },
         ))
     }
@@ -688,6 +707,7 @@ fn pi_response(event: &Event<'_>) -> Option<TimedResponse> {
             duration_ms,
             output_tokens: tokens,
             model: message.model.as_deref().and_then(model_name),
+            prompt: None,
         },
     ))
 }
@@ -702,6 +722,7 @@ mod cache_tests {
             duration_ms: 1,
             output_tokens: 1,
             model: None,
+            prompt: None,
         };
         CacheEntry {
             path: PathBuf::from(name),

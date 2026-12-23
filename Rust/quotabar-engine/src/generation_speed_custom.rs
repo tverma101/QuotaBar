@@ -369,6 +369,7 @@ pub(super) fn scan(
                 duration_ms: finished_ms.saturating_sub(first_ms),
                 output_tokens: row.get(5).map_err(database_error)?,
                 model: raw_model.as_deref().and_then(model_name),
+                prompt: None,
             };
             bundle.reading.add(&sample, window);
             bundle
