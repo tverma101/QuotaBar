@@ -19,6 +19,29 @@ final class CapyProviderTests: XCTestCase {
 
     override func tearDown() async throws { try? FileManager.default.removeItem(at: directory) }
 
+    func testCachedThreadSummaryOnlyAddsUncoveredTokens() async throws {
+        var own = reply("mine")
+        own["jamId"] = "main"
+        try write([own], to: "leveldb/000004.log", as: .log)
+        func summary(_ input: Int) -> [UInt8] {
+            let record: [String: Any] = [
+                "key": #"ep:jams.usageSummary:{"params":{"jamId":"main"},"query":{"topCrew":20}}"#,
+                "updatedAtMs": Int(Self.evening.timeIntervalSince1970 * 1000),
+                "value": ["totalTokens": ["input": input, "output": 100, "cacheRead": 900, "reasoning": 20]]
+            ]
+            return [1, 0xFF, 16] + Self.v8(record)
+        }
+        let file = storage("leveldb/000005.log")
+        try Data(Self.log([summary(2000), summary(1800), summary(2000)])).write(to: file)
+        let first = await provider(http: billingHTTP()).refresh()
+        XCTAssertEqual(tokens("Today", in: first), 2100)
+        var later = reply("later")
+        later["jamId"] = "main"
+        try write([later], to: "leveldb/000006.log", as: .log)
+        let second = await provider(http: billingHTTP()).refresh()
+        XCTAssertEqual(tokens("Today", in: second), 2100)
+    }
+
     // MARK: - Storage
 
     func testReadsRepliesFromTheLogTablesAndLargeValueFiles() throws {
@@ -75,6 +98,43 @@ final class CapyProviderTests: XCTestCase {
         XCTAssertEqual(times, ["cached": 2500, "cleared": nil])
     }
 
+    func testOnlyChangedFilesAreReadAgain() throws {
+        try write([reply("first")], to: "leveldb/000004.log", as: .log)
+        XCTAssertEqual(history.receipts(now: Self.evening).0.count, 1)
+        // Same size and date, so QuotaBar must rely on what it already read.
+        let first = storage("leveldb/000004.log")
+        let dates = try FileManager.default.attributesOfItem(atPath: first.path)
+        try Data(count: Data(contentsOf: first).count).write(to: first)
+        try FileManager.default.setAttributes([.modificationDate: dates[.modificationDate]!], ofItemAtPath: first.path)
+        try write([reply("second")], to: "blob/3/00/1f", as: .blob)
+        let (receipts, isIncomplete) = history.receipts(now: Self.evening)
+        XCTAssertFalse(isIncomplete)
+        XCTAssertEqual(Set(receipts.map(\.id)), ["first", "second"])
+    }
+
+    func testUnopenedSubtasksAddToTodayAndShowALowerBound() async throws {
+        let text = "{\n \"path\": \"1\",\n \"model\": \"deepseek/deepseek-v4.1-flash-1214-ads\",\n \"tokens\": 2000,\n"
+            + " \"uncached_input\": 1000,\n \"cache_read\": 900,\n \"cache_write\": 0,\n \"output\": 100\n}"
+        let call: [String: Any] = ["tool": "subagent_get", "preview": ["text": text]]
+        let result: [String: Any] = [
+            "id": "tool", "jamId": "main", "kind": "tool_result", "createdAt": "2026-12-23T01:00:00.000Z",
+            "payload": ["data": ["calls": [call]] as [String: Any]] as [String: Any]
+        ]
+        try write([reply("mine"), result], to: "leveldb/000004.log", as: .log)
+        let snapshot = await provider(http: billingHTTP()).refresh()
+        XCTAssertEqual(tokens("Today", in: snapshot), 3050)
+        XCTAssertEqual(snapshot.usageHistory?.partialDays?.count, 1)
+        XCTAssertTrue(values("Today", in: snapshot).contains { $0.isLowerBound == true })
+        XCTAssertFalse(try String(contentsOf: history.ledger, encoding: .utf8).contains("private words"))
+    }
+
+    func testTheWatcherFollowsOnlyCapysDatabase() {
+        let folder = history.storage.resolvingSymlinksInPath().appendingPathComponent(CapyLocalHistory.databaseFolder).path
+        XCTAssertTrue(history.watchSources.containsSession(at: folder + "/000004.log", directoryChanged: false))
+        XCTAssertFalse(history.watchSources.containsSession(at: folder + "/MANIFEST-000001", directoryChanged: false))
+        XCTAssertFalse(history.watchSources.containsSession(at: "/elsewhere/000004.log", directoryChanged: false))
+    }
+
     func testADamagedFileIsReportedAndRetried() throws {
         try write([reply("good")], to: "leveldb/000004.log", as: .log)
         try write([reply("bad")], to: "blob/3/00/1f", as: .blob)
@@ -105,7 +165,7 @@ final class CapyProviderTests: XCTestCase {
             var bytes = table
             bytes[index] ^= 0xFF
             try Data(bytes).write(to: file)
-            _ = try? CapyLocalHistory.receipts(in: file)
+            _ = try? CapyLocalHistory.events(in: file)
         }
     }
 
@@ -137,9 +197,26 @@ final class CapyProviderTests: XCTestCase {
 
     func testModelNamesDropOnlyWhatThePriceListDoesNotKnow() {
         func name(_ model: String) -> String { CapyLocalHistory.publicName(model, pricing: TestPricing.bundled) }
-        XCTAssertEqual(name("deepseek/deepseek-v4.1-flash-1214-ads"), "deepseek/deepseek-v4.1-flash")
+        XCTAssertEqual(name("deepseek/deepseek-v4.1-flash-1214-ads"), "deepseek/deepseek-v4.1-flash-1214")
+        XCTAssertEqual(CapyLocalHistory.displayName("deepseek/deepseek-v4.1-flash-1214-ads"), "deepseek-v4.1-flash-1214")
         XCTAssertEqual(name("made-up-model-1214-ads"), "made-up-model-1214")
         XCTAssertEqual(name("made-up-model-9999"), "made-up-model-9999")
+    }
+
+    /// OpenRouter once listed this model with cached input at six times DeepSeek's price.
+    func testFreeDeepSeekRepliesUseDeepSeeksOwnPriceUnderAShortName() throws {
+        try write([reply("today")], to: "leveldb/000004.log", as: .log)
+        let bundled = TestPricing.bundled
+        let reseller = ModelRates(inputPerMillion: 100, outputPerMillion: 100, cacheWritePerMillion: 100, cacheReadPerMillion: 100)
+        let pricing = ModelPricing(
+            supplement: bundled.supplement, primary: bundled.primary, secondary: bundled.secondary,
+            openRouter: PricingCatalog(entries: ["deepseek/deepseek-v4.1-flash-1214": reseller])
+        )
+        let receipt = try XCTUnwrap(history.receipts(now: Self.evening).0.first)
+        let official = try XCTUnwrap(bundled.supplement.pricing["deepseek-v4.1-flash-1214"])
+        let models = try XCTUnwrap(history.scan(now: Self.evening, pricing: pricing).usage.modelUsage).daily.flatMap(\.models)
+        XCTAssertEqual(models.map(\.model), ["deepseek-v4.1-flash-1214"])
+        XCTAssertEqual(try XCTUnwrap(models.first?.costUSD), official.costDollars(for: receipt.usage, at: receipt.date), accuracy: 1e-12)
     }
 
     func testAKeyAddsBillingAndItsFailureKeepsLocalUsage() async throws {

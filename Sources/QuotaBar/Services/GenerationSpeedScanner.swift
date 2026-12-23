@@ -39,7 +39,7 @@ struct GenerationSpeedCall: Encodable, Sendable {
         uncachedInput = Int64(receipt.input + receipt.cacheWrite)
         cachedInput = Int64(receipt.cacheRead)
         output = Int64(receipt.output)
-        model = CapyLocalHistory.nameWithoutAds(receipt.model)
+        model = CapyLocalHistory.displayName(receipt.model)
     }
 }
 

@@ -1,10 +1,12 @@
 import Foundation
 
-/// Token usage from the chats the Capy app has saved on this Mac. Capy clears older chats from its own
+/// Token usage from the chats the Capy app has saved on this Mac, and the subtasks they started. Capy clears older chats from its own
 /// cache, so QuotaBar keeps the counts it has already read, without any chat content.
 struct CapyLocalHistory: Sendable {
     struct Receipt: Codable, Hashable, Sendable {
         let id: String
+        /// Nil when Capy cleared the chat before QuotaBar kept this.
+        var chat: String?
         let date: Date
         let model: String
         /// Uncached input.
@@ -27,11 +29,12 @@ struct CapyLocalHistory: Sendable {
     }
 
     private struct Ledger: Codable {
-        static let currentVersion = 2
+        static let currentVersion = 4
         var version = currentVersion
-        /// Sizes and dates of the files last read, so an idle Capy costs one directory listing.
+        /// Sizes and dates of the files already read, so only changed files are read again.
         var source: String?
         var receipts: [Receipt] = []
+        var subtasks: CapySubtasks?
     }
 
     static let retainedDays = 366
@@ -50,45 +53,64 @@ struct CapyLocalHistory: Sendable {
                     ledger: support.appendingPathComponent("QuotaBar/capy-usage.json"))
     }
 
+    /// Every Capy write touches its database log, including those for values kept in separate files.
+    var watchSources: LocalHistoryWatcher.Sources {
+        .init(roots: [storage.appendingPathComponent(Self.databaseFolder).resolvingSymlinksInPath()], configurationFiles: [],
+              excludedRoot: nil, isHistoryFile: { $0.hasSuffix(".log") || $0.hasSuffix(".ldb") })
+    }
+
     func hasLocalHistory() -> Bool {
         files.exists(storage.appendingPathComponent(Self.databaseFolder).path) || files.exists(ledger.path)
     }
 
     func scan(now: Date, pricing: ModelPricing) -> Scan {
-        let (receipts, isIncomplete) = receipts(now: now)
-        return Scan(usage: fold(receipts, now: now, pricing: pricing), isIncomplete: isIncomplete)
+        let (saved, isIncomplete) = update(now: now)
+        return Scan(usage: fold(saved, now: now, pricing: pricing), isIncomplete: isIncomplete)
     }
 
     // MARK: - Reading
 
     func receipts(now: Date) -> ([Receipt], isIncomplete: Bool) {
+        let (saved, isIncomplete) = update(now: now)
+        return (saved.receipts, isIncomplete)
+    }
+
+    private func update(now: Date) -> (Ledger, isIncomplete: Bool) {
         var saved = loadLedger()
         var isIncomplete = false
         for attempt in 0..<3 {
             do {
                 let sources = try sourceFiles()
                 let source = sources.map(\.stamp).joined(separator: "\n")
-                if source == saved.source { return (saved.receipts, false) }
+                if source == saved.source { return (saved, false) }
+                let alreadyRead = Set((saved.source ?? "").components(separatedBy: "\n"))
                 var found: [String: Receipt] = [:]
-                var unreadable = 0
-                for file in sources {
+                var subtasks = CapySubtasks()
+                var unreadable: Set<String> = []
+                for file in sources where !alreadyRead.contains(file.stamp) {
                     do {
-                        for receipt in try Self.receipts(in: file.url) { found[receipt.id] = receipt }
+                        for event in try Self.events(in: file.url) {
+                            if let receipt = Self.receipt(event) { found[receipt.id] = receipt }
+                            subtasks.read(event)
+                        }
                     } catch ChromiumStorageReader.ReadError.fileVanished {
                         throw ChromiumStorageReader.ReadError.fileVanished
                     } catch {
-                        unreadable += 1
+                        unreadable.insert(file.stamp)
                     }
                 }
-                isIncomplete = unreadable > 0
-                if isIncomplete { AppLog.warn(LogTag.plugin("capy"), "could not read \(unreadable) of \(sources.count) saved chat files") }
+                isIncomplete = !unreadable.isEmpty
+                if isIncomplete { AppLog.warn(LogTag.plugin("capy"), "could not read \(unreadable.count) of \(sources.count) saved chat files") }
                 let cutoff = calendar.date(byAdding: .day, value: -Self.retainedDays, to: now) ?? .distantPast
                 let merged = Dictionary(saved.receipts.map { ($0.id, $0) }, uniquingKeysWith: { $1 })
                     .merging(found) { $1 }.values.filter { $0.date >= cutoff }
-                saved = Ledger(source: isIncomplete ? nil : source,
-                               receipts: merged.sorted { ($0.date, $0.id) < ($1.date, $1.id) })
+                var allSubtasks = saved.subtasks ?? CapySubtasks()
+                allSubtasks.merge(subtasks, since: cutoff, calendar: calendar)
+                // Leaving out a file that couldn't be read makes the next refresh try it again.
+                saved = Ledger(source: sources.map(\.stamp).filter { !unreadable.contains($0) }.joined(separator: "\n"),
+                               receipts: merged.sorted { ($0.date, $0.id) < ($1.date, $1.id) }, subtasks: allSubtasks)
                 save(saved)
-                return (saved.receipts, isIncomplete)
+                return (saved, isIncomplete)
             } catch ChromiumStorageReader.ReadError.fileVanished where attempt < 2 {
                 continue
             } catch {
@@ -97,7 +119,7 @@ struct CapyLocalHistory: Sendable {
                 break
             }
         }
-        return (saved.receipts, isIncomplete)
+        return (saved, isIncomplete)
     }
 
     private struct SourceFile {
@@ -119,28 +141,32 @@ struct CapyLocalHistory: Sendable {
                 guard !isDatabase || ["log", "ldb"].contains(url.pathExtension),
                       let values = try? url.resourceValues(forKeys: keys), values.isRegularFile == true else { return nil }
                 let modified = values.contentModificationDate?.timeIntervalSince1970 ?? 0
-                return SourceFile(url: url, stamp: "\(url.lastPathComponent) \(values.fileSize ?? 0) \(modified)")
+                let relative = url.path.dropFirst(storage.path.count)
+                return SourceFile(url: url, stamp: "\(relative) \(values.fileSize ?? 0) \(modified)")
             }
         }.sorted { $0.stamp < $1.stamp }
     }
 
-    static func receipts(in file: URL) throws -> [Receipt] {
+    static func events(in file: URL) throws -> [V8Value] {
         guard ["log", "ldb"].contains(file.pathExtension) else {
-            return try receipts(inStored: ChromiumStorageReader.read(file)[...])
+            return try events(inStored: ChromiumStorageReader.read(file)[...])
         }
-        return try ChromiumStorageReader.values(in: file).flatMap { value -> [Receipt] in
+        return try ChromiumStorageReader.values(in: file).flatMap { value -> [V8Value] in
             // IndexedDB puts its own version number before each value. Other rows hold keys and indexes.
             var cursor = ByteCursor(value)
             guard (try? cursor.varint()) != nil, cursor.peek == 0xFF else { return [] }
-            return try receipts(inStored: cursor.rest)
+            return try events(inStored: cursor.rest)
         }
     }
 
-    private static let marker = Array("inputTokens".utf8)
+    private static let markers = [Array("inputTokens".utf8)] + CapySubtasks.markers
 
-    private static func receipts(inStored value: ArraySlice<UInt8>) throws -> [Receipt] {
-        guard let payload = try V8Value.payload(of: value), payload.firstRange(of: marker) != nil else { return [] }
-        return try V8Value.decode(payload).elements.compactMap(receipt)
+    private static func events(inStored value: ArraySlice<UInt8>) throws -> [V8Value] {
+        guard let payload = try V8Value.payload(of: value),
+              markers.contains(where: { payload.firstRange(of: $0) != nil }) else { return [] }
+        let decoded = try V8Value.decode(payload)
+        if decoded["key"]?.string?.hasPrefix(CapyThreadSummary.prefix) == true { return [decoded] }
+        return decoded.elements
     }
 
     /// One finished model reply. `inputTokens` includes cache reads and writes.
@@ -160,7 +186,7 @@ struct CapyLocalHistory: Sendable {
         guard input > 0 || output > 0 else { return nil }
         let cacheRead = min(count("cacheReadTokens"), input)
         let cacheWrite = min(count("cacheWriteTokens"), input - cacheRead)
-        return Receipt(id: id, date: date, model: model, input: input - cacheRead - cacheWrite,
+        return Receipt(id: id, chat: event["jamId"]?.string, date: date, model: model, input: input - cacheRead - cacheWrite,
                        cacheRead: cacheRead, cacheWrite: cacheWrite, output: output,
                        durationMs: duration(of: event))
     }
@@ -179,7 +205,7 @@ struct CapyLocalHistory: Sendable {
             guard let text = try files.readTextIfPresent(ledger.path) else { return Ledger() }
             var ledger = try JSONDecoder().decode(Ledger.self, from: Data(text.utf8))
             if ledger.version != Ledger.currentVersion {
-                // Version 1 had no reply times. Read the saved chats again to add them.
+                // Version 1 had no reply times, version 2 no subtasks and version 3 no model split. Read the saved chats again to add them.
                 ledger.version = Ledger.currentVersion
                 ledger.source = nil
             }
@@ -214,17 +240,43 @@ struct CapyLocalHistory: Sendable {
         model.hasSuffix("-ads") ? String(model.dropLast(4)) : model
     }
 
-    private func fold(_ receipts: [Receipt], now: Date, pricing: ModelPricing) -> LogUsageScan {
+    /// The model alone, as in "deepseek-v4.1-flash-1214". Capy puts the vendor in front.
+    static func displayName(_ model: String) -> String {
+        let name = nameWithoutAds(model)
+        return name.split(separator: "/").last.map(String.init) ?? name
+    }
+
+    private func fold(_ saved: Ledger, now: Date, pricing: ModelPricing) -> LogUsageScan {
         let latest = JSONLScanning.maximumTimestamp(now: now)
         var days = DailyUsageAccumulator()
-        for receipt in receipts where receipt.date <= latest {
-            let day = DailyUsageAccumulator.dayKey(from: receipt.date, calendar: calendar)
-            let model = Self.publicName(receipt.model, pricing: pricing)
-            let cost = pricing.resolve(model: model)?.costDollars(for: receipt.usage, at: receipt.date)
-            let tokens = receipt.usage.totalTokens
+        func add(_ date: Date, model: String, tokens: Int, usage: TokenBreakdown?) {
+            guard date <= latest else { return }
+            let day = DailyUsageAccumulator.dayKey(from: date, calendar: calendar)
+            let publicName = Self.publicName(model, pricing: pricing)
+            let price = pricing.resolve(model: publicName)
+            let model = Self.displayName(publicName)
+            let cost = usage.flatMap { price?.costDollars(for: $0, at: date) }
             days.add(day: day, tokens: tokens, cost: cost, model: model, costIsComplete: cost != nil)
             days.recordApiEstimate(day: day, cost: cost, tokens: tokens)
-            if cost != nil { days.markEstimatedCost(day: day) } else { days.addUnknownModel(day: day, model: model) }
+            if cost != nil { days.markEstimatedCost(day: day) }
+            if price == nil { days.addUnknownModel(day: day, model: model) }
+        }
+        var replies: [String: Int] = [:]
+        var replyModels: [String: [String: Int]] = [:]
+        for receipt in saved.receipts {
+            if let chat = receipt.chat {
+                replies[chat, default: 0] += receipt.usage.totalTokens
+                replyModels[chat, default: [:]][receipt.model, default: 0] += receipt.usage.totalTokens
+            }
+            add(receipt.date, model: receipt.model, tokens: receipt.usage.totalTokens, usage: receipt.usage)
+        }
+        if let (usage, unfinished) = saved.subtasks?.missingUsage(replies: replies, replyModels: replyModels) {
+            for item in usage {
+                add(item.date, model: item.model ?? "Capy subtask", tokens: item.tokens, usage: item.usage)
+            }
+            for date in unfinished where date <= latest {
+                days.markUnmeasuredUsage(day: DailyUsageAccumulator.dayKey(from: date, calendar: calendar))
+            }
         }
         return days.build()
     }

@@ -630,9 +630,10 @@ final class WidgetDataStore {
         )
     }
 
-    /// Whether the closed menu bar shows a number that comes from Muse's local history.
-    func closedPanelMuseHistoryIsVisible() -> Bool {
-        MenuBarRefreshFilter.closedPanelMuseHistoryIsVisible(
+    /// Whether the closed menu bar shows a number that comes from this provider's local history.
+    func closedPanelHistoryIsVisible(family: String) -> Bool {
+        MenuBarRefreshFilter.closedPanelHistoryIsVisible(
+            family: family,
             pinnedMetricIDs: pinnedMetricIDs(),
             descriptorForMetric: { [registry] id in registry.descriptor(id: id) }
         )

@@ -14,7 +14,8 @@ free models count too.
 | Balance (On Demand) | Remaining Capy credit, when your account has one | Yes |
 
 The dollar amounts next to tokens are estimates, not charges. A free model still shows what its tokens
-would cost at its normal price.
+would cost at its normal price. For DeepSeek V4.1 Flash, that is DeepSeek's own price, which doubles in
+weekday peak hours. Models appear without Capy's vendor prefix or its "-ads" label for free models.
 
 **Token Speed** also shows how fast each Capy model replies. The time runs from sending a request to its
 finished reply, so it includes reading the prompt. After 80 replies, the card adds an estimate of the
@@ -31,11 +32,20 @@ Key section. If billing can't load, your local usage stays on the card.
 
 - **Chats on this Mac.** Capy saves a chat here when you open it in the app. Chats you only used on
   another device or on the web aren't counted until you open them here.
-- **Finished replies.** Each counts once. Tokens include cached input and reasoning. The small requests
-  Capy makes to name a chat aren't included.
+- **Finished replies.** Each counts once. Tokens include cached input and reasoning. Small requests to name a chat
+  count when Capy includes them in the thread total.
+- **Thread totals.** QuotaBar also reads the usage summary Capy saves locally. It adds only
+  the difference above the replies and subtasks already counted. If Capy first saves a total
+  for an older thread today, the missing amount appears today.
+- **Subtasks.** When a chat reports a subtask’s running total, QuotaBar counts the increase since
+  its previous report. Opening the subtask later won’t count those tokens twice. A **≥** means
+  the recorded total may be incomplete. Work between reports is dated when Capy reports it.
+  Token Speed uses only timed replies. Price estimates may use the mix of cached and new
+  tokens from similar subtasks when Capy saves only a total.
 - **Not imported Claude Code or Codex chats.** Their own cards already count them.
 
-New replies appear within about a minute while QuotaBar is open, or up to 10 minutes while it's closed.
+With automatic refresh on, QuotaBar watches for changes to Capy’s local history. It checks
+changes about every 15 seconds while usage is visible and within five minutes when hidden.
 
 Capy clears old chats from this Mac. QuotaBar keeps their token counts for a year, without any chat text.
 

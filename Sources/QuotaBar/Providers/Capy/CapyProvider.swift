@@ -46,7 +46,7 @@ final class CapyProvider: ProviderRuntime {
         provider = billing.provider
     }
 
-    /// An unchanged Capy folder costs one directory listing, so there is nothing to hand to a worker.
+    /// Only changed files are read, so there is nothing to hand to a worker.
     var usesAccountingWorker: Bool { false }
 
     var widgetDescriptors: [WidgetDescriptor] {
@@ -101,7 +101,7 @@ final class CapyProvider: ProviderRuntime {
                 series: scan.usage.series, modelUsage: scan.usage.modelUsage,
                 unknownModelsByDay: scan.usage.unknownModelsByDay, apiEstimateByDay: scan.usage.apiEstimateByDay,
                 apiEstimateIncompleteDays: scan.usage.apiEstimateIncompleteDays,
-                estimatedCostDays: scan.usage.estimatedCostDays
+                partialDays: scan.usage.unmeasuredUsageDays, estimatedCostDays: scan.usage.estimatedCostDays
             ),
             descriptor: Self.historyDescriptor, now: date, combined: false
         )

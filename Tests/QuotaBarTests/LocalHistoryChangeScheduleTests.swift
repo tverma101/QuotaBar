@@ -345,27 +345,6 @@ final class LocalHistoryChangeScheduleTests: XCTestCase {
         )
     }
 
-    func testCapyWritesTriggerOnceTheLastReadIsOldEnough() throws {
-        let root = try makeTempDir()
-        let log = root.appendingPathComponent(
-            "Library/Application Support/Capy/IndexedDB/capy_app_0.indexeddb.leveldb/000003.log"
-        )
-        try writeFile(log, modifiedAt: start.addingTimeInterval(20))
-        var sources = emptySources()
-        sources.capyDatabase = LocalHistoryChangeSchedule.Sources.live(homeDirectory: root).capyDatabase
-        var schedule = LocalHistoryChangeSchedule(sources: sources)
-        func request(refreshedAt: TimeInterval, now: TimeInterval) -> Set<String> {
-            schedule.requestChangedProviderIDs(
-                enabledProviderIDs: ["capy"], historyRefreshedAt: { _ in self.start.addingTimeInterval(refreshedAt) },
-                isVisible: true, onBatteryOrLowPower: false, now: start.addingTimeInterval(now), uptime: now
-            )
-        }
-        XCTAssertEqual(request(refreshedAt: 0, now: 120), ["capy"])
-        XCTAssertEqual(request(refreshedAt: 120, now: 300), [])
-        try writeFile(log, modifiedAt: start.addingTimeInterval(310))
-        XCTAssertEqual(request(refreshedAt: 120, now: 400), ["capy"])
-    }
-
     func testGrokAndZaiSourcesTrigger() throws {
         let root = try makeTempDir()
         let grokHome = root.appendingPathComponent("grok")
@@ -494,8 +473,7 @@ final class LocalHistoryChangeScheduleTests: XCTestCase {
             hermesStateDB: { missing },
             piSessionsDirectory: { missing },
             zaiSQLiteDB: { missing },
-            zaiLevelDBDirectory: { missing },
-            capyDatabase: { missing }
+            zaiLevelDBDirectory: { missing }
         )
     }
 

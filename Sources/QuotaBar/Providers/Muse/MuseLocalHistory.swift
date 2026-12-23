@@ -137,7 +137,7 @@ struct MuseLocalHistory: Sendable {
         Self.canonical(home.appendingPathComponent(".t3/userdata/usage-muse-home-cache-v1.json"))
     }
 
-    var watchSources: MuseHistoryWatcher.Sources {
+    var watchSources: LocalHistoryWatcher.Sources {
         let configured = (try? additionalRoots()) ?? []
         return .init(roots: [nativeRoot] + t3Roots() + configured,
                      configurationFiles: [t3HomeCache, Self.canonical(MuseHistorySources(home: home).file)],

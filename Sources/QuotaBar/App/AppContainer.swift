@@ -564,7 +564,8 @@ final class AppContainer {
                     CodexRouterLedgerWatcher.didChangeNotification,
                     BackgroundRefreshTrigger.didChangeNotification,
                     HistoryScanQueue.localChange,
-                    MuseHistoryWatcher.didChangeNotification,
+                    LocalHistoryWatcher.museDidChange,
+                    LocalHistoryWatcher.capyDidChange,
                     FreebuffHistoryTrigger.didChangeNotification,
                 ],
                 // Normal system wake lives on NSWorkspace's own center. It only interrupts the
@@ -575,9 +576,16 @@ final class AppContainer {
                 ]
             )
             let scanQueue = HistoryScanQueue()
-            let museWatcher = MuseHistoryWatcher(isVisible: {
-                transparency.popoverShown || dataStore.closedPanelMuseHistoryIsVisible()
+            let museWatcher = LocalHistoryWatcher(isVisible: {
+                transparency.popoverShown || dataStore.closedPanelHistoryIsVisible(family: "muse")
             })
+            // Capy reads only the files that changed, so it can follow a running chat closely.
+            let capyWatcher = LocalHistoryWatcher(
+                notification: LocalHistoryWatcher.capyDidChange,
+                sources: { CapyLocalHistory().watchSources },
+                isVisible: { transparency.popoverShown || dataStore.closedPanelHistoryIsVisible(family: "capy") },
+                minimumInterval: .seconds(15), hiddenInterval: .seconds(5 * 60)
+            )
             let queueObserver = HistoryScanQueue.observeChanges()
             defer { DistributedNotificationCenter.default().removeObserver(queueObserver) }
             do { try scanQueue.recoverInterrupted() }
@@ -610,10 +618,12 @@ final class AppContainer {
             // Watch the router ledger and coalesce visible spend updates into an admitted narrow fold.
             ledgerWatcher.setEnabled(automaticHistoryEnabled && dataStore.hasEnabledProviderFamily("codex"))
             museWatcher.setEnabled(automaticHistoryEnabled && dataStore.hasEnabledProviderFamily("muse"))
+            capyWatcher.setEnabled(automaticHistoryEnabled && dataStore.hasEnabledProviderFamily("capy"))
             defer {
                 backgroundTrigger.stop()
                 ledgerWatcher.stop()
                 museWatcher.setEnabled(false)
+                capyWatcher.setEnabled(false)
             }
             var isFirstPass = true
             /// `.localAccounting` wakes do not reset this deadline. The ledger watcher
@@ -683,6 +693,7 @@ final class AppContainer {
                     automaticHistoryEnabled = nextModeIsAutomatic
                     ledgerWatcher.setEnabled(nextModeIsAutomatic && dataStore.hasEnabledProviderFamily("codex"))
                     museWatcher.setEnabled(nextModeIsAutomatic && dataStore.hasEnabledProviderFamily("muse"))
+                    capyWatcher.setEnabled(nextModeIsAutomatic && dataStore.hasEnabledProviderFamily("capy"))
                     if !nextModeIsAutomatic {
                         if accountingTaskIsAutomatic { accountingTask?.cancel() }
                         automaticAccounting.dropLedger()
@@ -1048,13 +1059,20 @@ final class AppContainer {
                                 now: Date(), uptime: ProcessInfo.processInfo.systemUptime
                             )
                         }
-                    case MuseHistoryWatcher.didChangeNotification, FreebuffHistoryTrigger.didChangeNotification:
-                        let providerID = name == MuseHistoryWatcher.didChangeNotification ? "muse" : "freebuff"
+                    case LocalHistoryWatcher.museDidChange, LocalHistoryWatcher.capyDidChange,
+                         FreebuffHistoryTrigger.didChangeNotification:
+                        let providerID = switch name {
+                        case LocalHistoryWatcher.museDidChange: "muse"
+                        case LocalHistoryWatcher.capyDidChange: "capy"
+                        default: "freebuff"
+                        }
                         guard automaticHistoryEnabled, dataStore.hasEnabledProviderFamily(providerID) else { continue }
                         var group = pendingNarrowResumes[.panelAccounting]
                             ?? (providerIDs: [], bypassSnapshotCache: false, bypassFailureBackoff: false, skipModelCatalogRefresh: true)
                         group.providerIDs.insert(providerID)
                         group.bypassSnapshotCache = true
+                        // Prices a model Capy just released. The engine limits how often this runs.
+                        if providerID == "capy" { group.skipModelCatalogRefresh = false }
                         pendingNarrowResumes[.panelAccounting] = group
                     case NSWorkspace.didWakeNotification:
                         // Normal wake: latch nothing. The next loop iteration re-evaluates the
@@ -1068,6 +1086,7 @@ final class AppContainer {
                         let codexEnabled = dataStore.hasEnabledProviderFamily("codex")
                         ledgerWatcher.setEnabled(automaticHistoryEnabled && codexEnabled)
                         museWatcher.setEnabled(automaticHistoryEnabled && dataStore.hasEnabledProviderFamily("muse"))
+                        capyWatcher.setEnabled(automaticHistoryEnabled && dataStore.hasEnabledProviderFamily("capy"))
                         if !codexEnabled { automaticAccounting.dropLedger() }
                         pendingFullScopePass = true
                     case BackgroundRefreshTrigger.didChangeNotification:
