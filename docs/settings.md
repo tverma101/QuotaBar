@@ -137,7 +137,8 @@ offers Offset, Outlined, Ruled, Flat, and Soft. **Shadow Color** controls the Of
 precedence when selected. New profiles start in Modern and saved layout choices carry forward. Usage
 alerts use the selected metric and label for each configured provider account.
 
-The Classic layout keeps all of its settings on one screen.
+The Classic layout keeps its own Settings screen, with **General**, **Tray**, **Look**, **Providers**, and
+**Advanced** tabs when the window is compact.
 
 In Modern, open **Options → Customize** and choose a provider. Select the star next to a quota
 meter to pin it to the tray. You can pin up to two meters per provider. With no pins, QuotaBar

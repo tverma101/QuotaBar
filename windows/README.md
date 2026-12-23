@@ -13,7 +13,7 @@ QuotaBar shows AI coding subscription limits, reset times, credits, and spend in
 
 QuotaBar updates itself. It checks this repository's update feed, downloads signed updates in the background, and shows **Ready to update** in the footer. A prompt offers **Update Now**, **Always Update**, or **Later**; the footer and the tray menu's **Restart to update** also install it. **Always Update** installs new versions without asking while the QuotaBar window is closed. Change it in **Settings**. Your selected dashboard layout and provider settings carry over. Versions before the first updater release need one manual update. Open **About QuotaBar → Downloads and Updates**, quit QuotaBar, and run the newer installer under the same Windows account.
 
-New profiles open in **Modern**. Use **Options → Usage History** for local totals after turning on **Save History** in **Settings → Privacy & History**. Change layouts in **Settings → Appearance → Layout**. Classic keeps all of its settings on one screen.
+New profiles open in **Modern**. Use **Options → Usage History** for local totals after turning on **Save History** in **Settings → Privacy & History**. Change layouts in **Settings → Appearance → Layout**. Classic has its own Settings screen with the same options.
 
 ## CLI and Local API
 
