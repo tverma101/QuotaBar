@@ -144,6 +144,7 @@ export function ModernShell({
     contentRef,
     screenKey: screen.id === "provider" ? `provider:${screen.pluginId}` : screen.id,
     canGoBack: stack.length > 0,
+    navigationDepth: stack.length,
     showAbout,
     onBack: back,
     onHome: home,
@@ -284,7 +285,7 @@ export function ModernShell({
                 onCheckedChange={(visible) => customize.setTrayVisible(pluginId, visible)} />
             </GroupCard>
             {group?.family === "Codex" && layoutActions.suppressCodexTray ? (
-              <p className="px-2 pt-2 text-[11px] text-muted-foreground">All Codex accounts are hidden in Settings. This account’s preference is saved.</p>
+              <p className="px-2 pt-2 text-[11px] text-muted-foreground">All Codex accounts are hidden in Settings → Tray. This account’s preference is saved.</p>
             ) : null}
           </div>
           <CustomizeProviderDetail
@@ -348,6 +349,7 @@ export function ModernShell({
           <div
             ref={contentRef}
             key={screen.id === "provider" ? `provider:${screen.pluginId}` : screen.id}
+            tabIndex={-1}
             className={cn("motion-view px-[14px] pb-[14px]", compact ? "pt-[10px]" : "pt-[14px]")}
           >
             {content}

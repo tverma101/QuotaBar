@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import type { ReactNode } from "react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -13,6 +13,8 @@ const settingsMocks = vi.hoisted(() => ({
   loadPersistUsageHistory: vi.fn(() => Promise.resolve(false)),
   loadUsageHistoryRetentionDays: vi.fn(() => Promise.resolve(90)),
 }))
+
+const notificationMocks = vi.hoisted(() => ({ sendNotificationAsync: vi.fn<() => Promise<void>>() }))
 
 const autostartMocks = vi.hoisted(() => ({
   disable: vi.fn(() => Promise.resolve()),
@@ -55,6 +57,8 @@ vi.mock("@dnd-kit/sortable", () => ({
 vi.mock("@dnd-kit/utilities", () => ({
   CSS: { Transform: { toString: () => "" } },
 }))
+
+vi.mock("@/lib/notification", () => notificationMocks)
 
 vi.mock("@tauri-apps/plugin-opener", () => ({
   openUrl: vi.fn(() => Promise.resolve()),
@@ -169,9 +173,89 @@ beforeEach(() => {
   settingsMocks.loadPersistUsageHistory.mockResolvedValue(false)
   settingsMocks.loadUsageHistoryRetentionDays.mockResolvedValue(90)
   autostartMocks.disable.mockResolvedValue(undefined)
+  notificationMocks.sendNotificationAsync.mockResolvedValue(undefined)
 })
 
 describe("SettingsPage", () => {
+  it("uses a single tab stop and Arrow keys for usage display mode", async () => {
+    const onDisplayModeChange = vi.fn()
+    renderSettings({ ...defaultProps, onDisplayModeChange })
+    const used = screen.getByRole("radio", { name: "Used" })
+    const left = screen.getByRole("radio", { name: "Left" })
+    expect(used).toHaveAttribute("tabindex", "0")
+    expect(left).toHaveAttribute("tabindex", "-1")
+    used.focus()
+    await userEvent.keyboard("{ArrowRight}")
+    expect(left).toHaveFocus()
+    expect(onDisplayModeChange).toHaveBeenCalledExactlyOnceWith("left")
+  })
+
+  it("labels provider switches and keeps keyboard focus after checked values change", () => {
+    const view = renderSettings(defaultProps)
+    const alpha = screen.getByRole("checkbox", { name: "Show Alpha" })
+    const startHidden = screen.getByRole("checkbox", { name: "Start hidden" })
+    alpha.focus()
+    view.rerender(<I18nProvider><SettingsPage {...defaultProps}
+      plugins={[{ ...defaultProps.plugins[0], enabled: false }]}
+    /></I18nProvider>)
+    expect(alpha).toHaveFocus()
+    expect(alpha).not.toBeChecked()
+    startHidden.focus()
+    view.rerender(<I18nProvider><SettingsPage {...defaultProps}
+      plugins={[{ ...defaultProps.plugins[0], enabled: false }]}
+      startHidden
+    /></I18nProvider>)
+    expect(startHidden).toHaveFocus()
+    expect(startHidden).toBeChecked()
+  })
+
+  it("labels alert controls and announces notification outcomes", async () => {
+    renderSettings({ ...defaultProps, usageAlertEnabled: true, usageAlertThreshold: "custom" })
+    expect(screen.getByRole("spinbutton", { name: "Custom threshold (%)" })).toBeVisible()
+    expect(screen.getByRole("combobox", { name: "Sound" })).toBeVisible()
+    const send = screen.getByRole("button", { name: "Send Test Notification" })
+    await userEvent.click(send)
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Test sent"))
+    notificationMocks.sendNotificationAsync.mockRejectedValueOnce(new Error("Notification permission denied"))
+    await userEvent.click(send)
+    expect(await screen.findByRole("alert")).toHaveTextContent("Notification permission denied")
+  })
+
+  it("resets panel scroll on a Settings tab change and puts Codex tray visibility in Tray", async () => {
+    render(<div data-panel-scroll data-testid="panel-scroll"><I18nProvider>
+      <SettingsPage {...defaultProps} presentation="modern" uiLayout="modern" />
+    </I18nProvider></div>)
+    const scroll = screen.getByTestId("panel-scroll")
+    const settingsTabs = screen.getByRole("navigation", { name: "Settings sections" })
+    const general = within(settingsTabs).getByRole("button", { name: "General" })
+    const tray = within(settingsTabs).getByRole("button", { name: /tray/i })
+    expect(screen.queryByRole("switch", { name: "Hide Codex from System Tray" })).not.toBeInTheDocument()
+    scroll.scrollTop = 120
+    fireEvent.click(general)
+    expect(scroll.scrollTop).toBe(120)
+    fireEvent.click(tray)
+    expect(scroll.scrollTop).toBe(0)
+    expect(screen.getByRole("switch", { name: "Hide Codex from System Tray" })).toBeVisible()
+  })
+
+  it("edits the active tray readout without changing the icon style", async () => {
+    const onSetTrayReadout = vi.fn()
+    const onMenubarIconStyleChange = vi.fn()
+    renderSettings({
+      ...defaultProps,
+      plugins: [{ ...defaultProps.plugins[0], trayReadoutLabels: ["Session", "Weekly"], trayLines: ["Weekly"] }],
+      onSetTrayReadout,
+      onMenubarIconStyleChange,
+    })
+    await userEvent.click(screen.getByRole("button", { name: "Configure Tray Readout" }))
+    const picker = screen.getByRole("dialog", { name: "Tray readout" })
+    expect(within(picker).getByRole("radio", { name: "Weekly" })).toBeChecked()
+    await userEvent.click(within(picker).getByRole("radio", { name: "Session" }))
+    await userEvent.click(within(picker).getByRole("button", { name: "Apply" }))
+    expect(onSetTrayReadout).toHaveBeenCalledExactlyOnceWith("a", "Session")
+    expect(onMenubarIconStyleChange).not.toHaveBeenCalled()
+  })
+
   it("connects a Codex account directly from General Settings", async () => {
     tauriMocks.isTauri.mockReturnValue(true)
     tauriMocks.invoke.mockImplementation((command) => Promise.resolve(
@@ -631,6 +715,26 @@ describe("SettingsPage", () => {
     await user.click(screen.getByRole("button", { name: "Apply" }))
     expect(onSetTrayReadout).toHaveBeenCalledWith("antigravity", "Weekly")
     expect(onMenubarIconStyleChange).toHaveBeenCalledWith("donut")
+  })
+
+  it("uses arrows to explore tray styles without opening the picker", async () => {
+    const onMenubarIconStyleChange = vi.fn()
+    renderSettings({
+      ...defaultProps,
+      menubarIconStyle: "bars",
+      plugins: [{ ...defaultProps.plugins[0], trayReadoutLabels: ["Session", "Weekly"], trayLines: ["Weekly"] }],
+      onMenubarIconStyleChange,
+    })
+    const bars = screen.getByRole("radio", { name: "Battery bars" })
+    const pie = screen.getByRole("radio", { name: "Pie chart" })
+    bars.focus()
+    await userEvent.keyboard("{ArrowLeft}")
+    expect(pie).toHaveFocus()
+    expect(bars).toBeChecked()
+    expect(screen.queryByRole("dialog", { name: "Tray readout" })).not.toBeInTheDocument()
+    expect(onMenubarIconStyleChange).not.toHaveBeenCalled()
+    await userEvent.keyboard("{Enter}")
+    expect(screen.getByRole("dialog", { name: "Tray readout" })).toBeVisible()
   })
 
   it("clicking Logo fill and All logos triggers tray style changes", async () => {

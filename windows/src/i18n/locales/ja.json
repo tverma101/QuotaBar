@@ -126,7 +126,8 @@
     },
     "trayIcon": {
       "title": "トレイ / メニューバーアイコン",
-      "descriptionModern": "下からアイコンスタイルを選択してください。トレイメトリクスは各プロバイダーの主要使用量ラインを使用します（Classic と同じ）。必要に応じてプロバイダーでプロバイダーごとのトレイラインを設定してください。",
+      "descriptionModern": "使用量をシステムトレイに表示する方法を選択します。対応するスタイルでは、プロバイダーと指標を選べます。",
+      "configureReadout": "トレイの使用量表示を設定",
       "descriptionClassic": "時計の横（Linux/Windows）またはメニューバー（macOS）に表示される内容。新規インストールはデフォルトで Plugin（プロバイダーロゴ + 使用量）です。Cursor が有効で Plugin、Logo fill、Logo grid、または Pie を選択した場合、トレイ表示を駆動する Cursor メトリクスを選択できます（Credits はトレイでドル表示）。",
       "aria": "メニューバーアイコンスタイル"
     },

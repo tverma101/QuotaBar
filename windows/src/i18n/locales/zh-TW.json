@@ -126,7 +126,8 @@
     },
     "trayIcon": {
       "title": "系統匣 / 選單列圖示",
-      "descriptionModern": "在下方選擇圖示樣式。系統匣指標使用各提供者的主要使用量列（與 Classic 相同）。如需設定，請在提供者下設定各提供者的系統匣列。",
+      "descriptionModern": "選擇在系統匣中顯示用量的方式。若樣式支援，可選擇提供者和指標。",
+      "configureReadout": "設定系統匣用量顯示",
       "descriptionClassic": "顯示在時鐘旁（Linux/Windows）或選單列中（macOS）。新安裝預設為 Plugin（提供者標誌 + 使用量）。啟用 Cursor 並選擇 Plugin、Logo fill、Logo grid 或 Pie 時，可選擇哪個 Cursor 指標驅動系統匣讀數（Credits 在系統匣中以美元顯示）。",
       "aria": "選單列圖示樣式"
     },

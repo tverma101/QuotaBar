@@ -126,7 +126,8 @@
     },
     "trayIcon": {
       "title": "Tray- / Menüleistensymbol",
-      "descriptionModern": "Wählen Sie unten den Symbolstil. Tray-Metriken verwenden die primären Nutzungszeilen jedes Anbieters (wie Classic). Konfigurieren Sie bei Bedarf pro Anbieter unter Anbieter.",
+      "descriptionModern": "Wähle, wie die Nutzung im Infobereich angezeigt wird. Bei unterstützten Stilen kannst du Anbieter und Messwert auswählen.",
+      "configureReadout": "Nutzungsanzeige konfigurieren",
       "descriptionClassic": "Was neben der Uhr (Linux/Windows) oder in der Menüleiste (macOS) angezeigt wird. Neue Installationen verwenden standardmäßig Plugin (Anbieterlogo + Nutzung). Wenn Cursor aktiviert ist und Sie Plugin, Logo fill, Logo grid oder Pie wählen, können Sie festlegen, welche Cursor-Metrik die Anzeige steuert (Credits werden im Tray in Dollar angezeigt).",
       "aria": "Menüleistensymbol-Stil"
     },

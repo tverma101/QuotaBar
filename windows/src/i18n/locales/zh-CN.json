@@ -126,7 +126,8 @@
     },
     "trayIcon": {
       "title": "托盘 / 菜单栏图标",
-      "descriptionModern": "在下方选择图标样式。托盘指标使用各提供商的主要使用量行（与 Classic 相同）。如需配置，请在提供商下设置各提供商的托盘行。",
+      "descriptionModern": "选择在系统托盘中显示用量的方式。对于支持的样式，可以选择提供商和指标。",
+      "configureReadout": "配置托盘用量显示",
       "descriptionClassic": "显示在时钟旁（Linux/Windows）或菜单栏中（macOS）。新安装默认为 Plugin（提供商徽标 + 使用量）。启用 Cursor 并选择 Plugin、Logo fill、Logo grid 或 Pie 时，可选择哪个 Cursor 指标驱动托盘读数（Credits 在托盘中以美元显示）。",
       "aria": "菜单栏图标样式"
     },
