@@ -11,7 +11,7 @@ final class DashboardScrollBehaviorTests: XCTestCase {
     func testScrollingDoesNotReevaluateContentBody() async throws {
         let counter = ScrollBodyCounter()
         let activity = DashboardScrollActivity()
-        let defaults = TestUserDefaults()
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "QuotaBarTests.ScrollBehavior.\(UUID())"))
         let transparency = PopoverTransparencyStore(
             defaults: defaults, reduceTransparency: false, increaseContrast: false)
         let view = PopoverScrollView {

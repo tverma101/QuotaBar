@@ -20,6 +20,8 @@ final class FreebuffProvider: ProviderRuntime {
     let hostedScanner: FreebuffHostedUsageScanner
     let modelCatalog: FreebuffModelCatalog
     let historyTrigger: FreebuffHistoryTrigger
+    /// Supplements hosted receipts with steps a local TPS feeder already measured for the same run.
+    let receiptLedger: FreebuffReceiptLedger?
     let defaults: UserDefaults
     let pricing: @Sendable () async -> ModelPricing
     let now: @Sendable () -> Date
@@ -39,6 +41,7 @@ final class FreebuffProvider: ProviderRuntime {
         now: @escaping @Sendable () -> Date = Date.init,
         modelCatalog: FreebuffModelCatalog = FreebuffModelCatalog(),
         historyTrigger: FreebuffHistoryTrigger? = nil,
+        receiptLedger: FreebuffReceiptLedger? = nil,
         defaults: UserDefaults = .standard,
         pricing: @escaping @Sendable () async -> ModelPricing = { ModelPricingStore.shared.current() }
     ) {
@@ -50,6 +53,7 @@ final class FreebuffProvider: ProviderRuntime {
         self.now = now
         self.modelCatalog = modelCatalog
         self.historyTrigger = historyTrigger ?? FreebuffHistoryTrigger()
+        self.receiptLedger = receiptLedger
         self.defaults = defaults
         self.pricing = pricing
     }
@@ -189,6 +193,9 @@ final class FreebuffProvider: ProviderRuntime {
         do {
             let scanNow = now()
             var hostedReceipts: [FreebuffUsageReceipt] = []
+            // Only receipts read fresh in this pass are eligible for extension: a cached
+            // "running" receipt may belong to a run that has since finished.
+            var receiptsAreFresh = false
             var incompleteHistory = !canFetch || auth == nil
             if auth == nil, canFetch { result.historyWarning = authError?.localizedDescription }
             if let auth {
@@ -198,7 +205,10 @@ final class FreebuffProvider: ProviderRuntime {
                 } else {
                     do {
                         hostedReceipts = try await hostedScanner.scan(auth: auth, client: usageClient, now: scanNow)
+                        receiptsAreFresh = true
                         DiagnosticGate.clearFailure("auth.freebuff.hosted-history.failure")
+                    } catch FreebuffHostedReceiptStore.ReadError.changingReceipts {
+                        throw FreebuffHostedReceiptStore.ReadError.changingReceipts
                     } catch {
                         try ProviderCancellation.rethrowIfCancellation(error)
                         DiagnosticGate.logOnce(for: "auth.freebuff.hosted-history.failure") {
@@ -230,6 +240,25 @@ final class FreebuffProvider: ProviderRuntime {
                 }
             }
             let catalog = await modelCatalog.current()
+            // A running run's hosted receipt trails steps a local TPS feeder already measured.
+            // Extend only runs the hosted store knows, keeping the larger count per run.
+            if let receiptLedger {
+                if receiptsAreFresh, !hostedReceipts.isEmpty {
+                    do {
+                        let toExtend = hostedReceipts
+                        hostedReceipts = try await loadOffMainActor { try receiptLedger.extending(toExtend) }
+                        DiagnosticGate.clearFailure("auth.freebuff.receipt-ledger")
+                    } catch {
+                        try ProviderCancellation.rethrowIfCancellation(error)
+                        DiagnosticGate.logOnce(for: "auth.freebuff.receipt-ledger") {
+                            AppLog.warn(LogTag.auth("freebuff"), "local step ledger could not be read; hosted receipts are unchanged")
+                        }
+                    }
+                } else {
+                    // Nothing was eligible, so a previous failure must not stay latched forever.
+                    DiagnosticGate.clearFailure("auth.freebuff.receipt-ledger")
+                }
+            }
             if var scan = try await historyScanner.scan(now: scanNow, pricing: pricing(), modelCatalog: catalog,
                                                        hostedReceipts: hostedReceipts) {
                 DiagnosticGate.clearFailure("auth.freebuff.history.failure")
@@ -264,12 +293,19 @@ final class FreebuffProvider: ProviderRuntime {
                 SpendTileMapper.appendUsageTrend(
                     usage.series, to: &result.lines, now: scanNow,
                     note: Self.historySourceNote,
-                    partialDays: scan.partialDays,
-                    partialNote: "incomplete Freebuff history is shown as a lower bound"
+                    partialDays: scan.partialDays
                 )
             }
         } catch is CancellationError {
             return cancelledRefreshSnapshot(provider: provider)
+        } catch FreebuffHostedReceiptStore.ReadError.changingReceipts {
+            // A writer was still committing after the bounded retry budget. Do not fold a torn or
+            // incomplete receipt set: leaving `usageHistory` nil lets the snapshot merge carry the
+            // previous complete history forward until the next pass.
+            DiagnosticGate.logOnce(for: "auth.freebuff.history.changing") {
+                AppLog.warn(LogTag.auth("freebuff"), "hosted receipt history remained busy through the read retry budget")
+            }
+            result.historyWarning = "Freebuff's saved token history is busy updating. Totals may be incomplete."
         } catch {
             DiagnosticGate.logOnce(for: "auth.freebuff.history.failure") {
                 AppLog.warn(LogTag.auth("freebuff"), "token history read failed: \(error.localizedDescription)")
@@ -312,7 +348,7 @@ final class FreebuffProvider: ProviderRuntime {
         }
     }
 
-    private static let historySourceNote = "Measured Desktop tokens and previously saved Freebuff receipts."
+    private static let historySourceNote = "Freebuff Desktop and saved receipts"
 
     /// A transport must explicitly support hosted detail before the preference can enable it.
     static let hostedDetailDefaultsKey = "quotabar.freebuffHostedDetail"

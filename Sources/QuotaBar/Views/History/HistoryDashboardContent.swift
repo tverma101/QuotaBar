@@ -1,14 +1,13 @@
 import SwiftUI
 
-/// The Usage History report. All Time (the screen's range) opens with the Tokens / Cost card — the
+/// The Usage History report. All Time (the screen's range) opens with the Tokens / API Cost card — the
 /// dashboard card's layout over all retained history, with a range switch and a stacked chart — then
-/// Today / 7 Days period totals and one card per provider. The Recent report swaps that card for
-/// 30 Days and a daily trend. Dollar figures distinguish provider-recorded costs from API-rate
+/// one card per provider, with a provider's accounts sharing its card. The Recent report swaps that card for Today / 7 Days / 30 Days totals and a
+/// daily trend. Dollar figures distinguish provider-recorded costs from API-rate
 /// estimates.
 struct HistoryDashboardContent: View {
     let report: HistoryReport
     var calendar: Calendar = .current
-    var timelines: [HistoryTimelineRange: HistoryTokenTimeline] = [:]
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
 
     var body: some View {
@@ -17,8 +16,7 @@ struct HistoryDashboardContent: View {
                 emptyState
             } else {
                 if report.range == .allTime {
-                    HistoryTokenTimelineView(report: report, density: density, calendar: calendar, timelines: timelines)
-                    periodCard
+                    HistoryTokenTimelineView(report: report, density: density, calendar: calendar)
                 } else {
                     periodCard
                     if report.sections.isEmpty {
@@ -32,12 +30,14 @@ struct HistoryDashboardContent: View {
                         trendCard
                     }
                 }
-                ForEach(report.sections) { section in
+                ForEach(HistorySectionGroup.groups(for: report)) { group in
                     HistoryProviderCard(
-                        section: section,
+                        section: group.section,
+                        accounts: group.accounts,
                         periodCost: report.range == .allTime ? report.lifetime.cost : report.last30.cost,
                         density: density,
-                        range: report.range
+                        range: report.range,
+                        periodCostIsIncomplete: report.range == .allTime ? report.lifetime.hasIncompleteCost : report.last30.hasIncompleteCost
                     )
                 }
             }
@@ -53,7 +53,7 @@ struct HistoryDashboardContent: View {
                 .foregroundStyle(.tertiary)
             Text("No Local Usage")
                 .font(.system(size: density.headerPointSize, weight: .semibold))
-            Text("Usage appears after your tools log activity while QuotaBar is running.")
+            Text("Usage appears after your tools record activity on this Mac.")
                 .font(.system(size: density.supportingPointSize))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -70,10 +70,8 @@ struct HistoryDashboardContent: View {
             periodColumn("Today", total: report.today)
             Divider().padding(.vertical, 10)
             periodColumn("7 Days", total: report.last7)
-            if report.range == .recent {
-                Divider().padding(.vertical, 10)
-                periodColumn("30 Days", total: report.last30)
-            }
+            Divider().padding(.vertical, 10)
+            periodColumn("30 Days", total: report.last30)
         }
         .fixedSize(horizontal: false, vertical: true)
         .cardSurface()
@@ -171,6 +169,12 @@ enum HistoryFormat {
             label: "tokens",
             tokenCountSaturated: saturated
         ), style: .row)
+    }
+
+    /// A token count without its unit, for a column beside dollars.
+    static func compactTokens(_ count: Int, saturated: Bool) -> String {
+        let value = MetricFormatter.number(Double(count), kind: .count, style: .row)
+        return saturated ? "≥\(value)" : value
     }
 
     /// "386M", "1.2B" for captions that already say what they count.

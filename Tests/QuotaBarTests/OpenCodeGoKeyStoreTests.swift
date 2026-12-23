@@ -45,7 +45,10 @@ final class OpenCodeGoKeyStoreTests: XCTestCase {
     }
 
     func testSelectionRoundTrip() {
-        let defaults = TestUserDefaults()
+        let suite = "OpenCodeGoKeyStoreTests-" + UUID().uuidString
+        guard let defaults = UserDefaults(suiteName: suite) else { return XCTFail("suite unavailable") }
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
         XCTAssertNil(OpenCodeGoKeyStore.activeSelection(defaults: defaults))
         OpenCodeGoKeyStore.setActiveSelection("abc", defaults: defaults)
         XCTAssertEqual(OpenCodeGoKeyStore.activeSelection(defaults: defaults), "abc")

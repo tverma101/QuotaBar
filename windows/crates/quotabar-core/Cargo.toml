@@ -8,6 +8,10 @@ edition = "2024"
 name = "quotabar_core"
 path = "src/lib.rs"
 
+[features]
+# Lets other crates' tests encrypt accounts without the OS keychain. Never enable it for a build.
+test-support = []
+
 [dependencies]
 aes = "0.8.4"
 aes-gcm = "0.10.3"
@@ -18,7 +22,7 @@ memchr = "2.8"
 regex-lite = "0.1.9"
 reqwest = { version = "0.13.3", default-features = false, features = ["blocking", "json", "socks", "rustls", "system-proxy"] }
 rquickjs = "0.12"
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.32", features = ["bundled", "blob"] }
 same-file = "1.0.6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

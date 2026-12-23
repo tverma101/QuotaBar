@@ -117,6 +117,80 @@ final class UsageTrendTests: XCTestCase {
         XCTAssertEqual(unpricedCost.valueLabel, "\u{2014}")
     }
 
+    func testPartialDaysWithoutExplicitNoteUseGenericIncompleteWording() throws {
+        var lines: [MetricLine] = []
+        SpendTileMapper.appendUsageTrend(
+            DailyUsageSeries(daily: [
+                DailyUsageEntry(date: "2026-06-21", totalTokens: 100, costUSD: 1)
+            ]),
+            to: &lines,
+            now: date(2026, 6, 21),
+            note: "src",
+            partialDays: ["2026-06-21"]
+        )
+
+        guard case .chart(_, _, let note) = lines.first else {
+            return XCTFail("expected a chart line")
+        }
+        XCTAssertEqual(note, "src · Some days are incomplete")
+    }
+
+    func testFreebuffHistoryTrendUsesShortSourceNoteAndGenericIncompleteWording() throws {
+        // The history-reconstruction path (UsageHistorySnapshotRenderer) is where a Freebuff
+        // trend previously inherited the Hermes-specific default wording.
+        let now = date(2026, 6, 21)
+        let history = ProviderUsageHistory(
+            series: DailyUsageSeries(daily: [
+                DailyUsageEntry(date: "2026-06-21", totalTokens: 100, costUSD: 1)
+            ]),
+            partialDays: ["2026-06-21"]
+        )
+        let snapshot = ProviderSnapshot(providerID: "freebuff", displayName: "Freebuff", lines: [])
+        let rendered = UsageHistorySnapshotRenderer.render(
+            local: snapshot, history: history,
+            descriptor: UsageHistoryDescriptor(
+                scope: .accountWide, estimatedCost: true,
+                sourceNote: "Freebuff Desktop and saved receipts"
+            ),
+            now: now, combined: false
+        )
+
+        guard case .chart(_, _, let chartNote) = rendered.line(label: "Usage Trend") else {
+            return XCTFail("expected a usage trend")
+        }
+        let note = try XCTUnwrap(chartNote)
+        XCTAssertEqual(note, "Freebuff Desktop and saved receipts · Some days are incomplete")
+        XCTAssertFalse(note.contains("Hermes"), "a Freebuff trend must not blame a Hermes session")
+        XCTAssertFalse(note.contains(". ·"), "the source note must not end with a period before the separator")
+    }
+
+    func testHermesHistoryTrendKeepsActiveSessionWording() throws {
+        let now = date(2026, 6, 21)
+        let history = ProviderUsageHistory(
+            series: DailyUsageSeries(daily: [
+                DailyUsageEntry(date: "2026-06-21", totalTokens: 100, costUSD: 1)
+            ]),
+            partialDays: ["2026-06-21"]
+        )
+        let snapshot = ProviderSnapshot(providerID: "hermes", displayName: "Hermes", lines: [])
+        let rendered = UsageHistorySnapshotRenderer.render(
+            local: snapshot, history: history,
+            descriptor: UsageHistoryDescriptor(
+                scope: .machineLocal, estimatedCost: true,
+                sourceNote: "From your Hermes state database"
+            ),
+            now: now, combined: false
+        )
+
+        guard case .chart(_, _, let note) = rendered.line(label: "Usage Trend") else {
+            return XCTFail("expected a usage trend")
+        }
+        XCTAssertEqual(
+            note,
+            "From your Hermes state database · days with an active Hermes session are partial until it ends"
+        )
+    }
+
     func testTrendZeroFillsGapsBetweenActiveDays() {
         // Usage on 6/19 and 6/21 but none on 6/20: the gap stays in place as a zero bar rather than
         // collapsing the two active days into neighbors.
@@ -298,6 +372,9 @@ final class UsageTrendTests: XCTestCase {
     }
 
     private func makeDefaults(_ name: String) -> UserDefaults {
-        TestUserDefaults(name)
+        let suiteName = "OpenUsageTests.Trend.\(name).\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        return defaults
     }
 }

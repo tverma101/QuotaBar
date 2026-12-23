@@ -17,7 +17,7 @@ struct HistoryTokenSeries: Equatable, Sendable, Identifiable {
     var estimatedCostDays: Set<String> = []
 }
 
-enum HistoryTimelineRange: String, CaseIterable, Sendable {
+enum HistoryTimelineRange: String, CaseIterable {
     case month = "30 Days"
     case quarter = "90 Days"
     case all = "All Time"
@@ -40,20 +40,8 @@ enum HistoryTimelineRange: String, CaseIterable, Sendable {
     }
 }
 
-/// What the History card totals: the dashboard card's metric menu, minus the dashboard-only
-/// Cost/MTok and Token Speed entries. Listed in the dashboard menu's order.
-enum HistoryTimelineMetric: String, CaseIterable, Identifiable {
-    case cost
-    case tokens
-
-    var id: String { rawValue }
-
-    var spendMetric: TotalSpendMetric { self == .cost ? .cost : .tokens }
-    var title: String { spendMetric.title }
-}
-
-struct HistoryTokenTimeline: Sendable {
-    struct Bucket: Identifiable, Sendable {
+struct HistoryTokenTimeline {
+    struct Bucket: Identifiable {
         let date: Date
         var end: Date
         var tokensByProvider: [String: Int] = [:]
@@ -90,7 +78,7 @@ struct HistoryTokenTimeline: Sendable {
         var hasIncompleteCost: Bool { !incompleteCostProviders.isEmpty }
         var hasEstimatedCost: Bool { !estimatedCostProviders.isEmpty }
 
-        func amount(of providerID: String, metric: HistoryTimelineMetric) -> Double {
+        func amount(of providerID: String, metric: TotalSpendMetric) -> Double {
             switch metric {
             case .tokens: Double(tokensByProvider[providerID, default: 0])
             case .cost: costByProvider[providerID, default: 0]
@@ -112,27 +100,18 @@ struct HistoryTokenTimeline: Sendable {
     /// The whole span folded into one bucket: per-provider totals and their lower-bound flags.
     let total: Bucket
 
-    @concurrent
-    static func prepareRanges(
-        series: [HistoryTokenSeries], through now: Date, calendar: Calendar
-    ) async -> [HistoryTimelineRange: Self]? {
-        var timelines: [HistoryTimelineRange: Self] = [:]
-        for range in HistoryTimelineRange.allCases {
-            guard !Task.isCancelled else { return nil }
-            timelines[range] = Self(series: series, through: now, range: range, calendar: calendar)
-        }
-        return Task.isCancelled ? nil : timelines
-    }
-
     init(series: [HistoryTokenSeries], through now: Date, range: HistoryTimelineRange, calendar: Calendar) {
-        let calendar = UsageHistoryWindow.gregorianCalendar(for: calendar)
         let today = calendar.startOfDay(for: now)
         let todayKey = DailyUsageAccumulator.dayKey(from: today, calendar: calendar)
         let firstKey = series.lazy
             .flatMap { Array($0.tokensByDay.keys) + Array($0.costByDay.keys) }
             .filter { $0 <= todayKey }
             .min()
-        let first = firstKey.flatMap { UsageHistoryWindow.date(forDayKey: $0, calendar: calendar) } ?? today
+        let first = firstKey.flatMap { key -> Date? in
+            let parts = key.split(separator: "-").compactMap { Int($0) }
+            guard parts.count == 3 else { return nil }
+            return calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))
+        } ?? today
         let start = range.days.flatMap { calendar.date(byAdding: .day, value: 1 - $0, to: today) } ?? first
         let length = calendar.dateComponents([.day], from: start, to: today).day ?? 0
         // Weekly columns only for All Time, once it reaches 90 days (inclusive). The fixed ranges stay
@@ -220,18 +199,9 @@ struct HistoryTokenTimeline: Sendable {
 
     /// The bucket whose column is under `date`, clamped to the first or last column outside them.
     func bucket(at date: Date, calendar: Calendar) -> Bucket? {
-        guard !buckets.isEmpty else { return nil }
-        var lower = 0
-        var upper = buckets.count - 1
-        while lower < upper {
-            let middle = lower + (upper - lower) / 2
-            if date < columnEnd(of: buckets[middle], calendar: calendar) {
-                upper = middle
-            } else {
-                lower = middle + 1
-            }
-        }
-        return buckets[lower]
+        guard let first = buckets.first, let last = buckets.last else { return nil }
+        if date < columnStart(of: first, calendar: calendar) { return first }
+        return buckets.first { date < columnEnd(of: $0, calendar: calendar) } ?? last
     }
 
     static func dayLabel(_ date: Date, calendar: Calendar) -> String {
@@ -241,11 +211,17 @@ struct HistoryTokenTimeline: Sendable {
         return date.formatted(style)
     }
 
+    /// Both metrics for one bucket — or, with `nil`, for the whole span — as the dashboard card shows them.
+    func pair(for bucket: Bucket? = nil, focusing metric: TotalSpendMetric) -> TotalSpendPair {
+        TotalSpendPair(focused: projection(for: bucket, metric: metric),
+                       companion: projection(for: bucket, metric: metric.other))
+    }
+
     /// The dashboard card's projection for one bucket — or, with `nil`, for the whole span. Slices
     /// are ranked by the shown amounts (largest first, name as the tiebreak, like
     /// `TotalSpend.projection`). Tokens count a span's saturated days as a lower bound; Cost shows
     /// each known subtotal and marks it a lower bound when any of its days is incomplete.
-    func projection(for bucket: Bucket? = nil, metric: HistoryTimelineMetric = .tokens) -> TotalSpendProjection {
+    func projection(for bucket: Bucket? = nil, metric: TotalSpendMetric = .tokens) -> TotalSpendProjection {
         let span = bucket.flatMap { candidate in buckets.first { $0.id == candidate.id } } ?? total
         let contributions: [(series: HistoryTokenSeries, amount: Double, lowerBound: Bool, estimated: Bool)]
         contributions = providers.compactMap { series in
@@ -278,7 +254,7 @@ struct HistoryTokenTimeline: Sendable {
             lowerBound = incompleteCost
         }
         return TotalSpendProjection(
-            metric: metric.spendMetric,
+            metric: metric,
             slices: ranked.map { contribution in
                 TotalSpendProjectedSlice(
                     provider: Provider(id: contribution.series.id, displayName: contribution.series.name,

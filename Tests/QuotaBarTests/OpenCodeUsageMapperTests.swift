@@ -101,6 +101,27 @@ final class OpenCodeUsageMapperTests: XCTestCase {
         XCTAssertEqual(monthlyDetail, "$40.00 of $60")
     }
 
+    func testAccountMetersSkipWindowsWithoutReportedPercent() {
+        let reset = OpenUsageISO8601.date(from: "2026-07-12T13:30:00.000Z")!
+        let usage = OpenCodeGoAccountUsage(
+            rolling: .init(status: "ok", percent: nil, resetsAt: nil),
+            weekly: .init(status: "ok", percent: 40, resetsAt: reset),
+            monthly: .init(status: "ok", percent: nil, resetsAt: nil)
+        )
+        let lines = OpenCodeUsageMapper.accountMeterLines(usage)
+
+        XCTAssertEqual(lines.map(\.label), ["Weekly"], "windows without a reported percent stay hidden")
+        guard case let .progress(_, weeklyUsed, weeklyLimit, weeklyFormat, weeklyReset, weeklyPeriod, _, weeklyDetail) = lines[0] else {
+            return XCTFail("expected a weekly progress line")
+        }
+        XCTAssertEqual(weeklyUsed, 40)
+        XCTAssertEqual(weeklyLimit, 100)
+        XCTAssertEqual(weeklyFormat, .percent)
+        XCTAssertEqual(weeklyReset, reset)
+        XCTAssertEqual(weeklyPeriod, 7 * 24 * 60 * 60 * 1000)
+        XCTAssertEqual(weeklyDetail, "$18.00 of $30")
+    }
+
     func testZeroSpendMetersReadZeroPercent() {
         let windows = OpenCodeGoWindows(
             sessionSpend: 0, sessionResetsAt: nil,

@@ -11,33 +11,70 @@ QuotaBar uses the existing Freebuff sign-in. Hosted history also needs the exist
 
 Desktop token counts come from local assistant-message metrics and separate mission-manager
 receipts. QuotaBar reads only the usage fields. It opens the project databases read-only using
-the in-process Rust SQLite reader. Verified unchanged projections reuse the existing accounting
-cache, and changed usage invalidates that cache.
+the in-process Rust SQLite reader. After a database write, a small fingerprint computed inside
+SQLite verifies whether the usage rows changed: unchanged rows reuse the derived turns without
+rereading the whole history, and changed usage is reread and rebuilds the totals. A local or
+hosted row whose stored usage JSON reaches the Swift fold and cannot be parsed is skipped and
+logged; SQLite filters malformed manager receipts before that step. The rest of the history still
+counts, and a present count that is not a valid number still fails the scan.
 
 Previously saved hosted receipts are used when they match the existing local Freebuff CLI
 login. QuotaBar checks that match locally. A missing login or incomplete receipt leaves the
 displayed usage a lower bound. Usage estimates apply public API prices to measured tokens;
 Freebuff's actual allowance and charges use Freebucks.
-The saved receipt file remains available to scheduled scans while the Mac is locked after the first login.
-When the app and CLI refresh together, each scan contributes its measured receipts to the same account's history.
 
-Opted-in hosted history shares the local history window of up to ten years and is subject
-to the receipt cache limits. Only new or changed chats are read, a few at a time, and a chat that
-can't be read doesn't hold back the others. Incomplete receipts are retried after five minutes at
+Opted-in hosted history shares the local history window of up to ten years. Saved receipts live
+in an app-owned SQLite store next to the older JSON cache file: the first launch after upgrading
+moves the JSON receipts into the store in one step and keeps the JSON file as a fallback if the
+store ever cannot be opened. Each finished chat is saved as soon as it is read, so a failure
+partway through a refresh never loses the runs already measured, and there is no fixed limit on
+how many runs can be kept. A run a newer refresh excludes or lets expire stays removed even if an
+older refresh finishes late. Saved receipts are read in bounded pages with a consistency check;
+if another refresh keeps saving through every retry, QuotaBar keeps the previous complete totals
+instead of mixing rows from different moments. Only new or changed chats are read, a few at a
+time, and a chat that can't be read doesn't hold back the others. Incomplete receipts are retried
+after five minutes at
 first, then less often as the run ages, down to once a week.
+
+One honest limit remains: a refresh still loads every saved receipt into memory to build the
+totals, so a very long history costs memory while it folds even though storage itself is
+unbounded within the ten-year window.
 
 Runs in a cloud box leave no files on your Mac. When hosted history is on, the routine quota check
 also notices an active session or new spend, and QuotaBar reads the new receipts at most every
 15 minutes. A run's tokens appear after Freebuff publishes its receipt. With history scans set to
 on-demand, QuotaBar waits for you to refresh.
 
+While a run is still in flight, a local TPS feeder can already have measured more of its output
+tokens than the hosted receipt reports. If that feeder writes its steps through
+`quotabar provider receive`, QuotaBar uses the larger count for that same run. The feeder must
+use `<hosted run id>[:<step id>]` as the `responseId`, where the hosted run id is the id the
+history API reports for the run; any other form never matches. Runs the hosted history does not
+know are never imported from that ledger. Steps are matched by run id: a step recorded under
+several subscriptions is counted once, and a run id seen under more than one provider is left
+alone, so another account's activity cannot raise this card's totals.
+
 On macOS, QuotaBar matches an active session to its chat title from the local project databases. If a
 database has no match, QuotaBar searches it again only after it changes.
 
 ## Windows
 
-The Windows Freebuff provider has its own plugin and settings. Active Sessions counts
-occupied sessions and shows their expirations in UTC. Unused Desktop purchases are excluded.
+QuotaBar for Windows and Linux shows measured tokens for Today, Yesterday, and Last 30 Days. It
+does not show Freebuff limits, hours, or sessions.
+
+You do not need to sign in. QuotaBar reads Freebuff Desktop's history on this PC from
+`~/.config/freebuff-desktop` and, on Windows, `%APPDATA%\freebuff-desktop`. Nothing is sent anywhere.
+
+If you are also signed in to the Freebuff CLI, a full refresh adds runs that happened in a cloud box.
+An expired CLI login is skipped, and the tokens from this PC stay visible.
+
+| Card says | What to do |
+|---|---|
+| No Freebuff usage on this PC yet | Use Freebuff Desktop, then refresh. |
+| Freebuff's history on this PC could not be read | Refresh again. If it stays, attach the QuotaBar log to an issue. |
+| Usage history is incomplete | Some runs have no final token count yet, so the totals may be low. |
+
+Tokens used only in the Freebuff CLI are not saved on the PC in a form QuotaBar can count.
 
 ## Headless Check
 

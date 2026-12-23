@@ -4,13 +4,13 @@ Star your most important metrics straight into the menu bar strip.
 
 ## Right-clicking the icon
 
-Right-click (or control-click) QuotaBar and choose **Menu Bar Metrics**. You can also open it from the top of **Customize** or from **Settings**. QuotaBar uses one status item for all providers and accounts.
+Right-click (or control-click) QuotaBar and choose **Menu Bar Metrics**, or open it from **Settings**. QuotaBar uses one status item for all providers and accounts.
 
 - Use **Show Usage in Menu Bar** to switch between the usage strip and the QuotaBar icon.
-- Use the switch next to **Freebuff**, **Codex**, or another provider or account to show or hide its metrics. Use **Stars** beside that switch to select the metrics. The row shows the current values or explains why they’re hidden.
+- **Show in Menu Bar** lists enabled providers and accounts. Toggle each switch to show or hide its metrics in the strip. Click a provider row to open it in **Customize**, where you choose and star its metrics.
 - **Hide All Codex Accounts** hides the entire Codex family. Switching it off restores each account’s saved visibility choice.
 
-These controls preserve dashboard layout and provider enablement. A provider or account that is off on the dashboard still has its menu bar preferences listed here.
+Turned-off providers stay hidden here until enabled in **Customize**. Your saved menu bar choices and stars are preserved while a provider is off.
 
 ## Usage History
 
@@ -26,15 +26,11 @@ the pointer leaves it, another breakdown takes its place, or the panel itself cl
 
 The **History** tab opens a read-only report built from the same local usage data the spend tiles show, so the two can never disagree:
 
-- The top card works like the dashboard’s spend card. Its title menu switches between **Tokens** and **Cost**, the ⓘ names the providers it covers, and the copy button copies a screenshot of it. It opens on **All Time**: every retained day, up to 10 years, dated by its earliest month ("Since Mar 2026"). **30 Days** and **90 Days** narrow it. A stacked chart shows daily usage by provider, or weekly totals across long histories. Point at a column to read its totals under the chart; click it to show that day’s or week’s provider breakdown, and click again to go back. Claude, Codex, and Grok fold up to ten years of local logs. Shorter scans add to the days QuotaBar has already recorded, even after the original logs roll off. Dollars imputed from token counts (subscription logs carry no per-message cost, so they are priced at public API rates) carry an **Est.** mark, and a total with unpriced usage shows its known subtotal as a lower bound (**≥**).
-- **Today / 7 Days** summaries show recorded tokens and cost when available.
+- The top card works like the dashboard’s spend card. Click its two figures to swap which leads, **Tokens** or **API Cost**. The ⓘ names the providers it covers, and the copy button copies a screenshot of it. It opens on **All Time**: every retained day, up to 10 years, dated by its earliest month ("Since Mar 2026"). **30 Days** and **90 Days** narrow it. A stacked chart shows daily usage by provider, or weekly totals across long histories. Point at a column to read its totals under the chart; click it to show that day’s or week’s provider breakdown, and click again to go back. Claude, Codex, and Grok fold up to ten years of local logs; sources with shorter scan or retention windows contribute only the history they preserve. Dollars imputed from token counts (subscription logs carry no per-message cost, so they are priced at public API rates) carry an **Est.** mark, and a total with unpriced usage shows its known subtotal as a lower bound (**≥**).
+- Several Claude or Codex accounts share one card. Click its name to see each account's total.
 - One section per enabled provider ranks **per-model rows** by lifetime token usage. QuotaBar keeps
   model detail as far back as the retained daily totals. Older model detail becomes available when
   the provider can scan its original logs again.
-
-When a saved dashboard metric uses an unreadable format, QuotaBar keeps the provider's readable history and refreshes its quota.
-The **All Time** summary and chart use the same retained date range through the current local day.
-When the computer changes time zones, maintenance preserves recently recorded dates from their original time zone.
 
 ## Token Speed
 
@@ -46,8 +42,8 @@ source measures.
 
 Star a supported metric from its right-click menu or with its star in Customize. The dashboard switch and menu bar star are independent.
 
-- On first launch the app ships with a default set of stars (Antigravity Session/Weekly, Claude Session/Weekly, Codex Session/Weekly, Cursor Models/Other Models, Freebuff Daily Hours, Copilot Credits, OpenRouter Credits, Z.ai Session/Weekly) so the strip shows numbers right away. Change them anytime; a provider's Reset restores its defaults, and Reset All restores the full set. Only providers that are turned on render in the strip; new installs start with Claude, Codex, Cursor, and Freebuff on, while other providers stay off until you enable them in Customize.
-- Add up to **2 stars per provider or account**. Updates and account setup fill available slots only once. Your saved stars and unstars take precedence.
+- On first launch the app ships with a default set of stars (Antigravity Session/Weekly, Claude Session/Weekly, Codex Session/Weekly, Cursor Models/Other Models, Freebuff Daily Hours, Copilot Credits, OpenRouter Credits, Z.ai Session/Weekly) so the strip shows numbers right away. Change them anytime; a provider's Reset restores its defaults, and Reset All restores the full set. Only providers that are turned on render in the strip; new installs start with Claude, Codex, Grok Build, and Freebuff on, while other providers stay off until you enable them in Customize.
+- Add up to **2 stars per provider or account**. Updates and account setup fill available slots only once. Your saved stars and unstars take precedence. If saved stars ever exceed the limit — for example after providers merge in an update — the first two in your Customize order are kept.
 - When a star isn't allowed, the star button stays clickable — clicking it shakes and shows the reason in a temporary pill over the bottom of Customize (for example, "Up to 2 stars per provider").
 
 ## Styles
@@ -56,7 +52,7 @@ Settings → Menu Bar Metrics → Icon Style:
 
 - **Text** — provider icon plus values. One starred metric renders as a single number; two from the same provider stack as two tight lines, read positionally (`87%` over `32%`) with no label words, so the strip stays as narrow as a percentage-only reading. Multiple Codex accounts share one Codex mark, followed by each account's pinned usage values in order. The mark is kept small so it identifies the provider without eating menu-bar width.
 - **Bars** — a compact glyph containing the first four starred metrics that have a limit (metrics without limits only appear in Text style).
-- In **Customize → Menu Bar**, **Show Starred Metrics** controls whether a provider’s stars appear in Text or Bars style. Codex has a switch for the selected account and **Hide All Codex Accounts** for the entire family. The family switch takes precedence and preserves each account’s stars and visibility choice. The first visible Codex account supplies the shared icon. Opening the panel refreshes every enabled provider.
+- In **Customize → Menu Bar**, **Show Starred Metrics** controls whether a provider’s stars appear in the menu bar; **Settings → Menu Bar Metrics → Icon Style** controls whether they render as Text or Bars. Codex accounts each have their own switch; **Hide All Codex Accounts** lives once in **Settings → Menu Bar Metrics**. The family switch takes precedence and preserves each account’s stars and visibility choice. The first visible Codex account supplies the shared icon. Opening the panel refreshes every enabled provider.
 
 ## Hiding usage while screen sharing
 
@@ -66,7 +62,7 @@ Detection rides the system's own "an app is capturing the screen" signal — the
 
 ## Snoozing low-usage or exhausted subscriptions
 
-Settings → Menu Bar Metrics → **Snooze Low Usage** (off by default) lets you temporarily hide menu bar icons for subscriptions that are out of usage or below a chosen threshold (0%, 5%, 10%, 15%, or 20% remaining). When a subscription’s quota resets or recovers, its menu bar icon and values automatically reappear. Open **Menu Bar → Snooze Options** in a provider’s Customize detail to choose whether it snoozes, or to snooze it by hand until its next reset.
+Settings → Menu Bar Metrics → **Snooze Low Usage** (off by default) lets you temporarily hide menu bar icons for subscriptions that are out of usage or at or below a chosen threshold (0%, 5%, 10%, 15%, or 20% remaining). When a subscription’s quota resets or recovers, its menu bar icon and values automatically reappear. Open **Menu Bar → Snooze Options** in a provider’s Customize detail to choose whether it snoozes, or to snooze it by hand until its next reset.
 
 ## What the strip shows
 

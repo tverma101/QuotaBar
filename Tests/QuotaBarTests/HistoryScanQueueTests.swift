@@ -4,6 +4,15 @@ import XCTest
 final class HistoryScanQueueTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
+    func testRetryUnknownIDNamesTheMissingRequest() throws {
+        try withQueue { queue, _ in
+            XCTAssertThrowsError(try queue.retry(id: UUID())) { error in
+                XCTAssertTrue(error.localizedDescription.contains("No scan request with that ID."))
+                XCTAssertTrue(error.localizedDescription.contains("quotabar scan status"))
+            }
+        }
+    }
+
     func testExplicitScansCanDrainBackToBackWithoutBackgroundPacing() throws {
         try withQueue { queue, _ in
             for id in ["devin", "codex"] {
@@ -51,7 +60,9 @@ final class HistoryScanQueueTests: XCTestCase {
 
     @MainActor
     func testRouterBackfillPublishesOlderUsageIntoAllTimeReport() async throws {
-        let defaults = TestUserDefaults()
+        let name = "QuotaBarTests.RouterArchiveBackfill.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
         let day = Calendar.current.date(byAdding: .day, value: -60, to: now)!
         let date = DailyUsageAccumulator.dayKey(from: day)
         let codex = CodexProvider()
@@ -155,6 +166,80 @@ final class HistoryScanQueueTests: XCTestCase {
         }
     }
 
+    func testSuccessfulScanDuringBackoffDropsOnlySucceededProvidersFromOlderJob() throws {
+        try withQueue { queue, directory in
+            let older = try queue.enqueue(providerID: nil, now: now)
+            let providers: Set<String> = ["codex", "claude"]
+            let first = try XCTUnwrap(queue.claim(availableIDs: providers, now: now))
+            try queue.finish(first, successfulIDs: [], now: now)
+
+            // Enqueued during the older job's backoff, this scan runs immediately and succeeds
+            // for one of the providers the older job still owes.
+            let retryRequest = try queue.enqueue(providerID: "codex", now: now.addingTimeInterval(60))
+            XCTAssertNotEqual(retryRequest.id, older.id)
+            let retry = try XCTUnwrap(queue.claim(availableIDs: providers, now: now.addingTimeInterval(60)))
+            XCTAssertEqual(retry.id, retryRequest.id)
+            XCTAssertEqual(retry.providerIDs, ["codex"])
+            try queue.finish(retry, successfulIDs: ["codex"], now: now.addingTimeInterval(60))
+
+            // The durable remainder keeps only the uncovered provider, on its original failure
+            // count, deadline, and priority.
+            let reopened = HistoryScanQueue(directory: directory)
+            let remaining = try XCTUnwrap(reopened.status().jobs.first)
+            XCTAssertEqual(remaining.id, older.id)
+            XCTAssertEqual(try XCTUnwrap(remaining.remainingIDs), ["claude"])
+            XCTAssertEqual(remaining.failures, 1)
+            XCTAssertEqual(remaining.nextAttemptAt, now.addingTimeInterval(900))
+            XCTAssertEqual(remaining.requestedAt, now)
+            XCTAssertNil(try reopened.claim(availableIDs: providers, now: now.addingTimeInterval(899)))
+
+            // When the older job becomes due it retries only the uncovered provider, not the
+            // provider the backoff-period scan already completed.
+            let resumed = try XCTUnwrap(reopened.claim(availableIDs: providers, now: now.addingTimeInterval(900)))
+            XCTAssertEqual(resumed.providerIDs, ["claude"])
+            try reopened.finish(resumed, successfulIDs: ["claude"], now: now.addingTimeInterval(900))
+            XCTAssertTrue(try reopened.status().jobs.isEmpty)
+
+            // A request queued while a scan is in flight is newer work, not a retry remainder,
+            // so the in-flight scan's success must not satisfy it.
+            let running = try reopened.enqueue(providerID: "devin", now: now.addingTimeInterval(1_000))
+            let runningClaim = try XCTUnwrap(reopened.claim(availableIDs: ["devin"], now: now.addingTimeInterval(1_000)))
+            XCTAssertEqual(runningClaim.id, running.id)
+            let queuedDuringRun = try reopened.enqueue(providerID: "devin", now: now.addingTimeInterval(1_010))
+            XCTAssertNotEqual(queuedDuringRun.id, running.id)
+            try reopened.finish(runningClaim, successfulIDs: ["devin"], now: now.addingTimeInterval(1_020))
+            XCTAssertEqual(try reopened.status().jobs.map(\.id), [queuedDuringRun.id])
+            let queuedClaim = try XCTUnwrap(reopened.claim(availableIDs: ["devin"], now: now.addingTimeInterval(1_020)))
+            XCTAssertEqual(queuedClaim.id, queuedDuringRun.id)
+            try reopened.finish(queuedClaim, successfulIDs: ["devin"], now: now.addingTimeInterval(1_020))
+            XCTAssertTrue(try reopened.status().jobs.isEmpty)
+        }
+    }
+
+    func testRepeatedFinishIsNoOpOnceTheJobIsRemoved() throws {
+        try withQueue { queue, _ in
+            _ = try queue.enqueue(providerID: nil, now: now)
+            let providers: Set<String> = ["codex", "claude"]
+            let first = try XCTUnwrap(queue.claim(availableIDs: providers, now: now))
+            try queue.finish(first, successfulIDs: ["codex"], now: now)
+            // The scheduler retries a failed finish with the same claim. A repeat must
+            // neither count the failure twice nor disturb the remaining work.
+            try queue.finish(first, successfulIDs: ["codex"], now: now)
+            let remaining = try XCTUnwrap(queue.status().jobs.first)
+            XCTAssertEqual(remaining.remainingIDs, ["claude"])
+            XCTAssertEqual(remaining.failures, 1)
+
+            let resumed = try XCTUnwrap(queue.claim(availableIDs: providers, now: now.addingTimeInterval(900)))
+            try queue.finish(resumed, successfulIDs: ["claude"], now: now.addingTimeInterval(900))
+            XCTAssertTrue(try queue.status().jobs.isEmpty)
+            // The job file is gone now. Repeating the finish — as the scheduler's retry
+            // loop does after any failure past the removal — must be a no-op, not a
+            // file-not-found throw that retries forever and blocks every later claim.
+            XCTAssertNoThrow(try queue.finish(resumed, successfulIDs: ["claude"], now: now.addingTimeInterval(900)))
+            XCTAssertTrue(try queue.status().jobs.isEmpty)
+        }
+    }
+
     func testUnreadableAndFutureVersionFilesStayIntactAndDoNotBlockValidJobs() throws {
         try withQueue { queue, directory in
             let valid = try queue.enqueue(providerID: "codex", now: now)
@@ -179,7 +264,9 @@ final class HistoryScanQueueTests: XCTestCase {
 
     @MainActor
     func testQueuedHermesHistoryRunsInAccountingScopeAndCompletesFromItsPublishedOutcome() async throws {
-        let defaults = TestUserDefaults()
+        let name = "QuotaBarTests.QueuedHermes.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
         let provider = HermesProvider()
         let snapshot = ProviderSnapshot(
             providerID: provider.provider.id, displayName: provider.provider.displayName,

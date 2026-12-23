@@ -33,6 +33,7 @@ use self::client::{CloudCodeBatch, CloudCodeOutcome, TokenRefresh};
 use self::discovery::{Discovered, Options};
 #[cfg(feature = "google-private-access")]
 use self::mapper::QuotaSummary;
+pub use self::scanner::projection::{read_projection, ProjectionError};
 use self::scanner::{AntigravityScanResult, AntigravityScanner};
 use super::{cancelled_snapshot, ProviderRuntime};
 use crate::accounting::{
@@ -624,6 +625,7 @@ impl AntigravityProvider {
         let AntigravityScanResult {
             scan,
             has_read_failures,
+            ..
         } = self.scanner.scan(days, ctx.now, pricing, &ctx.cancel);
         if ctx.is_cancelled() {
             return None;

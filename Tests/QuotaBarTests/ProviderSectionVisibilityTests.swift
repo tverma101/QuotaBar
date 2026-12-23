@@ -6,7 +6,7 @@ import XCTest
 @MainActor
 final class ProviderSectionVisibilityTests: XCTestCase {
     func testShortDashboardViewportReadsOnlyNearbyProviderSnapshots() throws {
-        let defaults = TestUserDefaults()
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "QuotaBarTests.LazyDashboard.\(UUID())"))
         let providers = (0..<100).map {
             Provider(id: "fixture-\($0)", displayName: "Provider \($0)", icon: .providerMark("codex"))
         }
@@ -142,7 +142,10 @@ final class ProviderSectionVisibilityTests: XCTestCase {
             snapshots: [activePlan, noPlan, unknownLimits]
         )
         let registry = WidgetRegistry.from([runtime])
-        let defaults = TestUserDefaults()
+        let suiteName = "QuotaBarTests.ZAINoPlanVisibility.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
         let dataStore = WidgetDataStore(
             registry: registry,
             providers: [runtime],
@@ -239,5 +242,16 @@ final class ProviderSectionVisibilityTests: XCTestCase {
             errorCategory: .notAvailable,
             explicitlyEnabled: false
         ))
+    }
+
+    func testABlockedSignInKeepsAnEmptyCardVisible() {
+        func renders(_ hasRecoveryAction: Bool) -> Bool {
+            ProviderSectionVisibility.shouldRender(
+                hasVisibleMetric: false, hasPlan: false, isRefreshing: false, hasStaleness: false,
+                hasRecoveryAction: hasRecoveryAction
+            )
+        }
+        XCTAssertTrue(renders(true))
+        XCTAssertFalse(renders(false))
     }
 }

@@ -8,6 +8,7 @@ enum ProviderCatalog {
         defaults: UserDefaults = .standard,
         openUsageEnvironment: EnvironmentReading = QuotaBarEnvironmentReader(),
         customProviderQuotas: CustomProviderQuotas = CustomProviderQuotas(),
+        providerCards: ProviderCardStore = ProviderCardStore(),
         claudeCards: [ClaudeAccountCard] = [],
         codexCards: [CodexAccountCard] = [],
         claudeIdentityKeys: [String: String] = [:],
@@ -340,11 +341,13 @@ enum ProviderCatalog {
         providers += [
             CursorProvider(),
             RustAntigravityProvider(),
+            CapyProvider(),
             CopilotProvider(),
             DevinProvider(),
             FactoryProvider(auth: FactoryAuthStore(environment: openUsageEnvironment)),
             FreebuffProvider(authStore: FreebuffAuthStore(environment: openUsageEnvironment),
                              customQuotaTransport: FreebuffCustomQuotaTransport(store: customProviderQuotas),
+                             receiptLedger: FreebuffReceiptLedger(),
                              defaults: defaults),
             GrokProvider(),
             HermesProvider(),
@@ -353,7 +356,47 @@ enum ProviderCatalog {
             OpenRouterProvider(),
             ZAIProvider()
         ]
+        appendCards(from: providerCards, to: &providers)
+        #if QUOTABAR_LOCAL_PROVIDERS
+        return providers.map { provider in
+            guard let replacement = LocalProviderOverrides.override(provider) else { return provider }
+            guard replacement.provider.id == provider.provider.id else {
+                AppLog.error(.lifecycle, "Local provider override changed the registered ID for \(provider.provider.id)")
+                return provider
+            }
+            return replacement
+        }
+        #else
         return providers
+        #endif
+    }
+
+    /// Slot each JSON-described card into the alphabetical tail that follows Claude, Codex, and Cursor.
+    private static func appendCards(from store: ProviderCardStore, to providers: inout [ProviderRuntime]) {
+        for recipe in store.recipes() {
+            // Reserved IDs already refuse this; an update that ships the same provider wins over the card.
+            guard !providers.contains(where: { $0.provider.id == recipe.id }) else {
+                AppLog.error(.config, "skipping provider card \(recipe.id): a built-in provider has that ID")
+                continue
+            }
+            let tail = providers.lastIndex { ["claude", "codex", "cursor"].contains(ProviderAccountID.family(of: $0.provider.id)) }
+            let index = providers.indices.dropFirst((tail ?? -1) + 1).first {
+                providers[$0].provider.displayName.localizedCaseInsensitiveCompare(recipe.name) == .orderedDescending
+            }
+            providers.insert(
+                ProviderCardRuntime(recipe: recipe, keys: store.keyStore(for: recipe)),
+                at: index ?? providers.endIndex
+            )
+        }
+    }
+
+    nonisolated static func antigravityCacheIdentityKey() -> String {
+        #if QUOTABAR_LOCAL_PROVIDERS
+        if let identity = LocalProviderOverrides.cacheIdentityKey(for: "antigravity") {
+            return identity
+        }
+        #endif
+        return AntigravityAuthStore().cacheIdentityKeyForLaunch()
     }
 
     static func enabledGatewaySources(

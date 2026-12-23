@@ -41,7 +41,7 @@ struct PopoverTopBar: View {
                     }
                     Button("Cancel", role: .cancel) {}
                 } message: {
-                    Text("Turns on Claude, Codex, Cursor, Freebuff, and registered Codex accounts, turns other providers off, and resets every provider's metrics and order. Are you sure?")
+                    Text("Turns on Claude, Codex, Grok Build, Freebuff, and registered Codex accounts. Turns off other providers and restores default metrics, order, and menu bar stars.")
                 }
             }
         case .settings:
@@ -215,7 +215,7 @@ private struct ProviderMetricResetButton: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Restore the default dashboard metrics, order, and menu bar stars for this selection.")
+            Text("Restore this provider's default metrics, order, menu bar stars, and Always Visible or On Demand placement.")
         }
     }
 }

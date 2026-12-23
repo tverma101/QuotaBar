@@ -266,48 +266,37 @@ final class StaleWhileRevalidateTests: XCTestCase {
         XCTAssertEqual(cache.loadSnapshots(providerIDs: [provider.id])[provider.id]?.plan, "Last good")
     }
 
-    func testCompletedEmptyScanKeepsRecordedHistoryAcrossRelaunch() async throws {
+    func testCompletedEmptyHistoryStillClearsLastGoodHistory() async throws {
         let provider = Self.testProvider
-        let quota = Self.descriptor(provider, id: "test.alpha", metric: "Alpha")
-        let trend = WidgetDescriptor.usageTrend(provider: provider).exportingHistory(
-            scope: .machineLocal, estimatedCost: true, sourceNote: "From test logs"
-        )
-        let descriptors = [quota, trend] + WidgetDescriptor.spendTiles(provider: provider)
+        let descriptor = Self.descriptor(provider, id: "test.alpha", metric: "Alpha")
         let defaults = makeUserDefaults("completed-empty-history")
-        let now = Date()
-        let history = ProviderUsageHistory(series: DailyUsageSeries(daily: [
-            DailyUsageEntry(date: DailyUsageAccumulator.dayKey(from: now), totalTokens: 400, costUSD: 4)
-        ]))
         let runtime = MutableProviderRuntime(
             provider: provider,
-            descriptors: descriptors,
+            descriptors: [descriptor],
             snapshot: snapshot(
-                used: 40, plan: "With history", refreshedAt: now, usageHistory: history
+                used: 40, plan: "With history",
+                usageHistory: ProviderUsageHistory(series: DailyUsageSeries(daily: [
+                    DailyUsageEntry(date: "2026-07-17", totalTokens: 400, costUSD: 4)
+                ]))
             )
         )
         let store = WidgetDataStore(
-            registry: WidgetRegistry(providers: [provider], descriptors: descriptors),
+            registry: WidgetRegistry(providers: [provider], descriptors: [descriptor]),
             providers: [runtime],
             cache: ProviderSnapshotCache(userDefaults: defaults, storageKey: "snapshots"),
-            defaults: defaults,
-            now: { now }
+            defaults: defaults
         )
         _ = await store.refresh(providerID: provider.id, force: true)
 
         runtime.snapshot = snapshot(
-            used: 50, plan: "Completed empty scan", refreshedAt: now,
+            used: 50, plan: "Completed empty scan",
             usageHistory: ProviderUsageHistory(series: DailyUsageSeries(daily: []))
         )
         _ = await store.refresh(providerID: provider.id, force: true)
 
         let refreshed = try XCTUnwrap(store.localSnapshots[provider.id])
         XCTAssertEqual(refreshed.plan, "Completed empty scan")
-        XCTAssertEqual(refreshed.usageHistory, history)
-        XCTAssertEqual(store.data(for: quota).used, 50)
-        XCTAssertNotNil(refreshed.line(label: "Today"))
-        XCTAssertNotNil(refreshed.historyWarning)
-        let reopened = ProviderSnapshotCache(userDefaults: defaults, storageKey: "snapshots")
-        XCTAssertEqual(reopened.loadSnapshots(providerIDs: [provider.id])[provider.id]?.usageHistory, history)
+        XCTAssertEqual(refreshed.usageHistory?.series.daily, [])
     }
 
     // MARK: - Fixtures
@@ -364,7 +353,10 @@ final class StaleWhileRevalidateTests: XCTestCase {
     }
 
     private func makeUserDefaults(_ name: String) -> UserDefaults {
-        TestUserDefaults(name)
+        let suiteName = "OpenUsageTests.StaleWhileRevalidate.\(name).\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        return defaults
     }
 }
 

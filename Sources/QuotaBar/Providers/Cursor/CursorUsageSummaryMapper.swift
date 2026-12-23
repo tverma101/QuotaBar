@@ -78,12 +78,12 @@ enum CursorUsageSummaryMapper {
         else {
             return false
         }
-        let used = max(
-            0,
-            ProviderParse.number(requests["numRequests"])
-                ?? ProviderParse.number(requests["numRequestsTotal"])
-                ?? 0
-        )
+        // A limit alone proves nothing about requests made: omit the row when unknown.
+        guard let usedRaw = ProviderParse.number(requests["numRequests"])
+                ?? ProviderParse.number(requests["numRequestsTotal"]) else {
+            return false
+        }
+        let used = max(0, usedRaw)
         for label in ["Total usage", "Requests"] {
             lines.append(.progress(
                 label: label,
@@ -207,7 +207,11 @@ enum CursorUsageSummaryMapper {
             return nil
         }
         let reportedUsed = ProviderParse.number(bucket["used"])
-        let inferredUsed = max(0, limit - (ProviderParse.number(bucket["remaining"]) ?? limit))
+        let remaining = ProviderParse.number(bucket["remaining"])
+        // A limit alone proves nothing about spend: require a reported used value
+        // (an explicit 0 counts) or a remaining value to imply one.
+        guard reportedUsed != nil || remaining != nil else { return nil }
+        let inferredUsed = max(0, limit - (remaining ?? limit))
         let used = reportedUsed.flatMap { $0 > 0 ? $0 : nil } ?? inferredUsed
         return (max(0, used), limit)
     }

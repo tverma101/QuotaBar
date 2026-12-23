@@ -46,7 +46,44 @@
     "settingsTabTray": "托盘",
     "settingsTabLook": "外观",
     "settingsTabProviders": "提供商",
-    "settingsTabAdvanced": "高级"
+    "settingsTabAdvanced": "高级",
+    "settingsPages": {
+      "general": {
+        "title": "通用",
+        "subtitle": "启动、更新和快捷键"
+      },
+      "appearance": {
+        "title": "外观",
+        "subtitle": "主题、密度和动效"
+      },
+      "tray": {
+        "title": "系统托盘",
+        "subtitle": "图标样式和显示内容"
+      },
+      "usage": {
+        "title": "用量与支出",
+        "subtitle": "用量条、刷新和货币"
+      },
+      "notifications": {
+        "title": "通知",
+        "subtitle": "配额提醒和声音"
+      },
+      "accounts": {
+        "title": "账户",
+        "subtitle": "登录、重命名和移除"
+      },
+      "privacy": {
+        "title": "隐私与历史记录",
+        "subtitle": "可见性和已保存的用量"
+      },
+      "tools": {
+        "title": "工具与支持",
+        "subtitle": "本地 API、日志和重置"
+      },
+      "history": {
+        "title": "已保存的历史记录"
+      }
+    }
   },
   "footer": {
     "downloadingUpdate": "正在下载更新 {{progress}}%",
@@ -126,7 +163,7 @@
     },
     "trayIcon": {
       "title": "托盘 / 菜单栏图标",
-      "descriptionModern": "在下方选择图标样式。托盘指标使用各提供商的主要使用量行（与 Classic 相同）。如需配置，请在提供商下设置各提供商的托盘行。",
+      "configureReadout": "配置托盘用量显示",
       "descriptionClassic": "显示在时钟旁（Linux/Windows）或菜单栏中（macOS）。新安装默认为 Plugin（提供商徽标 + 使用量）。启用 Cursor 并选择 Plugin、Logo fill、Logo grid 或 Pie 时，可选择哪个 Cursor 指标驱动托盘读数（Credits 在托盘中以美元显示）。",
       "aria": "菜单栏图标样式"
     },
@@ -230,6 +267,20 @@
         "365": "1 年",
         "0": "永久"
       }
+    },
+    "rows": {
+      "showUsageAs": "用量显示方式",
+      "refreshEvery": "刷新间隔",
+      "resetTimes": "重置时间",
+      "countdown": "倒计时",
+      "exactTime": "具体时间",
+      "theme": "主题",
+      "layout": "布局",
+      "density": "密度",
+      "currency": "货币",
+      "resetAll": "重置所有设置…",
+      "reduceAnimations": "减少动画",
+      "interfaceScale": "界面缩放"
     }
   }
 }

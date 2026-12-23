@@ -29,17 +29,7 @@ final class ProviderSnapshotCacheMetrics: @unchecked Sendable {
 }
 
 struct ProviderSnapshotCache {
-    private struct HistoryGrouping: Codable, Equatable {
-        let calendar: Calendar.Identifier
-        let timeZone: String
-        let sourceIDs: [String]
-    }
-
-    private struct CursorAccountHistory: Codable {
-        var usage: ProviderUsageHistory
-        let refreshedAt: Date
-        let grouping: HistoryGrouping?
-    }
+    private static let processStoreLock = NSLock()
 
     private struct Payload: Decodable {
         var snapshots: [String: ProviderSnapshot]
@@ -57,8 +47,10 @@ struct ProviderSnapshotCache {
         /// can overlap without fencing the other domain's still-running result.
         var storedQuotaOrders: [String: UInt64]
         var storedHistoryOrders: [String: UInt64]
-        var historyGroupings: [String: HistoryGrouping]
-        var cursorHistoryByIdentity: [String: CursorAccountHistory]
+        /// How each stored history was split into days and cards. Missing for older payloads.
+        var historyGroupings: [String: UsageHistoryGrouping]
+        /// Account identity key → usage saved for Grok Build accounts other than the active one.
+        var grokBuildHistories: [String: GrokBuildAccountHistory]
         /// Written `true` by native-source builds. A blob recorded before the native switch (or by
         /// a build without the marker) still holds T3/agy-sourced Antigravity rows, so decoding it
         /// drops that provider's snapshot and stamp rather than rendering foreign-source data.
@@ -70,8 +62,8 @@ struct ProviderSnapshotCache {
             let storedRefreshOrders: [String: UInt64]
             let storedQuotaOrders: [String: UInt64]
             let storedHistoryOrders: [String: UInt64]
-            let historyGroupings: [String: HistoryGrouping]
-            let cursorHistoryByIdentity: [String: CursorAccountHistory]?
+            let historyGroupings: [String: UsageHistoryGrouping]
+            let grokBuildHistories: [String: GrokBuildAccountHistory]
             let antigravityUsesNativeSources: Bool
         }
 
@@ -83,7 +75,7 @@ struct ProviderSnapshotCache {
                 storedQuotaOrders: storedQuotaOrders,
                 storedHistoryOrders: storedHistoryOrders,
                 historyGroupings: historyGroupings,
-                cursorHistoryByIdentity: cursorHistoryByIdentity.isEmpty ? nil : cursorHistoryByIdentity,
+                grokBuildHistories: grokBuildHistories,
                 antigravityUsesNativeSources: antigravityUsesNativeSources
             )
         }
@@ -96,7 +88,7 @@ struct ProviderSnapshotCache {
             case storedQuotaOrders
             case storedHistoryOrders
             case historyGroupings
-            case cursorHistoryByIdentity
+            case grokBuildHistories
             case antigravityUsesNativeSources
         }
 
@@ -107,8 +99,8 @@ struct ProviderSnapshotCache {
             storedRefreshOrders: [String: UInt64] = [:],
             storedQuotaOrders: [String: UInt64] = [:],
             storedHistoryOrders: [String: UInt64] = [:],
-            historyGroupings: [String: HistoryGrouping] = [:],
-            cursorHistoryByIdentity: [String: CursorAccountHistory] = [:]
+            historyGroupings: [String: UsageHistoryGrouping] = [:],
+            grokBuildHistories: [String: GrokBuildAccountHistory] = [:]
         ) {
             self.snapshots = snapshots
             self.producedByIdentityKeys = producedByIdentityKeys
@@ -117,7 +109,7 @@ struct ProviderSnapshotCache {
             self.storedQuotaOrders = storedQuotaOrders
             self.storedHistoryOrders = storedHistoryOrders
             self.historyGroupings = historyGroupings
-            self.cursorHistoryByIdentity = cursorHistoryByIdentity
+            self.grokBuildHistories = grokBuildHistories
         }
 
         init(from decoder: Decoder) throws {
@@ -143,9 +135,13 @@ struct ProviderSnapshotCache {
                 [String: UInt64].self,
                 forKey: .storedHistoryOrders
             ) ?? [:]
-            historyGroupings = try values.decodeIfPresent([String: HistoryGrouping].self, forKey: .historyGroupings) ?? [:]
-            cursorHistoryByIdentity = try values.decodeIfPresent(
-                [String: CursorAccountHistory].self, forKey: .cursorHistoryByIdentity
+            historyGroupings = try values.decodeIfPresent(
+                [String: UsageHistoryGrouping].self,
+                forKey: .historyGroupings
+            ) ?? [:]
+            grokBuildHistories = try values.decodeIfPresent(
+                [String: GrokBuildAccountHistory].self,
+                forKey: .grokBuildHistories
             ) ?? [:]
             // Pre-native-source payloads carried T3/agy-derived Antigravity rows; drop that provider's
             // snapshot and identity stamp before any read or merge sees them. Other providers are
@@ -153,19 +149,17 @@ struct ProviderSnapshotCache {
             if try values.decodeIfPresent(Bool.self, forKey: .antigravityUsesNativeSources) != true {
                 snapshots.removeValue(forKey: "antigravity")
                 producedByIdentityKeys.removeValue(forKey: "antigravity")
-                historyGroupings.removeValue(forKey: "antigravity")
             }
         }
 
-        mutating func retainCursorHistory() {
-            guard let key = producedByIdentityKeys["cursor"],
-                  !key.hasPrefix(CursorAuthStore.unresolvedCacheIdentityPrefix),
-                  let snapshot = snapshots["cursor"], let usage = snapshot.usageHistory,
-                  !usage.series.daily.isEmpty else { return }
-            cursorHistoryByIdentity[key] = CursorAccountHistory(
-                usage: usage, refreshedAt: snapshot.historyRefreshedAt ?? snapshot.refreshedAt,
-                grouping: historyGroupings["cursor"]
-            )
+        /// Set the active Grok Build account's usage aside before another account replaces it.
+        mutating func setAsideGrokBuildHistory() {
+            let id = GrokBuildAccountHistory.providerID
+            guard let identityKey = producedByIdentityKeys[id],
+                  let saved = GrokBuildAccountHistory(
+                    snapshot: snapshots[id], identityKey: identityKey, grouping: historyGroupings[id]
+                  ) else { return }
+            grokBuildHistories[identityKey] = saved
         }
     }
 
@@ -183,7 +177,21 @@ struct ProviderSnapshotCache {
     /// encodes) per pass on the MainActor. The mirror is rebuilt only when the blob's bytes change,
     /// i.e. when another process wrote. Lock-backed so the value-type cache memoizes across calls
     /// and stays safe to share.
-    private let memo = OSAllocatedUnfairLock<(bytes: Data?, payload: Payload)?>(initialState: nil)
+    private let memo = OSAllocatedUnfairLock<Payload?>(initialState: nil)
+
+    /// The raw persisted bytes the mirror in `memo` was built from, or the bytes last written.
+    ///
+    /// The memo made this cache fast but made it *self-contained*, and the blob is shared: the app and
+    /// `quotabar-cli` are separate processes writing the same `UserDefaults` domain. `store` merged into
+    /// the memo, so a write rewrote the whole blob from a snapshot of state frozen at first read — and
+    /// silently destroyed every entry another process had added since. Reproduced: the CLI wrote
+    /// `claude = 95%`, the app's next pass stored `cursor` only, and the blob came back with `claude =
+    /// 80%`. The lost value carried a *recent* `refreshedAt`, so it was then served as TTL-fresh.
+    ///
+    /// Comparing raw bytes is the cheap half of the fix: reading the blob and memcmp-ing it costs a
+    /// buffer copy, not a full JSON decode of every provider's snapshot. A full re-decode on every
+    /// `store` — the obvious correct alternative — is the O(N) cost `memo` exists to avoid.
+    private let persistedBytes = OSAllocatedUnfairLock<Data?>(initialState: nil)
 
     /// Provider IDs whose snapshot was written by `store` *during this cache instance's lifetime* (i.e.
     /// this running session). The freshness gate (`snapshot(providerID:)`) trusts a snapshot only when
@@ -192,7 +200,8 @@ struct ProviderSnapshotCache {
     /// same reason as `memo`: the value-type cache shares it across copies and stays safe. See #697.
     private let sessionWrites = OSAllocatedUnfairLock<Set<String>>(initialState: [])
 
-    private let storage: ProviderCacheStorage
+    private let userDefaults: UserDefaults
+    private let storageKey: String
     /// The process-shared refresh-order allocator. It lives in its own small key so that allocating
     /// an order never rewrites the snapshot blob.
     private let orderAllocator: RefreshOrderAllocator
@@ -233,17 +242,17 @@ struct ProviderSnapshotCache {
         // of painting them under the new account's card. Refetch on upgrade so every retained entry
         // carries a stamp from its first write.
         storageKey: String = "openusage.providerSnapshots.v9",
-        storageFile: URL? = nil,
         ttl: TimeInterval = RefreshSetting.interval,
         allowsPersistedFreshness: Bool = false,
         now: @escaping () -> Date = Date.init,
         metrics: ProviderSnapshotCacheMetrics? = nil
     ) {
-        self.storage = ProviderCacheStorage(defaults: userDefaults, key: storageKey, file: storageFile)
-        self.orderAllocator = RefreshOrderAllocator(storage: ProviderCacheStorage(
-            defaults: userDefaults, key: "\(storageKey).issuedRefreshOrders",
-            file: storageFile?.deletingPathExtension().appendingPathExtension("orders.json")
-        ))
+        self.userDefaults = userDefaults
+        self.storageKey = storageKey
+        self.orderAllocator = RefreshOrderAllocator(
+            defaults: userDefaults,
+            key: "\(storageKey).issuedRefreshOrders"
+        )
         self.metrics = metrics
         self.ttl = ttl
         self.allowsPersistedFreshness = allowsPersistedFreshness
@@ -268,30 +277,13 @@ struct ProviderSnapshotCache {
         return loaded
     }
 
-    /// History and account stamps come from the same file generation at launch.
-    func loadForLaunch(
-        registeredIDs: Set<String>,
-        accountRecords: [ProviderAccountRecord],
-        liveIdentityKeys: [String: String]
-    ) -> (snapshots: [String: ProviderSnapshot], mismatchedIDs: Set<String>, retained: [RetainedProviderHistory]) {
-        let payload = loadPayload()
-        let snapshots = payload.snapshots.filter { registeredIDs.contains($0.key) }
-        let mismatchedIDs = Set(snapshots.keys.filter {
-            hasStaleAccountStamp(in: payload, providerID: $0, currentIdentityKey: liveIdentityKeys[$0])
-        })
-        let retained = retainedHistories(
-            in: payload, registeredIDs: registeredIDs, accountRecords: accountRecords, liveIdentityKeys: liveIdentityKeys
-        )
-        return (snapshots, mismatchedIDs, retained)
-    }
-
     /// Account data must match its permanent record. Skip identities already represented by a live card.
-    private func retainedHistories(
-        in payload: Payload,
+    func retainedHistories(
         registeredIDs: Set<String>,
         accountRecords: [ProviderAccountRecord],
         liveIdentityKeys: [String: String]
     ) -> [RetainedProviderHistory] {
+        let payload = loadPayload()
         let retiredIDs = payload.snapshots.keys.filter { !registeredIDs.contains($0) }
         guard !retiredIDs.isEmpty else { return [] }
         let records = Dictionary(accountRecords.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -315,39 +307,28 @@ struct ProviderSnapshotCache {
 
     /// Trim persisted usage history without treating the old provider values as freshly fetched.
     /// Startup uses one bulk rewrite so detail older than the lifetime window does not remain in the shared
-    /// snapshot file or get re-decoded on every later launch.
-    func compactHistories(through date: Date, calendar: Calendar = .current) {
-        let lifetimeDayKeys = UsageHistoryWindow.lifetimeDayKeys(through: date, calendar: calendar)
-        withPersistentStoreLock { current in
-            var payload = current
-            var windowsByZone = [calendar.timeZone.identifier: lifetimeDayKeys]
+    /// UserDefaults blob or get re-decoded on every later launch.
+    func compactHistories(lifetimeDayKeys: Set<String>) {
+        withPersistentStoreLock {
+            // The app and CLI share one UserDefaults blob. Re-read it while holding the process lock
+            // so compaction cannot erase a provider another process stored after our last read.
+            var payload = loadPayload()
             var changed = false
-            func applicableDays(for zone: String?) -> Set<String> {
-                if let zone, windowsByZone[zone] == nil, let sourceZone = TimeZone(identifier: zone) {
-                    var sourceCalendar = calendar
-                    sourceCalendar.timeZone = sourceZone
-                    windowsByZone[zone] = lifetimeDayKeys.union(
-                        UsageHistoryWindow.lifetimeDayKeys(through: date, calendar: sourceCalendar)
-                    )
-                }
-                return zone.flatMap { windowsByZone[$0] } ?? lifetimeDayKeys
-            }
             for providerID in Array(payload.snapshots.keys) {
                 guard var snapshot = payload.snapshots[providerID],
                       let history = snapshot.usageHistory
                 else { continue }
-                let keys = applicableDays(for: payload.historyGroupings[providerID]?.timeZone)
-                let compacted = history.retainingHistory(lifetimeDayKeys: keys)
+                let compacted = history.retainingHistory(lifetimeDayKeys: lifetimeDayKeys)
                 guard compacted != history else { continue }
                 snapshot.usageHistory = compacted
                 payload.snapshots[providerID] = snapshot
                 changed = true
             }
-            for (identity, var saved) in current.cursorHistoryByIdentity {
-                let usage = saved.usage.retainingHistory(lifetimeDayKeys: applicableDays(for: saved.grouping?.timeZone))
-                guard usage != saved.usage else { continue }
-                saved.usage = usage
-                payload.cursorHistoryByIdentity[identity] = usage.series.daily.isEmpty ? nil : saved
+            for (identityKey, var saved) in payload.grokBuildHistories {
+                let compacted = saved.usage.retainingHistory(lifetimeDayKeys: lifetimeDayKeys)
+                guard compacted != saved.usage else { continue }
+                saved.usage = compacted
+                payload.grokBuildHistories[identityKey] = compacted.series.daily.isEmpty ? nil : saved
                 changed = true
             }
             if changed {
@@ -371,13 +352,14 @@ struct ProviderSnapshotCache {
     func beginRefreshOrders(providerIDs: [String]) -> [String: UInt64] {
         guard !providerIDs.isEmpty else { return [:] }
         var orders: [String: UInt64] = [:]
-        let locked = withPersistentStoreLock { payload in
+        let locked = withPersistentStoreLock {
+            let payload = loadPayload()
             // Stay ahead of every order the blob already committed, so a cleared allocator key cannot
             // hand out an order the cross-process fence would reject.
             let floors = providerIDs.reduce(into: [String: UInt64]()) {
                 $0[$1] = Self.committedOrder(providerID: $1, payload: payload)
             }
-            orders = try orderAllocator.reserve(floors: floors)
+            orders = orderAllocator.reserve(floors: floors)
             for providerID in floors.keys where orders[providerID] == nil {
                 AppLog.warn(.cache, "refresh order unavailable for \(providerID)")
             }
@@ -396,7 +378,8 @@ struct ProviderSnapshotCache {
         panelMetersIncludesHistory: Bool = false
     ) -> Bool {
         var current = true
-        let locked = withPersistentStoreLock { payload in
+        let locked = withPersistentStoreLock {
+            let payload = loadPayload()
             let quotaCurrent = scope.refreshesQuotaDomain
                 && order >= payload.storedQuotaOrders[providerID, default: 0]
             let historyCurrent = hasHistoryDomain
@@ -409,20 +392,13 @@ struct ProviderSnapshotCache {
 
     /// Compact the newest persisted history in place. This is maintenance, not a provider refresh,
     /// so it must not replace the entry from a process-local snapshot or change its freshness stamp.
-    func compactHistory(providerID: String, through date: Date, calendar: Calendar = .current) {
-        withPersistentStoreLock { current in
-            var payload = current
+    func compactHistory(providerID: String, through date: Date) {
+        withPersistentStoreLock {
+            var payload = loadPayload()
             guard var snapshot = payload.snapshots[providerID],
                   let history = snapshot.usageHistory
             else { return }
-            var keys = UsageHistoryWindow.lifetimeDayKeys(through: date, calendar: calendar)
-            if let zone = payload.historyGroupings[providerID]?.timeZone,
-               zone != calendar.timeZone.identifier, let sourceZone = TimeZone(identifier: zone) {
-                var sourceCalendar = calendar
-                sourceCalendar.timeZone = sourceZone
-                keys.formUnion(UsageHistoryWindow.lifetimeDayKeys(through: date, calendar: sourceCalendar))
-            }
-            let compacted = history.retainingHistory(lifetimeDayKeys: keys)
+            let compacted = history.retainingHistory(through: date)
             guard compacted != history else { return }
             snapshot.usageHistory = compacted
             payload.snapshots[providerID] = snapshot
@@ -432,14 +408,11 @@ struct ProviderSnapshotCache {
 
     func snapshot(
         providerID: String,
-        currentIdentityKey: String? = nil,
         freshnessInterval: TimeInterval? = nil,
         includeMeterFreshness: Bool = true
     ) -> ProviderSnapshot? {
-        let payload = loadPayload()
-        guard let snapshot = payload.snapshots[providerID],
-              !hasStaleAccountStamp(in: payload, providerID: providerID, currentIdentityKey: currentIdentityKey)
-        else { return nil }
+        let snapshot = loadPayload().snapshots[providerID]
+        guard let snapshot else { return nil }
         // Freshness has two requirements, and disk age alone is not enough: the snapshot must have been
         // written *this session* AND still be within TTL. A snapshot served from a previous session's
         // persisted blob is shown for instant paint but never gates a refresh, so every launch refetches
@@ -507,15 +480,14 @@ struct ProviderSnapshotCache {
         AppLog.debug(.cache, "write \(snapshot.providerID)")
         var result: StoreResult = .unavailable
         var hideQuotaInResult = false
-        let locked = withPersistentStoreLock { current in
-            var payload = current
+        let locked = withPersistentStoreLock {
+            var payload = loadPayload()
             let providerID = snapshot.providerID
             // Antigravity folds are history-only and machine-local: they must never rewrite the
             // quota stamp, even when this process resolved a different (or no) launch identity.
             // Keeping the persisted stamp also pins the merge to the identityMatches path, so a
             // fold cannot trip the account-switch quota clear.
             let preservesQuotaIdentity = providerID == "antigravity" && scope?.suppressesLiveQuota == true
-            let historyBelongsToThisMac = providerID == "antigravity" || providerID == "opencode"
             let existingIdentityKey = payload.producedByIdentityKeys[providerID]
             let storedIdentityKey = preservesQuotaIdentity ? existingIdentityKey : producedByIdentityKey
             hideQuotaInResult = preservesQuotaIdentity && existingIdentityKey != producedByIdentityKey
@@ -535,13 +507,6 @@ struct ProviderSnapshotCache {
             }
             let quotaOrder = payload.storedQuotaOrders[providerID, default: 0]
             let historyOrder = payload.storedHistoryOrders[providerID, default: 0]
-            let accountChanged = !historyBelongsToThisMac && hasStaleAccountStamp(
-                in: payload, providerID: providerID, currentIdentityKey: storedIdentityKey
-            )
-            if accountChanged && effectiveOrder < max(quotaOrder, historyOrder) {
-                result = .superseded(nil)
-                return
-            }
             let quotaCandidate = scope?.refreshesQuotaDomain ?? true
             let historyCandidate: Bool
             if let scope {
@@ -560,14 +525,12 @@ struct ProviderSnapshotCache {
                 && (effectiveOrder >= historyOrder)
             let hasFreshDomain = quotaAccepted || historyAccepted
             if !hasFreshDomain {
-                if accountChanged {
-                    result = .superseded(nil)
-                } else if quotaCandidate || historyCandidate {
+                if quotaCandidate || historyCandidate {
                     result = .superseded(payload.snapshots[providerID])
                 } else if let historyWarning = snapshot.historyWarning {
                     let latestIssuedOrder = max(
                         payload.issuedRefreshOrders[providerID, default: 0],
-                        try orderAllocator.issuedOrder(providerID: providerID, floor: 0)
+                        orderAllocator.issuedOrder(providerID: providerID, floor: 0)
                     )
                     guard refreshOrder.map({ $0 >= latestIssuedOrder }) ?? true else {
                         result = .superseded(payload.snapshots[providerID])
@@ -597,47 +560,40 @@ struct ProviderSnapshotCache {
             }
 
             var identityMatches = existingIdentityKey == storedIdentityKey
-            var previous = payload.snapshots[providerID]
-            if providerID == "cursor", !identityMatches {
-                payload.retainCursorHistory()
+            if providerID == GrokBuildAccountHistory.providerID, !identityMatches {
+                payload.setAsideGrokBuildHistory()
                 if scope != nil, let storedIdentityKey,
-                   let saved = payload.cursorHistoryByIdentity.removeValue(forKey: storedIdentityKey) {
-                    var historyOnly = ProviderSnapshot(
-                        providerID: providerID, displayName: snapshot.displayName,
-                        lines: [], refreshedAt: .distantPast, usageHistory: saved.usage
-                    )
-                    historyOnly.historyRefreshedAt = saved.refreshedAt
-                    previous = historyOnly
-                    identityMatches = true
+                   let saved = payload.grokBuildHistories.removeValue(forKey: storedIdentityKey) {
+                    payload.snapshots[providerID] = saved.snapshot(displayName: snapshot.displayName)
                     payload.historyGroupings[providerID] = saved.grouping
+                    identityMatches = true
                 }
             }
+            // These two read this Mac's conversation databases; their account identity covers quota only.
+            let historyBelongsToThisMac = providerID == "antigravity" || providerID == "opencode"
             var incoming = snapshot
-            if scope != nil, historyAccepted, let history = incoming.usageHistory, let historyDescriptor {
-                let grouping = HistoryGrouping(
-                    calendar: .gregorian, timeZone: calendar.timeZone.identifier, sourceIDs: historySourceIDs
+            if scope != nil, historyAccepted, let history = snapshot.usageHistory, let historyDescriptor {
+                let grouping = UsageHistoryGrouping(
+                    timeZone: calendar.timeZone.identifier, sourceIDs: historySourceIDs
                 )
-                let priorGrouping = payload.historyGroupings.updateValue(grouping, forKey: providerID)
-                // A calendar or ownership change can move the same tokens between days or cards.
-                // The new grouping needs its own baseline; day totals across groupings cannot be merged.
-                if identityMatches || historyBelongsToThisMac,
-                   priorGrouping == nil || priorGrouping == grouping,
-                   let saved = previous?.usageHistory,
-                   let retained = history.preservingRecordedUsage(
+                let savedGrouping = payload.historyGroupings.updateValue(grouping, forKey: providerID)
+                // `merge` fences a partial read (one with a warning) itself, along with its freshness.
+                if snapshot.historyWarning == nil || !identityMatches,
+                   identityMatches || historyBelongsToThisMac,
+                   let saved = payload.snapshots[providerID]?.usageHistory,
+                   let kept = history.preservingRecordedUsage(
                     from: saved,
                     within: UsageHistoryWindow.lifetimeDayKeys(through: now, calendar: calendar),
+                    savedGrouping: savedGrouping,
+                    grouping: grouping,
                     legacyCostsAreEstimated: historyDescriptor.estimatedCost || providerID == "opencode"
                    )
                 {
-                    incoming.usageHistory = retained.history
-                    AppLog.debug(.cache, "\(providerID) retained token history for \(retained.retainedDayCount) days")
-                    if retained.hasSmallerObservation || history.series.daily.isEmpty {
-                        let warning = "The latest scan returned less token history. Saved totals are still shown."
-                        incoming.historyWarning = [incoming.historyWarning, warning].compactMap { $0 }.joined(separator: " · ")
-                        if previous?.historyWarning != incoming.historyWarning {
-                            AppLog.warn(.cache, "\(providerID): \(warning)")
-                        }
-                    }
+                    incoming.usageHistory = kept.history
+                    AppLog.debug(
+                        .cache,
+                        "\(providerID) scan covered less than recorded; kept \(kept.retainedDays.count) saved days"
+                    )
                 }
             } else if !identityMatches && !historyBelongsToThisMac {
                 payload.historyGroupings.removeValue(forKey: providerID)
@@ -647,7 +603,7 @@ struct ProviderSnapshotCache {
             if let scope, identityMatches {
                 storedSnapshot = Self.merge(
                     incoming,
-                    over: previous,
+                    over: payload.snapshots[providerID],
                     scope: scope,
                     updateQuota: quotaAccepted,
                     updateHistory: historyAccepted,
@@ -655,9 +611,10 @@ struct ProviderSnapshotCache {
                     panelMetersIncludesHistory: panelMetersIncludesHistory,
                     now: now
                 )
-            } else if let scope, historyBelongsToThisMac, let previous {
-                // These providers read usage from local conversation databases. A quota account
-                // change clears the account's meters while the Mac's recorded usage stays available.
+            } else if let scope, providerID == "antigravity", let previous = payload.snapshots[providerID] {
+                // Antigravity quota belongs to the Google account, but its conversation database is
+                // machine-local. An account switch clears plan/meters and can safely carry the local
+                // history into the newly attributed snapshot.
                 storedSnapshot = Self.merge(
                     incoming,
                     over: Self.clearingQuotaState(previous),
@@ -682,10 +639,8 @@ struct ProviderSnapshotCache {
                     payload.storedRefreshOrders[providerID, default: 0],
                     refreshOrder
                 )
-                // A new producing account takes ownership of both domains. A narrow write for that
-                // account must not leave the other domain open to a late result from the old login.
-                if quotaAccepted || accountChanged { payload.storedQuotaOrders[providerID] = refreshOrder }
-                if historyAccepted || accountChanged { payload.storedHistoryOrders[providerID] = refreshOrder }
+                if quotaAccepted { payload.storedQuotaOrders[providerID] = refreshOrder }
+                if historyAccepted { payload.storedHistoryOrders[providerID] = refreshOrder }
             }
             result = save(payload) ? .stored(storedSnapshot) : .unavailable
         }
@@ -731,6 +686,7 @@ struct ProviderSnapshotCache {
             var initial = incoming
             initial.replacesPriorQuotaProgress = nil
             if !updateQuota {
+                initial.accountQuotas = nil
                 initial.plan = nil
                 initial.lines.removeAll { if case .progress = $0 { return true }; return false }
                 initial.warning = nil
@@ -756,13 +712,20 @@ struct ProviderSnapshotCache {
                 ? incoming.mergingMenuBarUpdate(over: previous)
                 : previous
             if updateHistory, let history = incoming.usageHistory, let historyDescriptor {
+                let fenced = Self.retainingPriorDaysIfIncomplete(history, incoming: incoming, over: previous)
                 merged = renderingHistory(
-                    history,
+                    fenced.history,
                     from: incoming,
                     over: merged,
                     descriptor: historyDescriptor,
                     now: now
                 )
+                if !fenced.retainedDates.isEmpty {
+                    merged.carriesPriorHistory = true
+                    if !fenced.incomingContributed {
+                        merged.historyRefreshedAt = previous.historyRefreshedAt ?? previous.refreshedAt
+                    }
+                }
             } else if let history = previous.usageHistory {
                 if let historyDescriptor {
                     merged = renderingHistory(
@@ -800,13 +763,20 @@ struct ProviderSnapshotCache {
             ? incoming.preservingOmittedQuotaProgress(over: previous)
             : previous
         if updateHistory, let history = incoming.usageHistory, let historyDescriptor {
+            let fenced = Self.retainingPriorDaysIfIncomplete(history, incoming: incoming, over: previous)
             merged = renderingHistory(
-                history,
+                fenced.history,
                 from: incoming,
                 over: merged,
                 descriptor: historyDescriptor,
                 now: now
             )
+            if !fenced.retainedDates.isEmpty {
+                merged.carriesPriorHistory = true
+                if !fenced.incomingContributed {
+                    merged.historyRefreshedAt = previous.historyRefreshedAt ?? previous.refreshedAt
+                }
+            }
         } else if let history = previous.usageHistory {
             if let historyDescriptor {
                 merged = renderingHistory(
@@ -833,6 +803,138 @@ struct ProviderSnapshotCache {
         return merged
     }
 
+    /// Fence an incomplete fold against the retained history it would otherwise shrink (#650).
+    ///
+    /// Producers that can only read part of their source in a pass (a hosted history outage, an
+    /// unreadable store) publish the readable subset together with `historyWarning` instead of
+    /// withholding history. That warning is the documented incompleteness provenance: a
+    /// warning-bearing fold keeps every retained day it reports lower — or does not report at
+    /// all — intact, fenced together with its model/pricing provenance. At equal tokens it also
+    /// keeps missing cost, cost-completeness, model rows, unknown models, API estimates, and
+    /// provenance rather than letting a less detailed fold drop them; higher-token days still
+    /// take the fresh values. Complete scans go through
+    /// `ProviderUsageHistory.preservingRecordedUsage`; this also keeps detail a partial read drops
+    /// at equal tokens, which a complete scan may correct, and the older freshness stamp. Account identity is the caller's
+    /// fence: this only runs inside `merge`, which the account-switch verbatim path bypasses;
+    /// Antigravity's machine-local fold merge carries the same local history by design.
+    private static func retainingPriorDaysIfIncomplete(
+        _ incomingHistory: ProviderUsageHistory,
+        incoming: ProviderSnapshot,
+        over previous: ProviderSnapshot
+    ) -> (history: ProviderUsageHistory, retainedDates: Set<String>, incomingContributed: Bool) {
+        guard incoming.historyWarning != nil, let previousHistory = previous.usageHistory else {
+            return (incomingHistory, [], true)
+        }
+        let previousByDay = Dictionary(
+            previousHistory.series.daily.map { ($0.date, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        var retainedDates = Set<String>()
+        var contributed = false
+        var daily: [DailyUsageEntry] = []
+        daily.reserveCapacity(max(incomingHistory.series.daily.count, previousHistory.series.daily.count))
+        for entry in incomingHistory.series.daily {
+            if let prior = previousByDay[entry.date] {
+                let takeIncoming: Bool
+                if prior.totalTokens != entry.totalTokens {
+                    takeIncoming = entry.totalTokens > prior.totalTokens
+                } else {
+                    // At equal tokens a warning-bearing fold may drop known cost or completeness
+                    // (for example, a local-only fold). Retain the day rather than replace it.
+                    takeIncoming = !(prior.costUSD != nil && entry.costUSD == nil)
+                        && !(prior.costIsComplete && !entry.costIsComplete)
+                }
+                if !takeIncoming {
+                    retainedDates.insert(entry.date)
+                    daily.append(prior)
+                } else {
+                    if entry.totalTokens > prior.totalTokens { contributed = true }
+                    daily.append(entry)
+                }
+            } else {
+                contributed = true
+                daily.append(entry)
+            }
+        }
+        let incomingDates = Set(incomingHistory.series.daily.map(\.date))
+        for prior in previousHistory.series.daily where !incomingDates.contains(prior.date) {
+            retainedDates.insert(prior.date)
+            daily.append(prior)
+        }
+
+        let incomingModels = Dictionary(
+            (incomingHistory.modelUsage?.daily ?? []).map { ($0.date, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let previousModels = Dictionary(
+            (previousHistory.modelUsage?.daily ?? []).map { ($0.date, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        // A warning fold can keep an equal-token day's complete cost while carrying no model rows,
+        // unknown models, API estimate, or provenance. Retain that per-day detail from the prior
+        // history without discarding the fresh daily entry.
+        var detailRetainedDates = retainedDates
+        for date in incomingDates.intersection(previousByDay.keys) where !retainedDates.contains(date) {
+            let hasIncomingModels = !(incomingModels[date]?.models.isEmpty ?? true)
+            let hasPreviousModels = !(previousModels[date]?.models.isEmpty ?? true)
+            let hasIncomingUnknown = !(incomingHistory.unknownModelsByDay[date]?.isEmpty ?? true)
+            let hasPreviousUnknown = !(previousHistory.unknownModelsByDay[date]?.isEmpty ?? true)
+            let hasIncomingEstimate = incomingHistory.apiEstimateByDay?[date] != nil
+            let hasPreviousEstimate = previousHistory.apiEstimateByDay?[date] != nil
+            if (hasPreviousModels && !hasIncomingModels)
+                || (hasPreviousUnknown && !hasIncomingUnknown)
+                || (hasPreviousEstimate && !hasIncomingEstimate) {
+                detailRetainedDates.insert(date)
+            }
+        }
+        guard !detailRetainedDates.isEmpty else { return (incomingHistory, retainedDates, contributed) }
+        daily.sort { $0.date < $1.date }
+
+        var modelRows = (incomingHistory.modelUsage?.daily ?? [])
+            .filter { !detailRetainedDates.contains($0.date) }
+        for date in detailRetainedDates.sorted() {
+            if let row = previousModels[date] { modelRows.append(row) }
+        }
+        modelRows.sort { $0.date < $1.date }
+
+        var unknownByDay = incomingHistory.unknownModelsByDay
+        for date in retainedDates { unknownByDay[date] = previousHistory.unknownModelsByDay[date] }
+        for date in detailRetainedDates.subtracting(retainedDates)
+        where unknownByDay[date]?.isEmpty ?? true {
+            if let prior = previousHistory.unknownModelsByDay[date] { unknownByDay[date] = prior }
+        }
+
+        var apiEstimates: [String: Double]?
+        if incomingHistory.apiEstimateByDay != nil || previousHistory.apiEstimateByDay != nil {
+            var estimates = incomingHistory.apiEstimateByDay ?? [:]
+            for date in retainedDates { estimates[date] = previousHistory.apiEstimateByDay?[date] }
+            for date in detailRetainedDates where estimates[date] == nil {
+                if let prior = previousHistory.apiEstimateByDay?[date] { estimates[date] = prior }
+            }
+            apiEstimates = estimates.isEmpty ? nil : estimates
+        }
+
+        func fenced(_ incomingSet: Set<String>?, _ previousSet: Set<String>?) -> Set<String>? {
+            guard incomingSet != nil || previousSet != nil else { return nil }
+            var result = (incomingSet ?? []).subtracting(retainedDates)
+            if let previousSet { result.formUnion(previousSet.intersection(detailRetainedDates)) }
+            return result
+        }
+
+        let fencedHistory = ProviderUsageHistory(
+            series: DailyUsageSeries(daily: daily),
+            modelUsage: modelRows.isEmpty ? nil : ModelUsageSeries(daily: modelRows),
+            unknownModelsByDay: unknownByDay,
+            apiEstimateByDay: apiEstimates,
+            apiEstimateIncompleteDays: fenced(
+                incomingHistory.apiEstimateIncompleteDays, previousHistory.apiEstimateIncompleteDays
+            ),
+            partialDays: fenced(incomingHistory.partialDays, previousHistory.partialDays),
+            estimatedCostDays: fenced(incomingHistory.estimatedCostDays, previousHistory.estimatedCostDays)
+        )
+        return (fencedHistory, detailRetainedDates, contributed)
+    }
+
     private static func renderingHistory(
         _ history: ProviderUsageHistory,
         from source: ProviderSnapshot,
@@ -857,23 +959,19 @@ struct ProviderSnapshotCache {
         return merged
     }
 
-    /// Fence older in-flight refreshes when the displayed account changes. A verified switch can
-    /// discard the old snapshot. A temporarily unverified Grok Build login withholds it from the
-    /// UI and leaves its original stamp available for verification on a later refresh.
+    /// Remove a provider snapshot and its account stamp after the provider proves a different account
+    /// is active. Keeping the old row on disk would let a later unresolved startup repaint it.
+    /// Grok Build usage is set aside by account, so it returns when that account is verified again.
     @discardableResult
-    func invalidateAccountSnapshot(
-        providerID: String,
-        refreshOrder: UInt64? = nil,
-        preserveStoredSnapshot: Bool = false
-    ) -> Bool {
+    func removeSnapshot(providerID: String, refreshOrder: UInt64? = nil) -> Bool {
         var didStore = false
         var accepted = false
-        let stored = withPersistentStoreLock { current in
-            var payload = current
+        let stored = withPersistentStoreLock {
+            var payload = loadPayload()
             let newestOrder = max(
                 payload.issuedRefreshOrders[providerID, default: 0],
                 payload.storedRefreshOrders[providerID, default: 0],
-                try orderAllocator.issuedOrder(providerID: providerID, floor: 0)
+                orderAllocator.issuedOrder(providerID: providerID, floor: 0)
             )
             let newestCommittedDomainOrder = max(
                 payload.storedQuotaOrders[providerID, default: 0],
@@ -881,12 +979,10 @@ struct ProviderSnapshotCache {
             )
             if let refreshOrder, refreshOrder < newestCommittedDomainOrder { return }
             let order = refreshOrder ?? Self.nextOrder(after: newestOrder)
-            if !preserveStoredSnapshot {
-                if providerID == "cursor" { payload.retainCursorHistory() }
-                payload.snapshots.removeValue(forKey: providerID)
-                payload.producedByIdentityKeys.removeValue(forKey: providerID)
-                payload.historyGroupings.removeValue(forKey: providerID)
-            }
+            if providerID == GrokBuildAccountHistory.providerID { payload.setAsideGrokBuildHistory() }
+            payload.snapshots.removeValue(forKey: providerID)
+            payload.producedByIdentityKeys.removeValue(forKey: providerID)
+            payload.historyGroupings.removeValue(forKey: providerID)
             payload.issuedRefreshOrders[providerID] = max(
                 payload.issuedRefreshOrders[providerID, default: 0], order
             )
@@ -908,12 +1004,12 @@ struct ProviderSnapshotCache {
     @discardableResult
     func clearQuotaState(providerID: String, refreshOrder: UInt64? = nil) -> StoreResult {
         var result: StoreResult = .unavailable
-        let locked = withPersistentStoreLock { current in
-            var payload = current
+        let locked = withPersistentStoreLock {
+            var payload = loadPayload()
             let newestOrder = max(
                 payload.issuedRefreshOrders[providerID, default: 0],
                 payload.storedRefreshOrders[providerID, default: 0],
-                try orderAllocator.issuedOrder(providerID: providerID, floor: 0)
+                orderAllocator.issuedOrder(providerID: providerID, floor: 0)
             )
             let newestQuotaOrder = payload.storedQuotaOrders[providerID, default: 0]
             if let refreshOrder, refreshOrder < newestQuotaOrder {
@@ -957,6 +1053,7 @@ struct ProviderSnapshotCache {
     private static func clearingQuotaState(_ snapshot: ProviderSnapshot) -> ProviderSnapshot {
         var cleared = snapshot
         cleared.plan = nil
+        cleared.accountQuotas = nil
         cleared.lines.removeAll { line in
             if case .progress = line { return true }
             return false
@@ -986,11 +1083,8 @@ struct ProviderSnapshotCache {
     /// unverifiable entry keeps painting exactly as it did before account stamps existed.
     func hasStaleAccountStamp(providerID: String, currentIdentityKey: String?) -> Bool {
         guard let currentIdentityKey else { return false }
-        return hasStaleAccountStamp(in: loadPayload(), providerID: providerID, currentIdentityKey: currentIdentityKey)
-    }
-
-    private func hasStaleAccountStamp(in payload: Payload, providerID: String, currentIdentityKey: String?) -> Bool {
-        guard let currentIdentityKey, payload.snapshots[providerID] != nil else { return false }
+        let payload = loadPayload()
+        guard payload.snapshots[providerID] != nil else { return false }
         return payload.producedByIdentityKeys[providerID] != currentIdentityKey
     }
 
@@ -1010,35 +1104,23 @@ struct ProviderSnapshotCache {
 
     /// The persisted payload, decoded at most once per observed version of the blob.
     ///
-    /// The file is shared with `quotabar-cli`, so the bytes on disk are compared with the ones the
+    /// The blob is shared with `quotabar-cli`, so the bytes on disk are compared with the ones the
     /// mirror was built from before the mirror is trusted: an unchanged blob means no other process
     /// wrote, and the mirror is still current. A changed blob is decoded again, so a write from the
     /// other process is never overwritten by a stale mirror.
     private func loadPayload() -> Payload {
-        do {
-            return try readPayload()
-        } catch {
-            logStorageReadFailure(error)
-            return memo.withLock { $0?.payload } ?? Payload(snapshots: [:], producedByIdentityKeys: [:])
-        }
-    }
-
-    private func readPayload() throws -> Payload {
         metrics?.recordRead()
-        let currentBytes = try storage.read()
-        DiagnosticGate.clearFailure("cache.providerSnapshots.read")
-        if let cached = memo.withLock({ $0 }), currentBytes == cached.bytes { return cached.payload }
-        // Decode the exact bytes observed above. Re-reading the storage here could pair one writer's
+        let currentBytes = userDefaults.data(forKey: storageKey)
+        let knownBytes = persistedBytes.withLock { $0 }
+        // Only trust the mirror if the blob on disk is byte-identical to what produced it. Any
+        // difference means another process wrote, so the mirror is stale and must be rebuilt.
+        if currentBytes == knownBytes, let mirror = memo.withLock({ $0 }) { return mirror }
+        // Decode the exact bytes observed above. Re-reading UserDefaults here could pair one writer's
         // blob with another writer's byte stamp and bless a stale mirror as current.
         let result = decodeStoredPayload(currentBytes)
-        memo.withLock { $0 = (currentBytes, result) }
+        memo.withLock { $0 = result }
+        persistedBytes.withLock { $0 = currentBytes }
         return result
-    }
-
-    private func logStorageReadFailure(_ error: any Error) {
-        DiagnosticGate.logOnce(for: "cache.providerSnapshots.read") {
-            AppLog.warn(.cache, "snapshot cache could not be read: \(error.localizedDescription)")
-        }
     }
 
     private func decodeStoredPayload(_ data: Data?) -> Payload {
@@ -1063,11 +1145,13 @@ struct ProviderSnapshotCache {
     /// Fallback for a blob the whole-payload decode rejected: decode each snapshot (and each
     /// sidecar) independently so one provider's undecodable entry — post-upgrade schema drift
     /// in a single `MetricLine`, a hand-edited defaults domain — no longer discards every other
-    /// provider's cached snapshot and history with it. When a snapshot's metric array contains an
-    /// incompatible line, keep the readable metrics and history and refresh the quota. The normal
-    /// load path skips this salvage pass.
+    /// provider's cached snapshot and history with it. A snapshot whose only fault is an unreadable
+    /// metric keeps its other metrics and history. Other undecodable entries are dropped loudly;
+    /// the next successful save rewrites the blob without them. Runs only on the corrupt path
+    /// (then memoized like the primary decode), so the hot read path is unchanged.
     private func salvagePayloadEntries(from data: Data) -> Payload {
         func fragment<T: Decodable>(_ value: Any?, as type: T.Type) -> T? {
+            // Without `fragmentsAllowed`, a bare string or number raises instead of throwing.
             guard let value,
                   let fragment = try? JSONSerialization.data(withJSONObject: value, options: .fragmentsAllowed)
             else { return nil }
@@ -1081,23 +1165,20 @@ struct ProviderSnapshotCache {
         for (id, value) in (object["snapshots"] as? [String: Any]) ?? [:] {
             if let snapshot = fragment(value, as: ProviderSnapshot.self) {
                 snapshots[id] = snapshot
-                continue
-            }
-            if var fields = value as? [String: Any], let lines = fields["lines"] as? [Any] {
-                let readableLines = lines.filter { fragment($0, as: MetricLine.self) != nil }
-                fields["lines"] = readableLines
-                if readableLines.count < lines.count,
-                   var snapshot = fragment(fields, as: ProviderSnapshot.self) {
+            } else if var fields = value as? [String: Any], let lines = fields["lines"] as? [Any] {
+                let readable = lines.filter { fragment($0, as: MetricLine.self) != nil }
+                fields["lines"] = readable
+                if var snapshot = fragment(fields, as: ProviderSnapshot.self) {
+                    // The dropped metric may have been a limit, so the next pass must fetch them again.
                     snapshot.quotaRefreshedAt = .distantPast
                     snapshots[id] = snapshot
-                    AppLog.warn(.cache, "recovered \(id) after dropping \(lines.count - readableLines.count) unreadable metrics")
-                    continue
+                    AppLog.warn(.cache, "dropped \(lines.count - readable.count) unreadable cached metrics for \(id)")
+                } else {
+                    AppLog.warn(.cache, "dropping undecodable cached snapshot for \(id)")
                 }
+            } else {
+                AppLog.warn(.cache, "dropping undecodable cached snapshot for \(id)")
             }
-            AppLog.warn(.cache, "dropping undecodable cached snapshot for \(id)")
-        }
-        let cursorHistory = (object["cursorHistoryByIdentity"] as? [String: Any] ?? [:]).compactMapValues {
-            fragment($0, as: CursorAccountHistory.self)
         }
         var payload = Payload(
             snapshots: snapshots,
@@ -1106,14 +1187,17 @@ struct ProviderSnapshotCache {
             storedRefreshOrders: fragment(object["storedRefreshOrders"], as: [String: UInt64].self) ?? [:],
             storedQuotaOrders: fragment(object["storedQuotaOrders"], as: [String: UInt64].self) ?? [:],
             storedHistoryOrders: fragment(object["storedHistoryOrders"], as: [String: UInt64].self) ?? [:],
-            historyGroupings: fragment(object["historyGroupings"], as: [String: HistoryGrouping].self) ?? [:],
-            cursorHistoryByIdentity: cursorHistory
+            historyGroupings: fragment(
+                object["historyGroupings"], as: [String: UsageHistoryGrouping].self
+            ) ?? [:],
+            grokBuildHistories: ((object["grokBuildHistories"] as? [String: Any]) ?? [:]).compactMapValues {
+                fragment($0, as: GrokBuildAccountHistory.self)
+            }
         )
         // Mirror the primary decoder's pre-native-source Antigravity drop.
         if (object["antigravityUsesNativeSources"] as? Bool) != true {
             payload.snapshots.removeValue(forKey: "antigravity")
             payload.producedByIdentityKeys.removeValue(forKey: "antigravity")
-            payload.historyGroupings.removeValue(forKey: "antigravity")
         }
         return payload
     }
@@ -1128,32 +1212,25 @@ struct ProviderSnapshotCache {
                 using: encoder,
                 metrics: metrics
             )
-            try storage.write(data)
             metrics?.recordWrite()
-            memo.withLock { $0 = (data, payload) }
+            userDefaults.set(data, forKey: storageKey)
+            memo.withLock { $0 = payload }
+            persistedBytes.withLock { $0 = data }
             return true
         } catch {
-            AppLog.warn(.cache, "snapshot could not be persisted: \(error.localizedDescription)")
+            AppLog.warn(.cache, "encode failed, snapshot not persisted: \(error.localizedDescription)")
             return false
         }
     }
 
-    /// The file provides an atomic replacement, while the lock makes each read–modify–write
-    /// transaction see the latest commit from any other process.
+    /// UserDefaults has no atomic read–modify–write operation. The app and `quotabar-cli` both store a
+    /// whole-provider payload, so serialize their writes and merge from the newest blob under one
+    /// kernel lock. A failed lock acquisition skips the write instead of risking another process's
+    /// last-good snapshots.
     @discardableResult
-    private func withPersistentStoreLock(_ body: (Payload) throws -> Void) -> Bool {
-        var completed = false
-        _ = PersistentStoreLock.withLock {
-            do {
-                try body(readPayload())
-                completed = true
-                DiagnosticGate.clearFailure("cache.providerSnapshots.transaction")
-            } catch {
-                DiagnosticGate.logOnce(for: "cache.providerSnapshots.transaction") {
-                    AppLog.warn(.cache, "snapshot cache transaction failed: \(error.localizedDescription)")
-                }
-            }
-        }
-        return completed
+    private func withPersistentStoreLock(_ body: () -> Void) -> Bool {
+        Self.processStoreLock.lock()
+        defer { Self.processStoreLock.unlock() }
+        return PersistentStoreLock.withLock(body)
     }
 }

@@ -93,14 +93,15 @@ function SortableProviderRow({
         type="button"
         onClick={onOpen}
         className={cn(
-          "flex min-w-0 flex-1 items-center gap-[10px] text-left outline-none",
+          "flex min-w-0 flex-1 items-center gap-[10px] rounded-sm text-left focus-visible:outline-2 focus-visible:outline-ring",
           !provider.enabled && "opacity-45",
         )}
         aria-label={`${provider.name} metrics`}
+        data-panel-focus-key={`customize-provider:${provider.id}`}
       >
         <ProviderGlyph iconUrl={provider.iconUrl} size={compact ? 15 : 17} className="text-foreground" />
         <span className="min-w-0 flex-1">
-          <span className={cn("block truncate font-semibold", compact ? "text-[13px]" : "text-[14px]")}>{provider.name}</span>
+          <span className={cn("block truncate font-semibold", compact ? "text-[13px]" : "text-[14px]")} title={provider.name}>{provider.name}</span>
           <span className={cn("block text-muted-foreground", compact ? "text-[11px]" : "text-[12px]")}>
             {(provider.accounts?.length ?? 0) > 1
               ? `${provider.accounts?.length} ${provider.family === "Claude" ? "sources" : "accounts"}`
@@ -170,6 +171,7 @@ export function CustomizeProviderList({
         <button
           type="button"
           onClick={onOpenSettings}
+          data-panel-focus-key="customize-settings"
           className={cn("flex w-full items-center gap-[12px] rounded-[12px] px-[14px] text-left transition-colors hover:bg-surface-hover", rowPadding(compact))}
         >
           <Settings className="size-[18px] shrink-0 text-foreground/80" strokeWidth={1.75} aria-hidden />
@@ -230,7 +232,7 @@ function SortableMetricRow({
       >
         <GripLines />
       </button>
-      <span className={cn("min-w-0 flex-1 truncate", compact ? "text-[13px]" : "text-[14px]", !metric.placed && "text-muted-foreground")}>
+      <span className={cn("min-w-0 flex-1 truncate", compact ? "text-[13px]" : "text-[14px]", !metric.placed && "text-muted-foreground")} title={label}>
         {label}
       </span>
       {metric.pinnable || pinned ? (

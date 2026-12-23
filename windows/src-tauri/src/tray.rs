@@ -144,6 +144,10 @@ pub fn update_tray_usage_summary(summary: &str) {
             if let Ok(new_menu) = Menu::with_items(&ctx.app_handle, &items) {
                 if let Some(tray) = ctx.app_handle.tray_by_id("tray") {
                     let _ = tray.set_menu(Some(new_menu));
+                    // A new menu has new GTK items, so middle-click must be pointed at them again.
+                    if let Err(e) = crate::tray_linux::wire_tray_extras(&tray) {
+                        log::warn!("Linux tray secondary-activate wiring failed: {}", e);
+                    }
                 }
             }
             state.current_line_count = new_count;
@@ -212,9 +216,14 @@ fn set_stored_log_level(app_handle: &AppHandle, level: log::LevelFilter) {
         log::LevelFilter::Off => "off",
     };
     log::info!("Log level changing to {:?}", level);
-    if let Ok(store) = app_handle.store("settings.json") {
-        store.set(LOG_LEVEL_STORE_KEY, serde_json::json!(level_str));
-        let _ = store.save();
+    if let Err(error) = crate::settings_persistence::write(
+        app_handle,
+        vec![crate::settings_persistence::SettingChange::Set {
+            key: LOG_LEVEL_STORE_KEY.into(),
+            value: serde_json::json!(level_str),
+        }],
+    ) {
+        log::warn!("Could not persist log level: {error}");
     }
     log::set_max_level(level);
 }

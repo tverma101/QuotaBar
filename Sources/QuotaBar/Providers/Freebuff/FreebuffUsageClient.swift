@@ -54,7 +54,6 @@ enum FreebuffUsageError: Error, LocalizedError, Equatable {
     case requestFailed(Int)
     case quotaUnavailable
     case localHistoryUnreadable
-    case hostedCacheUnavailable
     case liveAccessUnavailable
 
     var errorDescription: String? {
@@ -68,11 +67,9 @@ enum FreebuffUsageError: Error, LocalizedError, Equatable {
         case .quotaUnavailable:
             return "Freebuff usage data is not available for this account yet."
         case .localHistoryUnreadable:
-            return "QuotaBar couldn't read Freebuff Desktop's measured token history. Refresh again after the current turn finishes."
-        case .hostedCacheUnavailable:
-            return "QuotaBar couldn't save Freebuff's hosted receipts. Try refreshing again."
+            return "Couldn't read Freebuff history. Try refreshing again."
         case .liveAccessUnavailable:
-            return "Set up Freebuff live quotas with quotabar provider quota. QuotaBar shows saved measurements until then."
+            return "To see live quotas, run quotabar provider quota set freebuff <file>."
         }
     }
 }

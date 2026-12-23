@@ -8,7 +8,7 @@ struct HistoryDashboardView: View {
     @Environment(\.timeZone) private var timeZone
 
     @State private var scrollPosition = ScrollPosition(edge: .top)
-    @State private var prepared: (request: Request, report: HistoryReport, timelines: [HistoryTimelineRange: HistoryTokenTimeline])?
+    @State private var prepared: (request: Request, report: HistoryReport)?
 
     var body: some View {
         TimelineView(.everyMinute) { context in
@@ -22,7 +22,11 @@ struct HistoryDashboardView: View {
     private func screen(now: Date) -> some View {
         var calendar = Calendar.current
         calendar.timeZone = timeZone
-        let providers = layout.orderedProviderIDs().filter { layout.isProviderEnabled($0) }.map { id in
+        let providers = ProviderUsageVisibility.historyProviderIDs(
+            layout.orderedProviderIDs(),
+            showsDisabledProviderUsage: layout.showsDisabledProviderUsage,
+            isProviderEnabled: layout.isProviderEnabled
+        ).map { id in
             ProviderSelection(
                 id: id,
                 name: layout.provider(id: id)?.displayName ?? id,
@@ -41,9 +45,7 @@ struct HistoryDashboardView: View {
         )
         return PopoverScrollView {
             if let prepared, prepared.request.scope == request.scope {
-                HistoryDashboardContent(
-                    report: prepared.report, calendar: request.scope.calendar, timelines: prepared.timelines
-                )
+                HistoryDashboardContent(report: prepared.report, calendar: request.scope.calendar)
             } else {
                 ProgressView()
                     .controlSize(.small)
@@ -65,11 +67,8 @@ struct HistoryDashboardView: View {
                 estimatedCostByProviderID: Dictionary(uniqueKeysWithValues: selections.map { ($0.id, $0.estimatedCost) })
             )
             guard let report = await HistoryDashboardAggregator.prepareReport(input, now: now, calendar: request.scope.calendar, range: .allTime),
-                  let timelines = await HistoryTokenTimeline.prepareRanges(
-                    series: report.tokenSeries, through: report.generatedAt, calendar: request.scope.calendar
-                  ),
                   !Task.isCancelled else { return }
-            prepared = (request, report, timelines)
+            prepared = (request, report)
         }
     }
 

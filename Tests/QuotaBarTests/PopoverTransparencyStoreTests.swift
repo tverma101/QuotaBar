@@ -5,7 +5,10 @@ import XCTest
 final class PopoverTransparencyStoreTests: XCTestCase {
     /// Isolated, throwaway defaults per test (pattern from `RefreshSettingTests`).
     private func makeDefaults(_ name: String) -> UserDefaults {
-        TestUserDefaults(name)
+        let suiteName = "OpenUsageTests.Transparency.\(name).\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        return defaults
     }
 
     /// A store on throwaway defaults with the accessibility flags pinned (both off by default), so the

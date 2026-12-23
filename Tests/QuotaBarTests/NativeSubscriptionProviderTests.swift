@@ -204,7 +204,8 @@ final class NativeSubscriptionProviderTests: XCTestCase {
         let partial = await history.scan(now: now, pricing: TestPricing.bundled)
         XCTAssertEqual(partial?.series.daily.first?.totalTokens, 10)
         let caches = try FileManager.default.contentsOfDirectory(atPath: home.appendingPathComponent("completed-usage").path)
-        XCTAssertEqual(caches.count, 1)
+        XCTAssertEqual(caches.filter { $0.hasPrefix("muse-native-tails-") }.count, 1)
+        XCTAssertEqual(caches.filter { $0.hasPrefix(MuseLocalHistoryFoldCache.namespace + "-") }.count, 1)
 
         try handle.write(contentsOf: Data("}\n".utf8))
         let appended = await history.scan(now: now, pricing: TestPricing.bundled)
@@ -227,6 +228,75 @@ final class NativeSubscriptionProviderTests: XCTestCase {
         try Data((malformed + "\n").utf8).write(to: session, options: .atomic)
         let incomplete = await history.scan(now: now, pricing: TestPricing.bundled)
         XCTAssertNil(incomplete)
+    }
+
+    @MainActor
+    func testMuseHotSubThresholdSessionResumesAppendsAndInvalidatesRewrites() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let directory = MusePaths.sessionsDirectory(homeDirectory: home).appendingPathComponent("turn")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let session = directory.appendingPathComponent("session.jsonl")
+        let now = Date(timeIntervalSince1970: 1_790_000_000)
+        func record(_ id: String, tokens: Int) -> String {
+            """
+            {"schema_version":1,"record_type":"event","payload_type":"runtime.session","payload_schema_version":1,"id":"\(id)","recorded_at":1790000000000000,"stream":{"kind":"session"},"payload":{"event":{"kind":"model_completed","model":"example","usage":{"input_tokens":\(tokens),"output_tokens":0}}}}
+            """
+        }
+        // A realistic active session: one receipt, many ordinary events, then a receipt still
+        // being written. At ~1.4 MiB it sits below the 8 MiB durable threshold, so only hot
+        // promotion can checkpoint it.
+        let fillerLine = "{\"event\":\"tick\",\"pad\":\"" + String(repeating: "x", count: 180) + "\"}\n"
+        var content = record("first", tokens: 10) + "\n"
+        while content.utf8.count < 1_400_000 { content += fillerLine }
+        content += String(record("second", tokens: 20).dropLast())
+        try Data(content.utf8).write(to: session)
+        let initialSize = try XCTUnwrap(AppendOnlyFileProbe.revision(at: session)).size
+        XCTAssertGreaterThanOrEqual(initialSize, 1_024 * 1_024)
+        XCTAssertLessThan(initialSize, 8 * 1_024 * 1_024)
+        let handle = try FileHandle(forWritingTo: session)
+        defer { try? handle.close() }
+        try handle.seekToEnd()
+
+        let tailDirectory = home.appendingPathComponent("tails")
+        let history = MuseLocalHistory(environment: FakeEnvironment(), home: home, tailCacheDirectory: tailDirectory)
+        let partial = await history.scan(now: now, pricing: TestPricing.bundled)
+        XCTAssertEqual(partial?.series.daily.first?.totalTokens, 10)
+        let caches = try FileManager.default.contentsOfDirectory(
+            atPath: tailDirectory.appendingPathComponent("completed-usage").path)
+        XCTAssertEqual(caches.filter { $0.hasPrefix("muse-native-tails-") }.count, 1,
+                       "the hot sub-threshold session earns a tail checkpoint")
+        XCTAssertEqual(caches.filter { $0.hasPrefix(MuseLocalHistoryFoldCache.namespace + "-") }.count, 1,
+                       "the completed fold is persisted across workers")
+
+        // Completing the partial line resumes from the checkpoint instead of re-reading the
+        // whole 1.4 MiB prefix, and the row is counted once.
+        try handle.write(contentsOf: Data("}\n".utf8))
+        let completed = await history.scan(now: now, pricing: TestPricing.bundled)
+        XCTAssertEqual(completed?.series.daily.first?.totalTokens, 30)
+
+        try handle.write(contentsOf: Data((record("third", tokens: 30) + "\n").utf8))
+        let appended = await history.scan(now: now, pricing: TestPricing.bundled)
+        XCTAssertEqual(appended?.series.daily.first?.totalTokens, 60)
+
+        // Keep the inode, rewrite the first receipt in place (same byte length), then append.
+        // The checkpoint anchor no longer matches, so the file is re-parsed in full.
+        try handle.seek(toOffset: 0)
+        try handle.write(contentsOf: Data((record("first", tokens: 40) + "\n").utf8))
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data((record("fourth", tokens: 5) + "\n").utf8))
+        let rewritten = await history.scan(now: now, pricing: TestPricing.bundled)
+        XCTAssertEqual(rewritten?.series.daily.first?.totalTokens, 95)
+
+        // Truncate the same inode down to two receipts: no checkpointed row may survive.
+        let only = record("only", tokens: 7) + "\n"
+        try handle.seek(toOffset: 0)
+        try handle.write(contentsOf: Data(only.utf8))
+        try handle.truncate(atOffset: UInt64(only.utf8.count))
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data((record("plus", tokens: 3) + "\n").utf8))
+        let truncated = await history.scan(now: now, pricing: TestPricing.bundled)
+        XCTAssertEqual(truncated?.series.daily.first?.totalTokens, 10)
     }
 
     @MainActor
@@ -347,7 +417,7 @@ final class NativeSubscriptionProviderTests: XCTestCase {
         let root = URL(fileURLWithPath: "/fixture/muse/sessions")
         let settings = URL(fileURLWithPath: "/fixture/.quotabar/muse-history.json")
         let t3Cache = URL(fileURLWithPath: "/fixture/.t3/userdata/usage-muse-home-cache-v1.json")
-        let sources = MuseHistoryWatcher.Sources(roots: [root], configurationFiles: [settings, t3Cache],
+        let sources = LocalHistoryWatcher.Sources(roots: [root], configurationFiles: [settings, t3Cache],
                                                  excludedRoot: root.appendingPathComponent("bridge"))
         XCTAssertTrue(sources.containsSession(at: root.path + "/project/turn/session.jsonl", directoryChanged: false))
         XCTAssertTrue(sources.containsSession(at: root.path + "/project/turn", directoryChanged: true))
@@ -380,16 +450,69 @@ final class NativeSubscriptionProviderTests: XCTestCase {
             XCTAssertEqual(request.headers["Authorization"], "Bearer fixture-droid")
             XCTAssertEqual(request.headers["X-Factory-Org-Id"], "org-fixture")
             return HTTPResponse(statusCode: 200, headers: [:], body: Data(
-                #"{"usesTokenRateLimitsBilling":true,"hasActiveSubscription":true,"limits":{"standard":{"fiveHour":{"usedPercent":28,"windowEnd":"2026-12-20T14:00:00Z"},"weekly":{"usedPercent":0,"windowEnd":null,"unlimited":true}}}}"#.utf8
+                #"{"usesTokenRateLimitsBilling":true,"hasActiveSubscription":true,"limits":{"standard":{"fiveHour":{"usedPercent":28,"windowEnd":"2026-12-20T14:00:00Z"},"weekly":{"usedPercent":0,"windowEnd":null,"unlimited":true},"monthly":{"usedPercent":45,"windowEnd":"2026-12-31T00:00:00Z"}}}}"#.utf8
             ))
         }
         let lines = try await FactoryUsageClient(http: http).usage(auth.login(allowInteraction: false))
-        XCTAssertEqual(lines.count, 1)
+        XCTAssertEqual(lines.map(\.label), ["Session", "Monthly"])
         let row = try XCTUnwrap(lines.first)
         assertProgress(row, label: "Session", used: 28, limit: 100)
         guard case .progress(_, _, _, _, let reset, let period, _, _) = row else { return XCTFail("Missing rate window") }
         XCTAssertNotNil(reset)
         XCTAssertEqual(period, MetricPeriod.sessionMs)
+        let monthly = try XCTUnwrap(lines.first { $0.label == "Monthly" })
+        assertProgress(monthly, label: "Monthly", used: 45, limit: 100)
+        guard case .progress(_, _, _, _, let monthlyReset, let monthlyPeriod, _, _) = monthly else {
+            return XCTFail("Missing monthly rate window")
+        }
+        XCTAssertEqual(monthlyReset, ISO8601DateFormatter().date(from: "2026-12-31T00:00:00Z"))
+        XCTAssertEqual(monthlyPeriod, MetricPeriod.monthMs)
+    }
+
+    @MainActor
+    func testFactoryCachesKeychainKeyAndRecoversOnRotation() throws {
+        func seal(token: String, key: Data) throws -> String {
+            let nonce = try AES.GCM.Nonce(data: Data(repeating: 3, count: 16))
+            let sealed = try AES.GCM.seal(
+                Data(#"{"access_token":"\#(token)"}"#.utf8),
+                using: SymmetricKey(data: key), nonce: nonce
+            )
+            return [Data(nonce), sealed.tag, sealed.ciphertext].map { $0.base64EncodedString() }.joined(separator: ":")
+        }
+        final class CountingKeychain: KeychainAccessing, @unchecked Sendable {
+            var value: String
+            var reads = 0
+            init(_ value: String) { self.value = value }
+            func readGenericPassword(service: String) throws -> String? {
+                reads += 1
+                return value
+            }
+            func writeGenericPassword(service: String, value: String) throws {}
+        }
+        let firstKey = Data(repeating: 1, count: 32)
+        let secondKey = Data(repeating: 2, count: 32)
+        let keychain = CountingKeychain(firstKey.base64EncodedString())
+        let cache = FactoryKeyCache()
+        let auth1 = FactoryAuthStore(
+            files: FakeFiles(["~/.factory/auth.v2.loginkeychain": try seal(token: "t1", key: firstKey)]),
+            keychain: keychain,
+            environment: FakeEnvironment(),
+            keyCache: cache
+        )
+        XCTAssertEqual(try auth1.login(allowInteraction: false).accessToken, "t1")
+        XCTAssertEqual(try auth1.login(allowInteraction: false).accessToken, "t1")
+        XCTAssertEqual(keychain.reads, 1)
+
+        // Rotated key invalidates the stale cached key and re-reads once.
+        keychain.value = secondKey.base64EncodedString()
+        let auth2 = FactoryAuthStore(
+            files: FakeFiles(["~/.factory/auth.v2.loginkeychain": try seal(token: "t2", key: secondKey)]),
+            keychain: keychain,
+            environment: FakeEnvironment(),
+            keyCache: cache
+        )
+        XCTAssertEqual(try auth2.login(allowInteraction: false).accessToken, "t2")
+        XCTAssertEqual(keychain.reads, 2)
     }
 
     @MainActor
@@ -463,30 +586,34 @@ final class NativeSubscriptionProviderTests: XCTestCase {
         let center = NotificationCenter()
         var visible = false
         var folds = 0
-        let token = center.addObserver(forName: MuseHistoryWatcher.didChangeNotification, object: nil, queue: nil) { _ in
+        let token = center.addObserver(forName: LocalHistoryWatcher.museDidChange, object: nil, queue: nil) { _ in
             MainActor.assumeIsolated { folds += 1 }
         }
         defer { center.removeObserver(token) }
-        let watcher = MuseHistoryWatcher(
+        let watcher = LocalHistoryWatcher(
             sources: { .init(roots: [session.deletingLastPathComponent()], configurationFiles: [], excludedRoot: nil) },
             center: center, isVisible: { visible }, minimumInterval: .milliseconds(100),
             hiddenInterval: .seconds(600), eventLatency: 0.02
         )
         watcher.setEnabled(true)
-        func waitForFolds(_ count: Int) async throws {
-            for _ in 0..<100 where folds < count { try await Task.sleep(for: .milliseconds(50)) }
+        func waitUntil(_ condition: @escaping () -> Bool, timeout: Duration = .seconds(5)) async throws {
+            let deadline = ContinuousClock.now + timeout
+            while !condition(), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
         }
-        try await waitForFolds(1)
+        try await waitUntil { folds == 1 }
         XCTAssertEqual(folds, 1, "enabling catches up once")
 
         for line in 0..<8 {
+            let handledBefore = watcher.observedChangeBatchCountForTesting
             try Data("\(line)\n".utf8).write(to: session)
-            try await Task.sleep(for: .milliseconds(100))
+            try await waitUntil { watcher.observedChangeBatchCountForTesting > handledBefore }
         }
         XCTAssertEqual(folds, 1, "writes behind a closed panel wait")
 
         visible = true
-        try await waitForFolds(2)
+        try await waitUntil { folds == 2 }
         XCTAssertEqual(folds, 2)
         watcher.setEnabled(false)
     }

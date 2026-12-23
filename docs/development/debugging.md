@@ -65,7 +65,46 @@ short trail in the log file:
   snapshot exists yet` — the login-shell capture failed after its one bounded retry, so the named
   families were left unread this launch; a successful later launch persists a snapshot for fallback.
 
+## Check the Interface Headlessly
+
+`quotabar headless-panel` runs a second, invisible panel on this Mac's saved usage. Use it to see a
+change working without touching the real panel, the pointer, or the keyboard. It works from a plain
+build, or from an installed app as `quotabar headless-panel`.
+
+```sh
+swift build --disable-index-store
+.build/debug/quotabar-cli headless-panel --dark --out /tmp/panel \
+  open history click Codex shot accounts \
+  open speed hover "Over Time@0.3,0.5" shot readout
+```
+
+| Step | What it does |
+|---|---|
+| `open SCREEN` | Goes to `usage`, `history`, `speed`, `customize`, or `settings` |
+| `click TEXT` | Clicks the control whose label is, starts with, or contains the text. After a menu opens, clicks its entries by title |
+| `menu TEXT` | Opens an element's right-click menu |
+| `hover TEXT[@X,Y]` | Rests the pointer on an element; X and Y run 0–1 across it |
+| `list` | Prints everything on the screen |
+| `shot NAME` | Saves the whole panel, at full height, as a PNG, plus `NAME-popup.png` for an open tooltip, popover, or alert |
+| `wait SECONDS` | Lets something finish |
+
+Each step waits for the screen to settle. If a label isn't found, the error lists what is on screen.
+
+- **Nothing is saved or sent.** The run is sandboxed: no internet access, no file writes outside the
+  `--out` and temporary folders, and settings changes last only for that run. It shows the usage the
+  app last saved and never refreshes providers.
+- **Images show real data**, which can include account emails. Mask them before sharing.
+- **Nothing appears on screen.** Every window the run opens is fully transparent, menus are read
+  instead of shown, and file pickers cancel.
+- **Not covered:** the menu-bar icon itself, opening and closing the panel, dragging, and typing.
+
+`HeadlessPanelTests` covers reading, clicking, hovering, and the sandbox. `script/test_suites.sh --build`
+also opens every screen, so CI fails if an app change breaks the command.
+
 ## Capture the Panel Without Focus
+
+This opens the real panel of a running development app. To check the interface, use the headless
+panel above; use this only for problems with the panel window itself.
 
 Start the development app with capture enabled, then request the current panel or open a mode
 without making QuotaBar the foreground app.
@@ -92,7 +131,8 @@ The report counts parsed transcript files and Antigravity databases alongside ca
 
 ## Tips
 
-For local diagnosis without clicking the menu bar, use the running app's control command:
+To refresh or open the running app's real panel without clicking the menu bar, use its control command.
+To check the interface, use the [headless panel](#check-the-interface-headlessly) instead.
 
 ```sh
 ./script/diagnose.sh show

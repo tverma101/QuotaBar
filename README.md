@@ -1,8 +1,8 @@
 # QuotaBar
 
-Track your AI coding subscriptions from the macOS menu bar or Windows system tray.
+Track your AI coding subscriptions from the macOS menu bar or the Windows and Linux system tray.
 
-QuotaBar is a cross-platform desktop app for macOS and Windows. It shows how much of your AI coding plans you've used — session and weekly limits, credits, and spend — all in one popover. On macOS, pin your most important metrics straight into the menu bar; on Windows, the dashboard lives in the system tray.
+QuotaBar is a cross-platform desktop app for macOS, Windows, and Linux. It shows how much of your AI coding plans you've used — session and weekly limits, credits, and spend — all in one popover. On macOS, pin your most important metrics straight into the menu bar; on Windows, the dashboard lives in the system tray.
 
 > **This is an independent fork, not the official OpenUsage.**
 > QuotaBar is derived from [OpenUsage](https://github.com/robinebers/openusage) by Robin Ebers, which is
@@ -17,14 +17,24 @@ QuotaBar ships as two native desktop implementations:
 
 - **macOS** — a Swift/SwiftUI menu-bar app backed by the shared Swift provider pipeline and Rust parsing core.
 - **Windows** — a Tauri system-tray app with a React interface, Rust backend, and QuickJS provider runtime. See [QuotaBar for Windows](windows/README.md).
+- **Linux** — the same Tauri app, built from source. See [Linux support](docs/development/linux.md).
 
 Both platforms track the same core usage concepts, but provider support and platform-specific shell features can differ.
+
+## Screenshots
+
+| macOS | Windows |
+| --- | --- |
+| ![QuotaBar dashboard on macOS](docs/windows-port/reference/macos/dashboard-light-default@1x.png) | ![QuotaBar dashboard on Windows](docs/windows-port/reference/windows/dashboard-modern.png) |
+| ![QuotaBar customize on macOS](docs/windows-port/reference/macos/customize-light-default@2x.png) | ![QuotaBar customize on Windows](docs/windows-port/reference/windows/customize-modern.png) |
 
 ## Download and Set Up
 
 **Windows 11 x64.** Run the setup program, open **QuotaBar** from Start, then click the gauge in the taskbar notification area. Check the hidden icons if needed. The installer has no Windows publisher signature, so Windows may show a SmartScreen warning. [Download v0.7.10-beta.6](https://github.com/tverma101/QuotaBar/releases/download/v0.7.10-beta.6/QuotaBar_0.7.10-beta.6_x64-setup.exe) · [Release notes and checksum](https://github.com/tverma101/QuotaBar/releases/tag/v0.7.10-beta.6)
 
 **macOS 15 or later.** Build QuotaBar from the same release tag. After launching, click the gauge in the menu bar. [macOS source build instructions](#build-from-source)
+
+**Linux.** Build the Debian package on Ubuntu 24.04 or a compatible system, then open **QuotaBar** from the app menu. [Linux build instructions](docs/development/linux.md#install-the-desktop-app)
 
 Claude, Codex, Grok Build, and Freebuff are enabled on a fresh install. Sign in through the corresponding provider tool, then refresh QuotaBar. Open **Options → Customize** to manage additional providers in the macOS or Windows Modern dashboard. Provider and metric availability varies by platform.
 
@@ -41,17 +51,18 @@ CODESIGN_IDENTITY=- ALLOW_ADHOC_SIGNING=1 ./script/build_and_run.sh verify
 
 The development build runs from `dist/`. Use an Apple Development signing identity if you need macOS permissions to persist across builds. See [Testing](docs/development/testing.md) for the test suites.
 
-On Windows, follow the [Windows build and setup guide](windows/README.md).
+On Windows, follow the [Windows build and setup guide](windows/README.md). On Linux, follow [Linux support](docs/development/linux.md).
 
 ## Providers
 
 - **[Antigravity](docs/providers/antigravity.md)** — shared Gemini and Claude pool quotas, 5-hour and weekly windows
+- **[Capy](docs/providers/capy.md)** — local token history and estimated spend on macOS, optional billing and balance (API key)
 - **[Claude](docs/providers/claude.md)** — session, weekly, model-specific limits, extra usage, local daily spend
 - **[Codex](docs/providers/codex.md)** — session, weekly, credits, local daily spend
 - **[Copilot](docs/providers/copilot.md)** — AI credits, extra usage, organization billing, chat and completions
 - **[Grok Build](docs/providers/cursor.md)** — credits, total usage, Grok Bot, model breakdowns, requests, on-demand, per-day spend
 - **[Devin](docs/providers/devin.md)** — weekly and daily quota, extra usage balance
-- **[Factory Droid](docs/providers/factory.md)** — subscription limits on macOS
+- **[Factory Droid](docs/providers/factory.md)** — subscription limits
 - **[Freebuff](docs/providers/freebuff.md)** — Daily Hours, Hours Balance, active sessions, and measured token and spend history
 - **[Grok](docs/providers/grok.md)** — weekly shared pool, pay-as-you-go, local daily spend
 - **[Hermes](docs/providers/hermes.md)** — session and weekly quota, local daily spend

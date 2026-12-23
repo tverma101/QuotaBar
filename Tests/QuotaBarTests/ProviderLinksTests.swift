@@ -65,7 +65,9 @@ final class ProviderLinksTests: XCTestCase {
     @MainActor
     func testInstalledProvidersRespectQuickLinkCap() {
         let allowed = Set(["Status", "Dashboard", "API Keys", "Usage", "Activity", "Credits"])
-        let defaults = TestUserDefaults()
+        let suiteName = "ProviderLinksTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
         let providers = ProviderCatalog.make(defaults: defaults)
         for runtime in providers {
             let links = runtime.provider.visibleLinks

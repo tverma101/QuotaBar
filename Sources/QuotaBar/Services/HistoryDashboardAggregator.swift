@@ -143,13 +143,24 @@ enum HistoryDashboardAggregator {
         buildReport(input, now: now, calendar: calendar, range: range, shouldCancel: { false })!
     }
 
+    /// Card order for model rows: Recent leads with cost, All Time with tokens.
+    static func modelRowPrecedes(_ lhs: HistoryModelRow, _ rhs: HistoryModelRow, range: HistoryDateRange) -> Bool {
+        if range == .recent {
+            let lhsCost = lhs.cost ?? 0
+            let rhsCost = rhs.cost ?? 0
+            if lhsCost != rhsCost { return lhsCost > rhsCost }
+        }
+        if lhs.tokens != rhs.tokens { return lhs.tokens > rhs.tokens }
+        return lhs.slug.localizedStandardCompare(rhs.slug) == .orderedAscending
+    }
+
     private static func buildReport(
         _ input: Input, now: Date, calendar: Calendar, range: HistoryDateRange, shouldCancel: () -> Bool
     ) -> HistoryReport? {
         guard !shouldCancel() else { return nil }
         let windowKeys = UsageHistoryWindow.dayKeys(through: now, calendar: calendar)
-        let lifetimeKeys = UsageHistoryWindow.lifetimeDayKeys(through: now, calendar: calendar)
-        let sectionKeys = range == .allTime ? lifetimeKeys : windowKeys
+        let sectionKeys = range == .allTime
+            ? UsageHistoryWindow.lifetimeDayKeys(through: now, calendar: calendar) : windowKeys
         let todayKey = DailyUsageAccumulator.dayKey(from: now, calendar: calendar)
         // The 7-day bucket is today back through today-6. `windowKeys` is a Set — unordered — so
         // `.suffix(7)` on it would pick an arbitrary subset of days; derive the range from dates.
@@ -226,7 +237,7 @@ enum HistoryDashboardAggregator {
                 costOverflowed: Bool
             )] = [:]
 
-            for day in history.series.daily where lifetimeKeys.contains(day.date) {
+            for day in history.series.daily {
                 // The lifetime fold runs over every recorded day; the windowed fold below re-enters
                 // only window days. Days with neither tokens nor a price don't extend "since" — an
                 // idle zero-filled day is not evidence of when recording began.
@@ -438,15 +449,7 @@ enum HistoryDashboardAggregator {
                         tokenCountSaturated: value.tokenCountSaturated
                     )
                 }
-                .sorted { lhs, rhs in
-                    if range == .recent {
-                        let lhsCost = lhs.cost ?? 0
-                        let rhsCost = rhs.cost ?? 0
-                        if lhsCost != rhsCost { return lhsCost > rhsCost }
-                    }
-                    if lhs.tokens != rhs.tokens { return lhs.tokens > rhs.tokens }
-                    return lhs.slug.localizedStandardCompare(rhs.slug) == .orderedAscending
-                }
+                .sorted { modelRowPrecedes($0, $1, range: range) }
 
             sections.append(HistoryProviderSection(
                 providerID: providerID,
@@ -465,7 +468,7 @@ enum HistoryDashboardAggregator {
         let days = earliestDayKey == nil ? [] : displayDates.sorted(by: >).map { date -> HistoryDayPoint in
             let bucket = daysByDate[date]
                 ?? (0, nil, false, nil, false, false, false, false, false, false)
-            let day = UsageHistoryWindow.date(forDayKey: date, calendar: calendar)
+            let day = parseDay(date, calendar: calendar)
             return HistoryDayPoint(
                 date: date,
                 label: day.map(Formatters.monthDayLabel) ?? date,
@@ -662,7 +665,7 @@ enum HistoryDashboardAggregator {
     /// The hero's "since" caption: the earliest recorded day as the app's localized month + year
     /// ("Mar 2025"). Nil when the day key isn't parseable — the caption just disappears.
     private static func sinceLabel(for dayKey: String, calendar: Calendar) -> String? {
-        guard let day = UsageHistoryWindow.date(forDayKey: dayKey, calendar: calendar) else { return nil }
+        guard let day = parseDay(dayKey, calendar: calendar) else { return nil }
         // Built once per calendar, not once per dashboard render: `DateFormatter` construction is the
         // expensive part of formatting and this caption is recomputed on every body pass.
         return monthYearFormatter(calendar: calendar).string(from: day)
@@ -683,4 +686,10 @@ enum HistoryDashboardAggregator {
         }
     }
 
+    /// `yyyy-MM-dd` → Date at local midnight, for the axis label. Nil keeps the raw key as the label.
+    private static func parseDay(_ key: String, calendar: Calendar) -> Date? {
+        let parts = key.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3 else { return nil }
+        return calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))
+    }
 }

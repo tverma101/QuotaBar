@@ -147,7 +147,9 @@ final class CodexSharedAttributionTests: XCTestCase {
             try Data(codexAuth(accountID: id, accessToken: "router-\(id)-token").utf8).write(to: dir.appendingPathComponent("auth.json"))
         }
 
-        let defaults = TestUserDefaults()
+        let defaultsName = "OpenUsageTests.AttributionAssembly.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: defaultsName)!
+        addTeardownBlock { defaults.removePersistentDomain(forName: defaultsName) }
         var fileMap: [String: String] = [:]
         let auth = codexAuth(accountID: "ACCOUNT-A", accessToken: "cli-token")
         // Register both path spellings the resolver might hand the observer (this volume spells

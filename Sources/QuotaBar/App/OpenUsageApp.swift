@@ -11,6 +11,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var isReloadingProviderCatalog = false
     private var pendingProviderCatalogReloads = ProviderCatalogReloadQueue()
     private var codexAccountsCLIObserver: (any NSObjectProtocol)?
+    private var providerCardsObserver: (any NSObjectProtocol)?
     private var providerCustomizationObserver: (any NSObjectProtocol)?
 
     public override init() {
@@ -106,56 +107,21 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         restorePresentationState: StatusItemController.ReplacementPresentationState? = nil
     ) {
         observeCodexAccountsCLI()
+        observeProviderCards()
         if providerCustomizationObserver == nil, let bundleID = Bundle.main.bundleIdentifier {
             providerCustomizationObserver = ProviderCustomizationCLI.observe(bundleIdentifier: bundleID) { [weak self] request in
                 guard let container = self?.container else {
                     throw ProviderCustomizationCLI.Failure("QuotaBar is opening. Try again in a moment.")
                 }
-                return try ProviderCustomizationCLI.applyForCLI(
-                    request, registry: container.registry, layout: container.layout,
-                    enablement: container.enablement, dataStore: container.dataStore
-                )
+                return try ProviderCustomizationCLI.apply(request, to: CustomizationStores(container: container))
             }
         }
-        let rawRegisteredHomes = CodexAccountRegistrationStore.savedHomes(
-            defaults: .standard, file: Bundle.main.bundleIdentifier.flatMap(CodexAccountRegistrationStore.file(for:))
-        )
-        let shouldDiscoverOpenCodeAccounts = ProviderEnablementStore()
-            .hasEnabledProviderFamily("opencode")
-        let discoverClaudeDesktopOrganizations = ProviderEnablementStore()
-            .hasEnabledProviderFamily("claude")
         _ = ProviderRefreshContext.withBackgroundContext {
             Task { [weak self] in
-                async let discoveryLoad = loadOffMainActor {
-                    ProviderAccountAssembly.scanForLaunch(
-                        waitsForLoginShell: true,
-                        rawRegisteredCodexHomes: rawRegisteredHomes,
-                        discoverClaudeDesktopOrganizations: discoverClaudeDesktopOrganizations,
-                        forceClaudeAccountDiscovery: completesClaudeReload
-                    )
-                }
-                async let cursorHistoryIdentityKeyLoad = loadOffMainActor {
-                    CursorProvider.cacheIdentityKeyForLaunch()
-                }
-                async let antigravityIdentityKeyLoad = loadOffMainActor {
-                    AntigravityAuthStore().cacheIdentityKeyForLaunch()
-                }
-                async let openCodeAccountLoad: OpenCodeGoAccountInventory? = shouldDiscoverOpenCodeAccounts
-                    ? OpenCodeProvider.discoverAccountInventory()
-                    : nil
-                let (discovery, cursorHistoryIdentityKey, antigravityIdentityKey, openCodeGoAccountInventory) = await (
-                    discoveryLoad,
-                    cursorHistoryIdentityKeyLoad,
-                    antigravityIdentityKeyLoad,
-                    openCodeAccountLoad
-                )
+                let inputs = await LaunchInputs.load(forceClaudeAccountDiscovery: completesClaudeReload)
                 guard let self else { return }
-                self.accountDiscovery = discovery
-                let assembly = ProviderAccountAssembly.make(
-                    observer: DefaultAccountObserver(),
-                    accountsStore: ProviderAccountsStore(),
-                    precomputedDiscovery: discovery
-                )
+                let assembly = inputs.assembly
+                self.accountDiscovery = inputs.discovery
                 self.accountAssembly = assembly
                 if completesCodexReload {
                     ProviderEnablementStore().enableNewlyRegisteredCodexAccounts(
@@ -165,11 +131,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 let container = AppContainer(
                     isFreshInstall: isFreshInstall,
-                    accountDiscovery: discovery,
+                    accountDiscovery: inputs.discovery,
                     accountAssembly: assembly,
-                    cursorHistoryIdentityKey: cursorHistoryIdentityKey,
-                    antigravityIdentityKey: antigravityIdentityKey,
-                    openCodeGoAccountInventory: openCodeGoAccountInventory,
+                    cursorHistoryIdentityKey: inputs.cursorHistoryIdentityKey,
+                    antigravityIdentityKey: inputs.antigravityIdentityKey,
+                    openCodeGoAccountInventory: inputs.openCodeGoAccountInventory,
                     onOpenCodeGoKeysChanged: { [weak self] in
                         self?.reloadAfterOpenCodeGoKeysChanged()
                     },
@@ -281,7 +247,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                     CursorProvider.cacheIdentityKeyForLaunch()
                 }
                 async let antigravityIdentityKeyLoad = loadOffMainActor {
-                    AntigravityAuthStore().cacheIdentityKeyForLaunch()
+                    ProviderCatalog.antigravityCacheIdentityKey()
                 }
                 let (openCodeGoAccountInventory, cursorHistoryIdentityKey, antigravityIdentityKey) = await (
                     openCodeGoAccountInventoryLoad,
@@ -372,6 +338,20 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 AppLog.info(.lifecycle, "Codex accounts changed from the command line")
+                self?.reloadAfterCodexAccountRegistration()
+            }
+        }
+    }
+
+    /// `quotabar provider card add|remove` edits recipes from another process. The Codex path is the
+    /// full catalog rebuild, so a new card appears without relaunching.
+    private func observeProviderCards() {
+        guard providerCardsObserver == nil else { return }
+        providerCardsObserver = DistributedNotificationCenter.default().addObserver(
+            forName: ProviderCardStore.changedNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                AppLog.info(.lifecycle, "Provider cards changed from the command line")
                 self?.reloadAfterCodexAccountRegistration()
             }
         }

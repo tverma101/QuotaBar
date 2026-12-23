@@ -558,7 +558,11 @@ host.usageDaily.ingest({
 })
 ```
 
-When **Settings → Usage history → Save usage snapshots** is enabled, plugins upsert daily token totals into local SQLite (`usage_daily` table, same DB as quota snapshots). Claude/Codex call this after a successful `host.ccusage.query`; Amp/Kimi/Copilot/OpenCode are filled automatically after probe via the same ccusage runner; Cursor uses `host.cursorLogs.queryDaily`. Settings shows these in **Daily tokens (local logs)**. No-op when saving is disabled.
+When **Settings → Usage history → Save usage snapshots** is enabled, plugins upsert daily token totals into local SQLite (`usage_daily` table, same DB as quota snapshots). Claude/Codex call this after a successful `host.ccusage.query`; Amp/Kimi/Copilot/OpenCode are filled automatically after probe via the same ccusage runner; Cursor uses `host.cursorLogs.queryDaily`. Settings shows these in **Daily tokens**. No-op when saving is disabled.
+
+Cursor's billing export replaces a saved transcript estimate for the same day. If a later export is unavailable, the stored billing row stays in place.
+
+Re-ingesting a day merges by completeness. A row that measures fewer fields than the stored row (for example a total-only estimate after a complete billed row) only fills missing values; it cannot shrink or erase measured values. An equally complete row replaces the stored values, so corrected totals and repriced costs can move down. Missing fields never erase stored values.
 
 QuotaBar downloads ccusage on demand via `bunx` / `pnpm dlx` / `npm exec` / `npx` — users do **not** need a separate global `ccusage` install, but they do need one of those runners (Node/npm ecosystem) on the PATH.
 

@@ -3,6 +3,7 @@ import SwiftUI
 struct ICloudSyncSettingsSection: View {
     @AppStorage(PanelStyleSetting.key) private var panelStyle = PanelStyleSetting.fallback
     @Bindable var sync: ICloudUsageSyncStore
+    @State private var isAvailable: Bool?
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
 
     var body: some View {
@@ -26,13 +27,36 @@ struct ICloudSyncSettingsSection: View {
                 Spacer(minLength: 8)
                 Toggle("Sync Across Macs", isOn: $sync.enabled)
                     .settingsSwitchStyle()
+                    .disabled(!sync.enabled && isAvailable != true)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, density.controlRowPadding)
             .animation(Motion.spring, value: sync.isSyncing)
             SettingsCaption("Shares usage history through iCloud, so you can see one combined summary for all your Macs.")
 
-            if sync.enabled { enabledContent }
+            if sync.enabled {
+                enabledContent
+            } else if isAvailable == nil {
+                SettingsCaption("Checking iCloud availability…")
+            } else if isAvailable == false {
+                SettingsNotice("QuotaBar can’t access its iCloud container. Check iCloud Drive and use a build with iCloud support.")
+                SettingsActionButton("Check Availability Again") {
+                    Task { await refreshAvailability() }
+                }
+            }
+        }
+        .task { await refreshAvailability() }
+    }
+
+    private func refreshAvailability() async {
+        isAvailable = nil
+        do {
+            try await sync.checkAvailability()
+            guard !Task.isCancelled else { return }
+            isAvailable = true
+        } catch {
+            guard !Task.isCancelled else { return }
+            isAvailable = false
         }
     }
 

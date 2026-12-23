@@ -20,11 +20,8 @@ import Foundation
 ///
 /// ## What one trigger costs
 ///
-/// The wake runs one `.full`-scope, non-forced refresh pass with session freshness cleared for the
-/// local accounting cards (`WidgetDataStore.invalidateLocalAccountingFreshness`). Those cards
-/// re-fold their local histories, and a Codex card's `refresh()` also re-reads its live quota API, so
-/// a trigger is a normal background refresh brought forward — it can cost local CPU *and* provider
-/// API calls.
+/// An accepted wake refreshes all enabled meters and queues local accounting. It clears the
+/// history cards' freshness so their scans run, while meter refreshes can also call provider APIs.
 ///
 /// ## Anti-storm limits
 ///
@@ -32,7 +29,7 @@ import Foundation
 /// coalesced into a buffer and released the instant the pass ends, so a 1 Hz poster would still drive
 /// one pass per second. `BackgroundRefreshGate` is the loop-side bound: it accepts a trigger only
 /// when at least `minimumPassInterval` has passed since the last accepted one, measured against the
-/// clock rather than against arrivals.
+/// clock rather than against arrivals. Posts in that interval share one request at its end.
 final class BackgroundRefreshTrigger: @unchecked Sendable {
     /// In-process notification the refresh loop wakes on.
     static let didChangeNotification = Notification.Name("QuotaBar.BackgroundRefreshRequested")
@@ -122,6 +119,16 @@ final class BackgroundRefreshTrigger: @unchecked Sendable {
         }
     }
 
+    /// Test hook: waits for queued `start()`/`stop()` work so tests do not guess with fixed sleeps.
+    func waitUntilIdleForTesting() {
+        queue.sync {}
+    }
+
+    /// Test hook: reports whether a debounced wake is currently scheduled on the trigger queue.
+    var hasPendingDebounceForTesting: Bool {
+        queue.sync { debounceWorkItem != nil }
+    }
+
     private func scheduleDebouncedWake() {
         debounceWorkItem?.cancel()
         let work = DispatchWorkItem { [weak self] in
@@ -146,9 +153,22 @@ final class BackgroundRefreshTrigger: @unchecked Sendable {
 struct BackgroundRefreshGate {
     var minimumInterval: TimeInterval
     private var lastAcceptedAt: Date?
+    private var requestPending = false
 
     init(minimumInterval: TimeInterval = BackgroundRefreshTrigger.minimumPassInterval) {
         self.minimumInterval = minimumInterval
+    }
+
+    mutating func enqueue() { requestPending = true }
+
+    mutating func takeReadyRequest(at now: Date) -> Bool {
+        guard requestPending, shouldAccept(at: now) else { return false }
+        requestPending = false
+        return true
+    }
+
+    func pendingDelay(at now: Date) -> TimeInterval? {
+        requestPending ? delayUntilNextAcceptance(at: now) : nil
     }
 
     /// True when this trigger should cause a pass; records the acceptance so the next call compares

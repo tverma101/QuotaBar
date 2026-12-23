@@ -11,9 +11,15 @@ use std::{
 pub fn run(args: &[String]) -> Result<()> {
     let request = Request::parse(args)?;
     let app_data = super::resolve_install_paths()?.app_data;
-    let exe = std::env::current_exe()?.with_file_name("QuotaBar.exe");
+    // The desktop app sits beside the CLI: QuotaBar.exe on Windows, `quotabar` elsewhere.
+    let gui_name = if cfg!(windows) {
+        "QuotaBar.exe"
+    } else {
+        "quotabar"
+    };
+    let exe = std::env::current_exe()?.with_file_name(gui_name);
     if !exe.is_file() {
-        bail!("Run customization using the CLI installed alongside QuotaBar.exe.");
+        bail!("Run customization using the CLI installed alongside the QuotaBar desktop app.");
     }
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let id = format!("{}-{nonce}", std::process::id());

@@ -10,6 +10,17 @@ final class GenerationSpeedTests: XCTestCase {
     }()
     private let now = Date(timeIntervalSince1970: 1_795_262_400) // 2026-11-21T12:00:00Z
 
+    func testModelNamesDropRoutingAndVendorPrefixes() {
+        typealias Model = GenerationSpeedReading.Model
+        XCTAssertEqual(Model.shortened("deepseek/deepseek-v4-flash"), "deepseek-v4-flash")
+        XCTAssertEqual(Model.shortened("DeepSeek/deepseek-v4"), "deepseek-v4")
+        XCTAssertEqual(Model.shortened("openrouter/deepseek-v4-flash"), "deepseek-v4-flash")
+        XCTAssertEqual(Model.shortened("anthropic/opencode_go/deepseek-v4-flash"), "deepseek-v4-flash")
+        XCTAssertEqual(Model.shortened("claude-opus-5-5"), "claude-opus-5-5")
+        XCTAssertEqual(Model.shortened("/model"), "/model")
+        XCTAssertEqual(Model.shortened("vendor/"), "vendor/")
+    }
+
     func testPeriodBoundariesFollowCalendarAcrossClockChange() throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
@@ -18,6 +29,106 @@ final class GenerationSpeedTests: XCTestCase {
         let window = GenerationSpeedScanWindow(now: now, calendar: calendar)
         XCTAssertEqual(window.todayMs - window.yesterdayMs, 25 * 60 * 60 * 1000)
         XCTAssertEqual(window.todayMs - window.weekMs, (6 * 24 + 1) * 60 * 60 * 1000)
+    }
+
+    func testScanWindowRetainsConfiguredHistoryWithoutMovingTheWeek() {
+        let month = GenerationSpeedScanWindow(now: now, calendar: calendar, historyDays: 30)
+        XCTAssertEqual(month.todayMs - month.historyMs, 29 * 24 * 60 * 60 * 1000)
+        XCTAssertEqual(month.todayMs - month.weekMs, 6 * 24 * 60 * 60 * 1000)
+        // A one-day request never shrinks the retained history below the original week.
+        let week = GenerationSpeedScanWindow(now: now, calendar: calendar, historyDays: 1)
+        XCTAssertEqual(week.historyMs, week.weekMs)
+    }
+
+    func testSpeedSelectionsCoverWholeTrailingDays() throws {
+        let today = calendar.startOfDay(for: now)
+        XCTAssertEqual(
+            SpendPeriodSettings.Selection(preset: .today).dateRange(through: now, calendar: calendar),
+            today..<now.addingTimeInterval(0.001)
+        )
+        XCTAssertEqual(
+            SpendPeriodSettings.Selection(preset: .yesterday).dateRange(through: now, calendar: calendar),
+            try XCTUnwrap(calendar.date(byAdding: .day, value: -1, to: today))..<today
+        )
+        let week = SpendPeriodSettings.Selection(preset: .week).dateRange(through: now, calendar: calendar)
+        XCTAssertEqual(calendar.dateComponents([.day], from: week.lowerBound, to: today).day, 6)
+        let month = SpendPeriodSettings.Selection(preset: .month).dateRange(through: now, calendar: calendar)
+        XCTAssertEqual(calendar.dateComponents([.day], from: month.lowerBound, to: today).day, 29)
+        XCTAssertEqual(SpendPeriodSettings.Selection(preset: .week).matchingBucket, .week)
+        XCTAssertNil(SpendPeriodSettings.Selection(preset: .month).matchingBucket)
+    }
+
+    func testConfigurableSpeedPeriodFoldsPointsBeyondTheWeekBucket() {
+        let tenDaysAgo = calendar.startOfDay(for: now)
+            .addingTimeInterval(-10 * 24 * 60 * 60 + 3_600)
+        let point = GenerationSpeedReading.Point(
+            finishedMs: Int64(tenDaysAgo.timeIntervalSince1970 * 1000),
+            durationMs: 2_000, outputTokens: 100, model: 0
+        )
+        let reading = GenerationSpeedReading(
+            week: .init(tokens: 10, seconds: 1, samples: 1),
+            models: .init(week: ["m": .init(tokens: 10, seconds: 1, samples: 1)]),
+            points: [point], pointModels: ["m"]
+        )
+        let month = GenerationSpeedAnalytics(
+            reading: reading, selection: .init(preset: .month), now: now, calendar: calendar
+        )
+        XCTAssertEqual(month.totals.samples, 1)
+        XCTAssertEqual(month.totals.tokens, 100)
+        XCTAssertEqual(month.models.map(\.id), ["m"])
+        // The stock week view keeps using the scan's own bucket, which excludes the older point.
+        let week = GenerationSpeedAnalytics(reading: reading, period: .week, now: now, calendar: calendar)
+        XCTAssertEqual(week.totals.samples, 1)
+        XCTAssertEqual(week.totals.tokens, 10)
+    }
+
+    func testPointOnlyModelKeepsItsDisplayName() {
+        // Mirrors a 30-day view: this model has no responses in the fixed 7-day buckets, so its
+        // display name can only be assigned from the retained points.
+        let old = now.addingTimeInterval(-21 * 24 * 60 * 60)
+        let point = GenerationSpeedReading.Point(
+            finishedMs: Int64(old.timeIntervalSince1970 * 1000),
+            durationMs: 2_000, outputTokens: 100, model: 0
+        )
+        let reading = GenerationSpeedReading(points: [point], pointModels: ["m-096e75164d"])
+            .withModelDisplayNames { $0 == "m-096e75164d" ? "DeepSeek V4.1 Flash Fast" : nil }
+        let month = GenerationSpeedAnalytics(
+            reading: reading, selection: .init(preset: .month), now: now, calendar: calendar
+        )
+        XCTAssertEqual(month.models.map(\.id), ["m-096e75164d"])
+        XCTAssertEqual(month.models.map(\.name), ["DeepSeek V4.1 Flash Fast"])
+    }
+
+    func testSpeedPeriodSettingsClampAndMigrateTheOldSelection() {
+        let defaults = UserDefaults(suiteName: "speed-period-\(UUID().uuidString)")!
+        GenerationSpeedPeriodSettings.migrateLegacySlot(defaults)
+        XCTAssertEqual(defaults.integer(forKey: GenerationSpeedPeriodSettings.slotKey), 0)
+
+        defaults.set("7 Days", forKey: GenerationSpeedPeriodSettings.legacyPeriodKey)
+        defaults.removeObject(forKey: GenerationSpeedPeriodSettings.slotKey)
+        GenerationSpeedPeriodSettings.migrateLegacySlot(defaults)
+        XCTAssertEqual(
+            GenerationSpeedPeriodSlot(rawValue: defaults.integer(forKey: GenerationSpeedPeriodSettings.slotKey)),
+            .last
+        )
+
+        var settings = GenerationSpeedPeriodSettings()
+        settings[.last] = .init(preset: .custom, customDays: 5_000)
+        XCTAssertEqual(settings[.last].customDays, GenerationSpeedPeriodSettings.maxDays)
+        XCTAssertEqual(settings.historyDays, GenerationSpeedPeriodSettings.maxDays)
+        settings.save(defaults)
+        XCTAssertEqual(GenerationSpeedPeriodSettings.load(defaults), settings)
+
+        // A decoded (or externally edited) value is clamped when read, not just when set.
+        let decodedWide = GenerationSpeedPeriodSettings(
+            first: .init(preset: .custom, customDays: 5_000),
+            middle: .init(preset: .yesterday),
+            last: .init(preset: .week)
+        )
+        // The stored field stays untouched: it is the read that clamps, not decoding.
+        XCTAssertEqual(decodedWide.first.customDays, 5_000)
+        XCTAssertEqual(decodedWide[.first].customDays, GenerationSpeedPeriodSettings.maxDays)
+        XCTAssertEqual(decodedWide.historyDays, GenerationSpeedPeriodSettings.maxDays)
     }
 
     func testPeriodDragHitTestingMatchesThePaintedTrack() {
@@ -70,7 +181,7 @@ final class GenerationSpeedTests: XCTestCase {
         XCTAssertNil(scan.antigravity.week.rate)
     }
 
-    func testSpeedDetailsCalculateTrendPercentilesAndPreviousPeriod() throws {
+    func testSpeedDetailsCalculateMedianCurveAndPreviousPeriod() throws {
         let today = Int64(calendar.startOfDay(for: now).timeIntervalSince1970 * 1000)
         let pastPoints = (1...3).map {
             GenerationSpeedReading.Point(finishedMs: today - Int64($0) * 1_000, durationMs: 1_000, outputTokens: 20, model: 0)
@@ -86,14 +197,43 @@ final class GenerationSpeedTests: XCTestCase {
             points: pastPoints + recentPoints, pointModels: ["model"]
         )
         let analytics = GenerationSpeedAnalytics(reading: reading, period: .today, now: now, calendar: calendar)
-        let distribution = try XCTUnwrap(analytics.distribution)
-        XCTAssertEqual(distribution.median, 60)
-        XCTAssertEqual(distribution.p90, 92, accuracy: 0.001)
-        XCTAssertEqual(analytics.models.first?.distribution?.median, 60)
+        XCTAssertEqual(analytics.medianRate, 60)
+        XCTAssertEqual(analytics.models.first?.medianRate, 60)
         XCTAssertEqual(analytics.models.first?.change, 2)
         XCTAssertEqual(analytics.previousRate, 20)
         XCTAssertEqual(analytics.change, 2)
-        XCTAssertEqual(analytics.trend.filter { $0.rate != nil }.map(\.rate), [60])
+        XCTAssertEqual(analytics.models.first?.curve.samples.first?.speed, 60)
+    }
+
+    func testCardShowsOneModelAtATimeStartingWithTheMostUsedNamedOne() {
+        let today = Int64(calendar.startOfDay(for: now).timeIntervalSince1970 * 1000)
+        // Six unnamed replies at 10 tokens/s, five "main" at 60, four "side" at 20.
+        let groups: [(count: Int, tokens: Int64)] = [(6, 10), (5, 60), (4, 20)]
+        let points = groups.enumerated().flatMap { index, group in
+            (1...group.count).map {
+                GenerationSpeedReading.Point(finishedMs: today + Int64($0) * 1_000, durationMs: 1_000,
+                                             outputTokens: group.tokens, model: index)
+            }
+        }
+        let analytics = GenerationSpeedAnalytics(
+            reading: .init(points: points, pointModels: ["", "main", "side"]),
+            selection: .init(preset: .month), now: now, calendar: calendar
+        )
+        XCTAssertEqual(analytics.models.map(\.id), ["main", "side", ""])
+
+        XCTAssertEqual(analytics.model(picked: nil)?.id, "main")
+        XCTAssertEqual(analytics.model(picked: nil)?.value(.speed), 60)
+        XCTAssertEqual(analytics.model(picked: "side")?.value(.speed), 20)
+        XCTAssertEqual(analytics.model(picked: "side")?.curve.samples.compactMap(\.speed).max(), 20)
+        XCTAssertEqual(analytics.model(picked: "")?.value(.speed), 10)
+        // A picked model without replies in the period falls back to the default.
+        XCTAssertEqual(analytics.model(picked: "gone")?.id, "main")
+
+        let unnamed = GenerationSpeedAnalytics(
+            reading: .init(points: Array(points.prefix(6)), pointModels: [""]),
+            selection: .init(preset: .month), now: now, calendar: calendar
+        )
+        XCTAssertEqual(unnamed.model(picked: nil)?.id, "")
     }
 
     func testModelComparisonsDoNotUseOtherModelsInTheProvider() throws {
@@ -225,13 +365,22 @@ final class GenerationSpeedTests: XCTestCase {
             INSERT INTO model_usage VALUES ('completed', \(finish - 86_400_000), \(start - 86_400_000), 'yesterday-only', 180);
             """)
 
+        let capy = CapyLocalHistory.inside(home: home)
+        try FileManager.default.createDirectory(at: capy.ledger.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let sent = Double(start) / 1000 - Date.timeIntervalBetween1970AndReferenceDate
+        try Data("""
+            {"version":2,"receipts":[
+             {"id":"timed","date":\(sent),"model":"\(model)-ads","input":5,"cacheRead":90,"cacheWrite":5,"output":\(120 * (finish - start) / 1000),"durationMs":\(finish - start)},
+             {"id":"untimed","date":\(sent),"model":"other","input":5,"cacheRead":0,"cacheWrite":0,"output":7}]}
+            """.utf8).write(to: capy.ledger)
+
         let scanner = GenerationSpeedScanner(zcodePath: zcode, home: home, freebuffCatalogURL: nil)
         let report = try await scanner.scan(now: now, calendar: calendar)
         let warm = try await scanner.scan(now: now, calendar: calendar)
         XCTAssertEqual(warm.antigravity.databases?.cacheHits, 1)
         let expected: [GenerationSpeedSource: Double] = [
             .claude: 30, .codex: 40, .antigravity: 50, .freebuff: 80, .muse: 110,
-            .opencode: 90, .pi: 70, .zcode: 60,
+            .opencode: 90, .pi: 70, .zcode: 60, .capy: 120,
         ]
         for source in GenerationSpeedSource.allCases {
             let reading = report[source]

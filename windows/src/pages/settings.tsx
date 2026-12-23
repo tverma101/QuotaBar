@@ -1,388 +1,61 @@
-import {
-  DndContext,
-  closestCenter,
-  KeyboardSensor,
-  PointerSensor,
-  useSensor,
-  useSensors,
-  type DragEndEvent,
-} from "@dnd-kit/core";
-import {
-  arrayMove,
-  SortableContext,
-  sortableKeyboardCoordinates,
-  useSortable,
-  verticalListSortingStrategy,
-} from "@dnd-kit/sortable";
+import { useId, useState, type ReactNode } from "react";
+import { DndContext, closestCenter } from "@dnd-kit/core";
+import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { useState, useEffect, useCallback, useMemo, type ReactNode } from "react";
 import { GripVertical } from "lucide-react";
-import { invoke, isTauri } from "@tauri-apps/api/core";
-import { disable as disableAutostart } from "@tauri-apps/plugin-autostart";
-import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { isTauri } from "@tauri-apps/api/core";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { useTranslation } from "react-i18next";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Button } from "@/components/ui/button";
-import { ProviderIcon } from "@/components/provider-icon";
 import { GlobalShortcutSection } from "@/components/global-shortcut-section";
-import { LanguageRegionSection } from "@/components/settings/language-region-section";
-import { ScreenShareSection } from "@/components/settings/screen-share-section";
-import { CodexEnrollment, type RegisteredCodexAccount } from "@/components/settings/codex-enrollment";
+import { AccountFormSlot, RemoveAccountDialog } from "@/components/settings/account-dialogs";
+import { AlwaysUpdateSection } from "@/components/settings/always-update-section";
 import { CodexAutoResetSetting } from "@/components/settings/codex-auto-reset-setting";
-import { CodexTrayVisibilitySetting, ModernAppearanceSettings } from "@/components/settings/modern-appearance-settings";
-import { getBarFillLayout } from "@/lib/tray-bars-icon";
-import { getTrayIconSizePx } from "@/lib/tray-icon-size";
+import { CodexEnrollment } from "@/components/settings/codex-enrollment";
+import { LanguageRegionSection } from "@/components/settings/language-region-section";
+import { ModernSettings } from "@/components/settings/modern/modern-settings";
+import type { ProviderAccountCredentialInput } from "@/components/settings/provider-account-form";
+import { ScreenShareSection } from "@/components/settings/screen-share-section";
+import { SettingsRadioGroup } from "@/components/settings/settings-radio-group";
+import { TrayIconStylePicker, useTrayReadout } from "@/components/settings/tray-icon-style";
+import { UsageHistorySection } from "@/components/settings/usage-history-settings";
+import { useDisplayOptions, useReduceAnimations } from "@/components/settings/use-display-options";
+import { useProviderAccounts } from "@/components/settings/use-provider-accounts";
+import { useResetAllSettings } from "@/components/settings/use-reset-all-settings";
+import { LOCAL_API_BASE, LOCAL_API_ENDPOINTS, useLocalApiCopy, useSupportTools } from "@/components/settings/use-support-tools";
+import { useUsageAlertTest } from "@/components/settings/use-usage-alert-test";
+import { TrayReadoutDialog } from "@/components/tray-readout-dialog";
+import { LayoutPreviewClassic, LayoutPreviewModern } from "@/components/ui-layout-preview";
+import type { SettingsPluginState } from "@/hooks/app/use-settings-plugin-list";
+import type { TraySettingsPreview } from "@/hooks/app/use-tray-icon";
+import { useTranslatedSettingsOptions } from "@/hooks/use-translated-settings-options";
+import { FORK_REPO_URL } from "@/lib/fork-meta";
+import { LOG_LEVEL_OPTIONS } from "@/lib/log-level";
+import { shouldApplyProviderAccountDevMock } from "@/lib/provider-account-dev-mock";
+import { getTimeFormatter } from "@/lib/reset-tooltip";
 import {
   USAGE_ALERT_SOUND_OPTIONS,
   USAGE_ALERT_THRESHOLD_OPTIONS,
-  USAGE_HISTORY_RETENTION_OPTIONS,
-  DEFAULT_USAGE_HISTORY_RETENTION_DAYS,
-  loadPersistUsageHistory,
-  loadUsageHistoryRetentionDays,
-  savePersistUsageHistory,
-  saveUsageHistoryRetentionDays,
-  saveShowTrayInsight,
-  saveShowTotalSpend,
-  saveReduceAnimations,
-  resetAllUserPreferences,
-  DEFAULT_GLOBAL_SHORTCUT,
-  DEFAULT_START_ON_LOGIN,
+  type AppLocale,
   type AutoUpdateIntervalMinutes,
+  type DisplayCurrency,
   type DisplayMode,
   type GlobalShortcut,
   type MenubarIconStyle,
+  type ModernDensity,
   type ResetTimerDisplayMode,
   type ThemeMode,
-  type UILayout,
-  type ModernDensity,
   type TimeFormatMode,
-  type AppLocale,
-  type DisplayCurrency,
+  type UILayout,
   type UIScale,
   type UsageAlertSound,
   type UsageAlertThreshold,
 } from "@/lib/settings";
-import { hydrateModernLayoutStore } from "@/stores/modern-layout-store";
-import { DEFAULT_LOG_LEVEL, isLogLevel, LOG_LEVEL_OPTIONS, type LogLevel } from "@/lib/log-level";
-import { formatLogTailClipboard } from "@/lib/support-issue-paste";
-import type { UsageHistoryRow } from "@/lib/usage-history";
-import { exportUsageHistoryToFolder } from "@/lib/history-export";
-import type { UsageDailyRow } from "@/lib/usage-daily";
-import { UsageHistoryChart, usageHistoryInstanceOptions } from "@/components/usage-history-chart";
-import { UsageDailyChart, usageDailyInstanceOptions } from "@/components/usage-daily-chart";
-import { getTimeFormatter } from "@/lib/reset-tooltip";
-import type { TraySettingsPreview } from "@/hooks/app/use-tray-icon";
-import type { SettingsPluginState } from "@/hooks/app/use-settings-plugin-list";
-import type { TrayPrimaryBar } from "@/lib/tray-primary-progress";
-import {
-  buildDevMockProviderCredentials,
-  shouldApplyProviderAccountDevMock,
-} from "@/lib/provider-account-dev-mock";
-import { formatOsDiagnosticsLine, type OsDiagnosticsPayload } from "@/lib/os-diagnostics-format";
+import type { SettingsPageId } from "@/lib/settings-pages";
 import { cn } from "@/lib/utils";
-import { LayoutPreviewClassic, LayoutPreviewModern } from "@/components/ui-layout-preview";
-import { TrayReadoutDialog, type TrayReadoutDialogState } from "@/components/tray-readout-dialog";
-import { useAppPreferencesStore } from "@/stores/app-preferences-store";
-import { fireMotionShock } from "@/components/motion-field";
-import { openUrl } from "@tauri-apps/plugin-opener";
-import { multiAccountCredentialsGuideUrl } from "@/lib/docs-links";
-import { FORK_REPO_URL } from "@/lib/fork-meta";
-import { sendNotificationAsync } from "@/lib/notification";
-import { useTranslation } from "react-i18next";
-import { useTranslatedSettingsOptions } from "@/hooks/use-translated-settings-options";
-import { useModernLayoutStore } from "@/stores/modern-layout-store";
-import {
-  defaultTrayReadoutLine,
-  defaultTrayReadoutPluginId,
-  shouldOpenTrayReadoutDialog,
-} from "@/lib/tray-readout-pick";
 
-function trayBarPrimaryFraction(bar: TrayPrimaryBar | undefined): number {
-  return bar?.items[0]?.fraction ?? 0;
-}
-
-const TRAY_PREVIEW_SIZE_PX = getTrayIconSizePx(1);
-/** Style picker uses a mid fill so pie / logo-fill / full logo don't all look identical at 90%+ remaining. */
-const TRAY_STYLE_DEMO_FRACTION = 0.62;
-
-const PREVIEW_BAR_TRACK_PX = 20;
-
-export type ProviderAccountCredentialInput = {
-  label?: string;
-  registeredInstanceId?: string;
-  accessToken: string;
-  refreshToken: string;
-  sessionKey: string;
-};
-
-type AccountFormState =
-  | {
-    mode: "add";
-    /** Row `plugin.id` where "Add account" was clicked (inline form anchor). */
-    openedFromPluginId: string;
-    id: string;
-    baseProviderId: string;
-    providerName: string;
-    label: string;
-    accessToken: string;
-    refreshToken: string;
-    sessionKey: string;
-  }
-  | {
-    mode: "credentials";
-    id: string;
-    baseProviderId: string;
-    providerName: string;
-    label: string;
-    accessToken: string;
-    refreshToken: string;
-    sessionKey: string;
-  }
-  | {
-    mode: "rename";
-    id: string;
-    baseProviderId: string;
-    providerName: string;
-    label: string;
-  };
-
-/** Plugin list row to render the account form under (add = row that opened the form; others = that account's row). */
-function accountFormAnchorPluginId(form: AccountFormState): string {
-  return form.mode === "add" ? form.openedFromPluginId : form.id;
-}
-
-function getPreviewBarLayout(fraction: number): { fillPercent: number; remainderPercent: number } {
-  const { fillW, remainderDrawW } = getBarFillLayout(PREVIEW_BAR_TRACK_PX, fraction);
-  return {
-    fillPercent: (fillW / PREVIEW_BAR_TRACK_PX) * 100,
-    remainderPercent: (remainderDrawW / PREVIEW_BAR_TRACK_PX) * 100,
-  };
-}
-
-function ProviderIconMask({
-  iconUrl,
-  isActive,
-  sizePx,
-  className,
-}: {
-  iconUrl?: string;
-  isActive: boolean;
-  sizePx: number;
-  className?: string;
-}) {
-  return (
-    <ProviderIcon
-      iconUrl={iconUrl}
-      isActive={isActive}
-      sizePx={sizePx}
-      className={className}
-    />
-  );
-}
-
-function ProviderLogoFillPreview({
-  iconUrl,
-  fraction,
-  isActive,
-  sizePx,
-}: {
-  iconUrl?: string;
-  fraction: number;
-  isActive: boolean;
-  sizePx: number;
-}) {
-  const clamped = Math.max(0, Math.min(1, Number.isFinite(fraction) ? fraction : 0));
-  return (
-    <span
-      aria-hidden
-      className="relative inline-block shrink-0"
-      style={{ width: `${sizePx}px`, height: `${sizePx}px` }}
-    >
-      <ProviderIconMask
-        iconUrl={iconUrl}
-        isActive={isActive}
-        sizePx={sizePx}
-        className="opacity-20"
-      />
-      <span
-        aria-hidden
-        className="absolute inset-0 overflow-hidden"
-        style={{
-          top: "auto",
-          height: `${clamped * 100}%`,
-        }}
-      >
-        <ProviderIconMask
-          iconUrl={iconUrl}
-          isActive={isActive}
-          sizePx={sizePx}
-          className="absolute bottom-0 left-0"
-        />
-      </span>
-    </span>
-  );
-}
-
-function makePiePolygonClipPath(fraction: number): string {
-  const clamped = Math.max(0, Math.min(1, Number.isFinite(fraction) ? fraction : 0));
-  if (clamped <= 0) return "polygon(50% 50%, 50% 50%, 50% 50%)";
-  if (clamped >= 1) return "inset(0)";
-
-  const points = ["50% 50%", "50% -22%"];
-  const steps = Math.max(2, Math.ceil(clamped * 16));
-  for (let i = 1; i <= steps; i += 1) {
-    const angle = -90 + (360 * clamped * i) / steps;
-    const radians = (angle * Math.PI) / 180;
-    const x = 50 + Math.cos(radians) * 72;
-    const y = 50 + Math.sin(radians) * 72;
-    points.push(`${x.toFixed(2)}% ${y.toFixed(2)}%`);
-  }
-  return `polygon(${points.join(", ")})`;
-}
-
-function ProviderLogoPiePreview({
-  iconUrl,
-  fraction,
-  isActive,
-  sizePx,
-}: {
-  iconUrl?: string;
-  fraction: number;
-  isActive: boolean;
-  sizePx: number;
-}) {
-  const clipPath = makePiePolygonClipPath(fraction);
-  return (
-    <span
-      aria-hidden
-      className="relative inline-block shrink-0"
-      style={{ width: `${sizePx}px`, height: `${sizePx}px` }}
-    >
-      <ProviderIconMask
-        iconUrl={iconUrl}
-        isActive={isActive}
-        sizePx={sizePx}
-        className="opacity-20"
-      />
-      <span
-        aria-hidden
-        className="absolute inset-0 overflow-hidden"
-        style={{ clipPath }}
-      >
-        <ProviderIconMask iconUrl={iconUrl} isActive={isActive} sizePx={sizePx} />
-      </span>
-    </span>
-  );
-}
-
-function MenubarIconStylePreview({
-  style,
-  isActive,
-  traySettingsPreview,
-}: {
-  style: MenubarIconStyle;
-  isActive: boolean;
-  traySettingsPreview: TraySettingsPreview;
-}) {
-  const textClass = isActive ? "text-primary-foreground" : "text-foreground";
-
-  if (style === "provider") {
-    return (
-      <div className="inline-flex items-center gap-0.5">
-        <ProviderIconMask
-          iconUrl={traySettingsPreview.providerIconUrl}
-          isActive={isActive}
-          sizePx={TRAY_PREVIEW_SIZE_PX}
-        />
-        <span className={cn("text-[12px] font-semibold tabular-nums leading-none", textClass)}>
-          {traySettingsPreview.providerPercentText}
-        </span>
-      </div>
-    );
-  }
-
-  if (style === "bars") {
-    const trackClass = isActive ? "bg-primary-foreground/15" : "bg-foreground/15";
-    const remainderClass = isActive ? "bg-primary-foreground/20" : "bg-foreground/15";
-    const fillClass = isActive ? "bg-primary-foreground" : "bg-foreground";
-    const fractions = traySettingsPreview.bars.length > 0
-      ? traySettingsPreview.bars.map((b) => trayBarPrimaryFraction(b))
-      : [0.83, 0.7, 0.56];
-
-    return (
-      <div className="flex items-center">
-        <div className="flex flex-col gap-0.5 w-5">
-          {fractions.map((fraction, i) => {
-            const { fillPercent, remainderPercent } = getPreviewBarLayout(fraction);
-            return (
-              <div key={i} className={cn("relative h-1 rounded-sm", trackClass)}>
-                {remainderPercent > 0 && (
-                  <span
-                    aria-hidden
-                    className={remainderClass}
-                    style={{
-                      position: "absolute",
-                      right: 0,
-                      top: 0,
-                      bottom: 0,
-                      width: `${remainderPercent}%`,
-                      borderRadius: "1px 2px 2px 1px",
-                    }}
-                  />
-                )}
-                <div
-                  className={cn("h-1", fillClass)}
-                  style={{ width: `${fillPercent}%`, borderRadius: "2px 1px 1px 2px" }}
-                />
-              </div>
-            );
-          })}
-        </div>
-      </div>
-    );
-  }
-
-  if (style === "logoBar") {
-    return (
-      <ProviderLogoFillPreview
-        iconUrl={traySettingsPreview.providerIconUrl}
-        fraction={TRAY_STYLE_DEMO_FRACTION}
-        isActive={isActive}
-        sizePx={TRAY_PREVIEW_SIZE_PX}
-      />
-    );
-  }
-
-  if (style === "logoGrid") {
-    const bars = traySettingsPreview.bars.length > 0 ? traySettingsPreview.bars.slice(0, 4) : traySettingsPreview.providerBars.slice(0, 4);
-    const items = bars.length > 0 ? bars : [{ id: "placeholder", items: [{ label: "Usage", fraction: 0.72 }] }];
-    return (
-      <div className="grid grid-cols-2 gap-0.5">
-        {items.map((bar) => (
-          <ProviderLogoFillPreview
-            key={bar.id}
-            iconUrl={traySettingsPreview.providerIconUrls[bar.id] ?? traySettingsPreview.providerIconUrl}
-            fraction={TRAY_STYLE_DEMO_FRACTION}
-            isActive={isActive}
-            sizePx={Math.max(9, Math.round(TRAY_PREVIEW_SIZE_PX * 0.48))}
-          />
-        ))}
-      </div>
-    );
-  }
-
-  if (style === "donut") {
-    return (
-      <ProviderLogoPiePreview
-        iconUrl={traySettingsPreview.providerIconUrl}
-        fraction={TRAY_STYLE_DEMO_FRACTION}
-        isActive={isActive}
-        sizePx={TRAY_PREVIEW_SIZE_PX}
-      />
-    );
-  }
-
-  return null;
-}
+export type { ProviderAccountCredentialInput };
 
 function SortablePluginItem({
   plugin,
@@ -394,7 +67,6 @@ function SortablePluginItem({
   onRemoveAccount,
   cursorRequestsLineAvailable,
   accountFormSlot,
-  hideTrayLines = false,
 }: {
   plugin: SettingsPluginState;
   onToggle: (id: string) => void;
@@ -406,7 +78,6 @@ function SortablePluginItem({
   /** When `plugin.id === "cursor"`, gates the Requests tray line (API may not expose it). */
   cursorRequestsLineAvailable: boolean | null;
   accountFormSlot: ReactNode;
-  hideTrayLines?: boolean;
 }) {
   const {
     attributes,
@@ -443,7 +114,7 @@ function SortablePluginItem({
       </button>
 
       <div className="flex-1 min-w-0 space-y-2">
-        {!hideTrayLines && plugin.primaryCandidates.length > 0 && (
+        {plugin.primaryCandidates.length > 0 && (
           <div
             className="space-y-1.5 pl-0.5"
             onClick={(e) => e.stopPropagation()}
@@ -502,7 +173,7 @@ function SortablePluginItem({
           {/* Wrap to stop Base UI's internal input.click() from bubbling to the row div */}
           <span onClick={(e) => e.stopPropagation()}>
             <Checkbox
-              key={`${plugin.id}-${plugin.enabled}`}
+              aria-label={`Show ${plugin.name}`}
               checked={plugin.enabled}
               onCheckedChange={() => onToggle(plugin.id)}
             />
@@ -539,171 +210,8 @@ function SortablePluginItem({
   );
 }
 
-function ProviderAccountForm({
-  form,
-  onChange,
-  onCancel,
-  onSubmit,
-  devMockCredentialHint = false,
-}: {
-  form: AccountFormState;
-  onChange: (form: AccountFormState) => void;
-  onCancel: () => void;
-  onSubmit: () => void;
-  devMockCredentialHint?: boolean;
-}) {
-  const isRename = form.mode === "rename";
-  const title =
-    form.mode === "add"
-      ? `Add ${form.providerName} account`
-      : form.mode === "credentials"
-        ? `Set ${form.providerName} credentials`
-        : `Rename ${form.providerName} account`;
-
-  return (
-    <form
-      className="space-y-2 rounded-md border border-border bg-card px-3 py-2"
-      onSubmit={(event) => {
-        event.preventDefault();
-        onSubmit();
-      }}
-    >
-      <div>
-        <h4 className="text-sm font-medium">{title}</h4>
-        <p className="text-xs text-muted-foreground">
-          Tokens are encrypted at rest (AES-256-GCM). The encryption key is stored in your OS keychain or credential
-          manager; account data on disk is not readable plaintext.
-        </p>
-        {devMockCredentialHint ? (
-          <p className="text-xs text-amber-800 dark:text-amber-200">
-            Dev server: Mock mode is on — Save stores placeholder credentials, not what you typed. Remove{" "}
-            <code className="font-mono">VITE_PROVIDER_ACCOUNT_DEV_MOCK</code> from your dev command or{" "}
-            <code className="font-mono">.env</code> and restart to save real tokens.
-          </p>
-        ) : null}
-        {!isRename && form.mode === "credentials" ? (
-          <p className="text-xs text-muted-foreground">
-            Saved tokens are never shown here for security. Empty fields when you reopen this dialog are
-            normal — paste only when you want to replace stored credentials.
-          </p>
-        ) : null}
-        {form.mode !== "rename" ? (
-          form.baseProviderId === "cursor" || form.baseProviderId === "claude" ? (
-            <p className="text-xs text-muted-foreground">
-              <button
-                type="button"
-                className="text-primary underline underline-offset-2 hover:no-underline"
-                onClick={() => openUrl(multiAccountCredentialsGuideUrl()).catch(console.error)}
-              >
-                Step-by-step: where to copy tokens (opens GitHub)
-              </button>
-            </p>
-          ) : (
-            <p className="text-xs text-muted-foreground">
-              Paste an API key or OAuth access token for this account. Use refresh token when the provider supports
-              token rotation.
-            </p>
-          )
-        ) : null}
-      </div>
-      <label className="block space-y-1 text-xs text-muted-foreground">
-        <span>Account label</span>
-        <input
-          className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm text-foreground outline-none focus:border-ring"
-          value={form.label}
-          placeholder="Work"
-          onChange={(event) => onChange({ ...form, label: event.target.value } as AccountFormState)}
-        />
-      </label>
-      {isRename && form.id === form.baseProviderId ? (
-        <p className="text-xs text-muted-foreground">Leave empty to show the provider name only.</p>
-      ) : null}
-      {!isRename && (
-        <>
-          <label className="block space-y-1 text-xs text-muted-foreground">
-            <span>Access token</span>
-            <input
-              className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm text-foreground outline-none focus:border-ring"
-              value={form.accessToken}
-              placeholder={form.baseProviderId === "perplexity" ? "Session cookie or Bearer token" : "Bearer token"}
-              autoComplete="off"
-              onChange={(event) => onChange({ ...form, accessToken: event.target.value })}
-            />
-          </label>
-          {form.baseProviderId === "perplexity" ? (
-            <p className="text-xs text-muted-foreground">
-              macOS auto-detects from the app. On Windows/Linux, paste a perplexity.ai{" "}
-              <code className="font-mono">next-auth</code> session cookie here instead.{" "}
-              <button
-                type="button"
-                className="text-primary underline underline-offset-2 hover:no-underline"
-                onClick={() => openUrl(multiAccountCredentialsGuideUrl()).catch(console.error)}
-              >
-                Where to copy it from (opens GitHub)
-              </button>
-            </p>
-          ) : null}
-          <label className="block space-y-1 text-xs text-muted-foreground">
-            <span>Refresh token (optional)</span>
-            <input
-              className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm text-foreground outline-none focus:border-ring"
-              value={form.refreshToken}
-              autoComplete="off"
-              onChange={(event) => onChange({ ...form, refreshToken: event.target.value })}
-            />
-          </label>
-        {(form.baseProviderId === "cursor" || form.baseProviderId === "cursor-nightly") ? (
-          <label className="block space-y-1 text-xs text-muted-foreground">
-            <span>Session key (optional)</span>
-            <input
-              className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm text-foreground outline-none focus:border-ring"
-              value={form.sessionKey}
-              autoComplete="off"
-              onChange={(event) => onChange({ ...form, sessionKey: event.target.value })}
-            />
-          </label>
-        ) : null}
-      </>
-      )}
-      <div className="flex justify-end gap-2">
-        <Button type="button" variant="outline" size="sm" onClick={onCancel}>
-          Cancel
-        </Button>
-        <Button type="submit" size="sm">
-          Save
-        </Button>
-      </div>
-    </form>
-  );
-}
-
 function DisplayOptionsSection() {
-  const showTrayInsight = useAppPreferencesStore((state) => state.showTrayInsight);
-  const setShowTrayInsight = useAppPreferencesStore((state) => state.setShowTrayInsight);
-  const showTotalSpend = useAppPreferencesStore((state) => state.showTotalSpend);
-  const setShowTotalSpend = useAppPreferencesStore((state) => state.setShowTotalSpend);
-
-  const onTrayInsightChange = async (checked: boolean) => {
-    const prev = showTrayInsight;
-    setShowTrayInsight(checked);
-    try {
-      await saveShowTrayInsight(checked);
-    } catch (e) {
-      console.error(e);
-      setShowTrayInsight(prev);
-    }
-  };
-
-  const onTotalSpendChange = async (checked: boolean) => {
-    const prev = showTotalSpend;
-    setShowTotalSpend(checked);
-    try {
-      await saveShowTotalSpend(checked);
-    } catch (e) {
-      console.error(e);
-      setShowTotalSpend(prev);
-    }
-  };
+  const { showTrayInsight, onTrayInsightChange, showTotalSpend, onTotalSpendChange } = useDisplayOptions();
 
   return (
     <section>
@@ -728,20 +236,7 @@ function DisplayOptionsSection() {
 
 function ReduceAnimationsSection() {
   const { t } = useTranslation();
-  const reduceAnimations = useAppPreferencesStore((s) => s.reduceAnimations);
-  const setReduceAnimations = useAppPreferencesStore((s) => s.setReduceAnimations);
-
-  const onChange = async (checked: boolean) => {
-    const prev = reduceAnimations;
-    setReduceAnimations(checked);
-    if (!checked) fireMotionShock();
-    try {
-      await saveReduceAnimations(checked);
-    } catch (e) {
-      console.error(e);
-      setReduceAnimations(prev);
-    }
-  };
+  const { reduceAnimations, onChange } = useReduceAnimations();
 
   return (
     <section>
@@ -762,47 +257,7 @@ function ReduceAnimationsSection() {
 
 function ResetAllSettingsSection({ onResetComplete }: { onResetComplete: () => void }) {
   const { t } = useTranslation();
-  const resetState = useAppPreferencesStore((s) => s.resetState);
-  const [busy, setBusy] = useState(false);
-
-  const onReset = async () => {
-    if (!window.confirm(t("settings.resetAll.confirm"))) return;
-    setBusy(true);
-    try {
-      await resetAllUserPreferences();
-      resetState();
-      onResetComplete();
-      if (isTauri()) {
-        try {
-          await invoke("update_global_shortcut", { shortcut: DEFAULT_GLOBAL_SHORTCUT });
-        } catch (e) {
-          console.error("update global shortcut after reset:", e);
-        }
-        try {
-          await invoke("set_hide_from_screen_share", { enabled: false });
-        } catch (e) {
-          console.error("clear Hide From Screen Share after reset:", e);
-        }
-        try {
-          await invoke("set_codex_auto_reset_enabled", { value: false });
-        } catch (e) {
-          console.error("clear Codex automatic resets after reset:", e);
-        }
-      }
-      await hydrateModernLayoutStore();
-      if (isTauri() && !DEFAULT_START_ON_LOGIN) {
-        try {
-          await disableAutostart();
-        } catch (e) {
-          console.error("disable autostart after reset:", e);
-        }
-      }
-    } catch (e) {
-      console.error(e);
-    } finally {
-      setBusy(false);
-    }
-  };
+  const { busy, reset } = useResetAllSettings(onResetComplete);
 
   return (
     <section>
@@ -816,7 +271,7 @@ function ResetAllSettingsSection({ onResetComplete }: { onResetComplete: () => v
         size="sm"
         className="text-destructive border-destructive/50 hover:bg-destructive/10"
         disabled={busy}
-        onClick={() => void onReset()}
+        onClick={() => void reset()}
       >
         {t("settings.resetAll.button")}
       </Button>
@@ -824,23 +279,8 @@ function ResetAllSettingsSection({ onResetComplete }: { onResetComplete: () => v
   );
 }
 
-const LOCAL_API_BASE = "http://127.0.0.1:6736";
-
 function LocalApiSection() {
-  const [message, setMessage] = useState<string | null>(null);
-  const endpoints = ["/v1/usage", "/v1/limits", "/v1/insights", "/v1/history/quota", "/v1/history/daily"] as const;
-
-  const copy = async (path: string) => {
-    setMessage(null);
-    const cmd = `curl -sS ${LOCAL_API_BASE}${path}`;
-    try {
-      await writeText(cmd);
-      setMessage(`Copied: ${path}`);
-    } catch (e) {
-      console.error(e);
-      setMessage("Clipboard failed");
-    }
-  };
+  const { message, copy } = useLocalApiCopy();
 
   return (
     <section>
@@ -852,7 +292,7 @@ function LocalApiSection() {
       </p>
       <div className="rounded-lg border border-border/60 bg-muted/30 p-3 space-y-2">
         <div className="flex flex-wrap gap-2">
-          {endpoints.map((path) => (
+          {LOCAL_API_ENDPOINTS.map((path) => (
             <Button key={path} type="button" variant="outline" size="sm" onClick={() => void copy(path)}>
               Copy {path}
             </Button>
@@ -864,323 +304,15 @@ function LocalApiSection() {
   );
 }
 
-function UsageHistorySection() {
-  const [persist, setPersist] = useState(false);
-  const [retentionDays, setRetentionDays] = useState(DEFAULT_USAGE_HISTORY_RETENTION_DAYS);
-  const [hydrated, setHydrated] = useState(false);
-  const [rows, setRows] = useState<UsageHistoryRow[]>([]);
-  const [dailyRows, setDailyRows] = useState<UsageDailyRow[]>([]);
-  const [msg, setMsg] = useState<string | null>(null);
-  const [exportMsg, setExportMsg] = useState<string | null>(null);
-  const [exporting, setExporting] = useState(false);
-  const [chartInstanceFilter, setChartInstanceFilter] = useState<string>("all");
-
-  const reload = useCallback(async () => {
-    if (!isTauri()) return;
-    setMsg(null);
-    try {
-      const [data, daily] = await Promise.all([
-        invoke<UsageHistoryRow[]>("list_usage_history", { limit: 500 }),
-        invoke<UsageDailyRow[]>("list_usage_daily", { limit: 120 }),
-      ]);
-      setRows(data);
-      setDailyRows(daily);
-    } catch (e) {
-      console.error("list_usage_history:", e);
-      setMsg(e instanceof Error ? e.message : String(e));
-    }
-  }, []);
-
-  useEffect(() => {
-    void Promise.all([loadPersistUsageHistory(), loadUsageHistoryRetentionDays()])
-      .then(([p, retention]) => {
-        setPersist(p);
-        setRetentionDays(retention);
-        setHydrated(true);
-      })
-      .catch((e) => {
-        console.error("loadPersistUsageHistory:", e);
-        setHydrated(true);
-      });
-  }, []);
-
-  const instanceIdsForChart = useMemo(() => {
-    const ids = new Set([
-      ...usageHistoryInstanceOptions(rows),
-      ...usageDailyInstanceOptions(dailyRows),
-    ]);
-    return Array.from(ids).sort();
-  }, [rows, dailyRows]);
-
-  useEffect(() => {
-    if (chartInstanceFilter === "all") return;
-    if (!instanceIdsForChart.includes(chartInstanceFilter)) {
-      setChartInstanceFilter("all");
-    }
-  }, [chartInstanceFilter, instanceIdsForChart]);
-
-  useEffect(() => {
-    if (!hydrated || !persist) return;
-    void reload();
-  }, [hydrated, persist, reload]);
-
-  const onPersistChange = async (checked: boolean) => {
-    const prev = persist;
-    setPersist(checked);
-    try {
-      await savePersistUsageHistory(checked);
-      if (checked) await reload();
-      else {
-        setRows([]);
-        setDailyRows([]);
-      }
-    } catch (e) {
-      console.error(e);
-      setPersist(prev);
-    }
-  };
-
-  const onRetentionChange = async (days: number) => {
-    const prev = retentionDays;
-    setRetentionDays(days);
-    try {
-      await saveUsageHistoryRetentionDays(days);
-    } catch (e) {
-      console.error(e);
-      setRetentionDays(prev);
-    }
-  };
-
-  return (
-    <section>
-      <h3 className="text-lg font-semibold mb-0">Usage history</h3>
-      <p className="text-sm text-muted-foreground mb-2">
-        Optional local SQLite history on this device — never uploaded. With saving enabled:{" "}
-        <strong>quota snapshots</strong> after each successful refresh (~one per account per 32s), plus{" "}
-        <strong>daily token totals</strong> from local CLI logs and Cursor local transcripts (token counts only — no dollar cost in export).
-        For Cursor billing dollars, use the Cursor detail page → Billing usage table.
-      </p>
-      <label className="flex items-center gap-2 text-sm select-none text-foreground mb-3">
-        <Checkbox
-          checked={persist}
-          disabled={!isTauri()}
-          onCheckedChange={(checked) => void onPersistChange(checked === true)}
-        />
-        Save usage snapshots after successful refreshes
-      </label>
-      {persist && hydrated ? (
-        <div className="mb-3">
-          <p className="text-sm text-muted-foreground mb-2">
-            Keep snapshots for — older rows are pruned after each save.
-          </p>
-          <div className="bg-muted/50 rounded-lg p-1">
-            <div
-              className="flex flex-wrap gap-1"
-              role="radiogroup"
-              aria-label="Usage history retention"
-            >
-              {USAGE_HISTORY_RETENTION_OPTIONS.map((option) => {
-                const isActive = option.value === retentionDays;
-                return (
-                  <Button
-                    key={option.value}
-                    type="button"
-                    role="radio"
-                    aria-checked={isActive}
-                    variant={isActive ? "default" : "outline"}
-                    size="sm"
-                    className="flex-1 min-w-[4.5rem]"
-                    onClick={() => void onRetentionChange(option.value)}
-                  >
-                    {option.label}
-                  </Button>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-      ) : null}
-      {!isTauri() ? (
-        <p className="text-xs text-muted-foreground">History is only available in the desktop app.</p>
-      ) : null}
-      {msg ? <p className="text-xs text-destructive mb-2">{msg}</p> : null}
-      {exportMsg ? <p className="text-xs text-foreground/80 mb-2">{exportMsg}</p> : null}
-      {persist && isTauri() ? (
-        <div className="space-y-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <Button type="button" variant="outline" size="sm" onClick={() => void reload()}>
-              Refresh list
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={exporting || (rows.length === 0 && dailyRows.length === 0)}
-              onClick={async () => {
-                setExportMsg(null);
-                setMsg(null);
-                setExporting(true);
-                try {
-                  const result = await exportUsageHistoryToFolder(
-                    rows.map((r) => ({
-                      capturedAtMs: r.capturedAtMs,
-                      instanceId: r.instanceId,
-                      displayName: r.displayName,
-                      primaryPercent: r.primaryPercent,
-                      plan: r.plan,
-                    })),
-                    dailyRows,
-                  );
-                  if (result) {
-                    setExportMsg(
-                      `Exported ${result.files.length} files to ${result.directory} (see quotabar-export-summary-*.txt)`,
-                    );
-                  }
-                } catch (e) {
-                  console.error(e);
-                  setMsg(e instanceof Error ? e.message : String(e));
-                } finally {
-                  setExporting(false);
-                }
-              }}
-            >
-              {exporting ? "Exporting…" : "Export to folder…"}
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="text-destructive border-destructive/50 hover:bg-destructive/10"
-              onClick={async () => {
-                if (!window.confirm("Delete all saved usage history on this device?")) return;
-                try {
-                  await invoke("clear_usage_history");
-                  setRows([]);
-                  setDailyRows([]);
-                } catch (e) {
-                  console.error(e);
-                  setMsg(e instanceof Error ? e.message : String(e));
-                }
-              }}
-            >
-              Clear history
-            </Button>
-          </div>
-          {rows.length > 0 || dailyRows.length > 0 ? (
-            <div className="flex flex-wrap items-center gap-2 text-sm">
-              <label className="flex items-center gap-2 text-foreground/90">
-                <span className="text-muted-foreground">Chart account</span>
-                <select
-                  className={cn(
-                    "min-w-[10rem] rounded-md border border-border px-2 py-1.5 text-xs font-medium outline-none focus:border-ring",
-                    "bg-secondary text-secondary-foreground",
-                  )}
-                  value={chartInstanceFilter}
-                  onChange={(e) => setChartInstanceFilter(e.target.value)}
-                >
-                  <option value="all">All accounts</option>
-                  {instanceIdsForChart.map((id) => (
-                    <option key={id} value={id}>
-                      {id}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-          ) : null}
-          <div className="space-y-4">
-            <div>
-              <h4 className="text-sm font-medium mb-1">Quota over time</h4>
-              <UsageHistoryChart rows={rows} instanceFilter={chartInstanceFilter} />
-            </div>
-            <div>
-              <h4 className="text-sm font-medium mb-1">Daily tokens (local logs)</h4>
-              <p className="text-xs text-muted-foreground mb-2">
-                Each bar = one calendar day of tokens (local logs). 1d shows today only (not hourly). 7d+ compares days. Cursor totals are estimated from transcripts, not billing. API-only providers use the quota chart above.
-              </p>
-              <UsageDailyChart rows={dailyRows} instanceFilter={chartInstanceFilter} />
-            </div>
-          </div>
-          <div className="max-h-64 overflow-auto rounded-md border border-border text-xs">
-            <table className="w-full border-collapse">
-              <thead className="sticky top-0 bg-muted/80 backdrop-blur-sm">
-                <tr className="text-left text-muted-foreground">
-                  <th className="p-2 font-medium">Time</th>
-                  <th className="p-2 font-medium">Account</th>
-                  <th
-                    className="p-2 font-medium max-w-[14rem]"
-                    title="Highest percent-style progress row from that snapshot (same heuristic as charts). Not a bill or invoice total."
-                  >
-                    Usage
-                  </th>
-                  <th className="p-2 font-medium">Plan</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.length === 0 ? (
-                  <tr>
-                    <td colSpan={4} className="p-3 text-muted-foreground">
-                      No rows yet — enable above and wait for a successful provider refresh.
-                    </td>
-                  </tr>
-                ) : (
-                  rows.map((r) => (
-                    <tr key={r.id} className="border-t border-border/60">
-                      <td className="p-2 whitespace-nowrap font-mono">
-                        {new Date(r.capturedAtMs).toLocaleString()}
-                      </td>
-                      <td className="p-2">
-                        <div className="font-medium">{r.displayName}</div>
-                        <div className="text-muted-foreground">{r.instanceId}</div>
-                      </td>
-                      <td className="p-2 align-top">
-                        <div className="tabular-nums font-medium text-foreground">
-                          {r.primaryPercent.toFixed(1)}%
-                        </div>
-                        <div className="mt-1 space-y-0.5 text-muted-foreground font-normal normal-case">
-                          {r.inputTokens != null || r.outputTokens != null ? (
-                            <div>
-                              In {r.inputTokens != null ? r.inputTokens.toLocaleString() : "—"} · Out{" "}
-                              {r.outputTokens != null ? r.outputTokens.toLocaleString() : "—"}
-                            </div>
-                          ) : null}
-                          {r.cost != null ? (
-                            <div
-                              className="text-foreground/90"
-                              title="Dollar snapshot from a dollars-type progress row. For Cursor’s Credits row, this is dollars remaining on that bar (limit − used there), not the same as the % columns."
-                            >
-                              ≈ ${r.cost.toFixed(2)}
-                            </div>
-                          ) : null}
-                          {r.quotaSummary ? (
-                            <div className="line-clamp-2 break-words" title={r.quotaSummary}>
-                              {r.quotaSummary}
-                            </div>
-                          ) : null}
-                        </div>
-                      </td>
-                      <td className="p-2 text-muted-foreground">{r.plan ?? "—"}</td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      ) : null}
-    </section>
-  );
-}
-
-interface SettingsPageProps {
+export interface SettingsPageProps {
   plugins: SettingsPluginState[];
   onReorder: (orderedIds: string[]) => void;
   onToggle: (id: string) => void;
   onTrayLineToggle: (id: string, lineLabel: string, checked: boolean) => void;
-  onAddProviderAccount: (baseProviderId: string, input: ProviderAccountCredentialInput) => void;
+  onAddProviderAccount: (baseProviderId: string, input: ProviderAccountCredentialInput) => void | Promise<void>;
   onUpdateProviderAccountCredentials: (id: string, input: ProviderAccountCredentialInput) => void;
   onRenameProviderAccount: (id: string, label: string) => void;
-  onRemoveProviderAccount: (id: string) => void;
+  onRemoveProviderAccount: (id: string) => void | Promise<void>;
   autoUpdateInterval: AutoUpdateIntervalMinutes;
   onAutoUpdateIntervalChange: (value: AutoUpdateIntervalMinutes) => void;
   themeMode: ThemeMode;
@@ -1205,7 +337,7 @@ interface SettingsPageProps {
   onPreferMenubarWeeklyLimitChange: (value: boolean) => void;
   traySettingsPreview: TraySettingsPreview;
   globalShortcut: GlobalShortcut;
-  onGlobalShortcutChange: (value: GlobalShortcut) => void;
+  onGlobalShortcutChange: (value: GlobalShortcut) => void | Promise<void>;
   startHidden: boolean;
   onStartHiddenChange: (value: boolean) => void;
   startOnLogin: boolean;
@@ -1233,9 +365,19 @@ interface SettingsPageProps {
   onSetTrayReadout: (pluginId: string, lineLabel: string) => void;
   presentation?: "classic" | "modern";
   compactSettings?: boolean;
+  /** Modern only: the open Settings page, or undefined for the index. */
+  settingsPage?: SettingsPageId;
+  onOpenSettingsPage?: (page: SettingsPageId) => void;
 }
 
-export function SettingsPage({
+export function SettingsPage(props: SettingsPageProps) {
+  if (props.presentation === "modern") {
+    return <ModernSettings {...props} page={props.settingsPage} onOpenPage={(page) => props.onOpenSettingsPage?.(page)} />;
+  }
+  return <ClassicSettings {...props} />;
+}
+
+function ClassicSettings({
   plugins,
   onReorder,
   onToggle,
@@ -1250,8 +392,6 @@ export function SettingsPage({
   onThemeModeChange,
   uiLayout,
   onUILayoutChange,
-  modernDensity,
-  onModernDensityChange,
   displayMode,
   onDisplayModeChange,
   resetTimerDisplayMode,
@@ -1294,7 +434,6 @@ export function SettingsPage({
   onShowAccountIdentityChange,
   cursorRequestsLineAvailable,
   onSetTrayReadout,
-  presentation = "classic",
   compactSettings = false,
 }: SettingsPageProps) {
   const { t } = useTranslation();
@@ -1304,256 +443,53 @@ export function SettingsPage({
     resetTimerOptions,
     timeFormatOptions,
     uiLayoutOptions,
-    modernDensityOptions,
     themeOptions,
     uiScaleOptions,
-    menubarIconOptions,
     modernTabs,
   } = useTranslatedSettingsOptions();
-  const isModern = presentation === "modern";
-  const tabbed = isModern || compactSettings;
+  const tabbed = compactSettings;
   type ModernSettingsTab = "general" | "tray" | "appearance" | "providers" | "advanced";
   const [modernTab, setModernTab] = useState<ModernSettingsTab>("general");
+  const alertThresholdId = useId();
+  const alertSoundId = useId();
+  const changeSettingsTab = (tab: ModernSettingsTab, trigger: HTMLElement) => {
+    if (tab === modernTab) return;
+    setModernTab(tab);
+    const scrollArea = trigger.closest("[data-panel-scroll]");
+    if (scrollArea) scrollArea.scrollTop = 0;
+  };
   const showModernSection = (tab: ModernSettingsTab | ModernSettingsTab[]) => {
     if (!tabbed) return true;
     const tabs = Array.isArray(tab) ? tab : [tab];
     return tabs.includes(modernTab);
   };
-  const [accountForm, setAccountForm] = useState<AccountFormState | null>(null);
-  const [devMockSaveNotice, setDevMockSaveNotice] = useState<string | null>(null);
-  const [supportBundleMessage, setSupportBundleMessage] = useState<string | null>(null);
-  const [logLevel, setLogLevel] = useState<LogLevel>(DEFAULT_LOG_LEVEL);
-  const [logPathMessage, setLogPathMessage] = useState<string | null>(null);
-  const [usageAlertTestMessage, setUsageAlertTestMessage] = useState<string | null>(null);
-  const [troubleshootingOsLine, setTroubleshootingOsLine] = useState<string | null>(null);
-  const [trayReadoutDialog, setTrayReadoutDialog] = useState<TrayReadoutDialogState | null>(null);
+  const accounts = useProviderAccounts({
+    plugins, onReorder, onAddProviderAccount, onUpdateProviderAccountCredentials,
+    onRenameProviderAccount, onRemoveProviderAccount,
+  });
+  const support = useSupportTools();
+  const alertTest = useUsageAlertTest(usageAlertSound);
+  const tray = useTrayReadout({
+    plugins, menubarIconStyle, onMenubarIconStyleChange, traySettingsPreview, usePins: false,
+  });
   const [usageHistorySectionKey, setUsageHistorySectionKey] = useState(0);
-  const sensors = useSensors(
-    useSensor(PointerSensor),
-    useSensor(KeyboardSensor, {
-      coordinateGetter: sortableKeyboardCoordinates,
-    })
-  );
-
-  useEffect(() => {
-    if (!isTauri()) return;
-    let cancelled = false;
-    void (async () => {
-      try {
-        const raw = await invoke<OsDiagnosticsPayload>("get_os_diagnostics");
-        if (cancelled) return;
-        setTroubleshootingOsLine(formatOsDiagnosticsLine(raw));
-      } catch (e) {
-        console.error("get_os_diagnostics:", e);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!isTauri()) return;
-    let cancelled = false;
-    void invoke<string>("get_log_level")
-      .then((level) => {
-        if (!cancelled && isLogLevel(level)) setLogLevel(level);
-      })
-      .catch(console.error);
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  const handleLogLevelChange = async (level: LogLevel) => {
-    setLogPathMessage(null);
-    if (!isTauri()) return;
-    try {
-      await invoke("set_log_level", { level });
-      setLogLevel(level);
-    } catch (e) {
-      console.error("set_log_level:", e);
-      setLogPathMessage(e instanceof Error ? e.message : String(e));
-    }
-  };
-
-  const handleMenubarIconStyleOptionClick = (style: MenubarIconStyle) => {
-    if (style === menubarIconStyle) return;
-    if (shouldOpenTrayReadoutDialog(style, plugins)) {
-      const preferredId =
-        useModernLayoutStore.getState().trayFocusProviderId ??
-        traySettingsPreview.providerBars[0]?.id ??
-        null;
-      const pluginId = defaultTrayReadoutPluginId(plugins, preferredId);
-      const plugin = plugins.find((p) => p.id === pluginId);
-      if (pluginId && plugin) {
-        setTrayReadoutDialog({
-          nextStyle: style,
-          pluginId,
-          lineLabel: defaultTrayReadoutLine(plugin),
-        });
-        return;
-      }
-    }
-    onMenubarIconStyleChange(style);
-  };
-
-  const handleDragEnd = (event: DragEndEvent) => {
-    const { active, over } = event;
-
-    if (over && active.id !== over.id) {
-      const oldIndex = plugins.findIndex((item) => item.id === active.id);
-      const newIndex = plugins.findIndex((item) => item.id === over.id);
-      if (oldIndex === -1 || newIndex === -1) return;
-      const next = arrayMove(plugins, oldIndex, newIndex);
-      onReorder(next.map((item) => item.id));
-    }
-  };
-
-  const openAddAccountForm = (baseProviderId: string, openedFromPluginId: string) => {
-    setDevMockSaveNotice(null);
-    const basePlugin = plugins.find((plugin) => plugin.id === baseProviderId);
-    const providerName = basePlugin?.name ?? baseProviderId;
-    setAccountForm({
-      mode: "add",
-      openedFromPluginId,
-      id: baseProviderId,
-      baseProviderId,
-      providerName,
-      label: "Work",
-      accessToken: "",
-      refreshToken: "",
-      sessionKey: "",
-    });
-  };
-
-  const openCredentialForm = (id: string) => {
-    setDevMockSaveNotice(null);
-    const plugin = plugins.find((item) => item.id === id);
-    if (!plugin) return;
-    const isBase = plugin.id === plugin.baseProviderId;
-    const displayLabel = plugin.instanceLabel;
-    const persistableLabel = isBase
-      ? displayLabel && plugin.name.endsWith(` (${displayLabel})`)
-        ? plugin.name.slice(0, -(displayLabel.length + 3))
-        : plugin.name
-      : (displayLabel ?? plugin.name);
-    setAccountForm({
-      mode: "credentials",
-      id,
-      baseProviderId: plugin.baseProviderId,
-      providerName: plugin.name,
-      label: persistableLabel,
-      accessToken: "",
-      refreshToken: "",
-      sessionKey: "",
-    });
-  };
-
-  const openRenameForm = (id: string) => {
-    const plugin = plugins.find((item) => item.id === id);
-    if (!plugin) return;
-    setAccountForm({
-      mode: "rename",
-      id,
-      baseProviderId: plugin.baseProviderId,
-      providerName: plugin.name,
-      label: plugin.instanceLabel ?? "",
-    });
-  };
-
-  const submitAccountForm = () => {
-    if (!accountForm) return;
-    const label = accountForm.label.trim();
-    if (accountForm.mode === "rename") {
-      const isBase = accountForm.id === accountForm.baseProviderId;
-      if (!label && !isBase) return;
-      onRenameProviderAccount(accountForm.id, label);
-      setAccountForm(null);
-      return;
-    }
-    if (!label) return;
-    const devMock = shouldApplyProviderAccountDevMock();
-    const rawAccess = accountForm.accessToken.trim();
-    const rawRefresh = accountForm.refreshToken.trim();
-    const rawSession = accountForm.sessionKey.trim();
-    if (!devMock && !rawAccess && !rawRefresh && !rawSession) return;
-
-    const input = devMock
-      ? buildDevMockProviderCredentials(label)
-      : {
-          label,
-          accessToken: accountForm.accessToken,
-          refreshToken: accountForm.refreshToken,
-          sessionKey: accountForm.sessionKey,
-        };
-    if (devMock) {
-      setDevMockSaveNotice("Saved mock credential placeholders (dev server only).");
-    }
-    if (accountForm.mode === "add") {
-      onAddProviderAccount(accountForm.baseProviderId, input);
-    } else {
-      onUpdateProviderAccountCredentials(accountForm.id, input);
-    }
-    setAccountForm(null);
-  };
-
-  function addRegisteredCodexAccount({ instanceId, label }: RegisteredCodexAccount) {
-    onAddProviderAccount("codex", {
-      label,
-      registeredInstanceId: instanceId,
-      accessToken: "",
-      refreshToken: "",
-      sessionKey: "",
-    });
-  }
-
   return (
     <div
       className={cn(
-        isModern
-          ? "space-y-[10px] pb-1"
-          : tabbed
+        tabbed
           ? "space-y-2 pb-2 [&_section]:rounded-xl [&_section]:border [&_section]:border-border/50 [&_section]:bg-card/30 [&_section]:px-3 [&_section]:py-2.5 [&_h3]:text-sm [&_h3]:font-semibold [&_section>p.text-sm]:text-xs [&_section>p.text-sm]:text-muted-foreground [&_section>p.text-sm]:mb-2"
           : "py-3 space-y-4",
       )}
     >
-      {devMockSaveNotice ? (
+      {accounts.devMockSaveNotice ? (
         <div
           className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-950 dark:text-amber-100"
           role="status"
         >
-          {devMockSaveNotice}
+          {accounts.devMockSaveNotice}
         </div>
       ) : null}
-      {isModern ? (
-        <nav
-          className="sticky top-0 z-10 -mx-[14px] -mt-[14px] bg-background px-[14px] pb-[8px] pt-[10px]"
-          aria-label="Settings sections"
-        >
-          <div className="flex rounded-full bg-segment p-[3px]">
-            {modernTabs.map((tab) => {
-              const selected = modernTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  aria-pressed={selected}
-                  className={cn(
-                    "min-w-0 flex-auto truncate rounded-full px-[5px] py-[4px] text-[11.5px] tracking-[-0.01em] transition-colors",
-                    selected
-                      ? "bg-segment-selected font-semibold text-foreground shadow-[0_1px_3px_rgba(0,0,0,0.18)]"
-                      : "font-medium text-muted-foreground hover:text-foreground",
-                  )}
-                  onClick={() => setModernTab(tab.id)}
-                >
-                  {tab.label}
-                </button>
-              );
-            })}
-          </div>
-        </nav>
-      ) : tabbed ? (
+      {tabbed ? (
         <nav
           className="flex flex-wrap gap-1 sticky top-0 z-10 -mx-1 px-1 py-1 bg-background/95 border-b border-border/40"
           aria-label="Settings sections"
@@ -1566,7 +502,7 @@ export function SettingsPage({
               variant={modernTab === tab.id ? "default" : "ghost"}
               aria-pressed={modernTab === tab.id}
               className="shrink-0"
-              onClick={() => setModernTab(tab.id)}
+              onClick={(event) => changeSettingsTab(tab.id, event.currentTarget)}
             >
               {tab.label}
             </Button>
@@ -1576,9 +512,9 @@ export function SettingsPage({
       {showModernSection("general") ? (
       <>
       {isTauri() && plugins.some((plugin) => plugin.id === "codex") ? (
-        <div className={cn("space-y-1", modernDensity === "compact" && "space-y-0.5")}>
+        <div className="space-y-1">
           <h4 className="px-2 text-xs font-semibold text-muted-foreground">Codex Accounts</h4>
-          <CodexEnrollment label="" onRegistered={addRegisteredCodexAccount} presentation="settings" />
+          <CodexEnrollment label="" onRegistered={accounts.addRegisteredCodexAccount} presentation="settings" />
         </div>
       ) : null}
       <LanguageRegionSection
@@ -1593,7 +529,7 @@ export function SettingsPage({
           {t("settings.autoRefresh.description")}
         </p>
         <div className="bg-muted/50 rounded-lg p-1">
-          <div className="flex gap-1" role="radiogroup" aria-label={t("settings.autoRefresh.aria")}>
+          <SettingsRadioGroup className="flex gap-1" label={t("settings.autoRefresh.aria")}>
             {autoUpdateOptions.map((option) => {
               const isActive = option.value === autoUpdateInterval;
               return (
@@ -1602,6 +538,7 @@ export function SettingsPage({
                   type="button"
                   role="radio"
                   aria-checked={isActive}
+                  tabIndex={isActive ? 0 : -1}
                   variant={isActive ? "default" : "outline"}
                   size="sm"
                   className="flex-1"
@@ -1611,7 +548,7 @@ export function SettingsPage({
                 </Button>
               );
             })}
-          </div>
+          </SettingsRadioGroup>
         </div>
       </section>
       <section>
@@ -1620,7 +557,7 @@ export function SettingsPage({
           {t("settings.usageMode.description")}
         </p>
         <div className="bg-muted/50 rounded-lg p-1">
-          <div className="flex gap-1" role="radiogroup" aria-label={t("settings.usageMode.aria")}>
+          <SettingsRadioGroup className="flex gap-1" label={t("settings.usageMode.aria")}>
             {displayModeOptions.map((option) => {
               const isActive = option.value === displayMode;
               return (
@@ -1629,6 +566,7 @@ export function SettingsPage({
                   type="button"
                   role="radio"
                   aria-checked={isActive}
+                  tabIndex={isActive ? 0 : -1}
                   variant={isActive ? "default" : "outline"}
                   size="sm"
                   className="flex-1"
@@ -1638,7 +576,7 @@ export function SettingsPage({
                 </Button>
               );
             })}
-          </div>
+          </SettingsRadioGroup>
         </div>
       </section>
       <section>
@@ -1647,7 +585,7 @@ export function SettingsPage({
           {t("settings.resetTimers.description")}
         </p>
         <div className="bg-muted/50 rounded-lg p-1">
-          <div className="flex gap-1" role="radiogroup" aria-label={t("settings.resetTimers.aria")}>
+          <SettingsRadioGroup className="flex gap-1" label={t("settings.resetTimers.aria")}>
             {resetTimerOptions.map((option) => {
               const isActive = option.value === resetTimerDisplayMode;
               const absoluteTimeExample = getTimeFormatter(timeFormatMode).format(new Date(2026, 1, 2, 11, 4));
@@ -1660,6 +598,7 @@ export function SettingsPage({
                   type="button"
                   role="radio"
                   aria-checked={isActive}
+                  tabIndex={isActive ? 0 : -1}
                   variant={isActive ? "default" : "outline"}
                   size="sm"
                   className="flex-1 flex flex-col items-center gap-0 py-2 h-auto"
@@ -1677,18 +616,17 @@ export function SettingsPage({
                 </Button>
               );
             })}
-          </div>
+          </SettingsRadioGroup>
         </div>
       </section>
       {isTauri() ? <CodexAutoResetSetting /> : null}
-      {uiLayout === "modern" ? <CodexTrayVisibilitySetting /> : null}
       <section>
         <h3 className="text-lg font-semibold mb-0">{t("settings.timeFormat.title")}</h3>
         <p className="text-sm text-muted-foreground mb-2">
           {t("settings.timeFormat.description")}
         </p>
         <div className="bg-muted/50 rounded-lg p-1">
-          <div className="flex gap-1" role="radiogroup" aria-label={t("settings.timeFormat.aria")}>
+          <SettingsRadioGroup className="flex gap-1" label={t("settings.timeFormat.aria")}>
             {timeFormatOptions.map((option) => {
               const isActive = option.value === timeFormatMode;
               const example = getTimeFormatter(option.value).format(new Date(2026, 1, 2, 11, 4));
@@ -1698,6 +636,7 @@ export function SettingsPage({
                   type="button"
                   role="radio"
                   aria-checked={isActive}
+                  tabIndex={isActive ? 0 : -1}
                   aria-label={option.label}
                   variant={isActive ? "default" : "outline"}
                   size="sm"
@@ -1716,57 +655,26 @@ export function SettingsPage({
                 </Button>
               );
             })}
-          </div>
+          </SettingsRadioGroup>
         </div>
       </section>
       </>
       ) : null}
       {showModernSection("tray") ? (
+      <>
       <section>
         <h3 className="text-lg font-semibold mb-0">{t("settings.trayIcon.title")}</h3>
-        {isModern ? (
-          <p className="text-sm text-muted-foreground mb-2">
-            {t("settings.trayIcon.descriptionModern")}
-          </p>
-        ) : (
           <p className="text-sm text-muted-foreground mb-2">
             {t("settings.trayIcon.descriptionClassic")}
           </p>
-        )}
         <div className="bg-muted/50 rounded-lg p-1">
-          <div className="flex gap-1" role="radiogroup" aria-label={t("settings.trayIcon.aria")}>
-            {menubarIconOptions.map((option) => {
-              const isActive = option.value === menubarIconStyle;
-              return (
-                <Button
-                  key={option.value}
-                  type="button"
-                  role="radio"
-                  aria-label={option.label}
-                  aria-checked={isActive}
-                  variant={isActive ? "default" : "outline"}
-          size="sm"
-          className="flex-1 h-auto min-h-14 flex flex-col items-center justify-center gap-1 px-1 py-2"
-                  onClick={() => handleMenubarIconStyleOptionClick(option.value)}
-                >
-                  <MenubarIconStylePreview
-                    style={option.value}
-                    isActive={isActive}
-                    traySettingsPreview={traySettingsPreview}
-                  />
-          <span
-            className={cn(
-              "text-[10px] font-medium leading-none",
-              isActive ? "text-primary-foreground/85" : "text-muted-foreground"
-            )}
-          >
-            {option.label}
-          </span>
-                </Button>
-              );
-            })}
-          </div>
+          <TrayIconStylePicker value={menubarIconStyle} onPick={tray.pickStyle} traySettingsPreview={traySettingsPreview} />
         </div>
+        {tray.current ? (
+          <Button type="button" variant="outline" size="sm" className="mt-2" onClick={tray.configure}>
+            {t("settings.trayIcon.configureReadout")}
+          </Button>
+        ) : null}
         <p className="mt-3 text-xs text-muted-foreground">
           Tray icon % uses each provider&apos;s primary usage line. When a provider exposes a
           weekly overview limit (e.g. session weekly), enabling the option below prefers that line
@@ -1774,13 +682,13 @@ export function SettingsPage({
         </p>
         <label className="mt-2 flex items-center gap-2 text-sm select-none text-foreground">
           <Checkbox
-            key={`prefer-menubar-weekly-limit-${preferMenubarWeeklyLimit}`}
             checked={preferMenubarWeeklyLimit}
             onCheckedChange={(checked) => onPreferMenubarWeeklyLimitChange(checked === true)}
           />
           Prefer weekly limits when available
         </label>
       </section>
+      </>
       ) : null}
       {showModernSection("appearance") ? (
       <>
@@ -1789,10 +697,9 @@ export function SettingsPage({
         <p className="text-sm text-muted-foreground mb-2">
           {t("settings.uiLayout.description")}
         </p>
-        <div
+        <SettingsRadioGroup
           className="grid grid-cols-1 sm:grid-cols-2 gap-2"
-          role="radiogroup"
-          aria-label={t("settings.uiLayout.title")}
+          label={t("settings.uiLayout.title")}
         >
           {uiLayoutOptions.map((option) => {
             const isActive = option.value === uiLayout;
@@ -1804,6 +711,7 @@ export function SettingsPage({
                 type="button"
                 role="radio"
                 aria-checked={isActive}
+                tabIndex={isActive ? 0 : -1}
                 className={cn(
                   "rounded-lg border p-2 text-left transition-colors",
                   isActive ? "border-primary ring-1 ring-primary bg-primary/5" : "border-border hover:bg-muted/40",
@@ -1815,44 +723,15 @@ export function SettingsPage({
               </button>
             );
           })}
-        </div>
+        </SettingsRadioGroup>
       </section>
-      {uiLayout === "modern" ? (
-        <section>
-          <h3 className="text-lg font-semibold mb-0">{t("settings.modernDensity.title")}</h3>
-          <p className="text-sm text-muted-foreground mb-2">
-            {t("settings.modernDensity.description")}
-          </p>
-          <div className="bg-muted/50 rounded-lg p-1">
-            <div className="flex gap-1" role="radiogroup" aria-label={t("settings.modernDensity.title")}>
-              {modernDensityOptions.map((option) => {
-                const isActive = option.value === modernDensity;
-                return (
-                  <Button
-                    key={option.value}
-                    type="button"
-                    role="radio"
-                    aria-checked={isActive}
-                    variant={isActive ? "default" : "outline"}
-                    size="sm"
-                    className="flex-1"
-                    onClick={() => onModernDensityChange(option.value)}
-                  >
-                    {option.label}
-                  </Button>
-                );
-              })}
-            </div>
-          </div>
-        </section>
-      ) : null}
       <section>
         <h3 className="text-lg font-semibold mb-0">{t("settings.theme.title")}</h3>
         <p className="text-sm text-muted-foreground mb-2">
           {t("settings.theme.description")}
         </p>
         <div className="bg-muted/50 rounded-lg p-1">
-          <div className="flex gap-1" role="radiogroup" aria-label={t("settings.theme.title")}>
+          <SettingsRadioGroup className="flex gap-1" label={t("settings.theme.title")}>
             {themeOptions.map((option) => {
               const isActive = option.value === themeMode;
               return (
@@ -1861,6 +740,7 @@ export function SettingsPage({
                   type="button"
                   role="radio"
                   aria-checked={isActive}
+                  tabIndex={isActive ? 0 : -1}
                   variant={isActive ? "default" : "outline"}
                   size="sm"
                   className="flex-1"
@@ -1870,17 +750,16 @@ export function SettingsPage({
                 </Button>
               );
             })}
-          </div>
+          </SettingsRadioGroup>
         </div>
       </section>
-      {uiLayout === "modern" ? <ModernAppearanceSettings /> : null}
       <section>
         <h3 className="text-lg font-semibold mb-0">{t("settings.uiScale.title")}</h3>
         <p className="text-sm text-muted-foreground mb-2">
           {t("settings.uiScale.description")}
         </p>
         <div className="bg-muted/50 rounded-lg p-1">
-          <div className="flex gap-1" role="radiogroup" aria-label={t("settings.uiScale.title")}>
+          <SettingsRadioGroup className="flex gap-1" label={t("settings.uiScale.title")}>
             {uiScaleOptions.map((option) => {
               const isActive = option.value === uiScale;
               return (
@@ -1889,6 +768,7 @@ export function SettingsPage({
                   type="button"
                   role="radio"
                   aria-checked={isActive}
+                  tabIndex={isActive ? 0 : -1}
                   variant={isActive ? "default" : "outline"}
                   size="sm"
                   className="flex-1"
@@ -1898,7 +778,7 @@ export function SettingsPage({
                 </Button>
               );
             })}
-          </div>
+          </SettingsRadioGroup>
         </div>
       </section>
       <ReduceAnimationsSection />
@@ -1917,7 +797,6 @@ export function SettingsPage({
         </p>
         <label className="flex items-center gap-2 text-sm select-none text-foreground">
           <Checkbox
-            key={`start-on-login-${startOnLogin}`}
             checked={startOnLogin}
             onCheckedChange={(checked) => onStartOnLoginChange(checked === true)}
           />
@@ -1937,17 +816,21 @@ export function SettingsPage({
         </p>
         <label className="flex items-center gap-2 text-sm select-none text-foreground">
           <Checkbox
-            key={`start-hidden-${startHidden}`}
             checked={startHidden}
             onCheckedChange={(checked) => onStartHiddenChange(checked === true)}
           />
           Start hidden
         </label>
       </section>
+      <AlwaysUpdateSection />
       <ScreenShareSection />
       <DisplayOptionsSection />
       <LocalApiSection />
-      <UsageHistorySection key={usageHistorySectionKey} />
+      <UsageHistorySection
+        key={usageHistorySectionKey}
+        accountNames={new Map(plugins.map((plugin) => [plugin.id, plugin.name]))}
+        showAccountIdentity={showAccountIdentity}
+      />
       <section>
         <h3 className="text-lg font-semibold mb-0">Troubleshooting</h3>
         <p className="text-sm text-muted-foreground mb-2">
@@ -1965,8 +848,8 @@ export function SettingsPage({
           . Redaction is best-effort. A suffix like <span className="tabular-nums">(×12)</span> means the same
           log line repeated 12 times in a row.
         </p>
-        {troubleshootingOsLine ? (
-          <p className="text-xs font-mono text-muted-foreground mb-2">{troubleshootingOsLine}</p>
+        {support.osLine ? (
+          <p className="text-xs font-mono text-muted-foreground mb-2">{support.osLine}</p>
         ) : null}
         <div className="mb-3">
           <p className="text-sm font-medium mb-1">Log level</p>
@@ -1979,16 +862,16 @@ export function SettingsPage({
                 key={opt.value}
                 type="button"
                 size="sm"
-                variant={logLevel === opt.value ? "default" : "outline"}
+                variant={support.logLevel === opt.value ? "default" : "outline"}
                 title={opt.hint}
-                onClick={() => void handleLogLevelChange(opt.value)}
+                onClick={() => void support.changeLogLevel(opt.value)}
               >
                 {opt.label}
               </Button>
             ))}
           </div>
           <p className="text-xs text-muted-foreground mt-2">
-            {LOG_LEVEL_OPTIONS.find((opt) => opt.value === logLevel)?.hint ?? ""}
+            {LOG_LEVEL_OPTIONS.find((opt) => opt.value === support.logLevel)?.hint ?? ""}
           </p>
         </div>
         <div className="bg-muted/50 rounded-lg p-3 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
@@ -1997,37 +880,7 @@ export function SettingsPage({
             variant="outline"
             size="sm"
             className="w-fit"
-            onClick={async () => {
-              setSupportBundleMessage(null);
-              if (!isTauri()) {
-                setSupportBundleMessage("Support bundle is only available in the desktop app.");
-                return;
-              }
-              let bundle: Record<string, unknown>;
-              try {
-                bundle = await invoke<Record<string, unknown>>("get_support_bundle_json");
-              } catch (e) {
-                console.error("get_support_bundle_json:", e);
-                const msg = e instanceof Error ? e.message : String(e);
-                setSupportBundleMessage(`Could not build bundle: ${msg}`);
-                return;
-              }
-              const text = formatLogTailClipboard(bundle);
-              try {
-                await writeText(text);
-                setSupportBundleMessage("Copied redacted log tail.");
-              } catch (e) {
-                console.error("clipboard writeText (Tauri):", e);
-                try {
-                  await navigator.clipboard.writeText(text);
-                  setSupportBundleMessage("Copied to clipboard (browser API fallback).");
-                } catch (e2) {
-                  console.error("navigator.clipboard.writeText:", e2);
-                  const msg = e instanceof Error ? e.message : String(e);
-                  setSupportBundleMessage(`Bundle built but clipboard failed: ${msg}`);
-                }
-              }
-            }}
+            onClick={() => void support.copyLogTail()}
           >
             Copy log tail
           </Button>
@@ -2036,21 +889,7 @@ export function SettingsPage({
             variant="outline"
             size="sm"
             className="w-fit"
-            onClick={async () => {
-              setLogPathMessage(null);
-              if (!isTauri()) {
-                setLogPathMessage("Log path is only available in the desktop app.");
-                return;
-              }
-              try {
-                const path = await invoke<string>("get_log_path");
-                await writeText(path);
-                setLogPathMessage("Copied log file path.");
-              } catch (e) {
-                console.error("get_log_path:", e);
-                setLogPathMessage(e instanceof Error ? e.message : String(e));
-              }
-            }}
+            onClick={() => void support.copyLogPath()}
           >
             Copy log path
           </Button>
@@ -2059,28 +898,15 @@ export function SettingsPage({
             variant="outline"
             size="sm"
             className="w-fit"
-            onClick={async () => {
-              setLogPathMessage(null);
-              if (!isTauri()) {
-                setLogPathMessage("Reveal log is only available in the desktop app.");
-                return;
-              }
-              try {
-                await invoke("reveal_log_in_folder");
-                setLogPathMessage("Opened log folder.");
-              } catch (e) {
-                console.error("reveal_log_in_folder:", e);
-                setLogPathMessage(e instanceof Error ? e.message : String(e));
-              }
-            }}
+            onClick={() => void support.revealLog()}
           >
             Reveal log file
           </Button>
-          {supportBundleMessage ? (
-            <span className="text-xs text-muted-foreground">{supportBundleMessage}</span>
+          {support.bundleMessage ? (
+            <span className="text-xs text-muted-foreground">{support.bundleMessage}</span>
           ) : null}
-          {logPathMessage ? (
-            <span className="text-xs text-muted-foreground">{logPathMessage}</span>
+          {support.logMessage ? (
+            <span className="text-xs text-muted-foreground">{support.logMessage}</span>
           ) : null}
         </div>
       </section>
@@ -2092,7 +918,6 @@ export function SettingsPage({
         </p>
         <label className="flex items-center gap-2 text-sm select-none text-foreground">
           <Checkbox
-            key={`show-account-identity-${showAccountIdentity}`}
             checked={showAccountIdentity}
             onCheckedChange={(checked) => onShowAccountIdentityChange(checked === true)}
           />
@@ -2106,7 +931,6 @@ export function SettingsPage({
         </p>
         <label className="flex items-center gap-2 text-sm select-none text-foreground">
           <Checkbox
-            key={`usage-alert-enabled-${usageAlertEnabled}`}
             checked={usageAlertEnabled}
             onCheckedChange={(checked) => onUsageAlertEnabledChange(checked === true)}
           />
@@ -2117,7 +941,6 @@ export function SettingsPage({
           <div className="mt-2 space-y-2">
             <label className="flex items-center gap-2 text-sm select-none text-foreground">
               <Checkbox
-                key={`usage-pace-alert-enabled-${usagePaceAlertEnabled}`}
                 checked={usagePaceAlertEnabled}
                 onCheckedChange={(checked) => onUsagePaceAlertEnabledChange(checked === true)}
               />
@@ -2125,20 +948,20 @@ export function SettingsPage({
             </label>
             <label className="flex items-center gap-2 text-sm select-none text-foreground">
               <Checkbox
-                key={`usage-spike-alert-enabled-${usageSpikeAlertEnabled}`}
                 checked={usageSpikeAlertEnabled}
                 onCheckedChange={(checked) => onUsageSpikeAlertEnabledChange(checked === true)}
               />
               Notify when 7-day estimated spend jumps vs prior 7 days
             </label>
             {usageSpikeAlertEnabled ? (
-              <div className="flex gap-1" role="radiogroup" aria-label="Spend spike threshold">
+              <SettingsRadioGroup className="flex gap-1" label="Spend spike threshold">
                 {([25, 50, 100] as const).map((pct) => (
                   <Button
                     key={pct}
                     type="button"
                     role="radio"
                     aria-checked={usageSpikeAlertThresholdPct === pct}
+                    tabIndex={usageSpikeAlertThresholdPct === pct ? 0 : -1}
                     variant={usageSpikeAlertThresholdPct === pct ? "default" : "outline"}
                     size="sm"
                     className="flex-1"
@@ -2147,10 +970,10 @@ export function SettingsPage({
                     {pct}%
                   </Button>
                 ))}
-              </div>
+              </SettingsRadioGroup>
             ) : null}
             <div className="bg-muted/50 rounded-lg p-1">
-              <div className="flex gap-1" role="radiogroup" aria-label="Usage alert threshold">
+              <SettingsRadioGroup className="flex gap-1" label="Usage alert threshold">
                 {USAGE_ALERT_THRESHOLD_OPTIONS.map((option) => {
                   const isActive = option.value === usageAlertThreshold
                   return (
@@ -2159,6 +982,7 @@ export function SettingsPage({
                       type="button"
                       role="radio"
                       aria-checked={isActive}
+                      tabIndex={isActive ? 0 : -1}
                       variant={isActive ? "default" : "outline"}
                       size="sm"
                       className="flex-1"
@@ -2168,13 +992,14 @@ export function SettingsPage({
                     </Button>
                   )
                 })}
-              </div>
+              </SettingsRadioGroup>
             </div>
 
             {usageAlertThreshold === "custom" && (
               <div className="flex items-center justify-between gap-3">
-                <span className="text-sm text-muted-foreground">Custom threshold (%)</span>
+                <label htmlFor={alertThresholdId} className="text-sm text-muted-foreground">Custom threshold (%)</label>
                 <input
+                  id={alertThresholdId}
                   type="number"
                   min={1}
                   max={99}
@@ -2198,8 +1023,9 @@ export function SettingsPage({
             )}
 
             <div className="flex items-center justify-between gap-3">
-              <span className="text-sm text-muted-foreground">Sound</span>
+              <label htmlFor={alertSoundId} className="text-sm text-muted-foreground">Sound</label>
               <select
+                id={alertSoundId}
                 value={usageAlertSound}
                 onChange={(e) => onUsageAlertSoundChange(e.target.value as UsageAlertSound)}
                 className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm"
@@ -2221,30 +1047,15 @@ export function SettingsPage({
             <Button
               type="button"
               className="w-full"
-              onClick={() => {
-                void sendNotificationAsync({
-                  title: "Usage Alert Test",
-                  body: "If you see this in the notification menu, alerts work. You should hear the selected sound.",
-                  sound: usageAlertSound,
-                  attachments: [{ id: "icon", url: "asset:///icon.png" }],
-                })
-                  .then(() =>
-                    setUsageAlertTestMessage(
-                      "Test sent — check the notification menu (top bar) and listen for the alert sound."
-                    )
-                  )
-                  .catch((error) => {
-                    console.error("Failed to send test notification:", error)
-                    const msg =
-                      error instanceof Error ? error.message : "Failed to send notification"
-                    setUsageAlertTestMessage(msg)
-                  })
-              }}
+              onClick={alertTest.send}
             >
               Send Test Notification
             </Button>
-            {usageAlertTestMessage ? (
-              <span className="text-xs text-muted-foreground">{usageAlertTestMessage}</span>
+            <p role="status" className="text-xs text-muted-foreground empty:sr-only">
+              {alertTest.message && !alertTest.message.error ? alertTest.message.text : null}
+            </p>
+            {alertTest.message?.error ? (
+              <p role="alert" className="text-xs text-destructive">{alertTest.message.text}</p>
             ) : null}
           </div>
         )}
@@ -2266,9 +1077,9 @@ export function SettingsPage({
             </div>
           ) : null}
           <DndContext
-            sensors={sensors}
+            sensors={accounts.sensors}
             collisionDetection={closestCenter}
-            onDragEnd={handleDragEnd}
+            onDragEnd={accounts.handleDragEnd}
           >
             <SortableContext
               items={plugins.map((p) => p.id)}
@@ -2280,39 +1091,13 @@ export function SettingsPage({
                   plugin={plugin}
                   onToggle={onToggle}
                   onTrayLineToggle={onTrayLineToggle}
-                  onAddAccount={openAddAccountForm}
-                  onUpdateCredentials={openCredentialForm}
-                  onRenameAccount={openRenameForm}
-                  onRemoveAccount={onRemoveProviderAccount}
+                  onAddAccount={accounts.openAdd}
+                  onUpdateCredentials={accounts.openCredentials}
+                  onRenameAccount={accounts.openRename}
+                  onRemoveAccount={accounts.askToRemove}
                   cursorRequestsLineAvailable={cursorRequestsLineAvailable}
-                  hideTrayLines={isModern}
                   accountFormSlot={
-                    accountForm && accountFormAnchorPluginId(accountForm) === plugin.id ? (
-                      <div className="pt-2 mt-2 border-t border-border">
-                        {isTauri() && accountForm.mode === "add" && accountForm.baseProviderId === "codex" ? (
-                          <CodexEnrollment
-                            label={accountForm.label}
-                            onRegistered={(account) => {
-                              addRegisteredCodexAccount(account);
-                              setAccountForm(null);
-                            }}
-                          />
-                        ) : null}
-                        <ProviderAccountForm
-                          form={accountForm}
-                          onChange={setAccountForm}
-                          onCancel={() => {
-                            setDevMockSaveNotice(null);
-                            setAccountForm(null);
-                          }}
-                          onSubmit={submitAccountForm}
-                          devMockCredentialHint={
-                            shouldApplyProviderAccountDevMock() &&
-                            (accountForm.mode === "add" || accountForm.mode === "credentials")
-                          }
-                        />
-                      </div>
-                    ) : null
+                    <AccountFormSlot accounts={accounts} pluginId={plugin.id} />
                   }
                 />
               ))}
@@ -2321,14 +1106,15 @@ export function SettingsPage({
         </div>
       </section>
       ) : null}
+      <RemoveAccountDialog accounts={accounts} />
       <TrayReadoutDialog
-        dialog={trayReadoutDialog}
+        dialog={tray.dialog}
         plugins={plugins}
-        onClose={() => setTrayReadoutDialog(null)}
+        onClose={tray.close}
         onApply={(pluginId, lineLabel, nextStyle) => {
           onSetTrayReadout(pluginId, lineLabel);
-          onMenubarIconStyleChange(nextStyle);
-          setTrayReadoutDialog(null);
+          if (nextStyle !== menubarIconStyle) onMenubarIconStyleChange(nextStyle);
+          tray.close();
         }}
       />
     </div>

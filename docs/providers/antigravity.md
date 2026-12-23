@@ -138,7 +138,10 @@ opening the panel or Usage History recomputes carried or stale history.
 The Rust history scanner keeps a bounded in-memory cache of parsed accounting events and durable
 per-database checkpoints in `usage-accounting/antigravity.sqlite3` inside QuotaBar's Application
 Support folder, outside the disposable engine cache. The checkpoints contain measured model names,
-token counters, and timestamps, not conversation content. QuotaBar reuses retained, unchanged
+token counters, and timestamps, not conversation content. When every discovered store, the local
+time zone, the pricing list, and the reporting window are unchanged, QuotaBar reuses a persisted
+whole-fold result across scan workers without reopening the per-store checkpoint database. When any
+source changes, QuotaBar reuses retained, unchanged
 sources without reopening them, and every scan prices the measured tokens with the current price
 list. Only complete readings are written to memory or durable checkpoints; an incomplete reading
 never replaces a good checkpoint. The older engine-cache format could omit oversized tokens, so
@@ -152,11 +155,17 @@ sidecars while reading. Large generation records use SQLite's read-only incremen
 project accounting fields while skipping conversation payloads. Reads are capped at 512 KiB and the
 projected envelope at 64 KiB; ordinary batch limits stay the same. Valid projected rows are counted
 normally. Records that exceed these bounds or cannot be projected are skipped, mark that source
-incomplete, and produce a warning rather than a silent undercount.
+incomplete, and produce a warning rather than a silent undercount. The same applies to generation
+rows stored as text or numbers instead of blobs and to steps rows with non-blob metadata: those
+records are skipped without discarding the rest of the store, which still counts as a lower bound
+while the source is marked incomplete. Token counters with the wrong protobuf wire type, duplicated
+counter fields, or a total beyond 1e15 per generation are rejected rather than counted with
+invented zeros.
 
 While the same physical database file is temporarily unreadable or has incomplete oversized records,
 QuotaBar may use that file's last-good checkpointed measurements and marks the combined result as
-potentially incomplete. Readable sibling stores continue updating. This fallback is tied to the
+potentially incomplete. Readable sibling stores continue updating. A store that changes while a
+scan is running keeps the fold reused for that pass; the next scan picks up the new revision. This fallback is tied to the
 same observed file identity: it is not carried to a replacement or rotated file, and a complete
 discovery that finds the source removed deletes its checkpoint. Recovery after confirmed deletion
 or rotation is not guaranteed, and sources lost before their first complete checkpoint cannot be
@@ -196,3 +205,9 @@ Private builds only, best source first: the local language server discovered by 
 Thanks to [FelixIsaac](https://github.com/FelixIsaac) for identifying the conversation-database source and contributing the original SQLite/protobuf implementation in [issue #1120](https://github.com/robinebers/openusage/issues/1120) and [pull request #1058](https://github.com/robinebers/openusage/pull/1058).
 
 > Reverse-engineered from the app and language-server binary; endpoints and storage may change without notice.
+
+## Local Account Overrides
+
+An owner build can show per-account limits by quota window under **Accounts** on the Antigravity
+card. Account limits remain available while QuotaBar refreshes conversation history.
+See [Local Provider Overrides](../development/local-providers.md) for the build setup.

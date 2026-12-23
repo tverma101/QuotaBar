@@ -107,21 +107,6 @@ struct DailyUsageSeries: Hashable, Sendable, Codable {
 
 /// The calendar window shared by local scanners, combined iCloud history, and the usage trend.
 enum UsageHistoryWindow {
-    /// Provider day keys use Gregorian dates in the machine's time zone, even when the user's
-    /// calendar setting uses a different year numbering or month structure.
-    static func gregorianCalendar(for calendar: Calendar) -> Calendar {
-        if calendar.identifier == .gregorian { return calendar }
-        var gregorian = Calendar(identifier: .gregorian)
-        gregorian.timeZone = calendar.timeZone
-        return gregorian
-    }
-
-    static func date(forDayKey key: String, calendar: Calendar) -> Date? {
-        let parts = key.split(separator: "-").compactMap { Int($0) }
-        guard parts.count == 3 else { return nil }
-        return gregorianCalendar(for: calendar).date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))
-    }
-
     /// Total calendar days in the window, **including today**.
     ///
     /// This is the number the user sees: the tile is labelled "Last 30 Days", and
@@ -143,7 +128,6 @@ enum UsageHistoryWindow {
     /// The lifetime scan window for the Usage History screen's retained-history card. Calendar year
     /// arithmetic keeps the cutoff on the same month/day ten years ago, including leap days.
     static func lifetimeDays(through now: Date, calendar: Calendar = .current) -> Int {
-        let calendar = gregorianCalendar(for: calendar)
         let today = calendar.startOfDay(for: now)
         let firstDay = calendar.date(byAdding: .year, value: -10, to: today)
             ?? calendar.date(byAdding: .day, value: -3650, to: today)
@@ -160,10 +144,13 @@ enum UsageHistoryWindow {
         dayKeys(through: now, count: lifetimeDays(through: now, calendar: calendar), calendar: calendar)
     }
 
-    /// A Gregorian window is fixed by its local start-of-day, length and time zone.
+    /// Memo key for a built window: the local start-of-day, the window size, and everything about
+    /// the calendar that can change the answer (identifier and time zone). Two calls with the same
+    /// local day, count and calendar produce byte-identical keys.
     private struct DayKeysCacheKey: Hashable {
         let startOfDay: Date
         let count: Int
+        let calendarIdentifier: Calendar.Identifier
         let timeZoneIdentifier: String
     }
 
@@ -176,11 +163,11 @@ enum UsageHistoryWindow {
     private static let dayKeysCacheLock = NSLock()
 
     static func dayKeys(through now: Date, count: Int, calendar: Calendar) -> Set<String> {
-        let calendar = gregorianCalendar(for: calendar)
         let today = calendar.startOfDay(for: now)
         let key = DayKeysCacheKey(
             startOfDay: today,
             count: count,
+            calendarIdentifier: calendar.identifier,
             timeZoneIdentifier: calendar.timeZone.identifier
         )
         if let cached = dayKeysCacheLock.withLock({ dayKeysCache[key] }) {

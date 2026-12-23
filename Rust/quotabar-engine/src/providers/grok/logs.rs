@@ -86,7 +86,7 @@ pub struct GrokLineParser;
 impl LineParser for GrokLineParser {
     type Item = GrokEntry;
     type State = ();
-    const LAYOUT: u32 = 3;
+    const LAYOUT: u32 = 2;
 
     fn wants(&self, line: &[u8]) -> bool {
         memchr::memmem::find(line, b"turn_completed").is_some()
@@ -98,7 +98,7 @@ impl LineParser for GrokLineParser {
         line: &[u8],
         out: &mut Vec<Self::Item>,
     ) -> Result<(), LineError> {
-        if let Some(entries) = parse_line_result(line)? {
+        if let Some(entries) = parse_line(line) {
             out.extend(entries);
         }
         Ok(())
@@ -110,54 +110,23 @@ impl LineParser for GrokLineParser {
 }
 
 pub fn parse_line(line: &[u8]) -> Option<Vec<GrokEntry>> {
-    parse_line_result(line).ok().flatten()
-}
-
-fn parse_line_result(line: &[u8]) -> Result<Option<Vec<GrokEntry>>, LineError> {
-    let Value::Object(obj) =
-        serde_json::from_slice::<Value>(line).map_err(|_| LineError("malformed Grok update"))?
-    else {
-        return Ok(None);
+    let Value::Object(obj) = serde_json::from_slice::<Value>(line).ok()? else {
+        return None;
     };
     let params = obj.get("params").and_then(Value::as_object);
-    let Some(update) = params
+    let update = params
         .and_then(|p| p.get("update"))
         .or_else(|| obj.get("update"))
-        .and_then(Value::as_object)
-    else {
-        return Ok(None);
-    };
+        .and_then(Value::as_object)?;
     if update.get("sessionUpdate").and_then(Value::as_str) != Some("turn_completed") {
-        return Ok(None);
+        return None;
     }
-    let Some(usage) = update.get("usage").filter(|value| !value.is_null()) else {
-        return Ok(None);
-    };
-    let usage = usage
-        .as_object()
-        .ok_or(LineError("invalid Grok usage payload"))?;
-    let Some(model_usage) = usage.get("modelUsage").filter(|value| !value.is_null()) else {
-        return Ok(None);
-    };
-    let model_usage = model_usage
-        .as_object()
-        .ok_or(LineError("invalid Grok model usage"))?;
+    let usage = update.get("usage").and_then(Value::as_object)?;
+    let model_usage = usage.get("modelUsage").and_then(Value::as_object)?;
     if model_usage.is_empty() {
-        return Ok(None);
+        return None;
     }
-    parse_usage(&obj, params, usage, model_usage)
-        .map(Some)
-        .ok_or(LineError(
-            "invalid Grok accounting fields in completed turn",
-        ))
-}
 
-fn parse_usage(
-    obj: &serde_json::Map<String, Value>,
-    params: Option<&serde_json::Map<String, Value>>,
-    usage: &serde_json::Map<String, Value>,
-    model_usage: &serde_json::Map<String, Value>,
-) -> Option<Vec<GrokEntry>> {
     let raw_meta = params
         .and_then(|p| p.get("_meta"))
         .or_else(|| obj.get("_meta"));
@@ -179,7 +148,7 @@ fn parse_usage(
         Some(_) => return None,
     };
 
-    let timestamp = extract_timestamp(metadata, obj)?;
+    let timestamp = extract_timestamp(metadata, &obj)?;
     let top_ticks = match usage.get("costUsdTicks") {
         None | Some(Value::Null) => None,
         Some(raw) => Some(valid_ticks(raw)?),
@@ -403,9 +372,9 @@ impl GrokLogUsageScanner {
         now: f64,
         pricing_provider: &dyn Fn() -> Arc<ModelPricing>,
         cancel: &CancelToken,
-    ) -> Result<Option<LogUsageScan>, ScanError> {
+    ) -> Option<LogUsageScan> {
         if cancel.is_cancelled() {
-            return Err(ScanError::Cancelled);
+            return None;
         }
         let since = since_date(days_back, now);
         let sessions_dir = self.grok_home().join("sessions");
@@ -413,50 +382,40 @@ impl GrokLogUsageScanner {
             Ok(files) => files,
             Err(err) => {
                 qlog!(Warn, host::plugin_tag(ID), "session files could not be completely enumerated; preserving last-good history: {err}");
-                return Err(ScanError::Read {
-                    path: sessions_dir,
-                    error: err,
-                });
+                return None;
             }
         };
         if cancel.is_cancelled() {
-            return Err(ScanError::Cancelled);
+            return None;
         }
         let identity = sessions_dir.to_string_lossy().into_owned();
         let scanner = self.scanner_for(&identity);
         if files.is_empty() {
-            scanner.scan(&[], Some(since), cancel)?;
-            return Ok(None);
+            let _ = scanner.scan(&[], Some(since), cancel);
+            return None;
         }
         let scanned: Vec<FileItems<GrokEntry>> = match scanner.scan(&files, Some(since), cancel) {
             Ok(s) => s,
-            Err(ScanError::Cancelled) => return Err(ScanError::Cancelled),
+            Err(ScanError::Cancelled) => return None,
             Err(err) => {
                 qlog!(
                     Warn,
                     host::plugin_tag(ID),
                     "grok session scan incomplete: {err}"
                 );
-                return Err(err);
+                return None;
             }
         };
         if first_future_dated(&scanned, now).is_some() {
             diagnostic_gate::log_once(FUTURE_TIMESTAMP_KEY, || {
                 qlog!(Warn, host::plugin_tag(ID), "session usage contains a timestamp more than five minutes ahead; preserving last-good history");
             });
-            return Err(ScanError::Malformed {
-                path: sessions_dir,
-                reason: "usage timestamp is more than five minutes ahead",
-            });
+            return None;
         }
         diagnostic_gate::clear(FUTURE_TIMESTAMP_KEY);
         let entries = dedup(scanned.iter().flat_map(|f| f.iter().cloned()));
         let pricing = pricing_provider();
-        let result = aggregate(&entries, since, &pricing);
-        if cancel.is_cancelled() {
-            return Err(ScanError::Cancelled);
-        }
-        Ok(Some(result))
+        Some(aggregate(&entries, since, &pricing))
     }
 
     fn discover_updates(&self, root: &Path) -> std::io::Result<Vec<DiscoveredFile>> {

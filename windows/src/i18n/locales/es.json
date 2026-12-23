@@ -46,7 +46,44 @@
     "settingsTabTray": "Bandeja",
     "settingsTabLook": "Apariencia",
     "settingsTabProviders": "Proveedores",
-    "settingsTabAdvanced": "Avanzado"
+    "settingsTabAdvanced": "Avanzado",
+    "settingsPages": {
+      "general": {
+        "title": "General",
+        "subtitle": "Inicio, actualizaciones y atajo"
+      },
+      "appearance": {
+        "title": "Apariencia",
+        "subtitle": "Tema, densidad y movimiento"
+      },
+      "tray": {
+        "title": "Bandeja del sistema",
+        "subtitle": "Estilo del icono y qué muestra"
+      },
+      "usage": {
+        "title": "Uso y gasto",
+        "subtitle": "Medidores, actualización y moneda"
+      },
+      "notifications": {
+        "title": "Notificaciones",
+        "subtitle": "Alertas de cuota y sonido"
+      },
+      "accounts": {
+        "title": "Cuentas",
+        "subtitle": "Iniciar sesión, renombrar y quitar"
+      },
+      "privacy": {
+        "title": "Privacidad e historial",
+        "subtitle": "Visibilidad y uso guardado"
+      },
+      "tools": {
+        "title": "Herramientas y ayuda",
+        "subtitle": "API local, registros y restablecer"
+      },
+      "history": {
+        "title": "Historial guardado"
+      }
+    }
   },
   "footer": {
     "downloadingUpdate": "Descargando actualización {{progress}}%",
@@ -126,7 +163,7 @@
     },
     "trayIcon": {
       "title": "Icono de bandeja / barra de menú",
-      "descriptionModern": "Elige el estilo del icono abajo. Las métricas de la bandeja usan las líneas de uso principales de cada proveedor (igual que Classic). Configura las líneas de bandeja por proveedor en Proveedores cuando sea necesario.",
+      "configureReadout": "Configurar indicador de uso",
       "descriptionClassic": "Lo que aparece junto al reloj (Linux/Windows) o en la barra de menú (macOS). Las instalaciones nuevas usan Plugin por defecto (logo del proveedor + uso). Cuando Cursor está activado y eliges Plugin, Logo fill, Logo grid o Pie, puedes elegir qué métrica de Cursor controla la lectura (Credits se muestran en dólares en la bandeja).",
       "aria": "Estilo del icono de la barra de menú"
     },
@@ -230,6 +267,20 @@
         "365": "1 año",
         "0": "Para siempre"
       }
+    },
+    "rows": {
+      "showUsageAs": "Mostrar uso como",
+      "refreshEvery": "Actualizar cada",
+      "resetTimes": "Horas de reinicio",
+      "countdown": "Cuenta atrás",
+      "exactTime": "Hora exacta",
+      "theme": "Tema",
+      "layout": "Diseño",
+      "density": "Densidad",
+      "currency": "Moneda",
+      "resetAll": "Restablecer todos los ajustes…",
+      "reduceAnimations": "Reducir animaciones",
+      "interfaceScale": "Escala de la interfaz"
     }
   }
 }

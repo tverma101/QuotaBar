@@ -19,6 +19,12 @@ final class SnapshotCacheCrossProcessTests: XCTestCase {
         ProviderSnapshotCache(userDefaults: defaults, storageKey: "snapshots", ttl: 600)
     }
 
+    private func clearedDefaults(_ suite: String) -> UserDefaults {
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        return defaults
+    }
+
     /// `plan` doubles as the payload marker, so the assertion is a plain string compare on what actually
     /// survived to disk.
     private func snapshot(_ provider: String, plan: String, at: Date) -> ProviderSnapshot {
@@ -32,10 +38,12 @@ final class SnapshotCacheCrossProcessTests: XCTestCase {
     }
 
     func testASecondWriterDoesNotGetClobberedByTheFirst() throws {
+        let suite = "OpenUsageTests.SnapshotCrossProcess.\(UUID().uuidString)"
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
         let now = Date()
 
         // Two independent cache instances over the same domain = two processes.
-        let defaults = TestUserDefaults()
+        let defaults = clearedDefaults(suite)
         let app = makeCache(defaults)
         let cli = makeCache(defaults)
 
@@ -61,7 +69,9 @@ final class SnapshotCacheCrossProcessTests: XCTestCase {
     /// The mirror is still a memo: repeated reads with no external write must not re-decode, or the
     /// fix would reintroduce the O(N)-decode-per-pass cost the memo exists to avoid.
     func testUnchangedBlobStillUsesTheMemo() throws {
-        let cache = makeCache(TestUserDefaults())
+        let suite = "OpenUsageTests.SnapshotMemo.\(UUID().uuidString)"
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let cache = makeCache(clearedDefaults(suite))
         cache.store(snapshot("claude", plan: "A", at: Date()))
 
         // Two consecutive reads after our own write: no external change, so the mirror stands.

@@ -22,7 +22,8 @@ OpenCode CLI on any machine, Claude Code sessions routed through the gateway (`a
 models), and anything else billed to the account. If the endpoint is unavailable or cannot confirm
 current Go usage, QuotaBar hides the cap meters and Go badge, clears any previously cached quota rows,
 and keeps local spend and token history. Local history does not prove that the subscription is active.
-The Go badge appears
+An account window that does not report a percent is hidden instead of shown as zero, so only the
+meters with a reported percent appear. The Go badge appears
 only after the endpoint returns all three usable account windows (`ok` or `rate-limited`). If you only
 use the Zen pay-as-you-go gateway (no Go subscription), the cap meters are hidden and you'll just see the
 spend tiles. Local `opencode-go` history without a current Go key is not evidence of an active
@@ -32,8 +33,7 @@ QuotaBar fingerprints the complete inventory of Go keys, including when there is
 At launch, if a key rotated under the same label or the inventory could not be read, cached Go caps
 are hidden until the complete inventory is readable and the current key answers. During a refresh,
 an unreadable source withholds new Go quota requests and clears caps whose owner cannot be verified.
-Machine-local spend and token history remains visible across the change, even when the first refresh
-with the new key has no updated history to publish.
+Machine-local spend and token history remains visible across the change.
 
 ## Multiple keys
 
@@ -68,7 +68,7 @@ The keys are used only in the request to OpenCode's usage endpoint and are never
 
 On macOS, set `QUOTABAR_OPENCODE_HISTORY_DIRS` to a comma-separated list of absolute
 data directories to include additional local OpenCode profiles in history. QuotaBar
-counts linked copies of the same database once, even when both names are in the primary profile. The primary data directory and saved
+counts linked copies of the same database once. The primary data directory and saved
 QuotaBar keys still determine the Go account meters.
 
 ## The meters and spend tiles
@@ -130,8 +130,9 @@ fields are malformed. Unknown, conflicting, or malformed account stamps still fa
 rebuild local-day Router buckets from the source ledger.
 
 The Claude gateway fold shares the native Claude card's incremental parse cache and deduplicates
-overlapping Claude roots. Unchanged sources reuse a bounded gateway-only projection after checking
-ownership and timestamps, avoiding another fold through unrelated Claude history. The Codex gateway
+overlapping Claude roots. Unchanged sources reuse a persisted gateway-only fold across refreshes and
+scan workers after checking file revisions and account ownership, avoiding another walk through
+unrelated Claude history (and Muse gateway folds do the same). The Codex gateway
 fold includes app-registered Codex homes and visits each
 canonical home separately, sharing the per-home cache with its account card. This keeps multi-session
 and multi-config setups from omitting or re-reading the same terminal session during a cold refresh
@@ -153,7 +154,7 @@ sample) and DeepSeek V4 Pro (cache-mix mismatch) use the catalog card, and Space
 now, so the supplement's GO card prices its folds.
 
 Go and Zen observations stay separate even when they use the same model, since the two products can
-bill at different rates. A row in the local OpenCode database dated more than five minutes in the future makes the
+bill at different rates. A hosted database row dated more than five minutes in the future makes the
 scan incomplete, so QuotaBar keeps the last complete spend history instead of adding a future-day total.
 CodexRouter rows for enabled or unresolved accounts follow the same bound. A future row positively
 identified as belonging to a disabled Codex account does not block other enabled accounts; QuotaBar keeps
@@ -170,8 +171,8 @@ session always trails the actual consumption — and keeps rising until the sess
 detects those sessions (`ended_at` not yet set) and marks the affected day's dollars and token count
 as imputed — a live session is never presented as a settled total. Once the session ends, the ledger finalizes and the numbers
 converge on the next refresh. The card's official account meters are unaffected and stay current.
-Usage History totals and model rows also show Partial for those days, and Total Spend excludes an
-active-session period from Cost/MTok. The local `/v1/usage` response adds `partial: true` while keeping
+Usage History totals and model rows also show Partial for those days, and Total Spend marks its
+amounts as lower bounds. The local `/v1/usage` response adds `partial: true` while keeping
 the current values available.
 If the Hermes database can't be read at all during a refresh (e.g. locked by a busy write), the whole
 fold fails closed: nothing narrower is published as if it were the complete card, the failure is logged
@@ -219,15 +220,26 @@ its own row instead of being listed twice, once as Other and again under it.
 ## Under the hood
 
 QuotaBar reads both the legacy `message` table and the newer `session_message` table. During
-migration it combines them by message ID. The newer copy takes over once it contains native usage,
-so a turn keeps its recorded tokens and counts once. The
-usage probe and Go cycle anchor read the same database snapshot. Provider-reported zero cost stays
-zero, including free models; missing costs keep measured tokens with incomplete cost.
+migration it combines them by message ID, preferring the newer copy so a turn counts once. The
+usage probe and Go cycle anchor use the same schema detection. Provider-reported zero cost stays
+zero, including free models; missing costs keep measured tokens with incomplete cost. For large
+`session_message` databases, QuotaBar keeps a persisted frozen-prefix fold and bounded recent tail
+in its local scan cache: when the database grows, a metadata aggregate verifies the unchanged prefix
+and only new or updated tail rows are decoded. The persisted fold assumes OpenCode bumps
+`time_updated` or `time_created` when it changes an assistant message; a content-only edit that
+leaves both timestamps untouched is not detected incrementally. Any mutation in the frozen prefix
+(a fresh database file identity, changed row count/rowids, or changed timestamp sums) rebuilds the
+full fold. A clock step back re-verifies the bounded tail, and a future-dated row rejects the scan
+so QuotaBar keeps the last complete spend history.
 
 QuotaBar reads the assistant-message `cost` and token fields from every `opencode*.db` in the data
 directory (stable is `opencode.db`, the preview line is `opencode-next.db` — all channels are unioned).
 The Go caps sum the `opencode-go` messages; the spend tiles and trend sum both `opencode-go` (Go) and
-`opencode` (Zen). Claude Code's session logs under `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR`),
+`opencode` (Zen), plus any extra `providerID` values configured on macOS with
+`quotabar scan opencode-providers set <provider-id> ...` (stored in
+`~/.quotabar/opencode-history.json`, leaving Go caps `opencode-go`-only and keeping other BYO-key
+providers excluded). Extra provider IDs are not yet configurable on Windows. Claude Code's session
+logs under `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR`),
 Codex rollouts under `~/.codex/sessions` + `archived_sessions` (or `$CODEX_HOME`), and Hermes'
 `~/.hermes/state.db` (or `$HERMES_HOME`) are scanned for gateway-billed sessions — model ids starting
 with `anthropic/opencode_go/` or `anthropic/opencode/` for Claude/Codex, `billing_provider`
@@ -236,8 +248,6 @@ with `anthropic/opencode_go/` or `anthropic/opencode/` for Claude/Codex, `billin
 except the authenticated usage request.
 
 ## Codex Router turns
-
-An unreadable usage value affects only the provider it can be attributed to. If QuotaBar cannot identify the provider, it keeps the previous combined history.
 
 CodexRouter meters every turn it routes, including the ones it hands to an OpenCode-hosted account
 (`opencode-go`, `opencode`, `opencode-free`). Those turns never reach `opencode*.db` — a free Zen model can

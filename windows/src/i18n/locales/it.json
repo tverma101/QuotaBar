@@ -46,7 +46,44 @@
     "settingsTabTray": "Barra di sistema",
     "settingsTabLook": "Aspetto",
     "settingsTabProviders": "Provider",
-    "settingsTabAdvanced": "Avanzate"
+    "settingsTabAdvanced": "Avanzate",
+    "settingsPages": {
+      "general": {
+        "title": "Generali",
+        "subtitle": "Avvio, aggiornamenti e scorciatoia"
+      },
+      "appearance": {
+        "title": "Aspetto",
+        "subtitle": "Tema, densità e movimento"
+      },
+      "tray": {
+        "title": "Area di notifica",
+        "subtitle": "Stile dell’icona e contenuto"
+      },
+      "usage": {
+        "title": "Utilizzo e spesa",
+        "subtitle": "Indicatori, aggiornamento e valuta"
+      },
+      "notifications": {
+        "title": "Notifiche",
+        "subtitle": "Avvisi di quota e suono"
+      },
+      "accounts": {
+        "title": "Account",
+        "subtitle": "Accedi, rinomina e rimuovi"
+      },
+      "privacy": {
+        "title": "Privacy e cronologia",
+        "subtitle": "Visibilità e utilizzo salvato"
+      },
+      "tools": {
+        "title": "Strumenti e supporto",
+        "subtitle": "API locale, log e ripristino"
+      },
+      "history": {
+        "title": "Cronologia salvata"
+      }
+    }
   },
   "footer": {
     "downloadingUpdate": "Download aggiornamento {{progress}}%",
@@ -126,7 +163,7 @@
     },
     "trayIcon": {
       "title": "Icona barra di sistema / menu",
-      "descriptionModern": "Scegli lo stile dell'icona sotto. Le metriche della barra di sistema usano le righe di utilizzo principali di ogni provider (come Classic). Configura le righe per provider in Provider se necessario.",
+      "configureReadout": "Configura indicatore di utilizzo",
       "descriptionClassic": "Cosa appare accanto all'orologio (Linux/Windows) o nella barra menu (macOS). Le nuove installazioni usano Plugin per impostazione predefinita (logo provider + utilizzo). Quando Cursor è attivo e scegli Plugin, Logo fill, Logo grid o Pie, puoi scegliere quale metrica Cursor guida la lettura (i Credits appaiono in dollari nella barra di sistema).",
       "aria": "Stile icona barra menu"
     },
@@ -230,6 +267,20 @@
         "365": "1 anno",
         "0": "Per sempre"
       }
+    },
+    "rows": {
+      "showUsageAs": "Mostra utilizzo come",
+      "refreshEvery": "Aggiorna ogni",
+      "resetTimes": "Orari di ripristino",
+      "countdown": "Conto alla rovescia",
+      "exactTime": "Ora esatta",
+      "theme": "Tema",
+      "layout": "Layout",
+      "density": "Densità",
+      "currency": "Valuta",
+      "resetAll": "Ripristina tutte le impostazioni…",
+      "reduceAnimations": "Riduci animazioni",
+      "interfaceScale": "Scala interfaccia"
     }
   }
 }

@@ -8,6 +8,7 @@ type UseModernPanelArgs = {
   /** Changes whenever the visible screen changes (resets scroll, re-measures). */
   screenKey: string
   canGoBack: boolean
+  navigationDepth?: number
   showAbout: boolean
   onBack: () => void
   onHome: () => void
@@ -34,6 +35,7 @@ export function useModernPanel({
   contentRef,
   screenKey,
   canGoBack,
+  navigationDepth,
   showAbout,
   onBack,
   onHome,
@@ -42,6 +44,8 @@ export function useModernPanel({
   onUndo,
   onCustomizeShortcut,
 }: UseModernPanelArgs) {
+  const priorScreen = useRef({ key: screenKey, depth: navigationDepth ?? 0 })
+  const focusByScreen = useRef(new Map<string, string>())
   const handlers = useRef({ onBack, onHome, onOpenSettings, onShowAbout, onUndo, onCustomizeShortcut })
   handlers.current = { onBack, onHome, onOpenSettings, onShowAbout, onUndo, onCustomizeShortcut }
 
@@ -53,7 +57,7 @@ export function useModernPanel({
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || showAbout ||
-          (event.target instanceof HTMLElement && event.target.closest("[role='alertdialog']"))) return
+          (event.target instanceof HTMLElement && event.target.closest("[role='menu'], [role='alertdialog'], [role='dialog'][aria-modal='true']"))) return
       if (event.key === "Escape") {
         event.preventDefault()
         if (canGoBack) handlers.current.onBack()
@@ -112,8 +116,39 @@ export function useModernPanel({
   }, [])
 
   useEffect(() => {
-    contentRef.current?.parentElement?.scrollTo({ top: 0 })
-  }, [screenKey, contentRef])
+    const content = contentRef.current
+    if (content?.parentElement) content.parentElement.scrollTop = 0
+    const panel = panelRef.current
+    const depth = navigationDepth ?? 0
+    const previous = priorScreen.current
+    priorScreen.current = { key: screenKey, depth }
+    if (!panel || previous.key === screenKey) return
+    const restore = depth < previous.depth ? focusByScreen.current.get(screenKey) : undefined
+    const opener = restore
+      ? Array.from(panel.querySelectorAll<HTMLButtonElement>("button[data-panel-focus-key]"))
+        .find((button) => button.dataset.panelFocusKey === restore && !button.disabled)
+      : undefined
+    if (opener) {
+      // The prior control can be below the fold in a long provider list.
+      opener.focus()
+      return
+    }
+    const destination = panel.querySelector<HTMLElement>("[data-panel-screen-title]") ?? content
+    destination?.focus({ preventScroll: true })
+  }, [screenKey, contentRef, panelRef, navigationDepth])
+
+  useEffect(() => {
+    const panel = panelRef.current
+    if (!panel) return
+    const remember = (event: FocusEvent) => {
+      const marker = event.target instanceof HTMLElement
+        ? event.target.closest<HTMLElement>("[data-panel-focus-key]")?.dataset.panelFocusKey
+        : undefined
+      if (marker) focusByScreen.current.set(screenKey, marker)
+    }
+    panel.addEventListener("focusin", remember)
+    return () => panel.removeEventListener("focusin", remember)
+  }, [panelRef, screenKey])
 
   useEffect(() => {
     if (!isTauri()) return
@@ -123,6 +158,12 @@ export function useModernPanel({
     let platform: string | null = null
     let frame = 0
     let cancelled = false
+    // Last height handed to the native window in this effect run. The
+    // scheduled frame and the observer's initial delivery measure the same
+    // layout, so a second same-height call is redundant native resize work
+    // (mirrors usePanel). Scoped to the run: a screen change re-sends,
+    // refreshing the backend height clamp and tray anchoring.
+    let lastHeight: number | null = null
 
     const resize = async () => {
       platform ??= await invoke<string>("get_platform").catch((error) => {
@@ -132,7 +173,15 @@ export function useModernPanel({
       if (cancelled || platform !== "windows") return
       const scroll = content.parentElement
       const chrome = panel.offsetHeight - (scroll ? scroll.offsetHeight : 0)
-      await invoke<number | null>("resize_panel", { height: chrome + content.offsetHeight + 2 }).catch(console.error)
+      const height = chrome + content.offsetHeight + 2
+      if (height === lastHeight) return
+      lastHeight = height
+      try {
+        await invoke<number | null>("resize_panel", { height })
+      } catch (error) {
+        if (lastHeight === height) lastHeight = null
+        console.error(error)
+      }
     }
     const schedule = () => {
       cancelAnimationFrame(frame)

@@ -43,7 +43,10 @@ final class WidgetDataStoreNotificationTests: XCTestCase {
     }
 
     private func makeUserDefaults(_ name: String) -> UserDefaults {
-        TestUserDefaults(name)
+        let suite = "WidgetDataStoreNotificationTests.\(name).\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        return defaults
     }
 
     private static let provider = Provider(id: "test", displayName: "Test", icon: .providerMark("cursor"))

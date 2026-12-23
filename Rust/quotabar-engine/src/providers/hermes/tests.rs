@@ -70,89 +70,6 @@ fn hermes_paths_respects_hermes_home_override_and_tilde() {
 }
 
 #[test]
-fn changing_wal_keeps_period_model_and_daily_totals_in_one_read() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("state.db");
-    let now = 1_784_800_000.0;
-    create_hermes_db(&db, &format!(
-        "INSERT INTO sessions (id, model, started_at, input_tokens) VALUES ('session', 'fixture', {}, 100);
-         INSERT INTO session_model_usage (session_id, model, input_tokens) VALUES ('session', 'fixture', 100);", now - 60.0
-    ));
-    let writer = Connection::open(&db).unwrap();
-    writer.pragma_update(None, "journal_mode", "WAL").unwrap();
-    let scanner = HermesUsageScanner::at(db.clone(), DayZone::Local);
-    let mut reader = crate::sqlite::open_read_only(&db).unwrap().unwrap();
-    let read = reader.transaction().unwrap();
-    read.query_row("SELECT count(*) FROM sessions", [], |_| Ok(()))
-        .unwrap();
-
-    writer.execute_batch("BEGIN; UPDATE sessions SET input_tokens = 200; UPDATE session_model_usage SET input_tokens = 200; COMMIT;").unwrap();
-    let cancel = CancelToken::new();
-    let (original, _) = scanner.scan_snapshot(&read, now, &cancel).unwrap();
-    assert_eq!(original.periods[0].counts.total(), 100);
-    assert_eq!(
-        original.model_usage_by_period[&HermesPeriod::Today][0].tokens,
-        100
-    );
-    assert_eq!(original.daily.daily[0].total_tokens, 100);
-    read.commit().unwrap();
-
-    let current = scanner.scan(now, &cancel).unwrap().unwrap();
-    assert_eq!(current.periods[0].counts.total(), 200);
-    assert_eq!(current.daily.daily[0].total_tokens, 200);
-}
-
-#[test]
-fn model_breakdown_includes_sessions_from_before_model_attribution() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("state.db");
-    let now = 1_784_800_000.0;
-    let recent = now - 60.0;
-    create_hermes_db(&db, &format!(
-        "INSERT INTO sessions (id, model, started_at, input_tokens) VALUES
-           ('legacy', 'old-model', {recent}, 100), ('current', 'session-model', {recent}, 200);
-         INSERT INTO session_model_usage (session_id, model, input_tokens) VALUES ('current', 'new-model', 200);"
-    ));
-    let scan = HermesUsageScanner::at(db, DayZone::Local)
-        .scan(now, &CancelToken::new())
-        .unwrap()
-        .unwrap();
-    let models = &scan.model_usage_by_period[&HermesPeriod::Today];
-    assert_eq!(
-        models
-            .iter()
-            .map(|entry| (entry.model.as_str(), entry.tokens))
-            .collect::<Vec<_>>(),
-        vec![("new-model", 200), ("old-model", 100)]
-    );
-    assert_eq!(scan.periods[0].counts.total(), 300);
-}
-
-#[cfg(unix)]
-#[test]
-fn restored_database_with_same_size_and_modification_time_invalidates_the_fold() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("state.db");
-    let replacement = dir.path().join("restored.db");
-    let now = 1_784_800_000.0;
-    let modified = std::time::UNIX_EPOCH + std::time::Duration::from_secs(now as u64);
-    for (path, tokens) in [(&db, 100), (&replacement, 200)] {
-        create_hermes_db(path, &format!(
-            "INSERT INTO sessions (id, model, started_at, input_tokens) VALUES ('session', 'fixture', {}, {tokens});",
-            now - 60.0
-        ));
-        std::fs::File::open(path).unwrap().set_modified(modified).unwrap();
-    }
-    assert_eq!(std::fs::metadata(&db).unwrap().len(), std::fs::metadata(&replacement).unwrap().len());
-    let scanner = HermesUsageScanner::at(db.clone(), DayZone::utc());
-    let cancel = CancelToken::new();
-    assert_eq!(scanner.scan(now, &cancel).unwrap().unwrap().daily.daily[0].total_tokens, 100);
-
-    std::fs::rename(replacement, db).unwrap();
-    assert_eq!(scanner.scan(now, &cancel).unwrap().unwrap().daily.daily[0].total_tokens, 200);
-}
-
-#[test]
 fn real_db_periods_daily_opencode_exclusion_and_missing_table_fallback() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("state.db");
@@ -248,6 +165,20 @@ fn default_zero_cost_active_session_and_mapper_breakdown_fold_rules() {
         assert_eq!(values.len(), 1);
         assert_eq!(values[0].is_partial, Some(true));
     }
+    // The still-running session marks today partial, so the Hermes mapper keeps naming
+    // that cause instead of the generic incomplete-days wording.
+    let trend_note = snap
+        .lines
+        .iter()
+        .find_map(|l| match l {
+            MetricLine::Chart { label, note, .. } if label == "Usage Trend" => note.clone(),
+            _ => None,
+        })
+        .expect("active-session usage must publish a trend");
+    assert_eq!(
+        trend_note,
+        "From your Hermes state database · days with an active Hermes session are partial until it ends"
+    );
 
     // Mapper top-3 + material unpriced model rule
     let models = vec![

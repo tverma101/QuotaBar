@@ -118,8 +118,8 @@ impl ProviderUsageHistory {
         self
     }
 
-    /// Model rows and unknown-model names are only consumed by the 30-day spend details. Keep daily
-    /// totals and API estimates for the ten-year lifetime report while dropping older array entries.
+    /// Both daily totals and model detail are retained for the lifetime report, matching Swift
+    /// `ProviderUsageHistory.retainingHistory` (all-time model breakdowns in Usage History).
     pub fn retaining_history(&self, now: Timestamp, zone: DayZone) -> ProviderUsageHistory {
         self.retaining_history_keys(
             &UsageHistoryWindow::lifetime_day_keys(now, zone),
@@ -127,10 +127,12 @@ impl ProviderUsageHistory {
         )
     }
 
+    /// `_detail_day_keys` is kept for call-site compatibility; retention follows the Swift
+    /// contract and clips model detail to the lifetime window, not the 30-day detail window.
     pub fn retaining_history_keys(
         &self,
         lifetime_day_keys: &BTreeSet<String>,
-        detail_day_keys: &BTreeSet<String>,
+        _detail_day_keys: &BTreeSet<String>,
     ) -> ProviderUsageHistory {
         let model_days: Vec<DailyModelUsageEntry> = self
             .model_usage
@@ -138,7 +140,7 @@ impl ProviderUsageHistory {
             .map(|m| {
                 m.daily
                     .iter()
-                    .filter(|d| detail_day_keys.contains(&d.date))
+                    .filter(|d| lifetime_day_keys.contains(&d.date))
                     .cloned()
                     .collect()
             })
@@ -175,7 +177,7 @@ impl ProviderUsageHistory {
             unknown_models_by_day: self
                 .unknown_models_by_day
                 .iter()
-                .filter(|(day, _)| detail_day_keys.contains(*day))
+                .filter(|(day, _)| lifetime_day_keys.contains(*day))
                 .map(|(d, v)| (d.clone(), v.clone()))
                 .collect(),
             api_estimate_by_day: api_estimates.filter(|e| !e.is_empty()),

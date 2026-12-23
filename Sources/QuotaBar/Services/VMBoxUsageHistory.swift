@@ -73,37 +73,13 @@ final class VMBoxUsageHistory {
                         }
                         return date
                     }
-                    var document = try decoder.decode(UsageHistoryDocument.self, from: data)
+                    let document = try decoder.decode(UsageHistoryDocument.self, from: data)
                     try document.validate()
                     guard document.deviceID.hasPrefix("vmbox-"), document.updatedAt <= now.addingTimeInterval(300) else {
                         throw CocoaError(.fileReadCorruptFile)
                     }
-                    if var saved = cache[file], saved.document.deviceID == document.deviceID,
-                       saved.document.updatedAt > document.updatedAt {
-                        AppLog.warn(.config, "VM Box accounting file predates the last received receipt")
-                        saved.stamp = stamp
-                        cache[file] = saved
-                        continue
-                    }
-                    var metadata = try decoder.decode(Metadata.self, from: data)
-                    if let warnings = metadata.vmboxWarnings, !warnings.isEmpty,
-                       let saved = cache[file], saved.document.deviceID == document.deviceID {
-                        var fetchedAt = metadata.vmboxFetchedAt ?? [:]
-                        for family in warnings.keys {
-                            guard let history = saved.document.providers[family] else { continue }
-                            if family == "claude" || family == "codex" {
-                                guard let account = metadata.vmboxAccounts?[family], !account.isEmpty,
-                                      let savedAccount = saved.metadata.vmboxAccounts?[family],
-                                      account.caseInsensitiveCompare(savedAccount) == .orderedSame
-                                else { continue }
-                            }
-                            document.providers[family] = history
-                            fetchedAt[family] = saved.metadata.vmboxFetchedAt?[family]
-                                ?? OpenUsageISO8601.string(from: saved.document.updatedAt)
-                        }
-                        if !fetchedAt.isEmpty { metadata.vmboxFetchedAt = fetchedAt }
-                    }
-                    cache[file] = Cached(stamp: stamp, document: document, metadata: metadata)
+                    cache[file] = Cached(stamp: stamp, document: document,
+                                         metadata: try decoder.decode(Metadata.self, from: data))
                 }
             } catch {
                 // Atomic writers leave no partial file; an unreadable replacement still cannot
@@ -125,7 +101,19 @@ final class VMBoxUsageHistory {
 
     private func retainedResult(identityKeys: [String: String], providerIDs: Set<String>, now: Date) -> Result {
         var result = Result()
-        for cached in cache.values.sorted(by: { $0.document.deviceID < $1.document.deviceID }) {
+        // Choose the newest whole receipt per device before projecting it onto
+        // local accounts/providers. Projecting first would drop a valid newer
+        // receipt whose account does not match here and resurrect stale totals
+        // from an older matching receipt for the same device.
+        var newestByDevice: [String: Cached] = [:]
+        for cached in cache.values {
+            if let existing = newestByDevice[cached.document.deviceID],
+               existing.document.updatedAt >= cached.document.updatedAt {
+                continue
+            }
+            newestByDevice[cached.document.deviceID] = cached
+        }
+        for cached in newestByDevice.values.sorted(by: { $0.document.deviceID < $1.document.deviceID }) {
             var document = cached.document
             document.providers = [:]
             document.identities = nil
@@ -165,7 +153,6 @@ final class VMBoxUsageHistory {
             }
             if !document.providers.isEmpty { result.documents.append(document) }
         }
-        result.documents = UsageHistoryDocument.newestByDevice(result.documents)
         return result
     }
 }

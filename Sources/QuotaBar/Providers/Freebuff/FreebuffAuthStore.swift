@@ -15,7 +15,7 @@ enum FreebuffAuthError: Error, LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .notLoggedIn:
-            return "No Freebuff login was found. Run ~/.config/manicode/freebuff login (or freebuff login if available), then refresh QuotaBar."
+            return "Run freebuff login (or ~/.config/manicode/freebuff login), then refresh."
         case .invalidConfigDirectory:
             return "Freebuff's FREEBUFF_CONFIG_DIR must be an absolute path."
         case .invalidCredentials:
@@ -25,7 +25,7 @@ enum FreebuffAuthError: Error, LocalizedError, Equatable {
         case .credentialPermissionRequired:
             return "macOS needs permission to read Freebuff's Keychain item. Choose Always Allow when prompted."
         case .tokenInvalid:
-            return "The Freebuff login has expired. Sign in again with the Freebuff CLI."
+            return "Freebuff rejected the login. Sign in again with the Freebuff CLI."
         }
     }
 }
@@ -39,7 +39,7 @@ enum FreebuffProfileError: Error, LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .missingDefaultProfile:
-            return "QuotaBar found Freebuff credentials, but they have no `default` profile. Sign in again with the Freebuff CLI, or point FREEBUFF_CONFIG_DIR at the config directory that holds it."
+            return "Freebuff's default profile is missing. Sign in again with the CLI or set FREEBUFF_CONFIG_DIR to the directory containing the profile."
         }
     }
 }

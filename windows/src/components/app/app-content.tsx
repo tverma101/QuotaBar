@@ -1,6 +1,7 @@
 import { useShallow } from "zustand/react/shallow"
 import { OverviewPage } from "@/pages/overview"
 import { ProviderDetailPage } from "@/pages/provider-detail"
+import type { SettingsPageId } from "@/lib/settings-pages"
 import { SettingsPage, type ProviderAccountCredentialInput } from "@/pages/settings"
 import type { DisplayPluginState } from "@/hooks/app/use-app-plugin-views"
 import type { SettingsPluginState } from "@/hooks/app/use-settings-plugin-list"
@@ -37,10 +38,10 @@ export type AppContentActionProps = {
   onTrayLineToggle: (id: string, lineLabel: string, checked: boolean) => void
   onDashboardMetricToggle: (metricId: string, checked: boolean, allLabels: string[]) => void
   onProviderDashboardMetrics: (pluginId: string, allLabels: string[], enabled: boolean) => void
-  onAddProviderAccount: (baseProviderId: string, input: ProviderAccountCredentialInput) => void
+  onAddProviderAccount: (baseProviderId: string, input: ProviderAccountCredentialInput) => void | Promise<void>
   onUpdateProviderAccountCredentials: (id: string, input: ProviderAccountCredentialInput) => void
   onRenameProviderAccount: (id: string, label: string) => void
-  onRemoveProviderAccount: (id: string) => void
+  onRemoveProviderAccount: (id: string) => void | Promise<void>
   onAutoUpdateIntervalChange: (value: AutoUpdateIntervalMinutes) => void
   onThemeModeChange: (mode: ThemeMode) => void
   onUILayoutChange: (layout: UILayout) => void
@@ -54,7 +55,7 @@ export type AppContentActionProps = {
   onMenubarIconStyleChange: (value: MenubarIconStyle) => void
   onPreferMenubarWeeklyLimitChange: (value: boolean) => void
   traySettingsPreview: TraySettingsPreview
-  onGlobalShortcutChange: (value: GlobalShortcut) => void
+  onGlobalShortcutChange: (value: GlobalShortcut) => void | Promise<void>
   onStartHiddenChange: (value: boolean) => void
   onStartOnLoginChange: (value: boolean) => void
   startOnLoginError?: string | null
@@ -75,6 +76,8 @@ export type AppContentProps = AppContentDerivedProps &
   AppContentActionProps & {
     compactSettings?: boolean
     viewOverride?: "home" | "settings"
+    settingsPage?: SettingsPageId
+    onOpenSettingsPage?: (page: SettingsPageId) => void
   }
 
 export function AppContent({
@@ -118,6 +121,8 @@ export function AppContent({
   onSetTrayReadout,
   cursorRequestsLineAvailable,
   compactSettings = false,
+  settingsPage,
+  onOpenSettingsPage,
   viewOverride,
 }: AppContentProps) {
   const { activeView } = useAppUiStore(
@@ -259,6 +264,8 @@ export function AppContent({
         cursorRequestsLineAvailable={cursorRequestsLineAvailable}
         presentation={uiLayout === "modern" ? "modern" : "classic"}
         compactSettings={compactSettings}
+        settingsPage={settingsPage}
+        onOpenSettingsPage={onOpenSettingsPage}
       />
       </div>
     )

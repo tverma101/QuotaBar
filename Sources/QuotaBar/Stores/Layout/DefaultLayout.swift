@@ -1,15 +1,17 @@
 import Foundation
 
 /// Metrics enabled on first launch. Core quota meters and trends stay visible above the fold, while
-/// optional balance and spend-history rows are usually tucked behind each provider's caret. Freebuff's
-/// rows are always visible by owner choice, and its Daily Hours meter carries the owner-requested
-/// menu-bar pin. `LayoutStore` filters this to whatever the active registry actually knows, so
+/// optional balance and spend-history rows are usually tucked behind each provider's caret. Capy's and
+/// Freebuff's rows are always visible by owner choice, and Freebuff's Daily Hours meter carries the
+/// owner-requested menu-bar pin. `LayoutStore` filters this to whatever the active registry actually knows, so
 /// registries that don't define an ID (e.g. the test fixtures) silently ignore it. The provider-section
 /// order isn't seeded here: an empty saved order reconciles to plain registry order in `LayoutStore`.
 enum DefaultLayout {
     static let metricIDs: [String] = [
         "antigravity.geminiPro", "antigravity.geminiWeekly", "antigravity.argonWeekly", "antigravity.claude", "antigravity.claudeWeekly",
         "antigravity.trend", "antigravity.today", "antigravity.yesterday", "antigravity.last30",
+
+        "capy.trend", "capy.today", "capy.yesterday", "capy.last30", "capy.billed", "capy.balance",
 
         "claude.session", "claude.weekly", "claude.fable", "claude.trend",
         "claude.extra", "claude.today", "claude.yesterday", "claude.last30",
@@ -26,7 +28,7 @@ enum DefaultLayout {
         "devin.daily", "devin.weekly", "devin.extra", "devin.trend",
         "devin.today", "devin.yesterday", "devin.last30",
 
-        "factory.session", "factory.weekly", "factory.standard", "factory.premium",
+        "factory.session", "factory.weekly", "factory.monthly", "factory.standard", "factory.premium",
 
         "freebuff.session", "freebuff.daily", "freebuff.weekly", "freebuff.fiveDay",
         "freebuff.monthly", "freebuff.premiumSessions", "freebuff.freePremiumSessions", "freebuff.freebucksDaily",

@@ -9,6 +9,7 @@ enum GenerationSpeedSource: String, CaseIterable, Identifiable, Sendable {
     case opencode = "OpenCode"
     case pi = "Pi"
     case zcode = "ZCode"
+    case capy = "Capy"
 
     var id: Self { self }
     /// What each tool's recorded interval covers. Only rates from the same tool compare directly.
@@ -22,6 +23,7 @@ enum GenerationSpeedSource: String, CaseIterable, Identifiable, Sendable {
         case .opencode: "Timed from first token to the end of the stream, counting reasoning tokens. Prompt reading and tool time are excluded."
         case .pi: "Timed from request start to the finished reply."
         case .zcode: "Timed from first token to completion, so waiting time is excluded."
+        case .capy: "Timed from request start to the finished reply, including reading its prompt."
         }
     }
 
@@ -35,7 +37,23 @@ enum GenerationSpeedSource: String, CaseIterable, Identifiable, Sendable {
         case .muse: "muse"
         case .opencode: "opencode"
         case .zcode: "zai"
+        case .capy: "capy"
         case .pi: nil
+        }
+    }
+
+    /// Key used by Rust's `generationSpeedScan` `enabledSources` filter.
+    var scanKey: String {
+        switch self {
+        case .claude: "claude"
+        case .codex: "codex"
+        case .antigravity: "antigravity"
+        case .freebuff: "freebuff"
+        case .muse: "muse"
+        case .opencode: "opencode"
+        case .pi: "pi"
+        case .zcode: "zcode"
+        case .capy: "capy"
         }
     }
 
@@ -47,24 +65,13 @@ enum GenerationSpeedSource: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// The fixed today/yesterday/week buckets the Rust scan reports. The Speed screen's three
+/// segments are configurable (`GenerationSpeedPeriodSettings`); this enum names the buckets a
+/// selection can reuse exactly.
 enum GenerationSpeedPeriod: String, CaseIterable, Sendable {
     case today = "Today"
     case yesterday = "Yesterday"
     case week = "7 Days"
-
-    static let storageKey = "quotabar.tps.period"
-
-    /// The period the change badge compares against. The 7-day scan holds no earlier week.
-    var previousLabel: String? {
-        switch self {
-        case .today: "Yesterday"
-        case .yesterday: "Day Before"
-        case .week: nil
-        }
-    }
-
-    var next: Self { Self.allCases[min(Self.allCases.count - 1, (Self.allCases.firstIndex(of: self) ?? 0) + 1)] }
-    var previous: Self { Self.allCases[max(0, (Self.allCases.firstIndex(of: self) ?? 0) - 1)] }
 }
 
 struct GenerationSpeedTotals: Equatable, Sendable, Decodable {
@@ -113,14 +120,24 @@ struct GenerationSpeedReading: Sendable, Decodable {
         var isRequested: Bool { id.hasPrefix("\t") }
         var reportedName: String? {
             if id.isEmpty { return nil }
-            return displayName ?? (isRequested ? String(id.dropFirst()) : id)
+            return displayName ?? Self.shortened(isRequested ? String(id.dropFirst()) : id)
+        }
+
+        /// Drops routing/vendor prefixes before the model name (`openrouter/deepseek-v4-flash`,
+        /// `deepseek/deepseek-v4-flash`, `anthropic/opencode_go/deepseek-v4-flash` →
+        /// `deepseek-v4-flash`), since the card header already identifies the provider.
+        static func shortened(_ id: String) -> String {
+            guard let slash = id.lastIndex(of: "/"), slash > id.startIndex else { return id }
+            let model = id[id.index(after: slash)...]
+            guard !model.isEmpty else { return id }
+            return String(model)
         }
 
         var name: String { reportedName ?? "Unattributed" }
     }
 
     /// Estimated writing speed with start-up and prompt reading separated out, for sources that
-    /// only time whole calls (Freebuff). See `generation_speed_streaming.rs`.
+    /// only time whole calls (Freebuff, Capy). See `generation_speed_streaming.rs`.
     struct StreamingEstimate: Sendable, Codable, Equatable {
         let tokensPerSecond: Double
         let startSeconds: Double
@@ -215,7 +232,11 @@ struct GenerationSpeedReading: Sendable, Decodable {
     /// Assign a presentation label while keeping the model key used for period comparisons.
     func withModelDisplayNames(_ name: (String) -> String?) -> Self {
         var copy = self
-        let ids = Set(models.today.keys).union(models.yesterday.keys).union(models.week.keys)
+        let ids = Set(models.today.keys)
+            .union(models.yesterday.keys)
+            .union(models.week.keys)
+            // Longer ranges fold points outside the fixed buckets, so their models need names too.
+            .union(pointModels ?? [])
         copy.modelDisplayNames = ids.reduce(into: [:]) { result, id in
             guard !id.isEmpty else { return }
             let raw = id.hasPrefix("\t") ? String(id.dropFirst()) : id
@@ -230,6 +251,12 @@ struct GenerationSpeedReading: Sendable, Decodable {
             if left.totals.samples != right.totals.samples { return left.totals.samples > right.totals.samples }
             return left.id < right.id
         }
+    }
+
+    /// Whether the source ever recorded timed responses in the fixed buckets or the retained
+    /// history. Distinguishes a quiet period from a tool that has never produced timing at all.
+    var hasAnySamples: Bool {
+        today.samples > 0 || yesterday.samples > 0 || week.samples > 0 || points?.isEmpty == false
     }
 }
 
@@ -258,7 +285,7 @@ struct GenerationSpeedReport: Sendable, Decodable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case customProviders, customUnavailable, claude, codex, antigravity, freebuff, muse, opencode, pi, zcode
+        case customProviders, customUnavailable, claude, codex, antigravity, freebuff, muse, opencode, pi, zcode, capy
     }
 
     var customProviders: [CustomProvider] = []
@@ -272,6 +299,7 @@ struct GenerationSpeedReport: Sendable, Decodable {
     var opencode = GenerationSpeedReading()
     var pi = GenerationSpeedReading()
     var zcode = GenerationSpeedReading()
+    var capy = GenerationSpeedReading()
     /// When the scan ran, so a reopened screen can tell whether the kept report is still fresh.
     var scannedAt = Date()
 
@@ -279,6 +307,60 @@ struct GenerationSpeedReport: Sendable, Decodable {
         let standard = GenerationSpeedSource.allCases.map {
             Section(id: .standard($0), title: $0.rawValue, reading: report?[$0])
         }
+        let custom = report?.customProviders.map {
+            Section(id: .custom($0.provider.id), title: $0.provider.name, reading: $0.reading)
+        } ?? []
+        return standard + custom
+    }
+
+    /// Standard source keys to scan for the enabled providers. Pi has no provider card, so its
+    /// key only matters for a persisted/legacy enablement; it also requires local session data.
+    static func enabledSourceKeys(for enabledProviderIDs: Set<String>, includePi: Bool) -> [String] {
+        let enabledFamilies = Set(enabledProviderIDs.map(ProviderAccountID.family(of:)))
+        return GenerationSpeedSource.allCases.compactMap { source in
+            if let providerID = source.dashboardProviderID {
+                return enabledFamilies.contains(providerID) ? source.scanKey : nil
+            }
+            return includePi && enabledFamilies.contains("pi") ? source.scanKey : nil
+        }
+    }
+
+    /// Sections for enabled providers that have local timing data (in the selected period or
+    /// older) or a read problem, ordered to match the dashboard/Customize order. Standalone tools
+    /// with no provider card (such as Pi) also need their own enablement key.
+    static func visibleSections(
+        for report: Self?,
+        enabledProviderIDs: Set<String>,
+        orderedProviderIDs: [String],
+        selection: SpendPeriodSettings.Selection? = nil
+    ) -> [Section] {
+        let enabledFamilies = Set(enabledProviderIDs.map(ProviderAccountID.family(of:)))
+        var familyOrder: [String: Int] = [:]
+        for id in orderedProviderIDs {
+            let family = ProviderAccountID.family(of: id)
+            if familyOrder[family] == nil {
+                familyOrder[family] = familyOrder.count
+            }
+        }
+        let standard = GenerationSpeedSource.allCases.compactMap { source -> (Int, Section)? in
+            if let providerID = source.dashboardProviderID {
+                guard enabledFamilies.contains(providerID) else { return nil }
+            } else {
+                // A standalone tool has no provider card, so it needs its own enablement key.
+                guard enabledFamilies.contains("pi") else { return nil }
+            }
+            guard let reading = report?[source] else { return nil }
+            // Being enabled is not enough: only list a source the scan found on this Mac, with
+            // timing in the selected period, older timing, or a real read problem. Otherwise
+            // every enabled provider adds a random "No Timed Responses" row.
+            let hasSamples = selection.map { $0.hasSamples(in: reading) } ?? (reading.week.samples > 0)
+            guard hasSamples || reading.hasAnySamples || reading.issue != nil else { return nil }
+            let rank = source.dashboardProviderID.flatMap { familyOrder[$0] }
+                ?? (familyOrder.count + (GenerationSpeedSource.allCases.firstIndex(of: source) ?? 0))
+            return (rank, Section(id: .standard(source), title: source.rawValue, reading: reading))
+        }
+        .sorted { $0.0 < $1.0 }
+        .map(\.1)
         let custom = report?.customProviders.map {
             Section(id: .custom($0.provider.id), title: $0.provider.name, reading: $0.reading)
         } ?? []
@@ -295,6 +377,7 @@ struct GenerationSpeedReport: Sendable, Decodable {
         case .opencode: opencode
         case .pi: pi
         case .zcode: zcode
+        case .capy: capy
         }
     }
 }

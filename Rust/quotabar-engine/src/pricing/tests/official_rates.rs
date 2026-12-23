@@ -83,7 +83,11 @@ fn long_prompts_use_the_published_tier_for_the_whole_request() {
 
 #[test]
 fn deepseek_costs_double_in_weekday_peak_hours() {
-    for model in ["deepseek-v4.1-flash-1017", "deepseek-flash"] {
+    for model in [
+        "deepseek-v4.1-flash-1017",
+        "deepseek-flash",
+        "deepseek/deepseek-v4.1-flash-1214",
+    ] {
         assert_rates(model, MONDAY_0200, [0.3, 0.006, 1.2]);
         assert_rates(model, MONDAY_0500, [0.15, 0.003, 0.6]);
         assert_rates(model, SATURDAY_0200, [0.15, 0.003, 0.6]);

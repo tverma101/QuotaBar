@@ -91,6 +91,8 @@ struct ProviderSectionHeader: View {
                         .foregroundStyle(.tertiary)
                         .lineLimit(1)
                         .hoverTooltip(staleness.tooltip)
+                        // The precise age otherwise lives only in the hover tooltip.
+                        .accessibilityLabel("\(staleness.label): \(staleness.tooltip)")
                 }
             }
             if refreshing {

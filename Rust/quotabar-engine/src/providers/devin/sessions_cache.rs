@@ -6,6 +6,7 @@ use crate::paths;
 use crate::pricing::TokenBreakdown;
 use crate::qlog;
 use crate::scan::discover::Revision;
+use crate::scan::{Reader, Writer};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -142,17 +143,151 @@ fn cache_file_path(db_path: &Path, dir_override: Option<&Path>) -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| paths::cache_dir("devin-session-usage"));
     let fp = stable_fingerprint(&db_path.to_string_lossy());
+    base.join(format!("{fp}.bin"))
+}
+
+fn legacy_json_cache_path(db_path: &Path, dir_override: Option<&Path>) -> PathBuf {
+    let base = dir_override
+        .map(PathBuf::from)
+        .unwrap_or_else(|| paths::cache_dir("devin-session-usage"));
+    let fp = stable_fingerprint(&db_path.to_string_lossy());
     base.join(format!("{fp}.json"))
+}
+
+const BINARY_MAGIC: &[u8; 4] = b"QBDV";
+
+fn encode_binary_record(
+    revision: &DbRevision,
+    watermark: i64,
+    row_count: i64,
+    row_id_sum: i64,
+    winners: &HashMap<String, StoredWinner>,
+) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.bytes(BINARY_MAGIC);
+    w.i64(i64::from(CACHE_SCHEMA));
+    w.varint(revision.len() as u64);
+    for stamp in revision {
+        match stamp {
+            None => w.bool(false),
+            Some(s) => {
+                w.bool(true);
+                w.i64(s.inode);
+                w.f64(s.modified);
+                w.i64(s.size);
+            }
+        }
+    }
+    w.i64(watermark);
+    w.i64(row_count);
+    w.i64(row_id_sum);
+    w.varint(winners.len() as u64);
+    for (key, winner) in winners {
+        w.str(key);
+        w.i64(winner.row_id);
+        w.f64(winner.timestamp);
+        w.str(&winner.model);
+        w.i64(winner.input);
+        w.i64(winner.cache_write_5m);
+        w.i64(winner.cache_read);
+        w.i64(winner.output);
+    }
+    w.into_bytes()
+}
+
+fn decode_binary_record(data: &[u8]) -> Option<CacheRecord> {
+    let mut r = Reader::new(data);
+    if r.bytes()? != BINARY_MAGIC {
+        return None;
+    }
+    let schema = i32::try_from(r.i64()?).ok()?;
+    if schema != CACHE_SCHEMA {
+        return None;
+    }
+    let rev_len = usize::try_from(r.varint()?).ok()?;
+    if rev_len > 8 {
+        return None;
+    }
+    let mut revision = Vec::with_capacity(rev_len);
+    for _ in 0..rev_len {
+        if r.bool()? {
+            revision.push(Some(StoredStamp {
+                inode: r.i64()?,
+                modified: r.f64()?,
+                size: r.i64()?,
+            }));
+        } else {
+            revision.push(None);
+        }
+    }
+    let watermark = r.i64()?;
+    let row_count = r.i64()?;
+    let row_id_sum = r.i64()?;
+    let count = usize::try_from(r.varint()?).ok()?;
+    let mut winners = HashMap::with_capacity(count.min(data.len() / 8));
+    for _ in 0..count {
+        let key = r.str()?.to_string();
+        let row_id = r.i64()?;
+        let timestamp = r.f64()?;
+        let model = r.str()?.to_string();
+        let input = r.i64()?;
+        let cache_write_5m = r.i64()?;
+        let cache_read = r.i64()?;
+        let output = r.i64()?;
+        winners.insert(
+            key,
+            StoredWinner {
+                row_id,
+                timestamp,
+                model,
+                input,
+                cache_write_5m,
+                cache_read,
+                output,
+            },
+        );
+    }
+    r.is_empty().then_some(CacheRecord {
+        schema,
+        revision,
+        watermark,
+        row_count,
+        row_id_sum,
+        winners,
+    })
 }
 
 pub(super) fn read_cache_record(
     db_path: &Path,
     dir_override: Option<&Path>,
 ) -> Option<CacheRecord> {
-    let path = cache_file_path(db_path, dir_override);
-    let data = std::fs::read(&path).ok()?;
+    let bin_path = cache_file_path(db_path, dir_override);
+    if let Ok(data) = std::fs::read(&bin_path) {
+        if let Some(rec) = decode_binary_record(&data) {
+            return Some(rec);
+        }
+    }
+    let json_path = legacy_json_cache_path(db_path, dir_override);
+    let data = std::fs::read(&json_path).ok()?;
     let rec: CacheRecord = serde_json::from_slice(&data).ok()?;
-    (rec.schema == CACHE_SCHEMA).then_some(rec)
+    if rec.schema != CACHE_SCHEMA {
+        return None;
+    }
+    // Reading a legacy JSON record upgrades it to the binary cache and removes the old file.
+    // A mismatched revision width stays readable for the caller, which discards it anyway.
+    if rec.revision.len() == 2 {
+        let revision: DbRevision = [rec.revision[0].clone(), rec.revision[1].clone()];
+        write_cache_record(
+            &revision,
+            rec.watermark,
+            rec.row_count,
+            rec.row_id_sum,
+            &rec.winners,
+            db_path,
+            dir_override,
+        );
+    }
+    Some(rec)
 }
 
 pub(super) fn write_cache_record(
@@ -165,28 +300,9 @@ pub(super) fn write_cache_record(
     dir_override: Option<&Path>,
 ) {
     let url = cache_file_path(db_path, dir_override);
+    let legacy_json = legacy_json_cache_path(db_path, dir_override);
     let fp = stable_fingerprint(&db_path.to_string_lossy());
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct RecordRef<'a> {
-        schema: i32,
-        revision: &'a [Option<StoredStamp>],
-        watermark: i64,
-        row_count: i64,
-        row_id_sum: i64,
-        winners: &'a HashMap<String, StoredWinner>,
-    }
-    let record = RecordRef {
-        schema: CACHE_SCHEMA,
-        revision: &revision[..],
-        watermark,
-        row_count,
-        row_id_sum,
-        winners,
-    };
-    let Ok(bytes) = serde_json::to_vec(&record) else {
-        return;
-    };
+    let bytes = encode_binary_record(revision, watermark, row_count, row_id_sum, winners);
     if bytes.len() > MAX_RECORD_BYTES {
         diagnostic_gate::log_once(
             &format!("provider.devin.session-usage-record-oversized.{fp}"),
@@ -219,13 +335,18 @@ pub(super) fn write_cache_record(
     if let Ok(mut tmp) = tempfile::NamedTempFile::new_in(dir) {
         use std::io::Write;
         if tmp.write_all(&bytes).is_ok() && tmp.flush().is_ok() {
-            if let Err(err) = tmp.persist(&url) {
-                qlog!(
-                    Warn,
-                    plugin_tag("devin"),
-                    "devin session usage cache write failed for {fp}: {}",
-                    err.error
-                );
+            match tmp.persist(&url) {
+                Ok(_) => {
+                    let _ = std::fs::remove_file(&legacy_json);
+                }
+                Err(err) => {
+                    qlog!(
+                        Warn,
+                        plugin_tag("devin"),
+                        "devin session usage cache write failed for {fp}: {}",
+                        err.error
+                    );
+                }
             }
         }
     }
@@ -259,5 +380,70 @@ impl Drop for FlockGuard {
         }
         const LOCK_UN: i32 = 8;
         unsafe { flock(self.0, LOCK_UN) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn binary_cache_round_trips_and_upgrades_legacy_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("sessions.db");
+        let rev: DbRevision = [
+            Some(StoredStamp {
+                inode: 42,
+                modified: 1_800_000_000.5,
+                size: 1024,
+            }),
+            None,
+        ];
+        let mut winners = HashMap::new();
+        winners.insert(
+            "r:req-1".to_string(),
+            StoredWinner {
+                row_id: 7,
+                timestamp: 1_800_000_001.0,
+                model: "claude-opus-4-6".to_string(),
+                input: 100,
+                cache_write_5m: 20,
+                cache_read: 500,
+                output: 80,
+            },
+        );
+        let legacy_path = legacy_json_cache_path(&db_path, Some(dir.path()));
+        let legacy = CacheRecord {
+            schema: CACHE_SCHEMA,
+            revision: rev.to_vec(),
+            watermark: 7,
+            row_count: 1,
+            row_id_sum: 7,
+            winners: winners.clone(),
+        };
+        std::fs::write(&legacy_path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        // Reading a legacy JSON record migrates it to the binary cache and removes the old file.
+        assert_eq!(
+            read_cache_record(&db_path, Some(dir.path())),
+            Some(legacy.clone())
+        );
+        assert!(
+            !legacy_path.exists(),
+            "legacy json should be removed after automatic migration"
+        );
+        assert!(cache_file_path(&db_path, Some(dir.path())).exists());
+        assert_eq!(
+            read_cache_record(&db_path, Some(dir.path())),
+            Some(legacy.clone())
+        );
+
+        // Explicit writes keep working and leave the same binary record.
+        write_cache_record(&rev, 7, 1, 7, &winners, &db_path, Some(dir.path()));
+        assert!(
+            !legacy_path.exists(),
+            "stale legacy json should be removed after binary write"
+        );
+        assert!(cache_file_path(&db_path, Some(dir.path())).exists());
+        assert_eq!(read_cache_record(&db_path, Some(dir.path())), Some(legacy));
     }
 }

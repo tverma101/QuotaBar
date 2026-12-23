@@ -3,6 +3,8 @@ import SwiftUI
 struct PeriodPresetPopover: View {
     @Environment(\.dismiss) private var dismiss
     @Binding var selection: SpendPeriodSettings.Selection
+    /// Bounds the custom field; Token Speed allows fewer days than the retained spend history.
+    var dayRange: ClosedRange<Int> = SpendPeriodSettings.Selection.dayRange
     @State private var customDays = 14
 
     var body: some View {
@@ -36,10 +38,16 @@ struct PeriodPresetPopover: View {
                     .multilineTextAlignment(.trailing)
                     .frame(width: 42)
                     .onSubmit(applyCustom)
-                Text("Days").font(.caption)
+                    // Apply silently disables outside this range; state the range where it bites.
+                    .accessibilityHint("Enter a number of days from \(dayRange.lowerBound) to \(dayRange.upperBound)")
+                // Visual unit only — the field's own name already says "Custom Days".
+                Text("Days").font(.caption).accessibilityHidden(true)
                 Spacer()
                 Button("Apply", action: applyCustom)
-                    .disabled(!SpendPeriodSettings.Selection.dayRange.contains(customDays))
+                    .disabled(!dayRange.contains(customDays))
+                    .accessibilityHint(dayRange.contains(customDays)
+                        ? ""
+                        : "Enter a number of days from \(dayRange.lowerBound) to \(dayRange.upperBound)")
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
@@ -50,7 +58,7 @@ struct PeriodPresetPopover: View {
     }
 
     private func applyCustom() {
-        guard SpendPeriodSettings.Selection.dayRange.contains(customDays) else { return }
+        guard dayRange.contains(customDays) else { return }
         selection = .init(preset: .custom, customDays: customDays)
         dismiss()
     }

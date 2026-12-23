@@ -1,0 +1,99 @@
+name: Linux Desktop CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  route:
+    name: Classify Linux Desktop Changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      desktop: ${{ steps.changes.outputs.desktop }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Select Linux Desktop CI
+        id: changes
+        env:
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            desktop=true
+          else
+            # Compare the actual PR merge result with its base, not the contributor's checkout.
+            base="$PUSH_BEFORE"
+            if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+              base=HEAD^1
+            fi
+            desktop="$(bash script/ci_needs_linux_desktop.sh "$base")"
+          fi
+          printf 'desktop=%s\n' "$desktop" >> "$GITHUB_OUTPUT"
+
+  desktop:
+    name: Build Linux App and Test Tray
+    needs: route
+    # A skipped job still reports a check; a path-filtered workflow would leave it pending.
+    if: ${{ !cancelled() && (needs.route.result != 'success' || needs.route.outputs.desktop != 'false') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      # Test the same optimized code without paying for whole-program Rust LTO on every run.
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Linux Build and Test Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config patchelf libssl-dev libdbus-1-dev libasound2-dev libxdo-dev \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
+            xvfb xauth openbox xdotool dbus python3-gi
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.2'
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: windows
+          cache-bin: false
+
+      - name: Install Frontend Dependencies
+        working-directory: windows
+        run: bun install --frozen-lockfile
+
+      - name: Build Debian Package
+        working-directory: windows
+        run: bunx tauri build --bundles deb
+
+      - name: Test Native App
+        working-directory: windows
+        run: cargo test --locked --release -p quotabar
+
+      - name: Install Debian Package
+        run: sudo apt-get install -y --no-install-recommends ./windows/target/release/bundle/deb/*.deb
+
+      - name: Smoke-test Tray Actions
+        timeout-minutes: 5
+        # The system Python has the GTK bindings; a runner tool-cache Python does not.
+        run: xvfb-run -a dbus-run-session -- /usr/bin/python3 windows/scripts/linux-tray-smoke.py

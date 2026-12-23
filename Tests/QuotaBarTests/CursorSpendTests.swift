@@ -675,7 +675,10 @@ final class CursorSpendProviderTests: XCTestCase {
     // MARK: helpers
 
     private func isolatedDefaults(_ name: String) -> UserDefaults {
-        TestUserDefaults(name)
+        let suiteName = "OpenUsageTests.CursorSpend.\(name).\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        return defaults
     }
 
     private func isolatedCache(_ defaults: UserDefaults) -> ProviderSnapshotCache {

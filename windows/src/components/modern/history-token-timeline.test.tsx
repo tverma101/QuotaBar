@@ -1,9 +1,18 @@
 import { fireEvent, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { expect, it } from "vitest"
+import { beforeEach, expect, it, vi } from "vitest"
 import { HistoryTokenTimeline } from "./history-token-timeline"
 import { shareBarShares } from "./share-bar"
+import { saveTotalSpendMetric } from "@/lib/settings"
 import type { UsageDailyRow } from "@/lib/usage-daily"
+import { useAppPreferencesStore } from "@/stores/app-preferences-store"
+
+vi.mock("@/lib/settings", async (original) => ({
+  ...(await original<typeof import("@/lib/settings")>()),
+  saveTotalSpendMetric: vi.fn(async () => {}),
+}))
+
+beforeEach(() => useAppPreferencesStore.setState({ totalSpendMetric: "tokens" }))
 
 const day = new Date(2026, 11, 11).getTime()
 const row = (
@@ -25,19 +34,25 @@ const rows = [
 ]
 
 function figureText(container: HTMLElement): string {
-  return container.querySelector("span[class*='text-[28px]']")?.textContent ?? ""
+  return container.querySelector("[data-figure='focused'] > span")?.textContent ?? ""
 }
 
-it("defaults to All Time tokens with the Since caption, ranked legend, share bar, and cost caption", () => {
+function companionText(container: HTMLElement): string {
+  return container.querySelector("[data-figure='companion'] > span")?.textContent ?? ""
+}
+
+const swapButton = () => screen.getByRole("button", { name: /Swap Focus/ })
+
+it("defaults to All Time tokens with the Since caption, ranked legend, share bar, and cost beside them", () => {
   const { container } = render(<HistoryTokenTimeline rows={rows} day={day} />)
   expect(screen.queryByRole("heading", { name: "Token Activity" })).toBeNull()
-  expect(screen.getByText("TOKENS")).toBeInTheDocument()
+  expect(screen.getByRole("heading", { name: "Tokens" })).toBeInTheDocument()
   expect(figureText(container)).toBe("700")
   expect(screen.getAllByText("All Time")).toHaveLength(1)
   expect(screen.getByText("Since Dec 2026")).toBeInTheDocument()
-  expect(screen.getByText("≥$3.50 Est.")).toBeInTheDocument()
+  expect(companionText(container)).toBe("≥$3.50")
   const legend = screen.getAllByRole("listitem").map((item) => item.textContent)
-  expect(legend).toEqual(["Codex40057%", "muse30043%"])
+  expect(legend).toEqual(["Codex400≥$2.00", "muse300$1.50"])
   const segments = container.querySelectorAll('[aria-hidden="true"] > div')
   expect(segments).toHaveLength(2)
   expect(screen.getByRole("group", { name: "Daily token activity" })).toBeInTheDocument()
@@ -55,7 +70,7 @@ it("hover only highlights a column and reads it out in the caption; click pins i
   await user.hover(dec11)
   // Pointing never moves the figure, share bar, or legend.
   expect(figureText(container)).toBe("700")
-  expect(legend()).toEqual(["Codex40057%", "muse30043%"])
+  expect(legend()).toEqual(["Codex400≥$2.00", "muse300$1.50"])
   expect(dec11.className).toContain("bg-foreground/[0.08]")
   expect(screen.getByText("Dec 11")).toBeInTheDocument()
   expect(screen.getByText("400 tokens · $3.00 Est.")).toBeInTheDocument()
@@ -66,9 +81,9 @@ it("hover only highlights a column and reads it out in the caption; click pins i
   await user.click(dec10)
   expect(dec10).toHaveAttribute("aria-pressed", "true")
   expect(figureText(container)).toBe("300")
-  expect(legend()).toEqual(["muse20067%", "Codex10033%"])
+  expect(legend()).toEqual(["muse200$0.50", "Codex100—"])
   expect(screen.getByText("Dec 10")).toBeInTheDocument()
-  expect(screen.getByText("≥$0.50 Est.")).toBeInTheDocument()
+  expect(companionText(container)).toBe("≥$0.50")
 
   // Pointing at another column while pinned leaves the pinned figure alone.
   await user.hover(dec11)
@@ -128,34 +143,33 @@ it("marks lower-bound figures, legend values, and column labels with ≥", () =>
   const { container } = render(<HistoryTokenTimeline rows={data} day={day} />)
   expect(figureText(container)).toBe("≥2.1B")
   expect(screen.getByRole("button", { name: "Dec 11: ≥2.1B tokens" })).toBeInTheDocument()
-  expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual(["muse≥2.1B100%", "Codex100<1%"])
-  expect(screen.getByText("≥$1.00 Est.")).toBeInTheDocument()
+  expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual(["muse≥2.1B—", "Codex100$1.00"])
+  expect(companionText(container)).toBe("≥$1.00")
 })
 
 it("shows the empty message and no columns when the range has no token data", () => {
   render(<HistoryTokenTimeline rows={[]} day={day} />)
-  expect(screen.getByText("No token data for this period")).toBeInTheDocument()
+  expect(screen.getByText("No usage data for this period")).toBeInTheDocument()
   expect(screen.queryByRole("group", { name: "Daily token activity" })).toBeNull()
   expect(screen.queryByRole("button", { name: /Dec/ })).toBeNull()
   expect(screen.getByRole("button", { name: "30 Days" })).toBeInTheDocument()
   expect(screen.getByRole("button", { name: "All Time" })).toHaveAttribute("aria-pressed", "true")
 })
 
-it("switches to Cost from the metric menu and shows money everywhere", async () => {
+it("swaps focus to cost from the figures, everywhere, and remembers it", async () => {
   const user = userEvent.setup()
   const { container } = render(<HistoryTokenTimeline rows={rows} day={day} />)
 
-  await user.click(screen.getByRole("button", { name: "Metric: Tokens" }))
-  expect(screen.getByRole("button", { name: "Tokens" })).toBeInTheDocument()
-  await user.click(screen.getByRole("button", { name: "Cost" }))
+  await user.click(swapButton())
 
-  expect(screen.getByText("COST")).toBeInTheDocument()
+  expect(saveTotalSpendMetric).toHaveBeenCalledWith("apiSpend")
+  expect(screen.getByRole("heading", { name: "API Cost" })).toBeInTheDocument()
   expect(figureText(container)).toBe("≥$3.50")
+  expect(companionText(container)).toBe("700")
   expect(screen.getByText("Since Dec 2026")).toBeInTheDocument()
-  expect(screen.getByText("700 tokens")).toBeInTheDocument()
   expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
-    "Codex≥$2.0057%",
-    "muse$1.5043%",
+    "Codex≥$2.00400",
+    "muse$1.50300",
   ])
   expect(screen.getByRole("group", { name: "Daily cost activity" })).toBeInTheDocument()
   expect(screen.getByRole("button", { name: "Dec 11: $3.00" })).toBeInTheDocument()
@@ -171,22 +185,20 @@ it("clears the pin when the metric switches", async () => {
   expect(figureText(container)).toBe("300")
   expect(dec10).toHaveAttribute("aria-pressed", "true")
 
-  await user.click(screen.getByRole("button", { name: "Metric: Tokens" }))
-  await user.click(screen.getByRole("button", { name: "Cost" }))
+  await user.click(swapButton())
 
   expect(figureText(container)).toBe("≥$3.50")
   expect(screen.getByText("Since Dec 2026")).toBeInTheDocument()
   expect(screen.getByRole("button", { name: "Dec 10: ≥$0.50" })).toHaveAttribute("aria-pressed", "false")
 })
 
-it("shows the cost empty message when no row recorded a cost", async () => {
+it("keeps the tokens on screen with a dash when no row recorded a cost", async () => {
   const user = userEvent.setup()
   const data = [row("muse", "2026-12-11", 100), row("codex", "2026-12-11", 50)]
-  render(<HistoryTokenTimeline rows={data} day={day} />)
-  await user.click(screen.getByRole("button", { name: "Metric: Tokens" }))
-  await user.click(screen.getByRole("button", { name: "Cost" }))
-  expect(screen.getByText("No cost data for this period")).toBeInTheDocument()
-  expect(screen.queryByRole("group", { name: "Daily cost activity" })).toBeNull()
+  const { container } = render(<HistoryTokenTimeline rows={data} day={day} />)
+  await user.click(swapButton())
+  expect(figureText(container)).toBe("—")
+  expect(companionText(container)).toBe("150")
 })
 
 it("clears pin and hover when rows change and keeps the tab stop on the pin", async () => {
@@ -214,4 +226,9 @@ it("floors share bar slivers and renormalizes shares to sum to one", () => {
   expect(shares.reduce((a, b) => a + b, 0)).toBeCloseTo(1)
   expect(shares[1]).toBeGreaterThan(0.019)
   expect(shares[1]).toBeLessThan(0.02)
+})
+
+it("says there is no data when every recorded day is zero", () => {
+  render(<HistoryTokenTimeline rows={[row("codex", "2026-12-11", 0, { costUsd: 0 })]} day={day} />)
+  expect(screen.getByText("No usage data for this period")).toBeInTheDocument()
 })

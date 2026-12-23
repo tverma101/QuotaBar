@@ -11,10 +11,10 @@ enum SnoozeThreshold: Double, CaseIterable, Sendable {
     var label: String {
         switch self {
         case .outOfUsage: return "0% (Out of Usage)"
-        case .fivePercent: return "Below 5%"
-        case .tenPercent: return "Below 10%"
-        case .fifteenPercent: return "Below 15%"
-        case .twentyPercent: return "Below 20%"
+        case .fivePercent: return "At or Below 5%"
+        case .tenPercent: return "At or Below 10%"
+        case .fifteenPercent: return "At or Below 15%"
+        case .twentyPercent: return "At or Below 20%"
         }
     }
 }
@@ -133,6 +133,8 @@ final class MenuBarSnoozeStore {
         }
         let cutoff = threshold.rawValue
         for item in datas {
+            // Cached data from a finished quota window should not hide the next window.
+            if let resetsAt = item.data.resetsAt, resetsAt <= now { continue }
             let remaining = item.data.remainingFraction
             let isSpent = item.data.meterState(now: now) == .spent || remaining <= 0.0001
             let isBelow = isSpent || (cutoff > 0.0001 && remaining <= cutoff)
@@ -197,6 +199,23 @@ final class MenuBarSnoozeStore {
             }
         }
         return result
+    }
+
+    /// Next time a shown strip could change without a fresh provider response.
+    func nextWake(
+        groups: [ProviderMetrics],
+        visibleProviderIDs: Set<String>,
+        data: (WidgetDescriptor) -> WidgetData,
+        now: Date
+    ) -> Date? {
+        groups.compactMap { group -> Date? in
+            let id = group.provider.id
+            guard visibleProviderIDs.contains(id) else { return nil }
+            let metrics = group.alwaysShownMetrics + group.expandedMetrics
+            guard let status = statusText(for: id, pinnedMetrics: metrics, data: data, now: now),
+                  status.isSnoozed, let reset = status.resetsAt, reset > now else { return nil }
+            return reset
+        }.min()
     }
 
     func resetToDefaults() {

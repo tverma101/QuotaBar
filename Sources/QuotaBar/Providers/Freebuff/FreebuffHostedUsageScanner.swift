@@ -3,6 +3,22 @@ import Foundation
 
 /// Incremental reader for the history shared by Cloud and Desktop's On This Device mode.
 /// Metrics are cumulative snapshots: replace a run's receipt, never sum its event rows.
+///
+/// Receipts persist in the app-owned SQLite store (`FreebuffHostedReceiptStore`), keyed by
+/// (account, run) and persisted incrementally as each chat finishes reading. There is no retained-run or
+/// encoded-size ceiling any more: the old JSON cache threw once either cap was crossed, and
+/// because the throw discarded the whole pass, every later refresh refetched and rethrew — new
+/// accounting froze permanently behind the last-good totals. Each pass allocates a monotonic
+/// scan generation before any network fetch and stamps its writes with it, so a stale overlapping
+/// pass cannot overwrite a newer pass's copy of the same run while disjoint runs commute, and a
+/// durable per-account tombstone stops a stale pass resurrecting a run a newer pass excluded or
+/// pruned after deleting its row. The legacy JSON file is migrated once, atomically, on first use
+/// of the store, and remains the last-good fallback when the store cannot be opened.
+///
+/// Honest limit: `scan`/`cachedReceipts` still return every receipt for the account, and the
+/// Desktop fold holds them in memory, so downstream memory — not this store — bounds how much
+/// hosted history a refresh can fold at once. Store queries are paged to keep each query's
+/// transient result small; the returned array is the caller's to budget (see `docs/providers/freebuff.md`).
 actor FreebuffHostedUsageScanner {
     private struct Page<Item: Decodable>: Decodable {
         var items: [Item]
@@ -21,19 +37,7 @@ actor FreebuffHostedUsageScanner {
     private struct Chat: Decodable {
         var id: String
         var updatedAt: String
-        var latestRun: Run?
-    }
-    private struct Run: Codable, Equatable, Sendable {
-        var id: String
-        var chatId: String
-        var status: String
-        var model: String?
-        var agent: String?
-        var createdAt: String
-        var finishedAt: String?
-
-        var isActive: Bool { ["queued", "running"].contains(status) }
-        var isFreebuff: Bool { (agent == nil || agent == "codebuff") && model?.hasPrefix("byok:") != true }
+        var latestRun: FreebuffHostedRun?
     }
     private struct Event: Decodable {
         var kind: String
@@ -78,252 +82,206 @@ actor FreebuffHostedUsageScanner {
                     usageIncomplete: usageIncomplete ?? previous?.usageIncomplete)
         }
     }
-    private struct CachedRun: Codable, Equatable, Sendable {
-        var run: Run
-        var cursor: String?
-        var receipt: FreebuffUsageReceipt?
-        /// Replay older cached streams once: those versions could discard usage on a sparse patch.
-        var metricsVersion: Int?
-        var retryAfter: Date?
-
-        func needsReceiptRefresh(now: Date) -> Bool {
-            metricsVersion != FreebuffHostedUsageScanner.metricsVersion || retryAfter.map { now >= $0 } == true
-        }
-    }
-    private struct Cache: Codable, Equatable, Sendable {
-        var accountKey: String
-        var windowVersion: Int?
-        var chats: [String: String] = [:]
-        var runs: [String: CachedRun] = [:]
-    }
-    /// Everything measured in one pass. A failure still carries the chats that were read, so the
-    /// next refresh resumes instead of downloading them again.
-    private struct Fetched: Sendable {
-        var cache: Cache
-        var failure: (any Error)?
-    }
     private struct ChatWork: Sendable {
         var chat: Chat
         /// A finished run whose receipt is due again. It resumes from its cursor without listing
         /// the chat's runs, because a finished run's details only change with the chat. Nil reads
         /// the whole chat.
-        var dueRun: CachedRun?
+        var dueRun: FreebuffHostedCachedRun?
     }
     private struct ChatUpdate: Sendable {
         var chat: Chat
-        var runs: [CachedRun] = []
+        var runs: [FreebuffHostedCachedRun] = []
         var excludedRunIDs: [String] = []
         var failure: (any Error)?
     }
     private struct Pending {
         var id: UUID
-        var initial: Cache
-        var fileStamp: String?
-        var task: Task<Fetched, Error>
+        var key: String
+        var generation: Int64
+        var task: Task<(any Error)?, Error>
     }
 
     private static let metricsVersion = 3
     static let minimumReceiptRetryInterval: TimeInterval = 300
     static let maximumReceiptRetryInterval: TimeInterval = 7 * 24 * 60 * 60
     static let maximumConcurrentReads = 6
-    static let maximumRuns = 10_000
-    static let maximumCacheBytes = 8 * 1_024 * 1_024
-    private let cacheURL: URL?
-    private var cache: Cache?
+    /// Legacy JSON location. The SQLite store lives beside it with a `.sqlite` extension; the
+    /// JSON file is only read (migration + last-good fallback), never written by this scanner.
+    private let legacyCacheURL: URL?
+    private let store: FreebuffHostedReceiptStore
+    /// Temp directory backing a nil cache URL (tests): one throwaway store file per instance,
+    /// removed at deinit. Production and file-backed callers pass a real path instead.
+    private let temporaryDirectory: URL?
     private var pending: Pending?
-    /// Identity of the on-disk cache this instance last read or wrote. The app and `quotabar-cli`
-    /// share this file; without the stamp, each process kept its launch-time mirror forever and a
-    /// later write could silently overwrite receipts the other process had appended.
-    private var cacheFileStamp: String?
+    private var migrationSettled = false
+    private var migrationFailed = false
 
     init(cacheURL: URL? = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Application Support/QuotaBar/freebuff-hosted-usage-v1.json")) {
-        self.cacheURL = cacheURL
-        cacheFileStamp = Self.fileStamp(cacheURL)
-        do { cache = try Self.loadCache(cacheURL) }
-        catch { Self.logCacheReadFailure() }
-    }
-
-    private static func fileStamp(_ url: URL?) -> String? {
-        guard let url,
-              let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
-        else { return nil }
-        let size = (attributes[.size] as? NSNumber)?.int64Value ?? 0
-        let modified = (attributes[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
-        let inode = (attributes[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
-        return "\(inode)|\(size)|\(modified)"
-    }
-
-    /// Pick up a write from another process before merging or publishing receipts.
-    private func reloadIfChangedOnDisk() {
-        let stamp = Self.fileStamp(cacheURL)
-        guard stamp != cacheFileStamp || (stamp != nil && cache == nil) else { return }
-        cacheFileStamp = stamp
-        guard let url = cacheURL, FileManager.default.fileExists(atPath: url.path) else {
-            cache = nil
-            return
-        }
-        do { cache = try Self.loadCache(url) }
-        catch { Self.logCacheReadFailure() }
-    }
-
-    private static func loadCache(_ url: URL?) throws -> Cache? {
-        guard let url, FileManager.default.fileExists(atPath: url.path) else { return nil }
-        let data = try Data(contentsOf: url)
-        guard data.count <= maximumCacheBytes else { throw FreebuffUsageError.invalidResponse }
-        return try autoreleasepool {
-            try JSONDecoder().decode(Cache.self, from: data)
+        .appendingPathComponent("Library/Application Support/QuotaBar/freebuff-hosted-usage-v1.json"),
+         store injectedStore: FreebuffHostedReceiptStore? = nil) {
+        legacyCacheURL = cacheURL
+        if let injectedStore {
+            temporaryDirectory = nil
+            store = injectedStore
+        } else if let cacheURL {
+            temporaryDirectory = nil
+            let storeURL = cacheURL.deletingPathExtension().appendingPathExtension("sqlite")
+            store = FreebuffHostedReceiptStore(path: storeURL.path)
+        } else {
+            let directory = FileManager.default.temporaryDirectory
+                .appendingPathComponent("QuotaBarHostedReceipts-\(UUID().uuidString)", isDirectory: true)
+            temporaryDirectory = directory
+            store = FreebuffHostedReceiptStore(path: directory.appendingPathComponent("store.sqlite").path)
         }
     }
 
-    private static func logCacheReadFailure() {
-        AppLog.warn(LogTag.auth("freebuff"), "saved hosted token receipts could not be read; history will be fetched again")
+    deinit {
+        if let temporaryDirectory {
+            try? FileManager.default.removeItem(at: temporaryDirectory)
+        }
+    }
+
+    /// Opens the store and runs the one-time legacy migration. Returns false when the store itself
+    /// is unusable (e.g. a corrupt file): `scan` then fails before touching the network and
+    /// `cachedReceipts` serves the legacy JSON last-good instead. A failed *migration* alone does
+    /// not block the store — the database is simply empty and the next pass refetches, exactly as
+    /// a corrupt legacy cache used to — but it is retried until it either succeeds or is proven
+    /// unnecessary, because one transient SQLite lock must not strand legacy-only runs for the
+    /// lifetime of this process.
+    private func ensureStore() -> Bool {
+        do {
+            try store.ensureOpen()
+        } catch {
+            AppLog.warn(LogTag.auth("freebuff"), "hosted receipt store could not be opened; saved hosted token receipts remain available from the legacy cache")
+            return false
+        }
+        if !migrationSettled {
+            do {
+                _ = try store.migrateIfNeeded(legacyURL: legacyCacheURL)
+                migrationSettled = true
+                migrationFailed = false
+            } catch is SQLiteError {
+                // Store contention is transient. Leave migration unsettled so a later refresh
+                // imports legacy-only runs instead of stranding them until relaunch.
+                migrationFailed = true
+                AppLog.warn(LogTag.auth("freebuff"), "legacy hosted receipt cache migration was interrupted; migration will be retried")
+            } catch {
+                // A corrupt or unreadable JSON file is settled input, not a reason to decode it on
+                // every refresh. The empty healthy store refetches server-visible history.
+                migrationSettled = true
+                migrationFailed = true
+                AppLog.warn(LogTag.auth("freebuff"), "legacy hosted receipt cache could not be migrated; history will be fetched again")
+            }
+        }
+        return true
     }
 
     func scan(auth: FreebuffAuth, client: FreebuffUsageClient, now: Date) async throws -> [FreebuffUsageReceipt] {
         let key = Self.accountKey(auth)
-        reloadIfChangedOnDisk()
+        guard ensureStore() else { throw FreebuffUsageError.invalidResponse }
         let work: Pending
-        if let pending, pending.initial.accountKey == key {
+        if let pending, pending.key == key {
             work = pending
         } else {
             pending?.task.cancel()
-            let initial = cache?.accountKey == key ? cache! : Cache(accountKey: key)
-            work = Pending(id: UUID(), initial: initial, fileStamp: cacheFileStamp, task: Task {
-                try await Self.fetch(auth: auth, client: client, now: now, initial: initial)
+            // Allocate the generation before any network fetch: every write of this pass is
+            // fenced by it, so a pass that finishes late cannot overwrite a newer pass.
+            let generation: Int64
+            do { generation = try store.allocateGeneration(account: key) }
+            catch {
+                AppLog.warn(LogTag.auth("freebuff"), "hosted receipt scan generation could not be allocated; history was not fetched")
+                throw FreebuffUsageError.invalidResponse
+            }
+            let store = store
+            work = Pending(id: UUID(), key: key, generation: generation, task: Task {
+                try await Self.fetch(auth: auth, client: client, now: now, store: store,
+                                     accountKey: key, generation: generation)
             })
             pending = work
         }
         do {
-            let fetched = try await withTaskCancellationHandler {
+            let failure = try await withTaskCancellationHandler {
                 try await work.task.value
             } onCancel: { work.task.cancel() }
             try Task.checkCancellation()
-            // An older account's in-flight request must never overwrite the new account's cache.
-            guard pending?.id == work.id else {
-                guard let cache, cache.accountKey == key, pending == nil else { throw CancellationError() }
-                if let failure = fetched.failure { throw failure }
-                return Self.receipts(cache)
-            }
-            let replacement = try commit(fetched.cache, work: work)
-            cache = replacement
-            pending = nil
-            if let failure = fetched.failure { throw failure }
-            return Self.receipts(replacement)
+            if pending?.id == work.id { pending = nil }
+            if let failure { throw failure }
+            // Writes already landed incrementally (fenced by generation), including when this
+            // pass was superseded by another account's scan — disjoint accounts commute, so
+            // this account's receipts are exactly what the store holds for it now.
+            return try store.receipts(account: key)
         } catch {
             if pending?.id == work.id { pending = nil }
             throw error
         }
     }
 
-    private func commit(_ fetched: Cache, work: Pending) throws -> Cache {
-        guard let cacheURL else { return fetched }
-        var result: Result<Cache, any Error>?
-        guard PersistentStoreLock.withLock({
-            result = Result {
-                let stamp = Self.fileStamp(cacheURL)
-                let latest = stamp == cacheFileStamp ? cache : try Self.loadCache(cacheURL)
-                var replacement = fetched
-                if stamp != work.fileStamp, let latest {
-                    guard latest.accountKey == fetched.accountKey else { throw CancellationError() }
-                    replacement = Self.merging(fetched, from: work.initial, into: latest)
-                }
-                if replacement != latest {
-                    guard replacement.runs.count <= Self.maximumRuns else { throw FreebuffUsageError.invalidResponse }
-                    let data = try JSONEncoder().encode(replacement)
-                    guard data.count <= Self.maximumCacheBytes else { throw FreebuffUsageError.invalidResponse }
-                    try FileManager.default.createDirectory(
-                        at: cacheURL.deletingLastPathComponent(), withIntermediateDirectories: true,
-                        attributes: [.posixPermissions: 0o700]
-                    )
-                    // Scheduled refreshes must be able to reopen the owner-only receipt file while locked.
-                    try data.write(to: cacheURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-                    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: cacheURL.path)
-                }
-                cacheFileStamp = Self.fileStamp(cacheURL)
-                return replacement
-            }
-        }), let result else { throw FreebuffUsageError.hostedCacheUnavailable }
-        return try result.get()
-    }
-
-    /// Apply only this fetch's changes to rows the other writer hasn't changed.
-    private static func merging(_ fetched: Cache, from initial: Cache, into latest: Cache) -> Cache {
-        var merged = latest
-        if latest.windowVersion == initial.windowVersion { merged.windowVersion = fetched.windowVersion }
-        for id in Set(initial.chats.keys).union(fetched.chats.keys)
-        where fetched.chats[id] != initial.chats[id] && latest.chats[id] == initial.chats[id] {
-            merged.chats[id] = fetched.chats[id]
-        }
-        for id in Set(initial.runs.keys).union(fetched.runs.keys) where fetched.runs[id] != initial.runs[id] {
-            if latest.runs[id] == initial.runs[id] {
-                merged.runs[id] = fetched.runs[id]
-            } else if latest.runs[id] != fetched.runs[id],
-                      let chatID = latest.runs[id]?.run.chatId ?? fetched.runs[id]?.run.chatId {
-                // Keep the saved receipt and resolve competing changes from the next chat fetch.
-                merged.chats.removeValue(forKey: chatID)
-            }
-        }
-        return merged
-    }
-
     func cachedReceipts(auth: FreebuffAuth) throws -> [FreebuffUsageReceipt] {
-        // Memory pressure drops the decoded mirror, not the persisted accounting evidence.
-        // An offline/local fold must restore it before publishing totals without hosted usage.
-        // A corrupt cache file must not poison the local fold — the offline path only ever
-        // needs the receipts it can actually decode.
-        reloadIfChangedOnDisk()
-        guard let cache, cache.accountKey == Self.accountKey(auth) else { return [] }
-        return Self.receipts(cache)
+        // The store is read fresh from disk on every call (no in-memory mirror), so receipts
+        // written by the app or `quotabar-cli` are always current, and memory pressure has no
+        // decoded cache of ours to drop. A store failure — or an empty store after a failed
+        // migration — falls back to the legacy JSON last-good rather than reporting no history:
+        // a corrupt cache file must not poison the offline/local fold.
+        let key = Self.accountKey(auth)
+        if ensureStore() {
+            do {
+                let receipts = try store.receipts(account: key)
+                if !receipts.isEmpty || !migrationFailed { return receipts }
+            } catch FreebuffHostedReceiptStore.ReadError.changingReceipts {
+                throw FreebuffHostedReceiptStore.ReadError.changingReceipts
+            } catch {
+                AppLog.warn(LogTag.auth("freebuff"), "saved hosted token receipts could not be read from the store; falling back to the legacy cache")
+            }
+        }
+        return FreebuffHostedReceiptStore.legacyReceipts(url: legacyCacheURL, account: key)
     }
 
     func unloadCachesForMemoryPressure() {
+        // The store keeps no decoded mirror (one connection per operation), so there is nothing
+        // to drop; cancelling the in-flight pass is the whole job. Its already-written runs stay
+        // committed — a cancelled pass resumes from cursors, never from a lost buffer.
         pending?.task.cancel()
         pending = nil
-        cache = nil
     }
 
     private static func accountKey(_ auth: FreebuffAuth) -> String {
         SHA256.hash(data: Data(auth.token.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    private static func receipts(_ cache: Cache) -> [FreebuffUsageReceipt] {
-        cache.runs.values.compactMap { cached in
-            cached.receipt.map { receipt in
-                var receipt = receipt
-                receipt.model = cached.run.model
-                receipt.runStatus = cached.run.status
-                return receipt
-            }
-        }.sorted { $0.id < $1.id }
-    }
-
-    private static func fetch(auth: FreebuffAuth, client: FreebuffUsageClient, now: Date, initial: Cache) async throws -> Fetched {
-        var result = initial
+    private static func fetch(auth: FreebuffAuth, client: FreebuffUsageClient, now: Date,
+                              store: FreebuffHostedReceiptStore, accountKey: String,
+                              generation: Int64) async throws -> (any Error)? {
         // Recheck chat lists once so the wider history window can discover older measured receipts.
-        if result.windowVersion != 2 {
-            result.chats = [:]
-            result.windowVersion = 2
+        if try store.windowVersion(account: accountKey) != 2 {
+            try store.advanceWindow(account: accountKey, generation: generation)
         }
         let calendar = Calendar.current
         let lifetimeDays = UsageHistoryWindow.lifetimeDays(through: now, calendar: calendar)
         let cutoff = calendar.date(byAdding: .day, value: 1 - lifetimeDays, to: calendar.startOfDay(for: now))!
-        result.runs = result.runs.filter {
-            $0.value.run.isActive || OpenUsageISO8601.date(from: $0.value.run.finishedAt ?? $0.value.run.createdAt).map { $0 >= cutoff } ?? false
-        }
+        try store.pruneExpiredRuns(account: accountKey,
+                                   cutoffMs: Int64((cutoff.timeIntervalSince1970 * 1_000).rounded()),
+                                   generation: generation)
         let chats: [Chat] = try await pages(path: "chats", auth: auth, client: client)
         let chatIDs = Set(chats.map(\.id))
-        result.chats = result.chats.filter { chatIDs.contains($0.key) }
-        let runsByChat = Dictionary(grouping: result.runs.values, by: \.run.chatId)
+        var revisions = try store.chatRevisions(account: accountKey)
+        let staleChatIDs = revisions.keys.filter { !chatIDs.contains($0) }
+        if !staleChatIDs.isEmpty {
+            try store.deleteChats(account: accountKey, chatIDs: staleChatIDs, generation: generation)
+            for id in staleChatIDs { revisions.removeValue(forKey: id) }
+        }
+        let activeChatIDs = try store.activeChatIDs(account: accountKey)
+        let dueByChat = Dictionary(grouping: try store.dueRuns(
+            account: accountKey,
+            nowMs: Int64((now.timeIntervalSince1970 * 1_000).rounded()),
+            metricsVersion: metricsVersion), by: \.run.chatId)
         let work = chats.flatMap { chat -> [ChatWork] in
-            let cached = runsByChat[chat.id] ?? []
-            let listsRuns = result.chats[chat.id] != chat.updatedAt || chat.latestRun?.isActive == true
-                || cached.contains { $0.run.isActive }
+            let listsRuns = revisions[chat.id] != chat.updatedAt || chat.latestRun?.isActive == true
+                || activeChatIDs.contains(chat.id)
             if listsRuns { return [ChatWork(chat: chat)] }
-            return cached.filter { $0.needsReceiptRefresh(now: now) }.map { ChatWork(chat: chat, dueRun: $0) }
+            return (dueByChat[chat.id] ?? []).map { ChatWork(chat: chat, dueRun: $0) }
         }
 
-        let known = result.runs
         var failure: (any Error)?
         try await withThrowingTaskGroup(of: ChatUpdate.self) { group in
             var remaining = work.makeIterator()
@@ -331,28 +289,29 @@ actor FreebuffHostedUsageScanner {
             func startNext() {
                 guard !serviceFailed, let next = remaining.next() else { return }
                 group.addTask {
-                    try await readChat(next, known: known, cutoff: cutoff, auth: auth, client: client, now: now)
+                    try await readChat(next, store: store, accountKey: accountKey, cutoff: cutoff,
+                                       auth: auth, client: client, now: now)
                 }
             }
             for _ in 0..<maximumConcurrentReads { startNext() }
             while let update = try await group.next() {
-                // A hidden/deleted chat or run cannot undo already measured consumption. Keep
-                // accounting-only receipts until the window expires, independently of list visibility.
-                for id in update.excludedRunIDs { result.runs.removeValue(forKey: id) }
-                for run in update.runs { result.runs[run.run.id] = run }
-                guard result.runs.count <= maximumRuns else { throw FreebuffUsageError.invalidResponse }
+                // Persist each finished chat immediately: runs read before a later failure stay
+                // measured, and no transaction ever spans a network read. The chat revision only
+                // advances when every run succeeded, so the rest are read again next pass.
+                try store.apply(
+                    account: accountKey, generation: generation,
+                    excludedRunIDs: update.excludedRunIDs, runs: update.runs,
+                    advanceChat: update.failure == nil ? (update.chat.id, update.chat.updatedAt) : nil)
                 if let error = update.failure {
                     failure = failure ?? error
                     // One unreadable chat must not hold back the others, but an unreachable or
                     // overloaded service gets no further requests from this pass.
                     if !isLimitedToOneChat(error) { serviceFailed = true }
-                } else {
-                    result.chats[update.chat.id] = update.chat.updatedAt
                 }
                 startNext()
             }
         }
-        return Fetched(cache: result, failure: failure)
+        return failure
     }
 
     private static func isLimitedToOneChat(_ error: any Error) -> Bool {
@@ -365,7 +324,7 @@ actor FreebuffHostedUsageScanner {
     /// Reads one chat's new receipts, or the one run that is due. Runs read before a failure are kept; the chat's revision is
     /// recorded only when every run succeeded, so the rest are read on the next pass.
     private static func readChat(
-        _ work: ChatWork, known: [String: CachedRun], cutoff: Date,
+        _ work: ChatWork, store: FreebuffHostedReceiptStore, accountKey: String, cutoff: Date,
         auth: FreebuffAuth, client: FreebuffUsageClient, now: Date
     ) async throws -> ChatUpdate {
         var update = ChatUpdate(chat: work.chat)
@@ -374,15 +333,23 @@ actor FreebuffHostedUsageScanner {
                 update.runs = [try await readRun(due.run, previous: due, auth: auth, client: client, now: now)]
                 return update
             }
-            let runs: [Run] = try await pages(path: "chats/\(work.chat.id.urlFormEncoded)/runs", auth: auth, client: client)
+            let runs: [FreebuffHostedRun] = try await pages(path: "chats/\(work.chat.id.urlFormEncoded)/runs", auth: auth, client: client)
             update.excludedRunIDs = runs.filter { !$0.isFreebuff }.map(\.id)
+            var candidates: [FreebuffHostedRun] = []
             for run in runs where run.isFreebuff {
                 guard let timestamp = OpenUsageISO8601.date(from: run.finishedAt ?? run.createdAt) else {
                     throw FreebuffUsageError.invalidResponse
                 }
                 guard run.isActive || timestamp >= cutoff else { continue }
-                let previous = known[run.id]
-                guard previous?.run != run || run.isActive || previous?.needsReceiptRefresh(now: now) == true else { continue }
+                candidates.append(run)
+            }
+            // One indexed batched read per 500 candidates replaces one store open per run;
+            // generation fencing at write time still protects these snapshots if a fresher
+            // pass commits the same run meanwhile.
+            let previousByID = try store.runs(account: accountKey, runIDs: candidates.map(\.id))
+            for run in candidates {
+                let previous = previousByID[run.id]
+                guard previous?.run != run || run.isActive || previous?.needsReceiptRefresh(now: now, metricsVersion: metricsVersion) == true else { continue }
                 update.runs.append(try await readRun(run, previous: previous, auth: auth, client: client, now: now))
             }
         } catch {
@@ -394,14 +361,14 @@ actor FreebuffHostedUsageScanner {
 
     /// Waits about as long as the run has already gone without a complete receipt. New runs settle
     /// quickly, while failed runs that never reported usage fall back to a weekly check.
-    private static func receiptRetryInterval(run: Run, date: Date, now: Date) -> TimeInterval {
+    private static func receiptRetryInterval(run: FreebuffHostedRun, date: Date, now: Date) -> TimeInterval {
         guard !run.isActive else { return minimumReceiptRetryInterval }
         return min(max(now.timeIntervalSince(date), minimumReceiptRetryInterval), maximumReceiptRetryInterval)
     }
 
-    private static func readRun(_ run: Run, previous: CachedRun?, auth: FreebuffAuth,
-                                client: FreebuffUsageClient, now: Date) async throws -> CachedRun {
-        var result = previous ?? CachedRun(run: run)
+    private static func readRun(_ run: FreebuffHostedRun, previous: FreebuffHostedCachedRun?, auth: FreebuffAuth,
+                                client: FreebuffUsageClient, now: Date) async throws -> FreebuffHostedCachedRun {
+        var result = previous ?? FreebuffHostedCachedRun(run: run)
         result.run = run
         if previous?.metricsVersion != metricsVersion {
             // Replay events without dropping saved usage if the server only returns sparse updates.

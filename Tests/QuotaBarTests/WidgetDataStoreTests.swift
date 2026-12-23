@@ -1833,39 +1833,6 @@ final class WidgetDataStoreTests: XCTestCase {
         XCTAssertEqual(runtime.refreshCount, 0)
     }
 
-    func testGrokBuildKeychainPermissionOffersAManualMeterRetryWithoutMetrics() async {
-        let provider = CursorProvider().provider
-        let runtime = RefreshContextRecordingProviderRuntime(
-            provider: provider, descriptors: [],
-            snapshot: .error(provider: provider, error: CursorAuthError.credentialPermissionRequired)
-        )
-        let defaults = makeUserDefaults("grok-build-keychain-recovery")
-        let store = WidgetDataStore(
-            registry: WidgetRegistry.from([runtime]), providers: [runtime],
-            cache: ProviderSnapshotCache(userDefaults: defaults), defaults: defaults
-        )
-
-        await store.refresh(providerID: provider.id, force: true)
-        XCTAssertFalse(runtime.observedIsManual)
-        XCTAssertNil(runtime.observedInteractionGate)
-        XCTAssertTrue(store.grokBuildNeedsKeychainAccess)
-        XCTAssertTrue(ProviderSectionVisibility.shouldRender(
-            hasVisibleMetric: false, hasPlan: false, isRefreshing: false, hasStaleness: false,
-            hasRecoveryAction: store.grokBuildNeedsKeychainAccess
-        ))
-
-        runtime.snapshot = .make(provider: provider, plan: "Pro", lines: [], refreshedAt: Date())
-        await store.retryLiveStatus(for: provider.id)
-        XCTAssertTrue(runtime.observedIsManual)
-        XCTAssertNotNil(runtime.observedInteractionGate)
-        XCTAssertEqual(runtime.observedScope, .panelMeters)
-        XCTAssertFalse(store.grokBuildNeedsKeychainAccess)
-
-        runtime.snapshot = .error(provider: provider, error: CursorAuthError.credentialsUnreadable)
-        await store.refresh(providerID: provider.id, force: true)
-        XCTAssertFalse(store.grokBuildNeedsKeychainAccess, "a failed read does not imply a Keychain prompt")
-    }
-
     func testVisibleHistoryRetryPreservesManualCredentialContextAndCPUThrottle() async throws {
         let provider = Provider(id: "claude", displayName: "Claude", icon: .providerMark("claude"))
         let historyDescriptor = WidgetDescriptor.usageTrend(provider: provider).exportingHistory(
@@ -1952,7 +1919,7 @@ final class WidgetDataStoreTests: XCTestCase {
         }
 
         XCTAssertEqual(runtime.refreshCount, 1)
-        XCTAssertNil(store.lastLiveQuotaRefreshUptime,
+        XCTAssertNil(store.lastLiveQuotaRefreshContinuousTime,
                      "a local-only Hermes scan must not postpone the next remote quota request")
     }
 
@@ -2587,8 +2554,173 @@ final class WidgetDataStoreTests: XCTestCase {
         XCTAssertFalse(reloaded.alwaysShowPacing)
     }
 
+    func testDisplayMapKeepsATurnedOffProvidersLastKnownRows() async {
+        let provider = Provider(id: "test", displayName: "Test", icon: .providerMark("codex"))
+        let descriptor = WidgetDescriptor(
+            id: "test.session", providerID: provider.id, metricLabel: "Session",
+            sample: WidgetData(title: "Session", icon: provider.icon, kind: .percent, used: 0, limit: 100)
+        )
+        let runtime = TestProviderRuntime(
+            provider: provider,
+            descriptors: [descriptor],
+            snapshot: ProviderSnapshot.make(
+                provider: provider, plan: nil,
+                lines: [.progress(label: "Session", used: 25, limit: 100, format: .percent)],
+                refreshedAt: Date()
+            )
+        )
+        let registry = WidgetRegistry(providers: [provider], descriptors: [descriptor])
+        var enabled = true
+        let defaults = makeUserDefaults("display-map-disabled")
+        let store = WidgetDataStore(
+            registry: registry, providers: [runtime],
+            cache: ProviderSnapshotCache(userDefaults: defaults, storageKey: "snapshots"),
+            defaults: defaults,
+            isProviderEnabled: { _ in enabled },
+            orderedDescriptors: { enabled ? [descriptor] : [] },
+            placedDescriptors: { [descriptor] }
+        )
+
+        await store.refreshAll()
+        XCTAssertNotNil(store.widgetDataByDescriptorID[descriptor.id])
+
+        enabled = false
+        store.providerEnablementDidChange(changedProviderIDs: [provider.id])
+        XCTAssertNotNil(
+            store.widgetDataByDescriptorID[descriptor.id],
+            "the dashboard can still render a turned-off provider's last-known rows"
+        )
+    }
+
+    func testTotalSpendDropsTurnedOffProvidersWhenTheSettingIsOff() {
+        let now = TestLocalInstant.date(2026, 11, 25, 12)
+        let provider = Provider(id: "devin", displayName: "Devin", icon: .providerMark("devin"))
+        let registry = WidgetRegistry(
+            providers: [provider], descriptors: WidgetDescriptor.spendTiles(provider: provider)
+        )
+        var showDisabled = true
+        let defaults = makeUserDefaults("spend-disabled-provider")
+        let store = WidgetDataStore(
+            registry: registry, providers: [],
+            cache: ProviderSnapshotCache(userDefaults: defaults, storageKey: "snapshots"),
+            defaults: defaults,
+            isProviderEnabled: { _ in false },
+            showsDisabledProviderUsage: { showDisabled },
+            now: { now }
+        )
+        let snapshot = ProviderSnapshot.make(
+            provider: provider, plan: nil, lines: [], refreshedAt: now,
+            usageHistory: ProviderUsageHistory(series: DailyUsageSeries(daily: [
+                DailyUsageEntry(
+                    date: DailyUsageAccumulator.dayKey(from: now),
+                    totalTokens: 10, costUSD: 5, costIsComplete: true
+                )
+            ]))
+        )
+        store.snapshots = [provider.id: snapshot]
+
+        store.usageVisibilityDidChange()
+        XCTAssertEqual(store.totalSpendByPeriod[.today]?.totalUSD, 5)
+
+        showDisabled = false
+        store.usageVisibilityDidChange()
+        XCTAssertEqual(
+            store.totalSpendByPeriod[.today]?.totalUSD, 0,
+            "the published totals must describe the current setting, not the previous one"
+        )
+    }
+
+    func testTurnedOffProviderSpendTileHidesItsFrozenLegacyLine() throws {
+        let now = TestLocalInstant.date(2026, 11, 25, 12)
+        let provider = Provider(id: "devin", displayName: "Devin", icon: .providerMark("devin"))
+        let tiles = WidgetDescriptor.spendTiles(provider: provider)
+        let today = try XCTUnwrap(tiles.first { $0.metricLabel == "Today" })
+        let defaults = makeUserDefaults("dormant-frozen-tile")
+        let store = WidgetDataStore(
+            registry: WidgetRegistry(providers: [provider], descriptors: tiles), providers: [],
+            cache: ProviderSnapshotCache(userDefaults: defaults, storageKey: "snapshots"),
+            defaults: defaults,
+            isProviderEnabled: { _ in false },
+            now: { now }
+        )
+        store.snapshots = [provider.id: ProviderSnapshot.make(
+            provider: provider, plan: nil,
+            lines: [.values(label: "Today", values: [.init(number: 12.34, kind: .dollars)])],
+            refreshedAt: now.addingTimeInterval(-40 * 24 * 60 * 60)
+        )]
+
+        XCTAssertFalse(
+            store.data(for: today).hasData,
+            "a turned-off provider's frozen Today tile must not claim to be today"
+        )
+    }
+
+    func testTurnedOffProviderSpendTileUsesSavedHistoryEvenWhenStampedToday() throws {
+        let now = TestLocalInstant.date(2026, 11, 25, 12)
+        let provider = Provider(id: "devin", displayName: "Devin", icon: .providerMark("devin"))
+        let tiles = WidgetDescriptor.spendTiles(provider: provider)
+        let today = try XCTUnwrap(tiles.first { $0.metricLabel == "Today" })
+        let defaults = makeUserDefaults("dormant-history-tile")
+        let store = WidgetDataStore(
+            registry: WidgetRegistry(providers: [provider], descriptors: tiles), providers: [],
+            cache: ProviderSnapshotCache(userDefaults: defaults, storageKey: "snapshots"),
+            defaults: defaults,
+            isProviderEnabled: { _ in false },
+            now: { now }
+        )
+        store.snapshots = [provider.id: ProviderSnapshot.make(
+            provider: provider, plan: nil,
+            // A today stamp would take the legacy shortcut for an enabled provider; a turned-off
+            // one must still rebuild the period from its dated history.
+            lines: [.values(label: "Today", values: [.init(number: 12.34, kind: .dollars)])],
+            refreshedAt: now,
+            usageHistory: ProviderUsageHistory(series: DailyUsageSeries(daily: [
+                DailyUsageEntry(
+                    date: DailyUsageAccumulator.dayKey(from: now),
+                    totalTokens: 10, costUSD: 3, costIsComplete: true
+                )
+            ]))
+        )]
+
+        let data = store.data(for: today)
+        XCTAssertTrue(data.hasData)
+        XCTAssertEqual(data.values.filter { $0.kind == .dollars }.map(\.number), [3])
+    }
+
+    func testDormantSpendRowDoesNotReuseTheEnabledRowsCachedValue() throws {
+        let now = TestLocalInstant.date(2026, 11, 25, 12)
+        let provider = Provider(id: "devin", displayName: "Devin", icon: .providerMark("devin"))
+        let tiles = WidgetDescriptor.spendTiles(provider: provider)
+        let today = try XCTUnwrap(tiles.first { $0.metricLabel == "Today" })
+        var enabled = true
+        let defaults = makeUserDefaults("dormant-row-cache")
+        let store = WidgetDataStore(
+            registry: WidgetRegistry(providers: [provider], descriptors: tiles), providers: [],
+            cache: ProviderSnapshotCache(userDefaults: defaults, storageKey: "snapshots"),
+            defaults: defaults,
+            isProviderEnabled: { _ in enabled },
+            now: { now }
+        )
+        store.snapshots = [provider.id: ProviderSnapshot.make(
+            provider: provider, plan: nil,
+            lines: [.values(label: "Today", values: [.init(number: 12.34, kind: .dollars)])],
+            refreshedAt: now
+        )]
+        let projection = store.dashboardSnapshot(for: provider.id)
+        XCTAssertTrue(store.dashboardData(for: today, in: projection).hasData)
+
+        enabled = false
+        XCTAssertFalse(
+            store.dashboardData(for: today, in: projection).hasData,
+            "the enabled-era cached row must not survive the provider being turned off"
+        )
+    }
+
     private func makeUserDefaults(_ name: String) -> UserDefaults {
-        TestUserDefaults(name)
+        let suiteName = "OpenUsageTests.\(name).\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        return defaults
     }
 }
 
@@ -2757,7 +2889,7 @@ private final class TestConcurrencyProviderRuntime: ProviderRuntime {
 private final class RefreshContextRecordingProviderRuntime: ProviderRuntime {
     let provider: Provider
     let widgetDescriptors: [WidgetDescriptor]
-    var snapshot: ProviderSnapshot
+    private let snapshot: ProviderSnapshot
 
     private(set) var observedScope: ProviderRefreshContext.Scope?
     private(set) var observedIsManual = false

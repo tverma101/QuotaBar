@@ -350,7 +350,7 @@ pub(super) fn scan(
              FROM receipts WHERE finished_ms BETWEEN ?1 AND ?2",
         ).map_err(database_error)?;
         let mut rows = statement
-            .query(params![window.week_ms, window.now_ms])
+            .query(params![window.history_start_ms(), window.now_ms])
             .map_err(database_error)?;
         while let Some(row) = rows.next().map_err(database_error)? {
             if cancel.is_cancelled() {

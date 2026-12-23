@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "id": "acme",
+  "name": "Acme",
+  "host": "api.example.com",
+  "links": [
+    { "label": "Usage", "url": "https://example.com/usage" }
+  ],
+  "metrics": [
+    {
+      "id": "today",
+      "title": "Today",
+      "period": "today",
+      "request": { "path": "/api/v1/usage", "query": { "from": "{start}" } },
+      "values": [
+        { "fields": ["totals.billedDollars"], "unit": "dollars" },
+        { "fields": ["tokens.inputTokens", "tokens.outputTokens"], "unit": "tokens" }
+      ]
+    },
+    {
+      "id": "month",
+      "title": "This Month",
+      "period": "month",
+      "request": { "path": "/api/v1/usage", "query": { "from": "{start}" } },
+      "values": [
+        { "fields": ["totals.billedDollars"], "unit": "dollars" },
+        { "fields": ["tokens.inputTokens", "tokens.outputTokens"], "unit": "tokens" }
+      ]
+    },
+    {
+      "id": "last30",
+      "title": "Last 30 Days",
+      "period": "last30Days",
+      "onDemand": true,
+      "request": { "path": "/api/v1/usage", "query": { "from": "{start}" } },
+      "values": [
+        { "fields": ["totals.billedDollars"], "unit": "dollars" },
+        { "fields": ["tokens.inputTokens", "tokens.outputTokens"], "unit": "tokens" }
+      ]
+    },
+    {
+      "id": "balance",
+      "title": "Balance",
+      "word": "left",
+      "onDemand": true,
+      "optional": true,
+      "request": { "path": "/api/v1/usage/balance" },
+      "values": [{ "fields": ["remainingDollars"], "unit": "dollars" }]
+    }
+  ]
+}

@@ -410,7 +410,9 @@ final class UsageHistoryAggregatorTests: XCTestCase {
 
     @MainActor
     func testCloudExportUsesLegacySchemaUntilAnOwnedClaudeAccountCardExists() throws {
-        let defaults = TestUserDefaults()
+        let suiteName = "UsageHistoryAggregatorTests.Export.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
         let personal = Provider(id: "claude", displayName: "Claude", icon: .providerMark("claude"))
         let work = Provider(id: "claude@1234abcd", displayName: "Claude Work", icon: .providerMark("claude"))
         let codex = Provider(id: "codex", displayName: "Codex", icon: .providerMark("codex"))
@@ -473,7 +475,9 @@ final class UsageHistoryAggregatorTests: XCTestCase {
 
     @MainActor
     func testCloudExportKeepsLifetimeTotalsAndModelDetails() throws {
-        let defaults = TestUserDefaults()
+        let suiteName = "UsageHistoryAggregatorTests.ExportWindow.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
         let now = localDay(2026, 7, 13)
         let oldDate = Calendar.current.date(byAdding: .day, value: -90, to: now)!
         let oldKey = DailyUsageAccumulator.dayKey(from: oldDate)
@@ -647,7 +651,7 @@ final class UsageHistoryAggregatorTests: XCTestCase {
                        "a fresh known-empty set must remain distinct from missing legacy metadata")
     }
 
-    func testPartialHermesDaySurvivesPeerMergeAndSnapshotRender() throws {
+    func testPartialOpenCodeDaySurvivesPeerMergeAndSnapshotRender() throws {
         let day = "2026-07-13"
         let now = localDay(2026, 7, 13)
         let localHistory = ProviderUsageHistory(
@@ -693,7 +697,7 @@ final class UsageHistoryAggregatorTests: XCTestCase {
         guard case .chart(_, _, let note) = rendered.line(label: "Usage Trend") else {
             return XCTFail("Usage Trend should render after merging histories")
         }
-        XCTAssertTrue(try XCTUnwrap(note).contains("partial until it ends"))
+        XCTAssertTrue(try XCTUnwrap(note).contains("Some days are incomplete"))
     }
 
     func testPartialMarkerSurvivesBeyondThirtyDayDetailWindow() throws {
@@ -722,7 +726,9 @@ final class UsageHistoryAggregatorTests: XCTestCase {
 
     @MainActor
     func testRenderedSnapshotExposesLifetimePeerHistoryWithoutChangingLocalExport() throws {
-        let defaults = TestUserDefaults()
+        let suiteName = "UsageHistoryAggregatorTests.RenderedPeers.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
         let now = localDay(2026, 7, 13)
         let oldDate = Calendar.current.date(byAdding: .day, value: -3_300, to: now)!
         let oldKey = DailyUsageAccumulator.dayKey(from: oldDate)
@@ -770,7 +776,9 @@ final class UsageHistoryAggregatorTests: XCTestCase {
 
     @MainActor
     func testClaudeDashboardHistorySnapshotCombinesOnlyHostAndNestedSources() throws {
-        let defaults = TestUserDefaults()
+        let suiteName = "UsageHistoryAggregatorTests.ClaudeDashboard.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
         let now = localDay(2026, 7, 13)
         let session: MetricLine = .progress(label: "Session", used: 42, limit: 100, format: .percent)
         let hostHistory = ProviderUsageHistory(series: DailyUsageSeries(daily: [
@@ -814,6 +822,105 @@ final class UsageHistoryAggregatorTests: XCTestCase {
         XCTAssertEqual(store.snapshots[additional.providerID]?.usageHistory, additionalHistory)
 
         XCTAssertNil(store.claudeDashboardHistorySnapshot(host: host, additionalProviderIDs: ["claude@empty"]))
+    }
+
+    /// The combined Claude card is requested on every dashboard body pass, so unchanged inputs
+    /// must reuse the merged snapshot instead of recomputing the lifetime histories — and every
+    /// real input change (a source fold, the host snapshot, a source leaving the set, day
+    /// rollover) must recompute rather than serve the stale combination.
+    @MainActor
+    func testClaudeDashboardHistorySnapshotReusesUnchangedInputsAndRecomputesOnChange() throws {
+        let suiteName = "UsageHistoryAggregatorTests.ClaudeDashboardCache.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        var now = localDay(2026, 7, 13)
+        let session: MetricLine = .progress(label: "Session", used: 42, limit: 100, format: .percent)
+        let host = ProviderSnapshot(
+            providerID: "claude",
+            displayName: "Claude",
+            lines: [session],
+            usageHistory: ProviderUsageHistory(series: DailyUsageSeries(daily: [
+                DailyUsageEntry(date: "2026-07-12", totalTokens: 100, costUSD: 1)
+            ]))
+        )
+        func folderSnapshot(tokensOn13th: Int) -> ProviderSnapshot {
+            ProviderSnapshot(
+                providerID: "claude@folder",
+                displayName: "Claude Folder",
+                lines: [],
+                usageHistory: ProviderUsageHistory(series: DailyUsageSeries(daily: [
+                    DailyUsageEntry(date: "2026-07-12", totalTokens: 200, costUSD: 2),
+                    DailyUsageEntry(date: "2026-07-13", totalTokens: tokensOn13th, costUSD: 3)
+                ]))
+            )
+        }
+        let other = ProviderSnapshot(
+            providerID: "claude@other",
+            displayName: "Claude Other",
+            lines: [],
+            usageHistory: ProviderUsageHistory(series: DailyUsageSeries(daily: [
+                DailyUsageEntry(date: "2026-07-13", totalTokens: 50, costUSD: 0.5)
+            ]))
+        )
+        let provider = Provider(id: "claude", displayName: "Claude", icon: .providerMark("claude"))
+        let store = WidgetDataStore(
+            registry: WidgetRegistry(providers: [provider], descriptors: []),
+            providers: [],
+            cache: ProviderSnapshotCache(userDefaults: defaults, storageKey: "snapshots"),
+            defaults: defaults,
+            now: { now }
+        )
+        func tokensByDay(_ snapshot: ProviderSnapshot?) -> [String: Int] {
+            Dictionary(uniqueKeysWithValues: snapshot?.usageHistory?.series.daily.map { ($0.date, $0.totalTokens) } ?? [])
+        }
+        store.snapshots = [host.providerID: host, "claude@folder": folderSnapshot(tokensOn13th: 300), other.providerID: other]
+
+        let first = try XCTUnwrap(store.claudeDashboardHistorySnapshot(host: host, additionalProviderIDs: ["claude@folder"]))
+        XCTAssertEqual(store.claudeCombinedHistoryComputeCountForTesting, 1)
+        XCTAssertEqual(tokensByDay(first)["2026-07-13"], 300)
+
+        // Re-renders with identical inputs reuse the merged snapshot.
+        let repeated = store.claudeDashboardHistorySnapshot(host: host, additionalProviderIDs: ["claude@folder"])
+        XCTAssertEqual(store.claudeCombinedHistoryComputeCountForTesting, 1, "unchanged inputs must not recompute")
+        XCTAssertEqual(repeated, first)
+
+        // A source history fold recomputes and shows the new tokens.
+        store.snapshots = [host.providerID: host, "claude@folder": folderSnapshot(tokensOn13th: 400), other.providerID: other]
+        let refolded = try XCTUnwrap(store.claudeDashboardHistorySnapshot(host: host, additionalProviderIDs: ["claude@folder"]))
+        XCTAssertEqual(store.claudeCombinedHistoryComputeCountForTesting, 2)
+        XCTAssertEqual(tokensByDay(refolded)["2026-07-13"], 400)
+
+        // A changed host snapshot recomputes even when every history is unchanged.
+        let changedSession: MetricLine = .progress(label: "Session", used: 43, limit: 100, format: .percent)
+        var changedHost = host
+        changedHost.lines = [changedSession]
+        let hostChanged = try XCTUnwrap(store.claudeDashboardHistorySnapshot(host: changedHost, additionalProviderIDs: ["claude@folder"]))
+        XCTAssertEqual(store.claudeCombinedHistoryComputeCountForTesting, 3)
+        XCTAssertEqual(hostChanged.line(label: "Session"), changedSession)
+        XCTAssertEqual(tokensByDay(hostChanged)["2026-07-13"], 400)
+        _ = store.claudeDashboardHistorySnapshot(host: changedHost, additionalProviderIDs: ["claude@folder"])
+        XCTAssertEqual(store.claudeCombinedHistoryComputeCountForTesting, 3)
+
+        // Adding a source to the set recomputes with its history folded in.
+        let withOther = try XCTUnwrap(store.claudeDashboardHistorySnapshot(host: changedHost, additionalProviderIDs: ["claude@folder", "claude@other"]))
+        XCTAssertEqual(store.claudeCombinedHistoryComputeCountForTesting, 4)
+        XCTAssertEqual(tokensByDay(withOther)["2026-07-13"], 450)
+
+        // The source leaving the store (disabled/removed) recomputes without it, even though
+        // the requested ID list is unchanged.
+        store.snapshots = [host.providerID: host, "claude@folder": folderSnapshot(tokensOn13th: 400)]
+        let withoutOther = try XCTUnwrap(store.claudeDashboardHistorySnapshot(host: changedHost, additionalProviderIDs: ["claude@folder", "claude@other"]))
+        XCTAssertEqual(store.claudeCombinedHistoryComputeCountForTesting, 5)
+        XCTAssertEqual(tokensByDay(withoutOther)["2026-07-13"], 400)
+
+        // Day rollover recomputes against the new day: July 13 becomes Yesterday.
+        now = localDay(2026, 7, 14)
+        let rolled = try XCTUnwrap(store.claudeDashboardHistorySnapshot(host: changedHost, additionalProviderIDs: ["claude@folder", "claude@other"]))
+        XCTAssertEqual(store.claudeCombinedHistoryComputeCountForTesting, 6)
+        XCTAssertNil(rolled.line(label: "Today"))
+        XCTAssertNotNil(rolled.line(label: "Yesterday"))
+        _ = store.claudeDashboardHistorySnapshot(host: changedHost, additionalProviderIDs: ["claude@folder", "claude@other"])
+        XCTAssertEqual(store.claudeCombinedHistoryComputeCountForTesting, 6)
     }
 
     func testGapFillMergePreservesModelVariants() throws {

@@ -3,6 +3,12 @@ import XCTest
 @testable import QuotaBarCLI
 
 final class ScanCommandTests: XCTestCase {
+    func testRetryIDErrorPointsToStatus() {
+        XCTAssertThrowsError(try ScanCommand.parse(["retry", "unparseable"])) { error in
+            XCTAssertEqual(error as? CLIError, .usage("Enter a scan request ID from 'quotabar scan status'."))
+        }
+    }
+
     func testModesAndStatus() throws {
         XCTAssertEqual(try ScanCommand.parse(["mode"]), .mode(nil))
         XCTAssertEqual(try ScanCommand.parse(["mode", "automatic"]), .mode(.automatic))
@@ -35,5 +41,13 @@ final class ScanCommandTests: XCTestCase {
         XCTAssertEqual(try ScanCommand.parse(["muse-folders", "set", "/archive/muse/sessions with spaces"]),
                        .museFolders(["/archive/muse/sessions with spaces"]))
         XCTAssertThrowsError(try ScanCommand.parse(["muse-folders", "unknown"]))
+    }
+
+    func testOpenCodeProviderCommands() throws {
+        XCTAssertEqual(try ScanCommand.parse(["opencode-providers"]), .opencodeProviders(nil))
+        XCTAssertEqual(try ScanCommand.parse(["opencode-providers", "set"]), .opencodeProviders([]))
+        XCTAssertEqual(try ScanCommand.parse(["opencode-providers", "set", "subq", "acme:v2"]),
+                       .opencodeProviders(["subq", "acme:v2"]))
+        XCTAssertThrowsError(try ScanCommand.parse(["opencode-providers", "unknown"]))
     }
 }

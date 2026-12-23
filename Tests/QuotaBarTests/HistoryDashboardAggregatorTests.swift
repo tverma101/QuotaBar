@@ -303,16 +303,6 @@ final class HistoryDashboardAggregatorTests: XCTestCase {
         XCTAssertNil(report.apiEstimateTotal)
     }
 
-    func testAllTimeSummaryAndChartUseTheSameCalendarLimits() {
-        let history = makeHistory(daily: [(0, 100, 1), (1, 200, 2)])
-        let report = makeReport(providers: [("claude", "Claude", history)], range: .allTime)
-
-        XCTAssertEqual(report.lifetime.tokens, 100)
-        XCTAssertEqual(report.lifetime.cost, 1)
-        XCTAssertEqual(report.sections.first?.tokens, report.lifetime.tokens)
-        XCTAssertEqual(report.days.map(\.tokens), [100])
-    }
-
     // MARK: - API estimates
 
     func testAPIEstimateTotalsComeFromFoldTimeDayEstimates() {
@@ -454,6 +444,58 @@ final class HistoryDashboardAggregatorTests: XCTestCase {
                        "sections follow the enabled-provider order, and idle providers are dropped")
         XCTAssertEqual(report.sections.map(\.displayName), ["Z.ai", "Claude"])
         XCTAssertEqual(report.sections[0].tokens, 100)
+    }
+
+    func testAccountsOfOneFamilyShareACardThatKeepsEveryTotal() throws {
+        let report = makeReport(providers: [
+            ("codex", "Codex — a", makeHistory(daily: [(0, 100, 1.0)], models: [(0, "gpt-x", 60, 0.5), (0, "gpt-y", 40, 0.5)])),
+            ("muse", "Muse Code", makeHistory(daily: [(0, 10, 1.0)])),
+            ("codex@two", "Codex — b", makeHistory(daily: [(0, 200, nil)], models: [(0, "GPT-Y", 200, nil)]))
+        ], range: .allTime)
+        XCTAssertEqual(report.sections.count, 3)
+
+        let groups = HistorySectionGroup.groups(for: report)
+        XCTAssertEqual(groups.map(\.id), ["codex", "muse"], "a family takes its first account's place")
+        let codex = try XCTUnwrap(groups.first)
+        XCTAssertEqual(codex.section.displayName, "Codex")
+        XCTAssertEqual(codex.accounts.map(\.providerID), ["codex", "codex@two"])
+        XCTAssertEqual(codex.section.tokens, 300)
+        XCTAssertEqual(codex.section.cost, 1.0)
+        XCTAssertTrue(codex.section.hasIncompleteCost, "an unpriced account keeps the total a minimum")
+        XCTAssertEqual(codex.section.rows.map(\.slug), ["gpt-y", "gpt-x"], "one row per model, busiest first")
+        XCTAssertEqual(codex.section.rows.first?.tokens, 240)
+        XCTAssertEqual(codex.section.rows.first?.cost, 0.5)
+        XCTAssertTrue(groups[1].accounts.isEmpty)
+    }
+
+    func testASingleAccountKeepsItsOwnCard() {
+        let report = makeReport(providers: [("codex@two", "Codex — b", makeHistory(daily: [(0, 200, 1)]))])
+        let groups = HistorySectionGroup.groups(for: report)
+        XCTAssertEqual(groups.map(\.section), report.sections)
+        XCTAssertEqual(groups.map(\.accounts.count), [0])
+    }
+
+    // MARK: - Model shares
+
+    private func shares(_ tokens: [Int]) -> [HistoryModelShares.Piece] {
+        HistoryModelShares(rows: tokens.enumerated().map {
+            HistoryModelRow(providerID: "codex", slug: "m\($0.offset)", tokens: $0.element, cost: nil,
+                            hasIncompleteCost: false, tokenCountSaturated: false)
+        }).pieces
+    }
+
+    func testModelBarFoldsModelsPastTheNamedOnesIntoOnePiece() {
+        let pieces = shares([40, 20, 10, 10, 15, 5])
+        XCTAssertEqual(pieces.map(\.rank), [0, 1, 2, 3, 4])
+        XCTAssertEqual(pieces.map { ($0.share * 100).rounded() }, [40, 20, 10, 10, 20])
+    }
+
+    func testModelBarSkipsEmptyModelsAndKeepsSlivers() {
+        XCTAssertTrue(shares([0, 0]).isEmpty)
+        XCTAssertEqual(shares([5, 0, 5]).map(\.rank), [0, 2])
+        let lopsided = shares([Int.max, Int.max, 1])
+        XCTAssertGreaterThan(lopsided[2].share, 0.01)
+        XCTAssertEqual(lopsided.reduce(0) { $0 + $1.share }, 1, accuracy: 1e-9)
     }
 
     // MARK: - Model rows

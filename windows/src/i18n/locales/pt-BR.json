@@ -46,7 +46,44 @@
     "settingsTabTray": "Bandeja",
     "settingsTabLook": "Aparência",
     "settingsTabProviders": "Provedores",
-    "settingsTabAdvanced": "Avançado"
+    "settingsTabAdvanced": "Avançado",
+    "settingsPages": {
+      "general": {
+        "title": "Geral",
+        "subtitle": "Inicialização, atualizações e atalho"
+      },
+      "appearance": {
+        "title": "Aparência",
+        "subtitle": "Tema, densidade e movimento"
+      },
+      "tray": {
+        "title": "Bandeja do sistema",
+        "subtitle": "Estilo do ícone e o que ele mostra"
+      },
+      "usage": {
+        "title": "Uso e gastos",
+        "subtitle": "Medidores, atualização e moeda"
+      },
+      "notifications": {
+        "title": "Notificações",
+        "subtitle": "Alertas de cota e som"
+      },
+      "accounts": {
+        "title": "Contas",
+        "subtitle": "Entrar, renomear e remover"
+      },
+      "privacy": {
+        "title": "Privacidade e histórico",
+        "subtitle": "Visibilidade e uso salvo"
+      },
+      "tools": {
+        "title": "Ferramentas e suporte",
+        "subtitle": "API local, logs e redefinição"
+      },
+      "history": {
+        "title": "Histórico salvo"
+      }
+    }
   },
   "footer": {
     "downloadingUpdate": "Baixando atualização {{progress}}%",
@@ -126,7 +163,7 @@
     },
     "trayIcon": {
       "title": "Ícone da bandeja / barra de menu",
-      "descriptionModern": "Escolha o estilo do ícone abaixo. Métricas da bandeja usam as linhas de uso principais de cada provedor (igual ao Classic). Configure linhas da bandeja por provedor em Provedores quando necessário.",
+      "configureReadout": "Configurar indicador de uso",
       "descriptionClassic": "O que aparece ao lado do relógio (Linux/Windows) ou na barra de menu (macOS). Novas instalações usam Plugin por padrão (logo do provedor + uso). Quando o Cursor está ativado e você escolhe Plugin, Logo fill, Logo grid ou Pie, pode escolher qual métrica do Cursor controla a leitura (Credits aparecem em dólares na bandeja).",
       "aria": "Estilo do ícone da barra de menu"
     },
@@ -230,6 +267,20 @@
         "365": "1 ano",
         "0": "Para sempre"
       }
+    },
+    "rows": {
+      "showUsageAs": "Mostrar uso como",
+      "refreshEvery": "Atualizar a cada",
+      "resetTimes": "Horários de redefinição",
+      "countdown": "Contagem regressiva",
+      "exactTime": "Hora exata",
+      "theme": "Tema",
+      "layout": "Layout",
+      "density": "Densidade",
+      "currency": "Moeda",
+      "resetAll": "Redefinir todas as configurações…",
+      "reduceAnimations": "Reduzir animações",
+      "interfaceScale": "Escala da interface"
     }
   }
 }

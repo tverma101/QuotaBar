@@ -39,11 +39,10 @@ struct DailyUsageAccumulator: Codable, Sendable {
     private nonisolated(unsafe) static var dayKeyCache:
         (calendar: Calendar, start: TimeInterval, end: TimeInterval, key: String)?
 
-    /// Local Gregorian day as `yyyy-MM-dd`. The single day-key contract shared by the accumulator,
+    /// Local calendar day as `yyyy-MM-dd`. The single day-key contract shared by the accumulator,
     /// `SpendTileMapper`, and the Cursor CSV aggregation. `calendar` is injectable for tests; production
     /// uses `.current`.
     static func dayKey(from date: Date, calendar: Calendar = .current) -> String {
-        let calendar = UsageHistoryWindow.gregorianCalendar(for: calendar)
         let t = date.timeIntervalSinceReferenceDate
         dayKeyCacheLock.lock()
         if let cache = dayKeyCache, cache.calendar == calendar, t >= cache.start, t < cache.end {

@@ -20,12 +20,7 @@ type LanguageRegionSectionProps = {
   onDisplayCurrencyChange: (value: DisplayCurrency) => void
 }
 
-export function LanguageRegionSection({
-  appLocale,
-  displayCurrency,
-  onAppLocaleChange,
-  onDisplayCurrencyChange,
-}: LanguageRegionSectionProps) {
+export function useLanguageRegionOptions() {
   const { t } = useTranslation()
   const exchangeRatesRevision = useAppPreferencesStore((s) => s.exchangeRatesRevision)
   const intlLocale = getEffectiveIntlLocale()
@@ -45,6 +40,18 @@ export function LanguageRegionSection({
     () => buildDisplayCurrencyOptions(t, intlLocale),
     [t, intlLocale, exchangeRatesRevision],
   )
+
+  return { languageOptions, currencyOptions }
+}
+
+export function LanguageRegionSection({
+  appLocale,
+  displayCurrency,
+  onAppLocaleChange,
+  onDisplayCurrencyChange,
+}: LanguageRegionSectionProps) {
+  const { t } = useTranslation()
+  const { languageOptions, currencyOptions } = useLanguageRegionOptions()
 
   const currentLanguageLabel =
     languageOptions.find((opt) => opt.value === appLocale)?.label ?? appLocale

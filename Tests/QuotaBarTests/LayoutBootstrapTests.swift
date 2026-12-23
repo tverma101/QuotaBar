@@ -253,7 +253,10 @@ final class LayoutBootstrapTests: XCTestCase {
     }
 
     private func makePersistence(_ name: String) -> (LayoutPersistence, UserDefaults) {
-        let defaults = TestUserDefaults(name)
+        let suite = "OpenUsageTests.LayoutBootstrap.\(name).\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
         return (LayoutPersistence(defaults: defaults, storageKey: "layout"), defaults)
     }
 

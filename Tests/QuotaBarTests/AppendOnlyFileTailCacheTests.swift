@@ -35,6 +35,31 @@ final class AppendOnlyFileTailCacheTests: XCTestCase {
         XCTAssertNotEqual(AppendOnlyFileProbe.anchor(at: url, endingAt: 6), initialAnchor)
     }
 
+    func testPathStampDatesMatchFoundationResourceValues() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("QuotaBar-StampDates-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        for index in 0..<32 {
+            let url = directory.appendingPathComponent(String(format: "%02d.jsonl", index))
+            try Data("\(index)".utf8).write(to: url)
+            if index == 31 {
+                try FileManager.default.setAttributes(
+                    [.modificationDate: Date(timeIntervalSince1970: 500_000_000.75)],
+                    ofItemAtPath: url.path
+                )
+            }
+            let values = try url.resourceValues(forKeys: [
+                .contentModificationDateKey, .attributeModificationDateKey,
+            ])
+            let stamp = try XCTUnwrap(AppendOnlyFileProbe.stamp(atPath: url.path))
+            XCTAssertEqual(stamp, AppendOnlyFileProbe.stamp(at: url))
+            XCTAssertEqual(stamp.modificationDate, try XCTUnwrap(values.contentModificationDate))
+            XCTAssertEqual(stamp.attributeModificationDate, try XCTUnwrap(values.attributeModificationDate))
+        }
+    }
+
     func testStampAndAnchorFollowASymbolicLink() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("QuotaBar-SymlinkProbe-\(UUID().uuidString)", isDirectory: true)

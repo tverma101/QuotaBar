@@ -50,16 +50,13 @@ public struct UsageReader {
         let providers: [ProviderRuntime]
         let registry: WidgetRegistry
         let providerIdentityKeys: [String: String]
-        let isHistorySourceEnabled: @MainActor (String) -> Bool
-        let enablement: ProviderEnablementStore
+        let enablement = ProviderEnablementStore(defaults: defaults)
         if let providersOverride {
             // Test-injected providers have no real homes to read, so the migration, shell capture,
             // and account discovery that a real headless process needs are all skipped.
             providers = providersOverride
             registry = WidgetRegistry.from(providers)
             providerIdentityKeys = [:]
-            enablement = ProviderEnablementStore(defaults: defaults)
-            isHistorySourceEnabled = { enablement.isEnabled($0) }
         } else {
             let isFreshInstall = SettingsMigrator.isFreshInstall(defaults: defaults, domainName: settingsDomainName)
             let assembly = try await HeadlessProviderAssembly.assemble(
@@ -70,8 +67,6 @@ public struct UsageReader {
             providers = assembly.providers
             registry = assembly.registry
             providerIdentityKeys = assembly.providerIdentityKeys
-            enablement = assembly.enablement
-            isHistorySourceEnabled = assembly.isHistorySourceEnabled
             _ = FirstRunSeeder.seedIfNeeded(
                 isFreshInstall: isFreshInstall,
                 providers: providers,
@@ -95,11 +90,23 @@ public struct UsageReader {
         let includesProvider: @MainActor (String) -> Bool = { id in
             matchedIDs?.contains(id) ?? enablement.isEnabled(id)
         }
-        let cache = ProviderSnapshotCache(
-            userDefaults: defaults,
-            storageFile: ProviderCacheStorage.snapshotFile(for: settingsDomainName),
-            allowsPersistedFreshness: true
-        )
+        let cache = ProviderSnapshotCache(userDefaults: defaults, allowsPersistedFreshness: true)
+        let allProviderIDs = registry.providers.map(\.id)
+        // The same account guard the app applies at launch: an entry that provably belongs to another
+        // account (swap since it was written) is never served, and its provider counts as needing a
+        // refresh even while the stale entry is TTL-fresh.
+        let staleAccountStampIDs = Set(allProviderIDs.filter {
+            cache.hasStaleAccountStamp(providerID: $0, currentIdentityKey: providerIdentityKeys[$0])
+        })
+        var cachedSnapshots = cache.loadSnapshots(providerIDs: allProviderIDs)
+        for providerID in staleAccountStampIDs {
+            guard let snapshot = cachedSnapshots[providerID] else { continue }
+            if providerID == "opencode" || providerID == "antigravity" {
+                cachedSnapshots[providerID] = WidgetDataStore.snapshotByClearingQuotaState(snapshot)
+            } else {
+                cachedSnapshots.removeValue(forKey: providerID)
+            }
+        }
         let savedOrder = LayoutPersistence(
             defaults: defaults,
             storageKey: "openusage.layout.v1"
@@ -107,8 +114,9 @@ public struct UsageReader {
         let orderedIDs = registry.orderedProviderIDs(savedOrder: savedOrder)
         let enabledOrderedIDs = orderedIDs.filter(includesProvider)
         let needsRefresh = force || enabledOrderedIDs.contains {
-            cache.snapshot(providerID: $0, currentIdentityKey: providerIdentityKeys[$0]) == nil
+            cache.snapshot(providerID: $0) == nil || staleAccountStampIDs.contains($0)
         }
+        var snapshots = cachedSnapshots
         var warnings: [String] = []
         var errors: [String: String] = [:]
         // The read-only CLI and menu bar must render the same VM history even when
@@ -119,7 +127,9 @@ public struct UsageReader {
             cache: cache,
             defaults: defaults,
             isProviderEnabled: includesProvider,
-            isHistorySourceEnabled: isHistorySourceEnabled,
+            isHistorySourceEnabled: { id in
+                enablement.isEnabled(id) || ProviderAccountID.family(of: id) == requestedFamily
+            },
             providerIdentityKeys: providerIdentityKeys,
             vmBoxHistoryDirectory: providersOverride == nil ? VMBoxUsageHistory.defaultDirectory : nil
         )
@@ -139,11 +149,13 @@ public struct UsageReader {
                     await PersistentJSONLScanCaches.flushPendingWrites()
                 }
             }
+            snapshots = dataStore.snapshots
             errors = dataStore.providerErrors
             warnings = orderedIDs
                 .compactMap { id in errors[id].map { "\(id): \($0)" } }
+        } else {
+            snapshots = dataStore.snapshots
         }
-        let snapshots = dataStore.snapshots
 
         if diagnostic {
             let report = UsageDiagnostics.make(providerIDs: enabledOrderedIDs, snapshots: snapshots, errors: errors,

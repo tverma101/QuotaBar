@@ -1,5 +1,7 @@
 (function () {
-  const CRED_PATH = "~/.kimi/credentials/kimi-code.json"
+  // Kimi Code keeps its data in ~/.kimi-code; ~/.kimi belongs to the retired Python CLI.
+  const CRED_FILE = "/credentials/kimi-code.json"
+  const DEFAULT_HOMES = ["~/.kimi-code", "~/.kimi"]
   const USAGE_URL = "https://api.kimi.com/coding/v1/usages"
   const REFRESH_URL = "https://auth.kimi.com/api/oauth/token"
   const CLIENT_ID = "17e5f671-d194-4dfb-9706-5516cb48c098"
@@ -34,6 +36,9 @@
     return label || null
   }
 
+  // The file the current login came from, so a renewed token goes back to the same CLI.
+  let credentialsPath = null
+
   function loadCredentials(ctx) {
     const credential = ctx.util.readProviderCredential && ctx.util.readProviderCredential()
     if (credential && (credential.accessToken || credential.refreshToken)) {
@@ -47,20 +52,32 @@
             : null,
       }
     }
-    if (!ctx.host.fs.exists(CRED_PATH)) {
-      ctx.host.log.warn("credentials file not found: " + CRED_PATH)
+    const configured = String(ctx.host.env.get("KIMI_CODE_HOME") || "").trim().replace(/[\\/]+$/, "")
+    const homes = configured ? [configured] : DEFAULT_HOMES
+    for (const home of homes) {
+      const path = home + CRED_FILE
+      const creds = readCredentialsFile(ctx, path)
+      if (creds) {
+        credentialsPath = path
+        return creds
+      }
+    }
+    return null
+  }
+
+  function readCredentialsFile(ctx, path) {
+    if (!ctx.host.fs.exists(path)) {
+      ctx.host.log.info("credentials file not found: " + path)
       return null
     }
-
     try {
-      const text = ctx.host.fs.readText(CRED_PATH)
-      const parsed = ctx.util.tryParseJson(text)
+      const parsed = ctx.util.tryParseJson(ctx.host.fs.readText(path))
       if (!parsed || typeof parsed !== "object") {
-        ctx.host.log.warn("credentials file is not valid json")
+        ctx.host.log.warn("credentials file is not valid json: " + path)
         return null
       }
       if (!parsed.access_token && !parsed.refresh_token) {
-        ctx.host.log.warn("credentials missing access_token and refresh_token")
+        ctx.host.log.warn("credentials missing access_token and refresh_token: " + path)
         return null
       }
       return parsed
@@ -80,7 +97,7 @@
       return
     }
     try {
-      ctx.host.fs.writeText(CRED_PATH, JSON.stringify(creds))
+      ctx.host.fs.writeText(credentialsPath, JSON.stringify(creds))
     } catch (e) {
       ctx.host.log.warn("failed to persist credentials: " + String(e))
     }

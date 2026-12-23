@@ -10,6 +10,10 @@ A fresh install starts with Claude, Codex, Grok Build, Freebuff, and any registe
 
 An update can add new provider cards to QuotaBar, but they remain off until you enable them in **Customize**. The next time you open Customize, local setup discovery includes the newly supported providers. Installing or signing in to the provider's own app never changes your QuotaBar provider selection.
 
+## When you add a provider card
+
+A [provider card](provider-cards.md) you add yourself starts on, because adding it is the choice. If you turn it off, it stays off.
+
 ## Your choices always stick
 
 Everything you set in Customize — providers on or off, metric layout, menu-bar stars — carries across updates untouched. Newly shipped optional providers are added to Customize but never turned on automatically.
@@ -22,7 +26,7 @@ The **Reset All Customization** button at the top of the Customize provider list
 
 The app persists provider choices and legacy discovery metadata:
 
-- **Enabled providers** — the providers currently on. This is the source of truth the dashboard and menu bar read.
+- **Enabled providers** — the providers currently on. Refreshes, the menu bar and notifications follow it. The dashboard, Total Spend and History also keep a turned-off provider's last-known usage while **Show Turned-Off Providers** is on (the default); that setting only changes what is shown, never what is refreshed.
 - **Known providers** — every provider this install has seen. Newly registered providers stay off until you enable them. Old pending credential-probe records from earlier builds are discarded.
 - **Local setup discovery** — opening Customize runs the providers' local-only `hasLocalCredentials()` checks. Results are held in memory for the current app session, used only for row hints, and never change enabled providers.
 

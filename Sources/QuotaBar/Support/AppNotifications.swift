@@ -133,7 +133,7 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
             return denied
         }
         let center = centerProvider()
-        let task = Task<Bool, Never> {
+        let task = Task<Bool, Never> { [weak self] in
             let settings = await center.notificationSettings()
             switch settings.authorizationStatus {
             case .authorized, .provisional, .ephemeral:
@@ -147,6 +147,8 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
                     AppLog.info(.notifications, "authorization \(granted ? "granted" : "refused")")
                     return granted
                 } catch {
+                    // A transient request failure is not an authorization decision.
+                    self?.authorizationTask = nil
                     AppLog.error(.notifications, "authorization request failed: \(error.localizedDescription)")
                     return false
                 }

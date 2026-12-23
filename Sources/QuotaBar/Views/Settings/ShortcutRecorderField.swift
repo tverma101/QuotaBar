@@ -51,6 +51,7 @@ struct ShortcutRecorderField: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(shortcutAccessibilityLabel)
 
             if !isRecording, currentShortcut != nil {
                 Button(action: clear) {
@@ -75,6 +76,14 @@ struct ShortcutRecorderField: View {
         .onDisappear {
             stopRecording()
         }
+    }
+
+    /// The chip alone reads as just the key combo (or "Type Shortcut…") once one is set, so name
+    /// the control for VoiceOver instead of leaving it as a bare keystroke.
+    private var shortcutAccessibilityLabel: String {
+        if isRecording { return "Recording shortcut. Type a shortcut for Global Shortcut" }
+        if let currentShortcut { return "Global Shortcut: \(currentShortcut.description)" }
+        return "Record Global Shortcut"
     }
 
     @ViewBuilder

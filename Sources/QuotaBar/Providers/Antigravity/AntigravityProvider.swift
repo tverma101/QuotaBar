@@ -532,6 +532,19 @@ final class AntigravityProvider: ProviderRuntime {
         throw AntigravityError.notSignedIn
     }
 
+    #if QUOTABAR_GOOGLE_PRIVATE_ACCESS
+    /// Reuse the owner-mode summary mapper for an externally selected account.
+    func quotaForOwnerAccessToken(_ token: String) async throws -> (plan: String?, lines: [MetricLine], warning: String?) {
+        switch try await fetchCloudCode(token: token) {
+        case .success(let result): return (result.plan, result.lines, result.warning)
+        case .authFailed: throw AntigravityError.authExpired
+        case .forbidden: throw AntigravityError.accessDenied
+        case .notFound: throw AntigravityError.quotaEndpointUnavailable
+        case .unavailable: throw AntigravityError.unavailable
+        }
+    }
+    #endif
+
     private enum CloudCodeProbe {
         case success(StrategyResult)
         case authFailed

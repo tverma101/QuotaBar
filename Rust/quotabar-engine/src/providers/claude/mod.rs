@@ -80,7 +80,26 @@ pub struct ClaudeProvider {
     info: ProviderInfo,
     http: Arc<dyn HttpClient>,
     caches: Mutex<HashMap<String, LiveCache>>,
+    scanners: Mutex<HashMap<ScannerKey, Arc<ClaudeLogScanner>>>,
 }
+
+/// The scanner configuration a cached `ClaudeLogScanner` was built for. A refresh whose key
+/// matches reuses the scanner — and its in-memory fold cache — instead of building a new one
+/// every accounting pass; any config change builds a fresh scanner under its own key.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct ScannerKey {
+    home: std::path::PathBuf,
+    account_uuid: Option<String>,
+    organization_uuid: Option<String>,
+    allows_unattributed_sessions: bool,
+    additional_history_directories: Vec<std::path::PathBuf>,
+    history_only: bool,
+    cache_identity_override: Option<String>,
+}
+
+/// Distinct account/card scopes stay cached side by side; beyond this many the cache is dropped
+/// wholesale (recomputable) rather than growing without bound.
+const MAX_CACHED_SCANNERS: usize = 8;
 
 impl ClaudeProvider {
     pub fn live() -> Self {
@@ -91,6 +110,7 @@ impl ClaudeProvider {
             },
             http: http::shared(),
             caches: Mutex::new(HashMap::new()),
+            scanners: Mutex::new(HashMap::new()),
         }
     }
 
@@ -102,6 +122,7 @@ impl ClaudeProvider {
             },
             http,
             caches: Mutex::new(HashMap::new()),
+            scanners: Mutex::new(HashMap::new()),
         }
     }
 
@@ -130,7 +151,7 @@ impl ClaudeProvider {
         ClaudeAuthStore::live(config)
     }
 
-    fn scanner(&self, config: &ClaudeProviderConfig) -> ClaudeLogScanner {
+    fn scanner(&self, config: &ClaudeProviderConfig) -> Arc<ClaudeLogScanner> {
         let mut log_config = ClaudeLogConfig::live();
         log_config.account_uuid = config.account_uuid.clone();
         log_config.organization_uuid = config.organization_uuid.clone();
@@ -138,7 +159,30 @@ impl ClaudeProvider {
         log_config.additional_history_directories = config.additional_history_directories.clone();
         log_config.history_only = config.history_only;
         log_config.cache_identity_override = config.card_id.clone();
-        ClaudeLogScanner::new(log_config)
+        // Account/organization casing is normalized by the scanner itself; key on the same
+        // normalized values so case variants share one scanner.
+        let key = ScannerKey {
+            home: log_config.home.clone(),
+            account_uuid: log_config.account_uuid.as_deref().map(str::to_lowercase),
+            organization_uuid: log_config
+                .organization_uuid
+                .as_deref()
+                .map(str::to_lowercase),
+            allows_unattributed_sessions: log_config.allows_unattributed_sessions,
+            additional_history_directories: log_config.additional_history_directories.clone(),
+            history_only: log_config.history_only,
+            cache_identity_override: log_config.cache_identity_override.clone(),
+        };
+        let mut scanners = self.scanners.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(scanner) = scanners.get(&key) {
+            return scanner.clone();
+        }
+        if scanners.len() >= MAX_CACHED_SCANNERS {
+            scanners.clear();
+        }
+        let scanner = Arc::new(ClaudeLogScanner::new(log_config));
+        scanners.insert(key, scanner.clone());
+        scanner
     }
 
     fn has_credentials(&self, config: &ClaudeProviderConfig) -> bool {
@@ -866,6 +910,12 @@ impl ProviderRuntime for ClaudeProvider {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
+        // Dropping the cached scanners releases their in-memory fold caches under memory
+        // pressure; the durable fold in the shared scan store is recomputable disk state.
+        self.scanners
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
     }
 }
 
@@ -958,6 +1008,33 @@ mod tests {
         assert_eq!(info.id, "claude-work");
         assert_eq!(info.display_name, "Claude Work");
         assert_eq!(config.card_id.as_deref(), Some("claude-work"));
+    }
+
+    #[test]
+    fn scanner_is_reused_per_config_scope_and_released_on_unload() {
+        use crate::providers::ProviderRuntime as _;
+
+        let provider = ClaudeProvider::new(http::mock::MockClient::new(Vec::new()));
+        let config = ClaudeProviderConfig::from_value(Some(&json!({
+            "cardID": "claude-work",
+            "accountUUID": "Acct-1",
+            "organizationUUID": "Org-1"
+        })));
+        let first = provider.scanner(&config);
+        // Same scope (even differing only in UUID casing) reuses the scanner and its fold cache.
+        let mut cased = config.clone();
+        cased.account_uuid = Some("acct-1".into());
+        cased.organization_uuid = Some("org-1".into());
+        assert!(Arc::ptr_eq(&first, &provider.scanner(&cased)));
+
+        // A different account scope gets its own scanner.
+        let mut other = config.clone();
+        other.account_uuid = Some("acct-2".into());
+        assert!(!Arc::ptr_eq(&first, &provider.scanner(&other)));
+
+        // Memory pressure releases the cached scanners.
+        provider.unload_caches();
+        assert!(!Arc::ptr_eq(&first, &provider.scanner(&config)));
     }
 
     #[test]

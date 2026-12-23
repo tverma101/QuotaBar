@@ -35,7 +35,9 @@ final class ScanWorkerCommandOptionsTests: XCTestCase {
     func testDelegatedFoldLeavesParentAsTheSnapshotWriter() async throws {
         // The delegated worker must not open a second snapshot transaction: the parent reserved
         // the refresh order and is the only writer allowed to publish the fold's result.
-        let defaults = TestUserDefaults()
+        let suiteName = "quotabar-scan-worker-test-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
         let cache = ProviderSnapshotCache(userDefaults: defaults)
         let order = try XCTUnwrap(cache.beginRefreshOrder(providerID: "opencode"))
 
@@ -70,7 +72,7 @@ final class ScanWorkerCommandOptionsTests: XCTestCase {
         let response = await ScanWorkerCommand.collectUnpublishedSnapshots(
             options: options,
             providers: [antigravity, slowProvider, deferredProvider],
-            batchDeadline: .now + .seconds(2),
+            batchDeadline: .now + .milliseconds(300),
             defaultIdentityKey: { _ in nil }
         )
 

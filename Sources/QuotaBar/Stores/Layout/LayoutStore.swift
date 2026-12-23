@@ -124,6 +124,22 @@ final class LayoutStore {
         didSet { persistence.saveShowsMenuBarUsage(showsMenuBarUsage) }
     }
 
+    /// Whether turned-off providers keep their dashboard cards (with last-known data), their slice of
+    /// Total Spend, and their Usage History. They are still never refreshed — this only governs what
+    /// is shown. Persisted; defaults to on so disabling a provider doesn't erase the usage it recorded.
+    var showsDisabledProviderUsage: Bool {
+        didSet {
+            guard showsDisabledProviderUsage != oldValue else { return }
+            persistence.saveShowsDisabledProviderUsage(showsDisabledProviderUsage)
+            invalidateDerivedCaches()
+            onShowsDisabledProviderUsageChange?()
+        }
+    }
+
+    /// Called after `showsDisabledProviderUsage` changes. `WidgetDataStore` caches derived spend
+    /// totals that depend on it; `AppContainer` wires this seam to rebuild them.
+    @ObservationIgnored var onShowsDisabledProviderUsageChange: (@MainActor () -> Void)?
+
     var effectiveHiddenMenuBarProviderIDs: Set<String> {
         guard showsMenuBarUsage else { return Set(registry.providers.map(\.id)) }
         guard suppressCodexMenuBar else { return hiddenMenuBarProviderIDs }
@@ -319,6 +335,7 @@ final class LayoutStore {
         hiddenMenuBarProviderIDs = persistence.loadHiddenMenuBarProviderIDs()
         suppressCodexMenuBar = persistence.loadSuppressCodexMenuBar()
         showsMenuBarUsage = persistence.loadShowsMenuBarUsage()
+        showsDisabledProviderUsage = persistence.loadShowsDisabledProviderUsage()
         expandedMetricIDs = initial.expandedMetricIDs
         expandedProviderIDs = initial.expandedProviderIDs
         defaultExpandedOnEnableIDs = initial.defaultExpandedOnEnableIDs
@@ -380,6 +397,9 @@ final class LayoutStore {
         }
         if let seededDefaultPins = initial.seededDefaultPinsToPersist {
             persistence.saveSeededDefaultPins(seededDefaultPins)
+        }
+        if let seededExpandOnEnable = initial.seededExpandOnEnableToPersist {
+            persistence.saveSeededExpandOnEnable(seededExpandOnEnable)
         }
         syncPlacedOrder(persistChanges: initial.shouldPersistPlaced)
     }
@@ -707,6 +727,7 @@ final class LayoutStore {
         persistence.saveHiddenMenuBarProviderIDs(hiddenMenuBarProviderIDs)
         setSuppressCodexMenuBar(false)
         showsMenuBarUsage = true
+        showsDisabledProviderUsage = true
         expandedMetricIDs = Set(defaultExpandedMetricIDs.filter { registry.descriptor(id: $0) != nil })
         defaultExpandedOnEnableIDs = []
         // Hand-enabled metrics are part of what "reset to default" means. Leaving them behind makes a

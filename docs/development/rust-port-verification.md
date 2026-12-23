@@ -7,7 +7,10 @@ with a failure if any check fails.
 
 CI runs the public suite once, then uses `verify_rust_port.sh --after-public-suite` to reuse
 those public artifacts for the transport checks. Both Rust configurations reuse their own Cargo
-build directories between engine tests and archive builds.
+build directories between engine tests and archive builds. With `QUOTABAR_VERIFY_PARALLEL=1`
+(used by macOS CI), the public engine tests stream their output alongside the private ladder, and
+each concurrent Cargo build is capped at two jobs for the 3-core / 7 GB hosted runner. Every stage
+still finishes and contributes to the final pass/fail count.
 
 Both release entry points must reject the private Google flag. The script checks the private
 archive for Google quota URLs as a positive control, then checks that the public archive

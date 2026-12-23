@@ -8,7 +8,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use quotabar_core::plugin_engine::manifest::LoadedPlugin;
 use crossterm::cursor::{Hide, Show};
-use crossterm::event::{self, Event, KeyCode, KeyEventKind};
+use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
@@ -187,6 +187,14 @@ pub fn run_provider_picker(
                 Event::Key(key) if key.kind == KeyEventKind::Press => match key.code {
                     KeyCode::Char('q') | KeyCode::Char('Q') | KeyCode::Esc => {
                         anyhow::bail!("Provider selection cancelled (q). Use --no-picker to skip this screen.");
+                    }
+                    // Raw mode suppresses SIGINT, so Ctrl+C must be handled as a key.
+                    KeyCode::Char('c') | KeyCode::Char('C')
+                        if key.modifiers.contains(KeyModifiers::CONTROL) =>
+                    {
+                        anyhow::bail!(
+                            "Provider selection cancelled (Ctrl+C). Use --no-picker to skip this screen."
+                        );
                     }
                     KeyCode::Up => {
                         cursor = cursor.saturating_sub(1);

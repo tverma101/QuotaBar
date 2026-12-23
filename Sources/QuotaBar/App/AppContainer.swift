@@ -1,3 +1,4 @@
+import AppKit
 import Darwin
 import Dispatch
 import Foundation
@@ -88,15 +89,19 @@ final class AppContainer {
         openCodeGoAccountInventory: OpenCodeGoAccountInventory? = nil,
         onOpenCodeGoKeysChanged: @escaping @MainActor () -> Void = {},
         onOpenCodeEnablementRequiresCatalogReload: @escaping @MainActor () -> Void = {},
-        onClaudeEnablementRequiresCatalogReload: @escaping @MainActor () -> Void = {}
+        onClaudeEnablementRequiresCatalogReload: @escaping @MainActor () -> Void = {},
+        isHeadless: Bool = false
     ) {
         // Capture the user's login-shell environment off-main so provider keys exported in a shell
         // profile (e.g. OPENROUTER_API_KEY) resolve in a Finder/Dock-launched build, not only when
         // run from a terminal. Warmed here so the first refresh finds the cache ready.
-        LoginShellEnvironment.shared.prewarm()
+        // A headless panel only shows saved usage: it starts no refresh, reset claim, seeding,
+        // telemetry, or local server.
+        if !isHeadless { LoginShellEnvironment.shared.prewarm() }
         // Once the capture lands, persist its identity-relevant facts so the NEXT launch has them
         // even if that launch's own capture is slow (see `ShellEnvironmentSnapshot`).
-        self.shellEnvironmentSnapshotTask = ShellEnvironmentSnapshotStore(defaults: .standard).startRefreshTask()
+        self.shellEnvironmentSnapshotTask = isHeadless
+            ? Task {} : ShellEnvironmentSnapshotStore(defaults: .standard).startRefreshTask()
         // The launch account pass: which account is signed in at each family's default home. Feeds
         // the snapshot cache's account stamp and reconciles the account registry.
         let codexAccounts = CodexAccountRegistrationStore(
@@ -131,6 +136,11 @@ final class AppContainer {
             onOpenCodeGoKeysChanged: onOpenCodeGoKeysChanged,
             isProviderEnabled: { [enablement] in enablement.isEnabled($0) }
         )
+        let providerCards = providers.compactMap { $0 as? ProviderCardRuntime }
+        // Adding a card is the user's choice to use it, so it starts on until they turn it off.
+        for card in providerCards where !enablement.userChoiceProviderIDs.contains(card.provider.id) {
+            enablement.enableDetectedProvider(card.provider.id)
+        }
         let registry = WidgetRegistry.from(providers)
         let apiKeyProviders = providers.compactMap { $0 as? any APIKeyManaging }
         let goKeyProviders = providers.compactMap { $0 as? any GoKeyManaging }
@@ -139,11 +149,13 @@ final class AppContainer {
             registry: registry,
             defaultMetricIDs: LayoutOrdering.knownMetricIDs(
                 Self.accountScopedDefaults(DefaultLayout.metricIDs, registry: registry) + registry.descriptors
-                    .filter { $0.isSpendTile && $0.metricLabel == TotalSpendPeriod.last30.lineLabel }.map(\.id),
+                    .filter { $0.isSpendTile && $0.metricLabel == TotalSpendPeriod.last30.lineLabel }.map(\.id)
+                    + providerCards.flatMap(\.defaultMetricIDs),
                 registry: registry
             ),
             defaultPinnedMetricIDs: Self.accountScopedDefaults(DefaultLayout.pinnedMetricIDs, registry: registry),
-            defaultExpandedMetricIDs: Self.accountScopedDefaults(DefaultLayout.expandedMetricIDs, registry: registry),
+            defaultExpandedMetricIDs: Self.accountScopedDefaults(DefaultLayout.expandedMetricIDs, registry: registry)
+                + providerCards.flatMap(\.defaultOnDemandMetricIDs),
             isProviderEnabled: { [enablement] in enablement.isEnabled($0) }
         )
         var providerIdentityKeys = accountAssembly.identityKeysByCard
@@ -156,11 +168,10 @@ final class AppContainer {
         let dataStore = WidgetDataStore(
             registry: registry,
             providers: providers,
-            cache: ProviderSnapshotCache(storageFile: Bundle.main.bundleIdentifier.flatMap {
-                ProviderCacheStorage.snapshotFile(for: $0)
-            }),
             isProviderEnabled: { [enablement] in enablement.isEnabled($0) },
             orderedDescriptors: { [layout] in layout.visiblePlaced.compactMap { layout.descriptor(for: $0) } },
+            placedDescriptors: { [layout] in layout.placed.compactMap { layout.descriptor(for: $0) } },
+            showsDisabledProviderUsage: { [layout] in layout.showsDisabledProviderUsage },
             pinnedMetricIDs: { [layout] in layout.pinnedMetricIDs },
             hiddenMenuBarProviderIDs: { [layout] in layout.effectiveHiddenMenuBarProviderIDs },
             notificationSettings: { notificationSettings },
@@ -169,6 +180,9 @@ final class AppContainer {
             vmBoxHistoryDirectory: VMBoxUsageHistory.defaultDirectory
         )
         let iCloudSync = ICloudUsageSyncStore(dataStore: dataStore)
+        layout.onShowsDisabledProviderUsageChange = { [weak dataStore] in
+            dataStore?.usageVisibilityDidChange()
+        }
         let ledgerWatcher = CodexRouterLedgerWatcher()
         // Re-enabling a provider should fetch it promptly, so clear any leftover failure backoff before
         // the enablement wake refreshes. `weak` breaks the cycle (dataStore already captures enablement).
@@ -193,7 +207,7 @@ final class AppContainer {
         }
         // Fresh installs start with the owner-selected defaults; Customize setup discovery is separate.
         let onboarding = OnboardingStore()
-        self.seedTask = FirstRunSeeder.seedIfNeeded(
+        self.seedTask = isHeadless ? nil : FirstRunSeeder.seedIfNeeded(
             isFreshInstall: isFreshInstall,
             providers: providers,
             enablement: enablement,
@@ -201,7 +215,7 @@ final class AppContainer {
         )
         // Providers added by an update are registered for Customize but remain off. Runs every launch;
         // fresh installs were just baselined by FirstRunSeeder.
-        self.newProviderTask = NewProviderSeeder.reconcileIfNeeded(
+        self.newProviderTask = isHeadless ? nil : NewProviderSeeder.reconcileIfNeeded(
             providers: providers,
             enablement: enablement
         )
@@ -295,19 +309,24 @@ final class AppContainer {
         // snapshot closure reads the live layout/enablement so `app_daily_active` always reflects
         // the current configuration.
         let telemetryStore = TelemetryStore()
+        // Card names and IDs are words the user chose, so they stay on this Mac.
+        let cardIDs = Set(providerCards.map(\.provider.id))
         let telemetry = TelemetryRecorder(
-            sink: PostHogTelemetrySink(enabled: telemetryStore.enabled),
+            sink: isHeadless ? InertTelemetrySink() : PostHogTelemetrySink(enabled: telemetryStore.enabled),
             store: telemetryStore,
             snapshot: { [registry, enablement, layout] in
                 // Report the *active* configuration: a metric whose provider is turned off is hidden
                 // from the dashboard and menu bar, so exclude it here too — keeping the metric arrays
                 // consistent with `enabledProviders` (which is also enablement-filtered).
                 let providerOn: (String) -> Bool = { metricID in
-                    guard let providerID = registry.descriptor(id: metricID)?.providerID else { return false }
+                    guard let providerID = registry.descriptor(id: metricID)?.providerID,
+                          !cardIDs.contains(providerID) else { return false }
                     return enablement.isEnabled(providerID)
                 }
                 return TelemetryConfigSnapshot(
-                    enabledProviders: registry.providers.map(\.id).filter { enablement.isEnabled($0) },
+                    enabledProviders: registry.providers.map(\.id).filter {
+                        enablement.isEnabled($0) && !cardIDs.contains($0)
+                    },
                     enabledMetricIDs: layout.placed.map(\.descriptorID).filter(providerOn),
                     pinnedMetricIDs: layout.pinnedMetricIDs.filter(providerOn),
                     expandedMetricIDs: layout.expandedMetricIDs.filter(providerOn),
@@ -316,6 +335,7 @@ final class AppContainer {
             }
         )
         dataStore.onRefreshOutcome = { [weak telemetry] providerID, outcome, category, manual in
+            guard !cardIDs.contains(providerID) else { return }
             telemetry?.record(providerID: providerID, outcome: outcome, category: category, manual: manual)
         }
         self.telemetry = telemetry
@@ -331,13 +351,14 @@ final class AppContainer {
             )
         })
         self.memoryPressureSource = Self.makeMemoryPressureSource(dataStore: dataStore)
-        self.refreshTask = Self.startPeriodicRefresh(
+        self.refreshTask = isHeadless ? Task {} : Self.startPeriodicRefresh(
             dataStore: dataStore,
             telemetry: telemetry,
             transparency: self.transparency,
             ledgerWatcher: ledgerWatcher,
             isICloudSyncEnabled: { iCloudSync.enabled }
         )
+        guard !isHeadless else { return }
         self.codexAutoReset.start()
         localAPI.start()
         // Become the notification-center delegate so banners show while frontmost — a menu-bar accessory
@@ -417,6 +438,8 @@ final class AppContainer {
             dataStore.invalidateQuotaStateForCatalogReload(providerID: "opencode")
         }
         dataStore.cancelActiveProviderRefreshesForCatalogReload()
+        // A released listener keeps the port, so without this the replacement could never serve.
+        localAPI.stop()
     }
 
     /// The Settings "Reset All Settings" action: restores every user preference the container owns to
@@ -450,8 +473,8 @@ final class AppContainer {
         for key in [
             AppearanceSetting.key, TimeFormatSetting.key, DensitySetting.key, PanelStyleSetting.key, OffsetShadowColorSetting.key,
             ReduceAnimationsSetting.key, LogLevelSetting.key, TotalSpendSetting.key,
-            TotalSpendSetting.periodKey, TotalSpendSetting.metricKey,
-            AccountNamePrivacySetting.key,
+            TotalSpendSetting.periodKey, TotalSpendSetting.metricKey, GenerationSpeedFocus.key,
+            AccountNamePrivacySetting.key, CodexAccountPoolSetting.key,
         ] {
             UserDefaults.standard.removeObject(forKey: key)
         }
@@ -467,8 +490,13 @@ final class AppContainer {
     /// wakes can run between quota passes, but do not restart that deadline.
     ///
     /// Between passes the loop waits via `RefreshWakeSignal` for only the remaining time until the next
-    /// quota deadline. It also wakes early for provider enablement, ledger, and external refresh
-    /// notifications. Panel presentation never advances a deadline or starts provider work. The signal
+    /// quota deadline. It also wakes early for provider enablement, ledger, external refresh, and
+    /// system-wake notifications. Quota stamps use `SleepAwareMonotonicClock`, so time asleep counts
+    /// toward the deadline: a normal wake re-evaluates due-ness at once (a quota-only pass when due,
+    /// no pass — and no history fold — when not), instead of leaving stale meters for the remaining
+    /// uptime interval while the footer already shows 0s. Accounting stamps stay on `systemUptime`,
+    /// so wake never forces a heavy history fold by itself. Panel presentation never advances a
+    /// deadline or starts provider work. The signal
     /// subscribes BEFORE the first pass and buffers, so a change that
     /// lands during a pass (a provider toggle, registry bookkeeping, or Customize's "Reset All" reseed)
     /// is never lost. Early passes still honor the cache and per-provider failure
@@ -530,18 +558,34 @@ final class AppContainer {
     ) -> Task<Void, Never> {
         ProviderRefreshContext.withBackgroundContext {
             Task {
-            let wakeSignal = RefreshWakeSignal(names: [
-                ProviderEnablementStore.didChangeNotification,
-                CodexRouterLedgerWatcher.didChangeNotification,
-                BackgroundRefreshTrigger.didChangeNotification,
-                HistoryScanQueue.localChange,
-                MuseHistoryWatcher.didChangeNotification,
-                FreebuffHistoryTrigger.didChangeNotification,
-            ])
+            let wakeSignal = RefreshWakeSignal(
+                names: [
+                    ProviderEnablementStore.didChangeNotification,
+                    CodexRouterLedgerWatcher.didChangeNotification,
+                    BackgroundRefreshTrigger.didChangeNotification,
+                    HistoryScanQueue.localChange,
+                    LocalHistoryWatcher.museDidChange,
+                    LocalHistoryWatcher.capyDidChange,
+                    FreebuffHistoryTrigger.didChangeNotification,
+                ],
+                // Normal system wake lives on NSWorkspace's own center. It only interrupts the
+                // wait so the loop re-evaluates the sleep-aware quota deadline — it latches no
+                // full or history pass (see the drain switch below).
+                additionalObservations: [
+                    (NSWorkspace.shared.notificationCenter, NSWorkspace.didWakeNotification)
+                ]
+            )
             let scanQueue = HistoryScanQueue()
-            let museWatcher = MuseHistoryWatcher(isVisible: {
-                transparency.popoverShown || dataStore.closedPanelMuseHistoryIsVisible()
+            let museWatcher = LocalHistoryWatcher(isVisible: {
+                transparency.popoverShown || dataStore.closedPanelHistoryIsVisible(family: "muse")
             })
+            // Capy reads only the files that changed, so it can follow a running chat closely.
+            let capyWatcher = LocalHistoryWatcher(
+                notification: LocalHistoryWatcher.capyDidChange,
+                sources: { CapyLocalHistory().watchSources },
+                isVisible: { transparency.popoverShown || dataStore.closedPanelHistoryIsVisible(family: "capy") },
+                minimumInterval: .seconds(15), hiddenInterval: .seconds(5 * 60)
+            )
             let queueObserver = HistoryScanQueue.observeChanges()
             defer { DistributedNotificationCenter.default().removeObserver(queueObserver) }
             do { try scanQueue.recoverInterrupted() }
@@ -574,30 +618,33 @@ final class AppContainer {
             // Watch the router ledger and coalesce visible spend updates into an admitted narrow fold.
             ledgerWatcher.setEnabled(automaticHistoryEnabled && dataStore.hasEnabledProviderFamily("codex"))
             museWatcher.setEnabled(automaticHistoryEnabled && dataStore.hasEnabledProviderFamily("muse"))
+            capyWatcher.setEnabled(automaticHistoryEnabled && dataStore.hasEnabledProviderFamily("capy"))
             defer {
                 backgroundTrigger.stop()
                 ledgerWatcher.stop()
                 museWatcher.setEnabled(false)
+                capyWatcher.setEnabled(false)
             }
             var isFirstPass = true
             /// `.localAccounting` wakes do not reset this deadline. The ledger watcher
             /// can wake faster than its local folds finish; measuring the next wait from every fold
             /// let a buffered ledger wake keep postponing menu-bar quota refreshes indefinitely.
-            var lastQuotaRefreshUptime: TimeInterval?
+            /// Quota stamps use sleep-aware monotonic time so sleep counts toward the deadline;
+            /// accounting stamps below stay on `systemUptime` and are not made due by wake alone.
+            var lastQuotaRefreshContinuousTime: TimeInterval?
             // Pinned-only ticks cannot postpone checks for the other providers.
-            var lastAllMeterCheckUptime: TimeInterval?
+            var lastAllMeterCheckContinuousTime: TimeInterval?
             /// Detect manual meter attempts made outside this loop so their already-fresh cache
             /// does not make the next due tick postpone the real fetch by another full interval.
-            var lastObservedLiveQuotaRefreshUptime = dataStore.lastLiveQuotaRefreshUptime
-            let cachedAccountingStarts = dataStore.cachedAccountingStarts
+            var lastObservedLiveQuotaRefreshContinuousTime = dataStore.lastLiveQuotaRefreshContinuousTime
             var automaticAccounting = AutomaticAccountingSchedule(
                 defaults: .standard,
-                cachedFullStart: cachedAccountingStarts.full,
-                cachedWorkerStart: cachedAccountingStarts.worker,
+                cachedHistoryAt: dataStore.latestLocalHistoryRefreshAt,
                 now: Date(),
                 uptime: ProcessInfo.processInfo.systemUptime
             )
             var devinHistoryRefresh = DevinHistoryRefreshSchedule()
+            var localHistoryChanges = LocalHistoryChangeSchedule()
             @MainActor func ledgerUsageIsVisible() -> Bool {
                 automaticHistoryEnabled && dataStore.hasEnabledProviderFamily("codex")
                     && (transparency.popoverShown || dataStore.closedPanelLedgerWakeAffectsVisibleMetrics())
@@ -610,7 +657,7 @@ final class AppContainer {
             /// providers, re-deferred the members still busy, and chained the next full pass. Each
             /// resume instead folds only the deferred provider set, keeping its own bypass flags.
             var pendingNarrowResumes: [ProviderRefreshContext.Scope:
-                (providerIDs: Set<String>, bypassSnapshotCache: Bool, bypassFailureBackoff: Bool)] = [:]
+                (providerIDs: Set<String>, bypassSnapshotCache: Bool, bypassFailureBackoff: Bool, skipModelCatalogRefresh: Bool)] = [:]
             /// Accounting folds run in a tracked task so they cannot block the next meter deadline.
             var pendingHistoryAccountingPass = false
             /// A scheduled history deadline must perform a new fold even when its cached snapshot has
@@ -621,10 +668,8 @@ final class AppContainer {
             var accountingTaskIsAutomatic = false
             var queuedScanCompletion: (claim: HistoryScanQueue.Claim, providerIDs: Set<String>, date: Date)?
             var retryQueueWriteAfter: TimeInterval = 0
-            /// Rate limit for trigger-caused passes, and whether a pass must be dropped because the
-            /// previous one has not cleared the cooldown yet.
+            /// Holds one external request through the cooldown.
             var triggerGate = BackgroundRefreshGate()
-            var dropNextRefreshPass = false
             /// Bound the cost of recomputing notifications when several wakes coalesce.
             var lastPulseUptime: TimeInterval = -1_000_000
             defer {
@@ -632,16 +677,23 @@ final class AppContainer {
                 dataStore.cancelProviderRefreshes(scopes: [.localAccounting, .panelAccounting])
             }
             while !Task.isCancelled {
+                if triggerGate.takeReadyRequest(at: Date()) {
+                    pendingFullScopePass = true
+                    explicitHistoryRequested = true
+                    dataStore.invalidateLocalAccountingFreshness()
+                }
                 let quotaRefreshInterval = RefreshSetting.backgroundInterval
                 dataStore.setScheduledQuotaInterval(quotaRefreshInterval)
                 let syncEnabled = isICloudSyncEnabled()
                 let nowUptime = ProcessInfo.processInfo.systemUptime
+                let nowContinuousTime = SleepAwareMonotonicClock.now()
                 let scanMode = currentScanMode()
                 let nextModeIsAutomatic = scanMode == .automatic
                 if nextModeIsAutomatic != automaticHistoryEnabled {
                     automaticHistoryEnabled = nextModeIsAutomatic
                     ledgerWatcher.setEnabled(nextModeIsAutomatic && dataStore.hasEnabledProviderFamily("codex"))
                     museWatcher.setEnabled(nextModeIsAutomatic && dataStore.hasEnabledProviderFamily("muse"))
+                    capyWatcher.setEnabled(nextModeIsAutomatic && dataStore.hasEnabledProviderFamily("capy"))
                     if !nextModeIsAutomatic {
                         if accountingTaskIsAutomatic { accountingTask?.cancel() }
                         automaticAccounting.dropLedger()
@@ -701,9 +753,11 @@ final class AppContainer {
                         }
                     }
                 }
-                let quotaRefreshDue = lastQuotaRefreshUptime.map {
-                    nowUptime - $0 >= quotaRefreshInterval
-                } ?? true
+                let quotaRefreshDue = Self.quotaRefreshIsDue(
+                    lastQuotaRefreshContinuousTime: lastQuotaRefreshContinuousTime,
+                    nowContinuousTime: nowContinuousTime,
+                    interval: quotaRefreshInterval
+                )
                 if automaticHistoryEnabled, accountingTask == nil,
                    automaticAccounting.maintenanceWait(at: nowUptime, iCloudSyncEnabled: syncEnabled) == 0 {
                     pendingHistoryAccountingPass = true
@@ -716,10 +770,32 @@ final class AppContainer {
                        now: Date(), uptime: nowUptime
                    ) {
                     var group = pendingNarrowResumes[.panelAccounting]
-                        ?? (providerIDs: [], bypassSnapshotCache: false, bypassFailureBackoff: false)
+                        ?? (providerIDs: [], bypassSnapshotCache: false, bypassFailureBackoff: false, skipModelCatalogRefresh: true)
                     group.providerIDs.insert("devin")
                     group.bypassSnapshotCache = true
                     pendingNarrowResumes[.panelAccounting] = group
+                }
+                if quotaRefreshDue, automaticHistoryEnabled, accountingTask == nil, !pendingHistoryAccountingPass {
+                    let onBatteryOrLowPower = ProcessInfo.processInfo.isLowPowerModeEnabled || PowerSourceInfo.isOnBattery
+                    let changedIDs = localHistoryChanges.requestChangedProviderIDs(
+                        enabledProviderIDs: dataStore.enabledHistoryScanProviderIDs,
+                        historyRefreshedAt: { dataStore.localHistoryRefreshAt(for: $0) },
+                        isVisible: transparency.popoverShown,
+                        onBatteryOrLowPower: onBatteryOrLowPower,
+                        now: Date(),
+                        uptime: nowUptime
+                    )
+                    if !changedIDs.isEmpty {
+                        var group = pendingNarrowResumes[.panelAccounting]
+                            ?? (providerIDs: [], bypassSnapshotCache: false, bypassFailureBackoff: false, skipModelCatalogRefresh: true)
+                        group.providerIDs.formUnion(changedIDs)
+                        group.bypassSnapshotCache = true
+                        // New models show up in these folds first. Only the four-hour sweep used to
+                        // revalidate catalogues, so a model released in between stayed unpriced.
+                        // The engine limits this to one refresh an hour, or a few sooner for a model it can't price.
+                        group.skipModelCatalogRefresh = false
+                        pendingNarrowResumes[.panelAccounting] = group
+                    }
                 }
                 let ledgerDue = automaticHistoryEnabled && accountingTask == nil
                     && automaticAccounting.ledgerWait(at: nowUptime, iCloudSyncEnabled: syncEnabled) == 0
@@ -738,32 +814,12 @@ final class AppContainer {
                     localAccountingPassPending: pendingLocalAccountingPass,
                     narrowResumesPending: !pendingNarrowResumes.isEmpty
                 )
-                if dropNextRefreshPass && !hasPriorityPass {
-                    // A trigger arrived inside the gate's cooldown. The trigger's own debounce
-                    // already collapsed the burst; this drops the one redundant pass that would
-                    // otherwise be released the moment the prior pass ends. Notifications, telemetry,
-                    // and the timer cadence below still run. A latched ledger wake is preserved:
-                    // the cooldown drop is about the trigger's redundant full pass, and dropping
-                    // Today's freshness with it would stall local accounting until the next wake.
-                    dropNextRefreshPass = false
-                    AppLog.info(.refresh, "background refresh pass skipped (inside trigger cooldown)")
-                } else if !quotaRefreshDue && !pendingFullScopePass
-                    && !pendingHistoryAccountingPass && !pendingLocalAccountingPass
-                    && pendingNarrowResumes.isEmpty {
+                if !hasPriorityPass {
                     // A timeout/notification race can leave a stale wake token in the shared stream
                     // after its cause has already been drained. With no deadline or latched work,
                     // consume the token without starting an early/default menu-bar pass.
                     AppLog.debug(.refresh, "ignoring wake with no pending refresh work")
                 } else {
-                    if dropNextRefreshPass {
-                        // Discard the redundant full trigger, but never let it suppress a quota
-                        // deadline or a panel-open refresh that is independently due.
-                        dropNextRefreshPass = false
-                        AppLog.info(
-                            .refresh,
-                            "background trigger pass skipped; servicing due quota or accounting refresh"
-                        )
-                    }
                     // The first accounting pass can cold-load local indexes. Serialize those folds so
                     // large Codex and OpenCode corpora do not stack their parse arrays in memory. A
                     // closed-panel launch starts with quota-only menu-bar work instead; those independent
@@ -777,8 +833,8 @@ final class AppContainer {
                     let runAllMeters = Self.runsAllMeterRefresh(
                         fullScopePassPending: pendingFullScopePass,
                         quotaRefreshDue: quotaRefreshDue,
-                        lastAllMeterCheckUptime: lastAllMeterCheckUptime,
-                        nowUptime: nowUptime
+                        lastAllMeterCheckUptime: lastAllMeterCheckContinuousTime,
+                        nowUptime: nowContinuousTime
                     )
                     let hasNarrowMeterResume = pendingNarrowResumes[.menuBar] != nil
                         || pendingNarrowResumes[.panelMeters] != nil
@@ -827,20 +883,23 @@ final class AppContainer {
                         // early pass at 49s must not move the 60s tick to 109s. A due pass still
                         // advances when every provider is disabled, backed off, or otherwise skipped,
                         // preventing an immediate no-work loop.
-                        if let liveRefreshUptime = dataStore.lastLiveQuotaRefreshUptime,
-                           liveRefreshUptime != lastObservedLiveQuotaRefreshUptime {
-                            lastObservedLiveQuotaRefreshUptime = liveRefreshUptime
-                            lastQuotaRefreshUptime = liveRefreshUptime
+                        if let liveRefreshContinuousTime = dataStore.lastLiveQuotaRefreshContinuousTime,
+                           liveRefreshContinuousTime != lastObservedLiveQuotaRefreshContinuousTime {
+                            lastObservedLiveQuotaRefreshContinuousTime = liveRefreshContinuousTime
+                            lastQuotaRefreshContinuousTime = liveRefreshContinuousTime
                         } else if quotaRefreshDue {
-                            lastQuotaRefreshUptime = ProcessInfo.processInfo.systemUptime
+                            lastQuotaRefreshContinuousTime = SleepAwareMonotonicClock.now()
                             dataStore.markQuotaRefreshCheckCompleted()
                         }
                         if runAllMeters {
-                            lastAllMeterCheckUptime = nowUptime
+                            lastAllMeterCheckContinuousTime = nowContinuousTime
                             pendingFullScopePass = false
                             if requestsHistoryFold {
                                 pendingHistoryAccountingPass = true
                             }
+                        }
+                        if dataStore.hasEnabledProviderFamily("cursor") {
+                            localHistoryChanges.observeCursorSnapshot(dataStore.snapshots["cursor"])
                         }
                     }
 
@@ -879,12 +938,13 @@ final class AppContainer {
                             bypassSnapshotCache = bypassSnapshotCache || covered.bypassSnapshotCache
                             bypassFailureBackoff = bypassFailureBackoff || covered.bypassFailureBackoff
                         }
-                        let narrowResumes: [(scope: ProviderRefreshContext.Scope, providerIDs: Set<String>, bypassSnapshotCache: Bool, bypassFailureBackoff: Bool)] =
+                        let narrowResumes: [(scope: ProviderRefreshContext.Scope, providerIDs: Set<String>, bypassSnapshotCache: Bool, bypassFailureBackoff: Bool, skipModelCatalogRefresh: Bool)] =
                             [ProviderRefreshContext.Scope.localAccounting, .panelAccounting].compactMap { scope in
                                 pendingNarrowResumes.removeValue(forKey: scope).map {
-                                    (scope, $0.providerIDs, $0.bypassSnapshotCache, $0.bypassFailureBackoff)
+                                    (scope, $0.providerIDs, $0.bypassSnapshotCache, $0.bypassFailureBackoff, $0.skipModelCatalogRefresh)
                                 }
                             }
+                        let narrowUsesInteractiveBudget = transparency.popoverShown
                         // Scheduled accounting is background bookkeeping: pace the engine batch members
                         // (the paced flag caps each at a fraction of a core) and cap concurrency so the
                         // periodic history sweep cannot stack one 100%-core fold per provider.
@@ -917,17 +977,20 @@ final class AppContainer {
                                 await ProviderRefreshContext.$scope.withValue(resume.scope) {
                                     await ProviderRefreshContext.$skipModelCatalogRefresh.withValue(
                                         resume.scope == .localAccounting
-                                            || resume.providerIDs.isSubset(of: ["muse", "devin"])
+                                            || resume.skipModelCatalogRefresh
+                                            || resume.providerIDs.isSubset(of: ["muse", "devin", "freebuff"])
                                     ) {
-                                        await ProviderRefreshContext.$accountingCPUThrottleEnabled.withValue(true) {
-                                            await dataStore.refreshAll(
-                                                bypassSnapshotCache: resume.bypassSnapshotCache,
-                                                bypassFailureBackoff: resume.bypassFailureBackoff,
-                                                maxConcurrentProviders: resume.scope == .panelAccounting
-                                                    ? (serializeAccountingProviders ? 1 : 2)
-                                                    : (overSoftMemoryLimit ? 1 : nil),
-                                                onlyProviderIDs: resume.providerIDs
-                                            )
+                                        await ProviderRefreshContext.$accountingCPUInteractiveBudgetEnabled.withValue(narrowUsesInteractiveBudget) {
+                                            await ProviderRefreshContext.$accountingCPUThrottleEnabled.withValue(true) {
+                                                await dataStore.refreshAll(
+                                                    bypassSnapshotCache: resume.bypassSnapshotCache,
+                                                    bypassFailureBackoff: resume.bypassFailureBackoff,
+                                                    maxConcurrentProviders: resume.scope == .panelAccounting
+                                                        ? (serializeAccountingProviders ? 1 : 2)
+                                                        : (overSoftMemoryLimit ? 1 : nil),
+                                                    onlyProviderIDs: resume.providerIDs
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -961,8 +1024,14 @@ final class AppContainer {
                     telemetry.tick()
                 }
                 let waitNow = ProcessInfo.processInfo.systemUptime
-                let quotaElapsed = lastQuotaRefreshUptime.map { waitNow - $0 } ?? 0
-                let quotaWaitRemaining = max(0, quotaRefreshInterval - quotaElapsed)
+                // Quota remaining uses the same sleep-aware stamps as due-ness above; the accounting
+                // waits below keep `waitNow` (uptime), so the `min` only ever shortens this wait to
+                // an accounting deadline — wake alone never makes accounting due sooner.
+                let quotaWaitRemaining = Self.quotaWaitRemaining(
+                    lastQuotaRefreshContinuousTime: lastQuotaRefreshContinuousTime,
+                    nowContinuousTime: SleepAwareMonotonicClock.now(),
+                    interval: quotaRefreshInterval
+                )
                 let hasRunnableAccounting = accountingTask == nil
                     && (pendingHistoryAccountingPass
                         || pendingNarrowResumes[.localAccounting] != nil
@@ -978,7 +1047,7 @@ final class AppContainer {
                     automaticAccounting.ledgerWait(at: waitNow, iCloudSyncEnabled: syncEnabled) ?? .infinity
                 )
                 let wakeTimeout = hasRunnableAccounting || hasRunnableMeters
-                    ? 0 : deadlineWait
+                    ? 0 : min(deadlineWait, triggerGate.pendingDelay(at: Date()) ?? .infinity)
                 _ = await wakeSignal.waitForWake(timeout: wakeTimeout)
                 // Ledger changes queue one demand. The admitted fold bypasses its own history cache
                 // without invalidating the meter cache for every unrelated provider on every write.
@@ -990,30 +1059,38 @@ final class AppContainer {
                                 now: Date(), uptime: ProcessInfo.processInfo.systemUptime
                             )
                         }
-                    case MuseHistoryWatcher.didChangeNotification, FreebuffHistoryTrigger.didChangeNotification:
-                        let providerID = name == MuseHistoryWatcher.didChangeNotification ? "muse" : "freebuff"
+                    case LocalHistoryWatcher.museDidChange, LocalHistoryWatcher.capyDidChange,
+                         FreebuffHistoryTrigger.didChangeNotification:
+                        let providerID = switch name {
+                        case LocalHistoryWatcher.museDidChange: "muse"
+                        case LocalHistoryWatcher.capyDidChange: "capy"
+                        default: "freebuff"
+                        }
                         guard automaticHistoryEnabled, dataStore.hasEnabledProviderFamily(providerID) else { continue }
                         var group = pendingNarrowResumes[.panelAccounting]
-                            ?? (providerIDs: [], bypassSnapshotCache: false, bypassFailureBackoff: false)
+                            ?? (providerIDs: [], bypassSnapshotCache: false, bypassFailureBackoff: false, skipModelCatalogRefresh: true)
                         group.providerIDs.insert(providerID)
                         group.bypassSnapshotCache = true
+                        // Prices a model Capy just released. The engine limits how often this runs.
+                        if providerID == "capy" { group.skipModelCatalogRefresh = false }
                         pendingNarrowResumes[.panelAccounting] = group
+                    case NSWorkspace.didWakeNotification:
+                        // Normal wake: latch nothing. The next loop iteration re-evaluates the
+                        // sleep-aware quota deadline — due → quiet quota-only meter pass, not due
+                        // (short sleep) → no work. No full scope or history fold is forced, and a
+                        // wake buffered during active work coalesces into that same re-evaluation.
+                        AppLog.debug(.refresh, "system wake received; re-evaluating quota deadline")
                     case ProviderEnablementStore.didChangeNotification:
                         // A meter pass covers the changed provider list immediately.
                         // Only keep the CodexRouter vnode sources armed while a Codex card is enabled.
                         let codexEnabled = dataStore.hasEnabledProviderFamily("codex")
                         ledgerWatcher.setEnabled(automaticHistoryEnabled && codexEnabled)
                         museWatcher.setEnabled(automaticHistoryEnabled && dataStore.hasEnabledProviderFamily("muse"))
+                        capyWatcher.setEnabled(automaticHistoryEnabled && dataStore.hasEnabledProviderFamily("capy"))
                         if !codexEnabled { automaticAccounting.dropLedger() }
                         pendingFullScopePass = true
                     case BackgroundRefreshTrigger.didChangeNotification:
-                        if triggerGate.shouldAccept(at: Date()) {
-                            pendingFullScopePass = true
-                            explicitHistoryRequested = true
-                            dataStore.invalidateLocalAccountingFreshness()
-                        } else {
-                            dropNextRefreshPass = true
-                        }
+                        triggerGate.enqueue()
                     default:
                         break
                     }
@@ -1037,10 +1114,11 @@ final class AppContainer {
                         // scope's scheduled pass here re-folded every enabled provider for one
                         // deferred member — the dominant source of redundant accounting batches.
                         var group = pendingNarrowResumes[request.scope]
-                            ?? (providerIDs: [], bypassSnapshotCache: false, bypassFailureBackoff: false)
+                            ?? (providerIDs: [], bypassSnapshotCache: false, bypassFailureBackoff: false, skipModelCatalogRefresh: false)
                         group.providerIDs.insert(request.providerID)
                         group.bypassSnapshotCache = group.bypassSnapshotCache || request.bypassSnapshotCache
                         group.bypassFailureBackoff = group.bypassFailureBackoff || request.bypassFailureBackoff
+                        group.skipModelCatalogRefresh = false
                         pendingNarrowResumes[request.scope] = group
                     }
                     AppLog.info(
@@ -1065,7 +1143,8 @@ final class AppContainer {
 
     /// The first quota tick and subsequent background meter deadlines cover every enabled
     /// provider. In between, ticks cover the menu bar. Opening the panel stays snapshot-only and
-    /// never widens a routine tick.
+    /// never widens a routine tick. The tick stamps are sleep-aware monotonic seconds, so the
+    /// five-minute all-provider widening also counts time asleep instead of lagging after wake.
     nonisolated static func runsAllMeterRefresh(
         fullScopePassPending: Bool,
         quotaRefreshDue: Bool,
@@ -1078,6 +1157,31 @@ final class AppContainer {
             nowUptime - $0 >= RefreshSetting.backgroundAllMeterInterval
         } ?? true
         return backgroundAllMetersDue
+    }
+
+    /// Quota due-ness on sleep-aware monotonic time (`SleepAwareMonotonicClock`): time asleep
+    /// counts toward the deadline, so a wake after a long sleep is immediately due at either the
+    /// AC (60s) or battery/low-power (120s) interval, while a short sleep is not due early.
+    /// `systemUptime` would exclude sleep here while the footer (wall clock) already showed 0s.
+    nonisolated static func quotaRefreshIsDue(
+        lastQuotaRefreshContinuousTime: TimeInterval?,
+        nowContinuousTime: TimeInterval,
+        interval: TimeInterval
+    ) -> Bool {
+        lastQuotaRefreshContinuousTime.map {
+            nowContinuousTime - $0 >= interval
+        } ?? true
+    }
+
+    /// Remaining wait to the same deadline, on the same clock as `quotaRefreshIsDue` — never a
+    /// separate timebase, so the wait and the due check cannot disagree after wake.
+    nonisolated static func quotaWaitRemaining(
+        lastQuotaRefreshContinuousTime: TimeInterval?,
+        nowContinuousTime: TimeInterval,
+        interval: TimeInterval
+    ) -> TimeInterval {
+        guard let lastQuotaRefreshContinuousTime else { return 0 }
+        return max(0, interval - (nowContinuousTime - lastQuotaRefreshContinuousTime))
     }
 
     nonisolated static func hasPriorityRefreshPass(

@@ -4,17 +4,19 @@
 use crate::claude_usage_scanner::parse_iso_timestamp;
 use crate::log_usage_types::{
     DailyUsageRow, LogScanStatus, ModelDayUsage, TokenBreakdown, cap_log_files_by_mtime,
-    expand_tilde, host_query_response, local_day_key_from_offset, since_local_midnight,
-    warn_unreadable_usage_file, usage_scan_file_token, usage_scan_result_key, ScanResultCache, UsageFileCache, USAGE_FILE_CACHE_MAX_FILES,
+    expand_tilde, host_query_response, local_day_key_from_offset, since_from_compact,
+    warn_unreadable_usage_file, usage_scan_file_token,
+    usage_scan_result_key, ScanResultCache, UsageFileCache, USAGE_FILE_CACHE_MAX_FILES,
 };
 use crate::model_pricing::{ModelPricing, default_pricing};
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Utc};
+use quotabar_engine::scan::Revision;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::SystemTime;
 
 /// Cap before i32 conversion. Swift uses 1e12; DailyUsageRow tokens are i32.
@@ -24,6 +26,18 @@ const COST_TICKS_PER_USD: f64 = 10_000_000_000.0;
 
 static FILE_CACHE: Mutex<Option<UsageFileCache<Entry>>> = Mutex::new(None);
 static SCAN_RESULT_CACHE: Mutex<Option<ScanResultCache>> = Mutex::new(None);
+
+/// Coordinator decisions keyed by summary revision, mirroring the engine Grok
+/// scanner (`providers/grok/logs.rs`). A repeat scan stats each summary and
+/// reuses the decision while the revision is unchanged, instead of re-reading
+/// and re-parsing every summary before the scan-result cache is consulted.
+static SUMMARY_CACHE: Mutex<Option<HashMap<PathBuf, (Revision, bool)>>> = Mutex::new(None);
+const SUMMARY_CACHE_CAP: usize = 4096;
+
+#[cfg(test)]
+thread_local! {
+    static SUMMARY_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 #[derive(Clone)]
 struct Entry {
@@ -45,7 +59,7 @@ pub fn query_daily_since(
     home_path: Option<&str>,
 ) -> (LogScanStatus, Vec<DailyUsageRow>) {
     let since = parse_since(since_compact);
-    let rows = scan(days_back_from_since(since), home_path, default_pricing()).unwrap_or_default();
+    let rows = scan_since(since, home_path, default_pricing()).unwrap_or_default();
     if rows.is_empty() {
         (LogScanStatus::NoData, vec![])
     } else {
@@ -61,33 +75,27 @@ pub fn query_daily_host_json(opts_json: &str) -> String {
     host_query_response(status, daily)
 }
 
+/// The queried `YYYYMMDD` is a local calendar date (plugins format it from
+/// their local today), so its cutoff is that date's local midnight. Missing
+/// or impossible dates fall back to a bounded 30-day-back local window.
 fn parse_since(since: &str) -> DateTime<Utc> {
-    let digits: String = since.chars().filter(|c| c.is_ascii_digit()).collect();
-    if digits.len() >= 8 {
-        if let (Ok(y), Ok(m), Ok(d)) = (
-            digits[0..4].parse::<i32>(),
-            digits[4..6].parse::<u32>(),
-            digits[6..8].parse::<u32>(),
-        ) {
-            if let Some(date) = NaiveDate::from_ymd_opt(y, m, d) {
-                return date.and_hms_opt(0, 0, 0).expect("midnight").and_utc();
-            }
-        }
-    }
-    since_local_midnight(30)
+    since_from_compact(since, 30)
 }
 
-fn days_back_from_since(since: DateTime<Utc>) -> i32 {
-    let now = Utc::now();
-    ((now.date_naive() - since.date_naive()).num_days().max(0) + 1) as i32
-}
-
+#[cfg(test)]
 fn scan(
     days_back: i32,
     home_path: Option<&str>,
     pricing: &ModelPricing,
 ) -> Option<Vec<DailyUsageRow>> {
-    let since = since_local_midnight(days_back);
+    scan_since(crate::log_usage_types::since_local_midnight(days_back), home_path, pricing)
+}
+
+fn scan_since(
+    since: DateTime<Utc>,
+    home_path: Option<&str>,
+    pricing: &ModelPricing,
+) -> Option<Vec<DailyUsageRow>> {
     let files = session_files(&grok_home(home_path), since);
     if files.is_empty() {
         return None;
@@ -174,15 +182,69 @@ fn collect_updates(dir: &Path, out: &mut Vec<DiscoveredFile>) {
 
 fn is_coordinator_session(updates: &Path) -> bool {
     let summary = updates.with_file_name("summary.json");
-    let body = match fs::read_to_string(&summary) {
-        Ok(body) => body,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return true,
+    let revision = match Revision::read(&summary) {
+        Ok(revision) => revision,
+        // Legacy layout has no summary to exclude this session. Evict any stale
+        // decision so a summary added later is always read before it can exclude.
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            evict_summary(&summary);
+            return true;
+        }
         Err(_) => {
             warn_unreadable_usage_file(&summary);
+            evict_summary(&summary);
             return false;
         }
     };
-    if let Ok(Value::Object(summary_fields)) = serde_json::from_str::<Value>(&body) {
+    {
+        let cache = summary_cache_guard();
+        if let Some(include) = cache
+            .as_ref()
+            .and_then(|cache| cache.get(&summary))
+            .filter(|(cached_revision, _)| *cached_revision == revision)
+            .map(|(_, include)| *include)
+        {
+            return include;
+        }
+    }
+    #[cfg(test)]
+    SUMMARY_PARSES.with(|count| count.set(count.get() + 1));
+    let include = match fs::read_to_string(&summary) {
+        Ok(body) => parse_summary_body(&summary, &body),
+        // Raced with a removal after the stat above: legacy layout again.
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return true,
+        // Read errors are never cached, so the next scan retries instead of
+        // reusing a stale inclusion for a summary it can no longer read.
+        Err(_) => {
+            warn_unreadable_usage_file(&summary);
+            evict_summary(&summary);
+            return false;
+        }
+    };
+    let mut guard = summary_cache_guard();
+    let cache = guard.get_or_insert_with(HashMap::new);
+    if cache.len() >= SUMMARY_CACHE_CAP {
+        cache.clear();
+    }
+    cache.insert(summary, (revision, include));
+    include
+}
+
+fn summary_cache_guard() -> MutexGuard<'static, Option<HashMap<PathBuf, (Revision, bool)>>> {
+    SUMMARY_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn evict_summary(summary: &Path) {
+    let mut guard = summary_cache_guard();
+    if let Some(cache) = guard.as_mut() {
+        cache.remove(summary);
+    }
+}
+
+fn parse_summary_body(summary: &Path, body: &str) -> bool {
+    if let Ok(Value::Object(summary_fields)) = serde_json::from_str::<Value>(body) {
         match summary_fields.get("session_kind") {
             None => return true,
             Some(Value::String(kind)) => {
@@ -548,6 +610,134 @@ mod tests {
         assert_eq!(
             rows[0].total_tokens, 200,
             "coordinator and legacy only"
+        );
+    }
+
+    #[test]
+    fn coordinator_decision_reuses_unchanged_summary_and_revalidates_changes() {
+        fn parses() -> usize {
+            SUMMARY_PARSES.with(|count| count.get())
+        }
+        SUMMARY_PARSES.with(|count| count.set(0));
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let session = tmp.path().join("sessions").join("coord");
+        fs::create_dir_all(&session).unwrap();
+        let updates = session.join("updates.jsonl");
+        fs::write(&updates, "").unwrap();
+        let summary = session.join("summary.json");
+
+        fs::write(&summary, r#"{"session_kind":"coordinator"}"#).unwrap();
+        assert!(is_coordinator_session(&updates));
+        assert_eq!(parses(), 1);
+        assert!(is_coordinator_session(&updates));
+        assert_eq!(parses(), 1, "unchanged summary must not be re-read");
+
+        fs::write(&summary, r#"{"session_kind":"subagent"}"#).unwrap();
+        assert!(!is_coordinator_session(&updates));
+        assert_eq!(parses(), 2, "changed summary must be re-read");
+        assert!(!is_coordinator_session(&updates));
+        assert_eq!(parses(), 2);
+
+        fs::write(&summary, r#"{"session_kind":"coordinator","x":1}"#).unwrap();
+        assert!(is_coordinator_session(&updates));
+        assert_eq!(parses(), 3);
+
+        fs::write(&summary, "{invalid").unwrap();
+        assert!(!is_coordinator_session(&updates));
+        assert_eq!(parses(), 4, "malformed summary must exclude");
+        assert!(!is_coordinator_session(&updates));
+        assert_eq!(parses(), 4);
+
+        fs::remove_file(&summary).unwrap();
+        assert!(is_coordinator_session(&updates), "legacy ledger includes");
+        assert_eq!(parses(), 4, "removal must not reuse the excluded decision");
+        assert!(is_coordinator_session(&updates));
+        assert_eq!(parses(), 4);
+
+        fs::write(&summary, r#"{"session_kind":"subagent"}"#).unwrap();
+        assert!(!is_coordinator_session(&updates), "added summary must exclude");
+        assert_eq!(parses(), 5);
+
+        // A read error excludes and is not cached: every call retries the read
+        // rather than reusing the previous decision for this path.
+        fs::remove_file(&summary).unwrap();
+        fs::create_dir(&summary).unwrap();
+        assert!(!is_coordinator_session(&updates));
+        assert_eq!(parses(), 6);
+        assert!(!is_coordinator_session(&updates));
+        assert_eq!(parses(), 7);
+
+        fs::remove_dir(&summary).unwrap();
+        fs::write(&summary, r#"{"session_kind":"coordinator"}"#).unwrap();
+        assert!(is_coordinator_session(&updates));
+        assert_eq!(parses(), 8);
+        assert!(is_coordinator_session(&updates));
+        assert_eq!(parses(), 8);
+    }
+
+    #[test]
+    fn queried_local_since_opens_at_local_midnight_and_never_widens() {
+        // Whichever zone the machine is in, the queried local date opens at
+        // its own local midnight — asserted by converting back to Local.
+        let parsed = parse_since("20260730").with_timezone(&chrono::Local);
+        assert_eq!(parsed.format("%Y-%m-%d %H:%M").to_string(), "2026-07-30 00:00");
+        let today = chrono::Local::now().date_naive();
+        for invalid in ["", "20261301"] {
+            let fallback = parse_since(invalid).with_timezone(&chrono::Local);
+            assert_eq!(fallback.date_naive(), today - chrono::Duration::days(30), "{invalid}");
+            assert_eq!(fallback.format("%H:%M").to_string(), "00:00", "{invalid}");
+        }
+    }
+
+    #[test]
+    fn query_daily_since_honors_the_queried_local_date_at_its_midnight() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let session = tmp.path().join("sessions").join("coord");
+        fs::create_dir_all(&session).unwrap();
+        let today = chrono::Local::now().date_naive();
+        let window_open = today - chrono::Duration::days(29);
+        let day_before = window_open - chrono::Duration::days(1);
+        let line = |date: chrono::NaiveDate, hour: u32, input: i32, output: i32| {
+            let at = crate::log_usage_types::local_midnight_on(date)
+                + chrono::Duration::hours(i64::from(hour));
+            let ts = at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            serde_json::json!({
+                "timestamp": ts,
+                "params": { "update": { "sessionUpdate": "turn_completed", "usage": {
+                    "modelUsage": { "grok-build": {
+                        "inputTokens": input, "outputTokens": output, "costUsdTicks": 0
+                    } }
+                } } }
+            })
+            .to_string()
+        };
+        fs::write(
+            session.join("updates.jsonl"),
+            [
+                line(day_before, 12, 1000, 0),
+                line(window_open, 0, 100, 10),
+                line(today, 1, 20, 1),
+            ]
+            .join("\n"),
+        )
+        .unwrap();
+
+        let since = window_open.format("%Y%m%d").to_string();
+        let (status, rows) = query_daily_since(&since, Some(&tmp.path().to_string_lossy()));
+        assert_eq!(status, LogScanStatus::Ok);
+        let dates: Vec<&str> = rows.iter().map(|row| row.date.as_str()).collect();
+        assert_eq!(
+            dates,
+            [
+                today.format("%Y-%m-%d").to_string(),
+                window_open.format("%Y-%m-%d").to_string()
+            ]
+        );
+        assert_eq!(
+            rows.iter().map(|row| row.total_tokens).sum::<i32>(),
+            131,
+            "opening midnight counts, the day before does not"
         );
     }
 }

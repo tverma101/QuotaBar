@@ -69,24 +69,6 @@ final class UsageHistoryWindowConsistencyTests: XCTestCase {
             "a 31-day window under a 'Last 30 Days' label is the bug this fixes"
         )
     }
-
-    func testBuddhistDisplayCalendarKeepsGregorianScannerDays() throws {
-        var localCalendar = Calendar(identifier: .buddhist)
-        localCalendar.timeZone = try XCTUnwrap(TimeZone(identifier: "Asia/Bangkok"))
-        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-13T20:00:00Z"))
-        let today = "2026-12-14"
-        let history = ProviderUsageHistory(series: DailyUsageSeries(daily: [
-            DailyUsageEntry(date: today, totalTokens: 200, costUSD: 1)
-        ]))
-
-        XCTAssertEqual(DailyUsageAccumulator.dayKey(from: now, calendar: localCalendar), today)
-        XCTAssertEqual(history.retainingHistory(through: now, calendar: localCalendar), history)
-
-        let series = HistoryTokenSeries(id: "codex", name: "Codex", tokensByDay: [today: 200, "2026-12-12": 100])
-        let timeline = HistoryTokenTimeline(series: [series], through: now, range: .all, calendar: localCalendar)
-        XCTAssertEqual(timeline.buckets.count, 3)
-        XCTAssertEqual(timeline.total.totalTokens, 300)
-    }
 }
 
 private extension DateFormatter {
@@ -94,7 +76,7 @@ private extension DateFormatter {
     /// would make every key shift by a day in any non-UTC zone.
     static let isoDay: DateFormatter = {
         let formatter = DateFormatter()
-        formatter.calendar = UsageHistoryWindow.gregorianCalendar(for: .current)
+        formatter.calendar = Calendar.current
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = .current
         formatter.dateFormat = "yyyy-MM-dd"

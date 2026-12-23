@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
-import { ChevronDown, History, Info, Loader2, Power, Settings, SlidersHorizontal } from "lucide-react"
+import { ChevronDown, Gauge, History, Info, Loader2, Power, Settings, SlidersHorizontal } from "lucide-react"
 import { AboutDialog } from "@/components/about-dialog"
+import { UpdatePrompt } from "@/components/update-prompt"
 import { UpdateStatusLabel } from "@/components/update-status-label"
 import type { UpdateStatus } from "@/hooks/use-app-update"
 import { countdownTickerIntervalMs, useNowTicker } from "@/hooks/use-now-ticker"
@@ -21,15 +22,16 @@ type ModernFooterProps = {
   showOptions: boolean
   onOpenCustomize: () => void
   onOpenHistory: () => void
+  onOpenSpeed: () => void
   onOpenSettings: () => void
   onQuit: () => void
 }
 
-export function nextUpdateLabel(autoUpdateNextAt: number | null, now: number): string {
-  if (!autoUpdateNextAt) return "Auto Update Paused"
+export function nextRefreshLabel(autoUpdateNextAt: number | null, now: number): string {
+  if (!autoUpdateNextAt) return "Paused"
   const totalSeconds = Math.ceil(Math.max(0, autoUpdateNextAt - now) / 1000)
-  if (totalSeconds >= 60) return `Next update in ${Math.ceil(totalSeconds / 60)}m`
-  return `Next update in ${totalSeconds}s`
+  if (totalSeconds >= 60) return `Next refresh in ${Math.ceil(totalSeconds / 60)}m`
+  return `Next refresh in ${totalSeconds}s`
 }
 
 export function ModernFooter({
@@ -46,16 +48,18 @@ export function ModernFooter({
   showOptions,
   onOpenCustomize,
   onOpenHistory,
+  onOpenSpeed,
   onOpenSettings,
   onQuit,
 }: ModernFooterProps) {
   const tickerIntervalMs = countdownTickerIntervalMs(autoUpdateNextAt)
   const now = useNowTicker({ enabled: Boolean(autoUpdateNextAt), intervalMs: tickerIntervalMs, resetKey: autoUpdateNextAt })
-  const countdown = useMemo(() => nextUpdateLabel(autoUpdateNextAt, now), [autoUpdateNextAt, now])
+  const countdown = useMemo(() => nextRefreshLabel(autoUpdateNextAt, now), [autoUpdateNextAt, now])
 
   return (
     <>
-      <footer className="flex h-[52px] shrink-0 items-center justify-between gap-3 border-t border-hairline bg-chrome pl-[14px] pr-[12px]">
+      <UpdatePrompt updateStatus={updateStatus} onUpdateInstall={onUpdateInstall} className="px-[14px]" />
+      <footer className="flex h-[52px] shrink-0 items-center justify-between gap-3 border-t border-[var(--panel-rule)] bg-chrome pl-[14px] pr-[12px]">
         <div className="flex min-w-0 flex-col items-start text-[12px] leading-[1.3] text-foreground/80">
           <UpdateStatusLabel
             version={version}
@@ -72,11 +76,11 @@ export function ModernFooter({
               onRefreshAll()
             }}
             className="flex items-center gap-1 truncate rounded-[4px] tabular-nums outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default"
-            aria-label={refreshing ? "Updating" : `${countdown}. Refresh now`}
+            aria-label={refreshing ? "Refreshing" : `${countdown}. Refresh now`}
           >
             {refreshing ? (
               <>
-                Updating…
+                Refreshing…
                 <Loader2 className="size-3 animate-spin text-muted-foreground" aria-hidden />
               </>
             ) : (
@@ -88,6 +92,7 @@ export function ModernFooter({
           <OptionsMenu
             onOpenCustomize={onOpenCustomize}
             onOpenHistory={onOpenHistory}
+            onOpenSpeed={onOpenSpeed}
             onOpenSettings={onOpenSettings}
             onShowAbout={onShowAbout}
             onQuit={onQuit}
@@ -102,12 +107,14 @@ export function ModernFooter({
 function OptionsMenu({
   onOpenCustomize,
   onOpenHistory,
+  onOpenSpeed,
   onOpenSettings,
   onShowAbout,
   onQuit,
 }: {
   onOpenCustomize: () => void
   onOpenHistory: () => void
+  onOpenSpeed: () => void
   onOpenSettings: () => void
   onShowAbout: () => void
   onQuit: () => void
@@ -144,10 +151,19 @@ function OptionsMenu({
   }
 
   return (
-    <div ref={rootRef} className="relative">
+    <div
+      ref={rootRef}
+      className="relative"
+      data-panel-focus-key="dashboard-options"
+      onBlur={(event) => {
+        if (open && !event.currentTarget.contains(event.relatedTarget)) setOpen(false)
+      }}
+    >
       <button
         ref={triggerRef}
         type="button"
+        tabIndex={open ? -1 : 0}
+        data-panel-focus-key="dashboard-options"
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
@@ -165,17 +181,23 @@ function OptionsMenu({
           role="menu"
           aria-label="Options"
           onKeyDown={(event) => {
-            if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return
-            event.preventDefault()
+            // Leave Tab to native focus navigation. Closing here removes the
+            // focused item before the browser finds the next tab stop.
+            const { key } = event
+            if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(key)) return
             const items = Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>("[role=menuitem]") ?? [])
+            if (items.length === 0) return
+            event.preventDefault()
             const at = items.indexOf(document.activeElement as HTMLButtonElement)
-            const next = event.key === "ArrowDown" ? (at + 1) % items.length : (at - 1 + items.length) % items.length
+            const next = key === "Home" ? 0 : key === "End" ? items.length - 1
+              : (at + (key === "ArrowDown" ? 1 : -1) + items.length) % items.length
             items[next]?.focus()
           }}
           className="absolute bottom-[calc(100%+6px)] right-0 z-50 w-[220px] origin-bottom-right animate-in fade-in-0 zoom-in-95 rounded-[12px] border border-hairline bg-popover p-1 shadow-[0_10px_30px_rgba(0,0,0,0.35)] duration-100"
         >
           <MenuItem icon={<SlidersHorizontal />} label="Customize" onSelect={choose(onOpenCustomize)} />
           <MenuItem icon={<History />} label="Usage History" onSelect={choose(onOpenHistory)} />
+          <MenuItem icon={<Gauge />} label="Token Speed" onSelect={choose(onOpenSpeed)} />
           <MenuItem icon={<Settings />} label="Settings" shortcut="Ctrl+," onSelect={choose(onOpenSettings)} />
           <div className="mx-[10px] my-[3px] h-px bg-hairline" role="separator" />
           <MenuItem icon={<Info />} label="About QuotaBar" onSelect={choose(onShowAbout)} />
@@ -201,6 +223,7 @@ function MenuItem({
     <button
       type="button"
       role="menuitem"
+      tabIndex={-1}
       onClick={onSelect}
       className="flex h-[26px] w-full items-center gap-[9px] rounded-[7px] px-[9px] text-left text-[13px] outline-none transition-colors hover:bg-switch-on hover:text-white focus-visible:bg-switch-on focus-visible:text-white [&_svg]:size-[15px] [&_svg]:shrink-0"
     >

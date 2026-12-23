@@ -521,6 +521,7 @@ export function ProviderCard({
             <h2
               className="min-w-0 truncate text-lg font-semibold motion-title"
               style={{ transform: "translateZ(0)" }}
+              title={name}
             >
               {name}
             </h2>

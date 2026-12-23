@@ -13,10 +13,10 @@ use quotabar_core::{plugin_engine, provider_accounts};
 use panel_windows as panel;
 #[cfg(target_os = "windows")]
 mod notification_windows;
-#[cfg(any(target_os = "windows", test))]
 mod popover_geometry;
 mod codex_registration;
 mod codex_auto_reset;
+mod generation_speed;
 mod local_http_api;
 mod log_path;
 mod os_diagnostics;
@@ -25,6 +25,7 @@ mod support_bundle;
 mod usage_alert_sound;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod popover_platform;
+mod settings_persistence;
 mod tray;
 #[cfg(target_os = "linux")]
 mod tray_linux;
@@ -50,6 +51,8 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 const GLOBAL_SHORTCUT_STORE_KEY: &str = "globalShortcut";
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 const START_HIDDEN_STORE_KEY: &str = "startHidden";
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+const LAUNCH_HIDDEN_ONCE_STORE_KEY: &str = "launchHiddenOnce";
 
 /// Only an explicit `true` hides the window. A missing or non-boolean value keeps
 /// the historical Windows/Linux behavior of showing the main window on launch.
@@ -76,6 +79,29 @@ fn load_start_hidden(app: &tauri::AppHandle) -> bool {
             false
         }
     }
+}
+
+/// An automatic update stores the version it installs. Only the first launch of that version stays
+/// hidden, so a failed install never hides the window from someone opening the app.
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
+fn launched_by_automatic_update(stored: Option<&serde_json::Value>, current: &str) -> bool {
+    stored.and_then(serde_json::Value::as_str) == Some(current)
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+fn take_launched_by_automatic_update(app: &tauri::AppHandle) -> bool {
+    use tauri_plugin_store::StoreExt;
+
+    let Ok(store) = app.store("settings.json") else { return false };
+    let stored = store.get(LAUNCH_HIDDEN_ONCE_STORE_KEY);
+    if stored.is_none() {
+        return false;
+    }
+    store.delete(LAUNCH_HIDDEN_ONCE_STORE_KEY);
+    if let Err(error) = store.save() {
+        log::warn!("launchHiddenOnce could not be cleared: {error}");
+    }
+    launched_by_automatic_update(stored.as_ref(), &app.package_info().version.to_string())
 }
 const MAX_CONCURRENT_PROBES: usize = 4;
 
@@ -407,13 +433,19 @@ fn resize_panel(app_handle: tauri::AppHandle, height: f64) -> Option<f64> {
             .flatten()
             .map(|m| (f64::from(m.work_area().size.height) / scale * 0.76).floor())
             .unwrap_or(720.0);
-        let size = tauri::LogicalSize::new(400.0, height.round().clamp(300.0, max.max(300.0)));
+        // Same fixed width and minimum height as the Windows popover, so every
+        // development shell lays out the panel exactly like the shipped app.
+        let min_height = popover_geometry::MINIMUM_HEIGHT;
+        let size = tauri::LogicalSize::new(
+            popover_geometry::PANEL_WIDTH,
+            height.round().clamp(min_height, max.max(min_height)),
+        );
         if window.inner_size().ok() != Some(size.to_physical::<u32>(scale)) {
             if let Err(error) = window.set_size(size) {
                 log::warn!("Cannot size the QuotaBar window: {error}");
             }
         }
-        Some(max.max(300.0))
+        Some(max.max(min_height))
     }
 }
 
@@ -1195,6 +1227,17 @@ fn list_usage_history(
 }
 
 #[tauri::command]
+async fn list_retained_usage_history(
+    state: tauri::State<'_, Mutex<AppState>>,
+) -> Result<Vec<quotabar_core::usage_history::UsageHistoryRow>, String> {
+    let dir = state.lock().map_err(|e| e.to_string())?.app_data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || quotabar_core::usage_history::list_all(&dir))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn get_usage_insights(
     state: tauri::State<'_, Mutex<AppState>>,
     limit: Option<u32>,
@@ -1219,19 +1262,13 @@ fn clear_usage_history(state: tauri::State<'_, Mutex<AppState>>) -> Result<(), S
 #[tauri::command]
 fn list_usage_daily(
     state: tauri::State<'_, Mutex<AppState>>,
-    limit: Option<u32>,
-    instance_id: Option<String>,
+    days: u32,
 ) -> Result<Vec<quotabar_core::usage_daily::UsageDailyRow>, String> {
     let dir = {
         let locked = state.lock().map_err(|e| e.to_string())?;
         locked.app_data_dir.clone()
     };
-    quotabar_core::usage_daily::list_recent(
-        &dir,
-        limit.unwrap_or(120),
-        instance_id.as_deref(),
-    )
-    .map_err(|e| e.to_string())
+    quotabar_core::usage_daily::list_recent_days(&dir, days).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1360,35 +1397,41 @@ fn update_global_shortcut(
         return Ok(());
     }
 
-    let previous_shortcut = managed_shortcut.clone();
-    if let Some(existing) = previous_shortcut.as_deref() {
-        match global_shortcut.unregister(existing) {
-            Ok(()) => {
-                // Keep in-memory state aligned with actual registration state.
-                *managed_shortcut = None;
-            }
-            Err(e) => {
-                log::warn!(
-                    "Failed to unregister existing shortcut '{}': {}",
-                    existing,
-                    e
-                );
+    let previous = managed_shortcut.as_deref();
+    let next = normalized_shortcut.as_deref();
+    if let (Some(previous), Some(next)) = (previous, next) {
+        // Different spellings/order can resolve to the same native accelerator.
+        if let (Ok(previous), Ok(next)) = (
+            previous.parse::<tauri_plugin_global_shortcut::Shortcut>(),
+            next.parse::<tauri_plugin_global_shortcut::Shortcut>(),
+        ) {
+            if previous == next {
+                return Ok(());
             }
         }
     }
 
-    if let Some(shortcut) = normalized_shortcut {
-        log::info!("Registering global shortcut: {}", shortcut);
+    // Register the replacement before removing the working shortcut. If registration is
+    // rejected (for example, another app owns this accelerator), the old one is untouched.
+    if let Some(shortcut) = next {
         global_shortcut
-            .on_shortcut(shortcut.as_str(), |app, _shortcut, event| {
+            .on_shortcut(shortcut, |app, _shortcut, event| {
                 handle_global_shortcut(app, event);
             })
-            .map_err(|e| format!("Failed to register shortcut '{}': {}", shortcut, e))?;
-        *managed_shortcut = Some(shortcut);
-    } else {
-        log::info!("Global shortcut disabled");
-        *managed_shortcut = None;
+            .map_err(|error| format!("Failed to register shortcut '{}': {}", shortcut, error))?;
     }
+
+    if let Some(existing) = previous {
+        if let Err(error) = global_shortcut.unregister(existing) {
+            if let Some(shortcut) = next {
+                if let Err(rollback_error) = global_shortcut.unregister(shortcut) {
+                    log::error!("Failed to roll back replacement shortcut: {}", rollback_error);
+                }
+            }
+            return Err(format!("Failed to unregister previous shortcut: {}", error));
+        }
+    }
+    *managed_shortcut = normalized_shortcut;
 
     Ok(())
 }
@@ -1517,10 +1560,13 @@ pub fn run() {
             set_log_level,
             reveal_log_in_folder,
             get_support_bundle_json,
+            settings_persistence::save_settings_changes,
             list_usage_history,
+            list_retained_usage_history,
             get_usage_insights,
             list_usage_daily,
             list_retained_usage_daily,
+            generation_speed::scan_generation_speed,
             query_cursor_usage_stats,
             clear_usage_history,
             get_platform,
@@ -1534,6 +1580,17 @@ pub fn run() {
             notification_windows::post_usage_notification
         ])
         .setup(|app| {
+            use tauri_plugin_store::StoreExt;
+            // This store is shared with native tray/settings commands. Only flush
+            // explicitly inside the settings transaction, never by debounce.
+            if let Err(error) = app
+                .store_builder(settings_persistence::PATH)
+                .disable_auto_save()
+                .build()
+            {
+                log::warn!("Could not initialize settings store: {error}");
+            }
+
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
@@ -1594,7 +1651,12 @@ pub fn run() {
                 panel::init(app.handle())?;
                 #[cfg(target_os = "windows")]
                 apply_stored_screen_share_protection(app.handle());
-                if !from_cli && should_show_main_window_on_launch(load_start_hidden(app.handle())) {
+                let after_automatic_update = take_launched_by_automatic_update(app.handle());
+                if after_automatic_update {
+                    log::info!("an automatic update restarted QuotaBar; leaving the main window in the tray");
+                } else if !from_cli
+                    && should_show_main_window_on_launch(load_start_hidden(app.handle()))
+                {
                     panel::show_panel(app.handle());
                 } else {
                     log::info!("startHidden is set; leaving the main window in the tray");
@@ -1786,6 +1848,7 @@ mod tests {
             uuid::Uuid::new_v4()
         ));
         std::fs::create_dir_all(&dir).unwrap();
+        provider_accounts::set_test_master_key(Some([7_u8; 32]));
 
         provider_accounts::upsert_account(
             &dir,
@@ -1810,6 +1873,14 @@ mod tests {
         assert_eq!(account.credential.access_token.as_deref(), Some("work-token"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_the_installed_automatic_update_launches_hidden() {
+        let stored = serde_json::Value::String("1.2.0".to_string());
+        assert!(super::launched_by_automatic_update(Some(&stored), "1.2.0"));
+        assert!(!super::launched_by_automatic_update(Some(&stored), "1.1.0"));
+        assert!(!super::launched_by_automatic_update(None, "1.2.0"));
     }
 
     #[test]

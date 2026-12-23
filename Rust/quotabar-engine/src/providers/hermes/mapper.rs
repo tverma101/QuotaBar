@@ -8,6 +8,9 @@ use crate::model::{
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const SOURCE_NOTE: &str = "From your Hermes state database";
+/// The scanner only marks a day partial when a session is still running that day, so the
+/// trend can keep naming that cause instead of the generic incomplete-days wording.
+const PARTIAL_DAY_NOTE: &str = "days with an active Hermes session are partial until it ends";
 const NAMED_MODEL_CAP: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -110,7 +113,7 @@ pub fn lines(scan: &HermesUsageScan, now: Timestamp, zone: DayZone) -> Vec<Metri
             now,
             SOURCE_NOTE,
             &scan.partial_days,
-            None,
+            Some(PARTIAL_DAY_NOTE),
             zone,
         );
     }

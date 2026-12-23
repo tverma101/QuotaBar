@@ -137,10 +137,18 @@ pub fn append_missing_on_demand(
             return None;
         }
         let limit = parse::number(obj.get("limit")).filter(|&l| l > 0.0)?;
-        let used = parse::number(obj.get("used")).unwrap_or(0.0).max(0.0);
-        let remaining = parse::number(obj.get("remaining"));
-        let implied = remaining.map(|r| (limit - r).max(0.0)).unwrap_or(0.0);
-        Some((used.max(implied), limit))
+        // A limit alone proves nothing about spend: require a reported used value
+        // (an explicit 0 counts) or a remaining value to imply one.
+        let used = match (
+            parse::number(obj.get("used")),
+            parse::number(obj.get("remaining")),
+        ) {
+            (Some(u), Some(r)) => u.max(0.0).max((limit - r).max(0.0)),
+            (Some(u), None) => u.max(0.0),
+            (None, Some(r)) => (limit - r).max(0.0),
+            (None, None) => return None,
+        };
+        Some((used, limit))
     };
 
     let Some((used_cents, limit_cents)) = pick(ind_od).or_else(|| pick(team_od)) else {
@@ -169,18 +177,37 @@ fn pooled_or_plan_total(
     if let Some(pooled) = team_pooled {
         if pooled.get("enabled").and_then(Value::as_bool) != Some(false) {
             if let Some(limit_cents) = parse::number(pooled.get("limit")).filter(|&l| l > 0.0) {
-                let remaining = parse::number(pooled.get("remaining"));
-                let used_cents = parse::number(pooled.get("used")).unwrap_or_else(|| {
-                    remaining.map(|r| (limit_cents - r).max(0.0)).unwrap_or(0.0)
-                });
-                return Some((used_cents / 100.0, limit_cents / 100.0, true));
+                // Limit-only bucket: usage unknown, so fall through to the plan total.
+                let used_cents = match (
+                    parse::number(pooled.get("used")),
+                    parse::number(pooled.get("remaining")),
+                ) {
+                    (Some(u), _) => Some(u.max(0.0)),
+                    (None, Some(r)) => Some((limit_cents - r).max(0.0)),
+                    (None, None) => None,
+                };
+                if let Some(used_cents) = used_cents {
+                    return Some((used_cents / 100.0, limit_cents / 100.0, true));
+                }
             }
         }
     }
     if let Some(plan) = ind_plan {
         if let Some(limit_cents) = parse::number(plan.get("limit")).filter(|&l| l > 0.0) {
-            let used_cents = parse::number(plan.get("used")).unwrap_or(0.0).max(0.0);
-            return Some((used_cents / 100.0, limit_cents / 100.0, true));
+            // Limit-only bucket: usage unknown unless used/remaining or a percent
+            // below reports it; never claim $0.00 spent from the limit alone.
+            let used_cents = match (
+                parse::number(plan.get("used")),
+                parse::number(plan.get("remaining")),
+            ) {
+                (Some(u), Some(r)) => Some(u.max(0.0).max((limit_cents - r).max(0.0))),
+                (Some(u), None) => Some(u.max(0.0)),
+                (None, Some(r)) => Some((limit_cents - r).max(0.0)),
+                (None, None) => None,
+            };
+            if let Some(used_cents) = used_cents {
+                return Some((used_cents / 100.0, limit_cents / 100.0, true));
+            }
         }
         if plan.get("autoPercentUsed").is_none() && plan.get("apiPercentUsed").is_none() {
             if let Some(pct) = parse::number(plan.get("totalPercentUsed")) {
@@ -198,9 +225,9 @@ fn requests_line(
     let usage = request_usage?;
     let gpt4 = usage.get("gpt-4")?.as_object()?;
     let limit = parse::number(gpt4.get("maxRequestUsage")).filter(|&l| l > 0.0)?;
+    // A limit alone proves nothing about requests made: omit the row when unknown.
     let used = parse::number(gpt4.get("numRequests"))
-        .or_else(|| parse::number(gpt4.get("numRequestsTotal")))
-        .unwrap_or(0.0)
+        .or_else(|| parse::number(gpt4.get("numRequestsTotal")))?
         .max(0.0);
     Some(MetricLine::Progress {
         label: "Requests".to_string(),

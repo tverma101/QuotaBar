@@ -32,7 +32,7 @@ final class KeychainUserInteraction: @unchecked Sendable {
             AppLog.error(.keychain, "Could not read Keychain interaction policy (OSStatus \(readStatus))")
             return readStatus
         }
-        let setStatus = setAllowed(allowInteraction)
+        let setStatus = setAllowed(allowInteraction && !HeadlessPanelSandbox.isActive)
         guard setStatus == errSecSuccess else {
             AppLog.error(.keychain, "Could not set Keychain interaction policy (OSStatus \(setStatus))")
             return setStatus

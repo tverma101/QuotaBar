@@ -13,20 +13,14 @@ struct AutomaticAccountingSchedule {
     private var lastWorkerStart: TimeInterval?
     private var pendingLedgerSince: TimeInterval?
 
-    init(
-        defaults: UserDefaults,
-        cachedFullStart: Date?,
-        cachedWorkerStart: Date? = nil,
-        now: Date,
-        uptime: TimeInterval
-    ) {
+    init(defaults: UserDefaults, cachedHistoryAt: Date?, now: Date, uptime: TimeInterval) {
         self.defaults = defaults
         var dates = defaults.dictionary(forKey: Self.storageKey) as? [String: Date] ?? [:]
         if dates["full"] == nil {
-            dates["full"] = cachedFullStart
+            dates["full"] = cachedHistoryAt
         }
         if dates["worker"] == nil {
-            dates["worker"] = [cachedWorkerStart, dates["full"]].compactMap { $0 }.max()
+            dates["worker"] = dates["full"]
         }
         self.dates = dates
         lastFullStart = Self.restoredUptime(dates["full"], now: now, uptime: uptime)

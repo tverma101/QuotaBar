@@ -50,6 +50,10 @@ reqwest = { version = "0.13", default-features = false, features = ["blocking", 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls", "system-proxy", "socks"] }
 
+# Linux thread CPU clocks use libc's target-specific time ABI.
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 same-file = "1.0.6"
 

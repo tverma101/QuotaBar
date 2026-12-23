@@ -20,7 +20,7 @@ final class PanelChromeReviewTests: XCTestCase {
         VStack(alignment: .leading, spacing: 12) {
             Text(title).font(.headline)
             topBar(.settings, defaults: defaults)
-            PeriodSegmentedControl(periods: GenerationSpeedPeriod.allCases, selection: .constant(.today)) { $0.rawValue }
+            PeriodSegmentedControl(periods: GenerationSpeedPeriodSlot.allCases, selection: .constant(.first)) { GenerationSpeedPeriodSettings()[$0].shortTitle }
             SettingsSection("Appearance") {
                 SettingsRow("Panel Style") {
                     SettingsMenuPicker(
@@ -69,7 +69,7 @@ final class PanelChromeReviewTests: XCTestCase {
     }
 
     func testChromeRendersInEveryStyleAndShadowColor() throws {
-        let defaults = TestUserDefaults()
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "quotabar.review.\(UUID().uuidString)"))
         let dir = ProcessInfo.processInfo.environment["QUOTABAR_REVIEW_IMAGE_DIR"]
         for (suffix, scheme) in [("light", ColorScheme.light), ("dark", ColorScheme.dark)] {
             for style in PanelStyleSetting.allCases {
@@ -89,7 +89,7 @@ final class PanelChromeReviewTests: XCTestCase {
 
     /// The pooled account breakdown (long reference names, absolute resets) in Offset and Flat.
     func testPooledAccountBreakdownRendersForReview() throws {
-        let defaults = TestUserDefaults()
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "quotabar.review.\(UUID().uuidString)"))
         let dir = ProcessInfo.processInfo.environment["QUOTABAR_REVIEW_IMAGE_DIR"]
         let now = Date()
         func account(_ id: Int, _ name: String, session: Double, weekly: Double, claude: Double?) -> PooledAccountQuota {

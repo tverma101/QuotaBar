@@ -265,8 +265,10 @@ final class LocalLimitsAPITests: XCTestCase {
 
     @MainActor
     func testEveryProviderDeclaresTheApprovedPublicResourceKeys() {
-        let defaults = TestUserDefaults()
-        let registry = WidgetRegistry.from(ProviderCatalog.make(defaults: defaults))
+        let defaults = UserDefaults(suiteName: "LocalLimitsAPITests.\(UUID().uuidString)")!
+        // Built-in providers only: this Mac may have provider cards of its own.
+        let noCards = ProviderCardStore(directory: URL(fileURLWithPath: "/nonexistent-\(UUID().uuidString)"))
+        let registry = WidgetRegistry.from(ProviderCatalog.make(defaults: defaults, providerCards: noCards))
         let actual = registry.limitDescriptorsByProvider.mapValues { descriptors in
             Set(descriptors.flatMap(\.limitResources).map(\.key))
         }
@@ -278,9 +280,10 @@ final class LocalLimitsAPITests: XCTestCase {
             "antigravity": AntigravityQuotaAccess.current.showsLimitRows
                 ? ["geminiSession", "geminiWeekly", "argonWeekly", "nonGeminiSession", "nonGeminiWeekly"]
                 : [],
+            "capy": [],
             "copilot": ["premiumCredits", "extraUsage", "orgCredits", "orgSpend", "chat", "completions"],
             "devin": ["daily", "weekly", "extraUsageBalance"],
-            "factory": ["session", "weekly", "standard", "premium"],
+            "factory": ["session", "weekly", "monthly", "standard", "premium"],
             "grok": ["weekly"],
             "hermes": [],
             "freebuff": ["sessionPool", "daily", "weekly", "fiveDay", "monthly",

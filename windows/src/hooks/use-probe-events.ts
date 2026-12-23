@@ -33,6 +33,14 @@ export function useProbeEvents({ onResult, onBatchComplete, getProbeTargets }: U
   const unlisteners = useRef<UnlistenFn[]>([])
   const listenersReadyRef = useRef<Promise<void> | null>(null)
   const listenersReadyResolveRef = useRef<(() => void) | null>(null)
+  // Callbacks change identity on ordinary settings edits. Route events
+  // through refs so listeners register once instead of being torn down and
+  // re-registered (async) mid-batch, which would drop events emitted in
+  // the gap and leave providers loading indefinitely.
+  const onResultRef = useRef(onResult)
+  onResultRef.current = onResult
+  const onBatchCompleteRef = useRef(onBatchComplete)
+  onBatchCompleteRef.current = onBatchComplete
 
   useEffect(() => {
     let cancelled = false
@@ -49,7 +57,7 @@ export function useProbeEvents({ onResult, onBatchComplete, getProbeTargets }: U
         // instead of leaving the provider stuck on its loading skeleton.
         // Results arriving after a batch already completed stay dropped.
         if (completedBatchIds.current.has(event.payload.batchId)) return
-        onResult(event.payload.output)
+        onResultRef.current(event.payload.output)
       })
 
       if (cancelled) {
@@ -65,11 +73,11 @@ export function useProbeEvents({ onResult, onBatchComplete, getProbeTargets }: U
             completedBatchIds.current.add(event.payload.batchId)
             const ids = batchPluginIdsRef.current.get(event.payload.batchId) ?? []
             batchPluginIdsRef.current.delete(event.payload.batchId)
-            onBatchComplete(ids)
+            onBatchCompleteRef.current(ids)
           } else {
             // Unknown batch (backend-initiated or started before listeners
             // attached): any plugin still showing loading is stale.
-            onBatchComplete(null)
+            onBatchCompleteRef.current(null)
           }
         }
       )
@@ -96,7 +104,7 @@ export function useProbeEvents({ onResult, onBatchComplete, getProbeTargets }: U
       unlisteners.current.forEach((unlisten) => unlisten())
       unlisteners.current = []
     }
-  }, [onBatchComplete, onResult])
+  }, [])
 
   const startBatch = useCallback(async (pluginIds?: string[], refreshHistory?: true) => {
     // Wait for listeners to be ready before starting the batch
@@ -111,6 +119,14 @@ export function useProbeEvents({ onResult, onBatchComplete, getProbeTargets }: U
 
     activeBatchIds.current.add(batchId)
     const probeTargets = getProbeTargets?.(pluginIds)
+    // Record the requested providers before invoking: the backend can emit
+    // batch-complete before the start call returns (e.g. when every
+    // requested plugin was filtered out), and completion must still
+    // finalize loading for those providers.
+    const intendedPluginIds = probeTargets
+      ? probeTargets.map((target) => target.instanceId)
+      : pluginIds ?? []
+    batchPluginIdsRef.current.set(batchId, intendedPluginIds)
     const args = probeTargets
       ? { batchId, pluginIds, probeTargets }
       : pluginIds
@@ -120,7 +136,13 @@ export function useProbeEvents({ onResult, onBatchComplete, getProbeTargets }: U
       const result = await invoke<ProbeBatchStarted>("start_probe_batch", refreshHistory
         ? { ...args, refreshHistory }
         : args)
-      batchPluginIdsRef.current.set(batchId, result.pluginIds)
+      if (!activeBatchIds.current.has(batchId)) {
+        // Batch already completed (and was finalized above); do not
+        // resurrect its plugin ids.
+        batchPluginIdsRef.current.delete(batchId)
+      } else if (intendedPluginIds.length === 0) {
+        batchPluginIdsRef.current.set(batchId, result.pluginIds)
+      }
       return result.pluginIds
     } catch (error) {
       activeBatchIds.current.delete(batchId)

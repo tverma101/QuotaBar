@@ -4,8 +4,9 @@ import os
 
 /// The cross-process lock that serializes writes to the shared snapshot blob.
 ///
-/// The app and `quotabar-cli` both replace a whole-provider file. One kernel lock keeps their reads
-/// and writes together so each caller can update the latest payload.
+/// `UserDefaults` has no atomic read–modify–write operation, and the app and `quotabar-cli` both
+/// store a whole-provider payload under the same key, so their writes have to be serialized against
+/// each other under one kernel lock.
 ///
 /// The lock file is opened **once per process** and the descriptor is reused. Re-creating the
 /// directory, re-applying its permissions and re-opening the file on every acquisition cost three
@@ -21,8 +22,6 @@ enum PersistentStoreLock {
 
     /// The cached descriptor, or `nil` before the first acquisition.
     private static let cached = OSAllocatedUnfairLock<Handle?>(initialState: nil)
-    // flock belongs to the open descriptor. The process also needs to exclude its own callers.
-    private static let processLock = NSLock()
 
     /// Test instrumentation: how many times this process opened the lock file. The lock is opened
     /// once and reused, so the count must not grow with the number of cache operations.
@@ -32,8 +31,6 @@ enum PersistentStoreLock {
     /// the caller skips the write rather than risking the other process's last-good snapshots.
     @discardableResult
     static func withLock(_ body: () -> Void) -> Bool {
-        processLock.lock()
-        defer { processLock.unlock() }
         let descriptor = acquireDescriptor()
         guard descriptor >= 0 else { return false }
         guard flock(descriptor, LOCK_EX) == 0 else {

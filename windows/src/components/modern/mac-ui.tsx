@@ -22,11 +22,11 @@ export function NavBar({
   resetLabel?: string
 }) {
   return (
-    <header className="relative flex h-11 shrink-0 items-center justify-center border-b border-hairline bg-chrome px-3">
+    <header className="relative flex h-11 shrink-0 items-center justify-center border-b border-[var(--panel-rule)] bg-chrome px-3">
       <RoundButton className="absolute left-3" label="Back" onClick={onBack}>
         <ChevronLeft className="size-[18px]" strokeWidth={2.25} />
       </RoundButton>
-      <h2 className="max-w-[200px] truncate text-[15px] font-bold tracking-[-0.01em]">{title}</h2>
+      <h2 data-panel-screen-title tabIndex={-1} className="max-w-[200px] truncate text-[15px] font-bold tracking-[-0.01em]">{title}</h2>
       {onReset ? (
         <RoundButton className="absolute right-3" label={resetLabel} onClick={onReset}>
           <RotateCcw className="size-[15px]" strokeWidth={2.25} />
@@ -54,7 +54,7 @@ export function RoundButton({
       aria-label={label}
       onClick={onClick}
       className={cn(
-        "flex size-7 items-center justify-center rounded-full bg-control text-foreground/90 outline-none transition-colors hover:bg-control-hover focus-visible:ring-2 focus-visible:ring-ring",
+        "modern-control flex size-7 items-center justify-center text-foreground/90",
         className,
       )}
     >
@@ -120,7 +120,7 @@ export function GroupCard({
   style?: CSSProperties
 }) {
   return (
-    <div className={cn("modern-group-card rounded-[12px] bg-surface", className)} style={style}>
+    <div className={cn("modern-group-card rounded-[14px] bg-card", className)} style={style}>
       {children}
     </div>
   )
@@ -128,7 +128,7 @@ export function GroupCard({
 
 export function SectionHeader({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    <h3 className={cn("px-2 pb-1.5 text-[12px] font-semibold text-muted-foreground", className)}>
+    <h3 className={cn("px-2 pb-1.5 font-mono text-[9.5px] font-semibold uppercase tracking-[0.9px] text-muted-foreground", className)}>
       {children}
     </h3>
   )

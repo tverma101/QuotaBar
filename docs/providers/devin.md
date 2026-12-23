@@ -25,12 +25,14 @@ When the session sources hold no measured calls, QuotaBar uses the ATIF transcri
 `~/.local/share/devin/cli/transcripts`. Sessions launched with `devin --export` or run through
 Devin Desktop can leave an export there. The tiles show "No data" when the local sources have no usage.
 
-Within a scan worker, QuotaBar reuses totals while the source data, reporting window,
+Within and across scan workers, QuotaBar stores its session-usage cache in a compact binary format
+(automatically migrating older JSON caches) and reuses totals while the source data, reporting window,
 and model prices stay the same. When the session database grows, QuotaBar updates the
 saved results and rechecks recent entries for corrections.
-In automatic history mode, changes to the session database or its SQLite write-ahead log
-can refresh Devin's token history between regular sweeps. These local refreshes run at
-most once every 15 minutes and reuse the existing quota figures.
+In automatic history mode, changes to the session database, its SQLite write-ahead log, or a
+session's `log.jsonl` file can refresh Devin's token history between regular sweeps. This
+includes sessions recorded only in a log file, before the database has caught up. These local
+refreshes run at most once every 15 minutes and reuse the existing quota figures.
 
 Tokens are counted per model call. Reasoning levels for SWE-2, SWE-2 Flash, and SWE-2.1 appear under
 one row per model. SWE-2.1 Ultrafast has its own row and rates. These totals sit under the Devin caret.
@@ -62,7 +64,6 @@ If the CLI credentials fail but the app is signed in with a different account, t
 - **"Devin's service returned an error (HTTP …)"** — Devin's API answered with an error status. QuotaBar logs the status; try again in a moment.
 - **"Devin returned quota data QuotaBar couldn't read"** — the response no longer matches the expected shape. QuotaBar logs this so the change can be diagnosed.
 - **"Couldn't reach Devin"** — the request never completed. Check the connection and try again.
-- **"Devin usage history couldn't be refreshed"** — QuotaBar keeps the last complete local history when a scan fails and continues to show available quota results.
 - **Weekly shows the daily figure** — only when Devin reports neither a weekly percentage nor a usable weekly reset does the daily quota fill the Weekly row (with no reset time of its own). A valid weekly reset with an absent percentage instead means the weekly window is exhausted, so the row reads 100% used.
 
 ## Under the hood

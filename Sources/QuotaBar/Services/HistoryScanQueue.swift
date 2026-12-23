@@ -116,7 +116,13 @@ public struct HistoryScanQueue: Sendable {
 
     public func retry(id: UUID) throws -> Job {
         let job = try transaction {
-            var job = try readJob(at: url(for: id))
+            let stored: Job
+            do {
+                stored = try readJob(at: url(for: id))
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+                throw QueueError.notFound
+            }
+            var job = stored
             guard job.attempt == nil else { throw QueueError.alreadyRunning }
             job.failures = 0
             job.nextAttemptAt = nil
@@ -166,23 +172,58 @@ public struct HistoryScanQueue: Sendable {
 
     func finish(_ claim: Claim, successfulIDs: Set<String>, now: Date) throws {
         try transaction {
-            var job = try readJob(at: url(for: claim.id))
-            guard job.attempt == claim.attempt else { return }
-            let remaining = (job.remainingIDs ?? claim.providerIDs).subtracting(successfulIDs)
-            guard !remaining.isEmpty else {
-                try FileManager.default.removeItem(at: url(for: job.id))
+            let stored: Job
+            do {
+                stored = try readJob(at: url(for: claim.id))
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+                // The job is already finished and removed — possibly by an earlier
+                // attempt at this very finish that failed while pruning other jobs.
+                // The scheduler retries a failed finish with the same claim, so a
+                // repeat must be a no-op rather than a throw that wedges the queue.
                 return
             }
-            job.remainingIDs = remaining
-            job.attempt = nil
-            if !claim.providerIDs.isSubset(of: successfulIDs) {
-                job.failures += 1
-                let delay: TimeInterval = job.failures == 1 ? 15 * 60 : 60 * 60
-                job.nextAttemptAt = now.addingTimeInterval(delay)
+            var job = stored
+            guard job.attempt == claim.attempt else { return }
+            // Claim stamps `nextAttemptAt` as its start plus `interruptedDelay`, so this success
+            // only satisfies requests queued before this attempt began. Requests queued during
+            // the attempt are newer work and must still run.
+            let attemptStartedAt = job.nextAttemptAt?.addingTimeInterval(-Self.interruptedDelay)
+                ?? job.requestedAt
+            let succeededIDs = claim.providerIDs.intersection(successfulIDs)
+            let remaining = (job.remainingIDs ?? claim.providerIDs).subtracting(successfulIDs)
+            if remaining.isEmpty {
+                try FileManager.default.removeItem(at: url(for: job.id))
             } else {
-                job.nextAttemptAt = nil
+                job.remainingIDs = remaining
+                job.attempt = nil
+                if !claim.providerIDs.isSubset(of: successfulIDs) {
+                    job.failures += 1
+                    let delay: TimeInterval = job.failures == 1 ? 15 * 60 : 60 * 60
+                    job.nextAttemptAt = now.addingTimeInterval(delay)
+                } else {
+                    job.nextAttemptAt = nil
+                }
+                try write(job)
             }
-            try write(job)
+            guard !succeededIDs.isEmpty else { return }
+            // A request queued during another job's failure backoff runs immediately. Its success
+            // makes the same providers in that older, already-attempted job redundant, so drop
+            // just those providers and leave its failures, deadline, and other providers intact.
+            // Jobs with no explicit remaining set have not attempted yet (for example, queued
+            // while this attempt was in flight) and are preserved.
+            for var other in try readEntries().jobs
+            where other.id != job.id && other.attempt == nil && other.remainingIDs != nil
+                && other.requestedAt <= attemptStartedAt {
+                guard let otherRemaining = other.remainingIDs else { continue }
+                let pruned = otherRemaining.subtracting(succeededIDs)
+                guard pruned != otherRemaining else { continue }
+                if pruned.isEmpty {
+                    try FileManager.default.removeItem(at: url(for: other.id))
+                } else {
+                    other.remainingIDs = pruned
+                    try write(other)
+                }
+            }
         }
     }
 
@@ -252,7 +293,7 @@ public struct HistoryScanQueue: Sendable {
     }
 
     private enum QueueError: LocalizedError {
-        case unsupportedMode, unsupportedRequest, lockUnavailable, alreadyRunning
+        case unsupportedMode, unsupportedRequest, lockUnavailable, alreadyRunning, notFound
 
         var errorDescription: String? {
             switch self {
@@ -260,6 +301,7 @@ public struct HistoryScanQueue: Sendable {
             case .unsupportedRequest: "The scan request uses an unsupported or unreadable format."
             case .lockUnavailable: "Could not lock the history scan queue."
             case .alreadyRunning: "This history scan is already running."
+            case .notFound: "No scan request with that ID. Run 'quotabar scan status' to list queued scan requests."
             }
         }
     }

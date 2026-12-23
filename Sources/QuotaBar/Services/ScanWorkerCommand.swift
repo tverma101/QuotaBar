@@ -144,8 +144,32 @@ public enum ScanWorkerCommand {
         }
     }
 
+    /// Process-wide flag set as soon as `ScanWorkerCommand.run` starts so even direct
+    /// `--scan-worker` invocations (without `QUOTABAR_IN_SCAN_WORKER=1`) never spawn a nested
+    /// scan-worker child process.
+    private final class ActiveState: @unchecked Sendable {
+        private let lock = NSLock()
+        private var active = false
+
+        var isActive: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return active
+        }
+
+        func markActive() {
+            lock.lock()
+            active = true
+            lock.unlock()
+        }
+    }
+
+    private static let activeState = ActiveState()
+    static var isRunningInProcess: Bool { activeState.isActive }
+
     @MainActor
     public static func run(arguments: [String], defaultsDomain: String) async -> Int32 {
+        activeState.markActive()
         ScanWorkerOrphanGuard.install()
         do {
             var options = try Options.parse(arguments)
@@ -153,15 +177,21 @@ public enum ScanWorkerCommand {
                 ? .now + batchCollectionBudget(paced: options.paced)
                 : nil
             let defaults = try HeadlessDiagnosticCommand.settingsDefaults(domain: defaultsDomain)
-            let requestedFamilies = Set(options.providerIDs.map { ProviderAccountID.family(of: $0) })
+            let requestedProviderIDs = Set(options.providerIDs)
             let assembly = try await HeadlessProviderAssembly.assemble(
                 defaults: defaults,
                 settingsDomainName: defaultsDomain,
-                forceEnabledFamilies: requestedFamilies,
+                // Force only the exact requested cards on top of saved enablement, never their
+                // whole families: this child folds nothing else, and a family force would switch
+                // on disabled Claude/Codex sibling cards in the catalog's OpenCode gateway
+                // config, folding accounts the parent never asked for. Saved-enabled siblings
+                // still count there as ordinary enabled dependencies.
+                forceEnabledFamilies: [],
+                forceEnabledProviderIDs: requestedProviderIDs,
                 // This one-shot child folds only the requested cards: their identity probes
                 // resolve now, and any other provider's credential read stays deferred instead
                 // of being paid by every spawn.
-                identityKeyProviderIDs: Set(options.providerIDs)
+                identityKeyProviderIDs: requestedProviderIDs
             )
             let knownIDs = Set(assembly.registry.providers.map(\.id))
             let unavailableIDs = options.providerIDs.filter { !knownIDs.contains($0) }
@@ -184,11 +214,7 @@ public enum ScanWorkerCommand {
                     publish: publish
                 )
             } else {
-                let cache = ProviderSnapshotCache(
-                    userDefaults: defaults,
-                    storageFile: ProviderCacheStorage.snapshotFile(for: defaultsDomain),
-                    allowsPersistedFreshness: true
-                )
+                let cache = ProviderSnapshotCache(userDefaults: defaults, allowsPersistedFreshness: true)
                 // Assembly deferred every per-provider identity probe: resolve only the cards this
                 // child was asked to fold so a narrow batch pays only its own credential reads.
                 var providerIdentityKeys = assembly.providerIdentityKeys
@@ -201,15 +227,23 @@ public enum ScanWorkerCommand {
                         ? AntigravityAuthStore.unresolvedCacheIdentityKey
                         : await assembly.providerIdentityKey(for: providerID)
                 }
+                let enablement = ProviderEnablementStore(defaults: defaults)
                 let dataStore = WidgetDataStore(
                     registry: assembly.registry,
                     providers: assembly.providers,
                     cache: cache,
                     defaults: defaults,
+                    // Same exact-card selection as the catalog predicate above: requested cards
+                    // run even when saved off, saved-on siblings remain ordinary dependencies,
+                    // and unrequested disabled siblings stay off.
                     isProviderEnabled: { id in
-                        requestedFamilies.contains(ProviderAccountID.family(of: id))
+                        HeadlessProviderAssembly.catalogIsEnabled(
+                            id,
+                            savedIsEnabled: enablement.isEnabled(id),
+                            forcedFamilies: [],
+                            forcedProviderIDs: requestedProviderIDs
+                        )
                     },
-                    isHistorySourceEnabled: assembly.isHistorySourceEnabled,
                     providerIdentityKeys: providerIdentityKeys
                 )
                 // Fold-only scope: local corpora recompute, no live quota APIs. Closed-panel background
@@ -261,15 +295,19 @@ public enum ScanWorkerCommand {
             // The engine revalidates pricing on detached threads (hourly catalog refresh and
             // unknown-model discovery) whose completion this short-lived process would otherwise
             // never survive: every worker could restart the same download and exit before it
-            // lands. Join in-flight work here — and, when the pass's policy allows revalidation,
-            // run due fetches — bounded so a slow network cannot consume the fold's deadline.
-            // Even a catalog-skipping pass joins: a missing catalog legitimately starts fetching
-            // inside the fold, and abandoning that download only makes the next worker restart it.
-            _ = try? await RustEngine.pricingRefresh(
-                background: false,
-                maxSeconds: 30,
-                joinOnly: options.skipModelCatalogRefresh
-            )
+            // lands. Skip this entirely for Swift-only workers (Freebuff / Muse), which never
+            // initialize the Rust engine or touch Rust pricing.
+            let swiftOnlyWorkerFamilies: Set<String> = ["freebuff", "muse"]
+            let needsRustPricingJoin = options.providerIDs.contains {
+                !swiftOnlyWorkerFamilies.contains(ProviderAccountID.family(of: $0))
+            }
+            if needsRustPricingJoin {
+                _ = try? await RustEngine.pricingRefresh(
+                    background: false,
+                    maxSeconds: 30,
+                    joinOnly: options.skipModelCatalogRefresh
+                )
+            }
             try writeResponse(response, encoder: encoder)
             return 0
         } catch {

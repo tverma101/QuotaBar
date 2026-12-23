@@ -3,9 +3,10 @@
 //! Discovered by FelixIsaac in openusage#1058/#1120.
 
 use crate::antigravity_proto::{self, GenerationEvent, StepIdentity};
+use quotabar_engine::providers::antigravity::{ProjectionError, read_projection};
 use crate::log_usage_types::{
     DailyUsageRow, LogScanStatus, ModelDayUsage, TokenBreakdown, expand_tilde, host_query_response,
-    local_day_key_from_offset, since_local_midnight, warn_unreadable_usage_file,
+    local_day_key_from_offset, since_from_compact, warn_unreadable_usage_file,
 };
 use crate::model_pricing::{ModelPricing, default_pricing};
 use chrono::{DateTime, Local, NaiveDate, Utc};
@@ -166,7 +167,7 @@ fn query_daily(
 ) -> (LogScanStatus, Vec<DailyUsageRow>) {
     let since = parse_since(since_compact);
     let pricing = default_pricing();
-    let rows = scan(days_back_from_since(since), home_path, pricing, checkpoint).unwrap_or_default();
+    let rows = scan_since(since, home_path, pricing, checkpoint).unwrap_or_default();
     if rows.is_empty() {
         (LogScanStatus::NoData, vec![])
     } else {
@@ -182,25 +183,11 @@ pub fn query_daily_host_json(opts_json: &str, checkpoint: &Path) -> String {
     host_query_response(status, daily)
 }
 
+/// The queried `YYYYMMDD` is a local calendar date (plugins format it from
+/// their local today), so its cutoff is that date's local midnight. Missing
+/// or impossible dates fall back to a bounded 30-day-back local window.
 fn parse_since(since: &str) -> DateTime<Utc> {
-    let digits: String = since.chars().filter(|c| c.is_ascii_digit()).collect();
-    if digits.len() >= 8 {
-        if let (Ok(y), Ok(m), Ok(d)) = (
-            digits[0..4].parse::<i32>(),
-            digits[4..6].parse::<u32>(),
-            digits[6..8].parse::<u32>(),
-        ) {
-            if let Some(date) = NaiveDate::from_ymd_opt(y, m, d) {
-                return date.and_hms_opt(0, 0, 0).expect("midnight").and_utc();
-            }
-        }
-    }
-    since_local_midnight(30)
-}
-
-fn days_back_from_since(since: DateTime<Utc>) -> i32 {
-    let now = Utc::now();
-    ((now.date_naive() - since.date_naive()).num_days().max(0) + 1) as i32
+    since_from_compact(since, 30)
 }
 
 fn conversations_dirs(home_path: Option<&str>) -> Vec<PathBuf> {
@@ -242,8 +229,8 @@ fn conversations_dirs(home_path: Option<&str>) -> Vec<PathBuf> {
     dirs
 }
 
-fn scan(
-    days_back: i32,
+fn scan_since(
+    since: DateTime<Utc>,
     home_path: Option<&str>,
     pricing: &ModelPricing,
     checkpoint: Option<&Path>,
@@ -259,7 +246,6 @@ fn scan(
     if paths.is_empty() {
         return None;
     }
-    let since = since_local_midnight(days_back);
     let mut folds = Vec::new();
     let mut identities = HashSet::new();
     let zone = iana_time_zone::get_timezone().ok();
@@ -375,10 +361,13 @@ fn open_readonly(path: &Path) -> Result<(Connection, bool), rusqlite::Error> {
     }
 }
 
-/// `CASE` skips blobs larger than 1 MiB before SQLite materializes them into the row.
+/// `CASE` yields NULL for blobs larger than 1 MiB so SQLite does not materialize them into the
+/// row; oversized rows are then read through the engine's incremental BLOB projection, which
+/// copies only the accounting fields.
 fn page_sql() -> String {
     format!(
-        "SELECT idx, CASE WHEN length(data) <= {MAXIMUM_BLOB_BYTES} THEN data ELSE NULL END AS data \
+        "SELECT idx, length(data) AS byte_count, \
+         CASE WHEN length(data) <= {MAXIMUM_BLOB_BYTES} THEN data ELSE NULL END AS data \
          FROM gen_metadata WHERE idx > ?1 AND data IS NOT NULL ORDER BY idx LIMIT {BATCH_SIZE}"
     )
 }
@@ -466,24 +455,37 @@ fn read_database(path: &Path) -> Result<(Vec<GenerationEvent>, bool, bool), rusq
     loop {
         let rows = stmt.query_map(params![last_index], |row| {
             let idx: i64 = row.get(0)?;
-            let data: Option<Vec<u8>> = row.get(1)?;
-            Ok((idx, data))
+            let byte_count: i64 = row.get(1)?;
+            let data: Option<Vec<u8>> = row.get(2)?;
+            Ok((idx, byte_count, data))
         })?;
-        let batch: Vec<(i64, Option<Vec<u8>>)> = rows.collect::<Result<_, _>>()?;
+        let batch: Vec<(i64, i64, Option<Vec<u8>>)> = rows.collect::<Result<_, _>>()?;
         if batch.is_empty() {
             break;
         }
         let count = batch.len();
         let mut stalled = false;
-        for (idx, data) in batch {
+        for (idx, byte_count, data) in batch {
             if idx <= last_index {
                 stalled = true;
                 break;
             }
             last_index = idx;
-            let Some(blob) = data else {
-                oversized = true;
-                continue;
+            let blob = match data {
+                Some(blob) => blob,
+                None => {
+                    if byte_count <= MAXIMUM_BLOB_BYTES {
+                        return Err(rusqlite::Error::InvalidQuery);
+                    }
+                    match read_projection(&tx, idx, byte_count as usize) {
+                        Ok(Some(projected)) => projected,
+                        Ok(None) | Err(ProjectionError::Invalid) => {
+                            oversized = true;
+                            continue;
+                        }
+                        Err(ProjectionError::Sqlite(error)) => return Err(error),
+                    }
+                }
             };
             if let Some(event) = antigravity_proto::generation_event_with_timestamp(&blob, || {
                 steps.as_ref()?.timestamp(idx, &blob)
@@ -505,7 +507,7 @@ fn warn_oversized(path: &Path) {
     };
     let set = guard.get_or_insert_with(HashSet::new);
     if set.insert(key.clone()) {
-        log::warn!("generation records larger than {MAXIMUM_BLOB_BYTES} bytes skipped in {key}");
+        log::warn!("some oversized generation records could not be accounted in {key}");
     }
 }
 
@@ -637,6 +639,15 @@ mod tests {
         }
     }
 
+    fn valid_oversized_blob(now: u64) -> Vec<u8> {
+        let mut blob = encode_generation_blob("gemini-3.6-flash", 10, 90, 40, 5, now);
+        blob.extend(crate::antigravity_proto::encode_bytes_field(
+            99,
+            &vec![7u8; MAXIMUM_BLOB_BYTES as usize + 1],
+        ));
+        blob
+    }
+
     #[test]
     fn page_sql_skips_oversized_blobs_in_sql() {
         let sql = page_sql();
@@ -673,6 +684,52 @@ mod tests {
         assert!(rows[0].total_cost.is_some());
         assert!(rows[0].models.contains_key("gemini-3.6-flash"));
         assert!(!rows[0].models.contains_key("___unset_antigravity_model___"));
+    }
+
+    #[test]
+    fn valid_oversized_record_is_accounted_and_cached() {
+        let tmp = TempDir::new().unwrap();
+        let conv = tmp.path().join(".gemini/antigravity-cli/conversations");
+        fs::create_dir_all(&conv).unwrap();
+        let db = conv.join("oversized.db");
+        let now = Utc::now().timestamp() as u64;
+        let blob = valid_oversized_blob(now);
+        assert!(blob.len() > MAXIMUM_BLOB_BYTES as usize);
+        seed_db(&db, &[(1, Some(blob))]);
+
+        let (events, oversized, _) = read_database(&db).unwrap();
+        assert!(!oversized);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].model, "gemini-3.6-flash");
+        assert_eq!(events[0].input_tokens, 100);
+        assert_eq!(events[0].output_tokens, 40);
+        assert_eq!(events[0].cache_read_tokens, 5);
+
+        let first = read_fold(&db, &mut HashSet::new(), None, None).unwrap();
+        let second = read_fold(&db, &mut HashSet::new(), None, None).unwrap();
+        assert!(Arc::ptr_eq(&first, &second), "complete oversized fold must be cached");
+
+        let (status, rows) = query_daily_since("", Some(tmp.path().to_str().unwrap()));
+        assert_eq!(status, LogScanStatus::Ok);
+        assert_eq!(rows[0].total_tokens, 145);
+    }
+
+    #[test]
+    fn unprojectable_oversized_record_stays_partial_and_forfeits_cache() {
+        let tmp = TempDir::new().unwrap();
+        let db = tmp.path().join("partial.db");
+        let now = Utc::now().timestamp() as u64;
+        let priced = encode_generation_blob("gemini-3.6-flash", 10, 90, 40, 5, now);
+        let malformed = vec![0xffu8; MAXIMUM_BLOB_BYTES as usize + 1];
+        seed_db(&db, &[(1, Some(priced)), (2, Some(malformed))]);
+
+        let (events, oversized, _) = read_database(&db).unwrap();
+        assert!(oversized);
+        assert_eq!(events.len(), 1, "valid sibling records still count");
+
+        let first = read_fold(&db, &mut HashSet::new(), None, None).unwrap();
+        let second = read_fold(&db, &mut HashSet::new(), None, None).unwrap();
+        assert!(!Arc::ptr_eq(&first, &second), "partial folds must not be cached");
     }
 
     #[test]
@@ -798,5 +855,58 @@ mod tests {
         let (events, _, _) = read_database(&db).unwrap();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].timestamp_seconds, timestamp as i64);
+    }
+
+    #[test]
+    fn queried_local_since_opens_at_local_midnight_and_never_widens() {
+        // Whichever zone the machine is in, the queried local date opens at
+        // its own local midnight — asserted by converting back to Local.
+        let parsed = parse_since("20260730").with_timezone(&chrono::Local);
+        assert_eq!(parsed.format("%Y-%m-%d %H:%M").to_string(), "2026-07-30 00:00");
+        let today = chrono::Local::now().date_naive();
+        for invalid in ["", "20261301"] {
+            let fallback = parse_since(invalid).with_timezone(&chrono::Local);
+            assert_eq!(fallback.date_naive(), today - chrono::Duration::days(30), "{invalid}");
+            assert_eq!(fallback.format("%H:%M").to_string(), "00:00", "{invalid}");
+        }
+    }
+
+    #[test]
+    fn query_daily_since_honors_the_queried_local_date_at_its_midnight() {
+        let tmp = TempDir::new().unwrap();
+        let conv = tmp.path().join(".gemini/antigravity-cli/conversations");
+        fs::create_dir_all(&conv).unwrap();
+        let today = chrono::Local::now().date_naive();
+        let window_open = today - chrono::Duration::days(29);
+        let day_before = window_open - chrono::Duration::days(1);
+        let at = |date: chrono::NaiveDate, hour: i64| {
+            (crate::log_usage_types::local_midnight_on(date) + chrono::Duration::hours(hour))
+                .timestamp() as u64
+        };
+        seed_db(
+            &conv.join("sess.db"),
+            &[
+                (1, Some(encode_generation_blob("gemini-3.6-flash", 10, 900, 400, 5, at(day_before, 12)))),
+                (2, Some(encode_generation_blob("gemini-3.6-flash", 10, 90, 40, 5, at(window_open, 0)))),
+                (3, Some(encode_generation_blob("gemini-3.6-flash", 10, 20, 10, 0, at(today, 1)))),
+            ],
+        );
+
+        let since = window_open.format("%Y%m%d").to_string();
+        let (status, rows) = query_daily_since(&since, Some(tmp.path().to_str().unwrap()));
+        assert_eq!(status, LogScanStatus::Ok);
+        let dates: Vec<&str> = rows.iter().map(|row| row.date.as_str()).collect();
+        assert_eq!(
+            dates,
+            [
+                today.format("%Y-%m-%d").to_string(),
+                window_open.format("%Y-%m-%d").to_string()
+            ]
+        );
+        assert_eq!(
+            rows.iter().map(|row| row.total_tokens).sum::<i32>(),
+            185,
+            "opening midnight counts, the day before does not"
+        );
     }
 }

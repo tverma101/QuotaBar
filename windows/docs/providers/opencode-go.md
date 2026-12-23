@@ -23,7 +23,7 @@ The plugin enables when either:
 
 **Without a key:** bars are observed local dollar spend vs published Go caps (`$12` / `$30` / `$60`), clamped at 100%.
 
-History includes Go and Zen turns from both OpenCode database layouts. Migrated turns with the same message ID count once. QuotaBar also projects verified OpenCode bridge usage from the folder set in `QUOTABAR_OPENCODE_MUSE_SESSIONS`, and OpenCode-billed Hermes sessions when Hermes is enabled. Unpriced turns still contribute tokens. Local history belongs to the main OpenCode card, not each configured key.
+History includes Go and Zen turns from both OpenCode database layouts. Migrated turns with the same message ID count once. Repeat local scans reuse the last completed result while the database, its WAL file, and the legacy JSON files are unchanged; any change to those sources, the pricing list, or the calendar window triggers a rescan. QuotaBar also projects verified OpenCode bridge usage from the folder set in `QUOTABAR_OPENCODE_MUSE_SESSIONS`, and OpenCode-billed Hermes sessions when Hermes is enabled. Unpriced turns still contribute tokens. Local history belongs to the main OpenCode card, not each configured key.
 
 ## API errors
 

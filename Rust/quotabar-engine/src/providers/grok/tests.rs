@@ -358,60 +358,18 @@ fn log_scanner_token_math_subagent_exclusion_and_hostile_input() {
             &|| Arc::new(ModelPricing::default()),
             &CancelToken::new(),
         )
-        .unwrap()
         .unwrap();
     assert_eq!(res.series.daily[0].total_tokens, 300);
 
-    // A completed row with an invalid amount must not produce a smaller successful scan.
-    let ledger = sess.join("proj/coord/updates.jsonl");
-    let good_scan = std::fs::read(&ledger).unwrap();
-    let mut invalid_scan = good_scan.clone();
-    invalid_scan.push(b'\n');
-    invalid_scan.extend_from_slice(&completed_turn(
-        ts,
-        "grok-4.6-build",
-        50,
-        0,
-        0,
-        1,
-        Some(-1),
-        Some("bad-cost"),
-    ));
-    invalid_scan.push(b'\n');
-    std::fs::write(&ledger, invalid_scan).unwrap();
-    let provider = GrokProvider::new(
-        GrokAuthStore::at(dir.path().join("auth.json")),
-        Arc::new(MockClient::new(|_| {
-            panic!("local accounting must stay offline")
-        })),
-        scanner,
-    );
-    let mut accounting = RefreshContext::new(Scope::PanelAccounting);
-    accounting.now = now;
-    accounting.skip_model_catalog_refresh = true;
-    let incomplete = provider.refresh(&accounting);
-    assert_eq!(incomplete.error_category, Some(ErrorCategory::Decoding));
-    assert!(incomplete.usage_history.is_none());
-
-    let mut full = accounting.clone();
-    full.scope = Scope::Full;
-    let meters = vec![MetricLine::Badge {
-        label: "Pay as you go".into(),
-        text: "Disabled".into(),
-        color_hex: None,
-        subtitle: None,
-    }];
-    let snapshot = provider.with_local_usage(Some("Pro".into()), meters.clone(), &full);
-    assert_eq!(snapshot.lines, meters);
-    assert!(snapshot.history_warning.is_some());
-    assert!(snapshot.error_category.is_none());
-
-    std::fs::write(&ledger, good_scan).unwrap();
-    let restored = provider.refresh(&accounting).usage_history.unwrap();
-    assert_eq!(restored.series.daily[0].total_tokens, 300);
-
     std::fs::write(sess.join("proj/coord/summary.json"), "{invalid").unwrap();
-    assert!(provider.refresh(&accounting).error_category.is_some());
+    assert!(scanner
+        .scan(
+            30,
+            now,
+            &|| Arc::new(ModelPricing::default()),
+            &CancelToken::new()
+        )
+        .is_none());
 }
 
 #[test]

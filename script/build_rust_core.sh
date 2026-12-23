@@ -23,6 +23,13 @@ if [ "$google_private_access" = "1" ] && [ "$release" = "1" ]; then
     echo "QUOTABAR_GOOGLE_PRIVATE_ACCESS=1 cannot be combined with RELEASE=1: public builds must follow Google's terms" >&2
     exit 1
 fi
+# Local non-release builds skip single-threaded fat LTO so codegen parallelizes and incremental
+# compilation works, while keeping opt-level = 3 for scanner performance. Shipping releases keep
+# the workspace defaults (lto = true, codegen-units = 1).
+if [ "$release" != "1" ]; then
+    export CARGO_PROFILE_RELEASE_LTO="${CARGO_PROFILE_RELEASE_LTO:-false}"
+    export CARGO_PROFILE_RELEASE_CODEGEN_UNITS="${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-16}"
+fi
 engine_features=()
 target_dir="$crate_dir/target"
 if [ "$google_private_access" = "1" ]; then
@@ -87,7 +94,9 @@ for target in "${targets[@]}"; do
 done
 
 if [[ ${#archives[@]} -eq 1 ]]; then
-    cp "${archives[0]}" "$out_dir/$lib_name"
+    if ! cmp -s "${archives[0]}" "$out_dir/$lib_name"; then
+        cp "${archives[0]}" "$out_dir/$lib_name"
+    fi
 else
     lipo -create "${archives[@]}" -output "$out_dir/libquotabar_core.a"
 fi

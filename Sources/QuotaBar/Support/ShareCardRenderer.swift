@@ -111,9 +111,19 @@ enum ShareCardRenderer {
         let alwaysRows = kept.alwaysShown.compactMap(data)
         let expandedRows = kept.expanded.compactMap(data)
         let rows = isExpanded ? alwaysRows + expandedRows : alwaysRows
+        // Every placed row can filter out (no data yet, section collapsed with nothing always
+        // shown) while the header still offered Share Screenshot. Copying then would put the
+        // "No metrics to show" placeholder on the clipboard behind a "Copied" pill — refuse
+        // the way the total-spend and history exports refuse an empty projection.
+        guard !rows.isEmpty else {
+            AppLog.error(.lifecycle, "share card: no visible rows to export for \(group.provider.id)")
+            signalFailure()
+            return false
+        }
         let view = ShareCardView(
             provider: group.provider,
             plan: dataStore.plan(for: group.provider.id),
+            isOff: !layout.isProviderEnabled(group.provider.id),
             rows: rows,
             appearance: appearance,
             expandBoundaryIndex: isExpanded ? alwaysRows.count : nil
@@ -122,7 +132,7 @@ enum ShareCardRenderer {
     }
 
     /// The Total Spend counterpart to `share(group:…)`: renders the aggregate ring card for the
-    /// currently selected period and metric and copies the PNG to the clipboard, with the same
+    /// currently selected period and focused metric and copies the PNG to the clipboard, with the same
     /// pinned-density render and the same "Copied to clipboard" confirmation. `total` is passed
     /// already aggregated — the card computed it for the on-screen ring, so the export can't drift
     /// from the display. Returns whether the PNG landed on the pasteboard, so the share button can
@@ -134,8 +144,7 @@ enum ShareCardRenderer {
         appearance: ColorScheme,
         layout: LayoutStore
     ) -> Bool {
-        let projection = total.projection(for: metric)
-        guard !projection.isEmpty else {
+        guard !total.pair(focusing: metric).isEmpty else {
             signalFailure()
             return false
         }
@@ -147,19 +156,17 @@ enum ShareCardRenderer {
     /// (a range, or one pinned day or week), titled with that span.
     @discardableResult
     static func shareHistoryTimeline(
-        projection: TotalSpendProjection,
-        title: String,
+        pair: TotalSpendPair,
         span: String,
         appearance: ColorScheme,
         layout: LayoutStore
     ) -> Bool {
-        guard !projection.isEmpty else {
+        guard !pair.isEmpty else {
             signalFailure()
             return false
         }
-        let view = TotalSpendShareCardView(projection: projection, title: title, subtitle: span,
-                                           appearance: appearance)
-        return renderAndCopy(view, label: "history \(title.lowercased())", layout: layout)
+        let view = TotalSpendShareCardView(pair: pair, subtitle: span, appearance: appearance)
+        return renderAndCopy(view, label: "history \(pair.focused.metric.title.lowercased())", layout: layout)
     }
 
     /// Shared render→copy pipeline for both share actions. Pins the render to regular density (the rows

@@ -46,7 +46,44 @@
     "settingsTabTray": "Systémová lišta",
     "settingsTabLook": "Vzhled",
     "settingsTabProviders": "Poskytovatelé",
-    "settingsTabAdvanced": "Pokročilé"
+    "settingsTabAdvanced": "Pokročilé",
+    "settingsPages": {
+      "general": {
+        "title": "Obecné",
+        "subtitle": "Spuštění, aktualizace a zkratka"
+      },
+      "appearance": {
+        "title": "Vzhled",
+        "subtitle": "Motiv, hustota a pohyb"
+      },
+      "tray": {
+        "title": "Oznamovací oblast",
+        "subtitle": "Styl ikony a co zobrazuje"
+      },
+      "usage": {
+        "title": "Využití a útrata",
+        "subtitle": "Ukazatele, obnovení a měna"
+      },
+      "notifications": {
+        "title": "Oznámení",
+        "subtitle": "Upozornění na kvótu a zvuk"
+      },
+      "accounts": {
+        "title": "Účty",
+        "subtitle": "Přihlášení, přejmenování a odebrání"
+      },
+      "privacy": {
+        "title": "Soukromí a historie",
+        "subtitle": "Viditelnost a uložené využití"
+      },
+      "tools": {
+        "title": "Nástroje a podpora",
+        "subtitle": "Místní API, protokoly a obnovení"
+      },
+      "history": {
+        "title": "Uložená historie"
+      }
+    }
   },
   "footer": {
     "downloadingUpdate": "Stahování aktualizace {{progress}}%",
@@ -126,7 +163,7 @@
     },
     "trayIcon": {
       "title": "Ikona systémové lišty / menu",
-      "descriptionModern": "Vyberte styl ikony níže. Metriky systémové lišty používají primární řádky využití každého poskytovatele (stejně jako Classic). V případě potřeby nakonfigurujte řádky systémové lišty u poskytovatelů.",
+      "configureReadout": "Nastavit zobrazení využití",
       "descriptionClassic": "Co se zobrazuje vedle hodin (Linux/Windows) nebo v menu (macOS). Nové instalace výchozí Plugin (logo poskytovatele + využití). Když je Cursor zapnutý a vyberete Plugin, Logo fill, Logo grid nebo Pie, můžete zvolit, která metrika Cursor řídí zobrazení (Credits se v systémové liště zobrazují v dolarech).",
       "aria": "Styl ikony menu"
     },
@@ -230,6 +267,20 @@
         "365": "1 rok",
         "0": "Navždy"
       }
+    },
+    "rows": {
+      "showUsageAs": "Zobrazit využití jako",
+      "refreshEvery": "Obnovovat každých",
+      "resetTimes": "Časy resetu",
+      "countdown": "Odpočet",
+      "exactTime": "Přesný čas",
+      "theme": "Motiv",
+      "layout": "Rozložení",
+      "density": "Hustota",
+      "currency": "Měna",
+      "resetAll": "Obnovit všechna nastavení…",
+      "reduceAnimations": "Omezit animace",
+      "interfaceScale": "Měřítko rozhraní"
     }
   }
 }

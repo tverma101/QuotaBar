@@ -44,6 +44,10 @@ final class WidgetDataStore {
         providersByID[providerID]?.provider.displayName
     }
 
+    func accountQuotaWindows(for providerID: String) -> [ProviderAccountQuotaWindow] {
+        providersByID[providerID]?.accountQuotaWindows ?? []
+    }
+
     func codexReloginHome(for providerID: String) -> String? {
         (providersByID[providerID] as? CodexProvider)?.reloginHome
     }
@@ -62,6 +66,8 @@ final class WidgetDataStore {
     /// Whether a provider is currently enabled. Injected so the store consults the single
     /// `ProviderEnablementStore` without owning it; defaults to "all enabled" for tests and previews.
     private let isProviderEnabled: @MainActor (String) -> Bool
+    /// Whether a provider's local source feeds this process's scans. The CLI can limit which cards it
+    /// refreshes without changing what those scans read; everywhere else this is `isProviderEnabled`.
     private let isHistorySourceEnabled: @MainActor (String) -> Bool
     /// Overridable for tests: the batched fold delegation point for accounting passes. Production
     /// always uses `EngineFoldBatchClient.shared`.
@@ -69,6 +75,15 @@ final class WidgetDataStore {
     /// The user's widget order (already enablement-filtered) that drives the menu-bar value. Injected
     /// so the store reads `LayoutStore.visiblePlaced` without owning it; defaults to registry order.
     private let orderedDescriptors: @MainActor () -> [WidgetDescriptor]
+    /// Every placed metric in the user's widget order, including turned-off providers. Feeds the
+    /// rendered display map, which stays a superset of the enabled set because the group layer
+    /// (`LayoutStore.displayGroups`) decides which provider cards are actually shown.
+    private let placedDescriptors: @MainActor () -> [WidgetDescriptor]
+    /// Whether turned-off providers keep showing their last-known usage. Injected from
+    /// `LayoutStore` (the setting's owner); defaults to on. Display only — refresh gating always
+    /// goes through `isProviderEnabled`. Read by the published spend totals; the dashboard's card
+    /// grouping reads `LayoutStore.displayGroups` directly.
+    private let showsDisabledProviderUsage: @MainActor () -> Bool
     /// Provider IDs the user hid from the menu-bar strip ("Show in menu bar" off). A closed-panel
     /// strip pass has nothing to paint for them, so refreshing their live meters every tick is pure
     /// waste — injected from `LayoutStore` like `orderedDescriptors`; empty in tests that don't care.
@@ -218,6 +233,27 @@ final class WidgetDataStore {
         let line: MetricLine?
     }
     @ObservationIgnored private var spendWindowCache: [String: SpendWindowCacheEntry] = [:]
+    /// Single-entry reuse for `claudeDashboardHistorySnapshot`: the host section asks for the
+    /// combined snapshot on every body pass, and merging the lifetime histories plus rendering
+    /// the spend tiles is pure in its inputs, so identical inputs must not recompute it. The
+    /// key is the inputs themselves — the base (host) snapshot, the additional source IDs in
+    /// order, each source's actual history in merge order, and the calendar day the lifetime
+    /// window and spend tiles are computed against — so an account rotation, a removed or
+    /// disabled source, a new history fold, or day rollover all miss and recompute, while
+    /// unrelated re-renders hit. There is one combined host card (the share-card path asks for
+    /// the same host), so one entry suffices.
+    private struct ClaudeCombinedHistoryCacheEntry {
+        let base: ProviderSnapshot
+        let additionalProviderIDs: [String]
+        let histories: [ProviderUsageHistory]
+        let calendar: Calendar
+        let day: Date
+        let snapshot: ProviderSnapshot
+    }
+    @ObservationIgnored private var claudeCombinedHistoryCache: ClaudeCombinedHistoryCacheEntry?
+    /// How many times the combined Claude dashboard snapshot was actually recomputed.
+    /// Deterministic test hook for the cache-hit contract above.
+    @ObservationIgnored private(set) var claudeCombinedHistoryComputeCountForTesting = 0
     /// Each provider's history descriptor, keyed by provider ID — the classifying metadata the
     /// Usage History screen reuses (e.g. `estimatedCost`, which drives the lifetime hero's
     /// "(Est.)" mark).
@@ -234,10 +270,11 @@ final class WidgetDataStore {
     /// providers that rendered a snapshot or are mid-refresh; `isRefreshing` is also patched at the
     /// `refreshingProviderIDs` mutation sites between rebuilds.
     var providerHeaderInfo: [String: ProviderHeaderInfo] = [:]
-    /// `data(for:)` resolved once per rebuild for every enabled ordered descriptor whose provider
-    /// has a rendered snapshot. `data(for:)` stays the resolver; views read this map instead of
-    /// re-resolving every row per render. A missing key means no snapshot backs the descriptor —
-    /// call `data(for:)` for the deterministic no-data value.
+    /// `data(for:)` resolved once per rebuild for every placed descriptor whose provider has a
+    /// rendered snapshot, turned-off providers included (the group layer decides what is shown).
+    /// `data(for:)` stays the resolver; views read this map instead of re-resolving every row per
+    /// render. A missing key means no snapshot backs the descriptor — call `data(for:)` for the
+    /// deterministic no-data value.
     var widgetDataByDescriptorID: [String: WidgetData] = [:]
     /// `TotalSpendAggregator.total` for every period, computed once per rebuild over the
     /// spend-capable provider set (registry order) with dormant providers folded from retained
@@ -331,9 +368,12 @@ final class WidgetDataStore {
     /// advance it, so they cannot make the meter countdown appear fresh while the quota schedule is due.
     var lastQuotaRefreshAt: Date?
     private(set) var scheduledQuotaInterval = RefreshSetting.quotaInterval
-    /// Monotonic time a provider actually attempted a live quota refresh. Early panel/trigger passes
-    /// that only hit cache must not move the scheduler's deadline or claim the meters were refreshed.
-    @ObservationIgnored private(set) var lastLiveQuotaRefreshUptime: TimeInterval?
+    /// Sleep-aware monotonic time (`SleepAwareMonotonicClock`, i.e. `mach_continuous_time`) a
+    /// provider actually attempted a live quota refresh. Sleep counts toward the quota deadline —
+    /// `systemUptime` would exclude it and leave stale meters after wake. Early panel/trigger
+    /// passes that only hit cache must not move the scheduler's deadline or claim the meters were
+    /// refreshed.
+    @ObservationIgnored private(set) var lastLiveQuotaRefreshContinuousTime: TimeInterval?
 
     /// Keeps the footer aligned with a due scheduler check when no provider was eligible or every
     /// selected provider was skipped/backed off. Early cache-hit passes must not call this.
@@ -424,7 +464,16 @@ final class WidgetDataStore {
         spendPeriods = SpendPeriodSettings()
     }
 
+    /// Rebuild the published derived state after a display-visibility preference changed. The
+    /// preference itself lives on `LayoutStore`; `AppContainer` wires its change callback here so
+    /// cached spend totals never describe the previous setting.
+    func usageVisibilityDidChange() {
+        rebuildDerivedViewState(now: now())
+    }
+
     func unloadProviderCachesForMemoryPressure() async {
+        // The combined Claude dashboard snapshot is recomputable from the live snapshots.
+        claudeCombinedHistoryCache = nil
         // Providers served by the Rust engine keep their recomputable local-accounting caches there.
         // Unload them as one engine pass so account-scoped Claude/Codex cards share the same pressure
         // response without depending on which Swift wrapper the catalog constructed.
@@ -441,6 +490,8 @@ final class WidgetDataStore {
         isProviderEnabled: @escaping @MainActor (String) -> Bool = { _ in true },
         isHistorySourceEnabled: (@MainActor (String) -> Bool)? = nil,
         orderedDescriptors: (@MainActor () -> [WidgetDescriptor])? = nil,
+        placedDescriptors: (@MainActor () -> [WidgetDescriptor])? = nil,
+        showsDisabledProviderUsage: (@MainActor () -> Bool)? = nil,
         pinnedMetricIDs: (@MainActor () -> Set<String>)? = nil,
         hiddenMenuBarProviderIDs: (@MainActor () -> Set<String>)? = nil,
         now: @escaping () -> Date = Date.init,
@@ -464,6 +515,9 @@ final class WidgetDataStore {
         self.isProviderEnabled = isProviderEnabled
         self.isHistorySourceEnabled = isHistorySourceEnabled ?? isProviderEnabled
         self.orderedDescriptors = orderedDescriptors ?? { registry.descriptors }
+        self.placedDescriptors = placedDescriptors ?? orderedDescriptors
+            ?? { registry.descriptors.filter { isProviderEnabled($0.providerID) } }
+        self.showsDisabledProviderUsage = showsDisabledProviderUsage ?? { true }
         self.pinnedMetricIDs = pinnedMetricIDs ?? { [] }
         self.hiddenMenuBarProviderIDs = hiddenMenuBarProviderIDs ?? { [] }
         self.now = now
@@ -494,14 +548,18 @@ final class WidgetDataStore {
         // OpenCode and Antigravity quota belong to credentials, while their usage history is
         // machine-local. Account changes clear plan/progress but keep local history.
         let retentionDate = now()
-        cache.compactHistories(through: retentionDate)
-        let launch = cache.loadForLaunch(
-            registeredIDs: Set(registry.providers.map(\.id)), accountRecords: savedAccountRecords,
+        let lifetimeDayKeys = UsageHistoryWindow.lifetimeDayKeys(through: retentionDate)
+        cache.compactHistories(lifetimeDayKeys: lifetimeDayKeys)
+        let registeredIDs = registry.providers.map(\.id)
+        self.retainedHistory = cache.retainedHistories(
+            registeredIDs: Set(registeredIDs), accountRecords: savedAccountRecords,
             liveIdentityKeys: providerIdentityKeys
         )
-        self.retainedHistory = launch.retained
-        var loaded = launch.snapshots
-        for cardID in launch.mismatchedIDs {
+        var loaded = cache.loadSnapshots(providerIDs: registeredIDs)
+        for cardID in Array(loaded.keys) where cache.hasStaleAccountStamp(
+            providerID: cardID,
+            currentIdentityKey: providerIdentityKeys[cardID]
+        ) {
             guard let snapshot = loaded[cardID] else { continue }
             AppLog.info(.cache, "stale account cache filtered for \(cardID)")
             if cardID == "opencode" || cardID == "antigravity" {
@@ -530,12 +588,10 @@ final class WidgetDataStore {
         vmBoxHistoryTask?.cancel()
     }
 
-    /// Before the first recorded sweep, the oldest enabled history decides when all providers
-    /// need scanning. A recent one-provider scan still belongs to the shared worker cooldown.
-    var cachedAccountingStarts: (full: Date?, worker: Date?) {
-        let providers = enabledHistoryScanProviderIDs
-        let starts = providers.compactMap(localHistoryRefreshAt(for:))
-        return (starts.count == providers.count ? starts.min() : nil, starts.max())
+    /// The first launch with accounting admission control can infer a recent pass from local
+    /// cached history. Peer history and meter-only refreshes do not seed the budget.
+    var latestLocalHistoryRefreshAt: Date? {
+        localSnapshots.keys.compactMap(localHistoryRefreshAt(for:)).max()
     }
 
     func localHistoryRefreshAt(for providerID: String) -> Date? {
@@ -579,9 +635,10 @@ final class WidgetDataStore {
         )
     }
 
-    /// Whether the closed menu bar shows a number that comes from Muse's local history.
-    func closedPanelMuseHistoryIsVisible() -> Bool {
-        MenuBarRefreshFilter.closedPanelMuseHistoryIsVisible(
+    /// Whether the closed menu bar shows a number that comes from this provider's local history.
+    func closedPanelHistoryIsVisible(family: String) -> Bool {
+        MenuBarRefreshFilter.closedPanelHistoryIsVisible(
+            family: family,
             pinnedMetricIDs: pinnedMetricIDs(),
             descriptorForMetric: { [registry] id in registry.descriptor(id: id) }
         )
@@ -815,7 +872,9 @@ final class WidgetDataStore {
         }
         if ProviderRefreshContext.scope.suppressesLiveQuota, !providerIDs.isEmpty {
             let foldProviders = providerIDs.reduce(into: [String: Provider]()) { partial, id in
-                if let provider = providersByID[id]?.provider { partial[id] = provider }
+                if let runtime = providersByID[id], runtime.usesAccountingWorker {
+                    partial[id] = runtime.provider
+                }
             }
             // Both fold scopes map to the accounting failure domain only, so one key covers them.
             let prefetchTime = now()
@@ -827,9 +886,9 @@ final class WidgetDataStore {
                 let retryAfter = failureRetryAfter[FailureBackoffKey(providerID: id, domain: .accounting)]
                 guard force || bypassFailureBackoff || retryAfter.map({ $0 <= prefetchTime }) != false
                 else { return false }
-                return force || bypassSnapshotCache || cache.snapshot(
-                    providerID: id, currentIdentityKey: providerIdentityKeys[id], includeMeterFreshness: false
-                ) == nil
+                return force || bypassSnapshotCache
+                    || cache.hasStaleAccountStamp(providerID: id, currentIdentityKey: providerIdentityKeys[id])
+                    || cache.snapshot(providerID: id, freshnessInterval: nil, includeMeterFreshness: false) == nil
             }
             staleIDs.sort()
             if !staleIDs.isEmpty {
@@ -859,7 +918,7 @@ final class WidgetDataStore {
                 let fetched = await self.foldBatch.fetchFoldSnapshots(
                     providers: staleProviders,
                     engineConfigs: engineConfigs,
-                    paced: ProviderRefreshContext.accountingCPUThrottleEnabled
+                    paced: ProviderRefreshContext.usesBackgroundAccountingBudget
                 ) { providerID, snapshot, identityKey in
                     guard !Task.isCancelled, outcomes[providerID] == nil else { return }
                     let (_, taskID, task) = startProviderRefresh(
@@ -946,7 +1005,7 @@ final class WidgetDataStore {
         // not buy another full interval without making a live quota attempt.
         if !ProviderRefreshContext.scope.suppressesLiveQuota, attemptedLiveQuota {
             lastQuotaRefreshAt = Date()
-            lastLiveQuotaRefreshUptime = ProcessInfo.processInfo.systemUptime
+            lastLiveQuotaRefreshContinuousTime = SleepAwareMonotonicClock.now()
         }
         if localHistoryRevision != startingHistoryRevision { onLocalHistoryChanged?() }
         AppLog.info(.refresh, "batch end (\(durationMs)ms, \(refreshed) ok / \(failed) failed / \(cached) cached / \(backedOff) backed off / \(inFlight) deferred)")
@@ -1447,13 +1506,16 @@ final class WidgetDataStore {
         // A TTL-fresh entry that provably belongs to another account (swap since it was written) must
         // not short-circuit the refresh — under persisted freshness (the one-shot CLI) it would copy
         // the previous account's snapshot back in. Treat it as a miss so the fetch overwrites it.
+        let staleAccountStamp = cache.hasStaleAccountStamp(
+            providerID: providerID,
+            currentIdentityKey: providerIdentityKeys[providerID]
+        )
         let freshnessInterval = ProviderRefreshContext.scope.skipsLocalAccounting
             ? RefreshSetting.quotaCacheInterval
             : nil
-        if !force, !bypassSnapshotCache,
+        if !force, !bypassSnapshotCache, !staleAccountStamp,
            let cachedSnapshot = cache.snapshot(
             providerID: providerID,
-            currentIdentityKey: providerIdentityKeys[providerID],
             freshnessInterval: freshnessInterval,
             includeMeterFreshness: !ProviderRefreshContext.scope.suppressesLiveQuota
         ) {
@@ -1783,8 +1845,12 @@ final class WidgetDataStore {
         var snapshotForCache = snapshot
         // A provider can refresh its live limits successfully while its optional local log/CSV scan
         // produces no result. Keep only the last-good normalized history in that case; the new plan,
-        // limits, warnings, and timestamp still win. A completed history scan, including an empty
-        // one, reconciles with the saved daily totals in the cache under its write lock.
+        // limits, warnings, and timestamp still win. A completed scan, even an empty one, is
+        // reconciled with the saved daily totals inside the cache, so a source that deleted old data
+        // cannot shrink them (see `ProviderUsageHistory.preservingRecordedUsage`).
+        // Full-scope refreshes replace the snapshot. Menu-bar, panel-meter, and fold-only scopes
+        // merge their partial result even when forced: `force` bypasses cache/in-flight policy, while
+        // the scope still controls which parts of this snapshot were actually recomputed.
         if ProviderRefreshContext.scope != .full {
             // Meters-only pass: keep prior spend/token/chart lines and usageHistory so the panel
             // does not blank those rows between opens. Fresh meters still win on label collision;
@@ -1889,7 +1955,8 @@ final class WidgetDataStore {
         return .refreshed
     }
 
-    /// These folds can move usage between cards when the enabled account or gateway inputs change.
+    /// The inputs that decide which card a token lands on: sibling accounts for Claude and Codex, and
+    /// the enabled gateway providers whose usage OpenCode would otherwise claim.
     private func historySourceIDs(for providerID: String) -> [String] {
         let family = ProviderAccountID.family(of: providerID)
         switch family {
@@ -2407,17 +2474,22 @@ final class WidgetDataStore {
         }
         if providerHeaderInfo != headers { providerHeaderInfo = headers }
 
+        // Display map: every placed metric that has a rendered snapshot, turned-off providers
+        // included. Visibility is decided by the group layer (`LayoutStore.displayGroups`), so the
+        // map must stay a superset in both setting states: consumers look rows up by descriptor id,
+        // and toggling Show Turned-Off Providers must not leave a dormant card reading "No data"
+        // until the next refresh. Extra dormant entries never leak into the menu bar or share cards.
         var resolved: [String: WidgetData] = [:]
-        for descriptor in orderedDescriptors()
-        where isProviderEnabled(descriptor.providerID) && snapshots[descriptor.providerID] != nil
-        {
+        for descriptor in placedDescriptors() where snapshots[descriptor.providerID] != nil {
             resolved[descriptor.id] = data(for: descriptor)
         }
         if widgetDataByDescriptorID != resolved { widgetDataByDescriptorID = resolved }
 
         let spendCapableIDs = Set(registry.descriptors.filter(\.isSpendTile).map(\.providerID))
-        let spendProviders = registry.providers.filter { spendCapableIDs.contains($0.id) }
-            + includedRetainedHistory.map(\.provider)
+        let spendProviders = registry.providers.filter {
+            spendCapableIDs.contains($0.id)
+                && (showsDisabledProviderUsage() || isProviderEnabled($0.id))
+        } + includedRetainedHistory.map(\.provider)
         let dormantHistories = dormantUsageHistories(for: spendProviders.map(\.id))
         var totals: [TotalSpendPeriod: TotalSpend] = [:]
         for period in TotalSpendPeriod.allCases {
@@ -2501,6 +2573,8 @@ final class WidgetDataStore {
         providerErrors[providerID]
     }
 
+    /// macOS blocked the Grok Build sign-in, so a manual retry can show the permission dialog.
+    /// The error category alone also covers unreadable credentials, which a permission cannot fix.
     var grokBuildNeedsKeychainAccess: Bool {
         errorMessage(for: "cursor") == CursorAuthError.credentialPermissionRequired.errorDescription
     }
@@ -2614,6 +2688,7 @@ final class WidgetDataStore {
             return true
         }
 
+        // Both read usage from this Mac's own databases, so an account change only affects quota.
         if providerID == "antigravity" || providerID == "opencode" {
             guard clearPriorQuotaState(for: providerID, refreshOrder: refreshOrder) else { return false }
             providerIdentityKeys[providerID] = currentIdentityKey
@@ -2621,11 +2696,7 @@ final class WidgetDataStore {
             return true
         }
 
-        let accountIsUnverified = providerID == "cursor"
-            && currentIdentityKey.hasPrefix(CursorAuthStore.unresolvedCacheIdentityPrefix)
-        guard cache.invalidateAccountSnapshot(
-            providerID: providerID, refreshOrder: refreshOrder, preserveStoredSnapshot: accountIsUnverified
-        ) else {
+        guard cache.removeSnapshot(providerID: providerID, refreshOrder: refreshOrder) else {
             return false
         }
 
@@ -2636,11 +2707,7 @@ final class WidgetDataStore {
             localHistoryRevision &+= 1
             invalidateMergedHistoryCache()
         }
-        if accountIsUnverified {
-            AppLog.info(.cache, "Grok Build account could not be verified; saved history withheld")
-        } else {
-            AppLog.info(.cache, "account identity changed during refresh; cleared prior snapshot for \(providerID)")
-        }
+        AppLog.info(.cache, "account identity changed during refresh; cleared prior snapshot for \(providerID)")
         rebuildRenderedSnapshots()
         if notifyHistoryChange, historyChanged { onLocalHistoryChanged?() }
         return true
@@ -2651,6 +2718,7 @@ final class WidgetDataStore {
     static func snapshotByClearingQuotaState(_ snapshot: ProviderSnapshot) -> ProviderSnapshot {
         var cleared = snapshot
         cleared.plan = nil
+        cleared.accountQuotas = nil
         cleared.lines.removeAll { line in
             if case .progress = line { return true }
             return false
@@ -2699,15 +2767,36 @@ final class WidgetDataStore {
         let extra = sources.compactMap(\.usageHistory)
         guard !extra.isEmpty, let base = host ?? sources.first else { return nil }
         let date = now()
-        let history = UsageHistoryAggregator.combinedCardHistory(
-            [host?.usageHistory].compactMap { $0 } + extra, now: date
-        )
-        return UsageHistorySnapshotRenderer.render(
+        // Merge order is part of the result (first-seen model spellings win), so the inputs are
+        // kept in the exact order they are combined and compared in that order.
+        let histories = [host?.usageHistory].compactMap { $0 } + extra
+        let calendar = Calendar.current
+        let day = calendar.startOfDay(for: date)
+        if let cached = claudeCombinedHistoryCache,
+           cached.base == base,
+           cached.additionalProviderIDs == additionalProviderIDs,
+           cached.histories == histories,
+           cached.calendar == calendar,
+           cached.day == day {
+            return cached.snapshot
+        }
+        let history = UsageHistoryAggregator.combinedCardHistory(histories, now: date)
+        let snapshot = UsageHistorySnapshotRenderer.render(
             local: base, history: history,
             descriptor: .init(scope: .machineLocal, estimatedCost: true,
                               sourceNote: "From the Claude sources shown on this card"),
             now: date, combined: false
         )
+        claudeCombinedHistoryComputeCountForTesting += 1
+        claudeCombinedHistoryCache = ClaudeCombinedHistoryCacheEntry(
+            base: base,
+            additionalProviderIDs: additionalProviderIDs,
+            histories: histories,
+            calendar: calendar,
+            day: day,
+            snapshot: snapshot
+        )
+        return snapshot
     }
 
     func dashboardData(
@@ -2728,7 +2817,8 @@ final class WidgetDataStore {
             window: window.map { .init(now: $0.day, calendar: $0.calendar) },
             meterStyle: meterStyle,
             resetDisplayMode: resetDisplayMode,
-            alwaysShowPacing: alwaysShowPacing
+            alwaysShowPacing: alwaysShowPacing,
+            isProviderEnabled: isProviderEnabled(descriptor.providerID)
         )
         return projection.metrics.data(for: descriptor.id, key: key) {
             data(for: descriptor, from: snapshot)
@@ -2772,6 +2862,7 @@ final class WidgetDataStore {
         result.displayMode = meterStyle
         result.resetDisplayMode = resetDisplayMode
         result.alwaysShowPacing = alwaysShowPacing
+        result.allowsLiveActions = isProviderEnabled(descriptor.providerID)
         return result
     }
 
@@ -2782,6 +2873,10 @@ final class WidgetDataStore {
     ) -> MetricLine? {
         guard let snapshot else { return nil }
         guard let window = spendHistoryWindow(selection: selection, snapshot: snapshot) else {
+            // A turned-off provider's spend tiles are frozen at its last refresh, so they must
+            // never be presented as the current period. Total Spend already refuses them; the
+            // card has to as well, or "Today $12" can describe a day weeks ago.
+            guard isProviderEnabled(snapshot.providerID) else { return nil }
             return selection.legacyLineLabel.flatMap { snapshot.line(label: $0) }
         }
         guard let history = snapshot.usageHistory else { return nil }
@@ -2814,13 +2909,19 @@ final class WidgetDataStore {
         let calendar = Calendar.current
         let window = (day: calendar.startOfDay(for: now()), calendar: calendar)
         let stamp = snapshot.historyRefreshedAt ?? snapshot.refreshedAt
-        return selection.legacyLineLabel == nil || !window.calendar.isDate(stamp, inSameDayAs: window.day)
-            ? window : nil
+        // A turned-off provider never refreshes, so its saved history is always re-windowed; the
+        // same-day shortcut only trusts a stamp from a provider that could still update it.
+        if isProviderEnabled(snapshot.providerID),
+           selection.legacyLineLabel != nil,
+           window.calendar.isDate(stamp, inSameDayAs: window.day) {
+            return nil
+        }
+        return window
     }
 
     /// Saved history for unavailable and turned-off providers, keyed by provider ID.
     ///
-    /// Disabling a provider stops its refreshes and hides its card; it deliberately keeps the
+    /// Disabling a provider stops its refreshes and hides its menu bar metrics; it deliberately keeps the
     /// already-computed history on disk, because the same records should still count as usage that
     /// happened. The card re-windows that history for the selected period instead of trusting the
     /// frozen spend tiles, which still describe the day they were last computed.

@@ -362,14 +362,36 @@ enum UsageHistorySnapshotRenderer {
             apiEstimateByDay: history.apiEstimateByDay,
             estimatedCostDays: history.estimatedCostDays
         )
+        if descriptor.includesThisMonth {
+            result.lines.removeAll { $0.label == "This Month" }
+            let month = DailyUsageAccumulator.dayKey(from: now).prefix(8)
+            if let line = SpendTileMapper.windowUsageLine(
+                label: "This Month",
+                usage: history.series,
+                windowKeys: Set((1...31).map { month + String(format: "%02d", $0) }),
+                estimated: descriptor.estimatedCost,
+                unknownModelsByDay: history.unknownModelsByDay,
+                modelUsage: history.modelUsage,
+                modelSourceNote: sourceNote,
+                partialDays: Set(history.partialDays ?? []),
+                estimatedCostDays: history.estimatedCostDays
+            ) {
+                result.lines.append(line)
+            }
+        }
         SpendTileMapper.appendUsageTrend(
             history.series,
             to: &result.lines,
             now: now,
             note: sourceNote,
             partialDays: history.partialDays ?? [],
+            // Antigravity and Hermes histories keep their proven partial-day cause; every other
+            // provider falls back to the mapper's generic incomplete-days wording.
             partialNote: result.providerID == "antigravity"
-                ? "incomplete Antigravity history is shown as a lower bound" : nil
+                ? "incomplete Antigravity history is shown as a lower bound"
+                : result.providerID == "hermes"
+                    ? "days with an active Hermes session are partial until it ends"
+                    : nil
         )
         return result
     }

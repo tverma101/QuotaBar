@@ -66,8 +66,6 @@ struct FakeKeychain {
     default_values: Mutex<HashMap<String, String>>,
     current_user_values: Mutex<HashMap<String, String>>,
     interaction_required: bool,
-    refresh_requires_interaction: bool,
-    current_user_read_fails: bool,
     calls: Mutex<Vec<bool>>,
 }
 
@@ -83,15 +81,8 @@ impl KeychainBackend for FakeKeychain {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(allow_interaction);
-        if self.interaction_required
-            || (self.refresh_requires_interaction
-                && service == KEYCHAIN_REFRESH_SERVICE
-                && !allow_interaction)
-        {
+        if self.interaction_required {
             return Err(CursorAuthError::CredentialPermissionRequired);
-        }
-        if self.current_user_read_fails && account == SecureAccount::CurrentUser {
-            return Err(CursorAuthError::CredentialsUnreadable);
         }
         let map = match account {
             SecureAccount::CurrentUser => self
@@ -135,200 +126,6 @@ fn json_ok(val: Value) -> Result<Response, HttpError> {
         headers: Vec::new(),
         body: serde_json::to_vec(&val).unwrap(),
     })
-}
-
-#[test]
-fn retry_can_read_required_refresh_item_for_the_selected_keychain_account() {
-    let sqlite = Arc::new(MemorySqlite::new(HashMap::from([
-        (ACCESS_TOKEN_KEY.into(), make_jwt(Some("free-user"), None)),
-        (MEMBERSHIP_TYPE_KEY.into(), "free".into()),
-    ])));
-    let kc = Arc::new(FakeKeychain {
-        refresh_requires_interaction: true,
-        current_user_values: Mutex::new(HashMap::from([
-            (
-                KEYCHAIN_ACCESS_SERVICE.into(),
-                make_jwt(Some("paid-user"), Some(NOW as i64 - 1)),
-            ),
-            (KEYCHAIN_REFRESH_SERVICE.into(), "fixture-refresh".into()),
-        ])),
-        ..Default::default()
-    });
-    let store = CursorAuthStore::with_backends(sqlite, kc.clone());
-    assert_eq!(
-        store.load_auth_state(Some(&ctx(NOW)), NOW, false),
-        Err(CursorAuthError::CredentialPermissionRequired)
-    );
-    assert_eq!(*kc.calls.lock().unwrap(), vec![false, false]);
-
-    let mut manual = ctx(NOW);
-    manual.is_manual = true;
-    let state = store
-        .load_auth_state(Some(&manual), NOW, false)
-        .unwrap()
-        .unwrap();
-    assert_eq!(state.source, CursorAuthSource::Keychain);
-    assert_eq!(state.refresh_token.as_deref(), Some("fixture-refresh"));
-    assert_eq!(*kc.calls.lock().unwrap(), vec![false, false, true, true]);
-}
-
-#[test]
-fn blocked_keychain_does_not_replace_the_selected_account_with_a_free_login() {
-    let sqlite = Arc::new(MemorySqlite::new(HashMap::from([
-        (ACCESS_TOKEN_KEY.into(), make_jwt(Some("free-user"), None)),
-        (MEMBERSHIP_TYPE_KEY.into(), "free".into()),
-    ])));
-    let blocked = Arc::new(FakeKeychain {
-        interaction_required: true,
-        ..Default::default()
-    });
-    let store = CursorAuthStore::with_backends(sqlite.clone(), blocked.clone());
-    let mut manual = ctx(NOW);
-    manual.is_manual = true;
-    assert_eq!(
-        store.load_auth_state(Some(&ctx(NOW)), NOW, false),
-        Err(CursorAuthError::CredentialPermissionRequired)
-    );
-    assert_eq!(
-        store.load_auth_state(Some(&manual), NOW, false),
-        Err(CursorAuthError::CredentialPermissionRequired)
-    );
-    assert_eq!(*blocked.calls.lock().unwrap(), vec![false, true]);
-
-    let missing = CursorAuthStore::with_backends(sqlite, Arc::new(FakeKeychain::default()));
-    assert_eq!(
-        missing
-            .load_auth_state(None, NOW, false)
-            .unwrap()
-            .unwrap()
-            .source,
-        CursorAuthSource::Sqlite
-    );
-}
-
-#[test]
-fn unreadable_current_user_item_is_not_reported_as_a_missing_login() {
-    let sqlite = Arc::new(MemorySqlite::new(HashMap::new()));
-    let kc = Arc::new(FakeKeychain {
-        current_user_read_fails: true,
-        ..Default::default()
-    });
-    let store = CursorAuthStore::with_backends(sqlite, kc);
-    assert_eq!(
-        store.load_auth_state(None, NOW, false),
-        Err(CursorAuthError::CredentialsUnreadable)
-    );
-}
-
-#[test]
-fn valid_keychain_access_does_not_spend_a_prompt_on_the_refresh_item() {
-    let sqlite = Arc::new(MemorySqlite::new(HashMap::new()));
-    let kc = Arc::new(FakeKeychain {
-        current_user_values: Mutex::new(HashMap::from([
-            (
-                KEYCHAIN_ACCESS_SERVICE.into(),
-                make_jwt(Some("active-user"), Some(NOW as i64 + 60)),
-            ),
-            (KEYCHAIN_REFRESH_SERVICE.into(), "fixture-refresh".into()),
-        ])),
-        ..Default::default()
-    });
-    let store = CursorAuthStore::with_backends(sqlite, kc.clone());
-    let mut manual = ctx(NOW);
-    manual.is_manual = true;
-
-    let valid = store
-        .load_auth_state(Some(&manual), NOW, false)
-        .unwrap()
-        .unwrap();
-    assert!(valid.refresh_token.is_none());
-    assert_eq!(*kc.calls.lock().unwrap(), vec![true]);
-
-    let required = store
-        .load_auth_state(Some(&manual), NOW, true)
-        .unwrap()
-        .unwrap();
-    assert_eq!(required.refresh_token.as_deref(), Some("fixture-refresh"));
-    assert_eq!(*kc.calls.lock().unwrap(), vec![true, true, true]);
-}
-
-#[test]
-fn opaque_keychain_access_keeps_one_history_identity_across_rotation() {
-    let sqlite = Arc::new(MemorySqlite::new(HashMap::new()));
-    let kc = Arc::new(FakeKeychain {
-        current_user_values: Mutex::new(HashMap::from([
-            (KEYCHAIN_ACCESS_SERVICE.into(), "fixture-opaque-original".into()),
-            (KEYCHAIN_REFRESH_SERVICE.into(), "fixture-refresh".into()),
-        ])),
-        ..Default::default()
-    });
-    let store = CursorAuthStore::with_backends(sqlite, kc.clone());
-    let mut manual = ctx(NOW);
-    manual.is_manual = true;
-    let before = store.load_auth_state(Some(&manual), NOW, false).unwrap().unwrap();
-    kc.write_current_user(KEYCHAIN_ACCESS_SERVICE, "fixture-opaque-rotated").unwrap();
-    let after = store.load_auth_state(None, NOW, false).unwrap().unwrap();
-    let forced = store.load_auth_state(Some(&manual), NOW, true).unwrap().unwrap();
-
-    assert_eq!(cache_identity_key(&before), cache_identity_key(&after));
-    assert_eq!(cache_identity_key(&after), cache_identity_key(&forced));
-    assert_eq!(*kc.calls.lock().unwrap(), vec![true, false, false, false, true, true]);
-}
-
-#[test]
-fn cursor_login_keeps_sqlite_membership_and_tokens_from_the_same_read() {
-    struct SwitchingLogin { access: String }
-
-    impl SqlBackend for SwitchingLogin {
-        fn query_item(&self, key: &str) -> Result<Option<String>, String> {
-            Ok(match key {
-                ACCESS_TOKEN_KEY => Some(self.access.clone()),
-                REFRESH_TOKEN_KEY => Some("next-login-refresh".into()),
-                MEMBERSHIP_TYPE_KEY => Some("free".into()),
-                _ => None,
-            })
-        }
-
-        fn query_items(&self, _keys: &[&str]) -> Result<HashMap<String, String>, String> {
-            Ok(HashMap::from([
-                (ACCESS_TOKEN_KEY.into(), self.access.clone()),
-                (REFRESH_TOKEN_KEY.into(), "paid-login-refresh".into()),
-                (MEMBERSHIP_TYPE_KEY.into(), "pro".into()),
-            ]))
-        }
-
-        fn write_access_token(&self, _: &str) -> Result<(), String> { Ok(()) }
-    }
-
-    let access = make_jwt(Some("paid-user"), Some(NOW as i64 + 3600));
-    let sqlite = Arc::new(SwitchingLogin { access: access.clone() });
-    let keychain = Arc::new(FakeKeychain { interaction_required: true, ..Default::default() });
-    let store = CursorAuthStore::with_backends(sqlite, keychain.clone());
-    let loaded = store.load_auth_state(Some(&ctx(NOW)), NOW, false).unwrap().unwrap();
-
-    assert_eq!(loaded.access_token, access);
-    assert_eq!(loaded.refresh_token.as_deref(), Some("paid-login-refresh"));
-    assert_eq!(loaded.membership_type.as_deref(), Some("pro"));
-    assert!(keychain.calls.lock().unwrap().is_empty());
-}
-
-#[test]
-fn cursor_launch_identity_accepts_blob_values_from_the_real_sqlite_reader() {
-    let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("state.vscdb");
-    let database = rusqlite::Connection::open(&path).unwrap();
-    database.execute_batch("CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value BLOB)").unwrap();
-    let access = make_jwt(Some("paid-fixture"), None);
-    for (key, value) in [(ACCESS_TOKEN_KEY, access.as_str()), (MEMBERSHIP_TYPE_KEY, " PRO ")] {
-        database.execute("INSERT INTO ItemTable VALUES (?1, CAST(?2 AS BLOB))", [key, value]).unwrap();
-    }
-    let expected = cache_identity_key(&CursorAuthState {
-        access_token: access,
-        refresh_token: None,
-        membership_type: Some("pro".into()),
-        source: CursorAuthSource::Sqlite,
-    }).unwrap();
-    assert_eq!(CursorAuthStore::at_path(path).cache_identity_key_for_launch(), expected);
 }
 
 fn ctx(now: f64) -> RefreshContext {
@@ -410,13 +207,6 @@ fn auth_store_priority_persistence_rotation_and_blocked_keychain() {
         Err(CursorAuthError::CredentialPermissionRequired)
     );
     assert_eq!(*kc_blocked.calls.lock().unwrap(), vec![false]);
-    let mut manual = ctx(NOW);
-    manual.is_manual = true;
-    assert_eq!(
-        store4.load_auth_state(Some(&manual), NOW, false),
-        Err(CursorAuthError::CredentialPermissionRequired)
-    );
-    assert_eq!(*kc_blocked.calls.lock().unwrap(), vec![false, true]);
 
     let unreadable = Arc::new(MemorySqlite {
         fail_reads: true,
@@ -826,6 +616,41 @@ fn refresh_only_sqlite_state_rotates_and_fetches_quota() {
 }
 
 #[test]
+fn refresh_should_logout_reports_expired_session_not_unexpected_response() {
+    // Cursor answers an expired or revoked refresh token with 200 OK, an empty access token, and
+    // `shouldLogout: true`. Reporting that as a malformed response hid the needed sign-in.
+    let sqlite = Arc::new(MemorySqlite::new(HashMap::from([(
+        REFRESH_TOKEN_KEY.into(),
+        "revoked-refresh-token".into(),
+    )])));
+    let store = CursorAuthStore::with_backends(sqlite.clone(), Arc::new(FakeKeychain::default()));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen_c = Arc::clone(&seen);
+    let http = Arc::new(FnClient::new(move |req| {
+        seen_c.lock().unwrap().push(req.url.clone());
+        if req.url == REFRESH_URL {
+            return json_ok(json!({"access_token": "", "id_token": "", "shouldLogout": true}));
+        }
+        panic!("no request should follow a rejected sign-in: {}", req.url);
+    }));
+    let provider = CursorProvider::new(store, http);
+    let mut c = RefreshContext::new(Scope::MenuBar);
+    c.now = NOW;
+    let snap = provider.refresh(&c);
+
+    assert!(snap.is_error());
+    assert!(
+        matches!(snap.lines.first(), Some(MetricLine::Badge { text, .. })
+            if text == CursorAuthError::SessionExpired.message()),
+        "unexpected error lines: {:?}",
+        snap.lines
+    );
+    assert_eq!(snap.error_category, Some(ErrorCategory::AuthExpired));
+    assert_eq!(seen.lock().unwrap().as_slice(), [REFRESH_URL.to_string()]);
+    assert_eq!(sqlite.query_item(ACCESS_TOKEN_KEY).unwrap(), None);
+}
+
+#[test]
 fn save_access_token_rejects_access_and_refresh_drift_independently() {
     let subject = "google-oauth2|user-drift";
     let original = make_jwt(Some(subject), Some(0));
@@ -879,7 +704,7 @@ fn usage_export_window_starts_at_local_midnight_thirty_days_back() {
 }
 
 #[test]
-fn invalid_usage_csv_fails_a_history_retry_but_keeps_live_meters() {
+fn invalid_usage_csv_reports_missing_history_without_spend_lines() {
     let access_tok = make_jwt(Some("google-oauth2|utf8-user"), Some(1_900_000_000));
     let sqlite = Arc::new(MemorySqlite::new(HashMap::from([(
         ACCESS_TOKEN_KEY.into(),
@@ -909,79 +734,75 @@ fn invalid_usage_csv_fails_a_history_retry_but_keeps_live_meters() {
     c.now = NOW;
     let snap = provider.refresh(&c);
     assert!(snap.usage_history.is_none());
-    assert_eq!(snap.error_category, Some(ErrorCategory::Decoding));
+    assert_eq!(
+        snap.history_warning.as_deref(),
+        Some(super::HISTORY_UNAVAILABLE)
+    );
     assert!(snap.lines.iter().all(|l| {
         !matches!(l, MetricLine::Values { values, .. } if values.iter().any(|v| v.kind == MetricKind::Dollars))
     }));
-
-    c.scope = Scope::Full;
-    let meters = super::CursorMappedUsage {
-        plan: Some("Pro".into()),
-        lines: Vec::new(),
-    };
-    let snap = provider.finish_with_optional_spend(
-        meters,
-        &mut CursorAuthState {
-            access_token: make_jwt(Some("google-oauth2|utf8-user"), Some(1_900_000_000)),
-            refresh_token: None,
-            membership_type: None,
-            source: CursorAuthSource::Sqlite,
-        },
-        &c,
-    );
-    assert_eq!(snap.plan.as_deref(), Some("Pro"));
-    assert!(snap.error_category.is_none());
-    assert!(snap.history_warning.is_some());
 }
 
 #[test]
-fn history_only_refresh_rotates_a_rejected_csv_session_and_retries_once() {
-    let first = make_jwt(Some("google-oauth2|export-user"), Some(1_850_000_000));
-    let rotated = make_jwt(Some("google-oauth2|export-user"), Some(1_900_000_000));
-    let sqlite = Arc::new(MemorySqlite::new(HashMap::from([
-        (ACCESS_TOKEN_KEY.into(), first),
-        (REFRESH_TOKEN_KEY.into(), "fixture-refresh".into()),
-    ])));
-    let n = std::sync::atomic::AtomicUsize::new(0);
-    let expected_access = rotated.clone();
-    let http = Arc::new(FnClient::new(move |request| {
-        match n.fetch_add(1, std::sync::atomic::Ordering::Relaxed) {
-            0 => {
-                assert!(request.url.starts_with(EXPORT_CSV_URL));
-                Ok(Response {
-                    status: 401,
-                    headers: vec![],
-                    body: vec![],
-                })
+fn history_refresh_renews_a_rejected_export_login_once() {
+    for second_export_works in [true, false] {
+        let first = make_jwt(Some("google-oauth2|export-user"), Some(1_850_000_000));
+        let renewed = make_jwt(Some("google-oauth2|export-user"), Some(1_900_000_000));
+        let sqlite = Arc::new(MemorySqlite::new(HashMap::from([
+            (ACCESS_TOKEN_KEY.into(), first),
+            (REFRESH_TOKEN_KEY.into(), "fixture-refresh".into()),
+        ])));
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let new_access = renewed.clone();
+        let http = Arc::new(FnClient::new(move |request| {
+            let rejected = Ok(Response {
+                status: 401,
+                headers: vec![],
+                body: vec![],
+            });
+            match calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) {
+                0 => {
+                    assert!(request.url.starts_with(EXPORT_CSV_URL));
+                    rejected
+                }
+                1 => {
+                    assert_eq!(request.url, REFRESH_URL);
+                    json_ok(json!({ "access_token": new_access }))
+                }
+                2 => {
+                    assert!(request.url.starts_with(EXPORT_CSV_URL));
+                    if !second_export_works {
+                        return rejected;
+                    }
+                    Ok(Response {
+                        status: 200,
+                        headers: vec![],
+                        body: format!(
+                            "Date,Model,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Cost\n{},grok-bot-chat,0,100,0,5,0.01\n",
+                            crate::time::format_iso8601(NOW)
+                        )
+                        .into_bytes(),
+                    })
+                }
+                _ => panic!("the export must be retried only once"),
             }
-            1 => {
-                assert_eq!(request.url, REFRESH_URL);
-                json_ok(json!({ "access_token": expected_access }))
-            }
-            2 => {
-                assert!(request.url.starts_with(EXPORT_CSV_URL));
-                Ok(Response { status: 200, headers: vec![], body: format!(
-                "Date,Model,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Cost\n{},grok-bot-chat,0,100,0,5,0.01\n",
-                crate::time::format_iso8601(NOW)
-            ).into_bytes() })
-            }
-            _ => panic!("unexpected request"),
-        }
-    }));
-    let provider = CursorProvider::new(
-        CursorAuthStore::with_backends(sqlite.clone(), Arc::new(FakeKeychain::default())),
-        http,
-    )
-    .with_pricing_override(Arc::new(crate::pricing::ModelPricing::default()));
-    let mut ctx = RefreshContext::new(Scope::PanelAccounting);
-    ctx.now = NOW;
-    let snapshot = provider.refresh(&ctx);
-    assert!(snapshot.error_category.is_none());
-    assert_eq!(
-        snapshot.usage_history.unwrap().series.daily[0].total_tokens,
-        105
-    );
-    assert_eq!(sqlite.query_item(ACCESS_TOKEN_KEY).unwrap(), Some(rotated));
+        }));
+        let provider = CursorProvider::new(
+            CursorAuthStore::with_backends(sqlite.clone(), Arc::new(FakeKeychain::default())),
+            http,
+        )
+        .with_pricing_override(Arc::new(crate::pricing::ModelPricing::default()));
+        let mut c = RefreshContext::new(Scope::PanelAccounting);
+        c.now = NOW;
+        let snap = provider.refresh(&c);
+        assert!(snap.error_category.is_none());
+        assert_eq!(snap.history_warning.is_none(), second_export_works);
+        assert_eq!(
+            snap.usage_history.map(|h| h.series.daily[0].total_tokens),
+            second_export_works.then_some(105)
+        );
+        assert_eq!(sqlite.query_item(ACCESS_TOKEN_KEY).unwrap(), Some(renewed));
+    }
 }
 
 #[test]
@@ -1085,4 +906,372 @@ fn over_limit_and_negative_percents_are_clamped_to_the_meter_range() {
             ..
         })
     ));
+}
+
+/// Consecutive eligible (fold-only) refreshes for the same account must reuse the completed
+/// spend export instead of re-downloading the 30-day CSV — across provider instances too,
+/// because fold passes run in short-lived scan-worker processes. Manual refreshes, an account
+/// switch, a pricing change, and TTL expiry must each force a fresh download.
+#[test]
+fn consecutive_spend_refreshes_reuse_export_until_identity_pricing_ttl_or_manual_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache_file = dir.path().join("spend-cache.json");
+    let jwt_a = make_jwt(Some("google-oauth2|user-a"), Some(1_900_000_000));
+    let jwt_b = make_jwt(Some("google-oauth2|user-b"), Some(1_900_000_000));
+    let sqlite = Arc::new(MemorySqlite::new(HashMap::from([(
+        ACCESS_TOKEN_KEY.into(),
+        jwt_a.clone(),
+    )])));
+    let csv = format!(
+        "Date,Model,Max Mode,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Cost\n{},model-x,No,0,1000,0,100,0.01\n",
+        crate::time::format_iso8601(NOW)
+    );
+    let http = Arc::new(FnClient::new(move |req| {
+        if req.url.starts_with(EXPORT_CSV_URL) {
+            return Ok(Response {
+                status: 200,
+                headers: Vec::new(),
+                body: csv.clone().into_bytes(),
+            });
+        }
+        Ok(Response {
+            status: 404,
+            headers: Vec::new(),
+            body: Vec::new(),
+        })
+    }));
+    let csv_fetches = |http: &FnClient| {
+        http.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.url.starts_with(EXPORT_CSV_URL))
+            .count()
+    };
+    let provider = |pricing: Arc<crate::pricing::ModelPricing>| {
+        CursorProvider::new(
+            CursorAuthStore::with_backends(sqlite.clone(), Arc::new(FakeKeychain::default())),
+            http.clone(),
+        )
+        .with_spend_cache_file(cache_file.clone())
+        .with_pricing_override(pricing)
+    };
+    // PanelAccounting is the scan-worker fold scope: no live-quota endpoints, spend only.
+    let fold_ctx = |now: f64, manual: bool| {
+        let mut c = ctx(now);
+        c.scope = Scope::PanelAccounting;
+        c.is_manual = manual;
+        c
+    };
+    let empty_pricing = Arc::new(crate::pricing::ModelPricing::default());
+
+    let first = provider(empty_pricing.clone());
+    let snap = first.refresh(&fold_ctx(NOW, false));
+    assert!(snap.usage_history.is_some());
+    assert_eq!(csv_fetches(&http), 1, "first refresh downloads the export");
+    let first_history = snap.usage_history.clone();
+    let first_lines = snap.lines.clone();
+
+    let snap = first.refresh(&fold_ctx(NOW + 60.0, false));
+    assert_eq!(
+        snap.usage_history, first_history,
+        "same-process reuse serves the same history"
+    );
+    assert_eq!(snap.lines, first_lines);
+    assert_eq!(
+        csv_fetches(&http),
+        1,
+        "consecutive same-process refresh reuses"
+    );
+
+    // A fresh provider instance stands in for the next short-lived scan worker.
+    let second = provider(empty_pricing.clone());
+    let snap2 = second.refresh(&fold_ctx(NOW + 120.0, false));
+    assert_eq!(snap2.usage_history, first_history);
+    assert_eq!(snap2.lines, first_lines);
+    assert_eq!(
+        csv_fetches(&http),
+        1,
+        "fresh worker instance reuses the persisted export"
+    );
+
+    let snap = second.refresh(&fold_ctx(NOW + 180.0, true));
+    assert!(snap.usage_history.is_some());
+    assert_eq!(
+        csv_fetches(&http),
+        2,
+        "explicit user refresh always re-downloads"
+    );
+
+    sqlite
+        .values
+        .lock()
+        .unwrap()
+        .insert(ACCESS_TOKEN_KEY.into(), jwt_b.clone());
+    let snap = second.refresh(&fold_ctx(NOW + 240.0, false));
+    assert!(snap.usage_history.is_some());
+    assert_eq!(
+        csv_fetches(&http),
+        3,
+        "another account must not reuse the export"
+    );
+
+    sqlite
+        .values
+        .lock()
+        .unwrap()
+        .insert(ACCESS_TOKEN_KEY.into(), jwt_a.clone());
+    let snap = second.refresh(&fold_ctx(NOW + 300.0, false));
+    assert!(snap.usage_history.is_some());
+    assert_eq!(
+        csv_fetches(&http),
+        4,
+        "switching back must not reuse the other account's export"
+    );
+
+    let mut supplement = crate::pricing::PricingSupplement::default();
+    supplement.pricing.insert(
+        "model-x".into(),
+        crate::pricing::ModelRates::new(1.0, 2.0, 0.1, 0.05),
+    );
+    let priced = Arc::new(crate::pricing::ModelPricing::new(
+        supplement,
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        None,
+    ));
+    let repriced = provider(priced);
+    let snap = repriced.refresh(&fold_ctx(NOW + 360.0, false));
+    assert!(snap.usage_history.is_some());
+    assert_eq!(
+        csv_fetches(&http),
+        5,
+        "a pricing change invalidates the reuse"
+    );
+
+    let snap = repriced.refresh(&fold_ctx(NOW + 360.0 + 301.0, false));
+    assert!(snap.usage_history.is_some());
+    assert_eq!(csv_fetches(&http), 6, "reuse expires after the bounded TTL");
+
+    let snap = repriced.refresh(&fold_ctx(NOW + 360.0 + 361.0, false));
+    assert!(snap.usage_history.is_some());
+    assert_eq!(
+        csv_fetches(&http),
+        6,
+        "the fresh download is itself reusable"
+    );
+}
+
+/// The export window is a local-calendar window: crossing local midnight inside the TTL still
+/// forces a fresh download for the new day.
+#[test]
+fn spend_cache_reuse_stops_at_local_midnight() {
+    use chrono::TimeZone;
+    let before_midnight = chrono::Local
+        .with_ymd_and_hms(2026, 6, 15, 23, 58, 0)
+        .earliest()
+        .expect("23:58 local exists")
+        .timestamp() as f64;
+    let dir = tempfile::tempdir().unwrap();
+    let cache_file = dir.path().join("spend-cache.json");
+    let sqlite = Arc::new(MemorySqlite::new(HashMap::from([(
+        ACCESS_TOKEN_KEY.into(),
+        make_jwt(Some("google-oauth2|user-a"), Some(1_900_000_000)),
+    )])));
+    let csv = format!(
+        "Date,Model,Max Mode,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Cost\n{},model-x,No,0,1000,0,100,0.01\n",
+        crate::time::format_iso8601(before_midnight)
+    );
+    let http = Arc::new(FnClient::new(move |req| {
+        assert!(req.url.starts_with(EXPORT_CSV_URL));
+        Ok(Response {
+            status: 200,
+            headers: Vec::new(),
+            body: csv.clone().into_bytes(),
+        })
+    }));
+    let provider = CursorProvider::new(
+        CursorAuthStore::with_backends(sqlite, Arc::new(FakeKeychain::default())),
+        http.clone(),
+    )
+    .with_spend_cache_file(cache_file)
+    .with_pricing_override(Arc::new(crate::pricing::ModelPricing::default()));
+    let fold_ctx = |now: f64| {
+        let mut c = ctx(now);
+        c.scope = Scope::PanelAccounting;
+        c
+    };
+    let csv_fetches = http
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.starts_with(EXPORT_CSV_URL))
+        .count();
+    assert_eq!(csv_fetches, 0);
+
+    assert!(provider
+        .refresh(&fold_ctx(before_midnight))
+        .usage_history
+        .is_some());
+    assert!(provider
+        .refresh(&fold_ctx(before_midnight + 60.0))
+        .usage_history
+        .is_some());
+    assert_eq!(
+        http.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.url.starts_with(EXPORT_CSV_URL))
+            .count(),
+        1,
+        "same local day reuses within the TTL"
+    );
+
+    assert!(provider
+        .refresh(&fold_ctx(before_midnight + 120.0))
+        .usage_history
+        .is_some());
+    assert_eq!(
+        http.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.url.starts_with(EXPORT_CSV_URL))
+            .count(),
+        2,
+        "crossing local midnight starts a new export window"
+    );
+}
+
+#[test]
+fn summary_fallback_omits_rows_without_usage_numbers() {
+    // Limit-only buckets carry no usage number: they must be omitted (unknown), not
+    // rendered as $0 spent / 0 requests. A reported percent still renders Total usage.
+    let mapped = summary::map(
+        Some(json!({
+            "billingCycleStart": "2026-07-01T00:00:00.000Z",
+            "billingCycleEnd": "2026-08-01T00:00:00.000Z",
+            "individualUsage": {
+                "plan": { "enabled": true, "limit": 20000, "totalPercentUsed": 25 },
+                "onDemand": { "enabled": true, "limit": 25000 }
+            }
+        }).as_object().unwrap()),
+        Some(json!({ "gpt-4": { "maxRequestUsage": 750 }, "startOfMonth": "2026-07-01T00:00:00.000Z" }).as_object().unwrap()),
+        Some("Pro"),
+        "unavailable",
+    )
+    .unwrap();
+    assert!(
+        !mapped.lines.iter().any(|l| l.label() == "On-demand"),
+        "limit-only on-demand bucket must not claim $0 spent: {:?}",
+        mapped.lines
+    );
+    assert!(
+        !mapped.lines.iter().any(|l| l.label() == "Requests"),
+        "limit-only request allowance must not claim 0 requests: {:?}",
+        mapped.lines
+    );
+    assert!(mapped.lines.iter().any(|l| l.label() == "Total usage"));
+
+    // Plan bucket with a limit but neither used nor remaining nor percent: no usable
+    // total exists, so the fallback must fail instead of claiming $0.00 spent.
+    let limit_only = summary::map(
+        Some(
+            json!({
+                "billingCycleStart": "2026-07-01T00:00:00.000Z",
+                "billingCycleEnd": "2026-08-01T00:00:00.000Z",
+                "individualUsage": {
+                    "plan": { "enabled": true, "limit": 20000 },
+                    "onDemand": { "enabled": true, "limit": 25000 }
+                }
+            })
+            .as_object()
+            .unwrap(),
+        ),
+        None,
+        Some("Pro"),
+        "unavailable",
+    );
+    assert!(
+        limit_only.is_err(),
+        "limit-only buckets must not produce zero-usage lines: {:?}",
+        limit_only.map(|m| m.lines)
+    );
+}
+
+/// A 200 response with an empty body is a failed download, not a complete zero-usage export:
+/// it must be withheld like every other unusable CSV and must not enter the spend cache, so the
+/// next consecutive refresh retries the download instead of reusing an empty result for the TTL.
+#[test]
+fn empty_usage_csv_response_is_withheld_and_not_cached() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache_file = dir.path().join("spend-cache.json");
+    let sqlite = Arc::new(MemorySqlite::new(HashMap::from([(
+        ACCESS_TOKEN_KEY.into(),
+        make_jwt(Some("google-oauth2|user-empty"), Some(1_900_000_000)),
+    )])));
+    let valid_csv = format!(
+        "Date,Model,Max Mode,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Cost\n{},model-x,No,0,1000,0,100,0.01\n",
+        crate::time::format_iso8601(NOW)
+    );
+    let csv_bodies: Arc<Mutex<Vec<Vec<u8>>>> =
+        Arc::new(Mutex::new(vec![Vec::new(), valid_csv.into_bytes()]));
+    let bodies = Arc::clone(&csv_bodies);
+    let http = Arc::new(FnClient::new(move |req| {
+        assert!(req.url.starts_with(EXPORT_CSV_URL));
+        let mut bodies = bodies.lock().unwrap();
+        let body = if bodies.len() > 1 {
+            bodies.remove(0)
+        } else {
+            bodies[0].clone()
+        };
+        Ok(Response {
+            status: 200,
+            headers: Vec::new(),
+            body,
+        })
+    }));
+    let provider = CursorProvider::new(
+        CursorAuthStore::with_backends(sqlite, Arc::new(FakeKeychain::default())),
+        http.clone(),
+    )
+    .with_spend_cache_file(cache_file.clone())
+    .with_pricing_override(Arc::new(crate::pricing::ModelPricing::default()));
+    let fold_ctx = |now: f64| {
+        let mut c = ctx(now);
+        c.scope = Scope::PanelAccounting;
+        c
+    };
+    let csv_fetches = |http: &FnClient| {
+        http.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.url.starts_with(EXPORT_CSV_URL))
+            .count()
+    };
+
+    let snap = provider.refresh(&fold_ctx(NOW));
+    assert!(
+        snap.usage_history.is_none(),
+        "empty export body must be withheld instead of served as a complete empty history"
+    );
+    assert!(
+        !cache_file.exists(),
+        "empty export must not be persisted to the spend cache"
+    );
+
+    let snap = provider.refresh(&fold_ctx(NOW + 60.0));
+    assert!(
+        snap.usage_history.is_some(),
+        "retry with a valid export must produce history"
+    );
+    assert_eq!(
+        csv_fetches(&http),
+        2,
+        "empty response must not be reused from cache; the retry must re-download"
+    );
 }

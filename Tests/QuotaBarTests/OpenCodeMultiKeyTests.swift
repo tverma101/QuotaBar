@@ -230,7 +230,8 @@ final class OpenCodeMultiKeyTests: XCTestCase {
             preloadedAccountInventory: inventory
         )
         let registry = WidgetRegistry.from([runtime])
-        let defaults = makeDefaults()
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
         let cache = ProviderSnapshotCache(
             userDefaults: defaults,
             storageKey: "opencode-partial-single-key.snapshot",
@@ -268,7 +269,7 @@ final class OpenCodeMultiKeyTests: XCTestCase {
         XCTAssertNil(dataStore.localSnapshots["opencode"]?.plan)
         XCTAssertNil(dataStore.localSnapshots["opencode"]?.line(label: "Session"))
         XCTAssertEqual(dataStore.localSnapshots["opencode"]?.usageHistory?.series.daily.first?.totalTokens, 100,
-                       "a shorter local scan must preserve the already recorded day")
+                       "a shorter local scan must keep the recorded day")
         let today = try! XCTUnwrap(registry.descriptors(for: "opencode").first { $0.metricLabel == "Today" })
         XCTAssertTrue(dataStore.data(for: today).hasData, "local spend remains available while the Go-key inventory is incomplete")
     }
@@ -298,7 +299,8 @@ final class OpenCodeMultiKeyTests: XCTestCase {
         ]))
 
         for scope in [ProviderRefreshContext.Scope.menuBar, .panelAccounting] {
-            let defaults = makeDefaults()
+            let (defaults, suiteName) = makeDefaults()
+            defer { defaults.removePersistentDomain(forName: suiteName) }
             let now = Date(timeIntervalSince1970: 1_800_000_000)
             let cache = ProviderSnapshotCache(userDefaults: defaults, storageKey: "opencode-unreadable-\(scope)", ttl: 600, now: { now })
             cache.store(ProviderSnapshot(
@@ -430,7 +432,8 @@ final class OpenCodeMultiKeyTests: XCTestCase {
             storedKeys: [work]
         )
         let registry = WidgetRegistry.from([runtime])
-        let defaults = makeDefaults()
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
         let cache = ProviderSnapshotCache(
             userDefaults: defaults,
             storageKey: "opencode-multi-account.snapshot",
@@ -476,7 +479,8 @@ final class OpenCodeMultiKeyTests: XCTestCase {
             storedKeys: [work]
         )
         let registry = WidgetRegistry.from([runtime])
-        let defaults = makeDefaults()
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
         let dataStore = WidgetDataStore(
             registry: registry,
             providers: [runtime],
@@ -642,7 +646,8 @@ final class OpenCodeMultiKeyTests: XCTestCase {
             preloadedAccountIdentities: startupIdentities
         )
         let registry = WidgetRegistry.from([runtime])
-        let defaults = makeDefaults()
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
         let dataStore = WidgetDataStore(
             registry: registry,
             providers: [runtime],
@@ -698,7 +703,8 @@ final class OpenCodeMultiKeyTests: XCTestCase {
         let workSession = try! XCTUnwrap(registry.descriptors(for: "opencode").first {
             $0.metricLabel == "Session (Work)"
         })
-        let defaults = makeDefaults()
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
         let cache = ProviderSnapshotCache(
             userDefaults: defaults,
             storageKey: "opencode-incomplete-scan.snapshot",
@@ -882,8 +888,11 @@ final class OpenCodeMultiKeyTests: XCTestCase {
         XCTAssertNil(snapshot.line(label: "Session (Duplicate)"))
     }
 
-    private func makeDefaults() -> UserDefaults {
-        TestUserDefaults()
+    private func makeDefaults() -> (UserDefaults, String) {
+        let suiteName = "QuotaBarTests.OpenCodeMultiKey.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        return (defaults, suiteName)
     }
 }
 

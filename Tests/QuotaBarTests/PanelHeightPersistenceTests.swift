@@ -23,12 +23,18 @@ final class PanelHeightPersistenceTests: XCTestCase {
     /// saveBeforeClosing(customize) → resetForPopoverClose → prepareForOpening must load the
     /// **dashboard** remembered height, not the Customize morph height left on the panel.
     func testReopenAfterCustomizeUsesDashboardRememberedHeightNotCustomize() {
-        let defaults = TestUserDefaults()
+        let suiteName = "OpenUsageTests.PanelHeightPersistence.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
 
         defaults.set(520.0, forKey: PanelHeightController.heightDefaultsKey(for: .dashboard))
         defaults.set(740.0, forKey: PanelHeightController.heightDefaultsKey(for: .customize))
 
-        let layoutDefaults = TestUserDefaults()
+        let layoutDefaultsSuite = "OpenUsageTests.PanelHeightPersistence.Layout.\(UUID().uuidString)"
+        let layoutDefaults = UserDefaults(suiteName: layoutDefaultsSuite)!
+        layoutDefaults.removePersistentDomain(forName: layoutDefaultsSuite)
+        defer { layoutDefaults.removePersistentDomain(forName: layoutDefaultsSuite) }
         let layout = LayoutStore(registry: .mock, defaults: layoutDefaults, storageKey: "layout")
 
         let panel = MenuBarPanel(
@@ -88,12 +94,18 @@ final class PanelHeightPersistenceTests: XCTestCase {
     }
 
     func testReopenAfterSettingsUsesDashboardRememberedHeightNotSettings() {
-        let defaults = TestUserDefaults()
+        let suiteName = "OpenUsageTests.PanelHeightPersistence.Settings.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
 
         defaults.set(480.0, forKey: PanelHeightController.heightDefaultsKey(for: .dashboard))
         defaults.set(600.0, forKey: PanelHeightController.heightDefaultsKey(for: .settings))
 
-        let layoutDefaults = TestUserDefaults()
+        let layoutDefaultsSuite = "OpenUsageTests.PanelHeightPersistence.SettingsLayout.\(UUID().uuidString)"
+        let layoutDefaults = UserDefaults(suiteName: layoutDefaultsSuite)!
+        layoutDefaults.removePersistentDomain(forName: layoutDefaultsSuite)
+        defer { layoutDefaults.removePersistentDomain(forName: layoutDefaultsSuite) }
         let layout = LayoutStore(registry: .mock, defaults: layoutDefaults, storageKey: "layout")
 
         let panel = MenuBarPanel(
@@ -136,12 +148,18 @@ final class PanelHeightPersistenceTests: XCTestCase {
     /// Cold-open Settings (status-item menu) should open at the Settings remembered height after a
     /// silent present — same contract openSettings relies on.
     func testColdOpenSettingsUsesSettingsRememberedHeight() {
-        let defaults = TestUserDefaults()
+        let suiteName = "OpenUsageTests.PanelHeightPersistence.ColdSettings.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
 
         defaults.set(500.0, forKey: PanelHeightController.heightDefaultsKey(for: .dashboard))
         defaults.set(700.0, forKey: PanelHeightController.heightDefaultsKey(for: .settings))
 
-        let layoutDefaults = TestUserDefaults()
+        let layoutDefaultsSuite = "OpenUsageTests.PanelHeightPersistence.ColdSettingsLayout.\(UUID().uuidString)"
+        let layoutDefaults = UserDefaults(suiteName: layoutDefaultsSuite)!
+        layoutDefaults.removePersistentDomain(forName: layoutDefaultsSuite)
+        defer { layoutDefaults.removePersistentDomain(forName: layoutDefaultsSuite) }
         let layout = LayoutStore(registry: .mock, defaults: layoutDefaults, storageKey: "layout")
 
         let panel = MenuBarPanel(
@@ -178,9 +196,14 @@ final class PanelHeightPersistenceTests: XCTestCase {
     /// deliberately short display must clamp the remembered height, which is only observable if the seam
     /// is genuinely consulted.
     func testInjectedDisplayGovernsTheHeightClamp() {
-        let defaults = TestUserDefaults()
+        let suiteName = "OpenUsageTests.PanelHeightPersistence.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        let layoutDefaults = TestUserDefaults()
+        let layoutDefaultsSuite = "OpenUsageTests.PanelHeightPersistence.Layout.\(UUID().uuidString)"
+        let layoutDefaults = UserDefaults(suiteName: layoutDefaultsSuite)!
+        defer { layoutDefaults.removePersistentDomain(forName: layoutDefaultsSuite) }
         let layout = LayoutStore(registry: .mock, defaults: layoutDefaults, storageKey: "layout")
 
         let panel = MenuBarPanel(

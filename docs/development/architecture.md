@@ -60,6 +60,8 @@ way and doesn't need to know provider-specific details. To add one, see
 The engine reuses incremental checkpoints for local accounting. Large folds can run in an isolated
 worker process, while the parent owns publication of the resulting provider snapshot. See the
 [Rust engine documentation](rust-core.md) for the ABI, host callbacks, and supported scan paths.
+The [scanner performance design](scanner-performance.md) defines how to measure and reduce the work
+in those paths while preserving accounting accuracy.
 
 The launch refresh serializes provider starts once, then returns to concurrent refreshes for the normal
 cadence. This preserves stale-while-revalidate display while preventing a large multi-account local
@@ -82,8 +84,6 @@ The UI reads from a few observable stores:
 
 Refresh runs on a timer in `AppContainer`; each pass respects the cache, so the network is only hit once a
 snapshot has actually expired.
-
-The macOS app and its command-line helper share snapshot, refresh-order, and provider-account files under `~/Library/Application Support/QuotaBar`. Each write reads the latest file under the shared lock and replaces it atomically. The first write can start from the previous preference payload, which stays available to an older build.
 
 The AppKit panel remains mounted after it is ordered out, but time-driven SwiftUI content does not run in
 the background: `VisibilityGatedPeriodicTimeline` structurally mounts low-frequency countdown/age clocks

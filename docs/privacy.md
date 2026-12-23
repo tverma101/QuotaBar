@@ -88,6 +88,18 @@ network requests, show no Keychain prompts, and their results remain in memory f
 session. Discovery does not enable a provider or send setup results anywhere. A match indicates that a
 local setup source was found, not that a later provider refresh is guaranteed to succeed.
 
+## Capy chats
+
+QuotaBar reads the chats the Capy app saved on this Mac only to find token counts. It keeps each reply's
+ID, start time, duration, model, and counts in `~/Library/Application Support/QuotaBar/capy-usage.json`, never the text.
+Nothing is sent to Capy unless you add an API key.
+
+## Provider cards you add
+
+A [provider card](provider-cards.md) sends its API key only to the host named in its file, over HTTPS, and
+refuses redirects. The key is saved on this Mac in `~/.quotabar/provider-cards/keys/`. Card names and
+results are left out of analytics.
+
 ## Other network requests
 
 Besides provider API calls, QuotaBar fetches public [model price lists](pricing.md) about once an hour from `openrouter.ai`, `raw.githubusercontent.com`, `models.dev`, and the OpenUsage pricing supplement at `robinebers.github.io`. An unknown model can bring forward an OpenRouter catalogue refresh, with retry limits. These downloads carry no model names, usage, log, or account information and run regardless of the analytics toggle. The pricing request does not include an OpenRouter API key. QuotaBar computes spend tiles from local CLI logs on your Mac and keeps the raw logs on the device.
@@ -101,8 +113,9 @@ To avoid re-reading unchanged Claude, Codex, and pi logs after every relaunch, Q
 parsed usage events in `~/Library/Application Support/QuotaBar/log-scan-cache/`. These records contain
 the usage metadata needed for local totals, including any per-event cost already recorded by a provider,
 but not raw JSONL lines or conversation text. They are private to your macOS account and are never sent
-to PostHog, a provider, or iCloud. Old source-file records are dropped as the scan window advances, and
-identity caches that have not been used for 35 days are removed. QuotaBar's pricing engine runs after
+to PostHog, a provider, or iCloud. Old source-file records are dropped as the scan window advances,
+identity caches that have not been used for 35 days are removed, and stale Codex Router folds
+older than a week are pruned during later saves. QuotaBar's pricing engine runs after
 the cache is read, so its computed aggregates and totals are not persisted in this cache. Separately,
 finished per-day usage totals (tokens, costs, and per-model sums — no event rows) are kept in
 `~/Library/Application Support/QuotaBar/log-usage-aggregates/` so a refresh over unchanged sources can
@@ -137,6 +150,6 @@ analytics toggle controls extra PostHog events, not daily activity.
 
 ## Turning extra analytics off
 
-Open **Settings → Privacy & Sync** and switch **Help make QuotaBar better by sharing anonymous usage analytics**
+Open **Settings → Privacy & Sync** and switch **Share Anonymous Analytics**
 off. Extra usage analytics stop. Daily activity continues, if a token is configured
 at all. To send nothing whatsoever, build without a token — which is the default.

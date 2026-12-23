@@ -1,24 +1,31 @@
 import Foundation
 
-/// The quota response cannot signal new tokens. Compare the SQLite source's modification time
-/// with the last published local fold, so a quota-only update cannot hide pending usage.
+/// The quota response cannot signal new tokens. Compare the local sources' modification times
+/// with the last published local fold, so a quota-only update cannot hide pending usage. The
+/// fold also reads each session's `log.jsonl`, including sessions the database has not recorded
+/// yet, so the newest transcript is a source too.
 struct DevinHistoryRefreshSchedule {
     private static let minimumInterval: TimeInterval = 15 * 60
 
     private let database: URL
     private let wal: URL
+    private let sessionsDirectory: URL
     private var lastRequestUptime: TimeInterval?
+    private var lastLogDiscoveryUptime: TimeInterval?
+    private var sessionsDirectoryModifiedAt: Date?
+    private var newestLogFile: URL?
 
     init(database: URL = Self.sessionDatabase()) {
         self.database = database
         wal = URL(fileURLWithPath: database.path + "-wal")
+        sessionsDirectory = database.deletingLastPathComponent().appendingPathComponent("sessions")
     }
 
     mutating func requestIfChanged(historyRefreshedAt: Date?, now: Date, uptime: TimeInterval) -> Bool {
         if let lastRequestUptime, uptime - lastRequestUptime < Self.minimumInterval { return false }
         let lastFold = historyRefreshedAt.flatMap { $0 <= now ? $0 : nil } ?? .distantPast
         guard now.timeIntervalSince(lastFold) >= Self.minimumInterval,
-              let changedAt = sourceModifiedAt(), changedAt > lastFold else { return false }
+              let changedAt = sourceModifiedAt(uptime: uptime), changedAt > lastFold else { return false }
         lastRequestUptime = uptime
         return true
     }
@@ -34,7 +41,14 @@ struct DevinHistoryRefreshSchedule {
         return root.appendingPathComponent("devin/cli/sessions.db")
     }
 
-    private func sourceModifiedAt() -> Date? {
+    private mutating func sourceModifiedAt(uptime: TimeInterval) -> Date? {
+        let databaseModified = databaseSourceModifiedAt()
+        let logModified = logSourceModifiedAt(uptime: uptime)
+        if let databaseModified, let logModified { return max(databaseModified, logModified) }
+        return databaseModified ?? logModified
+    }
+
+    private func databaseSourceModifiedAt() -> Date? {
         let key = "devin.history.source-modified"
         do {
             let latest = try modifiedAt(database).map { databaseTime in
@@ -48,6 +62,59 @@ struct DevinHistoryRefreshSchedule {
             }
             return nil
         }
+    }
+
+    /// The newest `sessions/*/log.jsonl` modification time. Between discoveries only the sessions
+    /// directory and that one active transcript are statted, so a quota tick never walks the
+    /// session list. A one-level discovery reruns when the directory changes, the active
+    /// transcript vanishes, or a minimum interval has passed, which bounds how long an append to
+    /// any other session can wait before it is noticed.
+    private mutating func logSourceModifiedAt(uptime: TimeInterval) -> Date? {
+        let key = "devin.history.log-source-modified"
+        do {
+            let directoryModified = try modifiedAt(sessionsDirectory)
+            let discoveryDue = lastLogDiscoveryUptime.map { uptime - $0 >= Self.minimumInterval } ?? true
+            if !discoveryDue, directoryModified == sessionsDirectoryModifiedAt {
+                if let newestLogFile {
+                    if let modified = try modifiedAt(newestLogFile) { return modified }
+                } else {
+                    return nil
+                }
+            }
+            let newest = try discoverLogFiles(directoryModified: directoryModified, uptime: uptime)
+            DiagnosticGate.clearFailure(key)
+            return newest
+        } catch {
+            DiagnosticGate.logOnce(for: key) {
+                AppLog.warn(LogTag.plugin("devin"), "Could not check for changes to Devin's local session logs")
+            }
+            return nil
+        }
+    }
+
+    private mutating func discoverLogFiles(directoryModified: Date?, uptime: TimeInterval) throws -> Date? {
+        var newest: (file: URL, modifiedAt: Date)?
+        var isDirectory: ObjCBool = false
+        if FileManager.default.fileExists(atPath: sessionsDirectory.path, isDirectory: &isDirectory),
+           isDirectory.boolValue {
+            let children = try FileManager.default.contentsOfDirectory(atPath: sessionsDirectory.path).sorted()
+            for child in children {
+                let candidate = sessionsDirectory
+                    .appendingPathComponent(child, isDirectory: true)
+                    .appendingPathComponent("log.jsonl")
+                var candidateIsDirectory: ObjCBool = false
+                guard FileManager.default.fileExists(atPath: candidate.path, isDirectory: &candidateIsDirectory),
+                      !candidateIsDirectory.boolValue,
+                      let modified = try modifiedAt(candidate) else { continue }
+                if newest.map({ modified > $0.modifiedAt }) ?? true {
+                    newest = (candidate, modified)
+                }
+            }
+        }
+        lastLogDiscoveryUptime = uptime
+        sessionsDirectoryModifiedAt = directoryModified
+        newestLogFile = newest?.file
+        return newest?.modifiedAt
     }
 
     private func modifiedAt(_ url: URL) throws -> Date? {

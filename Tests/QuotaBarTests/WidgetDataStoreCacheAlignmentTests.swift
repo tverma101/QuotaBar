@@ -9,7 +9,10 @@ import XCTest
 @MainActor
 final class WidgetDataStoreCacheAlignmentTests: XCTestCase {
     private func makeUserDefaults(_ name: String) -> UserDefaults {
-        TestUserDefaults(name)
+        let suiteName = "OpenUsageTests.\(name).\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        return defaults
     }
 
     /// A NaN meter cannot be encoded, so the cache write fails despite the provider answering.

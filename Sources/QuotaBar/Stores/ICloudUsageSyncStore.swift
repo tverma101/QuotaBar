@@ -7,9 +7,14 @@ struct UsageHistoryLoadResult: Sendable {
 }
 
 protocol UsageHistoryFileStoring: Sendable {
+    func checkAvailability() async throws
     func loadDocuments() async throws -> UsageHistoryLoadResult
     func write(_ document: UsageHistoryDocument) async throws
     func delete(deviceID: String) async throws
+}
+
+extension UsageHistoryFileStoring {
+    func checkAvailability() async throws {}
 }
 
 protocol ICloudDeviceIDStoring: Sendable {
@@ -66,6 +71,10 @@ actor ICloudUsageHistoryFileStore: UsageHistoryFileStoring {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         self.decoder = decoder
+    }
+
+    func checkAvailability() async throws {
+        _ = try historyDirectory(create: false)
     }
 
     func loadDocuments() async throws -> UsageHistoryLoadResult {
@@ -162,6 +171,11 @@ final class ICloudUsageSyncStore {
 
     private let defaults: UserDefaults
     private let fileStore: any UsageHistoryFileStoring
+
+    func checkAvailability() async throws {
+        try await fileStore.checkAvailability()
+    }
+
     private let deviceIDStore: any ICloudDeviceIDStoring
     private var identityError: String?
     private var identityReady = false

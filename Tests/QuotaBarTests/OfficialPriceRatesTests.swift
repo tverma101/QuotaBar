@@ -55,7 +55,7 @@ final class OfficialPriceRatesTests: XCTestCase {
     }
 
     func testDeepSeekCostsDoubleInWeekdayPeakHours() throws {
-        for model in ["deepseek-v4.1-flash-1017", "deepseek-flash"] {
+        for model in ["deepseek-v4.1-flash-1017", "deepseek-flash", "deepseek/deepseek-v4.1-flash-1214"] {
             try assertRates(model, [0.3, 0.006, 1.2], at: Self.mondayPeak)
             try assertRates(model, [0.15, 0.003, 0.6], at: Self.mondayOffPeak)
             try assertRates(model, [0.15, 0.003, 0.6], at: Self.saturday)

@@ -1,26 +1,10 @@
+import { familyName, providerFamily } from "@/lib/provider-family"
+import { rankSpendRows, type SpendRow } from "@/lib/spend-rows"
+import type { TotalSpendMetric } from "@/lib/total-spend"
 import type { UsageDailyRow } from "@/lib/usage-daily"
 
 export const TOKEN_TIMELINE_RANGES = ["30 Days", "90 Days", "All Time"] as const
 export type TokenTimelineRange = (typeof TOKEN_TIMELINE_RANGES)[number]
-
-export const TOKEN_TIMELINE_METRICS = ["tokens", "cost"] as const
-export type TokenTimelineMetric = (typeof TOKEN_TIMELINE_METRICS)[number]
-
-export const TOKEN_TIMELINE_METRIC_TITLE: Record<TokenTimelineMetric, string> = {
-  tokens: "Tokens",
-  cost: "Cost",
-}
-
-/** Uppercase micro-label shown on the metric menu trigger. */
-export const TOKEN_TIMELINE_METRIC_MICRO: Record<TokenTimelineMetric, string> = {
-  tokens: "TOKENS",
-  cost: "COST",
-}
-
-export const TOKEN_TIMELINE_METRIC_EMPTY: Record<TokenTimelineMetric, string> = {
-  tokens: "No token data for this period",
-  cost: "No cost data for this period",
-}
 
 export type TokenTimelineBucket = {
   date: Date
@@ -99,18 +83,6 @@ export function isSaturatedTokenCount(tokens: number): boolean {
   return tokens === SATURATED_TOKEN_COUNTS[0] || tokens >= SATURATED_TOKEN_COUNTS[1]
 }
 
-/** "$34.5K", "$1.2M" — compact dollars for chart labels and legend values. */
-export function formatCompactMoney(usd: number): string {
-  if (!Number.isFinite(usd)) return "—"
-  const sign = usd < 0 ? "-" : ""
-  const magnitude = Math.abs(usd)
-  const trim = (value: number) => value.toFixed(1).replace(/\.0$/, "")
-  if (magnitude >= 1_000_000_000) return `${sign}$${trim(magnitude / 1_000_000_000)}B`
-  if (magnitude >= 1_000_000) return `${sign}$${trim(magnitude / 1_000_000)}M`
-  if (magnitude >= 1_000) return `${sign}$${trim(magnitude / 1_000)}K`
-  return `${sign}$${magnitude.toFixed(2)}`
-}
-
 export function timelineDayKey(date: Date): string {
   const month = String(date.getMonth() + 1).padStart(2, "0")
   const day = String(date.getDate()).padStart(2, "0")
@@ -147,8 +119,8 @@ export function buildTokenTimeline(rows: UsageDailyRow[], today: Date, range: To
       row.totalTokens != null && Number.isFinite(row.totalTokens) && row.totalTokens > 0 ? row.totalTokens : 0
     const knownCost = row.costUsd != null && Number.isFinite(row.costUsd) ? row.costUsd : null
     if (tokens <= 0 && knownCost == null) continue
-    const family = row.instanceId.split(":", 1)[0]
-    names.set(family, family === "codex" ? "Codex" : family === "claude" ? "Claude" : row.displayName)
+    const family = providerFamily(row.instanceId)
+    names.set(family, familyName(family) ?? row.displayName)
     const saturated = tokens > 0 && (row.tokenCountSaturated === true || isSaturatedTokenCount(tokens))
     const values = byDay.get(row.dayKey) ?? new Map<string, DayProviderTotal>()
     const prior = values.get(family)
@@ -261,7 +233,7 @@ export function buildTokenTimeline(rows: UsageDailyRow[], today: Date, range: To
 export function tokenTimelineSpan(
   timeline: TokenTimeline,
   bucketIndex: number | null,
-  metric: TokenTimelineMetric = "tokens",
+  metric: TotalSpendMetric = "tokens",
 ): TokenTimelineSpan {
   const names = new Map(timeline.providers.map((provider) => [provider.id, provider.name]))
   const makeEntry = (
@@ -343,4 +315,26 @@ export function tokenTimelineSpan(
     costIsLowerBound: bucket.costIsLowerBound,
     entries,
   }
+}
+
+/** The span's providers with both amounts, ranked by the focus; either amount alone earns a line. */
+export function tokenTimelineRows(
+  timeline: TokenTimeline,
+  bucketIndex: number | null,
+  focus: TotalSpendMetric,
+  colorOf: (id: string) => string,
+): SpendRow[] {
+  const entries = new Map(
+    (["tokens", "cost"] as const)
+      .flatMap((metric) => tokenTimelineSpan(timeline, bucketIndex, metric).entries)
+      .map((entry) => [entry.id, entry]),
+  )
+  const rows = [...entries.values()].map((entry): SpendRow => ({
+    id: entry.id,
+    name: entry.name,
+    color: colorOf(entry.id),
+    tokens: entry.tokens > 0 ? { value: entry.tokens, lowerBound: entry.saturated } : null,
+    cost: entry.costUsd != null ? { value: entry.costUsd, lowerBound: entry.costIsLowerBound } : null,
+  }))
+  return rankSpendRows(rows, focus)
 }

@@ -13,8 +13,20 @@ private_target="$public_target/private-google"
 public_archive="$public_target/release/libquotabar_core.a"
 private_archive="$private_target/release/libquotabar_core.a"
 jobs="${QUOTABAR_TEST_JOBS:-2}"
+parallel_verify="${QUOTABAR_VERIFY_PARALLEL:-0}"
+if [[ "$parallel_verify" != 0 && "$parallel_verify" != 1 ]]; then
+    printf 'QUOTABAR_VERIFY_PARALLEL must be 0 or 1.\n' >&2
+    exit 2
+fi
 passed=0
 failed=0
+work_dir=""
+cleanup() {
+    if [[ -n "$work_dir" ]]; then
+        rm -rf "$work_dir"
+    fi
+}
+trap cleanup EXIT
 
 # Configuration is chosen here so a caller's shell flags cannot change which target a stage verifies.
 unset QUOTABAR_GOOGLE_PRIVATE_ACCESS RELEASE QUOTABAR_RUST_UNIVERSAL QUOTABAR_RUST_TARGET
@@ -25,16 +37,72 @@ if [[ ${QUOTABAR_CI_SWIFT_LINE_TABLES:-0} == 1 ]]; then
     swift_flags+=(-Xswiftc -gline-tables-only)
 fi
 
-stage() {
-    local label="$1"
-    shift
-    printf '\n==> %s\n' "$label"
-    if "$@"; then
+record_stage_result() {
+    local label="$1" ok="$2"
+    if [[ "$ok" == 1 ]]; then
         printf 'PASS  %s\n' "$label"
         passed=$((passed + 1))
     else
         printf 'FAIL  %s\n' "$label" >&2
         failed=$((failed + 1))
+    fi
+}
+
+stage() {
+    local label="$1"
+    shift
+    printf '\n==> %s\n' "$label"
+    if "$@"; then
+        record_stage_result "$label" 1
+    else
+        record_stage_result "$label" 0
+    fi
+}
+
+run_public_engine_tests() {
+    if [[ "$parallel_verify" == 1 ]]; then
+        # Cap each of the two concurrent Cargo builds at two jobs so the 3-core / 7 GB hosted
+        # runner stays within its CPU and memory budget.
+        cargo test -j 2 --release --locked --manifest-path "$engine" --target-dir "$public_target" --target "$host_triple"
+    else
+        cargo test --release --locked --manifest-path "$engine" --target-dir "$public_target" --target "$host_triple"
+    fi
+}
+
+run_private_engine_tests() {
+    if [[ "$parallel_verify" == 1 ]]; then
+        cargo test -j 2 --release --locked --manifest-path "$engine" --target-dir "$private_target" --target "$host_triple" --features google-private-access
+    else
+        cargo test --release --locked --manifest-path "$engine" --target-dir "$private_target" --target "$host_triple" --features google-private-access
+    fi
+}
+
+start_background_stage() {
+    local label="$1" tag="$2"
+    shift 2
+    async_label="$label"
+    async_result="$work_dir/$tag.result"
+    printf '\n==> %s (running alongside the private verification ladder)\n' "$label"
+    (
+        if "$@" 2>&1 | awk -v tag="[$tag] " '{ print tag $0; fflush() }' | tee "$work_dir/$tag.log"; then
+            printf 'pass\n' > "$async_result"
+        else
+            printf 'fail\n' > "$async_result"
+        fi
+    ) &
+    async_pid=$!
+}
+
+finish_background_stage() {
+    wait "$async_pid" || true
+    local result=""
+    if [[ -f "$async_result" ]]; then
+        result="$(<"$async_result")"
+    fi
+    if [[ "$result" == pass ]]; then
+        record_stage_result "$async_label" 1
+    else
+        record_stage_result "$async_label" 0
     fi
 }
 
@@ -65,10 +133,24 @@ check_public_artifacts() {
 
 stage "Engine formatting" cargo fmt --manifest-path "$engine" -- --check
 stage "Core formatting" cargo fmt --manifest-path Rust/quotabar-core/Cargo.toml -- --check
-stage "Public engine tests" cargo test --release --locked --manifest-path "$engine" --target-dir "$public_target" --target "$host_triple"
-stage "Private Google engine tests" cargo test --release --locked --manifest-path "$engine" --target-dir "$private_target" --target "$host_triple" --features google-private-access
+
+if [[ "$parallel_verify" == 1 ]]; then
+    # The public engine tests use their own target directory and do not depend on the private
+    # ladder, so stream their output while the private stages run.
+    work_dir="$(mktemp -d)" || exit 1
+    start_background_stage "Public engine tests" public-engine run_public_engine_tests
+else
+    stage "Public engine tests" run_public_engine_tests
+fi
+
+stage "Private Google engine tests" run_private_engine_tests
 stage "Private Google archive" env QUOTABAR_GOOGLE_PRIVATE_ACCESS=1 bash script/build_rust_core.sh
 stage "Private Google Swift products" env QUOTABAR_GOOGLE_PRIVATE_ACCESS=1 swift build -j "$jobs" --disable-index-store --scratch-path .build/private-google "${swift_flags[@]}"
+
+if [[ "$parallel_verify" == 1 ]]; then
+    finish_background_stage
+fi
+
 if [[ $# -eq 0 ]]; then
     stage "Public archive, C ABI, Swift products and test suites" bash script/test_suites.sh --build
 fi

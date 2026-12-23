@@ -23,12 +23,14 @@ final class PanelStyleSettingTests: XCTestCase {
     }
 
     func testCurrentFallsBackToOffsetAndReloadsSavedStyle() throws {
-        let defaults = TestUserDefaults()
+        let domain = "quotabar.panel-style-test.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
         XCTAssertEqual(PanelStyleSetting.current(in: defaults), .offset)
         defaults.set("unknown", forKey: PanelStyleSetting.key)
         XCTAssertEqual(PanelStyleSetting.current(in: defaults), .offset)
         defaults.set("ruled", forKey: PanelStyleSetting.key)
-        let reopened = defaults.reopen()
+        let reopened = try XCTUnwrap(UserDefaults(suiteName: domain))
         XCTAssertEqual(PanelStyleSetting.current(in: reopened), .ruled)
     }
 

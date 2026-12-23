@@ -39,8 +39,7 @@ struct NotificationsSettingsSection: View {
                     if auth == .denied {
                         AppNotifications.shared.openSystemNotificationsSettings()
                     } else {
-                        AppNotifications.shared.requestAuthorization()
-                        Task { await refreshAuth() }
+                        requestPermissionAndRefresh()
                     }
                 } label: {
                     Text(auth == .denied ? "Open System Settings" : "Allow Notifications")
@@ -54,10 +53,8 @@ struct NotificationsSettingsSection: View {
         .task { await refreshAuth() }
         .onChange(of: anyToggleOn) { _, on in
             guard on else { return }
-            // The first time a trigger is turned on, ask macOS for permission (memoized — it only
-            // prompts while authorization is still not determined), then refresh the warning.
-            AppNotifications.shared.requestAuthorization()
-            Task { await refreshAuth() }
+            // Concurrent requests share the same authorization attempt.
+            requestPermissionAndRefresh()
         }
         .onChange(of: layout.screen) { _, screen in
             if screen == .settings { Task { await refreshAuth() } }
@@ -88,6 +85,14 @@ struct NotificationsSettingsSection: View {
         container.notificationSettings.anyEnabled
     }
 
+    private func requestPermissionAndRefresh() {
+        let request = AppNotifications.shared.requestAuthorization()
+        Task {
+            _ = await request.value
+            await refreshAuth()
+        }
+    }
+
     /// Reads the live macOS authorization, but only while a trigger is on so no warning shows while
     /// every alert is off.
     private func refreshAuth() async {
@@ -95,7 +100,12 @@ struct NotificationsSettingsSection: View {
             auth = .authorized
             return
         }
-        switch await AppNotifications.shared.authorizationStatus() {
+        let status = await AppNotifications.shared.authorizationStatus()
+        guard anyToggleOn else {
+            auth = .authorized
+            return
+        }
+        switch status {
         case .denied: auth = .denied
         case .notDetermined: auth = .notDetermined
         default: auth = .authorized

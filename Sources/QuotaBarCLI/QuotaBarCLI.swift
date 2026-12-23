@@ -7,15 +7,29 @@ struct QuotaBarCLI {
     static func main() async {
         do {
             let commandLine = Array(CommandLine.arguments.dropFirst())
-            if commandLine.first == "customize" {
+            if let command = commandLine.first, ["customize", "settings"].contains(command) {
                 let subcommand = Array(commandLine.dropFirst())
                 if let first = subcommand.first, ["help", "--help", "-h"].contains(first) {
-                    print(ProviderCustomizationCLI.help)
+                    print(command == "settings" ? ProviderCustomizationCLI.settingsHelp : ProviderCustomizationCLI.help)
                     return
                 }
-                let data = try await ProviderCustomizationCLI.run(subcommand, bundleIdentifier: AppBundleLocator.locate().bundleIdentifier)
-                FileHandle.standardOutput.write(data + Data([10]))
+                let output = try await ProviderCustomizationCLI.run(
+                    command == "settings" ? ["settings"] + (subcommand.isEmpty ? ["list"] : subcommand) : subcommand,
+                    bundleIdentifier: AppBundleLocator.locate().bundleIdentifier
+                )
+                print(output.text)
+                output.notes.forEach { writeError("note: \($0)") }
                 return
+            }
+            if commandLine.first == "headless-panel" {
+                let arguments = Array(commandLine.dropFirst())
+                if arguments.isEmpty || ["help", "--help", "-h"].contains(arguments[0]) {
+                    print(await HeadlessPanelCommand.help)
+                    return
+                }
+                try await HeadlessPanelCommand.run(arguments, settingsDomain: AppBundleLocator.locate().bundleIdentifier)
+                // Views still hold timers and observers; nothing is left to save.
+                exit(0)
             }
             if commandLine.first == "scan" {
                 try ScanCommand.parse(Array(commandLine.dropFirst())).run()
@@ -32,7 +46,7 @@ struct QuotaBarCLI {
                 guard let defaults = UserDefaults(suiteName: app.bundleIdentifier) else {
                     throw CLIError.appDefaultsUnavailable
                 }
-                try await command.run(defaults: defaults, settingsDomainName: app.bundleIdentifier)
+                try await command.run(defaults: defaults)
                 return
             }
             let arguments = try CLIArguments.parse(commandLine)
@@ -51,9 +65,7 @@ struct QuotaBarCLI {
                 throw CLIError.appDefaultsUnavailable
             }
             if arguments.diagnoseTPS {
-                let report = try await GenerationSpeedDiagnostics.read(
-                    defaults: defaults, warmCache: arguments.warmCache, settingsDomainName: app.bundleIdentifier
-                )
+                let report = try await GenerationSpeedDiagnostics.read(defaults: defaults, warmCache: arguments.warmCache)
                 FileHandle.standardOutput.write(report + Data([10]))
                 return
             }
@@ -97,10 +109,13 @@ struct QuotaBarCLI {
            quotabar --diagnose-tps [--warm-cache]
            quotabar provider --help
            quotabar accounts --help
+           quotabar headless-panel --help
            quotabar scan --help
            quotabar customize --help
+           quotabar settings --help
 
-    Read limits through QuotaBar's shared five-minute cache and exit. Output is always JSON.
+    Read limits through QuotaBar's shared five-minute cache. Usage is printed as JSON.
+    Errors go to standard error.
 
     Options:
       --force      Refresh even when the shared cache is still fresh

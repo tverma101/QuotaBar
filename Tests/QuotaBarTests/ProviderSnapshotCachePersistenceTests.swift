@@ -12,7 +12,8 @@ final class ProviderSnapshotCachePersistenceTests: XCTestCase {
     /// A blob written before the native-source switch (or by a build without the marker) still
     /// holds foreign-source Antigravity rows; decoding drops only that provider's data.
     func testPreNativeSourcePayloadDropsAntigravityRows() throws {
-        let defaults = makeDefaults()
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let cache = ProviderSnapshotCache(userDefaults: defaults, storageKey: "k", ttl: 9_999, now: { now })
         cache.store(snapshot("antigravity", used: 10, now: now))
@@ -34,8 +35,9 @@ final class ProviderSnapshotCachePersistenceTests: XCTestCase {
         XCTAssertEqual(again.loadSnapshots(providerIDs: ["antigravity"]).count, 1)
     }
 
-    private func makeDefaults() -> UserDefaults {
-        TestUserDefaults()
+    private func makeDefaults() -> (UserDefaults, String) {
+        let suite = "providerSnapshotCache.persistence.\(UUID().uuidString)"
+        return (UserDefaults(suiteName: suite)!, suite)
     }
 
     private func snapshot(_ id: String, used: Double, now: Date) -> ProviderSnapshot {
@@ -50,7 +52,8 @@ final class ProviderSnapshotCachePersistenceTests: XCTestCase {
     /// Every provider store used to re-decode the whole all-providers blob. With the mirror the
     /// blob is parsed once — and only again when another process changed it.
     func testStoringSeveralProvidersDoesNotReparseTheBlob() {
-        let defaults = makeDefaults()
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
         let now = Date()
         let metrics = ProviderSnapshotCacheMetrics()
         let cache = ProviderSnapshotCache(
@@ -74,7 +77,8 @@ final class ProviderSnapshotCachePersistenceTests: XCTestCase {
     }
 
     func testMeterWritesOnlyEncodeChangedProviderEntriesAndKeepTheLegacyObjectFormat() throws {
-        let defaults = makeDefaults()
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let metrics = ProviderSnapshotCacheMetrics()
         let cache = ProviderSnapshotCache(userDefaults: defaults, storageKey: "k", metrics: metrics)
@@ -103,7 +107,8 @@ final class ProviderSnapshotCachePersistenceTests: XCTestCase {
     /// The mirror is only trusted while the blob's bytes are unchanged: the other process writes the
     /// same key, so the next read has to decode the new blob instead of trusting the stale mirror.
     func testExternalWriteInvalidatesTheMirrorExactlyOnce() {
-        let defaults = makeDefaults()
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
         let now = Date()
         let metrics = ProviderSnapshotCacheMetrics()
         let cache = ProviderSnapshotCache(
@@ -131,101 +136,11 @@ final class ProviderSnapshotCachePersistenceTests: XCTestCase {
         )
     }
 
-    func testSupersededRefreshCannotReadTheNewerAccountsSnapshot() throws {
-        let defaults = TestUserDefaults()
-        let file = URL(fileURLWithPath: defaults.suiteName).deletingLastPathComponent()
-            .appendingPathComponent("snapshots.json")
-        let before = ProviderSnapshotCache(userDefaults: defaults, storageFile: file)
-        let after = ProviderSnapshotCache(userDefaults: defaults.reopen(), storageFile: file)
-        let now = Date()
-        let olderOrder = try XCTUnwrap(before.beginRefreshOrder(providerID: "cursor"))
-        let newerOrder = try XCTUnwrap(after.beginRefreshOrder(providerID: "cursor"))
-        let current = snapshot("cursor", used: 75, now: now)
-        after.store(current, producedByIdentityKey: "account-b", refreshOrder: newerOrder)
-
-        let late = before.store(
-            snapshot("cursor", used: 5, now: now), producedByIdentityKey: "account-a", refreshOrder: olderOrder
-        )
-        guard case .superseded(let returned) = late else { return XCTFail("Expected the stale write to be fenced") }
-        XCTAssertNil(returned)
-        XCTAssertEqual(after.producedByIdentityKey(providerID: "cursor"), "account-b")
-        XCTAssertEqual(after.loadSnapshots(providerIDs: ["cursor"])["cursor"]?.lines, current.lines)
-    }
-
-    func testNarrowQuotaSwitchFencesThePreviousAccountsHistoryWrite() throws {
-        let defaults = makeDefaults()
-        let app = ProviderSnapshotCache(userDefaults: defaults, storageKey: "k")
-        let helper = ProviderSnapshotCache(userDefaults: defaults, storageKey: "k")
-        let now = Date()
-        var oldHistory = snapshot("cursor", used: 40, now: now)
-        oldHistory.usageHistory = ProviderUsageHistory(series: .init(daily: [
-            DailyUsageEntry(date: DailyUsageAccumulator.dayKey(from: now), totalTokens: 100, costUSD: nil)
-        ]))
-        app.store(oldHistory, producedByIdentityKey: "account-a", refreshOrder: 1)
-        let runningFold = try XCTUnwrap(app.beginRefreshOrder(providerID: "cursor"))
-        let newQuota = try XCTUnwrap(helper.beginRefreshOrder(providerID: "cursor"))
-        helper.store(
-            snapshot("cursor", used: 60, now: now), producedByIdentityKey: "account-b",
-            refreshOrder: newQuota, scope: .panelMeters
-        )
-
-        let late = app.store(
-            oldHistory, producedByIdentityKey: "account-a", refreshOrder: runningFold,
-            scope: .panelAccounting, historyDescriptor: .init(scope: .accountWide, estimatedCost: false, sourceNote: "Test")
-        )
-        guard case .superseded(let returned) = late else { return XCTFail("Expected the old account's fold to be fenced") }
-        XCTAssertNil(returned)
-        XCTAssertEqual(app.producedByIdentityKey(providerID: "cursor"), "account-b")
-        XCTAssertNil(app.loadSnapshots(providerIDs: ["cursor"])["cursor"]?.usageHistory)
-    }
-
-    func testFileCacheMigratesSavedHistoryAndSharesOrdersAcrossReaders() throws {
-        let defaults = TestUserDefaults()
-        let now = Date()
-        let legacy = ProviderSnapshotCache(userDefaults: defaults, storageKey: "fixture", now: { now })
-        var recorded = snapshot("cursor", used: 12, now: now)
-        recorded.usageHistory = ProviderUsageHistory(series: DailyUsageSeries(daily: [
-            DailyUsageEntry(date: DailyUsageAccumulator.dayKey(from: now), totalTokens: 100, costUSD: nil)
-        ]))
-        legacy.store(recorded, producedByIdentityKey: "fixture-account", refreshOrder: 7)
-        let legacyBytes = try XCTUnwrap(defaults.data(forKey: "fixture"))
-        let url = URL(fileURLWithPath: defaults.suiteName).appendingPathExtension("snapshots.json")
-        let first = ProviderSnapshotCache(userDefaults: defaults, storageKey: "fixture", storageFile: url)
-        let second = ProviderSnapshotCache(userDefaults: defaults.reopen(), storageKey: "fixture", storageFile: url)
-
-        XCTAssertEqual(first.loadSnapshots(providerIDs: ["cursor"])["cursor"]?.usageHistory, recorded.usageHistory)
-        XCTAssertEqual(first.beginRefreshOrder(providerID: "cursor"), 8)
-        XCTAssertEqual(second.beginRefreshOrder(providerID: "cursor"), 9)
-        first.store(snapshot("alpha", used: 11, now: now))
-        second.store(snapshot("beta", used: 12, now: now))
-
-        let reopened = ProviderSnapshotCache(userDefaults: defaults.reopen(), storageKey: "fixture", storageFile: url)
-        let saved = reopened.loadSnapshots(providerIDs: ["cursor", "alpha", "beta"])
-        XCTAssertEqual(Set(saved.keys), ["cursor", "alpha", "beta"])
-        XCTAssertEqual(saved["cursor"]?.usageHistory, recorded.usageHistory)
-        XCTAssertFalse(reopened.hasStaleAccountStamp(providerID: "cursor", currentIdentityKey: "fixture-account"))
-        XCTAssertEqual(reopened.beginRefreshOrder(providerID: "cursor"), 10)
-        XCTAssertEqual(defaults.data(forKey: "fixture"), legacyBytes)
-    }
-
-    func testUnreadableFileCannotFallBackToWritingLegacyPreferences() throws {
-        let defaults = TestUserDefaults()
-        let now = Date()
-        let legacy = ProviderSnapshotCache(userDefaults: defaults, storageKey: "fixture")
-        legacy.store(snapshot("alpha", used: 11, now: now))
-        let previous = try XCTUnwrap(defaults.data(forKey: "fixture"))
-        let broken = URL(fileURLWithPath: defaults.suiteName).appendingPathExtension("snapshots.json")
-        try FileManager.default.createDirectory(at: broken, withIntermediateDirectories: false)
-        let cache = ProviderSnapshotCache(userDefaults: defaults, storageKey: "fixture", storageFile: broken)
-        let write = cache.store(snapshot("beta", used: 12, now: now))
-        guard case .unavailable = write else { return XCTFail("Expected file error") }
-        XCTAssertEqual(defaults.data(forKey: "fixture"), previous)
-    }
-
     /// Allocating a refresh order must not rewrite the snapshot blob: it only bumps a counter, and
     /// the blob is the largest thing this cache writes.
     func testAllocatingARefreshOrderDoesNotRewriteTheBlob() {
-        let defaults = makeDefaults()
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
         let now = Date()
         let metrics = ProviderSnapshotCacheMetrics()
         let cache = ProviderSnapshotCache(
@@ -250,7 +165,8 @@ final class ProviderSnapshotCachePersistenceTests: XCTestCase {
     /// It is opened once per process and reused, so the number of opens must not grow with the
     /// number of operations.
     func testTheLockFileIsOpenedOnceAndReused() {
-        let defaults = makeDefaults()
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
         let now = Date()
         let cache = ProviderSnapshotCache(userDefaults: defaults, storageKey: "k", ttl: 9_999, now: { now })
 
@@ -276,7 +192,8 @@ final class ProviderSnapshotCachePersistenceTests: XCTestCase {
     /// meters, plan and history never reached the cache while the store kept showing them. The write
     /// must be persisted instead.
     func testASnapshotIsPersistedEvenWithoutARefreshOrder() {
-        let defaults = makeDefaults()
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
         let now = Date()
         let cache = ProviderSnapshotCache(userDefaults: defaults, storageKey: "k", ttl: 9_999, now: { now })
 
@@ -304,7 +221,8 @@ final class ProviderSnapshotCachePersistenceTests: XCTestCase {
     /// from the stamped account must still merge its history under the ORIGINAL stamp — while its
     /// own returned view shows no quota at all, so the other account's meters never paint.
     func testAntigravityFoldPreservesStampedQuotaFromMismatchedCaller() throws {
-        let defaults = makeDefaults()
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
         let quotaStamp = Date(timeIntervalSince1970: 1_800_000_000)
         let foldStamp = Date(timeIntervalSince1970: 1_900_000_000)
         let now = Date(timeIntervalSince1970: 1_950_000_000)
@@ -385,7 +303,8 @@ final class ProviderSnapshotCachePersistenceTests: XCTestCase {
     /// The refresh order fences a late result against a newer one, so it has to keep growing across
     /// the processes that share the blob — even though the counter no longer lives in the blob.
     func testRefreshOrdersStayMonotonicAcrossCaches() throws {
-        let defaults = makeDefaults()
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
         let now = Date()
         let app = ProviderSnapshotCache(userDefaults: defaults, storageKey: "k", ttl: 9_999, now: { now })
         let cli = ProviderSnapshotCache(userDefaults: defaults, storageKey: "k", ttl: 9_999, now: { now })

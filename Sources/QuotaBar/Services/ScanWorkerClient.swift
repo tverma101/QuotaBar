@@ -50,6 +50,7 @@ final class ScanWorkerClient {
     /// lives in the signed app executable (for its Keychain identity), and tests plus bare
     /// `swift run` binaries have no such bundle to spawn.
     private var workerExecutableURL: URL? {
+        guard !ScanWorkerCommand.isRunningInProcess else { return nil }
         guard ProcessInfo.processInfo.environment["QUOTABAR_IN_SCAN_WORKER"] == nil else { return nil }
         guard ProcessInfo.processInfo.environment["QUOTABAR_DISABLE_SCAN_WORKER"] == nil else { return nil }
         // A visible retry owns a process-local manual action ID and one shared Keychain-dialog
@@ -92,7 +93,7 @@ final class ScanWorkerClient {
             return await inProcessFallback()
         }
         let scope = ProviderRefreshContext.scope
-        let paced = ProviderRefreshContext.accountingCPUThrottleEnabled
+        let paced = ProviderRefreshContext.usesBackgroundAccountingBudget
         let scopeArgument: String
         switch scope {
         case .localAccounting: scopeArgument = "local-accounting"
@@ -123,12 +124,16 @@ final class ScanWorkerClient {
                 )
             }
             guard result.succeeded, !result.stdout.isEmpty else {
-                let message = result.stderr.split(separator: "\n").last
+                // The child's last stderr line is diagnostic detail for the log only; the card
+                // shows the same short retry wording as an in-process engine failure.
+                let detail = result.stderr.split(separator: "\n").last
                     .map(String.init) ?? "scan worker exited with status \(result.exitCode)"
-                AppLog.warn(.refresh, "scan worker failed for \(provider.id): \(message)")
+                AppLog.warn(.refresh, "scan worker failed for \(provider.id): \(detail)")
                 return ProviderSnapshot.error(
                     provider: provider,
-                    error: ScanWorkerFoldError(message: message),
+                    error: ScanWorkerFoldError(
+                        message: "QuotaBar couldn't refresh \(provider.displayName). Try again later."
+                    ),
                     clearsPriorMenuBarQuotaState: false
                 )
             }
@@ -231,6 +236,16 @@ final class ScanWorkerClient {
                 result.snapshots[id] = Self.failedSnapshot(for: provider, message: message)
             }
         }
+        /// Worker-exit failures carry raw child stderr, which stays in the log; each unfinished
+        /// provider shows the short retry wording naming its own card.
+        func fillUnfinishedAfterWorkerFailure() {
+            for (id, provider) in providers where result.snapshots[id] == nil {
+                result.snapshots[id] = Self.failedSnapshot(
+                    for: provider,
+                    message: "QuotaBar couldn't refresh \(provider.displayName). Try again later."
+                )
+            }
+        }
         do {
             try await withTaskCancellationHandler {
                 var foundResponse = false
@@ -271,7 +286,7 @@ final class ScanWorkerClient {
                         ?? (runResult.succeeded ? "The scan worker returned no response."
                             : "The scan worker exited with status \(runResult.exitCode).")
                     AppLog.warn(.refresh, "batched scan worker failed for \(providerIDs.joined(separator: ",")): \(message)")
-                    fillUnfinished(with: message)
+                    fillUnfinishedAfterWorkerFailure()
                 }
             } onCancel: {
                 worker.cancel()

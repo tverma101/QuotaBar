@@ -122,7 +122,7 @@ final class MenuBarRefreshFilterTests: XCTestCase {
             "hermes.today": hermesToday
         ]
         func shows(_ pinned: Set<String>) -> Bool {
-            MenuBarRefreshFilter.closedPanelMuseHistoryIsVisible(pinnedMetricIDs: pinned, descriptorForMetric: { map[$0] })
+            MenuBarRefreshFilter.closedPanelHistoryIsVisible(family: "muse", pinnedMetricIDs: pinned, descriptorForMetric: { map[$0] })
         }
         XCTAssertFalse(shows([]))
         XCTAssertFalse(shows(["muse.session", "hermes.today", "muse.removed"]))
@@ -532,7 +532,7 @@ final class MenuBarRefreshFilterTests: XCTestCase {
         XCTAssertEqual(
             snap?.usageHistory?.series.daily,
             history.series.daily + (seeded.usageHistory?.series.daily ?? []),
-            "force must publish the fresh day alongside earlier saved usage"
+            "force must publish the fresh day alongside earlier recorded usage"
         )
         XCTAssertEqual(runtime.refreshCount, 3, "seed + menuBar + force")
     }
@@ -548,7 +548,10 @@ final class MenuBarRefreshFilterTests: XCTestCase {
     }
 
     private func makeUserDefaults(_ name: String) -> UserDefaults {
-        TestUserDefaults(name)
+        let suite = "openusage.tests.\(name).\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        return defaults
     }
 }
 

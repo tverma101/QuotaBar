@@ -15,7 +15,7 @@ final class MixedProviderFailureTests: XCTestCase {
         failed.usageHistory = history
         failed.lines.append(.values(label: "Today", values: [MetricValue(number: 123, kind: .count, label: "tokens")]))
         let runtime = SequenceProviderRuntime(provider: provider, descriptors: descriptors, snapshots: [failed])
-        let defaults = TestUserDefaults()
+        let defaults = UserDefaults(suiteName: "MixedProviderFailure.\(UUID())")!
         let cache = ProviderSnapshotCache(userDefaults: defaults)
         let previous = ProviderSnapshot(providerID: provider.id, displayName: provider.displayName, lines: [
             .progress(label: "Daily Hours", used: 1, limit: 53, format: .count(suffix: "hours")),
@@ -42,9 +42,7 @@ final class MixedProviderFailureTests: XCTestCase {
 
     func testSignedAppUsesItsOwnStandardDefaultsAndHelperUsesAppSuite() throws {
         XCTAssertTrue(try HeadlessDiagnosticCommand.settingsDefaults(domain: "app.id", bundleIdentifier: "app.id") === UserDefaults.standard)
-        let defaults = TestUserDefaults()
-        let helper = try HeadlessDiagnosticCommand.settingsDefaults(domain: defaults.suiteName, bundleIdentifier: "helper.id")
+        let helper = try HeadlessDiagnosticCommand.settingsDefaults(domain: "HeadlessDefaults.\(UUID())", bundleIdentifier: "helper.id")
         XCTAssertFalse(helper === UserDefaults.standard)
-        withExtendedLifetime(defaults) {}
     }
 }

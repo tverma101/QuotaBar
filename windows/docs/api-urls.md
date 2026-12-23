@@ -94,7 +94,8 @@ Quick copy-paste list: `./scripts/print-cursor-endpoints.sh`
 | Symbol / role | File | URL | Purpose |
 |---------------|------|-----|---------|
 | `WORKOS_AUTH_URL` | `plugins/factory/plugin.js` | `https://api.workos.com/user_management/authenticate` | WorkOS |
-| `USAGE_URL` | `plugins/factory/plugin.js` | `https://api.factory.ai/api/organization/subscription/usage` | Subscription usage |
+| `LIMITS_URL` | `plugins/factory/plugin.js` | `https://api.factory.ai/api/billing/limits` | Session, weekly, and monthly limits |
+| `USAGE_URL` | `plugins/factory/plugin.js` | `https://api.factory.ai/api/organization/subscription/usage` | Token allowance on older plans |
 
 ### gemini-apps
 

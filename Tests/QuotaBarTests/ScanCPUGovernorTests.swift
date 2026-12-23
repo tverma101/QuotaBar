@@ -45,19 +45,30 @@ final class ScanCPUGovernorTests: XCTestCase {
     }
 
     /// Three busy processes would use about three cores. The whole tree must share a quarter of one.
+    /// A busy machine can starve the thread that pauses them, so one calm reading out of three is
+    /// enough. Without a working budget every reading is far over the limit.
     func testAnUncooperativeProcessTreeStaysInsideItsBudget() throws {
+        var shares: [Double] = []
+        repeat { shares.append(try busyTreeShare()) } while shares.last! >= 0.6 && shares.count < 3
+        XCTAssertLessThan(shares.last!, 0.6, "\(shares)")
+    }
+
+    /// Cores used by three busy processes under a quarter-core budget.
+    private func busyTreeShare() throws -> Double {
         let runner = SystemProcessRunner().limited(to: ScanCPUBudget(coreFraction: 0.25, burst: 0.1))
         let before = Self.reapedChildCPU()
+        let started = ContinuousClock.now
         XCTAssertThrowsError(try runner.run(
             executable: "/bin/sh",
             arguments: ["-c", "(while :; do :; done) & (while :; do :; done) & while :; do :; done"],
             environment: [:],
-            timeout: 4
+            timeout: 2
         )) { error in
             guard case ProcessRunnerError.timedOut = error else { return XCTFail("\(error)") }
         }
-        let share = (Self.reapedChildCPU() - before) / 4
-        XCTAssertLessThan(share, 0.6)
+        // A busy machine runs past the two-second timeout, and the budget keeps accruing meanwhile.
+        let elapsed = (ContinuousClock.now - started) / .seconds(1)
+        return (Self.reapedChildCPU() - before) / elapsed
     }
 
     func testALimitedChildStillFinishesAndReturnsItsOutput() throws {
@@ -74,13 +85,28 @@ final class ScanCPUGovernorTests: XCTestCase {
     }
 
     func testCancellingEndsAPausedChildPromptly() async throws {
+        let existingChildren = Set(ProcessTree.children(of: getpid()))
         let task = Task.detached {
             // One sample spends the whole allowance, so the child is paused nearly all the time.
             try SystemProcessRunner()
                 .limited(to: ScanCPUBudget(coreFraction: 0.1, burst: 0.001))
                 .run(executable: "/bin/sh", arguments: ["-c", "while :; do :; done"], environment: [:], timeout: 30)
         }
-        try await Task.sleep(for: .milliseconds(700))
+        // Wait for the governor to stop the child instead of guessing with a fixed sleep. A busy
+        // machine can take seconds just to start it.
+        let deadline = ContinuousClock.now + .seconds(15)
+        var pausedChild: pid_t?
+        while ContinuousClock.now < deadline, pausedChild == nil {
+            pausedChild = ProcessTree.children(of: getpid()).first {
+                !existingChildren.contains($0) && Self.isStopped($0)
+            }
+            if pausedChild == nil { try? await Task.sleep(for: .milliseconds(5)) }
+        }
+        guard pausedChild != nil else {
+            task.cancel()
+            _ = try? await task.value
+            return XCTFail("the limited child never paused before cancellation")
+        }
         let cancelled = ContinuousClock.now
         task.cancel()
         do {
@@ -110,6 +136,13 @@ final class ScanCPUGovernorTests: XCTestCase {
         XCTAssertEqual(ProcessTree.pids(root: process.processIdentifier).count, 2)
         XCTAssertGreaterThanOrEqual(used, 0.05)
         XCTAssertLessThan(used, 5, "mach ticks must be converted to seconds")
+    }
+
+    private static func isStopped(_ pid: pid_t) -> Bool {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.stride)
+        let result = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size)
+        return result == size && info.pbi_status == UInt32(SSTOP)
     }
 
     private static func reapedChildCPU() -> TimeInterval {

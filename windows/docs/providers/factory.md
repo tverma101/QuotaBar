@@ -14,6 +14,13 @@
 
 ## Endpoints
 
+### GET /api/billing/limits
+
+Asked first. Current plans return `usesTokenRateLimitsBilling: true` and rolling windows under
+`limits.standard`: `fiveHour` (Session), `weekly`, and `monthly`, each with `usedPercent` and
+`windowEnd`. Windows marked `unlimited` are not shown. A 404, or `usesTokenRateLimitsBilling: false`
+on an active subscription, falls through to the older endpoint below.
+
 ### POST /api/organization/subscription/usage
 
 Returns token usage for the current billing period.
@@ -81,7 +88,8 @@ Premium tokens (`premium.totalAllowance > 0`) are only available on Max/Enterpri
 
 ### Token Location
 
-- `~/.factory/auth.v2.file` + `~/.factory/auth.v2.key` (current droid auth store; AES-256-GCM encrypted JSON)
+- `~/.factory/auth.v2.keyring` + its key in Windows Credential Manager (`Factory CLI/auth-encryption-key`)
+- `~/.factory/auth.v2.file` + `~/.factory/auth.v2.key` (used when the keyring is off; AES-256-GCM encrypted JSON)
 - `~/.factory/auth.encrypted` (legacy droid auth file)
 - `~/.factory/auth.json` (older droid auth file)
 - macOS keychain entry (when droid uses keyring-backed storage)
@@ -106,7 +114,10 @@ Premium tokens (`premium.totalAllowance > 0`) are only available on Max/Enterpri
 
 ### Token Refresh
 
-Access tokens have a 7-day lifetime. Refreshed when within 24 hours of expiry or on 401/403.
+QuotaBar only reads Droid's own login. It never renews or rewrites it, because the refresh token
+changes on use and the CLI would be signed out. When the login expires, the card asks you to open Droid.
+
+Accounts added to QuotaBar are renewed within 24 hours of expiry or on 401/403.
 
 ```
 POST https://api.workos.com/user_management/authenticate

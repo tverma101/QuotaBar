@@ -53,23 +53,21 @@ enum OpenCodeUsageMapper {
         func label(_ base: String) -> String {
             labelSuffix.map { "\(base) (\($0))" } ?? base
         }
-        return [
-            .progress(
-                label: label("Session"), used: Double(usage.rolling.percent ?? 0), limit: 100,
-                format: .percent, resetsAt: usage.rolling.resetsAt, periodDurationMs: MetricPeriod.sessionMs,
-                detail: usage.rolling.percent.map { remainingDollarDetail(percent: $0, cap: sessionCap) }
-            ),
-            .progress(
-                label: label("Weekly"), used: Double(usage.weekly.percent ?? 0), limit: 100,
-                format: .percent, resetsAt: usage.weekly.resetsAt, periodDurationMs: MetricPeriod.weekMs,
-                detail: usage.weekly.percent.map { remainingDollarDetail(percent: $0, cap: weeklyCap) }
-            ),
-            .progress(
-                label: label("Monthly"), used: Double(usage.monthly.percent ?? 0), limit: 100,
-                format: .percent, resetsAt: usage.monthly.resetsAt, periodDurationMs: nil,
-                detail: usage.monthly.percent.map { remainingDollarDetail(percent: $0, cap: monthlyCap) }
-            )
+        // A window without a reported percent is unknown: omit its row instead of
+        // claiming 0% used with the full allowance remaining.
+        let windows: [(String, OpenCodeGoAccountWindow, Double, Int?)] = [
+            ("Session", usage.rolling, sessionCap, MetricPeriod.sessionMs),
+            ("Weekly", usage.weekly, weeklyCap, MetricPeriod.weekMs),
+            ("Monthly", usage.monthly, monthlyCap, nil)
         ]
+        return windows.compactMap { base, window, cap, period in
+            guard let percent = window.percent else { return nil }
+            return .progress(
+                label: label(base), used: Double(percent), limit: 100,
+                format: .percent, resetsAt: window.resetsAt, periodDurationMs: period,
+                detail: remainingDollarDetail(percent: percent, cap: cap)
+            )
+        }
     }
 
     /// The account row's dollar context: what's LEFT of the published cap, derived purely from the

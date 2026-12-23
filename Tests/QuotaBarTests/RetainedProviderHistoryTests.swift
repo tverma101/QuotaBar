@@ -4,7 +4,9 @@ import XCTest
 final class RetainedProviderHistoryTests: XCTestCase {
     @MainActor
     func testUnavailableSourcesKeepVerifiedHistoryAndHonorCLITotals() throws {
-        let defaults = TestUserDefaults()
+        let suite = "RetainedProviderHistoryTests.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
         let now = Date(timeIntervalSince1970: 1_797_189_000)
         let day = DailyUsageAccumulator.dayKey(from: now)
         let cache = ProviderSnapshotCache(userDefaults: defaults, now: { now })
@@ -39,8 +41,8 @@ final class RetainedProviderHistoryTests: XCTestCase {
         }
         let store = makeStore()
         func run(_ args: [String]) throws -> ProviderCustomizationCLI.Response {
-            try ProviderCustomizationCLI.applyForCLI(ProviderCustomizationCLI.Request.parse(args),
-                registry: registry, layout: layout, enablement: enablement, dataStore: store)
+            try ProviderCustomizationCLI.apply(.parse(args), to: .testing(
+                registry: registry, layout: layout, enablement: enablement, dataStore: store, defaults: defaults))
         }
 
         XCTAssertEqual(store.includedRetainedHistory.map(\.id), ["codex", "retired-provider"])

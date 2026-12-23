@@ -503,6 +503,30 @@ final class IncrementalJSONLScannerTests: XCTestCase {
         XCTAssertEqual(residentAfterRelaunch, 0)
     }
 
+    func testDuplicateDiscoveredPathsHydrateWithoutTrap() async throws {
+        let base = try makeDirectory("DuplicatePaths")
+        defer { try? FileManager.default.removeItem(at: base) }
+        let file = try makeFile(named: "usage.jsonl", contents: "7", in: base, mtime: Date())
+        let persistence = makePersistence(in: base)
+        let seed = IncrementalJSONLScanner<Int>(retainResidentItems: false, persistence: persistence)
+        let seeded = await seed.items(
+            from: [file], since: .distantPast, cacheIdentity: "home", parse: ParseCounter().parse
+        )
+        XCTAssertEqual(seeded, [7])
+        await seed.flushPendingWrites()
+
+        let counter = ParseCounter()
+        let relaunched = IncrementalJSONLScanner<Int>(retainResidentItems: false, persistence: persistence)
+        let values = await relaunched.items(
+            from: [file, file],
+            since: .distantPast,
+            cacheIdentity: "home",
+            parse: counter.parse
+        )
+        XCTAssertEqual(values, [7], "a duplicate path is counted once when unload mode clears the record")
+        XCTAssertEqual(counter.count, 0)
+    }
+
     /// `foldItems` decodes persisted records lazily, just ahead of each visit. A record that
     /// fails to decode reparses from source *in visit order*: the corrupted file still
     /// contributes its items and only that file reparses.
@@ -547,6 +571,30 @@ final class IncrementalJSONLScannerTests: XCTestCase {
         XCTAssertTrue(complete)
         XCTAssertEqual(visited.items, [1, 2])
         XCTAssertEqual(relaunchedCounter.count, 1, "only the corrupt record reparses")
+    }
+
+    func testRepeatedKeepResidentFoldsStillVisitFilesTrimmedToTheResidentCap() async throws {
+        let directory = try makeDirectory("FoldResidentCap")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let now = Date()
+        let first = try makeFile(named: "older.jsonl", contents: "1", in: directory, mtime: now.addingTimeInterval(-60))
+        let second = try makeFile(named: "newer.jsonl", contents: "2", in: directory, mtime: now)
+        let scanner = IncrementalJSONLScanner<Int>(maxResidentItems: 1, persistence: makePersistence(in: directory))
+        let counter = ParseCounter()
+
+        for pass in 1...3 {
+            let visited = IntVisitCollector()
+            let complete = await scanner.foldItems(
+                from: [first, second], since: .distantPast,
+                parseFile: counter.parseFile, visit: { visited.record($0) }
+            )
+            XCTAssertTrue(complete)
+            XCTAssertEqual(visited.items, [1, 2], "fold \(pass) must visit both files in order")
+            let residentCount = await scanner.residentItemCountForTesting()
+            XCTAssertEqual(residentCount, 1)
+            await scanner.flushPendingWrites()
+        }
+        XCTAssertEqual(counter.count, 2, "unchanged files hydrate from persistence")
     }
 
     func testHostedGatewayFoldAcceptsGrowthButRejectsRewriteAndReplacement() async throws {

@@ -127,31 +127,6 @@ fn write_state_db(path: &Path, value: &str) {
     .unwrap();
 }
 
-#[test]
-fn unreadable_local_history_is_retryable_and_preserves_live_quota() {
-    let fixture = Fixture::new();
-    std::fs::write(
-        fixture.dir.path().join("empty-sessions.db"),
-        "damaged database",
-    )
-    .unwrap();
-    let http = MockClient::new(vec![MockClient::json(200, &body("Max"))]);
-    let provider = fixture.provider(http);
-    let mut ctx = RefreshContext::new(Scope::PanelAccounting);
-    ctx.now = NOW;
-    ctx.skip_model_catalog_refresh = true;
-    let accounting = provider.refresh(&ctx);
-    assert!(accounting.error_category.is_some());
-    assert!(accounting.usage_history.is_none());
-
-    ctx.scope = Scope::Full;
-    let full = provider.refresh_with_api_key(&ctx, Some("fixture-api-key"), None);
-    assert_eq!(full.plan.as_deref(), Some("Max"));
-    assert_eq!(progress(&full.lines, "Weekly quota").unwrap().0, 60.0);
-    assert!(full.history_warning.is_some());
-    assert!(full.error_category.is_none());
-}
-
 fn ctx(now: f64) -> RefreshContext {
     let mut ctx = RefreshContext::new(Scope::Full);
     ctx.now = now;

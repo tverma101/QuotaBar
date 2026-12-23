@@ -33,7 +33,7 @@ final class BackgroundRefreshTriggerTests: XCTestCase {
         )
         trigger.start()
         defer { trigger.stop() }
-        pumpRunLoop(for: 0.2)  // let `start()` arm the observer
+        trigger.waitUntilIdleForTesting()
 
         DistributedNotificationCenter().postNotificationName(
             name,
@@ -42,10 +42,13 @@ final class BackgroundRefreshTriggerTests: XCTestCase {
         )
 
         // Debounce (20ms) + distributed delivery + local wake, all inside a pumped window.
-        pumpRunLoop(for: 1.0)
+        XCTAssertTrue(
+            pumpRunLoop(until: { counter.count >= 1 }, timeout: 1.0),
+            "one distributed post must produce a local wake"
+        )
         XCTAssertEqual(counter.count, 1, "one distributed post must produce exactly one local wake")
         // Then nothing else: a self-feeding trigger would keep incrementing here forever.
-        pumpRunLoop(for: 0.6)
+        pumpRunLoop(for: 0.25)
         XCTAssertEqual(
             counter.count,
             1,
@@ -71,7 +74,7 @@ final class BackgroundRefreshTriggerTests: XCTestCase {
         )
         trigger.start()
         defer { trigger.stop() }
-        pumpRunLoop(for: 0.2)
+        trigger.waitUntilIdleForTesting()
 
         // Ten posts well inside the 200ms debounce window → one wake.
         for _ in 0..<10 {
@@ -82,9 +85,12 @@ final class BackgroundRefreshTriggerTests: XCTestCase {
             )
         }
 
-        pumpRunLoop(for: 1.0)
+        XCTAssertTrue(
+            pumpRunLoop(until: { counter.count >= 1 }, timeout: 1.0),
+            "burst must produce a wake"
+        )
         XCTAssertEqual(counter.count, 1, "burst must coalesce into exactly one wake")
-        pumpRunLoop(for: 0.6)
+        pumpRunLoop(for: 0.35)
         XCTAssertEqual(
             counter.count,
             1,
@@ -109,16 +115,16 @@ final class BackgroundRefreshTriggerTests: XCTestCase {
             debounceNanoseconds: 20_000_000
         )
         trigger.start()
-        pumpRunLoop(for: 0.2)
+        trigger.waitUntilIdleForTesting()
         trigger.stop()
-        pumpRunLoop(for: 0.2)
+        trigger.waitUntilIdleForTesting()
 
         DistributedNotificationCenter().postNotificationName(
             name,
             object: nil,
             deliverImmediately: true
         )
-        pumpRunLoop(for: 0.5)
+        pumpRunLoop(for: 0.25)
         XCTAssertEqual(counter.count, 0, "a stopped trigger must be deaf")
     }
 
@@ -138,25 +144,48 @@ final class BackgroundRefreshTriggerTests: XCTestCase {
             localCenter: localCenter,
             distributedCenter: DistributedNotificationCenter(),
             observedDistributedName: name,
-            debounceNanoseconds: 500_000_000
+            debounceNanoseconds: 300_000_000
         )
         trigger.start()
-        pumpRunLoop(for: 0.2)
+        trigger.waitUntilIdleForTesting()
 
         DistributedNotificationCenter().postNotificationName(
             name,
             object: nil,
             deliverImmediately: true
         )
-        // Stop while the 500ms debounce is still pending (the wake work item is armed).
-        pumpRunLoop(for: 0.1)
+        XCTAssertTrue(
+            pumpRunLoop(until: { trigger.hasPendingDebounceForTesting }, timeout: 1.0),
+            "the distributed post must arm the debounced wake"
+        )
+        // Stop while the 300ms debounce is still pending (the wake work item is armed).
         trigger.stop()
+        trigger.waitUntilIdleForTesting()
         // Wait past the original debounce deadline.
-        pumpRunLoop(for: 0.7)
+        pumpRunLoop(for: 0.4)
         XCTAssertEqual(counter.count, 0, "stop must cancel a pending debounced wake")
     }
 
     // MARK: - Loop-side rate limit (BackgroundRefreshGate)
+
+    func testQueuedTriggerRunsOnceWhenCooldownEndsWithoutAnotherPost() {
+        var gate = BackgroundRefreshGate(minimumInterval: 15)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        gate.enqueue()
+        XCTAssertTrue(gate.takeReadyRequest(at: now))
+
+        for offset: TimeInterval in [2, 12] {
+            let postTime = now.addingTimeInterval(offset)
+            gate.enqueue()
+            XCTAssertFalse(gate.takeReadyRequest(at: postTime))
+            XCTAssertEqual(gate.pendingDelay(at: postTime), 15 - offset)
+        }
+
+        let deadline = now.addingTimeInterval(15)
+        XCTAssertTrue(gate.takeReadyRequest(at: deadline))
+        XCTAssertNil(gate.pendingDelay(at: deadline))
+        XCTAssertFalse(gate.takeReadyRequest(at: now.addingTimeInterval(30)))
+    }
 
     /// The gate the refresh loop actually calls must accept a first trigger, reject a burst inside
     /// the cooldown, and accept again once the cooldown expires. Uses the production gate type and
@@ -267,7 +296,10 @@ final class BackgroundRefreshTriggerTests: XCTestCase {
                 )
             )
         }
-        let defaults = TestUserDefaults()
+        let suiteName = "OpenUsageTests.bg-trigger.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
         let store = WidgetDataStore(
             registry: WidgetRegistry(providers: [codex, opencode, cursor], descriptors: descriptors),
             providers: runtimes,
@@ -325,5 +357,15 @@ final class BackgroundRefreshTriggerTests: XCTestCase {
     /// would never observe the wake.
     private func pumpRunLoop(for seconds: TimeInterval) {
         RunLoop.current.run(until: Date().addingTimeInterval(seconds))
+    }
+
+    /// Pumps the run loop in short slices until `condition` becomes true or `timeout` elapses.
+    @discardableResult
+    private func pumpRunLoop(until condition: () -> Bool, timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition(), Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+        }
+        return condition()
     }
 }

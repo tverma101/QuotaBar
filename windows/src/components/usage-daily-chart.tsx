@@ -1,4 +1,5 @@
 import { useMemo } from "react"
+import { timelineDayKey } from "@/lib/history-token-timeline"
 import type { UsageDailyRow } from "@/lib/usage-daily"
 import {
   UsageInteractiveChart,
@@ -15,6 +16,7 @@ const CHART_STROKES = [
 
 function sourceLabel(source: string): string {
   if (source === "cursor_transcripts") return "estimated from agent transcripts"
+  if (source === "cursor_billing") return "from billing export"
   if (source === "local_logs" || source === "ccusage") return "from local CLI logs"
   if (source === "vmbox") return "includes VM Box usage"
   if (source === "vmbox_stale") return "includes last known VM Box usage"
@@ -72,17 +74,17 @@ export function UsageDailyChart({ rows, instanceFilter, className }: UsageDailyC
       yFormat={formatTokenValue}
       defaultRange="7"
       rangeOptions={["1", "7", "14", "30", "all"]}
-      emptyMessage="No daily token history yet — enable snapshots and refresh Claude, Codex, or Cursor."
+      emptyMessage="No daily token history yet — refresh a provider that records local daily usage."
     />
   )
 }
 
 function formatDayLabel(dayKey: string): string {
-  const today = new Date().toISOString().slice(0, 10)
+  const today = timelineDayKey(new Date())
   if (dayKey === today) return `Today (${dayKey})`
   const yesterday = new Date()
   yesterday.setDate(yesterday.getDate() - 1)
-  const yesterdayKey = yesterday.toISOString().slice(0, 10)
+  const yesterdayKey = timelineDayKey(yesterday)
   if (dayKey === yesterdayKey) return `Yesterday (${dayKey})`
   const [y, m, d] = dayKey.split("-").map(Number)
   if (!y || !m || !d) return dayKey

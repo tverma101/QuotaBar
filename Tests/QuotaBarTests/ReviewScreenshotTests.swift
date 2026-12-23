@@ -7,7 +7,9 @@ import XCTest
 @MainActor
 final class ReviewScreenshotTests: XCTestCase {
     func testCustomizeGroupsRenderForReview() throws {
-        let defaults = TestUserDefaults()
+        let suiteName = "quotabar.review.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
         let groups = [("claude", "Claude", "2 of 2 sources enabled"), ("codex", "Codex", "1 of 3 accounts enabled")]
         let view = VStack(alignment: .leading, spacing: 12) {
             SettingsSection("Enabled Providers") {
@@ -55,15 +57,21 @@ final class ReviewScreenshotTests: XCTestCase {
         }
     }
 
-    func testProviderHealthRendersTheGrokBuildKeychainRequest() throws {
+    func testGrokBuildKeychainRequestRendersForReview() throws {
         let provider = Provider(id: "cursor", displayName: "Grok Build", icon: .providerMark("cursor"))
-        let view = SettingsSection("Provider Health") {
-            ProviderHealthSection.row(
-                provider: provider,
-                message: CursorAuthError.credentialPermissionRequired.localizedDescription,
-                canRetry: true, refreshing: false, density: .regular,
-                retryTitle: "Request Keychain Access", retry: {}
-            )
+        let view = VStack(alignment: .leading, spacing: 14) {
+            SettingsSection("Provider Health") {
+                ProviderHealthSection.row(
+                    provider: provider, message: CursorAuthError.credentialPermissionRequired.localizedDescription,
+                    canRetry: true, refreshing: false, density: .regular,
+                    retryTitle: "Request Keychain Access", retry: {}
+                )
+            }
+            DashboardMetricCard {
+                AccountNameText(text: provider.displayName).padding(WidgetRowView.horizontalInset)
+            } rows: {
+                GrokBuildKeychainAccessRow(refreshing: false) {}
+            }
         }
         .frame(width: 292)
         .padding(14)
@@ -71,11 +79,13 @@ final class ReviewScreenshotTests: XCTestCase {
         .environment(\.colorScheme, .dark)
         let host = NSHostingView(rootView: view)
         host.appearance = NSAppearance(named: .darkAqua)
-        try capture(host, named: "grok-build-keychain.png", minimumHeight: 92)
+        try capture(host, named: "grok-build-keychain.png", minimumHeight: 160)
     }
 
     func testMenuBarMetricsControlsRenderAtPopoverWidth() throws {
-        let defaults = TestUserDefaults()
+        let suite = "quotabar.review.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
         let providers = [("freebuff", "Freebuff"), ("codex", "Codex"), ("claude", "Claude")].map { id, name in
             Provider(id: id, displayName: name, icon: .providerMark(id))
         }
@@ -134,7 +144,9 @@ final class ReviewScreenshotTests: XCTestCase {
     }
 
     func testHistoryTimelineMatchesHistoryCardsForReview() throws {
-        let defaults = TestUserDefaults()
+        let suiteName = "quotabar.review.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
         let layout = LayoutStore(registry: WidgetRegistry(providers: [], descriptors: []), defaults: defaults)
         let now = TestLocalInstant.date(2026, 12, 11, 12)
         let calendar = Calendar.current
@@ -179,6 +191,7 @@ final class ReviewScreenshotTests: XCTestCase {
         }
         // Dark mode in both panel styles, at the panel's real width (320pt), clipped to the top of
         // the screen: the Tokens card and the period totals under it.
+        defaults.set(TotalSpendMetric.tokens.rawValue, forKey: TotalSpendSetting.metricKey)
         for style in [PanelStyleSetting.offset, PanelStyleSetting.soft] {
             defaults.set(style.rawValue, forKey: PanelStyleSetting.key)
             // Natural height first, then clipped: a fixed-height frame would squeeze the stack and
@@ -197,8 +210,9 @@ final class ReviewScreenshotTests: XCTestCase {
             host.appearance = NSAppearance(named: .darkAqua)
             try capture(host, named: "history-token-activity-\(style.rawValue).png", minimumHeight: 250)
         }
-        // The same card switched to Cost from its title menu.
-        let costView = HistoryTokenTimelineView(report: report, density: .regular, calendar: calendar, metric: .cost)
+        // The same card with API cost in focus.
+        defaults.set(TotalSpendMetric.cost.rawValue, forKey: TotalSpendSetting.metricKey)
+        let costView = HistoryTokenTimelineView(report: report, density: .regular, calendar: calendar)
             .padding(14)
             .frame(width: 320)
             .background(PanelStyleSetting.offset.trayColor)
@@ -212,7 +226,9 @@ final class ReviewScreenshotTests: XCTestCase {
     }
 
     func testReconciledHistoryAndProviderCardsRenderForReview() throws {
-        let defaults = TestUserDefaults()
+        let suiteName = "quotabar.review.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
         let layout = LayoutStore(registry: WidgetRegistry(providers: [], descriptors: []), defaults: defaults)
         let now = TestLocalInstant.date(2026, 10, 5, 12)
         let day = DailyUsageAccumulator.dayKey(from: now)
@@ -253,7 +269,11 @@ final class ReviewScreenshotTests: XCTestCase {
                             amountUSD: Double(index + 1), hasDollarAmount: true, tokenCount: Double(index + 1) * 4_000_000,
                             tokenCountSaturated: false, estimated: false, isPartial: false, hasIncompleteCost: false)
         })
-        let totalView = TotalSpendHeroContent(projection: grouped.dashboardProjection(for: .tokens)) { EmptyView() }
+        let totalView = VStack(spacing: 28) {
+            ForEach(TotalSpendMetric.allCases) { metric in
+                TotalSpendHeroContent(pair: grouped.pair(focusing: metric), onSwap: {}) { EmptyView() }
+            }
+        }
             .frame(width: 320).padding(14).background(PanelStyleSetting.fallback.trayColor)
             .environment(\.hoverTooltipsDisabled, true)
         try writeReviewImage(XCTUnwrap(ImageRenderer(content: totalView).nsImage), named: "spend-by-provider-family.png")
@@ -268,7 +288,7 @@ final class ReviewScreenshotTests: XCTestCase {
     }
 
     func testClaudeBillingCurrencyRendersForReview() throws {
-        let defaults = TestUserDefaults()
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "quotabar.review.\(UUID().uuidString)"))
         let provider = Provider(id: "claude", displayName: "Claude", icon: .providerMark("claude"))
         var row = WidgetData(title: "Extra Usage", icon: provider.icon, kind: .dollars, used: 12.34, limit: 50)
         row.currencyCode = "EUR"
@@ -288,7 +308,7 @@ final class ReviewScreenshotTests: XCTestCase {
     }
 
     func testSnoozeAndSessionStripRenderWithSyntheticData() throws {
-        let defaults = TestUserDefaults()
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "quotabar.review.\(UUID().uuidString)"))
         let snooze = MenuBarSnoozeStore(defaults: defaults)
         snooze.isEnabled = true
         snooze.threshold = .tenPercent
@@ -341,7 +361,7 @@ final class ReviewScreenshotTests: XCTestCase {
 extension ReviewScreenshotTests {
     func testAccountNameBlurRendersForReview() throws {
         func card(_ suite: String, blurred: Bool) throws -> NSImage {
-            let defaults = TestUserDefaults()
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: "quotabar.review.\(UUID().uuidString)"))
             defaults.removeObject(forKey: AccountNamePrivacySetting.key)
             if !blurred { defaults.set(false, forKey: AccountNamePrivacySetting.key) }
             let provider = Provider(id: "codex", displayName: "Codex — alice@example.com",
@@ -370,7 +390,7 @@ extension ReviewScreenshotTests {
     }
 
     func testGenerationSpeedCardsRenderForReview() throws {
-        let defaults = TestUserDefaults()
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "quotabar.review.\(UUID().uuidString)"))
         let now = TestLocalInstant.date(2026, 10, 5, 12)
         let start = Int64(Calendar.current.startOfDay(for: now).timeIntervalSince1970 * 1_000)
         let points = [48, 65, 85, 112, 140, 178].enumerated().map { index, tokens in
@@ -425,17 +445,17 @@ extension ReviewScreenshotTests {
                 onResetAll: {},
                 isPresentingResetAllConfirm: .constant(false)
             )
-            PeriodSegmentedControl(periods: GenerationSpeedPeriod.allCases, selection: .constant(.today)) {
-                $0.rawValue
+            PeriodSegmentedControl(periods: GenerationSpeedPeriodSlot.allCases, selection: .constant(.first)) {
+                GenerationSpeedPeriodSettings()[$0].shortTitle
             }
-            GenerationSpeedResults(report: report, period: .today)
+            GenerationSpeedResults(report: report, selection: .init(preset: .today))
         }
         .frame(width: 292).padding(14).background(PanelStyleSetting.fallback.trayColor)
         .defaultAppStorage(defaults)
         let section = try XCTUnwrap(GenerationSpeedReport.sections(for: report).first { $0.title == "Freebuff" })
         let freebuff = GenerationSpeedProviderCard(
             section: section, analytics: GenerationSpeedAnalytics(reading: report.freebuff, period: .today, now: now),
-            period: .today, isHighlighted: false, density: .regular
+            selection: .init(preset: .today), isHighlighted: false, density: .regular
         )
         let comparison = NSHostingView(rootView: freebuff.padding(14).frame(width: 360)
             .background(Color(nsColor: .windowBackgroundColor)).environment(\.colorScheme, .dark).defaultAppStorage(defaults))
@@ -446,6 +466,72 @@ extension ReviewScreenshotTests {
             let host = NSHostingView(rootView: cards.environment(\.colorScheme, scheme))
             host.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
             try capture(host, named: name, minimumHeight: 100)
+        }
+    }
+
+    func testWeekOfSpeedAndSharedHistoryCardRenderForReview() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "quotabar.review.\(UUID().uuidString)"))
+        let now = TestLocalInstant.date(2026, 10, 5, 15)
+        let today = Calendar.current.startOfDay(for: now)
+        var points: [GenerationSpeedReading.Point] = []
+        let dailyRates: [Double] = [108, 0, 106, 133, 147, 110, 130]
+        for (day, base) in dailyRates.enumerated() where base > 0 {
+            for reply in 0..<120 {
+                let finish = today.addingTimeInterval(Double(day - 6) * 86_400 + 32_400 + Double(reply) * 330)
+                guard finish < now else { continue }
+                let rate = base + Double((reply * 37) % 21) - 10 + Double(reply) / 12
+                let seconds = 5 + Double((reply * 13) % 60) / 10
+                points.append(.init(finishedMs: Int64(finish.timeIntervalSince1970 * 1000), durationMs: Int64(seconds * 1000),
+                                    outputTokens: Int64(rate * seconds), model: reply % 6 == 0 ? 1 : 0))
+            }
+        }
+        func total(_ model: Int?) -> GenerationSpeedTotals {
+            points.reduce(into: .init()) { if model == nil || $1.model == model { $0.add($1.totals) } }
+        }
+        let week = SpendPeriodSettings.Selection(preset: .week)
+        let two = GenerationSpeedReading(week: total(nil), models: .init(week: ["claude-opus-5-5": total(0), "claude-opus-5-6": total(1)]),
+                                         points: points, pointModels: ["claude-opus-5-5", "claude-opus-5-6"])
+        let steady = points.map { GenerationSpeedReading.Point(finishedMs: $0.finishedMs, durationMs: 10_300,
+                                                                outputTokens: 515 + $0.outputTokens % 9, model: 0) }
+        let steadyTotals = steady.reduce(into: GenerationSpeedTotals()) { $0.add($1.totals) }
+        let one = GenerationSpeedReading(week: steadyTotals, models: .init(week: ["gpt-6.2-sol": steadyTotals]),
+                                         points: steady, pointModels: ["gpt-6.2-sol"])
+        let report = GenerationSpeedReport(claude: two, codex: one, scannedAt: now)
+        for focus in GenerationSpeedFocus.allCases {
+            defaults.set(focus.rawValue, forKey: GenerationSpeedFocus.key)
+            let host = NSHostingView(rootView: GenerationSpeedResults(report: report, selection: week)
+                .frame(width: 292).padding(14).background(PanelStyleSetting.fallback.trayColor)
+                .environment(\.colorScheme, .dark).defaultAppStorage(defaults))
+            host.appearance = NSAppearance(named: .darkAqua)
+            try capture(host, named: "speed-week-\(focus.rawValue).png", minimumHeight: 200)
+        }
+
+        let models: [(String, Int, Double?)] = [("gpt-6.2-sol", 3_400_000_000, 612.4), ("gpt-6-luna", 2_100_000_000, 418.1),
+                                                ("gpt-5.5", 1_200_000_000, 196.75), ("gpt-5.5-codex-mini-latest", 300_000_000, 31.2),
+                                                ("gpt-5.4", 200_000_000, nil)]
+        let rows = models.map {
+            HistoryModelRow(providerID: "codex", slug: $0.0, tokens: $0.1, cost: $0.2, hasIncompleteCost: false, tokenCountSaturated: false)
+        }
+        let accounts = ["codex", "codex@two", "codex@three"].map {
+            HistoryProviderSection(providerID: $0, displayName: "Codex — demo@example.com", tokens: 2_400_000_000,
+                                   tokenCountSaturated: false, cost: 440, hasEstimatedCost: true, hasIncompleteCost: $0 == "codex",
+                                   apiEstimate: nil, rows: rows)
+        }
+        let combined = HistoryProviderSection(providerID: "codex", displayName: "Codex", tokens: 7_200_000_000,
+                                              tokenCountSaturated: false, cost: 1_320, hasEstimatedCost: true,
+                                              hasIncompleteCost: true, apiEstimate: nil, rows: rows)
+        let layout = LayoutStore(registry: WidgetRegistry(providers: [], descriptors: []), defaults: defaults)
+        let shared = VStack(spacing: 16) {
+            ForEach([false, true], id: \.self) { open in
+                HistoryProviderCard(section: combined, accounts: accounts, periodCost: nil, density: .regular,
+                                    range: .allTime, showsAccounts: open)
+            }
+        }
+        let host = NSHostingView(rootView: shared.frame(width: 292).padding(14).background(PanelStyleSetting.fallback.trayColor)
+            .environment(layout).defaultAppStorage(defaults))
+        for (name, appearance) in [("dark", NSAppearance.Name.darkAqua), ("light", .aqua)] {
+            host.appearance = NSAppearance(named: appearance)
+            try capture(host, named: "history-shared-card-\(name).png", minimumHeight: 200)
         }
     }
 

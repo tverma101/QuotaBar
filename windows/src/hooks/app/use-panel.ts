@@ -180,6 +180,15 @@ export function usePanel({
 
     /** Linux/Windows: native resizable window — do not force outer `setSize` (it blocks user resize). */
     const platformRef = { current: null as string | null }
+    let cancelled = false
+    let frame = 0
+    // Last sizes handed to the native window in this effect run. The explicit
+    // resize below and the observer's initial delivery measure the same
+    // layout, so a second same-size call is redundant native resize work.
+    // Scoped to the run: the next run (view or plugin change) always sends
+    // again, refreshing the backend height clamp and tray anchoring.
+    let lastWindowsHeight: number | null = null
+    let lastMacOSSize: { width: number; height: number } | null = null
 
     const resizeWindow = async () => {
       const factor = window.devicePixelRatio
@@ -194,6 +203,8 @@ export function usePanel({
         }
       }
 
+      if (cancelled) return
+
       if (platformRef.current === "windows") {
         // Natural content height = fixed chrome (top bar + footer + padding) +
         // the scroll region's full content height. The backend clamps it with the
@@ -203,6 +214,8 @@ export function usePanel({
         const chrome = container.offsetHeight - (scroll ? scroll.offsetHeight : 0)
         const contentHeight =
           chrome + (scroll ? naturalContentHeight(scroll) : container.scrollHeight) + 2
+        if (contentHeight === lastWindowsHeight) return
+        lastWindowsHeight = contentHeight
         try {
           const maxHeight = await invoke<number | null>("resize_panel", { height: contentHeight })
           if (typeof maxHeight === "number" && maxPanelHeightPxRef.current !== maxHeight) {
@@ -210,6 +223,7 @@ export function usePanel({
             setMaxPanelHeightPx(maxHeight)
           }
         } catch (error) {
+          if (lastWindowsHeight === contentHeight) lastWindowsHeight = null
           console.error(error)
         }
         return
@@ -234,6 +248,8 @@ export function usePanel({
         maxHeightPhysical = Math.floor(maxHeightLogical * factor)
       }
 
+      if (cancelled) return
+
       if (maxPanelHeightPxRef.current !== maxHeightLogical) {
         maxPanelHeightPxRef.current = maxHeightLogical
         setMaxPanelHeightPx(maxHeightLogical)
@@ -247,19 +263,29 @@ export function usePanel({
       const desiredHeightPhysical = Math.ceil(desiredHeightLogical * factor)
       const height = Math.ceil(Math.min(desiredHeightPhysical, maxHeightPhysical!))
 
+      if (lastMacOSSize?.width === width && lastMacOSSize.height === height) return
+      const sentSize = { width, height }
+      lastMacOSSize = sentSize
+
       try {
         const currentWindow = getCurrentWindow()
         await currentWindow.setSize(new PhysicalSize(width, height))
       } catch (e) {
+        if (lastMacOSSize === sentSize) lastMacOSSize = null
         console.error("Failed to resize window:", e)
       }
     }
 
     resizeWindow()
 
-    const observer = new ResizeObserver(() => {
-      resizeWindow()
-    })
+    // Coalesce observer bursts into one resize per frame (same pattern as
+    // useModernPanel); the explicit call above stays immediate so a hidden
+    // panel is still sized before it is shown.
+    const schedule = () => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => void resizeWindow())
+    }
+    const observer = new ResizeObserver(schedule)
     observer.observe(container)
     // The scroll region stretches to the window, so watch the content itself to
     // also catch it shrinking.
@@ -268,7 +294,11 @@ export function usePanel({
       for (const child of Array.from(content.children)) observer.observe(child)
     }
 
-    return () => observer.disconnect()
+    return () => {
+      cancelled = true
+      cancelAnimationFrame(frame)
+      observer.disconnect()
+    }
   }, [activeView, displayPlugins])
 
   return {

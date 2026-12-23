@@ -3,12 +3,15 @@
 pub mod auth;
 pub mod client;
 pub mod csv;
+pub mod grok_bot;
 pub mod mapper;
 mod optional;
 pub mod summary;
 
 #[cfg(test)]
 mod csv_tests;
+#[cfg(test)]
+mod grok_bot_tests;
 #[cfg(test)]
 mod tests;
 
@@ -18,7 +21,9 @@ use crate::accounting::UsageHistoryWindow;
 use crate::context::RefreshContext;
 use crate::host::{diagnostic_gate, plugin_tag};
 use crate::http::{self, HttpClient, HttpError};
-use crate::model::{ErrorCategory, ProviderInfo, ProviderSnapshot};
+use crate::model::{
+    ErrorCategory, MetricLine, ProviderInfo, ProviderSnapshot, ProviderUsageHistory,
+};
 use crate::pricing::{self, ModelPricing};
 use crate::{parse, qlog};
 use auth::{
@@ -30,11 +35,57 @@ use mapper::{
     append_spend_lines, map_usage, resolved_plan_label, resolved_plan_name, routing_plan_name,
     should_use_request_based_fallback, CursorMappedUsage,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 pub const ID: &str = "cursor";
 const DISPLAY_NAME: &str = "Grok Build";
+const HISTORY_UNAVAILABLE: &str =
+    "Grok Build usage history couldn't be refreshed. Saved history is still available.";
+
+/// How long a completed spend export may be reused by a later non-manual refresh. Matches the
+/// host's five-minute full/history freshness window: consecutive eligible refreshes inside it
+/// must not re-download, re-parse, and reprice the same 30-day CSV. Explicit user refreshes
+/// always bypass the reuse.
+const SPEND_CACHE_TTL_SECS: f64 = 5.0 * 60.0;
+const SPEND_CACHE_VERSION: u32 = 1;
+const SPEND_CACHE_FILE: &str = "spend-cache.json";
+
+/// One completed spend-export result, reusable only for the same verified account, the same
+/// local-day export window, and the same pricing snapshot. Kept in memory and (for `live`
+/// providers) persisted under the engine cache directory: fold-only accounting passes run in
+/// short-lived scan-worker processes, so an in-memory entry alone would die with each worker
+/// before the next consecutive refresh could reuse it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SpendCacheEntry {
+    version: u32,
+    identity_key: String,
+    window_start: f64,
+    pricing_token: String,
+    fetched_at: f64,
+    unpriced_grok_bot_row_count: usize,
+    spend_lines: Vec<MetricLine>,
+    usage_history: ProviderUsageHistory,
+}
+
+impl SpendCacheEntry {
+    fn usable(&self, identity_key: &str, window_start: f64, pricing_token: &str, now: f64) -> bool {
+        self.version == SPEND_CACHE_VERSION
+            && self.identity_key == identity_key
+            && self.window_start == window_start
+            && self.pricing_token == pricing_token
+            && self.fetched_at <= now
+            && now - self.fetched_at < SPEND_CACHE_TTL_SECS
+    }
+}
+
+#[derive(Clone, Default)]
+struct SpendCache {
+    entry: Option<SpendCacheEntry>,
+}
 
 pub struct CursorProvider {
     pub(super) info: ProviderInfo,
@@ -42,6 +93,10 @@ pub struct CursorProvider {
     pub(super) http: Arc<dyn HttpClient>,
     pricing_override: Option<Arc<ModelPricing>>,
     unresolved_identity_key: String,
+    spend_cache: Mutex<SpendCache>,
+    /// Persisted spend-cache file. Only `live` providers (and tests that opt in) set one;
+    /// `new` providers reuse within their own process only.
+    spend_cache_file: Option<PathBuf>,
 }
 
 impl CursorProvider {
@@ -55,6 +110,8 @@ impl CursorProvider {
             http: http::shared(),
             pricing_override: None,
             unresolved_identity_key: new_unresolved_identity_key(),
+            spend_cache: Mutex::new(SpendCache::default()),
+            spend_cache_file: Some(crate::paths::cache_dir("cursor").join(SPEND_CACHE_FILE)),
         }
     }
 
@@ -68,11 +125,20 @@ impl CursorProvider {
             http,
             pricing_override: None,
             unresolved_identity_key: new_unresolved_identity_key(),
+            spend_cache: Mutex::new(SpendCache::default()),
+            spend_cache_file: None,
         }
     }
 
     pub fn with_pricing_override(mut self, pricing: Arc<ModelPricing>) -> Self {
         self.pricing_override = Some(pricing);
+        self
+    }
+
+    /// Persist spend-cache reuse at `path` so a later provider instance (a fresh scan-worker
+    /// process) can reuse a recent completed export instead of downloading it again.
+    pub fn with_spend_cache_file(mut self, path: PathBuf) -> Self {
+        self.spend_cache_file = Some(path);
         self
     }
 
@@ -264,14 +330,33 @@ impl CursorProvider {
                 "window",
                 "usage CSV calendar window could not be determined",
             );
-            return self.unavailable_history(mapped, ctx, ErrorCategory::Other);
+            return self.without_history(mapped, ctx);
         };
+        let owned_pricing;
+        let pricing = match self.pricing_override.as_deref() {
+            Some(p) => p,
+            None => {
+                owned_pricing = pricing::shared().current(ctx.skip_model_catalog_refresh);
+                &owned_pricing
+            }
+        };
+        let pricing_token = pricing.aggregate_cache_token().to_string();
+        if let Some(identity_key) = cache_identity_key(auth_state).as_deref() {
+            if !ctx.is_manual {
+                if let Some(entry) =
+                    self.cached_spend_entry(identity_key, start, &pricing_token, end)
+                {
+                    return self.spend_snapshot_from_cache(mapped, entry, ctx);
+                }
+            }
+        }
         let fetch = |access_token: &str| {
             client::fetch_usage_csv(self.http.as_ref(), access_token, start, end, &ctx.cancel)
         };
         let mut response = fetch(&auth_state.access_token);
-        if matches!(&response, Ok(Some(result)) if result.status == 401) {
+        if matches!(&response, Ok(Some(r)) if r.status == 401) {
             if let Err(error) = self.rotate_token(auth_state, ctx, true) {
+                // A history-only pass has nothing else to show, so its sign-in error is the result.
                 if ctx.scope.suppresses_live_quota()
                     || error.error_category == Some(ErrorCategory::Cancelled)
                 {
@@ -281,13 +366,9 @@ impl CursorProvider {
                     "csv",
                     "usage-csv",
                     "auth",
-                    "usage CSV token could not be refreshed",
+                    "usage CSV rejected the login and it could not be renewed",
                 );
-                return self.unavailable_history(
-                    mapped,
-                    ctx,
-                    error.error_category.unwrap_or(ErrorCategory::AuthExpired),
-                );
+                return self.without_history(mapped, ctx);
             }
             response = fetch(&auth_state.access_token);
         }
@@ -301,25 +382,25 @@ impl CursorProvider {
                     &format!("http.{}", r.status),
                     &format!("optional usage CSV request returned HTTP {}", r.status),
                 );
-                return self.unavailable_history(mapped, ctx, ErrorCategory::http(r.status));
+                return self.without_history(mapped, ctx);
             }
             Ok(None) => {
                 optional::log_optional_warning(
                     "csv",
                     "usage-csv",
                     "unprepared",
-                    "Could not prepare the usage CSV request",
+                    "usage CSV request could not be built from this login",
                 );
-                return self.unavailable_history(mapped, ctx, ErrorCategory::AuthInvalid);
+                return self.without_history(mapped, ctx);
             }
             Err(_) => {
                 optional::log_optional_warning(
                     "csv",
                     "usage-csv",
                     "transport",
-                    "Could not reach the usage CSV endpoint",
+                    "usage CSV endpoint could not be reached",
                 );
-                return self.unavailable_history(mapped, ctx, ErrorCategory::Network);
+                return self.without_history(mapped, ctx);
             }
         };
         if ctx.is_cancelled() {
@@ -332,15 +413,7 @@ impl CursorProvider {
                 "utf8",
                 "usage CSV response was not valid UTF-8",
             );
-            return self.unavailable_history(mapped, ctx, ErrorCategory::Decoding);
-        };
-        let owned_pricing;
-        let pricing = match self.pricing_override.as_deref() {
-            Some(p) => p,
-            None => {
-                owned_pricing = pricing::shared().current(ctx.skip_model_catalog_refresh);
-                &owned_pricing
-            }
+            return self.without_history(mapped, ctx);
         };
         let parsed = match csv::parse_usage_csv(
             csv_text,
@@ -357,7 +430,7 @@ impl CursorProvider {
                     "malformed",
                     "optional usage CSV response could not be parsed",
                 );
-                return self.unavailable_history(mapped, ctx, ErrorCategory::Decoding);
+                return self.without_history(mapped, ctx);
             }
         };
         if ctx.is_cancelled() {
@@ -370,48 +443,135 @@ impl CursorProvider {
                 "partial",
                 "withheld partial usage CSV with invalid rows",
             );
-            return self.unavailable_history(mapped, ctx, ErrorCategory::Decoding);
+            return self.without_history(mapped, ctx);
         }
-        if parsed.unpriced_grok_bot_row_count > 0 {
-            let n = parsed.unpriced_grok_bot_row_count;
-            let plural = if n == 1 { "" } else { "s" };
-            diagnostic_gate::log_once("auth.cursor.csv.unpriced-grok-bot", || {
-                qlog!(Info, plugin_tag(ID), "usage CSV kept {n} Grok Bot row{plural} with measured tokens but no serving-model price");
-            });
-        } else {
-            diagnostic_gate::clear("auth.cursor.csv.unpriced-grok-bot");
-        }
-        optional::clear_optional_warnings(
-            "csv",
-            "usage-csv",
-            &[
-                "malformed",
-                "partial",
-                "utf8",
-                "window",
-                "unprepared",
-                "transport",
-                "auth",
-            ],
-        );
+        note_unpriced_grok_bot_rows(parsed.unpriced_grok_bot_row_count);
+        clear_csv_warnings();
+        let spend_lines_before = mapped.lines.len();
         let history = append_spend_lines(&parsed.rows, end, pricing, &mut mapped.lines);
+        // Read again: a renewed token can carry a different identity.
+        if let Some(identity_key) = cache_identity_key(auth_state) {
+            let entry = SpendCacheEntry {
+                version: SPEND_CACHE_VERSION,
+                identity_key,
+                window_start: start,
+                pricing_token: pricing_token.clone(),
+                fetched_at: end,
+                unpriced_grok_bot_row_count: parsed.unpriced_grok_bot_row_count,
+                spend_lines: mapped.lines[spend_lines_before..].to_vec(),
+                usage_history: history.clone(),
+            };
+            self.store_spend_entry(&entry);
+        }
         ProviderSnapshot::new(&self.info, mapped.plan, mapped.lines, ctx.now)
             .with_usage_history(Some(history))
     }
 
-    fn unavailable_history(
-        &self,
-        mapped: CursorMappedUsage,
-        ctx: &RefreshContext,
-        category: ErrorCategory,
-    ) -> ProviderSnapshot {
-        let message = "Grok Build usage history couldn't be refreshed.";
-        if ctx.scope.suppresses_live_quota() {
-            return ProviderSnapshot::error(&self.info, message, category, ctx.now);
-        }
+    /// The refresh worked but its usage export did not. Say so, and let the host keep saved history.
+    fn without_history(&self, mapped: CursorMappedUsage, ctx: &RefreshContext) -> ProviderSnapshot {
         let mut snapshot = ProviderSnapshot::new(&self.info, mapped.plan, mapped.lines, ctx.now);
-        snapshot.history_warning = Some(message.into());
+        snapshot.history_warning = Some(HISTORY_UNAVAILABLE.into());
         snapshot
+    }
+
+    /// The reusable entry for this identity/window/pricing, from memory first and then from the
+    /// persisted file a previous (possibly short-lived worker) process wrote.
+    fn cached_spend_entry(
+        &self,
+        identity_key: &str,
+        window_start: f64,
+        pricing_token: &str,
+        now: f64,
+    ) -> Option<SpendCacheEntry> {
+        {
+            let cache = self.spend_cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = cache.entry.clone() {
+                if entry.usable(identity_key, window_start, pricing_token, now) {
+                    return Some(entry);
+                }
+            }
+        }
+        let path = self.spend_cache_file.as_ref()?;
+        let data = std::fs::read(path).ok()?;
+        let entry: SpendCacheEntry = serde_json::from_slice(&data).ok()?;
+        if !entry.usable(identity_key, window_start, pricing_token, now) {
+            return None;
+        }
+        self.spend_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry = Some(entry.clone());
+        Some(entry)
+    }
+
+    fn store_spend_entry(&self, entry: &SpendCacheEntry) {
+        self.spend_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry = Some(entry.clone());
+        let Some(path) = self.spend_cache_file.as_ref() else {
+            return;
+        };
+        let result = serde_json::to_vec(entry)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| crate::paths::write_atomic(path, &bytes).map_err(|e| e.to_string()));
+        if let Err(error) = result {
+            qlog!(
+                Warn,
+                plugin_tag(ID),
+                "could not persist Cursor spend cache: {error}"
+            );
+        }
+    }
+
+    fn spend_snapshot_from_cache(
+        &self,
+        mut mapped: CursorMappedUsage,
+        entry: SpendCacheEntry,
+        ctx: &RefreshContext,
+    ) -> ProviderSnapshot {
+        if ctx.is_cancelled() {
+            return cancelled_snapshot(&self.info, ctx);
+        }
+        note_unpriced_grok_bot_rows(entry.unpriced_grok_bot_row_count);
+        clear_csv_warnings();
+        mapped.lines.extend(entry.spend_lines.iter().cloned());
+        ProviderSnapshot::new(&self.info, mapped.plan, mapped.lines, ctx.now)
+            .with_usage_history(Some(entry.usage_history))
+    }
+
+    /// Grok Bot's login is read-only. When Cursor rejects its token, pick up a token Grok Bot has
+    /// already renewed; otherwise ask the user to open Grok Bot.
+    fn reload_grok_bot_login(
+        &self,
+        auth_state: &mut CursorAuthState,
+        ctx: &RefreshContext,
+    ) -> Result<(), ProviderSnapshot> {
+        match self.auth.load_auth_state(Some(ctx), ctx.now, false) {
+            Ok(Some(reloaded))
+                if reloaded.source == CursorAuthSource::GrokBot
+                    && reloaded.access_token != auth_state.access_token =>
+            {
+                *auth_state = reloaded;
+                if let Some(id) = cache_identity_key(auth_state) {
+                    ctx.set_observed_identity_key(id);
+                }
+                Ok(())
+            }
+            Ok(_) => Err(ProviderSnapshot::error(
+                &self.info,
+                CursorAuthError::DesktopLoginStale.message(),
+                ErrorCategory::AuthExpired,
+                ctx.now,
+            )),
+            Err(CursorAuthError::Cancelled) => Err(cancelled_snapshot(&self.info, ctx)),
+            Err(err) => Err(ProviderSnapshot::error(
+                &self.info,
+                err.message(),
+                map_auth_err(&err),
+                ctx.now,
+            )),
+        }
     }
 
     fn rotate_token(
@@ -420,6 +580,9 @@ impl CursorProvider {
         ctx: &RefreshContext,
         force_keychain_refresh: bool,
     ) -> Result<(), ProviderSnapshot> {
+        if auth_state.source == CursorAuthSource::GrokBot {
+            return self.reload_grok_bot_login(auth_state, ctx);
+        }
         if auth_state.source == CursorAuthSource::Keychain
             && (force_keychain_refresh || auth_state.refresh_token.is_none())
         {
@@ -487,8 +650,28 @@ impl CursorProvider {
                 ctx.now,
             ));
         }
-        let Some(new_access) =
-            json_object(&resp.body).and_then(|o| parse::trimmed_string(o.get("access_token")))
+        let body = json_object(&resp.body);
+        // An expired or revoked sign-in still answers 200 with `shouldLogout: true` and an empty
+        // access token. That is a sign-in problem the user must fix, not a malformed response.
+        if body
+            .as_ref()
+            .and_then(|o| o.get("shouldLogout"))
+            .and_then(|v| v.as_bool())
+            == Some(true)
+        {
+            qlog!(
+                Warn,
+                plugin_tag(ID),
+                "refresh rejected with shouldLogout; the sign-in needs to be renewed"
+            );
+            return Err(ProviderSnapshot::error(
+                &self.info,
+                CursorAuthError::SessionExpired.message(),
+                ErrorCategory::AuthExpired,
+                ctx.now,
+            ));
+        }
+        let Some(new_access) = body.and_then(|o| parse::trimmed_string(o.get("access_token")))
         else {
             return Err(ProviderSnapshot::error(
                 &self.info,
@@ -531,6 +714,15 @@ impl ProviderRuntime for CursorProvider {
         self.auth.has_local_credentials()
     }
 
+    fn unload_caches(&self) {
+        // Memory only: the persisted entry (TTL-bounded) is what lets the next short-lived
+        // scan worker reuse the export, so memory pressure must not discard it.
+        self.spend_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry = None;
+    }
+
     fn refresh(&self, ctx: &RefreshContext) -> ProviderSnapshot {
         if ctx.is_cancelled() {
             return cancelled_snapshot(&self.info, ctx);
@@ -569,6 +761,33 @@ impl ProviderRuntime for CursorProvider {
     }
 }
 
+fn clear_csv_warnings() {
+    optional::clear_optional_warnings(
+        "csv",
+        "usage-csv",
+        &[
+            "malformed",
+            "partial",
+            "utf8",
+            "window",
+            "auth",
+            "unprepared",
+            "transport",
+        ],
+    );
+}
+
+fn note_unpriced_grok_bot_rows(count: usize) {
+    if count > 0 {
+        let plural = if count == 1 { "" } else { "s" };
+        diagnostic_gate::log_once("auth.cursor.csv.unpriced-grok-bot", || {
+            qlog!(Info, plugin_tag(ID), "usage CSV kept {count} Grok Bot row{plural} with measured tokens but no serving-model price");
+        });
+    } else {
+        diagnostic_gate::clear("auth.cursor.csv.unpriced-grok-bot");
+    }
+}
+
 fn usage_export_start(now: f64, zone: &impl TimeZone) -> Option<f64> {
     if !now.is_finite() {
         return None;
@@ -598,6 +817,7 @@ fn retry_source_id(state: &CursorAuthState) -> String {
     let src = match state.source {
         CursorAuthSource::Sqlite => "sqlite",
         CursorAuthSource::Keychain => "keychain",
+        CursorAuthSource::GrokBot => "grok-bot",
     };
     let sub = token_subject(&state.access_token).unwrap_or_default();
     format!("{src}\n{sub}")
@@ -609,9 +829,9 @@ fn map_auth_err(err: &CursorAuthError) -> ErrorCategory {
         CursorAuthError::CredentialPermissionRequired | CursorAuthError::CredentialsUnreadable => {
             ErrorCategory::CredentialAccess
         }
-        CursorAuthError::SessionExpired | CursorAuthError::TokenExpired => {
-            ErrorCategory::AuthExpired
-        }
+        CursorAuthError::SessionExpired
+        | CursorAuthError::TokenExpired
+        | CursorAuthError::DesktopLoginStale => ErrorCategory::AuthExpired,
         CursorAuthError::Cancelled => ErrorCategory::Cancelled,
     }
 }

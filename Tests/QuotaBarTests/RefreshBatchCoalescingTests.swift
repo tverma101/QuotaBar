@@ -292,7 +292,9 @@ final class RefreshBatchCoalescingTests: XCTestCase {
         let runtimes = ["a", "b"].map { id in
             ControlledRuntime(provider: Provider(id: id, displayName: id.uppercased(), icon: .providerMark("codex")))
         }
-        let defaults = TestUserDefaults()
+        let suiteName = "QuotaBarTests.BatchPersistence.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
         let store = makeStore(runtimes: runtimes, defaults: defaults)
         let batch = Task { await store.refreshAll(force: true) }
         await runtimes[0].waitForEntries(1)
@@ -376,7 +378,9 @@ final class RefreshBatchCoalescingTests: XCTestCase {
         runtime: some ProviderRuntime,
         isOverSoftMemoryLimit: @escaping () -> Bool = { ProcessMemoryBudget.isOverSoftLimit }
     ) -> WidgetDataStore {
-        let suite = TestUserDefaults()
+        let suiteName = "OpenUsageTests.BatchCoalescing.\(UUID().uuidString)"
+        let suite = UserDefaults(suiteName: suiteName)!
+        suite.removePersistentDomain(forName: suiteName)
         return WidgetDataStore(
             registry: WidgetRegistry(
                 providers: [runtime.provider],
@@ -390,7 +394,11 @@ final class RefreshBatchCoalescingTests: XCTestCase {
     }
 
     private func makeStore(runtimes: [ControlledRuntime], defaults: UserDefaults? = nil) -> WidgetDataStore {
-        let suite = defaults ?? TestUserDefaults()
+        let suiteName = "OpenUsageTests.BatchCoalescing.\(UUID().uuidString)"
+        let suite = defaults ?? UserDefaults(suiteName: suiteName)!
+        if defaults == nil {
+            suite.removePersistentDomain(forName: suiteName)
+        }
         let providers = runtimes.map(\.provider)
         let descriptors = runtimes.flatMap(\.widgetDescriptors)
         return WidgetDataStore(

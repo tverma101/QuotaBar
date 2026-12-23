@@ -91,35 +91,47 @@ struct ProviderAccountAssembly {
         )
     }
 
+    /// `requestedFamilies` narrows the pass to the account families a one-shot caller will
+    /// actually fold (the scan worker). It only ever intersects the cold-shell pass above —
+    /// narrowing can skip a family's credential reads, never widen past the shell-facts rule.
+    /// `nil` keeps the launch pass whole, as the app and CLI need it.
     nonisolated static func scanForLaunch(
         waitsForLoginShell: Bool,
         rawRegisteredCodexHomes: [String],
         discoverClaudeDesktopOrganizations: Bool = true,
         forceClaudeAccountDiscovery: Bool = false,
+        requestedFamilies: Set<String>? = nil,
         observer: DefaultAccountObserver = DefaultAccountObserver()
     ) -> ProviderAccountDiscovery {
         let homeDirectory = observer.homeDirectory()
         let shellFactsReadable = !waitsForLoginShell
             || LoginShellEnvironment.shared.capturedSuccessfully
             || ShellEnvironmentSnapshotStore.launchSnapshot != nil
-        let routerHomes = discoveredCodexRouterChatGPTHomes(
-            environment: observer.environment,
-            homeDirectory: homeDirectory
-        )
+        // Router-home discovery reads shell-only env keys (the router state dirs are not pinned
+        // by the shell-environment snapshot), so looking for CodexRouter homes on behalf of a
+        // pass that will not observe Codex would spawn a login-shell capture — and list the
+        // router accounts directory — in every short-lived child for nothing.
+        let routerHomes = requestedFamilies?.contains("codex") == false
+            ? []
+            : discoveredCodexRouterChatGPTHomes(
+                environment: observer.environment,
+                homeDirectory: homeDirectory
+            )
         var seenRegisteredHomes: Set<String> = []
         let registeredHomes = rawRegisteredCodexHomes.compactMap {
             CodexAccountRegistrationStore.normalizedHome($0, homeDirectory: homeDirectory)
         }.filter { seenRegisteredHomes.insert($0).inserted }
-        let families = familiesForAccountPass(
+        let shellFamilies = familiesForAccountPass(
             shellFactsReadable: shellFactsReadable,
             processEnvironment: ProcessInfo.processInfo.environment,
             registeredCodexHomes: registeredHomes,
             hasRouterChatGPTHomes: !routerHomes.isEmpty,
             forceClaudeAccountDiscovery: forceClaudeAccountDiscovery
         )
-        if families.count < ProviderAccountID.families.count {
-            AppLog.info(.config, "account identity read skipped for \(ProviderAccountID.families.subtracting(families).sorted().joined(separator: ", ")): login shell cold and no shell-environment snapshot exists yet")
+        if shellFamilies.count < ProviderAccountID.families.count {
+            AppLog.info(.config, "account identity read skipped for \(ProviderAccountID.families.subtracting(shellFamilies).sorted().joined(separator: ", ")): login shell cold and no shell-environment snapshot exists yet")
         }
+        let families = requestedFamilies.map { shellFamilies.intersection($0) } ?? shellFamilies
         return scan(
             observer: observer,
             families: families,
@@ -191,10 +203,15 @@ struct ProviderAccountAssembly {
                 : nil,
         ].compactMap { $0 }
 
-        let routerHomes = discoveredRouterHomes ?? discoveredCodexRouterChatGPTHomes(
-            environment: observer.environment,
-            homeDirectory: homeDirectory
-        )
+        // Router homes only ever feed Codex's configured-home pass below; discovering them for
+        // a pass that excludes Codex would read shell-only router env keys (and list the router
+        // accounts directory) for results nothing consumes.
+        let routerHomes = families.contains("codex")
+            ? (discoveredRouterHomes ?? discoveredCodexRouterChatGPTHomes(
+                environment: observer.environment,
+                homeDirectory: homeDirectory
+            ))
+            : []
         let configuredHomes = families.contains("codex")
             ? configuredCodexHomes(
                 environment: observer.environment,

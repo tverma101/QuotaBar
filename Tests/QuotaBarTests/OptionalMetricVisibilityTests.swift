@@ -19,7 +19,8 @@ final class OptionalMetricVisibilityTests: XCTestCase {
             ZAIProvider()
         ]
         let registry = WidgetRegistry.from(providers)
-        let defaults = makeDefaults()
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
         let store = LayoutStore(registry: registry, defaults: defaults, defaultMetricIDs: [])
         let expectedConditionalIDs: Set<String> = [
             "antigravity.argonWeekly", "antigravity.claude", "antigravity.claudeWeekly",
@@ -82,8 +83,10 @@ final class OptionalMetricVisibilityTests: XCTestCase {
         )
         let runtime = SequenceProviderRuntime(provider: provider, descriptors: [descriptor], snapshots: [unrelated, populated])
         let registry = WidgetRegistry(providers: [provider], descriptors: [descriptor])
-        let defaults = makeDefaults()
-        let customizeDefaults = makeDefaults()
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let (customizeDefaults, customizeSuiteName) = makeDefaults()
+        defer { customizeDefaults.removePersistentDomain(forName: customizeSuiteName) }
         let cache = ProviderSnapshotCache(userDefaults: defaults, storageKey: "visibility.snapshots", ttl: 600, now: { Date() })
         let dataStore = WidgetDataStore(registry: registry, providers: [runtime], cache: cache, defaults: defaults)
         let layout = LayoutStore(registry: registry, defaults: defaults, defaultMetricIDs: [descriptor.id])
@@ -128,7 +131,8 @@ final class OptionalMetricVisibilityTests: XCTestCase {
             ]
         )
         let registry = WidgetRegistry.from([runtime])
-        let defaults = makeDefaults("codex-credit-zero")
+        let (defaults, suiteName) = makeDefaults("codex-credit-zero")
+        defer { defaults.removePersistentDomain(forName: suiteName) }
         let dataStore = WidgetDataStore(
             registry: registry,
             providers: [runtime],
@@ -171,7 +175,8 @@ final class OptionalMetricVisibilityTests: XCTestCase {
         XCTAssertEqual(dynamicDescriptors.count, 6)
         XCTAssertTrue(dynamicDescriptors.allSatisfy(\.hidesWhenEmpty))
 
-        let defaults = makeDefaults("opencode-dynamic-empty")
+        let (defaults, suiteName) = makeDefaults("opencode-dynamic-empty")
+        defer { defaults.removePersistentDomain(forName: suiteName) }
         let layout = LayoutStore(registry: registry, defaults: defaults, defaultMetricIDs: [])
         for descriptor in dynamicDescriptors {
             XCTAssertFalse(layout.showsRow(descriptor, hasData: false))
@@ -180,8 +185,11 @@ final class OptionalMetricVisibilityTests: XCTestCase {
         }
     }
 
-    private func makeDefaults(_ label: String = "") -> UserDefaults {
-        TestUserDefaults(label)
+    private func makeDefaults(_ label: String = "") -> (UserDefaults, String) {
+        let name = "QuotaBarTests.OptionalMetricVisibility.\(label).\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defaults.removePersistentDomain(forName: name)
+        return (defaults, name)
     }
 
     private func isolatedOpenCodeProvider() -> OpenCodeProvider {

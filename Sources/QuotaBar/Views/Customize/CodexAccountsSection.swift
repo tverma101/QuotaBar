@@ -105,10 +105,10 @@ struct CodexAccountsSection: View {
             .onChange(of: autoRedeemResets) { _, _ in autoReset.restart() }
         SettingsCaption("Use an available Codex reset 5 minutes before it expires, on each connected account. QuotaBar must be running and the Mac awake.")
         if autoRedeemResets {
-            SettingsCaption("Monitoring \(autoReset.monitoredAccountCount) verified Codex account(s).")
+            SettingsCaption("Monitoring \(autoReset.monitoredAccountCount) verified Codex \(autoReset.monitoredAccountCount == 1 ? "account" : "accounts").")
         }
         if autoRedeemResets && autoReset.attentionAccountCount > 0 {
-            SettingsNotice("Auto-use needs attention on \(autoReset.attentionAccountCount) Codex account(s). Open the account's reset-credit detail for its current status.")
+            SettingsNotice("Auto-use needs attention on \(autoReset.attentionAccountCount) Codex \(autoReset.attentionAccountCount == 1 ? "account" : "accounts"). Open the reset-credit detail for each account needing attention.")
         }
     }
 
@@ -154,21 +154,15 @@ struct CodexAccountsSection: View {
             }
             Spacer(minLength: 8)
             Button {
+                accounts.remove(home: home)
                 actionError = nil
-                actionNotice = nil
-                do {
-                    if try registration.removeRegisteredHome(home) {
-                        actionNotice = "Registration removed. Codex files were left untouched."
-                    }
-                } catch {
-                    actionError = error.localizedDescription
-                }
+                actionNotice = "Registration removed. Codex files were left untouched."
             } label: {
                 Image(systemName: "minus.circle")
             }
             .buttonStyle(.borderless)
             .foregroundStyle(.secondary)
-            .accessibilityLabel("Remove Codex home registration")
+            .accessibilityLabel("Remove Codex home registration for \((home as NSString).abbreviatingWithTildeInPath)")
             .hoverTooltip("Stop tracking this home")
         }
         .padding(.horizontal, 12)

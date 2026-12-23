@@ -21,7 +21,7 @@ export function useWeeklyRollup(persistEnabled: boolean) {
       return
     }
     try {
-      const rows = await invoke<UsageDailyRow[]>("list_usage_daily", { limit: 120 })
+      const rows = await invoke<UsageDailyRow[]>("list_usage_daily", { days: 60 })
       setDailyRows(rows)
       setRollup(computeRollingRollup(rows, 7))
       setRollup30(computeRollingRollup(rows, 30))

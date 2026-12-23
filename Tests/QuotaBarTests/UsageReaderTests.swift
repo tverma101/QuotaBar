@@ -34,24 +34,10 @@ final class UsageReaderTests: XCTestCase {
     }
 
     private func defaults() -> UserDefaults {
-        TestUserDefaults()
-    }
-
-    func testHeadlessAssemblyUsesTheMigratedProviderSelection() async throws {
-        let defaults = TestUserDefaults()
-        defaults.set(3, forKey: SettingsMigrator.schemaVersionKey)
-        defaults.set(["codex", "devin"], forKey: "openusage.enabledProviders.v1")
-        let preMigrationStore = ProviderEnablementStore(defaults: defaults)
-        XCTAssertTrue(preMigrationStore.isEnabled("devin"))
-
-        let assembly = try await HeadlessProviderAssembly.assemble(
-            defaults: defaults, settingsDomainName: defaults.suiteName,
-            forceEnabledFamilies: ["muse"], identityKeyProviderIDs: ["muse"]
-        )
-
-        XCTAssertFalse(assembly.enablement.isEnabled("devin"))
-        XCTAssertTrue(assembly.enablement.isEnabled("codex"))
-        XCTAssertTrue(preMigrationStore.isEnabled("devin"), "A store opened before migration keeps the stale choice")
+        let suite = "UsageReaderTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        return defaults
     }
 
     func testReadsSharedSnapshotCacheWithoutRefreshing() async throws {

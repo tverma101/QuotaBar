@@ -61,7 +61,9 @@ final class FreebuffHistoryTriggerTests: XCTestCase {
     func testQuotaTicksRequestHistoryOnlyWhenHostedHistoryIsOn() async throws {
         for enabled in [false, true] {
             let (trigger, counter) = makeTrigger()
-            let defaults = TestUserDefaults()
+            let suite = "FreebuffHistoryTriggerTests.\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
             defaults.set(enabled, forKey: FreebuffProvider.hostedDetailDefaultsKey)
             let body = Data(#"{"status":"none","freebucks":{"balance":26,"daily":{"limit":20,"spent":4,"remaining":16},"wallet":{"balance":10}}}"#.utf8)
             let provider = FreebuffProvider(

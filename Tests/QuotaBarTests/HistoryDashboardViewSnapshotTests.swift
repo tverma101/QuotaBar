@@ -11,7 +11,10 @@ import XCTest
 @MainActor
 final class HistoryDashboardViewSnapshotTests: XCTestCase {
     func testRendersHistoryScreenWithFixtureData() throws {
-        let defaults = TestUserDefaults()
+        let suiteName = "HistoryDashboardViewSnapshotTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        defaults.removePersistentDomain(forName: suiteName)
 
         let providers: [any ProviderRuntime] = [ClaudeProvider(), CodexProvider(), GrokProvider()]
         let registry = WidgetRegistry.from(providers)
@@ -116,7 +119,10 @@ final class HistoryDashboardViewSnapshotTests: XCTestCase {
         ), now: now, range: .allTime)
         XCTAssertEqual(report.days.count, 2)
         XCTAssertTrue(report.sections.first?.rows.contains(where: { $0.slug == "older-model" }) == true)
-        let defaults = TestUserDefaults()
+        let suiteName = "HistoryDashboardViewSnapshotTests-AllTime.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        defaults.removePersistentDomain(forName: suiteName)
         let layout = LayoutStore(
             registry: WidgetRegistry(providers: [], descriptors: []),
             defaults: defaults,

@@ -14,6 +14,8 @@ import SwiftUI
 struct ShareCardView: View {
     let provider: Provider
     var plan: String?
+    /// Whether the provider is turned off but kept on screen by Show Turned-Off Providers.
+    var isOff: Bool = false
     let rows: [WidgetData]
     let appearance: ColorScheme
     /// Index in `rows` where the On Demand rows begin (the Always Visible count), so the
@@ -49,6 +51,9 @@ struct ShareCardView: View {
                 )
                 if let plan, !plan.isEmpty {
                     ProviderPlanBadge(plan: plan)
+                }
+                if isOff {
+                    ProviderPlanBadge(plan: "Off")
                 }
             }
             Spacer(minLength: 0)

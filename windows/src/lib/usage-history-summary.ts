@@ -1,7 +1,23 @@
+import { foldFamilies } from "@/lib/provider-family"
 import type { UsageDailyRow } from "@/lib/usage-daily"
 
 /** Totals behind the Modern "Usage History" screen, built from the local daily usage rows. */
-export type UsagePeriodTotal = { cost: number; tokens: number }
+export type UsagePeriodTotal = {
+  cost: number
+  tokens: number
+  /** Any included row recorded a cost; without one the cost total is unknown, not $0. */
+  costKnown: boolean
+  /** Some included usage has no recorded cost (or a saturated count), so cost is a lower bound. */
+  costIncomplete: boolean
+}
+
+export type UsageHistoryProvider = UsagePeriodTotal & {
+  instanceId: string
+  displayName: string
+  today: UsagePeriodTotal
+  /** Each account's own totals when this card stands for several Claude or Codex accounts. */
+  accounts: UsageHistoryProvider[]
+}
 
 export type UsageHistorySummary = {
   lifetime: UsagePeriodTotal & { sinceDayKey: string | null }
@@ -10,7 +26,7 @@ export type UsageHistorySummary = {
   days30: UsagePeriodTotal
   /** Last 30 days, oldest first, with empty days filled in. */
   daily: { dayKey: string; tokens: number }[]
-  providers: (UsagePeriodTotal & { instanceId: string; displayName: string; today: UsagePeriodTotal })[]
+  providers: UsageHistoryProvider[]
 }
 
 function dayKey(date: Date): string {
@@ -25,11 +41,27 @@ function daysBack(now: Date, days: number): string {
 }
 
 function add(total: UsagePeriodTotal, row: UsageDailyRow) {
-  total.cost += row.costUsd ?? 0
-  total.tokens += row.totalTokens ?? 0
+  const knownCost = row.costUsd != null && Number.isFinite(row.costUsd) ? row.costUsd : null
+  const tokens = row.totalTokens ?? 0
+  total.cost += knownCost ?? 0
+  total.tokens += tokens
+  if (knownCost != null) total.costKnown = true
+  if ((tokens > 0 && knownCost == null) || row.tokenCountSaturated === true) total.costIncomplete = true
 }
 
-const empty = (): UsagePeriodTotal => ({ cost: 0, tokens: 0 })
+const largestFirst = (a: UsageHistoryProvider, b: UsageHistoryProvider) =>
+  b.cost - a.cost || b.tokens - a.tokens || a.displayName.localeCompare(b.displayName)
+
+const empty = (): UsagePeriodTotal => ({ cost: 0, tokens: 0, costKnown: false, costIncomplete: false })
+
+function merge(totals: UsagePeriodTotal[]): UsagePeriodTotal {
+  return {
+    cost: totals.reduce((sum, total) => sum + total.cost, 0),
+    tokens: totals.reduce((sum, total) => sum + total.tokens, 0),
+    costKnown: totals.some((total) => total.costKnown),
+    costIncomplete: totals.some((total) => total.costIncomplete),
+  }
+}
 
 export function summarizeUsageHistory(rows: UsageDailyRow[], now: Date = new Date()): UsageHistorySummary {
   const todayKey = dayKey(now)
@@ -40,7 +72,7 @@ export function summarizeUsageHistory(rows: UsageDailyRow[], now: Date = new Dat
   const days7 = empty()
   const days30 = empty()
   const tokensByDay = new Map<string, number>()
-  const providers = new Map<string, UsageHistorySummary["providers"][number]>()
+  const providers = new Map<string, UsageHistoryProvider>()
 
   for (const row of rows) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(row.dayKey) || row.dayKey > todayKey) continue
@@ -54,7 +86,7 @@ export function summarizeUsageHistory(rows: UsageDailyRow[], now: Date = new Dat
     }
     let provider = providers.get(row.instanceId)
     if (!provider) {
-      provider = { instanceId: row.instanceId, displayName: row.displayName, ...empty(), today: empty() }
+      provider = { instanceId: row.instanceId, displayName: row.displayName, ...empty(), today: empty(), accounts: [] }
       providers.set(row.instanceId, provider)
     }
     add(provider, row)
@@ -72,9 +104,17 @@ export function summarizeUsageHistory(rows: UsageDailyRow[], now: Date = new Dat
     days7,
     days30,
     daily,
-    providers: Array.from(providers.values()).sort(
-      (a, b) => b.cost - a.cost || b.tokens - a.tokens || a.displayName.localeCompare(b.displayName),
-    ),
+    providers: foldFamilies(
+      Array.from(providers.values()).sort(largestFirst),
+      (provider) => provider.instanceId,
+      (family, name, accounts) => ({
+        instanceId: family,
+        displayName: name,
+        ...merge(accounts),
+        today: merge(accounts.map((account) => account.today)),
+        accounts,
+      }),
+    ).sort(largestFirst),
   }
 }
 

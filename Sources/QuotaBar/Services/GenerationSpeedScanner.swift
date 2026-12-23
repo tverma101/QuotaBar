@@ -5,8 +5,10 @@ struct GenerationSpeedScanWindow: Encodable {
     let todayMs: Int64
     let yesterdayMs: Int64
     let weekMs: Int64
+    /// Start of retained history; the seven-day bucket still ends at `weekMs`.
+    let historyMs: Int64
 
-    init(now: Date, calendar: Calendar) {
+    init(now: Date, calendar: Calendar, historyDays: Int = 7) {
         func milliseconds(_ date: Date) -> Int64 {
             Int64(date.timeIntervalSince1970 * 1000)
         }
@@ -16,6 +18,28 @@ struct GenerationSpeedScanWindow: Encodable {
         todayMs = milliseconds(today)
         yesterdayMs = milliseconds(calendar.date(byAdding: .day, value: -1, to: today) ?? today)
         weekMs = milliseconds(calendar.date(byAdding: .day, value: -6, to: today) ?? today)
+        let days = max(7, historyDays)
+        historyMs = milliseconds(calendar.date(byAdding: .day, value: -(days - 1), to: today) ?? today)
+    }
+}
+
+/// One reply whose timing Swift already read, for sources the Rust engine doesn't parse itself.
+struct GenerationSpeedCall: Encodable, Sendable {
+    let finishedMs: Int64
+    let durationMs: Int64
+    let uncachedInput: Int64
+    let cachedInput: Int64
+    let output: Int64
+    let model: String
+
+    init?(_ receipt: CapyLocalHistory.Receipt) {
+        guard let duration = receipt.durationMs else { return nil }
+        finishedMs = Int64(receipt.date.timeIntervalSince1970 * 1000) + Int64(duration)
+        durationMs = Int64(duration)
+        uncachedInput = Int64(receipt.input + receipt.cacheWrite)
+        cachedInput = Int64(receipt.cacheRead)
+        output = Int64(receipt.output)
+        model = CapyLocalHistory.displayName(receipt.model)
     }
 }
 
@@ -23,22 +47,40 @@ struct GenerationSpeedScanner: Sendable {
     var zcodePath: String = ZAIProvider.zcodeSqlitePath
     var home: URL?
     var codexHomes: [String] = []
+    var enabledSources: [String]?
+    /// Retained history for the screen's widest configured period; never less than a week.
+    var historyDays = 7
     var includePoints = false
     var freebuffCatalogURL: URL? = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/QuotaBar/freebuff-model-identities.json")
 
     func scan(now: Date = Date(), calendar: Calendar = .current) async throws -> GenerationSpeedReport {
+        var capyCalls: [GenerationSpeedCall] = []
+        var capyIsIncomplete = false
+        if enabledSources == nil || enabledSources?.contains("capy") == true {
+            let history = home.map(CapyLocalHistory.inside(home:)) ?? CapyLocalHistory()
+            if history.hasLocalHistory() {
+                let (receipts, isIncomplete) = await loadOffMainActor { history.receipts(now: now) }
+                capyCalls = receipts.compactMap(GenerationSpeedCall.init)
+                capyIsIncomplete = isIncomplete
+            }
+        }
         var report = try await RustEngine.generationSpeedScan(
             zcodePath: zcodePath,
             home: home,
             codexHomes: codexHomes,
-            window: GenerationSpeedScanWindow(now: now, calendar: calendar),
+            enabledSources: enabledSources,
+            capyCalls: capyCalls,
+            window: GenerationSpeedScanWindow(now: now, calendar: calendar, historyDays: historyDays),
             includePoints: includePoints
         )
         report.scannedAt = now
-        // Freebuff records opaque model keys; the saved model catalogue names them. No request is made.
-        let names = await FreebuffModelCatalog(cacheURL: freebuffCatalogURL).current()
-        report.freebuff = report.freebuff.withModelDisplayNames { names[$0]?.displayName }
+        if capyIsIncomplete { report.capy.issue = .unavailable }
+        if enabledSources == nil || enabledSources?.contains("freebuff") == true {
+            // Freebuff records opaque model keys; the saved model catalogue names them. No request is made.
+            let names = await FreebuffModelCatalog(cacheURL: freebuffCatalogURL).current()
+            report.freebuff = report.freebuff.withModelDisplayNames { names[$0]?.displayName }
+        }
         return report
     }
 }
@@ -46,12 +88,8 @@ struct GenerationSpeedScanner: Sendable {
 /// Headless local-only view of the same data the TPS panel renders.
 public enum GenerationSpeedDiagnostics {
     @MainActor
-    public static func read(
-        defaults: UserDefaults, warmCache: Bool, settingsDomainName: String? = nil
-    ) async throws -> Data {
-        let homes = try CodexAccountRegistrationStore.readHomes(
-            defaults: defaults, file: settingsDomainName.flatMap(CodexAccountRegistrationStore.file(for:))
-        )
+    public static func read(defaults: UserDefaults, warmCache: Bool) async throws -> Data {
+        let homes = defaults.stringArray(forKey: CodexAccountRegistrationStore.storageKey) ?? []
         let scanner = GenerationSpeedScanner(codexHomes: homes)
         let now = Date()
         if warmCache {
