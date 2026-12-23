@@ -8,8 +8,8 @@ free models count too.
 | Row | Shows | Needs a key |
 |---|---|---|
 | Today, This Month | Tokens, and what they would cost at public API prices | No |
-| Last 30 Days (On Demand) | The same, including today | No |
-| Yesterday, Usage Trend | Off by default; turn them on in **Customize** | No |
+| 30 Days (On Demand) | The same, including today | No |
+| 7 Days, Usage Trend | Off by default; turn them on in **Customize** | No |
 | Billed This Month (On Demand) | What Capy billed | Yes |
 | Balance (On Demand) | Remaining Capy credit, when your account has one | Yes |
 
