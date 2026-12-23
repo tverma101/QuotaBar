@@ -11,6 +11,8 @@ enum DefaultLayout {
         "antigravity.geminiPro", "antigravity.geminiWeekly", "antigravity.argonWeekly", "antigravity.claude", "antigravity.claudeWeekly",
         "antigravity.trend", "antigravity.today", "antigravity.yesterday", "antigravity.last30",
 
+        "capy.today", "capy.month", "capy.last30", "capy.billed", "capy.balance",
+
         "claude.session", "claude.weekly", "claude.fable", "claude.trend",
         "claude.extra", "claude.today", "claude.yesterday", "claude.last30",
 
@@ -109,6 +111,8 @@ enum DefaultLayout {
         // pool pair and spend-history rows sit below the caret, matching the other local scanners.
         "antigravity.argonWeekly", "antigravity.claude", "antigravity.claudeWeekly",
         "antigravity.today", "antigravity.yesterday", "antigravity.last30",
+        // Capy: Today and This Month stay above the fold. Billing rows need the optional API key.
+        "capy.yesterday", "capy.last30", "capy.billed", "capy.balance",
         // Claude's core meters (Session, Weekly, Fable, Extra, Usage Trend) stay above the fold;
         // optional Sonnet and spend-history rows sit below the caret.
         "claude.sonnet", "claude.today", "claude.yesterday", "claude.last30",

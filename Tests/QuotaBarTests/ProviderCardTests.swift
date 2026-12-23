@@ -14,9 +14,9 @@ final class ProviderCardTests: XCTestCase {
 
     override func tearDown() async throws { try? FileManager.default.removeItem(at: directory) }
 
-    private static let capyFile = URL(fileURLWithPath: #filePath)
+    private static let exampleFile = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        .appendingPathComponent("docs/provider-cards/capy.json")
+        .appendingPathComponent("docs/provider-cards/example.json")
 
     /// 2026-12-22 21:30 in New York, which is already December 23 in UTC.
     private static let evening = Date(timeIntervalSince1970: 1_797_993_000)
@@ -44,7 +44,7 @@ final class ProviderCardTests: XCTestCase {
         return ProviderCardRuntime(recipe: recipe, keys: keys, http: http, now: { now }, calendar: Self.newYork)
     }
 
-    private func capyHTTP(balance: String = #"{"remainingDollars":18.5}"#, balanceStatus: Int = 200) -> RoutingHTTPClient {
+    private func exampleHTTP(balance: String = #"{"remainingDollars":18.5}"#, balanceStatus: Int = 200) -> RoutingHTTPClient {
         RoutingHTTPClient { request in
             if request.url.path.hasSuffix("/balance") {
                 return HTTPResponse(statusCode: balanceStatus, headers: [:], body: Data(balance.utf8))
@@ -55,11 +55,11 @@ final class ProviderCardTests: XCTestCase {
         }
     }
 
-    // MARK: - Capy
+    // MARK: - Example card
 
-    func testShippedCapyCardReadsTokensDollarsAndBalance() async throws {
-        let recipe = try ProviderCardRecipe.decode(Data(contentsOf: Self.capyFile))
-        let http = capyHTTP()
+    func testExampleCardReadsTokensDollarsAndBalance() async throws {
+        let recipe = try ProviderCardRecipe.decode(Data(contentsOf: Self.exampleFile))
+        let http = exampleHTTP()
         let snapshot = try await runtime(recipe, http: http).refresh()
 
         XCTAssertNil(snapshot.warning)
@@ -70,14 +70,14 @@ final class ProviderCardTests: XCTestCase {
         ]))
         XCTAssertEqual(snapshot.lines.last, .values(label: "Balance", values: [MetricValue(number: 18.5, kind: .dollars)]))
         XCTAssertTrue(http.requests.allSatisfy {
-            $0.method == "GET" && $0.url.scheme == "https" && $0.url.host == "api.capy.ai"
+            $0.method == "GET" && $0.url.scheme == "https" && $0.url.host == "api.example.com"
                 && $0.headers["Authorization"] == "Bearer secret"
         })
     }
 
     func testPeriodsFollowTheLocalDayNotUTC() async throws {
-        let recipe = try ProviderCardRecipe.decode(Data(contentsOf: Self.capyFile))
-        let http = capyHTTP()
+        let recipe = try ProviderCardRecipe.decode(Data(contentsOf: Self.exampleFile))
+        let http = exampleHTTP()
         _ = try await runtime(recipe, http: http).refresh()
         let starts = Set(http.requests.compactMap {
             URLComponents(url: $0.url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "from" }?.value
@@ -92,21 +92,21 @@ final class ProviderCardTests: XCTestCase {
     }
 
     func testOptionalBalanceStaysQuietWhenTheKeyOrPlanHasNone() async throws {
-        let recipe = try ProviderCardRecipe.decode(Data(contentsOf: Self.capyFile))
-        for http in [capyHTTP(balance: "{}", balanceStatus: 403), capyHTTP(balance: #"{"remainingDollars":null}"#)] {
+        let recipe = try ProviderCardRecipe.decode(Data(contentsOf: Self.exampleFile))
+        for http in [exampleHTTP(balance: "{}", balanceStatus: 403), exampleHTTP(balance: #"{"remainingDollars":null}"#)] {
             let snapshot = try await runtime(recipe, http: http).refresh()
             XCTAssertEqual(snapshot.lines.count, 3)
             XCTAssertNil(snapshot.warning)
         }
-        let outage = try await runtime(recipe, http: capyHTTP(balance: "{}", balanceStatus: 503)).refresh()
+        let outage = try await runtime(recipe, http: exampleHTTP(balance: "{}", balanceStatus: 503)).refresh()
         XCTAssertEqual(outage.lines.count, 3)
         XCTAssertEqual(outage.warning, "Could not load Balance.")
     }
 
-    func testCapyDefaultsMatchTheApprovedLayout() throws {
-        let card = try runtime(ProviderCardRecipe.decode(Data(contentsOf: Self.capyFile)), http: capyHTTP())
-        XCTAssertEqual(card.defaultMetricIDs, ["capy.today", "capy.month", "capy.last30", "capy.balance"])
-        XCTAssertEqual(card.defaultOnDemandMetricIDs, ["capy.last30", "capy.balance"])
+    func testCardDeclaresItsDefaultRows() throws {
+        let card = try runtime(ProviderCardRecipe.decode(Data(contentsOf: Self.exampleFile)), http: exampleHTTP())
+        XCTAssertEqual(card.defaultMetricIDs, ["acme.today", "acme.month", "acme.last30", "acme.balance"])
+        XCTAssertEqual(card.defaultOnDemandMetricIDs, ["acme.last30", "acme.balance"])
     }
 
     // MARK: - Runtime
@@ -146,7 +146,7 @@ final class ProviderCardTests: XCTestCase {
     }
 
     func testMissingKeyMakesNoRequest() async throws {
-        let http = capyHTTP()
+        let http = exampleHTTP()
         let card = try runtime(recipe(), key: nil, http: http)
         let snapshot = await card.refresh()
         XCTAssertEqual(snapshot.errorCategory, .notLoggedIn)
@@ -171,7 +171,7 @@ final class ProviderCardTests: XCTestCase {
             }
         }
         let edits: [(String, (inout [String: Any]) -> Void)] = [
-            ("version", { $0["version"] = 2 }), ("built-in", { $0["id"] = "claude" }), ("command", { $0["id"] = "scan" }),
+            ("version", { $0["version"] = 2 }), ("built-in", { $0["id"] = "claude" }), ("capy", { $0["id"] = "capy" }), ("command", { $0["id"] = "scan" }),
             ("traversal", { $0["id"] = "../x" }), ("localhost", { $0["host"] = "localhost" }),
             ("address", { $0["host"] = "127.0.0.1" }), ("port", { $0["host"] = "acme.test:80" }),
             ("userinfo", { $0["host"] = "a@acme.test" }), ("path in host", { $0["host"] = "acme.test/x" }),
@@ -193,21 +193,20 @@ final class ProviderCardTests: XCTestCase {
     }
 
     func testAddedCardJoinsTheCatalogAlphabeticallyAndRemovalClearsItsKey() throws {
-        XCTAssertEqual(try store.add(Self.capyFile), "capy")
+        XCTAssertEqual(try store.add(Self.exampleFile), "acme")
         try Data("{".utf8).write(to: store.directory.appendingPathComponent("broken.json"))
         let providers = ProviderCatalog.make(providerCards: store)
         let names = providers.map(\.provider.displayName)
-        let index = try XCTUnwrap(names.firstIndex(of: "Capy"))
-        XCTAssertEqual(names[index - 1], "Antigravity")
-        XCTAssertEqual(names[index + 1], "Copilot")
+        let index = try XCTUnwrap(names.firstIndex(of: "Acme"))
+        XCTAssertEqual(names[index + 1], "Antigravity")
 
         let card = try XCTUnwrap(providers[index] as? ProviderCardRuntime)
         try card.saveAPIKey("secret")
         XCTAssertEqual(card.apiKeyStatus, .saved)
-        try store.remove("capy")
+        try store.remove("acme")
         XCTAssertEqual(card.apiKeyStatus, .notSet)
-        XCTAssertThrowsError(try store.remove("capy"))
-        XCTAssertFalse(ProviderCatalog.make(providerCards: store).contains { $0.provider.id == "capy" })
+        XCTAssertThrowsError(try store.remove("acme"))
+        XCTAssertFalse(ProviderCatalog.make(providerCards: store).contains { $0.provider.id == "acme" })
     }
 
     func testChangingTheHostNeverReusesTheSavedKey() throws {

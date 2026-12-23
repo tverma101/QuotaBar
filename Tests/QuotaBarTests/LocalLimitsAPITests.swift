@@ -280,6 +280,7 @@ final class LocalLimitsAPITests: XCTestCase {
             "antigravity": AntigravityQuotaAccess.current.showsLimitRows
                 ? ["geminiSession", "geminiWeekly", "argonWeekly", "nonGeminiSession", "nonGeminiWeekly"]
                 : [],
+            "capy": [],
             "copilot": ["premiumCredits", "extraUsage", "orgCredits", "orgSpend", "chat", "completions"],
             "devin": ["daily", "weekly", "extraUsageBalance"],
             "factory": ["session", "weekly", "monthly", "standard", "premium"],

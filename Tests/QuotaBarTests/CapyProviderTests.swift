@@ -1,0 +1,316 @@
+import XCTest
+@testable import QuotaBar
+
+@MainActor
+final class CapyProviderTests: XCTestCase {
+    private var directory: URL!
+    private var history: CapyLocalHistory!
+
+    /// 2026-12-22 21:30 in New York, which is already December 23 in UTC.
+    private nonisolated static let evening = Date(timeIntervalSince1970: 1_797_993_000)
+
+    override func setUp() async throws {
+        directory = FileManager.default.temporaryDirectory.appendingPathComponent("capy-\(UUID())")
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/New_York")!
+        history = CapyLocalHistory(
+            storage: directory.appendingPathComponent("IndexedDB"),
+            ledger: directory.appendingPathComponent("ledger/capy-usage.json"), calendar: calendar
+        )
+    }
+
+    override func tearDown() async throws { try? FileManager.default.removeItem(at: directory) }
+
+    // MARK: - Storage
+
+    func testReadsRepliesFromTheLogTablesAndLargeValueFiles() throws {
+        try write([reply("log")], to: "leveldb/000004.log", as: .log)
+        try write([reply("raw")], to: "leveldb/000005.ldb", as: .table(compressed: false))
+        try write([reply("snappy")], to: "leveldb/000006.ldb", as: .table(compressed: true))
+        try write([reply("blob")], to: "blob/3/00/1f", as: .blob)
+        let (receipts, isIncomplete) = history.receipts(now: Self.evening)
+        XCTAssertFalse(isIncomplete)
+        XCTAssertEqual(Set(receipts.map(\.id)), ["log", "raw", "snappy", "blob"])
+        let first = try XCTUnwrap(receipts.first)
+        // Capy's input already includes the cache, so the parts must add back up to 1,000 + 50.
+        XCTAssertEqual([first.input, first.cacheRead, first.cacheWrite, first.output], [80, 900, 20, 50])
+        XCTAssertEqual(first.usage.totalTokens, 1050)
+    }
+
+    func testARecordSplitAcrossLogBlocksIsReadWhole() throws {
+        let long = (0..<400).map { reply("event-\($0)") }
+        try write(long, to: "leveldb/000004.log", as: .log)
+        XCTAssertEqual(history.receipts(now: Self.evening).0.count, 400)
+    }
+
+    func testOnlyFinishedCapyRepliesCount() throws {
+        try write([
+            reply("mine"), reply("mine"),
+            reply("key", route: ["source": "byok", "providerId": "openai"]),
+            reply("imported", route: ["source": "oauth"]),
+            reply("running", state: "streaming"), reply("question", kind: "user")
+        ], to: "leveldb/000004.log", as: .log)
+        XCTAssertEqual(Set(history.receipts(now: Self.evening).0.map(\.id)), ["mine", "key"])
+    }
+
+    func testCountsSurviveCapyClearingItsChatsAndHoldNoChatText() throws {
+        try write([reply("old")], to: "leveldb/000004.log", as: .log)
+        XCTAssertEqual(history.receipts(now: Self.evening).0.count, 1)
+        try FileManager.default.removeItem(at: history.storage)
+        try write([reply("new")], to: "leveldb/000009.log", as: .log)
+        XCTAssertEqual(Set(history.receipts(now: Self.evening).0.map(\.id)), ["old", "new"])
+        XCTAssertFalse(try String(contentsOf: history.ledger, encoding: .utf8).contains("private words"))
+    }
+
+    func testADamagedFileIsReportedAndRetried() throws {
+        try write([reply("good")], to: "leveldb/000004.log", as: .log)
+        try write([reply("bad")], to: "blob/3/00/1f", as: .blob)
+        let blob = storage("blob/3/00/1f")
+        let whole = try Data(contentsOf: blob)
+        try whole.prefix(whole.count / 2).write(to: blob)
+        for _ in 0..<2 {
+            let (receipts, isIncomplete) = history.receipts(now: Self.evening)
+            XCTAssertTrue(isIncomplete)
+            XCTAssertEqual(receipts.map(\.id), ["good"])
+        }
+        try whole.write(to: blob)
+        XCTAssertFalse(history.receipts(now: Self.evening).isIncomplete)
+    }
+
+    func testDamagedInputThrowsInsteadOfCrashing() throws {
+        let valid = Self.blob([reply("x")])
+        for length in 0..<valid.count { _ = try? V8Value.payload(of: valid.prefix(length)[...]).map(V8Value.decode) }
+        for index in valid.indices {
+            var bytes = valid
+            bytes[index] ^= 0xFF
+            _ = try? V8Value.payload(of: bytes[...]).map(V8Value.decode)
+        }
+        let table = Self.table([[1] + valid], compressed: true)
+        let file = directory.appendingPathComponent("damaged.ldb")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        for index in table.indices {
+            var bytes = table
+            bytes[index] ^= 0xFF
+            try Data(bytes).write(to: file)
+            _ = try? CapyLocalHistory.receipts(in: file)
+        }
+    }
+
+    // MARK: - Provider
+
+    func testUsageShowsWithoutAKeyAndMakesNoRequest() async throws {
+        try write([
+            reply("today"), reply("earlier", at: "2026-12-02T12:00:00.000Z"),
+            reply("november", at: "2026-11-30T12:00:00.000Z")
+        ], to: "leveldb/000004.log", as: .log)
+        let http = billingHTTP()
+        let provider = provider(http: http)
+        let hasSetup = await provider.hasLocalCredentials()
+        XCTAssertTrue(hasSetup)
+        let snapshot = await provider.refresh()
+
+        XCTAssertNil(snapshot.errorCategory)
+        XCTAssertNil(snapshot.warning)
+        XCTAssertNil(snapshot.historyWarning)
+        XCTAssertTrue(http.requests.isEmpty)
+        XCTAssertEqual(tokens("Today", in: snapshot), 1050)
+        XCTAssertEqual(tokens("This Month", in: snapshot), 2100)
+        XCTAssertEqual(tokens("Last 30 Days", in: snapshot), 3150)
+        // "-1214" is a release and "-ads" marks a free model; its tokens are still priced at the normal public rate.
+        XCTAssertGreaterThan(try XCTUnwrap(dollars("Today", in: snapshot)), 0)
+        XCTAssertFalse(snapshot.lines.contains { ["Billed This Month", "Balance"].contains($0.label) })
+        XCTAssertEqual(snapshot.usageHistory?.series.daily.count, 3)
+    }
+
+    func testModelNamesDropOnlyWhatThePriceListDoesNotKnow() {
+        func name(_ model: String) -> String { CapyLocalHistory.publicName(model, pricing: TestPricing.bundled) }
+        XCTAssertEqual(name("deepseek/deepseek-v4.1-flash-1214-ads"), "deepseek/deepseek-v4.1-flash")
+        XCTAssertEqual(name("made-up-model-1214-ads"), "made-up-model-1214")
+        XCTAssertEqual(name("made-up-model-9999"), "made-up-model-9999")
+    }
+
+    func testAKeyAddsBillingAndItsFailureKeepsLocalUsage() async throws {
+        try write([reply("today")], to: "leveldb/000004.log", as: .log)
+        let http = billingHTTP()
+        let provider = provider(http: http)
+        try provider.saveAPIKey("secret")
+        let snapshot = await provider.refresh()
+        XCTAssertEqual(dollars("Billed This Month", in: snapshot), 1.25)
+        XCTAssertEqual(dollars("Balance", in: snapshot), 18.5)
+        XCTAssertEqual(tokens("Today", in: snapshot), 1050)
+        XCTAssertTrue(http.requests.allSatisfy { $0.url.host == "api.capy.ai" && $0.method == "GET" })
+
+        let rejected = self.provider(http: billingHTTP(status: 401))
+        let local = await rejected.refresh()
+        XCTAssertNil(local.errorCategory)
+        XCTAssertNotNil(local.warning)
+        XCTAssertEqual(tokens("Today", in: local), 1050)
+    }
+
+    func testLocalAccountingRefreshSkipsBilling() async throws {
+        try write([reply("today")], to: "leveldb/000004.log", as: .log)
+        let http = billingHTTP()
+        let provider = provider(http: http)
+        try provider.saveAPIKey("secret")
+        let snapshot = await ProviderRefreshContext.$scope.withValue(.localAccounting) { await provider.refresh() }
+        XCTAssertTrue(http.requests.isEmpty)
+        XCTAssertEqual(tokens("Today", in: snapshot), 1050)
+    }
+
+    func testNoChatsAndNoKeyAsksForTheAppNotAKey() async {
+        let provider = provider(http: billingHTTP())
+        let hasSetup = await provider.hasLocalCredentials()
+        XCTAssertFalse(hasSetup)
+        let snapshot = await provider.refresh()
+        XCTAssertEqual(snapshot.errorCategory, .notLoggedIn)
+        XCTAssertFalse(CapyError.notFound.localizedDescription.localizedCaseInsensitiveContains("key"))
+    }
+
+    func testDefaultRows() {
+        let ids = Set(provider(http: billingHTTP()).widgetDescriptors.map(\.id))
+        let enabled = DefaultLayout.metricIDs.filter { $0.hasPrefix("capy.") }
+        XCTAssertEqual(enabled, ["capy.today", "capy.month", "capy.last30", "capy.billed", "capy.balance"])
+        XCTAssertTrue(ids.isSuperset(of: enabled))
+        XCTAssertEqual(enabled.filter { !DefaultLayout.expandedMetricIDs.contains($0) }, ["capy.today", "capy.month"])
+        XCTAssertFalse(DefaultLayout.pinnedMetricIDs.contains { $0.hasPrefix("capy.") })
+    }
+
+    // MARK: - Helpers
+
+    private func provider(http: any HTTPClient) -> CapyProvider {
+        CapyProvider(
+            history: history, keys: ProviderCardStore(directory: directory.appendingPathComponent("cards")), http: http,
+            pricing: { TestPricing.bundled }, now: { Self.evening }
+        )
+    }
+
+    private func billingHTTP(status: Int = 200) -> RoutingHTTPClient {
+        RoutingHTTPClient { request in
+            HTTPResponse(statusCode: status, headers: [:], body: Data(
+                (request.url.path.hasSuffix("/balance") ? #"{"remainingDollars":18.5}"# : #"{"totals":{"billedDollars":1.25}}"#).utf8
+            ))
+        }
+    }
+
+    private func values(_ label: String, in snapshot: ProviderSnapshot) -> [MetricValue] {
+        for line in snapshot.lines where line.label == label {
+            if case .values(_, let values, _, _, _, _) = line { return values }
+        }
+        return []
+    }
+
+    private func tokens(_ label: String, in snapshot: ProviderSnapshot) -> Double? {
+        values(label, in: snapshot).first { $0.kind == .count }?.number
+    }
+
+    private func dollars(_ label: String, in snapshot: ProviderSnapshot) -> Double? {
+        values(label, in: snapshot).first { $0.kind == .dollars }?.number
+    }
+
+    private func reply(
+        _ id: String, at date: String = "2026-12-23T01:00:00.000Z", kind: String = "assistant",
+        state: String = "committed", route: [String: String] = ["source": "capy"]
+    ) -> [String: Any] {
+        ["id": id, "kind": kind, "state": state, "createdAt": date, "payload": [
+            "text": "private words", "startedAt": date, "route": route,
+            "model": ["modelId": "deepseek/deepseek-v4.1-flash-1214-ads"],
+            "usage": ["inputTokens": 1000, "outputTokens": 50, "cacheReadTokens": 900, "cacheWriteTokens": 20]
+        ] as [String: Any]]
+    }
+
+    // MARK: - Fixtures
+
+    private enum Container { case log, table(compressed: Bool), blob }
+
+    private func storage(_ path: String) -> URL {
+        history.storage.appendingPathComponent("capy_app_0.indexeddb." + path)
+    }
+
+    private func write(_ events: [[String: Any]], to path: String, as container: Container) throws {
+        let value = Self.blob(events)
+        let bytes: [UInt8] = switch container {
+        case .blob: value
+        case .log: Self.log([[1] + value, [7, 7]])
+        case .table(let compressed): Self.table([[1] + value, [7, 7]], compressed: compressed)
+        }
+        let file = storage(path)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(bytes).write(to: file)
+    }
+
+    private static func varint(_ value: Int) -> [UInt8] {
+        value < 128 ? [UInt8(value)] : [UInt8(value & 127 | 128)] + varint(value >> 7)
+    }
+
+    private static func little(_ value: Int, _ count: Int) -> [UInt8] {
+        (0..<count).map { UInt8(truncatingIfNeeded: value >> ($0 * 8)) }
+    }
+
+    private static func v8(_ value: Any) -> [UInt8] {
+        switch value {
+        case let text as String: return Array("\"".utf8) + varint(text.utf8.count) + Array(text.utf8)
+        case let number as Int: return Array("I".utf8) + varint(number * 2)
+        case let items as [[String: Any]]:
+            return Array("A".utf8) + varint(items.count) + items.flatMap(v8) + Array("$".utf8) + [0] + varint(items.count)
+        case let fields as [String: Any]:
+            return Array("o".utf8) + fields.sorted { $0.key < $1.key }.flatMap { v8($0.key) + v8($0.value) }
+                + Array("{".utf8) + varint(fields.count)
+        default: fatalError("unsupported fixture value")
+        }
+    }
+
+    /// Literals, then a copy, so both kinds of Snappy element are exercised.
+    private static func snappy(_ bytes: [UInt8]) -> [UInt8] {
+        let padded = bytes
+        var output = varint(padded.count), index = 0
+        while index < padded.count {
+            if index >= 4, index + 4 <= padded.count, padded[index..<(index + 4)] == padded[(index - 4)..<index] {
+                output += [UInt8(3 << 2 | 2), 4, 0]
+                index += 4
+                continue
+            }
+            let count = min(60, padded.count - index)
+            output += [UInt8((count - 1) << 2)] + padded[index..<(index + count)]
+            index += count
+        }
+        return output
+    }
+
+    private static func blob(_ events: [[String: Any]]) -> [UInt8] {
+        [0xFF, 17, 2] + snappy([0xFF, 21, 0xFE] + [UInt8](repeating: 0, count: 12) + [0xFF, 16] + v8(events))
+    }
+
+    private static func log(_ values: [[UInt8]]) -> [UInt8] {
+        var batch = little(1, 8) + little(values.count, 4)
+        for (index, value) in values.enumerated() {
+            batch += [1, 1, UInt8(index)] + varint(value.count) + value
+        }
+        var output: [UInt8] = [], offset = 0
+        while offset < batch.count {
+            let count = min(batch.count - offset, 32_768 - 7)
+            let isFirst = offset == 0, isLast = offset + count == batch.count
+            let type: UInt8 = isFirst ? (isLast ? 1 : 2) : (isLast ? 4 : 3)
+            output += [0, 0, 0, 0] + little(count, 2) + [type] + batch[offset..<(offset + count)]
+            offset += count
+        }
+        return output
+    }
+
+    private static func table(_ values: [[UInt8]], compressed: Bool) -> [UInt8] {
+        func block(_ values: [[UInt8]]) -> [UInt8] {
+            values.enumerated().flatMap { index, value in
+                [0, 1] + varint(value.count) + [UInt8(index)] + value
+            } + little(0, 4) + little(1, 4)
+        }
+        var output: [UInt8] = []
+        func append(_ content: [UInt8]) -> [UInt8] {
+            let stored = compressed ? snappy(content) : content
+            let handle = varint(output.count) + varint(stored.count)
+            output += stored + [compressed ? 1 : 0, 0, 0, 0, 0]
+            return handle
+        }
+        let index = append(block([append(block(values))]))
+        let footer = [0, 0] + index
+        return output + footer + [UInt8](repeating: 0, count: 48 - footer.count)
+    }
+}

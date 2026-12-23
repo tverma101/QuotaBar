@@ -1,10 +1,10 @@
 {
   "version": 1,
-  "id": "capy",
-  "name": "Capy",
-  "host": "api.capy.ai",
+  "id": "acme",
+  "name": "Acme",
+  "host": "api.example.com",
   "links": [
-    { "label": "Usage", "url": "https://capy.ai/settings/org/usage" }
+    { "label": "Usage", "url": "https://example.com/usage" }
   ],
   "metrics": [
     {

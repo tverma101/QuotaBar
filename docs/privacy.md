@@ -88,6 +88,12 @@ network requests, show no Keychain prompts, and their results remain in memory f
 session. Discovery does not enable a provider or send setup results anywhere. A match indicates that a
 local setup source was found, not that a later provider refresh is guaranteed to succeed.
 
+## Capy chats
+
+QuotaBar reads the chats the Capy app saved on this Mac only to find token counts. It keeps each reply's
+ID, time, model, and counts in `~/Library/Application Support/QuotaBar/capy-usage.json`, never the text.
+Nothing is sent to Capy unless you add an API key.
+
 ## Provider cards you add
 
 A [provider card](provider-cards.md) sends its API key only to the host named in its file, over HTTPS, and

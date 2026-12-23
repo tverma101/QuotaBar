@@ -237,9 +237,9 @@ Receipts carry neither prompts nor API credentials.
 Add a service QuotaBar doesn't support yet from a JSON file. See [Provider cards](provider-cards.md).
 
 ```sh
-quotabar provider card add docs/provider-cards/capy.json
+quotabar provider card add my-service.json
 quotabar provider card list
-quotabar provider card remove capy
+quotabar provider card remove my-service
 ```
 
 ## Custom Provider Quotas on macOS

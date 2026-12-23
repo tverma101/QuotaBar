@@ -341,6 +341,7 @@ enum ProviderCatalog {
         providers += [
             CursorProvider(),
             RustAntigravityProvider(),
+            CapyProvider(),
             CopilotProvider(),
             DevinProvider(),
             FactoryProvider(auth: FactoryAuthStore(environment: openUsageEnvironment)),

@@ -70,7 +70,7 @@ struct ProviderCardRecipe: Codable, Equatable, Sendable {
 
     /// Built-in providers and command-line words. `ProviderCardTests` keeps this in step with the catalog.
     static let reservedIDs: Set<String> = [
-        "antigravity", "claude", "codex", "copilot", "cursor", "devin", "factory", "freebuff", "gemini",
+        "antigravity", "capy", "claude", "codex", "copilot", "cursor", "devin", "factory", "freebuff", "gemini",
         "grok", "hermes", "kimi", "muse", "opencode", "openrouter", "pi", "zai",
         "accounts", "all", "claude-family", "codex-family", "custom", "customize", "headless-panel", "help",
         "provider", "scan", "settings"

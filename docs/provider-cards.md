@@ -5,9 +5,9 @@ Add a service QuotaBar doesn't support yet from a small JSON file, on macOS, wit
 ## Add a card
 
 ```sh
-quotabar provider card add docs/provider-cards/capy.json
+quotabar provider card add my-service.json
 quotabar provider card list
-quotabar provider card remove capy
+quotabar provider card remove my-service
 ```
 
 QuotaBar checks the file and keeps its own copy, so the card survives app updates. A running app picks up
@@ -17,24 +17,10 @@ A new card starts turned on, with nothing in the menu bar. It takes its alphabet
 providers, or goes last if you already have a saved order. Adding a file with the same `id` replaces
 the card and keeps its key, unless the `host` changed. Removing a card also deletes its key.
 
-## Capy
-
-[`capy.json`](provider-cards/capy.json) shows [Capy](https://capy.ai) usage. Create a key in Capy under
-**Settings → API**.
-
-| Row | Shows |
-|---|---|
-| Today, This Month | Billed dollars, and input plus output tokens |
-| Last 30 Days (On Demand) | The same, including today |
-| Balance (On Demand) | Remaining Capy credit, hidden when your account or key has none to report |
-
-Days follow your Mac's time zone. Totals cover everything the key can see, which can be your whole
-organization. Tokens include every model route; dollars include only what Capy billed.
-
 ## Write your own
 
 A card can use a service with an HTTPS API that accepts an API key and returns usage as JSON. Start from
-`capy.json`.
+[`example.json`](provider-cards/example.json), which describes a made-up service.
 
 | Field | Meaning |
 |---|---|
