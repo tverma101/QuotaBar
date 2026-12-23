@@ -101,21 +101,51 @@ struct CapySubtasks: Codable, Equatable, Sendable {
     /// line. Line breaks inside chat text are escaped and can't look like a field.
     private static func rows(inPreview text: String) -> [Row] {
         var rows: [Row] = []
-        for line in text.split(separator: "\n") {
-            guard let field = line.wholeMatch(of: /\s*"([a-z_]+)": (?:"([^"\\]*)"|([0-9]{1,15})),?\s*/) else { continue }
-            let name = String(field.1)
-            if name == "path", let path = field.2, let index = Int(path) {
+        for line in text.utf8.split(separator: UInt8(ascii: "\n")) {
+            guard let (name, value) = field(in: line) else { continue }
+            if name == "path", case .text(let path) = value, let index = Int(path) {
                 rows.append(Row(index: index))
             } else if !rows.isEmpty {
                 let last = rows.count - 1
                 // Later repeats are the per-model and own-work copies of the same numbers.
-                if name == "model", rows[last].model == nil { rows[last].model = field.2.map(String.init) }
-                guard let number = field.3.flatMap({ Int($0) }) else { continue }
+                if name == "model", rows[last].model == nil { rows[last].model = value.text }
+                guard case .number(let number) = value else { continue }
                 if name == "tokens" { rows[last].tokens = rows[last].tokens ?? number }
                 else if rows[last].parts[name] == nil { rows[last].parts[name] = number }
             }
         }
         return rows
+    }
+
+    private enum FieldValue {
+        case text(String), number(Int)
+
+        var text: String? { if case .text(let text) = self { text } else { nil } }
+    }
+
+    /// Reads `"name": "text",` or `"name": 123,`. Chats hold many of these lines, so this
+    /// compares bytes instead of running a regular expression on each.
+    private static func field(in line: Substring.UTF8View) -> (name: String, value: FieldValue)? {
+        let quote = UInt8(ascii: "\"")
+        func isSpace(_ byte: UInt8) -> Bool { byte == 0x20 || (0x09...0x0D).contains(byte) }
+        var rest = line.drop(while: isSpace)
+        while let last = rest.last, isSpace(last) { rest.removeLast() }
+        if rest.last == UInt8(ascii: ",") { rest.removeLast() }
+        guard rest.first == quote else { return nil }
+        rest.removeFirst()
+        let name = rest.prefix { (UInt8(ascii: "a")...UInt8(ascii: "z")).contains($0) || $0 == UInt8(ascii: "_") }
+        rest = rest.dropFirst(name.count)
+        guard !name.isEmpty, rest.starts(with: "\": ".utf8) else { return nil }
+        rest = rest.dropFirst(3)
+        if rest.first == quote {
+            let text = rest.dropFirst().dropLast()
+            guard rest.count >= 2, rest.last == quote, !text.contains(where: { $0 == quote || $0 == UInt8(ascii: "\\") })
+            else { return nil }
+            return (String(Substring(name)), .text(String(Substring(text))))
+        }
+        guard (1...15).contains(rest.count), rest.allSatisfy({ (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) }),
+              let number = Int(Substring(rest)) else { return nil }
+        return (String(Substring(name)), .number(number))
     }
 
     private static func rows(in value: V8Value, depth: Int) -> [Row] {

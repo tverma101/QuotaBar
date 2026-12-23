@@ -57,12 +57,18 @@ enum V8Value {
         var cursor: ByteCursor
         var references: [V8Value] = []
 
+        private static func latin1(_ bytes: ArraySlice<UInt8>) -> String {
+            // Nearly all of it is plain ASCII, which needs no conversion.
+            bytes.allSatisfy { $0 < 0x80 }
+                ? String(decoding: bytes, as: UTF8.self) : String(decoding: bytes.map(UInt16.init), as: UTF16.self)
+        }
+
         mutating func value(depth: Int) throws -> V8Value {
             guard depth < 200 else { throw ChromiumStorageReader.ReadError.damaged }
             let tag = try cursor.byte()
             switch tag {
             case 0: return try value(depth: depth)
-            case UInt8(ascii: "\""): return .string(String(decoding: try cursor.take(cursor.varint()).map(UInt16.init), as: UTF16.self))
+            case UInt8(ascii: "\""): return .string(Self.latin1(try cursor.take(cursor.varint())))
             case UInt8(ascii: "S"): return .string(String(decoding: try cursor.take(cursor.varint()), as: UTF8.self))
             case UInt8(ascii: "c"):
                 let bytes = Array(try cursor.take(cursor.varint()))
