@@ -39,7 +39,25 @@ fn request(home: &TempDir) -> ScanRequest {
         request_id: None,
         include_points: true,
         enabled_sources: None,
+        capy_calls: Vec::new(),
     }
+}
+
+#[test]
+fn supplied_capy_calls_are_timed_by_model_and_period() {
+    let home = TempDir::new().unwrap();
+    let mut request = request(&home);
+    request.capy_calls = serde_json::from_value(json!([
+        {"finishedMs": NOW - 1_000, "durationMs": 2_000, "uncachedInput": 10, "cachedInput": 90, "output": 100, "model": "a"},
+        {"finishedMs": NOW - DAY, "durationMs": 1_000, "uncachedInput": 10, "cachedInput": 90, "output": 80, "model": "b"},
+        {"finishedMs": NOW - 1_000, "durationMs": 400_000, "uncachedInput": 1, "cachedInput": 0, "output": 9, "model": "too-long"},
+    ]))
+    .unwrap();
+    let capy = scan_report(&request, &CancelToken::new()).unwrap().capy;
+    assert_eq!((capy.today.tokens, capy.today.seconds), (100.0, 2.0));
+    assert_eq!(capy.yesterday.tokens, 80.0);
+    assert_eq!(capy.point_models, ["a", "b"]);
+    assert!(capy.streaming.is_none(), "too few calls to estimate");
 }
 
 #[test]

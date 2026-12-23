@@ -281,6 +281,36 @@ final class LocalUsageServerLifecycleTests: XCTestCase {
         XCTAssertTrue(closed, "the port must stop accepting connections after stop()")
     }
 
+    /// Regression: after a provider-list reload the replacement server found the port still held and
+    /// gave up, leaving the local API unanswered until the next launch.
+    @MainActor
+    func testReplacementServesOnceThePreviousServerStops() async throws {
+        let testPort: UInt16 = 19853
+        let empty = LocalUsageAPI.State(enabledOrderedIDs: [], knownIDs: [], snapshots: [:])
+        let previous = LocalUsageServer(port: testPort, state: { empty })
+        previous.start()
+        defer { previous.stop() }
+        let listening = try await waitUntil { Self.accepts(port: testPort) }
+        XCTAssertTrue(listening)
+
+        var replacementServed = false
+        let replacement = LocalUsageServer(port: testPort, state: {
+            replacementServed = true
+            return empty
+        })
+        replacement.start()
+        defer { replacement.stop() }
+        try await Task.sleep(for: .milliseconds(200))
+        previous.stop()
+
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(testPort)/v1/limits"))
+        for _ in 0..<60 where !replacementServed {
+            _ = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 1))
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertTrue(replacementServed)
+    }
+
     @MainActor
     private func waitUntil(_ condition: () -> Bool) async throws -> Bool {
         for _ in 0..<100 {

@@ -1,6 +1,6 @@
 {
   "$comment": "OpenUsage pricing supplement. Prices Cursor-native models that no public catalog carries, supplies fast-variant multipliers the catalogs omit, and maps provider log/CSV model slugs to canonical pricing keys (LiteLLM keys, models.dev ids, or entries in this file). Cursor Router rows name the routed model in prose instead of a slug ('Opus 5 (Auto Balanced)'), so those labels get alias rules too. Published to gh-pages by .github/workflows/pricing-supplement.yml on every change, so installed apps pick edits up within about an hour - no release needed. Rates are USD per million tokens. Sources: https://cursor.com/docs/models-and-pricing.md for Cursor-native entries; https://platform.claude.com/docs/en/about-claude/pricing for Claude Fable 5.1; https://developers.openai.com/api/docs/models/daybreak-blue-latest and https://developers.openai.com/api/docs/pricing for Daybreak aliases and rates; https://docs.z.ai/guides/overview/pricing for GLM 5.3.",
-  "updated_at": "2026-12-14T04:00:00Z",
+  "updated_at": "2026-12-23T16:00:00Z",
   "pricing": {
     "auto": {
       "input_per_million": 1.25,
@@ -410,6 +410,45 @@
         }
       ]
     },
+    "deepseek-v4.1-flash-1214": {
+      "$comment": "DeepSeek's own Flash price (https://api-docs.deepseek.com/quick_start/pricing, read 2026-12-23). The base rate is off-peak; weekday peak hours (01:00-04:00 and 06:00-10:00 UTC) cost double. Rows without a timestamp use the off-peak rate. Chinese public holidays are off-peak all day, which the schedule cannot express.",
+      "input_per_million": 0.15,
+      "cache_write_per_million": 0.15,
+      "cache_read_per_million": 0.003,
+      "output_per_million": 0.6,
+      "utc_price_overrides": [
+        {
+          "utcDays": [
+            "monday",
+            "tuesday",
+            "wednesday",
+            "thursday",
+            "friday"
+          ],
+          "utcStartMinute": 60,
+          "utcEndMinute": 240,
+          "inputPerMillion": 0.3,
+          "outputPerMillion": 1.2,
+          "cacheWritePerMillion": 0.3,
+          "cacheReadPerMillion": 0.006
+        },
+        {
+          "utcDays": [
+            "monday",
+            "tuesday",
+            "wednesday",
+            "thursday",
+            "friday"
+          ],
+          "utcStartMinute": 360,
+          "utcEndMinute": 600,
+          "inputPerMillion": 0.3,
+          "outputPerMillion": 1.2,
+          "cacheWritePerMillion": 0.3,
+          "cacheReadPerMillion": 0.006
+        }
+      ]
+    },
     "deepseek-v4.1-flash": {
       "$comment": "DeepSeek's own Flash price (https://api-docs.deepseek.com/quick_start/pricing, read 2026-12-13). The base rate is off-peak; weekday peak hours (01:00-04:00 and 06:00-10:00 UTC) cost double. Rows without a timestamp use the off-peak rate. Chinese public holidays are off-peak all day, which the schedule cannot express.",
       "input_per_million": 0.15,
@@ -755,6 +794,11 @@
     {
       "pattern": "^(?:deepseek/)?deepseek-flash$",
       "canonical": "deepseek-v4.1-flash-1017"
+    },
+    {
+      "canonical": "deepseek-v4.1-flash-1214",
+      "pattern": "(?i)^(?:deepseek/)?deepseek[- ]?v4[.-]?1[- ]?flash[- ]?(?:12/14|1214)(?:-(?:minimal|low|medium|high|xhigh|max))?$",
+      "$comment": "Without this, the vendor-prefixed id takes an OpenRouter reseller row whose cache-read price is six times DeepSeek's own."
     },
     {
       "pattern": "^gemini-pro-orchestrator-neon$",

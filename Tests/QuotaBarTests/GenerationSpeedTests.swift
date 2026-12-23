@@ -365,13 +365,22 @@ final class GenerationSpeedTests: XCTestCase {
             INSERT INTO model_usage VALUES ('completed', \(finish - 86_400_000), \(start - 86_400_000), 'yesterday-only', 180);
             """)
 
+        let capy = CapyLocalHistory.inside(home: home)
+        try FileManager.default.createDirectory(at: capy.ledger.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let sent = Double(start) / 1000 - Date.timeIntervalBetween1970AndReferenceDate
+        try Data("""
+            {"version":2,"receipts":[
+             {"id":"timed","date":\(sent),"model":"\(model)-ads","input":5,"cacheRead":90,"cacheWrite":5,"output":\(120 * (finish - start) / 1000),"durationMs":\(finish - start)},
+             {"id":"untimed","date":\(sent),"model":"other","input":5,"cacheRead":0,"cacheWrite":0,"output":7}]}
+            """.utf8).write(to: capy.ledger)
+
         let scanner = GenerationSpeedScanner(zcodePath: zcode, home: home, freebuffCatalogURL: nil)
         let report = try await scanner.scan(now: now, calendar: calendar)
         let warm = try await scanner.scan(now: now, calendar: calendar)
         XCTAssertEqual(warm.antigravity.databases?.cacheHits, 1)
         let expected: [GenerationSpeedSource: Double] = [
             .claude: 30, .codex: 40, .antigravity: 50, .freebuff: 80, .muse: 110,
-            .opencode: 90, .pi: 70, .zcode: 60,
+            .opencode: 90, .pi: 70, .zcode: 60, .capy: 120,
         ]
         for source in GenerationSpeedSource.allCases {
             let reading = report[source]

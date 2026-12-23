@@ -4,7 +4,7 @@ QuotaBar exposes a read-only HTTP API on the loopback interface so other local a
 
 **Base URL:** `http://127.0.0.1:6736`
 
-The server starts automatically with the app. If the port is already in use, the feature is silently disabled for that session.
+The server starts automatically with the app. If the port stays in use for a few seconds, the feature is disabled for that session.
 
 ## Routes
 

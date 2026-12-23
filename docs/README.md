@@ -24,6 +24,7 @@ Most behavior pages cover the macOS menu-bar app. For the Windows installer, tra
 What each provider tracks, where its credentials come from, and what to do when it shows an error.
 
 - [Antigravity](providers/antigravity.md)
+- [Capy](providers/capy.md)
 - [Claude](providers/claude.md)
 - [Codex](providers/codex.md)
 - [Copilot](providers/copilot.md)
@@ -35,6 +36,7 @@ What each provider tracks, where its credentials come from, and what to do when 
 - [OpenCode](providers/opencode.md)
 - [OpenRouter](providers/openrouter.md)
 - [Z.ai](providers/zai.md)
+- [Provider cards](provider-cards.md) — add another service from a JSON file
 
 ## Development
 

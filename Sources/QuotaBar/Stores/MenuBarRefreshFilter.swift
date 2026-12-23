@@ -88,14 +88,15 @@ enum MenuBarRefreshFilter {
         return false
     }
 
-    /// Muse's limits come from its CLI; only its spend tiles need a history fold while closed.
-    static func closedPanelMuseHistoryIsVisible(
+    /// Muse's and Capy's limits come from elsewhere; only their usage tiles need a history fold while closed.
+    static func closedPanelHistoryIsVisible(
+        family: String,
         pinnedMetricIDs: Set<String>,
         descriptorForMetric: (String) -> WidgetDescriptor?
     ) -> Bool {
         pinnedMetricIDs.contains { id in
             guard let descriptor = descriptorForMetric(id) else { return false }
-            return ProviderAccountID.family(of: descriptor.providerID) == "muse" && !descriptor.sample.isBounded
+            return ProviderAccountID.family(of: descriptor.providerID) == family && !descriptor.sample.isBounded
         }
     }
 }

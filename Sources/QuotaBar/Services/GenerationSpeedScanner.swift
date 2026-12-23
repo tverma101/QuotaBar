@@ -23,6 +23,26 @@ struct GenerationSpeedScanWindow: Encodable {
     }
 }
 
+/// One reply whose timing Swift already read, for sources the Rust engine doesn't parse itself.
+struct GenerationSpeedCall: Encodable, Sendable {
+    let finishedMs: Int64
+    let durationMs: Int64
+    let uncachedInput: Int64
+    let cachedInput: Int64
+    let output: Int64
+    let model: String
+
+    init?(_ receipt: CapyLocalHistory.Receipt) {
+        guard let duration = receipt.durationMs else { return nil }
+        finishedMs = Int64(receipt.date.timeIntervalSince1970 * 1000) + Int64(duration)
+        durationMs = Int64(duration)
+        uncachedInput = Int64(receipt.input + receipt.cacheWrite)
+        cachedInput = Int64(receipt.cacheRead)
+        output = Int64(receipt.output)
+        model = CapyLocalHistory.displayName(receipt.model)
+    }
+}
+
 struct GenerationSpeedScanner: Sendable {
     var zcodePath: String = ZAIProvider.zcodeSqlitePath
     var home: URL?
@@ -35,15 +55,27 @@ struct GenerationSpeedScanner: Sendable {
         .appendingPathComponent("Library/Application Support/QuotaBar/freebuff-model-identities.json")
 
     func scan(now: Date = Date(), calendar: Calendar = .current) async throws -> GenerationSpeedReport {
+        var capyCalls: [GenerationSpeedCall] = []
+        var capyIsIncomplete = false
+        if enabledSources == nil || enabledSources?.contains("capy") == true {
+            let history = home.map(CapyLocalHistory.inside(home:)) ?? CapyLocalHistory()
+            if history.hasLocalHistory() {
+                let (receipts, isIncomplete) = await loadOffMainActor { history.receipts(now: now) }
+                capyCalls = receipts.compactMap(GenerationSpeedCall.init)
+                capyIsIncomplete = isIncomplete
+            }
+        }
         var report = try await RustEngine.generationSpeedScan(
             zcodePath: zcodePath,
             home: home,
             codexHomes: codexHomes,
             enabledSources: enabledSources,
+            capyCalls: capyCalls,
             window: GenerationSpeedScanWindow(now: now, calendar: calendar, historyDays: historyDays),
             includePoints: includePoints
         )
         report.scannedAt = now
+        if capyIsIncomplete { report.capy.issue = .unavailable }
         if enabledSources == nil || enabledSources?.contains("freebuff") == true {
             // Freebuff records opaque model keys; the saved model catalogue names them. No request is made.
             let names = await FreebuffModelCatalog(cacheURL: freebuffCatalogURL).current()

@@ -88,6 +88,18 @@ network requests, show no Keychain prompts, and their results remain in memory f
 session. Discovery does not enable a provider or send setup results anywhere. A match indicates that a
 local setup source was found, not that a later provider refresh is guaranteed to succeed.
 
+## Capy chats
+
+QuotaBar reads the chats the Capy app saved on this Mac only to find token counts. It keeps each reply's
+ID, start time, duration, model, and counts in `~/Library/Application Support/QuotaBar/capy-usage.json`, never the text.
+Nothing is sent to Capy unless you add an API key.
+
+## Provider cards you add
+
+A [provider card](provider-cards.md) sends its API key only to the host named in its file, over HTTPS, and
+refuses redirects. The key is saved on this Mac in `~/.quotabar/provider-cards/keys/`. Card names and
+results are left out of analytics.
+
 ## Other network requests
 
 Besides provider API calls, QuotaBar fetches public [model price lists](pricing.md) about once an hour from `openrouter.ai`, `raw.githubusercontent.com`, `models.dev`, and the OpenUsage pricing supplement at `robinebers.github.io`. An unknown model can bring forward an OpenRouter catalogue refresh, with retry limits. These downloads carry no model names, usage, log, or account information and run regardless of the analytics toggle. The pricing request does not include an OpenRouter API key. QuotaBar computes spend tiles from local CLI logs on your Mac and keeps the raw logs on the device.

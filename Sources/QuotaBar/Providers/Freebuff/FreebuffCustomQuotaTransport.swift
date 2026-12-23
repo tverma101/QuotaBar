@@ -7,7 +7,7 @@ struct FreebuffCustomQuotaTransport: Sendable {
 
     init(
         store: CustomProviderQuotas = CustomProviderQuotas(),
-        http: any HTTPClient = QuotaHTTPSClient(),
+        http: any HTTPClient = NoRedirectHTTPClient(),
         timeZone: @escaping @Sendable () -> String = { TimeZone.current.identifier }
     ) {
         self.store = store
@@ -45,30 +45,5 @@ struct FreebuffCustomQuotaTransport: Sendable {
             if let name = endpoint.timeZoneHeader { headers[name] = timeZone() }
             return try await http.send(HTTPRequest(method: "GET", url: destination, headers: headers))
         }, supportsHostedDetail: recipe.history != nil, supportsModelCatalog: false)
-    }
-}
-
-private struct QuotaHTTPSClient: HTTPClient {
-    private static let session = URLSession(configuration: .ephemeral, delegate: NoQuotaRedirect(), delegateQueue: nil)
-
-    func send(_ request: HTTPRequest) async throws -> HTTPResponse {
-        var urlRequest = URLRequest(url: request.url, timeoutInterval: request.timeout)
-        urlRequest.httpMethod = request.method
-        for (name, value) in request.headers { urlRequest.setValue(value, forHTTPHeaderField: name) }
-        let (body, response) = try await Self.session.data(for: urlRequest)
-        guard let response = response as? HTTPURLResponse else { throw HTTPClientError.invalidResponse }
-        let headers = response.allHeaderFields.reduce(into: [String: String]()) { headers, field in
-            headers[String(describing: field.key)] = String(describing: field.value)
-        }
-        return HTTPResponse(statusCode: response.statusCode, headers: headers, body: body)
-    }
-}
-
-private final class NoQuotaRedirect: NSObject, URLSessionTaskDelegate, Sendable {
-    func urlSession(
-        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest
-    ) async -> URLRequest? {
-        nil
     }
 }

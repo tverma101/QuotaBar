@@ -61,9 +61,10 @@ could not be read.
 | Muse Code | Recorded model-call duration | The model named in the native completion |
 | OpenCode | First token through end of the stream, counting reasoning tokens | The call’s model ID |
 | ZCode | First token through completion | The usage row’s model ID |
+| Capy | Request start through the finished reply, including reading its prompt | The reply’s model |
 
 Freebuff Desktop records timing for auto-run manager calls. Chat turns supply token counts without timing. Because each manager call’s time includes reading its
-prompt, Freebuff also shows an estimated writing speed once it has enough calls. The estimate
+prompt, Freebuff also shows an estimated writing speed once it has enough calls. Capy does the same. The estimate
 separates start-up and prompt reading from writing time across many calls. OpenCode calls from
 versions that do not record a first-token time are left out.
 

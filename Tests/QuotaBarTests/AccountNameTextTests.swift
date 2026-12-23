@@ -30,6 +30,24 @@ final class AccountNameTextTests: XCTestCase {
     }
 
     @MainActor
+    func testALongHiddenAccountNeverCutsTheProviderName() throws {
+        let suite = "QuotaBarTests.AccountNameText.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: AccountNamePrivacySetting.key)
+        /// The left edge, which holds only the provider name.
+        func providerName(rowWidth: CGFloat) throws -> Data {
+            let row = AccountNameText(text: "Claude — a.very.long.account.name@example.com's Organization")
+                .frame(width: rowWidth, alignment: .leading)
+                .frame(width: 60, alignment: .leading)
+                .clipped()
+                .defaultAppStorage(defaults)
+            return try XCTUnwrap(ImageRenderer(content: row).cgImage?.dataProvider?.data) as Data
+        }
+        XCTAssertEqual(try providerName(rowWidth: 110), try providerName(rowWidth: 600))
+    }
+
+    @MainActor
     func testPrivacyMaskRendersDifferentlyWithoutResizingTheHeader() throws {
         let suite = "QuotaBarTests.AccountNameText.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

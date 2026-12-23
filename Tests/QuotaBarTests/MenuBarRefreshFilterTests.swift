@@ -122,7 +122,7 @@ final class MenuBarRefreshFilterTests: XCTestCase {
             "hermes.today": hermesToday
         ]
         func shows(_ pinned: Set<String>) -> Bool {
-            MenuBarRefreshFilter.closedPanelMuseHistoryIsVisible(pinnedMetricIDs: pinned, descriptorForMetric: { map[$0] })
+            MenuBarRefreshFilter.closedPanelHistoryIsVisible(family: "muse", pinnedMetricIDs: pinned, descriptorForMetric: { map[$0] })
         }
         XCTAssertFalse(shows([]))
         XCTAssertFalse(shows(["muse.session", "hermes.today", "muse.removed"]))

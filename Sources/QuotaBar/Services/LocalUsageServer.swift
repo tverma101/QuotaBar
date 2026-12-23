@@ -2,7 +2,7 @@ import Foundation
 import Network
 
 /// Loopback-only HTTP/1.1 listener for the read-only usage API on `127.0.0.1:6736`. Starts with
-/// the app; when the port is already taken the feature is silently disabled for the session
+/// the app; when the port stays taken for a few seconds the feature is disabled for the session
 /// (matching the original app). At most 16 requests are served concurrently — beyond that a
 /// connection gets `503 {"error":"server_busy"}` immediately.
 @MainActor
@@ -10,11 +10,14 @@ final class LocalUsageServer {
     static let port: UInt16 = 6736
     private static let maxConcurrentConnections = 16
     private static let headLimit = 8192
+    /// A provider-list reload hands the port to a new server, and the old one releases it asynchronously.
+    private static let bindRetries = 5
 
     let port: UInt16
     private let state: @MainActor () -> LocalUsageAPI.State
     private let queue = DispatchQueue(label: "openusage.local-api")
     private var listener: NWListener?
+    private var retry: Task<Void, Never>?
     private var activeConnections: [ObjectIdentifier: (connection: NWConnection, timeout: DispatchWorkItem)] = [:]
 
     var activeConnectionCount: Int {
@@ -31,7 +34,11 @@ final class LocalUsageServer {
         // port (a released NWListener keeps listening), and the replacement then fails to bind
         // while `stop()` can no longer reach the listener actually serving. Ignore re-starts;
         // `stop()` clears the reference so a later restart binds fresh.
-        guard listener == nil else { return }
+        guard listener == nil, retry == nil else { return }
+        listen(retriesLeft: Self.bindRetries)
+    }
+
+    private func listen(retriesLeft: Int) {
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = NWEndpoint.hostPort(
             host: "127.0.0.1",
@@ -46,10 +53,23 @@ final class LocalUsageServer {
             return
         }
 
-        listener.stateUpdateHandler = { state in
-            if case .failed(let error) = state {
-                // Most commonly the port is already in use — silently disable for this session.
+        listener.stateUpdateHandler = { [weak self, weak listener] state in
+            guard case .failed(let error) = state else { return }
+            listener?.cancel()
+            guard error == .posix(.EADDRINUSE), retriesLeft > 0 else {
                 AppLog.info(.localAPI, "disabled: \(error.localizedDescription)")
+                return
+            }
+            Task { @MainActor in
+                // `stop()` may have run first, or a later start may own the port now.
+                guard let self, let listener, self.listener === listener else { return }
+                self.listener = nil
+                self.retry = Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(1))
+                    guard !Task.isCancelled, let self else { return }
+                    self.retry = nil
+                    self.listen(retriesLeft: retriesLeft - 1)
+                }
             }
         }
         listener.newConnectionHandler = { [weak self] connection in
@@ -62,6 +82,8 @@ final class LocalUsageServer {
     }
 
     func stop() {
+        retry?.cancel()
+        retry = nil
         listener?.cancel()
         listener = nil
         for (_, (conn, timeout)) in activeConnections {
