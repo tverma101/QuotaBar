@@ -438,6 +438,8 @@ final class AppContainer {
             dataStore.invalidateQuotaStateForCatalogReload(providerID: "opencode")
         }
         dataStore.cancelActiveProviderRefreshesForCatalogReload()
+        // A released listener keeps the port, so without this the replacement could never serve.
+        localAPI.stop()
     }
 
     /// The Settings "Reset All Settings" action: restores every user preference the container owns to
