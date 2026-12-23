@@ -4,7 +4,7 @@ import Foundation
 ///
 /// The background maintenance sweep runs every four hours so idle Macs do almost no work. Without
 /// change detection, active sessions in OpenCode, Claude Code, Codex, Antigravity, Grok, Hermes,
-/// pi, Z.ai, or Cursor wait up to four hours for token usage to update. On each quota tick this
+/// pi, Z.ai, Capy, or Cursor wait up to four hours for token usage to update. On each quota tick this
 /// checks only the active files' modification times (never opening databases or reading logs) and
 /// queues narrow `.panelAccounting` refreshes strictly for providers whose sources actually changed.
 struct LocalHistoryChangeSchedule {
@@ -27,6 +27,7 @@ struct LocalHistoryChangeSchedule {
         var piSessionsDirectory: () -> URL
         var zaiSQLiteDB: () -> URL
         var zaiLevelDBDirectory: () -> URL
+        var capyDatabase: () -> URL
 
         static func live(
             environment: EnvironmentReading = QuotaBarEnvironmentReader(),
@@ -97,6 +98,12 @@ struct LocalHistoryChangeSchedule {
                 zaiLevelDBDirectory: {
                     homeDirectory.appendingPathComponent(
                         "Library/Application Support/ZCode/session/Local Storage/leveldb",
+                        isDirectory: true
+                    )
+                },
+                capyDatabase: {
+                    homeDirectory.appendingPathComponent(
+                        "Library/Application Support/Capy/IndexedDB/\(CapyLocalHistory.databaseFolder)",
                         isDirectory: true
                     )
                 }
@@ -221,6 +228,7 @@ struct LocalHistoryChangeSchedule {
     private var grokCache = FileTreeCache()
     private var piCache = FileTreeCache()
     private var zaiLevelDBCache = FileTreeCache()
+    private var capyCache = FileTreeCache()
     private var lastCursorMeterSignature: String?
     private var cursorHasNewActivity = false
 
@@ -411,6 +419,27 @@ struct LocalHistoryChangeSchedule {
                }
            ) {
             lastRequestUptime["zai"] = uptime
+            changed.formUnion(stale)
+        }
+        if let ids = byFamily["capy"],
+           let stale = Self.staleIDs(
+               providerIDs: ids,
+               minInterval: localInterval,
+               lastRequest: lastRequestUptime["capy"],
+               historyRefreshedAt: historyRefreshedAt,
+               now: now,
+               uptime: uptime,
+               sourceModifiedAt: {
+                   Self.recursiveFilesModifiedAt(
+                       roots: [sources.capyDatabase()],
+                       cache: &capyCache,
+                       discoveryInterval: discoveryInterval,
+                       uptime: uptime,
+                       matches: { $0.hasSuffix(".log") || $0.hasSuffix(".ldb") }
+                   )
+               }
+           ) {
+            lastRequestUptime["capy"] = uptime
             changed.formUnion(stale)
         }
         // Pi has no provider card of its own: its sessions fold into enabled Claude and Codex

@@ -11,11 +11,9 @@ final class CapyProviderTests: XCTestCase {
 
     override func setUp() async throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("capy-\(UUID())")
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: "America/New_York")!
         history = CapyLocalHistory(
             storage: directory.appendingPathComponent("IndexedDB"),
-            ledger: directory.appendingPathComponent("ledger/capy-usage.json"), calendar: calendar
+            ledger: directory.appendingPathComponent("ledger/capy-usage.json")
         )
     }
 
@@ -155,6 +153,36 @@ final class CapyProviderTests: XCTestCase {
         let snapshot = await ProviderRefreshContext.$scope.withValue(.localAccounting) { await provider.refresh() }
         XCTAssertTrue(http.requests.isEmpty)
         XCTAssertEqual(tokens("Today", in: snapshot), 1050)
+    }
+
+    func testMeterRefreshLoadsBillingButLeavesChatsAlone() async throws {
+        try write([reply("today")], to: "leveldb/000004.log", as: .log)
+        let provider = provider(http: billingHTTP())
+        let quiet = await ProviderRefreshContext.$scope.withValue(.panelMeters) { await provider.refresh() }
+        XCTAssertNil(quiet.errorCategory)
+        XCTAssertTrue(quiet.lines.isEmpty)
+        try provider.saveAPIKey("secret")
+        let snapshot = await ProviderRefreshContext.$scope.withValue(.panelMeters) { await provider.refresh() }
+        XCTAssertEqual(dollars("Balance", in: snapshot), 18.5)
+        XCTAssertNil(tokens("Today", in: snapshot))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: history.ledger.path))
+    }
+
+    func testAHistoryPassReplacesASavedMonthTotal() async throws {
+        try write([reply("today")], to: "leveldb/000004.log", as: .log)
+        let provider = provider(http: billingHTTP())
+        let descriptor = try XCTUnwrap(provider.widgetDescriptors.compactMap(\.historyResource).first)
+        var saved = await provider.refresh()
+        saved.lines.append(.values(label: "Balance", values: [MetricValue(number: 3, kind: .dollars)]))
+        try write([reply("today"), reply("later")], to: "leveldb/000004.log", as: .log)
+        let next = await ProviderRefreshContext.$scope.withValue(.panelAccounting) { await provider.refresh() }
+        let merged = UsageHistorySnapshotRenderer.render(
+            local: saved, history: try XCTUnwrap(next.usageHistory), descriptor: descriptor, now: Self.evening, combined: false
+        )
+        XCTAssertEqual(tokens("Today", in: merged), 2100)
+        XCTAssertEqual(tokens("This Month", in: merged), 2100)
+        XCTAssertEqual(merged.lines.filter { $0.label == "This Month" }.count, 1)
+        XCTAssertEqual(dollars("Balance", in: merged), 3)
     }
 
     func testNoChatsAndNoKeyAsksForTheAppNotAKey() async {

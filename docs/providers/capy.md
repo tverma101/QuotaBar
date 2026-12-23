@@ -31,6 +31,8 @@ Key section. If billing can't load, your local usage stays on the card.
   Capy makes to name a chat aren't included.
 - **Not imported Claude Code or Codex chats.** Their own cards already count them.
 
+New replies appear within about a minute while QuotaBar is open, or up to 10 minutes while it's closed.
+
 Capy clears old chats from this Mac. QuotaBar keeps their token counts for a year, without any chat text.
 
 ## When something is wrong

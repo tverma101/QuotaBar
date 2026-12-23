@@ -35,12 +35,13 @@ struct CapyLocalHistory: Sendable {
     private static let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
 
     var storage = support.appendingPathComponent("Capy/IndexedDB", isDirectory: true)
+    static let databaseFolder = "capy_app_0.indexeddb.leveldb"
     var ledger = support.appendingPathComponent("QuotaBar/capy-usage.json")
     var files: any TextFileAccessing = LocalTextFileAccessor()
     var calendar = Calendar.current
 
     func hasLocalHistory() -> Bool {
-        files.exists(storage.appendingPathComponent("capy_app_0.indexeddb.leveldb").path) || files.exists(ledger.path)
+        files.exists(storage.appendingPathComponent(Self.databaseFolder).path) || files.exists(ledger.path)
     }
 
     func scan(now: Date, pricing: ModelPricing) -> Scan {
@@ -97,7 +98,7 @@ struct CapyLocalHistory: Sendable {
     /// Database files, plus the separate files Chromium uses for large values.
     private func sourceFiles() throws -> [SourceFile] {
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
-        return try ["capy_app_0.indexeddb.leveldb", "capy_app_0.indexeddb.blob"].flatMap { name -> [SourceFile] in
+        return try [Self.databaseFolder, "capy_app_0.indexeddb.blob"].flatMap { name -> [SourceFile] in
             let folder = storage.appendingPathComponent(name, isDirectory: true)
             guard files.exists(folder.path) else { return [] }
             guard let found = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: Array(keys)) else {

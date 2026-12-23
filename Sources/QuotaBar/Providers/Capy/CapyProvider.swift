@@ -9,7 +9,10 @@ final class CapyProvider: ProviderRuntime {
     private let pricing: @Sendable () async -> ModelPricing
     private let now: @Sendable () -> Date
 
-    private static let sourceNote = "From Capy chats saved on this Mac; estimated at public API rates"
+    private static let historyDescriptor = UsageHistoryDescriptor(
+        scope: .machineLocal, estimatedCost: true,
+        sourceNote: "From Capy chats saved on this Mac; estimated at public API rates", includesThisMonth: true
+    )
 
     /// Capy's official usage API: the numbers only the account knows.
     static let billingRecipe = ProviderCardRecipe(
@@ -43,8 +46,7 @@ final class CapyProvider: ProviderRuntime {
         provider = billing.provider
     }
 
-    /// An unchanged Capy folder costs one directory listing, so every pass can include it.
-    var panelMetersRefreshIncludesHistory: Bool { true }
+    /// An unchanged Capy folder costs one directory listing, so there is nothing to hand to a worker.
     var usesAccountingWorker: Bool { false }
 
     var widgetDescriptors: [WidgetDescriptor] {
@@ -52,8 +54,10 @@ final class CapyProvider: ProviderRuntime {
         return [
             tiles[0],
             .values(id: "capy.month", provider: provider, title: "This Month", isUsagePeriod: true),
-            .usageTrend(provider: provider)
-                .exportingHistory(scope: .machineLocal, estimatedCost: true, sourceNote: Self.sourceNote),
+            .usageTrend(provider: provider).exportingHistory(
+                scope: .machineLocal, estimatedCost: true,
+                sourceNote: Self.historyDescriptor.sourceNote, includesThisMonth: true
+            ),
             tiles[1], tiles[2]
         ] + billing.widgetDescriptors
     }
@@ -65,19 +69,18 @@ final class CapyProvider: ProviderRuntime {
     }
 
     func refresh() async -> ProviderSnapshot {
+        let scope = ProviderRefreshContext.scope
         let date = now()
         let history = history
-        let pricing = await pricing()
         let hasHistory = await loadOffMainActor { history.hasLocalHistory() }
-        let scan = hasHistory ? await loadOffMainActor { history.scan(now: date, pricing: pricing) } : nil
 
         var snapshot = ProviderSnapshot.make(provider: provider, plan: nil, lines: [], refreshedAt: date)
-        if !ProviderRefreshContext.scope.suppressesLiveQuota {
+        if !scope.suppressesLiveQuota {
             let hasKey = await billing.hasLocalCredentials()
-            guard hasKey || scan != nil else { return .error(provider: provider, error: CapyError.notFound) }
+            guard hasKey || hasHistory else { return .error(provider: provider, error: CapyError.notFound) }
             if hasKey {
                 let billed = await billing.refresh()
-                if scan == nil { return billed }
+                if !hasHistory { return billed }
                 if billed.errorCategory == nil {
                     snapshot.lines = billed.lines.filter { $0 != .noUsageData }
                     snapshot.warning = billed.warning
@@ -87,34 +90,24 @@ final class CapyProvider: ProviderRuntime {
                 }
             }
         }
-        guard let scan else { return snapshot }
-        append(scan.usage, to: &snapshot, now: date)
+        guard hasHistory, !scope.skipsLocalAccounting else { return snapshot }
+
+        let pricing = await pricing()
+        let scan = await loadOffMainActor { history.scan(now: date, pricing: pricing) }
+        guard !Task.isCancelled else { return cancelledRefreshSnapshot(provider: provider) }
+        snapshot = UsageHistorySnapshotRenderer.render(
+            local: snapshot,
+            history: ProviderUsageHistory(
+                series: scan.usage.series, modelUsage: scan.usage.modelUsage,
+                unknownModelsByDay: scan.usage.unknownModelsByDay, apiEstimateByDay: scan.usage.apiEstimateByDay,
+                apiEstimateIncompleteDays: scan.usage.apiEstimateIncompleteDays,
+                estimatedCostDays: scan.usage.estimatedCostDays
+            ),
+            descriptor: Self.historyDescriptor, now: date, combined: false
+        )
+        snapshot.historyRefreshedAt = date
         if scan.isIncomplete { snapshot.historyWarning = "Some Capy chats could not be read. QuotaBar will retry." }
         return snapshot
-    }
-
-    private func append(_ usage: LogUsageScan, to snapshot: inout ProviderSnapshot, now: Date) {
-        SpendTileMapper.appendTokenUsage(
-            usage.series, to: &snapshot.lines, now: now, unknownModelsByDay: usage.unknownModelsByDay,
-            modelUsage: usage.modelUsage, modelSourceNote: Self.sourceNote,
-            apiEstimateByDay: usage.apiEstimateByDay, estimatedCostDays: usage.estimatedCostDays
-        )
-        let month = DailyUsageAccumulator.dayKey(from: now, calendar: history.calendar).prefix(8)
-        if let line = SpendTileMapper.windowUsageLine(
-            label: "This Month", usage: usage.series, windowKeys: Set((1...31).map { month + String(format: "%02d", $0) }),
-            estimated: true, unknownModelsByDay: usage.unknownModelsByDay, modelUsage: usage.modelUsage,
-            modelSourceNote: Self.sourceNote, partialDays: [], estimatedCostDays: usage.estimatedCostDays
-        ) {
-            snapshot.lines.append(line)
-        }
-        SpendTileMapper.appendUsageTrend(usage.series, to: &snapshot.lines, now: now, note: "Local Capy tokens")
-        snapshot.usageHistory = ProviderUsageHistory(
-            series: usage.series, modelUsage: usage.modelUsage, unknownModelsByDay: usage.unknownModelsByDay,
-            apiEstimateByDay: usage.apiEstimateByDay, apiEstimateIncompleteDays: usage.apiEstimateIncompleteDays,
-            estimatedCostDays: usage.estimatedCostDays
-        )
-        snapshot.historyRefreshedAt = now
-        MetricLine.appendNoDataIfNeeded(&snapshot.lines)
     }
 }
 
