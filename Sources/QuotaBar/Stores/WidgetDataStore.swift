@@ -66,6 +66,9 @@ final class WidgetDataStore {
     /// Whether a provider is currently enabled. Injected so the store consults the single
     /// `ProviderEnablementStore` without owning it; defaults to "all enabled" for tests and previews.
     private let isProviderEnabled: @MainActor (String) -> Bool
+    /// Whether a provider's local source feeds this process's scans. The CLI can limit which cards it
+    /// refreshes without changing what those scans read; everywhere else this is `isProviderEnabled`.
+    private let isHistorySourceEnabled: @MainActor (String) -> Bool
     /// Overridable for tests: the batched fold delegation point for accounting passes. Production
     /// always uses `EngineFoldBatchClient.shared`.
     var foldBatch: EngineFoldBatchClient
@@ -485,6 +488,7 @@ final class WidgetDataStore {
         cache: ProviderSnapshotCache = ProviderSnapshotCache(),
         defaults: UserDefaults = .standard,
         isProviderEnabled: @escaping @MainActor (String) -> Bool = { _ in true },
+        isHistorySourceEnabled: (@MainActor (String) -> Bool)? = nil,
         orderedDescriptors: (@MainActor () -> [WidgetDescriptor])? = nil,
         placedDescriptors: (@MainActor () -> [WidgetDescriptor])? = nil,
         showsDisabledProviderUsage: (@MainActor () -> Bool)? = nil,
@@ -509,6 +513,7 @@ final class WidgetDataStore {
         self.cache = cache
         self.defaults = defaults
         self.isProviderEnabled = isProviderEnabled
+        self.isHistorySourceEnabled = isHistorySourceEnabled ?? isProviderEnabled
         self.orderedDescriptors = orderedDescriptors ?? { registry.descriptors }
         self.placedDescriptors = placedDescriptors ?? orderedDescriptors
             ?? { registry.descriptors.filter { isProviderEnabled($0.providerID) } }
@@ -1840,11 +1845,9 @@ final class WidgetDataStore {
         var snapshotForCache = snapshot
         // A provider can refresh its live limits successfully while its optional local log/CSV scan
         // produces no result. Keep only the last-good normalized history in that case; the new plan,
-        // limits, warnings, and timestamp still win. A non-nil empty history remains authoritative and
-        // clears the old rows, because it proves the scan completed and found no usage. The exception
-        // is a fold that carries `historyWarning`: its source was only partly readable, so the cache
-        // fences its lower/missing days against the retained history instead of letting the subset
-        // shrink the saved totals (see `ProviderSnapshotCache.retainingPriorDaysIfIncomplete`).
+        // limits, warnings, and timestamp still win. A completed scan, even an empty one, is
+        // reconciled with the saved daily totals inside the cache, so a source that deleted old data
+        // cannot shrink them (see `ProviderUsageHistory.preservingRecordedUsage`).
         // Full-scope refreshes replace the snapshot. Menu-bar, panel-meter, and fold-only scopes
         // merge their partial result even when forced: `force` bypasses cache/in-flight policy, while
         // the scope still controls which parts of this snapshot were actually recomputed.
@@ -1892,6 +1895,7 @@ final class WidgetDataStore {
             refreshOrder: cacheRefreshOrder,
             scope: scope,
             historyDescriptor: registry.historyDescriptorsByProvider[providerID],
+            historySourceIDs: historySourceIDs(for: providerID),
             panelMetersIncludesHistory: providersByID[providerID]?.panelMetersRefreshIncludesHistory == true,
             now: now()
         )
@@ -1949,6 +1953,23 @@ final class WidgetDataStore {
         AppLog.info(.refresh, "\(providerID) ok (\(durationMs)ms)")
         onRefreshOutcome?(providerID, .refreshed, nil, force)
         return .refreshed
+    }
+
+    /// The inputs that decide which card a token lands on: sibling accounts for Claude and Codex, and
+    /// the enabled gateway providers whose usage OpenCode would otherwise claim.
+    private func historySourceIDs(for providerID: String) -> [String] {
+        let family = ProviderAccountID.family(of: providerID)
+        switch family {
+        case "claude", "codex":
+            return providersByID.keys.filter { ProviderAccountID.family(of: $0) == family }.sorted()
+        case "opencode":
+            let gatewayFamilies: Set<String> = ["claude", "codex", "hermes", "muse"]
+            return providersByID.keys.filter {
+                gatewayFamilies.contains(ProviderAccountID.family(of: $0)) && isHistorySourceEnabled($0)
+            }.sorted()
+        default:
+            return []
+        }
     }
 
     /// A provider can still produce useful local usage history while its quota API is unavailable.
@@ -2011,6 +2032,7 @@ final class WidgetDataStore {
             refreshOrder: refreshOrder,
             scope: .panelAccounting,
             historyDescriptor: descriptor,
+            historySourceIDs: historySourceIDs(for: providerID),
             now: now()
         )
         var persistedToBlob = true
@@ -2660,10 +2682,11 @@ final class WidgetDataStore {
             return true
         }
 
-        if providerID == "antigravity" {
+        // Both read usage from this Mac's own databases, so an account change only affects quota.
+        if providerID == "antigravity" || providerID == "opencode" {
             guard clearPriorQuotaState(for: providerID, refreshOrder: refreshOrder) else { return false }
             providerIdentityKeys[providerID] = currentIdentityKey
-            AppLog.info(.cache, "account identity changed during refresh; cleared prior quota state for antigravity")
+            AppLog.info(.cache, "account identity changed during refresh; cleared prior quota state for \(providerID)")
             return true
         }
 

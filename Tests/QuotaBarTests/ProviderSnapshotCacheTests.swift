@@ -536,10 +536,9 @@ final class ProviderSnapshotCacheTests: XCTestCase {
         XCTAssertNotNil(stored.historyWarning)
     }
 
-    /// A warning-free shortened fold is a complete scan: deletions and corrections must still
-    /// replace retained history wholesale. The fence above is gated on the incompleteness
-    /// warning, never applied unconditionally.
-    func testWarningFreeShortenedFoldStillReplacesRetainedHistory() {
+    /// A source can finish a clean scan after its old chats or logs were deleted. Recorded days stay,
+    /// and the scan still counts as fresh so it is not repeated.
+    func testWarningFreeShortenedFoldKeepsRecordedDays() {
         let (defaults, suite) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
         let now = Date(timeIntervalSince1970: 1_900_000_000)
@@ -573,8 +572,8 @@ final class ProviderSnapshotCacheTests: XCTestCase {
         guard case .stored(let storedValue) = result, let stored = storedValue else {
             return XCTFail("The complete fold should store")
         }
-        XCTAssertEqual(stored.usageHistory?.series.daily.map(\.totalTokens), [400],
-                       "a complete retraction replaces retained history, including the deleted day")
+        XCTAssertEqual(stored.usageHistory?.series.daily.map(\.totalTokens), [1000, 500],
+                       "a shorter scan cannot shrink recorded days")
         XCTAssertNil(stored.carriesPriorHistory)
     }
 
