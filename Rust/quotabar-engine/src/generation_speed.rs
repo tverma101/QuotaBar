@@ -54,6 +54,20 @@ pub struct ScanRequest {
     /// When omitted (`None`), every source is scanned.
     #[serde(default)]
     pub enabled_sources: Option<Vec<String>>,
+    /// Capy replies the macOS app already read; the engine has no reader for Capy's storage.
+    #[serde(default)]
+    pub capy_calls: Vec<TimedCall>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimedCall {
+    finished_ms: i64,
+    duration_ms: i64,
+    uncached_input: i64,
+    cached_input: i64,
+    output: i64,
+    model: String,
 }
 
 impl ScanRequest {
@@ -238,6 +252,7 @@ pub struct GenerationSpeedReport {
     opencode: Reading,
     pi: Reading,
     zcode: Reading,
+    capy: Reading,
     custom_providers: Vec<custom::ProviderReading>,
     custom_unavailable: bool,
 }
@@ -387,6 +402,7 @@ pub fn scan_report(
         opencode,
         pi,
         zcode,
+        capy: read_calls(&request.capy_calls, window),
         custom_providers,
         custom_unavailable,
     };
@@ -421,6 +437,7 @@ impl GenerationSpeedReport {
             &mut self.opencode,
             &mut self.pi,
             &mut self.zcode,
+            &mut self.capy,
         ] {
             reading.drop_points();
         }
@@ -428,6 +445,32 @@ impl GenerationSpeedReport {
             provider.drop_points();
         }
     }
+}
+
+/// Whole-call timing, so writing speed is estimated as it is for Freebuff.
+fn read_calls(timed: &[TimedCall], window: ScanWindow) -> Reading {
+    let mut reading = Reading::default();
+    let mut calls = Vec::with_capacity(timed.len());
+    for call in timed {
+        reading.add(
+            &Sample {
+                finished_ms: call.finished_ms,
+                duration_ms: call.duration_ms,
+                output_tokens: call.output,
+                model: model_name(&call.model),
+            },
+            window,
+        );
+        calls.push(streaming::Call {
+            finished_ms: call.finished_ms,
+            duration_ms: call.duration_ms,
+            uncached_input: call.uncached_input,
+            cached_input: call.cached_input,
+            output: call.output,
+        });
+    }
+    reading.streaming = streaming::estimate_periods(&calls, window);
+    reading
 }
 
 fn scan_antigravity(

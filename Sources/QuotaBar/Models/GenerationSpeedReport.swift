@@ -9,6 +9,7 @@ enum GenerationSpeedSource: String, CaseIterable, Identifiable, Sendable {
     case opencode = "OpenCode"
     case pi = "Pi"
     case zcode = "ZCode"
+    case capy = "Capy"
 
     var id: Self { self }
     /// What each tool's recorded interval covers. Only rates from the same tool compare directly.
@@ -22,6 +23,7 @@ enum GenerationSpeedSource: String, CaseIterable, Identifiable, Sendable {
         case .opencode: "Timed from first token to the end of the stream, counting reasoning tokens. Prompt reading and tool time are excluded."
         case .pi: "Timed from request start to the finished reply."
         case .zcode: "Timed from first token to completion, so waiting time is excluded."
+        case .capy: "Timed from request start to the finished reply, including reading its prompt."
         }
     }
 
@@ -35,6 +37,7 @@ enum GenerationSpeedSource: String, CaseIterable, Identifiable, Sendable {
         case .muse: "muse"
         case .opencode: "opencode"
         case .zcode: "zai"
+        case .capy: "capy"
         case .pi: nil
         }
     }
@@ -50,6 +53,7 @@ enum GenerationSpeedSource: String, CaseIterable, Identifiable, Sendable {
         case .opencode: "opencode"
         case .pi: "pi"
         case .zcode: "zcode"
+        case .capy: "capy"
         }
     }
 
@@ -133,7 +137,7 @@ struct GenerationSpeedReading: Sendable, Decodable {
     }
 
     /// Estimated writing speed with start-up and prompt reading separated out, for sources that
-    /// only time whole calls (Freebuff). See `generation_speed_streaming.rs`.
+    /// only time whole calls (Freebuff, Capy). See `generation_speed_streaming.rs`.
     struct StreamingEstimate: Sendable, Codable, Equatable {
         let tokensPerSecond: Double
         let startSeconds: Double
@@ -281,7 +285,7 @@ struct GenerationSpeedReport: Sendable, Decodable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case customProviders, customUnavailable, claude, codex, antigravity, freebuff, muse, opencode, pi, zcode
+        case customProviders, customUnavailable, claude, codex, antigravity, freebuff, muse, opencode, pi, zcode, capy
     }
 
     var customProviders: [CustomProvider] = []
@@ -295,6 +299,7 @@ struct GenerationSpeedReport: Sendable, Decodable {
     var opencode = GenerationSpeedReading()
     var pi = GenerationSpeedReading()
     var zcode = GenerationSpeedReading()
+    var capy = GenerationSpeedReading()
     /// When the scan ran, so a reopened screen can tell whether the kept report is still fresh.
     var scannedAt = Date()
 
@@ -372,6 +377,7 @@ struct GenerationSpeedReport: Sendable, Decodable {
         case .opencode: opencode
         case .pi: pi
         case .zcode: zcode
+        case .capy: capy
         }
     }
 }

@@ -60,6 +60,21 @@ final class CapyProviderTests: XCTestCase {
         XCTAssertFalse(try String(contentsOf: history.ledger, encoding: .utf8).contains("private words"))
     }
 
+    func testAnOlderLedgerIsReadAgainToAddReplyTimes() throws {
+        try write([reply("cached")], to: "leveldb/000004.log", as: .log)
+        XCTAssertEqual(history.receipts(now: Self.evening).0.map(\.durationMs), [2500])
+        var saved = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: history.ledger)) as? [String: Any])
+        saved["version"] = 1
+        var receipts = try XCTUnwrap(saved["receipts"] as? [[String: Any]])
+        receipts[0]["durationMs"] = nil
+        var cleared = receipts[0]
+        cleared["id"] = "cleared"
+        saved["receipts"] = receipts + [cleared]
+        try JSONSerialization.data(withJSONObject: saved).write(to: history.ledger)
+        let times = Dictionary(uniqueKeysWithValues: history.receipts(now: Self.evening).0.map { ($0.id, $0.durationMs) })
+        XCTAssertEqual(times, ["cached": 2500, "cleared": nil])
+    }
+
     func testADamagedFileIsReportedAndRetried() throws {
         try write([reply("good")], to: "leveldb/000004.log", as: .log)
         try write([reply("bad")], to: "blob/3/00/1f", as: .blob)
@@ -239,7 +254,7 @@ final class CapyProviderTests: XCTestCase {
         _ id: String, at date: String = "2026-12-23T01:00:00.000Z", kind: String = "assistant",
         state: String = "committed", route: [String: String] = ["source": "capy"]
     ) -> [String: Any] {
-        ["id": id, "kind": kind, "state": state, "createdAt": date, "payload": [
+        ["id": id, "kind": kind, "state": state, "createdAt": date.replacingOccurrences(of: ":00.000Z", with: ":02.500Z"), "payload": [
             "text": "private words", "startedAt": date, "route": route,
             "model": ["modelId": "deepseek/deepseek-v4.1-flash-1214-ads"],
             "usage": ["inputTokens": 1000, "outputTokens": 50, "cacheReadTokens": 900, "cacheWriteTokens": 20]

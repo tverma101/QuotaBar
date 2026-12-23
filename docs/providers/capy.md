@@ -16,6 +16,10 @@ free models count too.
 The dollar amounts next to tokens are estimates, not charges. A free model still shows what its tokens
 would cost at its normal price.
 
+**Token Speed** also shows how fast each Capy model replies. The time runs from sending a request to its
+finished reply, so it includes reading the prompt. After 80 replies, the card adds an estimate of the
+writing speed alone.
+
 ## Turn it on
 
 Turn on **Capy** in **Customize**. QuotaBar finds the chats Capy saved on this Mac.

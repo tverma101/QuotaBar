@@ -13,6 +13,8 @@ struct CapyLocalHistory: Sendable {
         let cacheWrite: Int
         /// Includes reasoning.
         let output: Int
+        /// From the request to the finished reply. Nil when Capy cleared the chat before QuotaBar read timing.
+        var durationMs: Int?
 
         var usage: TokenBreakdown {
             TokenBreakdown(input: input, cacheWrite5m: cacheWrite, cacheRead: cacheRead, output: output)
@@ -25,7 +27,8 @@ struct CapyLocalHistory: Sendable {
     }
 
     private struct Ledger: Codable {
-        var version = 1
+        static let currentVersion = 2
+        var version = currentVersion
         /// Sizes and dates of the files last read, so an idle Capy costs one directory listing.
         var source: String?
         var receipts: [Receipt] = []
@@ -39,6 +42,13 @@ struct CapyLocalHistory: Sendable {
     var ledger = support.appendingPathComponent("QuotaBar/capy-usage.json")
     var files: any TextFileAccessing = LocalTextFileAccessor()
     var calendar = Calendar.current
+
+    /// Capy's files under another home folder.
+    static func inside(home: URL) -> Self {
+        let support = home.appendingPathComponent("Library/Application Support", isDirectory: true)
+        return Self(storage: support.appendingPathComponent("Capy/IndexedDB", isDirectory: true),
+                    ledger: support.appendingPathComponent("QuotaBar/capy-usage.json"))
+    }
 
     func hasLocalHistory() -> Bool {
         files.exists(storage.appendingPathComponent(Self.databaseFolder).path) || files.exists(ledger.path)
@@ -151,7 +161,15 @@ struct CapyLocalHistory: Sendable {
         let cacheRead = min(count("cacheReadTokens"), input)
         let cacheWrite = min(count("cacheWriteTokens"), input - cacheRead)
         return Receipt(id: id, date: date, model: model, input: input - cacheRead - cacheWrite,
-                       cacheRead: cacheRead, cacheWrite: cacheWrite, output: output)
+                       cacheRead: cacheRead, cacheWrite: cacheWrite, output: output,
+                       durationMs: duration(of: event))
+    }
+
+    /// Capy saves a reply when it finishes.
+    private static func duration(of event: V8Value) -> Int? {
+        guard let start = event["payload"]?["startedAt"]?.string.flatMap(OpenUsageISO8601.date(from:)),
+              let end = event["createdAt"]?.string.flatMap(OpenUsageISO8601.date(from:)), end > start else { return nil }
+        return Int((end.timeIntervalSince(start) * 1000).rounded())
     }
 
     // MARK: - Ledger
@@ -159,7 +177,13 @@ struct CapyLocalHistory: Sendable {
     private func loadLedger() -> Ledger {
         do {
             guard let text = try files.readTextIfPresent(ledger.path) else { return Ledger() }
-            return try JSONDecoder().decode(Ledger.self, from: Data(text.utf8))
+            var ledger = try JSONDecoder().decode(Ledger.self, from: Data(text.utf8))
+            if ledger.version != Ledger.currentVersion {
+                // Version 1 had no reply times. Read the saved chats again to add them.
+                ledger.version = Ledger.currentVersion
+                ledger.source = nil
+            }
+            return ledger
         } catch {
             AppLog.error(LogTag.plugin("capy"), "saved usage counts could not be read; rebuilding them: \(error.localizedDescription)")
             return Ledger()
@@ -179,11 +203,15 @@ struct CapyLocalHistory: Sendable {
     /// Capy marks its free models with "-ads" and can add a month-and-day release, as in
     /// "deepseek-v4.1-flash-1214-ads". Price lists may know the model only without that release.
     static func publicName(_ model: String, pricing: ModelPricing) -> String {
-        let name = model.hasSuffix("-ads") ? String(model.dropLast(4)) : model
+        let name = nameWithoutAds(model)
         guard let release = name.firstMatch(of: /-(0[1-9]|1[0-2])[0-3][0-9]$/),
               pricing.resolve(model: name) == nil else { return name }
         let undated = String(name[..<release.range.lowerBound])
         return pricing.resolve(model: undated) == nil ? name : undated
+    }
+
+    static func nameWithoutAds(_ model: String) -> String {
+        model.hasSuffix("-ads") ? String(model.dropLast(4)) : model
     }
 
     private func fold(_ receipts: [Receipt], now: Date, pricing: ModelPricing) -> LogUsageScan {

@@ -91,7 +91,7 @@ local setup source was found, not that a later provider refresh is guaranteed to
 ## Capy chats
 
 QuotaBar reads the chats the Capy app saved on this Mac only to find token counts. It keeps each reply's
-ID, time, model, and counts in `~/Library/Application Support/QuotaBar/capy-usage.json`, never the text.
+ID, start time, duration, model, and counts in `~/Library/Application Support/QuotaBar/capy-usage.json`, never the text.
 Nothing is sent to Capy unless you add an API key.
 
 ## Provider cards you add
