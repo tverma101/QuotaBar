@@ -1,3 +1,4 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { SPEED_PERIODS, type SpeedFocus, type SpeedPeriod } from "@/lib/generation-speed";
 import { LazyStore } from "@tauri-apps/plugin-store";
 import type { PluginMeta, ProbeTarget } from "@/lib/plugin-types";
@@ -264,7 +265,7 @@ export const TIME_FORMAT_OPTIONS: { value: TimeFormatMode; label: string }[] = [
   { value: "24h", label: "24-hour" },
 ];
 
-const store = new LazyStore(SETTINGS_STORE_PATH);
+const store = new LazyStore(SETTINGS_STORE_PATH, { defaults: {}, autoSave: false });
 
 // QuotaBar's owner-selected defaults (AGENTS.md): Claude, Codex, Cursor, Freebuff.
 const DEFAULT_ENABLED_PLUGINS = new Set(["claude", "codex", "cursor", "freebuff"]);
@@ -298,9 +299,56 @@ export async function loadPluginSettings(): Promise<PluginSettings> {
   };
 }
 
-export async function savePluginSettings(settings: PluginSettings): Promise<void> {
-  await store.set(PLUGIN_SETTINGS_KEY, settings);
-  await store.save();
+let pendingSettingsWrite = Promise.resolve();
+const DELETE_SETTING = Symbol("delete setting");
+type SettingChange = readonly [key: string, value: unknown];
+
+function saveSettings(changes: readonly SettingChange[] | (() => Promise<readonly SettingChange[]>)): Promise<void> {
+  const operation = pendingSettingsWrite.then(async () => {
+    const entries = typeof changes === "function" ? await changes() : changes;
+    if (entries.length === 0) return;
+    if (isTauri()) {
+      // Native tray/timer settings writes use the same lock as this command.
+      await invoke("save_settings_changes", {
+        changes: entries.map(([key, value]) => value === DELETE_SETTING
+          ? { operation: "delete", key }
+          : { operation: "set", key, value }),
+      });
+      return;
+    }
+    const previous = new Map<string, unknown>();
+    try {
+      for (const [key, value] of entries) {
+        if (!previous.has(key)) previous.set(key, await store.get<unknown>(key));
+        if (value === DELETE_SETTING) await deleteStoreKey(key);
+        else await store.set(key, value);
+      }
+      await store.save();
+    } catch (failure) {
+      // The next JS settings write must not flush this rejected mutation.
+      // Restoring memory and attempting to save are best effort if IPC/disk fails.
+      for (const [key, value] of previous) {
+        try {
+          if (value === undefined) await deleteStoreKey(key);
+          else await store.set(key, value);
+        } catch (rollbackError) {
+          console.error("Failed to restore setting:", key, rollbackError);
+        }
+      }
+      try { await store.save(); } catch { /* Keep the original failure. */ }
+      throw failure;
+    }
+  });
+  pendingSettingsWrite = operation.catch(() => {});
+  return operation;
+}
+
+function saveSettingWithRollback<T>(key: string, value: T): Promise<void> {
+  return saveSettings([[key, value]]);
+}
+
+export function savePluginSettings(settings: PluginSettings): Promise<void> {
+  return saveSettingWithRollback(PLUGIN_SETTINGS_KEY, settings);
 }
 
 // TODO(remove after 2026-09-01): One-time Windsurf -> Devin settings migration.
@@ -344,8 +392,7 @@ export async function loadAutoUpdateInterval(): Promise<AutoUpdateIntervalMinute
 export async function saveAutoUpdateInterval(
   interval: AutoUpdateIntervalMinutes
 ): Promise<void> {
-  await store.set(AUTO_UPDATE_SETTINGS_KEY, interval);
-  await store.save();
+  await saveSettingWithRollback(AUTO_UPDATE_SETTINGS_KEY, interval);
 }
 
 export function normalizePluginSettings(
@@ -563,8 +610,7 @@ export async function loadThemeMode(): Promise<ThemeMode> {
 }
 
 export async function saveThemeMode(mode: ThemeMode): Promise<void> {
-  await store.set(THEME_MODE_KEY, mode);
-  await store.save();
+  await saveSettingWithRollback(THEME_MODE_KEY, mode);
 }
 
 function isDisplayMode(value: unknown): value is DisplayMode {
@@ -578,8 +624,7 @@ export async function loadDisplayMode(): Promise<DisplayMode> {
 }
 
 export async function saveDisplayMode(mode: DisplayMode): Promise<void> {
-  await store.set(DISPLAY_MODE_KEY, mode);
-  await store.save();
+  await saveSettingWithRollback(DISPLAY_MODE_KEY, mode);
 }
 
 function isResetTimerDisplayMode(value: unknown): value is ResetTimerDisplayMode {
@@ -596,8 +641,7 @@ export async function loadResetTimerDisplayMode(): Promise<ResetTimerDisplayMode
 }
 
 export async function saveResetTimerDisplayMode(mode: ResetTimerDisplayMode): Promise<void> {
-  await store.set(RESET_TIMER_DISPLAY_MODE_KEY, mode);
-  await store.save();
+  await saveSettingWithRollback(RESET_TIMER_DISPLAY_MODE_KEY, mode);
 }
 
 function isTimeFormatMode(value: unknown): value is TimeFormatMode {
@@ -614,8 +658,7 @@ export async function loadTimeFormatMode(): Promise<TimeFormatMode> {
 }
 
 export async function saveTimeFormatMode(mode: TimeFormatMode): Promise<void> {
-  await store.set(TIME_FORMAT_MODE_KEY, mode);
-  await store.save();
+  await saveSettingWithRollback(TIME_FORMAT_MODE_KEY, mode);
 }
 
 function isAppLocale(value: unknown): value is AppLocale {
@@ -629,8 +672,7 @@ export async function loadAppLocale(): Promise<AppLocale> {
 }
 
 export async function saveAppLocale(locale: AppLocale): Promise<void> {
-  await store.set(APP_LOCALE_KEY, locale);
-  await store.save();
+  await saveSettingWithRollback(APP_LOCALE_KEY, locale);
 }
 
 function isDisplayCurrency(value: unknown): value is DisplayCurrency {
@@ -647,8 +689,7 @@ export async function loadDisplayCurrency(): Promise<DisplayCurrency> {
 }
 
 export async function saveDisplayCurrency(currency: DisplayCurrency): Promise<void> {
-  await store.set(DISPLAY_CURRENCY_KEY, currency);
-  await store.save();
+  await saveSettingWithRollback(DISPLAY_CURRENCY_KEY, currency);
 }
 
 function isMenubarIconStyle(value: unknown): value is MenubarIconStyle {
@@ -665,8 +706,7 @@ export async function loadMenubarIconStyle(): Promise<MenubarIconStyle> {
 }
 
 export async function saveMenubarIconStyle(style: MenubarIconStyle): Promise<void> {
-  await store.set(MENUBAR_ICON_STYLE_KEY, style);
-  await store.save();
+  await saveSettingWithRollback(MENUBAR_ICON_STYLE_KEY, style);
 }
 
 export async function loadPreferMenubarWeeklyLimit(): Promise<boolean> {
@@ -676,8 +716,7 @@ export async function loadPreferMenubarWeeklyLimit(): Promise<boolean> {
 }
 
 export async function savePreferMenubarWeeklyLimit(value: boolean): Promise<void> {
-  await store.set(PREFER_MENUBAR_WEEKLY_LIMIT_KEY, value);
-  await store.save();
+  await saveSettingWithRollback(PREFER_MENUBAR_WEEKLY_LIMIT_KEY, value);
 }
 
 type LegacyStoreWithDelete = {
@@ -695,29 +734,21 @@ async function deleteStoreKey(key: string): Promise<void> {
 }
 
 export async function migrateLegacyTraySettings(): Promise<void> {
-  const [legacyTrayStyle, legacyShowPercentage, currentMenubarStyle] = await Promise.all([
-    store.get<unknown>(LEGACY_TRAY_ICON_STYLE_KEY),
-    store.get<unknown>(LEGACY_TRAY_SHOW_PERCENTAGE_KEY),
-    store.get<unknown>(MENUBAR_ICON_STYLE_KEY),
-  ]);
-
-  const hasLegacyTrayStyle = legacyTrayStyle != null;
-  const hasLegacyShowPercentage = legacyShowPercentage != null;
-  if (!hasLegacyTrayStyle && !hasLegacyShowPercentage) return;
-
-  if (hasLegacyTrayStyle && currentMenubarStyle == null) {
-    if (legacyTrayStyle === "bars") {
-      await store.set(MENUBAR_ICON_STYLE_KEY, "bars");
-    } else if (legacyTrayStyle === "circle") {
-      await store.set(MENUBAR_ICON_STYLE_KEY, "donut");
+  await saveSettings(async () => {
+    const [legacyTrayStyle, legacyShowPercentage, currentMenubarStyle] = await Promise.all([
+      store.get<unknown>(LEGACY_TRAY_ICON_STYLE_KEY),
+      store.get<unknown>(LEGACY_TRAY_SHOW_PERCENTAGE_KEY),
+      store.get<unknown>(MENUBAR_ICON_STYLE_KEY),
+    ]);
+    const changes: SettingChange[] = [];
+    if (currentMenubarStyle == null) {
+      if (legacyTrayStyle === "bars") changes.push([MENUBAR_ICON_STYLE_KEY, "bars"]);
+      else if (legacyTrayStyle === "circle") changes.push([MENUBAR_ICON_STYLE_KEY, "donut"]);
     }
-  }
-
-  const removals: Promise<void>[] = [];
-  if (hasLegacyTrayStyle) removals.push(deleteStoreKey(LEGACY_TRAY_ICON_STYLE_KEY));
-  if (hasLegacyShowPercentage) removals.push(deleteStoreKey(LEGACY_TRAY_SHOW_PERCENTAGE_KEY));
-  await Promise.all(removals);
-  await store.save();
+    if (legacyTrayStyle != null) changes.push([LEGACY_TRAY_ICON_STYLE_KEY, DELETE_SETTING]);
+    if (legacyShowPercentage != null) changes.push([LEGACY_TRAY_SHOW_PERCENTAGE_KEY, DELETE_SETTING]);
+    return changes;
+  });
 }
 
 export function getEnabledPluginIds(settings: PluginSettings): string[] {
@@ -887,9 +918,8 @@ export async function loadGlobalShortcut(): Promise<GlobalShortcut> {
   return DEFAULT_GLOBAL_SHORTCUT;
 }
 
-export async function saveGlobalShortcut(shortcut: GlobalShortcut): Promise<void> {
-  await store.set(GLOBAL_SHORTCUT_KEY, shortcut);
-  await store.save();
+export function saveGlobalShortcut(shortcut: GlobalShortcut): Promise<void> {
+  return saveSettingWithRollback(GLOBAL_SHORTCUT_KEY, shortcut);
 }
 
 export async function loadStartOnLogin(): Promise<boolean> {
@@ -899,8 +929,7 @@ export async function loadStartOnLogin(): Promise<boolean> {
 }
 
 export async function saveStartOnLogin(value: boolean): Promise<void> {
-  await store.set(START_ON_LOGIN_KEY, value);
-  await store.save();
+  await saveSettingWithRollback(START_ON_LOGIN_KEY, value);
 }
 
 export async function loadStartHidden(): Promise<boolean> {
@@ -910,8 +939,7 @@ export async function loadStartHidden(): Promise<boolean> {
 }
 
 export async function saveStartHidden(value: boolean): Promise<void> {
-  await store.set(START_HIDDEN_KEY, value);
-  await store.save();
+  await saveSettingWithRollback(START_HIDDEN_KEY, value);
 }
 
 export async function loadAlwaysUpdate(): Promise<boolean> {
@@ -919,8 +947,7 @@ export async function loadAlwaysUpdate(): Promise<boolean> {
 }
 
 export async function saveAlwaysUpdate(value: boolean): Promise<void> {
-  await store.set(ALWAYS_UPDATE_KEY, value);
-  await store.save();
+  await saveSettingWithRollback(ALWAYS_UPDATE_KEY, value);
 }
 
 /**
@@ -929,16 +956,16 @@ export async function saveAlwaysUpdate(value: boolean): Promise<void> {
  */
 export async function claimAutoUpdate(version: string): Promise<boolean> {
   if ((await store.get<unknown>(LAST_AUTO_UPDATE_KEY)) === version) return false;
-  await store.set(LAST_AUTO_UPDATE_KEY, version);
-  await store.set(LAUNCH_HIDDEN_ONCE_KEY, version);
-  await store.save();
+  await saveSettings([
+    [LAST_AUTO_UPDATE_KEY, version],
+    [LAUNCH_HIDDEN_ONCE_KEY, version],
+  ]);
   return true;
 }
 
 /** An automatic install failed, so a later install the user starts must open the window as usual. */
 export async function clearLaunchHiddenOnce(): Promise<void> {
-  await deleteStoreKey(LAUNCH_HIDDEN_ONCE_KEY);
-  await store.save();
+  await saveSettingWithRollback(LAUNCH_HIDDEN_ONCE_KEY, DELETE_SETTING);
 }
 
 export async function loadHideFromScreenShare(): Promise<boolean> {
@@ -946,8 +973,7 @@ export async function loadHideFromScreenShare(): Promise<boolean> {
 }
 
 export async function saveHideFromScreenShare(value: boolean): Promise<void> {
-  await store.set(HIDE_FROM_SCREEN_SHARE_KEY, value);
-  await store.save();
+  await saveSettingWithRollback(HIDE_FROM_SCREEN_SHARE_KEY, value);
 }
 
 export function isUsageAlertThreshold(value: unknown): value is UsageAlertThreshold {
@@ -965,8 +991,7 @@ export async function loadUsageAlertEnabled(): Promise<boolean> {
 }
 
 export async function saveUsageAlertEnabled(value: boolean): Promise<void> {
-  await store.set(USAGE_ALERT_ENABLED_KEY, value);
-  await store.save();
+  await saveSettingWithRollback(USAGE_ALERT_ENABLED_KEY, value);
 }
 
 export async function loadUsageAlertThreshold(): Promise<UsageAlertThreshold> {
@@ -976,8 +1001,7 @@ export async function loadUsageAlertThreshold(): Promise<UsageAlertThreshold> {
 }
 
 export async function saveUsageAlertThreshold(value: UsageAlertThreshold): Promise<void> {
-  await store.set(USAGE_ALERT_THRESHOLD_KEY, value);
-  await store.save();
+  await saveSettingWithRollback(USAGE_ALERT_THRESHOLD_KEY, value);
 }
 
 export async function loadUsageAlertCustomThreshold(): Promise<number | null> {
@@ -991,13 +1015,11 @@ export async function loadUsageAlertCustomThreshold(): Promise<number | null> {
 
 export async function saveUsageAlertCustomThreshold(value: number | null): Promise<void> {
   if (value == null) {
-    await deleteStoreKey(USAGE_ALERT_CUSTOM_THRESHOLD_KEY);
-    await store.save();
+    await saveSettingWithRollback(USAGE_ALERT_CUSTOM_THRESHOLD_KEY, DELETE_SETTING);
     return;
   }
   const clamped = Math.max(1, Math.min(99, Math.round(value)));
-  await store.set(USAGE_ALERT_CUSTOM_THRESHOLD_KEY, clamped);
-  await store.save();
+  await saveSettingWithRollback(USAGE_ALERT_CUSTOM_THRESHOLD_KEY, clamped);
 }
 
 export async function loadUsageAlertSound(): Promise<UsageAlertSound> {
@@ -1007,8 +1029,7 @@ export async function loadUsageAlertSound(): Promise<UsageAlertSound> {
 }
 
 export async function saveUsageAlertSound(value: UsageAlertSound): Promise<void> {
-  await store.set(USAGE_ALERT_SOUND_KEY, value);
-  await store.save();
+  await saveSettingWithRollback(USAGE_ALERT_SOUND_KEY, value);
 }
 
 export async function loadUsagePaceAlertEnabled(): Promise<boolean> {
@@ -1018,8 +1039,7 @@ export async function loadUsagePaceAlertEnabled(): Promise<boolean> {
 }
 
 export async function saveUsagePaceAlertEnabled(value: boolean): Promise<void> {
-  await store.set(USAGE_PACE_ALERT_ENABLED_KEY, value);
-  await store.save();
+  await saveSettingWithRollback(USAGE_PACE_ALERT_ENABLED_KEY, value);
 }
 
 export function isUsageSpikeAlertThresholdPct(
@@ -1035,8 +1055,7 @@ export async function loadUsageSpikeAlertEnabled(): Promise<boolean> {
 }
 
 export async function saveUsageSpikeAlertEnabled(value: boolean): Promise<void> {
-  await store.set(USAGE_SPIKE_ALERT_ENABLED_KEY, value);
-  await store.save();
+  await saveSettingWithRollback(USAGE_SPIKE_ALERT_ENABLED_KEY, value);
 }
 
 export async function loadUsageSpikeAlertThresholdPct(): Promise<UsageSpikeAlertThresholdPct> {
@@ -1048,8 +1067,7 @@ export async function loadUsageSpikeAlertThresholdPct(): Promise<UsageSpikeAlert
 export async function saveUsageSpikeAlertThresholdPct(
   value: UsageSpikeAlertThresholdPct,
 ): Promise<void> {
-  await store.set(USAGE_SPIKE_ALERT_THRESHOLD_PCT_KEY, value);
-  await store.save();
+  await saveSettingWithRollback(USAGE_SPIKE_ALERT_THRESHOLD_PCT_KEY, value);
 }
 
 export function isUIScale(value: unknown): value is UIScale {
@@ -1063,8 +1081,7 @@ export async function loadUIScale(): Promise<UIScale> {
 }
 
 export async function saveUIScale(value: UIScale): Promise<void> {
-  await store.set(UI_SCALE_KEY, value);
-  await store.save();
+  await saveSettingWithRollback(UI_SCALE_KEY, value);
 }
 
 export async function loadReduceAnimations(): Promise<boolean> {
@@ -1073,8 +1090,7 @@ export async function loadReduceAnimations(): Promise<boolean> {
 }
 
 export async function saveReduceAnimations(value: boolean): Promise<void> {
-  await store.set(REDUCE_ANIMATIONS_KEY, value);
-  await store.save();
+  await saveSettingWithRollback(REDUCE_ANIMATIONS_KEY, value);
 }
 
 export async function loadShowTrayIcon(): Promise<boolean> {
@@ -1084,8 +1100,7 @@ export async function loadShowTrayIcon(): Promise<boolean> {
 }
 
 export async function saveShowTrayIcon(value: boolean): Promise<void> {
-  await store.set(SHOW_TRAY_ICON_KEY, value);
-  await store.save();
+  await saveSettingWithRollback(SHOW_TRAY_ICON_KEY, value);
 }
 
 export async function loadShowTrayInsight(): Promise<boolean> {
@@ -1095,8 +1110,7 @@ export async function loadShowTrayInsight(): Promise<boolean> {
 }
 
 export async function saveShowTrayInsight(value: boolean): Promise<void> {
-  await store.set(SHOW_TRAY_INSIGHT_KEY, value);
-  await store.save();
+  await saveSettingWithRollback(SHOW_TRAY_INSIGHT_KEY, value);
 }
 
 export async function loadShowTotalSpend(): Promise<boolean> {
@@ -1106,8 +1120,7 @@ export async function loadShowTotalSpend(): Promise<boolean> {
 }
 
 export async function saveShowTotalSpend(value: boolean): Promise<void> {
-  await store.set(SHOW_TOTAL_SPEND_KEY, value);
-  await store.save();
+  await saveSettingWithRollback(SHOW_TOTAL_SPEND_KEY, value);
 }
 
 export async function loadTotalSpendMetric(): Promise<string> {
@@ -1119,8 +1132,7 @@ export async function loadTotalSpendMetric(): Promise<string> {
 }
 
 export async function saveTotalSpendMetric(value: string): Promise<void> {
-  await store.set(TOTAL_SPEND_METRIC_KEY, value);
-  await store.save();
+  await saveSettingWithRollback(TOTAL_SPEND_METRIC_KEY, value);
 }
 
 export async function loadTokenSpeedView(): Promise<TokenSpeedView> {
@@ -1132,8 +1144,7 @@ export async function loadTokenSpeedView(): Promise<TokenSpeedView> {
 }
 
 export async function saveTokenSpeedView(view: TokenSpeedView): Promise<void> {
-  await store.set(TOKEN_SPEED_VIEW_KEY, view);
-  await store.save();
+  await saveSettingWithRollback(TOKEN_SPEED_VIEW_KEY, view);
 }
 
 export async function loadShowAccountIdentity(): Promise<boolean> {
@@ -1143,8 +1154,7 @@ export async function loadShowAccountIdentity(): Promise<boolean> {
 }
 
 export async function saveShowAccountIdentity(value: boolean): Promise<void> {
-  await store.set(SHOW_ACCOUNT_IDENTITY_KEY, value);
-  await store.save();
+  await saveSettingWithRollback(SHOW_ACCOUNT_IDENTITY_KEY, value);
 }
 
 /** When true, successful probes write normalized snapshots to local SQLite. */
@@ -1154,8 +1164,7 @@ export async function loadPersistUsageHistory(): Promise<boolean> {
 }
 
 export async function savePersistUsageHistory(value: boolean): Promise<void> {
-  await store.set(PERSIST_USAGE_HISTORY_KEY, value);
-  await store.save();
+  await saveSettingWithRollback(PERSIST_USAGE_HISTORY_KEY, value);
 }
 
 export async function loadUsageHistoryRetentionDays(): Promise<number> {
@@ -1167,8 +1176,7 @@ export async function loadUsageHistoryRetentionDays(): Promise<number> {
 }
 
 export async function saveUsageHistoryRetentionDays(value: number): Promise<void> {
-  await store.set(USAGE_HISTORY_RETENTION_DAYS_KEY, value);
-  await store.save();
+  await saveSettingWithRollback(USAGE_HISTORY_RETENTION_DAYS_KEY, value);
 }
 
 /** Keep onboarding complete across updates and recognize older saved preferences. */
@@ -1180,9 +1188,10 @@ export async function resolveOnboardingComplete(): Promise<boolean> {
 }
 
 export async function saveDualUiOnboardingComplete(appVersion: string): Promise<void> {
-  await store.set(ONBOARDING_COMPLETE_V1_KEY, true);
-  await store.set(DUAL_UI_ONBOARDING_VERSION_KEY, appVersion);
-  await store.save();
+  await saveSettings([
+    [ONBOARDING_COMPLETE_V1_KEY, true],
+    [DUAL_UI_ONBOARDING_VERSION_KEY, appVersion],
+  ]);
 }
 
 const UI_LAYOUTS: UILayout[] = ["classic", "modern"];
@@ -1203,8 +1212,7 @@ export async function loadUILayout(): Promise<UILayout> {
 }
 
 export async function saveUILayout(value: UILayout): Promise<void> {
-  await store.set(UI_LAYOUT_KEY, value);
-  await store.save();
+  await saveSettingWithRollback(UI_LAYOUT_KEY, value);
 }
 
 export async function loadModernLayout(): Promise<ModernLayoutState> {
@@ -1213,8 +1221,7 @@ export async function loadModernLayout(): Promise<ModernLayoutState> {
 }
 
 export async function saveModernLayout(value: ModernLayoutState): Promise<void> {
-  await store.set(MODERN_LAYOUT_KEY, value);
-  await store.save();
+  await saveSettingWithRollback(MODERN_LAYOUT_KEY, value);
 }
 
 export async function loadModernDensity(): Promise<ModernDensity> {
@@ -1228,13 +1235,11 @@ export async function loadModernAppearance(): Promise<ModernAppearance> {
 }
 
 export async function saveModernAppearance(value: ModernAppearance): Promise<void> {
-  await store.set(MODERN_APPEARANCE_KEY, value);
-  await store.save();
+  await saveSettingWithRollback(MODERN_APPEARANCE_KEY, value);
 }
 
 export async function saveModernDensity(value: ModernDensity): Promise<void> {
-  await store.set(MODERN_DENSITY_KEY, value);
-  await store.save();
+  await saveSettingWithRollback(MODERN_DENSITY_KEY, value);
 }
 
 /** Plugin ids we already notified about after an update (#838). */
@@ -1248,46 +1253,46 @@ export async function loadNotifiedNewProviders(): Promise<string[]> {
 
 export async function saveNotifiedNewProviders(ids: string[]): Promise<void> {
   const unique = [...new Set(ids.filter(Boolean))];
-  await store.set(NOTIFIED_NEW_PROVIDERS_KEY, unique);
-  await store.save();
+  await saveSettingWithRollback(NOTIFIED_NEW_PROVIDERS_KEY, unique);
 }
 
 /** Restore UI preferences to defaults. Does not wipe plugin enablement, credentials, or poll identity. */
 export async function resetAllUserPreferences(): Promise<void> {
-  await store.set(AUTO_UPDATE_SETTINGS_KEY, DEFAULT_AUTO_UPDATE_INTERVAL);
-  await store.set(THEME_MODE_KEY, DEFAULT_THEME_MODE);
-  await store.set(DISPLAY_MODE_KEY, DEFAULT_DISPLAY_MODE);
-  await store.set(RESET_TIMER_DISPLAY_MODE_KEY, DEFAULT_RESET_TIMER_DISPLAY_MODE);
-  await store.set(TIME_FORMAT_MODE_KEY, DEFAULT_TIME_FORMAT_MODE);
-  await store.set(APP_LOCALE_KEY, DEFAULT_APP_LOCALE);
-  await store.set(DISPLAY_CURRENCY_KEY, DEFAULT_DISPLAY_CURRENCY);
-  await store.set(MENUBAR_ICON_STYLE_KEY, DEFAULT_MENUBAR_ICON_STYLE);
-  await store.set(PREFER_MENUBAR_WEEKLY_LIMIT_KEY, DEFAULT_PREFER_MENUBAR_WEEKLY_LIMIT);
-  await store.set(GLOBAL_SHORTCUT_KEY, DEFAULT_GLOBAL_SHORTCUT);
-  await store.set(START_ON_LOGIN_KEY, DEFAULT_START_ON_LOGIN);
-  await store.set(START_HIDDEN_KEY, DEFAULT_START_HIDDEN);
-  await store.set(USAGE_ALERT_ENABLED_KEY, DEFAULT_USAGE_ALERT_ENABLED);
-  await store.set(USAGE_ALERT_THRESHOLD_KEY, DEFAULT_USAGE_ALERT_THRESHOLD);
-  await store.set(USAGE_ALERT_CUSTOM_THRESHOLD_KEY, DEFAULT_USAGE_ALERT_CUSTOM_THRESHOLD);
-  await store.set(USAGE_ALERT_SOUND_KEY, DEFAULT_USAGE_ALERT_SOUND);
-  await store.set(USAGE_PACE_ALERT_ENABLED_KEY, DEFAULT_USAGE_PACE_ALERT_ENABLED);
-  await store.set(USAGE_SPIKE_ALERT_ENABLED_KEY, DEFAULT_USAGE_SPIKE_ALERT_ENABLED);
-  await store.set(USAGE_SPIKE_ALERT_THRESHOLD_PCT_KEY, DEFAULT_USAGE_SPIKE_ALERT_THRESHOLD_PCT);
-  await store.set(UI_SCALE_KEY, DEFAULT_UI_SCALE);
-  await store.set(REDUCE_ANIMATIONS_KEY, DEFAULT_REDUCE_ANIMATIONS);
-  await store.set(SHOW_TRAY_ICON_KEY, DEFAULT_SHOW_TRAY_ICON);
-  await store.set(SHOW_TRAY_INSIGHT_KEY, DEFAULT_SHOW_TRAY_INSIGHT);
-  await store.set(SHOW_TOTAL_SPEND_KEY, DEFAULT_SHOW_TOTAL_SPEND);
-  await store.set(TOTAL_SPEND_METRIC_KEY, DEFAULT_TOTAL_SPEND_METRIC);
-  await store.set(TOKEN_SPEED_VIEW_KEY, DEFAULT_TOKEN_SPEED_VIEW);
-  await store.set(SHOW_ACCOUNT_IDENTITY_KEY, DEFAULT_SHOW_ACCOUNT_IDENTITY);
-  await store.set(UI_LAYOUT_KEY, DEFAULT_UI_LAYOUT);
-  await store.set(MODERN_DENSITY_KEY, DEFAULT_MODERN_DENSITY);
-  await store.set(MODERN_APPEARANCE_KEY, DEFAULT_MODERN_APPEARANCE);
-  await store.set(MODERN_LAYOUT_KEY, EMPTY_MODERN_LAYOUT);
-  await store.set(PERSIST_USAGE_HISTORY_KEY, false);
-  await store.set(HIDE_FROM_SCREEN_SHARE_KEY, false);
-  await store.set(ALWAYS_UPDATE_KEY, false);
-  await store.set(USAGE_HISTORY_RETENTION_DAYS_KEY, DEFAULT_USAGE_HISTORY_RETENTION_DAYS);
-  await store.save();
+  await saveSettings([
+    [AUTO_UPDATE_SETTINGS_KEY, DEFAULT_AUTO_UPDATE_INTERVAL],
+    [THEME_MODE_KEY, DEFAULT_THEME_MODE],
+    [DISPLAY_MODE_KEY, DEFAULT_DISPLAY_MODE],
+    [RESET_TIMER_DISPLAY_MODE_KEY, DEFAULT_RESET_TIMER_DISPLAY_MODE],
+    [TIME_FORMAT_MODE_KEY, DEFAULT_TIME_FORMAT_MODE],
+    [APP_LOCALE_KEY, DEFAULT_APP_LOCALE],
+    [DISPLAY_CURRENCY_KEY, DEFAULT_DISPLAY_CURRENCY],
+    [MENUBAR_ICON_STYLE_KEY, DEFAULT_MENUBAR_ICON_STYLE],
+    [PREFER_MENUBAR_WEEKLY_LIMIT_KEY, DEFAULT_PREFER_MENUBAR_WEEKLY_LIMIT],
+    [GLOBAL_SHORTCUT_KEY, DEFAULT_GLOBAL_SHORTCUT],
+    [START_ON_LOGIN_KEY, DEFAULT_START_ON_LOGIN],
+    [START_HIDDEN_KEY, DEFAULT_START_HIDDEN],
+    [USAGE_ALERT_ENABLED_KEY, DEFAULT_USAGE_ALERT_ENABLED],
+    [USAGE_ALERT_THRESHOLD_KEY, DEFAULT_USAGE_ALERT_THRESHOLD],
+    [USAGE_ALERT_CUSTOM_THRESHOLD_KEY, DEFAULT_USAGE_ALERT_CUSTOM_THRESHOLD],
+    [USAGE_ALERT_SOUND_KEY, DEFAULT_USAGE_ALERT_SOUND],
+    [USAGE_PACE_ALERT_ENABLED_KEY, DEFAULT_USAGE_PACE_ALERT_ENABLED],
+    [USAGE_SPIKE_ALERT_ENABLED_KEY, DEFAULT_USAGE_SPIKE_ALERT_ENABLED],
+    [USAGE_SPIKE_ALERT_THRESHOLD_PCT_KEY, DEFAULT_USAGE_SPIKE_ALERT_THRESHOLD_PCT],
+    [UI_SCALE_KEY, DEFAULT_UI_SCALE],
+    [REDUCE_ANIMATIONS_KEY, DEFAULT_REDUCE_ANIMATIONS],
+    [SHOW_TRAY_ICON_KEY, DEFAULT_SHOW_TRAY_ICON],
+    [SHOW_TRAY_INSIGHT_KEY, DEFAULT_SHOW_TRAY_INSIGHT],
+    [SHOW_TOTAL_SPEND_KEY, DEFAULT_SHOW_TOTAL_SPEND],
+    [TOTAL_SPEND_METRIC_KEY, DEFAULT_TOTAL_SPEND_METRIC],
+    [TOKEN_SPEED_VIEW_KEY, DEFAULT_TOKEN_SPEED_VIEW],
+    [SHOW_ACCOUNT_IDENTITY_KEY, DEFAULT_SHOW_ACCOUNT_IDENTITY],
+    [UI_LAYOUT_KEY, DEFAULT_UI_LAYOUT],
+    [MODERN_DENSITY_KEY, DEFAULT_MODERN_DENSITY],
+    [MODERN_APPEARANCE_KEY, DEFAULT_MODERN_APPEARANCE],
+    [MODERN_LAYOUT_KEY, EMPTY_MODERN_LAYOUT],
+    [PERSIST_USAGE_HISTORY_KEY, false],
+    [HIDE_FROM_SCREEN_SHARE_KEY, false],
+    [ALWAYS_UPDATE_KEY, false],
+    [USAGE_HISTORY_RETENTION_DAYS_KEY, DEFAULT_USAGE_HISTORY_RETENTION_DAYS],
+  ]);
 }

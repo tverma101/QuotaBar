@@ -25,6 +25,7 @@ mod support_bundle;
 mod usage_alert_sound;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod popover_platform;
+mod settings_persistence;
 mod tray;
 #[cfg(target_os = "linux")]
 mod tray_linux;
@@ -1226,6 +1227,17 @@ fn list_usage_history(
 }
 
 #[tauri::command]
+async fn list_retained_usage_history(
+    state: tauri::State<'_, Mutex<AppState>>,
+) -> Result<Vec<quotabar_core::usage_history::UsageHistoryRow>, String> {
+    let dir = state.lock().map_err(|e| e.to_string())?.app_data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || quotabar_core::usage_history::list_all(&dir))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn get_usage_insights(
     state: tauri::State<'_, Mutex<AppState>>,
     limit: Option<u32>,
@@ -1385,35 +1397,41 @@ fn update_global_shortcut(
         return Ok(());
     }
 
-    let previous_shortcut = managed_shortcut.clone();
-    if let Some(existing) = previous_shortcut.as_deref() {
-        match global_shortcut.unregister(existing) {
-            Ok(()) => {
-                // Keep in-memory state aligned with actual registration state.
-                *managed_shortcut = None;
-            }
-            Err(e) => {
-                log::warn!(
-                    "Failed to unregister existing shortcut '{}': {}",
-                    existing,
-                    e
-                );
+    let previous = managed_shortcut.as_deref();
+    let next = normalized_shortcut.as_deref();
+    if let (Some(previous), Some(next)) = (previous, next) {
+        // Different spellings/order can resolve to the same native accelerator.
+        if let (Ok(previous), Ok(next)) = (
+            previous.parse::<tauri_plugin_global_shortcut::Shortcut>(),
+            next.parse::<tauri_plugin_global_shortcut::Shortcut>(),
+        ) {
+            if previous == next {
+                return Ok(());
             }
         }
     }
 
-    if let Some(shortcut) = normalized_shortcut {
-        log::info!("Registering global shortcut: {}", shortcut);
+    // Register the replacement before removing the working shortcut. If registration is
+    // rejected (for example, another app owns this accelerator), the old one is untouched.
+    if let Some(shortcut) = next {
         global_shortcut
-            .on_shortcut(shortcut.as_str(), |app, _shortcut, event| {
+            .on_shortcut(shortcut, |app, _shortcut, event| {
                 handle_global_shortcut(app, event);
             })
-            .map_err(|e| format!("Failed to register shortcut '{}': {}", shortcut, e))?;
-        *managed_shortcut = Some(shortcut);
-    } else {
-        log::info!("Global shortcut disabled");
-        *managed_shortcut = None;
+            .map_err(|error| format!("Failed to register shortcut '{}': {}", shortcut, error))?;
     }
+
+    if let Some(existing) = previous {
+        if let Err(error) = global_shortcut.unregister(existing) {
+            if let Some(shortcut) = next {
+                if let Err(rollback_error) = global_shortcut.unregister(shortcut) {
+                    log::error!("Failed to roll back replacement shortcut: {}", rollback_error);
+                }
+            }
+            return Err(format!("Failed to unregister previous shortcut: {}", error));
+        }
+    }
+    *managed_shortcut = normalized_shortcut;
 
     Ok(())
 }
@@ -1542,7 +1560,9 @@ pub fn run() {
             set_log_level,
             reveal_log_in_folder,
             get_support_bundle_json,
+            settings_persistence::save_settings_changes,
             list_usage_history,
+            list_retained_usage_history,
             get_usage_insights,
             list_usage_daily,
             list_retained_usage_daily,
@@ -1560,6 +1580,17 @@ pub fn run() {
             notification_windows::post_usage_notification
         ])
         .setup(|app| {
+            use tauri_plugin_store::StoreExt;
+            // This store is shared with native tray/settings commands. Only flush
+            // explicitly inside the settings transaction, never by debounce.
+            if let Err(error) = app
+                .store_builder(settings_persistence::PATH)
+                .disable_auto_save()
+                .build()
+            {
+                log::warn!("Could not initialize settings store: {error}");
+            }
+
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 

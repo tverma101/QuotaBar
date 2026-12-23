@@ -1,3 +1,4 @@
+import { runPluginSettingsOperation } from "@/lib/plugin-settings-operation"
 import { useCallback } from "react"
 import type { PluginMeta } from "@/lib/plugin-types"
 import { getEffectiveTrayLines } from "@/lib/tray-line-selection"
@@ -27,7 +28,7 @@ type UseSettingsPluginActionsArgs = {
 }
 
 export function useSettingsPluginActions({
-  pluginSettings,
+  pluginSettings: renderedSettings,
   pluginsMeta,
   setPluginSettings,
   setLoadingForPlugins,
@@ -35,20 +36,24 @@ export function useSettingsPluginActions({
   startBatch,
   scheduleTrayIconUpdate,
 }: UseSettingsPluginActionsArgs) {
-  const handleReorder = useCallback((orderedIds: string[]) => {
-    if (!pluginSettings) return
+  const handleReorder = useCallback((orderedIds: string[]) => runPluginSettingsOperation(async () => {
+    const pluginSettings = useAppPluginStore.getState().pluginSettings ?? renderedSettings
+      if (!pluginSettings) return
     // orderedIds may be a subset (e.g. nav-only, excluding disabled plugins).
     // Re-insert any missing IDs from the previous order at their original
     // relative positions so disabled plugins are not dropped.
-    const orderedSet = new Set(orderedIds)
-    const missing = (pluginSettings.order ?? []).filter((id) => !orderedSet.has(id))
-    const merged = [...orderedIds]
+    const savedOrder = pluginSettings.order
+    const known = new Set(savedOrder)
+    const currentOrderedIds = savedOrder ? orderedIds.filter((id) => known.has(id)) : orderedIds
+    const orderedSet = new Set(currentOrderedIds)
+    const missing = (savedOrder ?? []).filter((id) => !orderedSet.has(id))
+    const merged = [...currentOrderedIds]
     for (const id of missing) {
-      const prevIdx = (pluginSettings.order ?? []).indexOf(id)
+      const prevIdx = (savedOrder ?? []).indexOf(id)
       // Insert after the last merged entry whose original index < prevIdx
       let insertAt = 0 // default: prepend if id originally preceded all visible entries
       for (let i = merged.length - 1; i >= 0; i--) {
-        const mergedPrevIdx = (pluginSettings.order ?? []).indexOf(merged[i])
+        const mergedPrevIdx = (savedOrder ?? []).indexOf(merged[i])
         if (mergedPrevIdx < prevIdx) {
           insertAt = i + 1
           break
@@ -62,13 +67,14 @@ export function useSettingsPluginActions({
     }
     setPluginSettings(nextSettings)
     scheduleTrayIconUpdate("settings", TRAY_SETTINGS_DEBOUNCE_MS)
-    void savePluginSettings(nextSettings).catch((error) => {
+    await savePluginSettings(nextSettings).catch((error) => {
       console.error("Failed to save plugin order:", error)
     })
-  }, [pluginSettings, scheduleTrayIconUpdate, setPluginSettings])
+  }), [renderedSettings, scheduleTrayIconUpdate, setPluginSettings])
 
-  const handleToggle = useCallback((id: string) => {
-    if (!pluginSettings) return
+  const handleToggle = useCallback((id: string) => runPluginSettingsOperation(async () => {
+    const pluginSettings = useAppPluginStore.getState().pluginSettings ?? renderedSettings
+      if (!pluginSettings?.order.includes(id)) return
     const wasDisabled = pluginSettings.disabled.includes(id)
     const disabled = new Set(pluginSettings.disabled)
 
@@ -89,11 +95,11 @@ export function useSettingsPluginActions({
     }
     setPluginSettings(nextSettings)
     scheduleTrayIconUpdate("settings", TRAY_SETTINGS_DEBOUNCE_MS)
-    void savePluginSettings(nextSettings).catch((error) => {
+    await savePluginSettings(nextSettings).catch((error) => {
       console.error("Failed to save plugin toggle:", error)
     })
-  }, [
-    pluginSettings,
+  }), [
+    renderedSettings,
     scheduleTrayIconUpdate,
     setErrorForPlugins,
     setLoadingForPlugins,
@@ -101,8 +107,9 @@ export function useSettingsPluginActions({
     startBatch,
   ])
 
-  const handleTrayLineToggle = useCallback((id: string, lineLabel: string, checked: boolean) => {
-    if (!pluginSettings) return
+  const handleTrayLineToggle = useCallback((id: string, lineLabel: string, checked: boolean) => runPluginSettingsOperation(async () => {
+    const pluginSettings = useAppPluginStore.getState().pluginSettings ?? renderedSettings
+      if (!pluginSettings?.order.includes(id)) return
     const prevTrayLines = pluginSettings.trayLines || {}
     const primaryCandidates =
       getProviderInstanceMeta(id, pluginSettings, pluginsMeta)?.primaryCandidates ?? []
@@ -137,19 +144,20 @@ export function useSettingsPluginActions({
 
     setPluginSettings(nextSettings)
     scheduleTrayIconUpdate("settings", TRAY_SETTINGS_DEBOUNCE_MS)
-    void savePluginSettings(nextSettings).catch((error) => {
+    await savePluginSettings(nextSettings).catch((error) => {
       console.error("Failed to save tray line toggle:", error)
     })
-  }, [
-    pluginSettings,
+  }), [
+    renderedSettings,
     pluginsMeta,
     scheduleTrayIconUpdate,
     setPluginSettings,
   ])
 
   const handleSetTrayReadout = useCallback(
-    (pluginId: string, lineLabel: string) => {
-      if (!pluginSettings) return
+    (pluginId: string, lineLabel: string) => runPluginSettingsOperation(async () => {
+      const pluginSettings = useAppPluginStore.getState().pluginSettings ?? renderedSettings
+      if (!pluginSettings?.order.includes(pluginId)) return
       const primaryCandidates =
         getProviderInstanceMeta(pluginId, pluginSettings, pluginsMeta)?.primaryCandidates ?? []
       const unsetFallback = getEffectiveTrayLines(pluginId, pluginSettings, primaryCandidates)
@@ -175,14 +183,15 @@ export function useSettingsPluginActions({
         }
         setPluginSettings(nextSettings)
         scheduleTrayIconUpdate("settings", TRAY_SETTINGS_DEBOUNCE_MS)
-        void savePluginSettings(nextSettings).catch((error) => {
+        useModernLayoutStore.getState().applyTrayReadout(pluginId, lineLabel)
+        await savePluginSettings(nextSettings).catch((error) => {
           console.error("Failed to save tray readout:", error)
         })
+        return
       }
-
       useModernLayoutStore.getState().applyTrayReadout(pluginId, lineLabel)
-    },
-    [pluginSettings, pluginsMeta, scheduleTrayIconUpdate, setPluginSettings],
+    }),
+    [renderedSettings, pluginsMeta, scheduleTrayIconUpdate, setPluginSettings],
   )
 
   const persistPluginSettings = useCallback(
@@ -197,10 +206,11 @@ export function useSettingsPluginActions({
   )
 
   const handleDashboardMetricToggle = useCallback(
-    (metricIdValue: string, checked: boolean, allLabels: string[]) => {
+    (metricIdValue: string, checked: boolean, allLabels: string[]) => runPluginSettingsOperation(async () => {
+      const pluginSettings = useAppPluginStore.getState().pluginSettings ?? renderedSettings
       if (!pluginSettings) return
       const parsed = parseMetricId(metricIdValue)
-      if (!parsed) return
+      if (!parsed || !pluginSettings.order.includes(parsed.pluginId)) return
       const nextSettings = applyDashboardMetricToggle(
         pluginSettings,
         parsed.pluginId,
@@ -208,41 +218,70 @@ export function useSettingsPluginActions({
         checked,
         allLabels,
       )
-      persistPluginSettings(nextSettings)
-    },
-    [persistPluginSettings, pluginSettings],
+      return persistPluginSettings(nextSettings).catch(() => {})
+    }),
+    [persistPluginSettings, renderedSettings],
   )
 
   const handleProviderDashboardMetrics = useCallback(
-    (pluginId: string, allLabels: string[], enabled: boolean) => {
-      if (!pluginSettings) return
+    (pluginId: string, allLabels: string[], enabled: boolean) => runPluginSettingsOperation(async () => {
+      const pluginSettings = useAppPluginStore.getState().pluginSettings ?? renderedSettings
+      if (!pluginSettings?.order.includes(pluginId)) return
       const nextSettings = applyProviderDashboardMetrics(
         pluginSettings,
         pluginId,
         allLabels,
         enabled,
       )
-      persistPluginSettings(nextSettings)
-    },
-    [persistPluginSettings, pluginSettings],
+      return persistPluginSettings(nextSettings).catch(() => {})
+    }),
+    [persistPluginSettings, renderedSettings],
   )
 
   const applyPluginCustomization = useCallback((changes: PluginCustomization) => {
-    const current = useAppPluginStore.getState().pluginSettings
-    if (!current) return
-    const next = { ...current, ...changes }
-    const saved = persistPluginSettings(next)
-    if (changes.disabled === undefined) return saved
-    const disabled = new Set(next.disabled)
-    const order = new Set(next.order)
-    const newlyEnabled = current.disabled.filter((id) => order.has(id) && !disabled.has(id))
-    if (newlyEnabled.length === 0) return saved
-    setLoadingForPlugins(newlyEnabled)
-    void startBatch(newlyEnabled).catch((error) => {
-      console.error("Failed to start probes for enabled providers:", error)
-      setErrorForPlugins(newlyEnabled, "Failed to start probe")
+    const before = useAppPluginStore.getState().pluginSettings
+    return runPluginSettingsOperation(async () => {
+      const current = useAppPluginStore.getState().pluginSettings
+      if (!current || !before) return
+      const known = new Set(current.order)
+      const next = { ...current }
+      if (changes.order) {
+        next.order = [...new Set([...changes.order.filter((id) => known.has(id)), ...current.order])]
+      }
+      if (changes.disabled) {
+        const desired = new Set(changes.disabled)
+        const disabled = new Set(current.disabled)
+        const previous = new Set(before.disabled)
+        for (const id of new Set([...desired, ...previous])) {
+          if (!known.has(id) || desired.has(id) === previous.has(id)) continue
+          if (desired.has(id)) disabled.add(id)
+          else disabled.delete(id)
+        }
+        next.disabled = [...disabled]
+      }
+      if (changes.trayLines) {
+        next.trayLines = { ...current.trayLines }
+        for (const id of new Set([...Object.keys(changes.trayLines), ...Object.keys(before.trayLines ?? {})])) {
+          const desired = changes.trayLines[id]
+          const previous = before.trayLines?.[id]
+          if (!known.has(id) || JSON.stringify(desired) === JSON.stringify(previous)) continue
+          if (desired) next.trayLines[id] = desired
+          else delete next.trayLines[id]
+        }
+      }
+      const saved = persistPluginSettings(next)
+      if (changes.disabled === undefined) return saved
+      const disabled = new Set(next.disabled)
+      const order = new Set(next.order)
+      const newlyEnabled = current.disabled.filter((id) => order.has(id) && !disabled.has(id))
+      if (newlyEnabled.length === 0) return saved
+      setLoadingForPlugins(newlyEnabled)
+      void startBatch(newlyEnabled).catch((error) => {
+        console.error("Failed to start probes for enabled providers:", error)
+        setErrorForPlugins(newlyEnabled, "Failed to start probe")
+      })
+      return saved
     })
-    return saved
   }, [persistPluginSettings, setErrorForPlugins, setLoadingForPlugins, startBatch])
 
   return {

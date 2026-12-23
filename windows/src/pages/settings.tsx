@@ -1,3 +1,5 @@
+import { useRef } from "react";
+import { AlertDialog } from "@base-ui/react/alert-dialog";
 import {
   DndContext,
   closestCenter,
@@ -547,12 +549,16 @@ function ProviderAccountForm({
   onCancel,
   onSubmit,
   devMockCredentialHint = false,
+  busy = false,
+  error,
 }: {
   form: AccountFormState;
   onChange: (form: AccountFormState) => void;
   onCancel: () => void;
   onSubmit: () => void;
   devMockCredentialHint?: boolean;
+  busy?: boolean;
+  error?: string | null;
 }) {
   const isRename = form.mode === "rename";
   const title =
@@ -667,12 +673,13 @@ function ProviderAccountForm({
         ) : null}
       </>
       )}
+      {error ? <p role="alert" className="text-xs text-destructive">{error}</p> : null}
       <div className="flex justify-end gap-2">
-        <Button type="button" variant="outline" size="sm" onClick={onCancel}>
+        <Button type="button" variant="outline" size="sm" onClick={onCancel} disabled={busy}>
           Cancel
         </Button>
-        <Button type="submit" size="sm">
-          Save
+        <Button type="submit" size="sm" disabled={busy}>
+          {busy ? "Saving…" : "Save"}
         </Button>
       </div>
     </form>
@@ -867,7 +874,13 @@ function LocalApiSection() {
   );
 }
 
-function UsageHistorySection() {
+function UsageHistorySection({
+  accountNames,
+  showAccountIdentity,
+}: {
+  accountNames: ReadonlyMap<string, string>;
+  showAccountIdentity: boolean;
+}) {
   const [persist, setPersist] = useState(false);
   const [retentionDays, setRetentionDays] = useState(DEFAULT_USAGE_HISTORY_RETENTION_DAYS);
   const [hydrated, setHydrated] = useState(false);
@@ -886,8 +899,8 @@ function UsageHistorySection() {
         invoke<UsageHistoryRow[]>("list_usage_history", { limit: 500 }),
         invoke<UsageDailyRow[]>("list_usage_daily", { days: 60 }),
       ]);
-      setRows(data);
-      setDailyRows(daily);
+      setRows(data ?? []);
+      setDailyRows(daily ?? []);
     } catch (e) {
       console.error("list_usage_history:", e);
       setMsg(e instanceof Error ? e.message : String(e));
@@ -923,20 +936,16 @@ function UsageHistorySection() {
   }, [chartInstanceFilter, instanceIdsForChart]);
 
   useEffect(() => {
-    if (!hydrated || !persist) return;
+    if (!hydrated) return;
     void reload();
-  }, [hydrated, persist, reload]);
+  }, [hydrated, reload]);
 
   const onPersistChange = async (checked: boolean) => {
     const prev = persist;
     setPersist(checked);
     try {
       await savePersistUsageHistory(checked);
-      if (checked) await reload();
-      else {
-        setRows([]);
-        setDailyRows([]);
-      }
+      await reload();
     } catch (e) {
       console.error(e);
       setPersist(prev);
@@ -1008,8 +1017,11 @@ function UsageHistorySection() {
       ) : null}
       {msg ? <p className="text-xs text-destructive mb-2">{msg}</p> : null}
       {exportMsg ? <p className="text-xs text-foreground/80 mb-2">{exportMsg}</p> : null}
-      {persist && isTauri() ? (
+      {hydrated && isTauri() ? (
         <div className="space-y-2">
+          {!persist ? (
+            <p className="text-xs text-muted-foreground">Collection is off. You can still export or clear previously saved history.</p>
+          ) : null}
           <div className="flex flex-wrap items-center gap-2">
             <Button type="button" variant="outline" size="sm" onClick={() => void reload()}>
               Refresh list
@@ -1018,21 +1030,29 @@ function UsageHistorySection() {
               type="button"
               variant="outline"
               size="sm"
-              disabled={exporting || (rows.length === 0 && dailyRows.length === 0)}
+              disabled={exporting}
               onClick={async () => {
                 setExportMsg(null);
                 setMsg(null);
                 setExporting(true);
                 try {
+                  const [retainedRows, retainedDailyRows] = await Promise.all([
+                    invoke<UsageHistoryRow[]>("list_retained_usage_history"),
+                    invoke<UsageDailyRow[]>("list_retained_usage_daily"),
+                  ]);
+                  if (retainedRows.length === 0 && retainedDailyRows.length === 0) {
+                    setExportMsg("There is no saved history to export.");
+                    return;
+                  }
                   const result = await exportUsageHistoryToFolder(
-                    rows.map((r) => ({
+                    retainedRows.map((r) => ({
                       capturedAtMs: r.capturedAtMs,
                       instanceId: r.instanceId,
                       displayName: r.displayName,
                       primaryPercent: r.primaryPercent,
                       plan: r.plan,
                     })),
-                    dailyRows,
+                    retainedDailyRows,
                   );
                   if (result) {
                     setExportMsg(
@@ -1082,9 +1102,12 @@ function UsageHistorySection() {
                   onChange={(e) => setChartInstanceFilter(e.target.value)}
                 >
                   <option value="all">All accounts</option>
-                  {instanceIdsForChart.map((id) => (
+                  {instanceIdsForChart.map((id, index) => (
                     <option key={id} value={id}>
-                      {id}
+                      {showAccountIdentity
+                        ? accountNames.get(id) ?? rows.find((row) => row.instanceId === id)?.displayName
+                          ?? dailyRows.find((row) => row.instanceId === id)?.displayName ?? "Deleted account"
+                        : `Account ${index + 1}`}
                     </option>
                   ))}
                 </select>
@@ -1180,10 +1203,10 @@ interface SettingsPageProps {
   onReorder: (orderedIds: string[]) => void;
   onToggle: (id: string) => void;
   onTrayLineToggle: (id: string, lineLabel: string, checked: boolean) => void;
-  onAddProviderAccount: (baseProviderId: string, input: ProviderAccountCredentialInput) => void;
+  onAddProviderAccount: (baseProviderId: string, input: ProviderAccountCredentialInput) => void | Promise<void>;
   onUpdateProviderAccountCredentials: (id: string, input: ProviderAccountCredentialInput) => void;
   onRenameProviderAccount: (id: string, label: string) => void;
-  onRemoveProviderAccount: (id: string) => void;
+  onRemoveProviderAccount: (id: string) => void | Promise<void>;
   autoUpdateInterval: AutoUpdateIntervalMinutes;
   onAutoUpdateIntervalChange: (value: AutoUpdateIntervalMinutes) => void;
   themeMode: ThemeMode;
@@ -1208,7 +1231,7 @@ interface SettingsPageProps {
   onPreferMenubarWeeklyLimitChange: (value: boolean) => void;
   traySettingsPreview: TraySettingsPreview;
   globalShortcut: GlobalShortcut;
-  onGlobalShortcutChange: (value: GlobalShortcut) => void;
+  onGlobalShortcutChange: (value: GlobalShortcut) => void | Promise<void>;
   startHidden: boolean;
   onStartHiddenChange: (value: boolean) => void;
   startOnLogin: boolean;
@@ -1323,6 +1346,13 @@ export function SettingsPage({
     return tabs.includes(modernTab);
   };
   const [accountForm, setAccountForm] = useState<AccountFormState | null>(null);
+  const [accountSaving, setAccountSaving] = useState(false);
+  const accountSavingRef = useRef(false);
+  const [accountError, setAccountError] = useState<string | null>(null);
+  const [accountToRemove, setAccountToRemove] = useState<{ id: string; name: string } | null>(null);
+  const [removingAccount, setRemovingAccount] = useState(false);
+  const removingAccountRef = useRef(false);
+  const [removeAccountError, setRemoveAccountError] = useState<string | null>(null);
   const [devMockSaveNotice, setDevMockSaveNotice] = useState<string | null>(null);
   const [supportBundleMessage, setSupportBundleMessage] = useState<string | null>(null);
   const [logLevel, setLogLevel] = useState<LogLevel>(DEFAULT_LOG_LEVEL);
@@ -1414,6 +1444,8 @@ export function SettingsPage({
   };
 
   const openAddAccountForm = (baseProviderId: string, openedFromPluginId: string) => {
+    if (accountSavingRef.current) return;
+    setAccountError(null);
     setDevMockSaveNotice(null);
     const basePlugin = plugins.find((plugin) => plugin.id === baseProviderId);
     const providerName = basePlugin?.name ?? baseProviderId;
@@ -1431,6 +1463,8 @@ export function SettingsPage({
   };
 
   const openCredentialForm = (id: string) => {
+    if (accountSavingRef.current) return;
+    setAccountError(null);
     setDevMockSaveNotice(null);
     const plugin = plugins.find((item) => item.id === id);
     if (!plugin) return;
@@ -1454,6 +1488,8 @@ export function SettingsPage({
   };
 
   const openRenameForm = (id: string) => {
+    if (accountSavingRef.current) return;
+    setAccountError(null);
     const plugin = plugins.find((item) => item.id === id);
     if (!plugin) return;
     setAccountForm({
@@ -1465,8 +1501,9 @@ export function SettingsPage({
     });
   };
 
-  const submitAccountForm = () => {
-    if (!accountForm) return;
+  const submitAccountForm = async () => {
+    if (!accountForm || accountSavingRef.current) return;
+    setAccountError(null);
     const label = accountForm.label.trim();
     if (accountForm.mode === "rename") {
       const isBase = accountForm.id === accountForm.baseProviderId;
@@ -1494,15 +1531,42 @@ export function SettingsPage({
       setDevMockSaveNotice("Saved mock credential placeholders (dev server only).");
     }
     if (accountForm.mode === "add") {
-      onAddProviderAccount(accountForm.baseProviderId, input);
+      accountSavingRef.current = true;
+      setAccountSaving(true);
+      try {
+        await onAddProviderAccount(accountForm.baseProviderId, input);
+      } catch {
+        setAccountError("The account couldn’t be saved. Your entries are still here; try again.");
+        return;
+      } finally {
+        accountSavingRef.current = false;
+        setAccountSaving(false);
+      }
     } else {
       onUpdateProviderAccountCredentials(accountForm.id, input);
     }
     setAccountForm(null);
   };
 
-  function addRegisteredCodexAccount({ instanceId, label }: RegisteredCodexAccount) {
-    onAddProviderAccount("codex", {
+  async function confirmAccountRemoval() {
+    if (!accountToRemove || removingAccountRef.current) return;
+    removingAccountRef.current = true;
+    setRemovingAccount(true);
+    setRemoveAccountError(null);
+    try {
+      await onRemoveProviderAccount(accountToRemove.id);
+      setAccountToRemove(null);
+    } catch (error) {
+      setRemoveAccountError(error instanceof Error
+        ? error.message : "The account couldn’t be removed. Try again.");
+    } finally {
+      removingAccountRef.current = false;
+      setRemovingAccount(false);
+    }
+  }
+
+  async function addRegisteredCodexAccount({ instanceId, label }: RegisteredCodexAccount) {
+    await onAddProviderAccount("codex", {
       label,
       registeredInstanceId: instanceId,
       accessToken: "",
@@ -1951,7 +2015,11 @@ export function SettingsPage({
       <ScreenShareSection />
       <DisplayOptionsSection />
       <LocalApiSection />
-      <UsageHistorySection key={usageHistorySectionKey} />
+      <UsageHistorySection
+        key={usageHistorySectionKey}
+        accountNames={new Map(plugins.map((plugin) => [plugin.id, plugin.name]))}
+        showAccountIdentity={showAccountIdentity}
+      />
       <section>
         <h3 className="text-lg font-semibold mb-0">Troubleshooting</h3>
         <p className="text-sm text-muted-foreground mb-2">
@@ -2287,7 +2355,10 @@ export function SettingsPage({
                   onAddAccount={openAddAccountForm}
                   onUpdateCredentials={openCredentialForm}
                   onRenameAccount={openRenameForm}
-                  onRemoveAccount={onRemoveProviderAccount}
+                  onRemoveAccount={(id) => {
+                    setRemoveAccountError(null);
+                    setAccountToRemove({ id, name: plugin.name });
+                  }}
                   cursorRequestsLineAvailable={cursorRequestsLineAvailable}
                   hideTrayLines={isModern}
                   accountFormSlot={
@@ -2296,20 +2367,23 @@ export function SettingsPage({
                         {isTauri() && accountForm.mode === "add" && accountForm.baseProviderId === "codex" ? (
                           <CodexEnrollment
                             label={accountForm.label}
-                            onRegistered={(account) => {
-                              addRegisteredCodexAccount(account);
+                            onRegistered={async (account) => {
+                              await addRegisteredCodexAccount(account);
                               setAccountForm(null);
                             }}
                           />
                         ) : null}
                         <ProviderAccountForm
                           form={accountForm}
-                          onChange={setAccountForm}
+                          onChange={(next) => { if (!accountSavingRef.current) setAccountForm(next); }}
                           onCancel={() => {
                             setDevMockSaveNotice(null);
+                            setAccountError(null);
                             setAccountForm(null);
                           }}
-                          onSubmit={submitAccountForm}
+                          onSubmit={() => void submitAccountForm()}
+                          busy={accountSaving}
+                          error={accountError}
                           devMockCredentialHint={
                             shouldApplyProviderAccountDevMock() &&
                             (accountForm.mode === "add" || accountForm.mode === "credentials")
@@ -2325,6 +2399,29 @@ export function SettingsPage({
         </div>
       </section>
       ) : null}
+      <AlertDialog.Root open={accountToRemove !== null} onOpenChange={(open) => {
+        if (!open && !removingAccountRef.current) setAccountToRemove(null);
+      }}>
+        <AlertDialog.Portal>
+          <AlertDialog.Backdrop className="fixed inset-0 z-[100] bg-black/50" />
+          <AlertDialog.Popup className="fixed left-1/2 top-1/2 z-[100] w-[calc(100%-2rem)] max-w-xs -translate-x-1/2 -translate-y-1/2 space-y-3 rounded-lg border bg-card p-4 shadow-lg">
+            <AlertDialog.Title className="text-sm font-semibold">Remove {accountToRemove?.name}?</AlertDialog.Title>
+            <AlertDialog.Description className="text-xs text-muted-foreground">
+              This removes the account and its saved credentials from QuotaBar.
+            </AlertDialog.Description>
+            {removeAccountError ? <p role="alert" className="text-xs text-destructive">{removeAccountError}</p> : null}
+            <div className="flex justify-end gap-2">
+              <AlertDialog.Close render={<Button type="button" variant="outline" size="sm" disabled={removingAccount} />}>
+                Cancel
+              </AlertDialog.Close>
+              <Button type="button" variant="destructive" size="sm" disabled={removingAccount}
+                onClick={() => void confirmAccountRemoval()}>
+                {removingAccount ? "Removing…" : "Remove account"}
+              </Button>
+            </div>
+          </AlertDialog.Popup>
+        </AlertDialog.Portal>
+      </AlertDialog.Root>
       <TrayReadoutDialog
         dialog={trayReadoutDialog}
         plugins={plugins}

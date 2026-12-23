@@ -16,6 +16,8 @@ import type { PluginMeta } from "@/lib/plugin-types"
 import { useSettingsPluginActions } from "@/hooks/app/use-settings-plugin-actions"
 import { EMPTY_MODERN_LAYOUT } from "@/lib/modern-layout"
 import { metricId } from "@/lib/metric-id"
+import { runPluginSettingsOperation } from "@/lib/plugin-settings-operation"
+import { useAppPluginStore } from "@/stores/app-plugin-store"
 import { useModernLayoutStore } from "@/stores/modern-layout-store"
 
 const codexMeta: PluginMeta = {
@@ -38,6 +40,7 @@ const antigravityMeta: PluginMeta = {
 
 describe("useSettingsPluginActions", () => {
   beforeEach(() => {
+    useAppPluginStore.getState().resetState()
     savePluginSettingsMock.mockReset()
     savePluginSettingsMock.mockResolvedValue(undefined)
     useModernLayoutStore.setState({
@@ -202,7 +205,7 @@ describe("useSettingsPluginActions", () => {
     expect(savePluginSettingsMock).toHaveBeenCalledWith({ order: ["b", "a"], disabled: [] })
   })
 
-  it("enables and disables plugins with correct side effects", () => {
+  it("enables and disables plugins with correct side effects", async () => {
     const setPluginSettings = vi.fn()
     const setLoadingForPlugins = vi.fn()
     const startBatch = vi.fn().mockResolvedValue(undefined)
@@ -226,10 +229,42 @@ describe("useSettingsPluginActions", () => {
     expect(startBatch).toHaveBeenCalledWith(["b"])
     expect(setPluginSettings).toHaveBeenNthCalledWith(1, { order: ["a", "b"], disabled: [] })
 
-    act(() => {
-      result.current.handleToggle("a")
+    await act(async () => {
+      await result.current.handleToggle("a")
     })
     expect(setPluginSettings).toHaveBeenNthCalledWith(2, { order: ["a", "b"], disabled: ["b", "a"] })
+  })
+
+  it("keeps a queued edit without resurrecting an account removed during native IPC", async () => {
+    const initial = { order: ["a", "b", "work"], disabled: [], providerInstances: { work: { baseProviderId: "a", label: "Work" } } }
+    const afterRemoval = { order: ["a", "b"], disabled: [], providerInstances: {} }
+    const { setPluginSettings } = useAppPluginStore.getState()
+    setPluginSettings(initial)
+    let completeDelete!: () => void
+    const nativeDelete = new Promise<void>((resolve) => { completeDelete = resolve })
+    const removal = runPluginSettingsOperation(async () => {
+      await nativeDelete
+      setPluginSettings(afterRemoval)
+    })
+    const { result } = renderHook(() => useSettingsPluginActions({
+      pluginSettings: initial,
+      pluginsMeta: [],
+      setPluginSettings,
+      setLoadingForPlugins: vi.fn(),
+      setErrorForPlugins: vi.fn(),
+      startBatch: vi.fn(),
+      scheduleTrayIconUpdate: vi.fn(),
+    }))
+    const edit = result.current.handleToggle("b")
+    const staleReorder = result.current.handleReorder(["b", "work", "a"])
+    expect(savePluginSettingsMock).not.toHaveBeenCalled()
+    await act(async () => {
+      completeDelete()
+      await Promise.all([removal, edit, staleReorder])
+    })
+    expect(savePluginSettingsMock).toHaveBeenLastCalledWith({
+      order: ["b", "a"], disabled: ["b"], providerInstances: {},
+    })
   })
 
   it("returns early when plugin settings are missing", () => {
