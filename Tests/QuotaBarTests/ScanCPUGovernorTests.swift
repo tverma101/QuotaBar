@@ -138,6 +138,23 @@ final class ScanCPUGovernorTests: XCTestCase {
         XCTAssertLessThan(used, 5, "mach ticks must be converted to seconds")
     }
 
+    /// The worker installs its watch from the main actor and Dispatch reports the exit elsewhere. A
+    /// handler tied to the main actor crashed the worker whenever the app quit during a scan.
+    @MainActor
+    func testParentExitIsReportedOffTheMainActorWithoutCrashing() async throws {
+        let parent = Process()
+        parent.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        parent.arguments = ["30"]
+        try parent.run()
+        defer { if parent.isRunning { parent.terminate() } }
+
+        let exited = expectation(description: "exit reported")
+        let watch = ScanWorkerOrphanGuard.watch(parent.processIdentifier) { exited.fulfill() }
+        defer { watch.cancel() }
+        parent.terminate()
+        await fulfillment(of: [exited], timeout: 10)
+    }
+
     private static func isStopped(_ pid: pid_t) -> Bool {
         var info = proc_bsdinfo()
         let size = Int32(MemoryLayout<proc_bsdinfo>.stride)

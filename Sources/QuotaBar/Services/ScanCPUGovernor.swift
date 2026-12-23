@@ -133,12 +133,18 @@ enum ScanWorkerOrphanGuard {
     static func install() {
         guard ScanCPUBudget.enforcedFraction != nil, source == nil else { return }
         let parent = getppid()
-        let watch = DispatchSource.makeProcessSource(identifier: parent, eventMask: .exit, queue: .global())
-        watch.setEventHandler { _exit(1) }
-        watch.resume()
-        source = watch
+        source = watch(parent) { _exit(1) }
         // The app may have quit before the watch was in place.
         if getppid() != parent || parent == 1 { _exit(1) }
+    }
+
+    /// `onExit` runs on a background queue. It must stay `@Sendable`: a plain closure written in
+    /// main-actor code belongs to the main actor, and Swift traps when Dispatch runs it elsewhere.
+    static func watch(_ pid: pid_t, onExit: @escaping @Sendable () -> Void) -> any DispatchSourceProcess {
+        let watch = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .global())
+        watch.setEventHandler(handler: onExit)
+        watch.resume()
+        return watch
     }
 }
 
