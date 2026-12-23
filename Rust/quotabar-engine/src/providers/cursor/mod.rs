@@ -42,6 +42,8 @@ use std::sync::{Arc, Mutex};
 
 pub const ID: &str = "cursor";
 const DISPLAY_NAME: &str = "Grok Build";
+const HISTORY_UNAVAILABLE: &str =
+    "Grok Build usage history couldn't be refreshed. Saved history is still available.";
 
 /// How long a completed spend export may be reused by a later non-manual refresh. Matches the
 /// host's five-minute full/history freshness window: consecutive eligible refreshes inside it
@@ -159,8 +161,7 @@ impl CursorProvider {
                     plan: None,
                     lines: Vec::new(),
                 },
-                &auth_state.access_token,
-                cache_identity_key(&auth_state).as_deref(),
+                &mut auth_state,
                 ctx,
             );
         }
@@ -306,19 +307,13 @@ impl CursorProvider {
         if optional::append_grok_bot_usage(self, &current_token, &mut mapped.lines, ctx).is_err() {
             return cancelled_snapshot(&self.info, ctx);
         }
-        self.finish_with_optional_spend(
-            mapped,
-            &current_token,
-            cache_identity_key(&auth_state).as_deref(),
-            ctx,
-        )
+        self.finish_with_optional_spend(mapped, &mut auth_state, ctx)
     }
 
     fn finish_with_optional_spend(
         &self,
         mut mapped: CursorMappedUsage,
-        access_token: &str,
-        identity_key: Option<&str>,
+        auth_state: &mut CursorAuthState,
         ctx: &RefreshContext,
     ) -> ProviderSnapshot {
         if ctx.scope.skips_local_accounting() {
@@ -335,7 +330,7 @@ impl CursorProvider {
                 "window",
                 "usage CSV calendar window could not be determined",
             );
-            return ProviderSnapshot::new(&self.info, mapped.plan, mapped.lines, ctx.now);
+            return self.without_history(mapped, ctx);
         };
         let owned_pricing;
         let pricing = match self.pricing_override.as_deref() {
@@ -346,8 +341,7 @@ impl CursorProvider {
             }
         };
         let pricing_token = pricing.aggregate_cache_token().to_string();
-        let identity_key = identity_key.filter(|key| !key.is_empty());
-        if let Some(identity_key) = identity_key {
+        if let Some(identity_key) = cache_identity_key(auth_state).as_deref() {
             if !ctx.is_manual {
                 if let Some(entry) =
                     self.cached_spend_entry(identity_key, start, &pricing_token, end)
@@ -356,13 +350,29 @@ impl CursorProvider {
                 }
             }
         }
-        let resp = match client::fetch_usage_csv(
-            self.http.as_ref(),
-            access_token,
-            start,
-            end,
-            &ctx.cancel,
-        ) {
+        let fetch = |access_token: &str| {
+            client::fetch_usage_csv(self.http.as_ref(), access_token, start, end, &ctx.cancel)
+        };
+        let mut response = fetch(&auth_state.access_token);
+        if matches!(&response, Ok(Some(r)) if r.status == 401) {
+            if let Err(error) = self.rotate_token(auth_state, ctx, true) {
+                // A history-only pass has nothing else to show, so its sign-in error is the result.
+                if ctx.scope.suppresses_live_quota()
+                    || error.error_category == Some(ErrorCategory::Cancelled)
+                {
+                    return error;
+                }
+                optional::log_optional_warning(
+                    "csv",
+                    "usage-csv",
+                    "auth",
+                    "usage CSV rejected the login and it could not be renewed",
+                );
+                return self.without_history(mapped, ctx);
+            }
+            response = fetch(&auth_state.access_token);
+        }
+        let resp = match response {
             Ok(Some(r)) if r.is_success() => r,
             Err(HttpError::Cancelled) => return cancelled_snapshot(&self.info, ctx),
             Ok(Some(r)) => {
@@ -372,10 +382,25 @@ impl CursorProvider {
                     &format!("http.{}", r.status),
                     &format!("optional usage CSV request returned HTTP {}", r.status),
                 );
-                return ProviderSnapshot::new(&self.info, mapped.plan, mapped.lines, ctx.now);
+                return self.without_history(mapped, ctx);
             }
-            Ok(None) | Err(_) => {
-                return ProviderSnapshot::new(&self.info, mapped.plan, mapped.lines, ctx.now)
+            Ok(None) => {
+                optional::log_optional_warning(
+                    "csv",
+                    "usage-csv",
+                    "unprepared",
+                    "usage CSV request could not be built from this login",
+                );
+                return self.without_history(mapped, ctx);
+            }
+            Err(_) => {
+                optional::log_optional_warning(
+                    "csv",
+                    "usage-csv",
+                    "transport",
+                    "usage CSV endpoint could not be reached",
+                );
+                return self.without_history(mapped, ctx);
             }
         };
         if ctx.is_cancelled() {
@@ -388,7 +413,7 @@ impl CursorProvider {
                 "utf8",
                 "usage CSV response was not valid UTF-8",
             );
-            return ProviderSnapshot::new(&self.info, mapped.plan, mapped.lines, ctx.now);
+            return self.without_history(mapped, ctx);
         };
         let parsed = match csv::parse_usage_csv(
             csv_text,
@@ -397,6 +422,7 @@ impl CursorProvider {
             &ctx.cancel,
         ) {
             Ok(p) => p,
+            Err(_) if ctx.is_cancelled() => return cancelled_snapshot(&self.info, ctx),
             Err(_) => {
                 optional::log_optional_warning(
                     "csv",
@@ -404,7 +430,7 @@ impl CursorProvider {
                     "malformed",
                     "optional usage CSV response could not be parsed",
                 );
-                return ProviderSnapshot::new(&self.info, mapped.plan, mapped.lines, ctx.now);
+                return self.without_history(mapped, ctx);
             }
         };
         if ctx.is_cancelled() {
@@ -417,20 +443,17 @@ impl CursorProvider {
                 "partial",
                 "withheld partial usage CSV with invalid rows",
             );
-            return ProviderSnapshot::new(&self.info, mapped.plan, mapped.lines, ctx.now);
+            return self.without_history(mapped, ctx);
         }
         note_unpriced_grok_bot_rows(parsed.unpriced_grok_bot_row_count);
-        optional::clear_optional_warnings(
-            "csv",
-            "usage-csv",
-            &["malformed", "partial", "utf8", "window"],
-        );
+        clear_csv_warnings();
         let spend_lines_before = mapped.lines.len();
         let history = append_spend_lines(&parsed.rows, end, pricing, &mut mapped.lines);
-        if let Some(identity_key) = identity_key {
+        // Read again: a renewed token can carry a different identity.
+        if let Some(identity_key) = cache_identity_key(auth_state) {
             let entry = SpendCacheEntry {
                 version: SPEND_CACHE_VERSION,
-                identity_key: identity_key.to_string(),
+                identity_key,
                 window_start: start,
                 pricing_token: pricing_token.clone(),
                 fetched_at: end,
@@ -442,6 +465,13 @@ impl CursorProvider {
         }
         ProviderSnapshot::new(&self.info, mapped.plan, mapped.lines, ctx.now)
             .with_usage_history(Some(history))
+    }
+
+    /// The refresh worked but its usage export did not. Say so, and let the host keep saved history.
+    fn without_history(&self, mapped: CursorMappedUsage, ctx: &RefreshContext) -> ProviderSnapshot {
+        let mut snapshot = ProviderSnapshot::new(&self.info, mapped.plan, mapped.lines, ctx.now);
+        snapshot.history_warning = Some(HISTORY_UNAVAILABLE.into());
+        snapshot
     }
 
     /// The reusable entry for this identity/window/pricing, from memory first and then from the
@@ -504,11 +534,7 @@ impl CursorProvider {
             return cancelled_snapshot(&self.info, ctx);
         }
         note_unpriced_grok_bot_rows(entry.unpriced_grok_bot_row_count);
-        optional::clear_optional_warnings(
-            "csv",
-            "usage-csv",
-            &["malformed", "partial", "utf8", "window"],
-        );
+        clear_csv_warnings();
         mapped.lines.extend(entry.spend_lines.iter().cloned());
         ProviderSnapshot::new(&self.info, mapped.plan, mapped.lines, ctx.now)
             .with_usage_history(Some(entry.usage_history))
@@ -733,6 +759,22 @@ impl ProviderRuntime for CursorProvider {
         }
         self.probe(&state, ctx)
     }
+}
+
+fn clear_csv_warnings() {
+    optional::clear_optional_warnings(
+        "csv",
+        "usage-csv",
+        &[
+            "malformed",
+            "partial",
+            "utf8",
+            "window",
+            "auth",
+            "unprepared",
+            "transport",
+        ],
+    );
 }
 
 fn note_unpriced_grok_bot_rows(count: usize) {

@@ -243,4 +243,15 @@ final class ProviderSectionVisibilityTests: XCTestCase {
             explicitlyEnabled: false
         ))
     }
+
+    func testABlockedSignInKeepsAnEmptyCardVisible() {
+        func renders(_ hasRecoveryAction: Bool) -> Bool {
+            ProviderSectionVisibility.shouldRender(
+                hasVisibleMetric: false, hasPlan: false, isRefreshing: false, hasStaleness: false,
+                hasRecoveryAction: hasRecoveryAction
+            )
+        }
+        XCTAssertTrue(renders(true))
+        XCTAssertFalse(renders(false))
+    }
 }

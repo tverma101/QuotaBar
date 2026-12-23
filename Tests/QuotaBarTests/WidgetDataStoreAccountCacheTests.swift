@@ -98,6 +98,71 @@ final class WidgetDataStoreAccountCacheTests: XCTestCase {
         }
     }
 
+    /// The export covers 30 days, so an older day only survives if a missed sign-in read or a switch
+    /// to another account keeps it, including across a relaunch.
+    func testGrokBuildHistoryReturnsOnlyForTheAccountThatRecordedIt() async {
+        let now = TestLocalInstant.date(2026, 11, 28, 12)
+        let accountA = "cursor-account-A"
+        for interruption in ["cursor-account-B", CursorAuthStore.unresolvedCacheIdentityPrefix + "probe"] {
+            let defaults = makeUserDefaults("grok-history-\(interruption)")
+            func makeCache() -> ProviderSnapshotCache {
+                ProviderSnapshotCache(userDefaults: defaults, storageKey: "snapshots", now: { now })
+            }
+            var recorded = snapshot("cursor", used: 40)
+            recorded.usageHistory = ProviderUsageHistory(series: DailyUsageSeries(daily: [
+                DailyUsageEntry(date: "2026-09-01", totalTokens: 500, costUSD: nil)
+            ]))
+            makeCache().store(recorded, producedByIdentityKey: accountA)
+
+            let isMissedRead = interruption != "cursor-account-B"
+            let runtime = VerifiedCursorProvider(snapshot: snapshot("cursor", used: 50), identity: interruption)
+            if isMissedRead {
+                runtime.snapshot = .error(provider: runtime.provider, message: "Sign-in unavailable")
+            }
+            func makeStore(launchIdentity: String) -> WidgetDataStore {
+                WidgetDataStore(
+                    registry: WidgetRegistry(providers: [runtime.provider], descriptors: []),
+                    providers: [runtime], cache: makeCache(), defaults: defaults, now: { now },
+                    providerIdentityKeys: ["cursor": launchIdentity]
+                )
+            }
+            let store = makeStore(launchIdentity: accountA)
+            XCTAssertEqual(store.snapshots["cursor"]?.usageHistory, recorded.usageHistory)
+            _ = await store.refresh(providerID: "cursor", force: true)
+            XCTAssertNil(store.snapshots["cursor"]?.usageHistory, "another account must not show A's usage")
+
+            runtime.identity = accountA
+            runtime.snapshot = snapshot("cursor", used: 60)
+            let reopened = makeStore(launchIdentity: interruption)
+            await ProviderRefreshContext.$scope.withValue(.panelMeters) {
+                _ = await reopened.refresh(providerID: "cursor", force: true)
+            }
+            XCTAssertEqual(reopened.snapshots["cursor"]?.usageHistory, recorded.usageHistory)
+            XCTAssertEqual(
+                reopened.snapshots["cursor"]?.line(label: "Session"), runtime.snapshot.line(label: "Session")
+            )
+            XCTAssertEqual(makeCache().producedByIdentityKey(providerID: "cursor"), accountA)
+        }
+    }
+
+    func testOnlyABlockedGrokBuildSignInOffersTheKeychainRequest() async {
+        let runtime = VerifiedCursorProvider(snapshot: snapshot("cursor", used: 1), identity: "cursor-account-A")
+        let defaults = makeUserDefaults("grok-keychain-request")
+        let store = WidgetDataStore(
+            registry: WidgetRegistry(providers: [runtime.provider], descriptors: []), providers: [runtime],
+            cache: ProviderSnapshotCache(userDefaults: defaults, storageKey: "snapshots"), defaults: defaults
+        )
+        for (error, expected) in [
+            (CursorAuthError.credentialPermissionRequired, true), (.credentialsUnreadable, false)
+        ] {
+            runtime.snapshot = .error(
+                provider: runtime.provider, message: error.localizedDescription, category: .credentialAccess
+            )
+            _ = await store.refresh(providerID: "cursor", force: true)
+            XCTAssertEqual(store.grokBuildNeedsKeychainAccess, expected)
+        }
+    }
+
     /// OpenCode's Go caps belong to its credential inventory, while its local spend history belongs
     /// to this machine. Rotating the only Go key must clear the account quota but keep local history.
     func testOpenCodeCredentialMismatchClearsQuotaAndRetainsHistory() {
@@ -389,8 +454,8 @@ final class WidgetDataStoreAccountCacheTests: XCTestCase {
 private final class VerifiedCursorProvider: ProviderRuntime {
     let provider = Provider(id: "cursor", displayName: "Cursor", icon: .providerMark("cursor"))
     let widgetDescriptors: [WidgetDescriptor] = []
-    let snapshot: ProviderSnapshot
-    let identity: String
+    var snapshot: ProviderSnapshot
+    var identity: String
 
     init(snapshot: ProviderSnapshot, identity: String) {
         self.snapshot = snapshot

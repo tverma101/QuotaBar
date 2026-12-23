@@ -48,8 +48,9 @@ enum ProviderSectionVisibility {
         hasVisibleMetric: Bool,
         hasPlan: Bool,
         isRefreshing: Bool,
-        hasStaleness: Bool
+        hasStaleness: Bool,
+        hasRecoveryAction: Bool = false
     ) -> Bool {
-        hasVisibleMetric || hasPlan || isRefreshing || hasStaleness
+        hasVisibleMetric || hasPlan || isRefreshing || hasStaleness || hasRecoveryAction
     }
 }

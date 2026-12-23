@@ -72,6 +72,35 @@ final class ProviderSnapshotCacheTests: XCTestCase {
         XCTAssertEqual(Set(healed.loadSnapshots(providerIDs: ["alpha", "beta"]).keys), ["alpha", "beta"])
     }
 
+    /// One metric this version cannot read must not take the provider's recorded history with it.
+    func testAnUnreadableMetricKeepsTheRestOfTheSnapshot() throws {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let now = Date()
+        var recorded = snapshot("alpha", used: 10, now: now)
+        recorded.usageHistory = ProviderUsageHistory(series: DailyUsageSeries(daily: [
+            DailyUsageEntry(date: "2026-09-01", totalTokens: 500, costUSD: nil)
+        ]))
+        ProviderSnapshotCache(userDefaults: defaults, storageKey: "k", now: { now }).store(recorded)
+
+        let blob = try XCTUnwrap(defaults.data(forKey: "k"))
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: blob) as? [String: Any])
+        var snapshots = try XCTUnwrap(object["snapshots"] as? [String: Any])
+        var alpha = try XCTUnwrap(snapshots["alpha"] as? [String: Any])
+        alpha["lines"] = try XCTUnwrap(alpha["lines"] as? [Any]) + [["type": "from-a-newer-version"], "bogus"]
+        snapshots["alpha"] = alpha
+        object["snapshots"] = snapshots
+        defaults.set(try JSONSerialization.data(withJSONObject: object), forKey: "k")
+
+        let relaunched = ProviderSnapshotCache(
+            userDefaults: defaults, storageKey: "k", ttl: 9_999, allowsPersistedFreshness: true, now: { now }
+        )
+        let loaded = try XCTUnwrap(relaunched.loadSnapshots(providerIDs: ["alpha"])["alpha"])
+        XCTAssertEqual(loaded.usageHistory, recorded.usageHistory)
+        XCTAssertEqual(loaded.lines, recorded.lines)
+        XCTAssertNil(relaunched.snapshot(providerID: "alpha"), "limits must be fetched again")
+    }
+
     /// #697 core guarantee: a snapshot persisted by a *previous* session and reloaded on launch must not
     /// satisfy the refresh gate, even when its `refreshedAt` is still well within TTL — otherwise the app
     /// would wait out the previous session's remaining interval before refetching. It must still *display*

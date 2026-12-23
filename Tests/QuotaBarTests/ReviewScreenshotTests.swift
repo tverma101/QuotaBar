@@ -57,6 +57,31 @@ final class ReviewScreenshotTests: XCTestCase {
         }
     }
 
+    func testGrokBuildKeychainRequestRendersForReview() throws {
+        let provider = Provider(id: "cursor", displayName: "Grok Build", icon: .providerMark("cursor"))
+        let view = VStack(alignment: .leading, spacing: 14) {
+            SettingsSection("Provider Health") {
+                ProviderHealthSection.row(
+                    provider: provider, message: CursorAuthError.credentialPermissionRequired.localizedDescription,
+                    canRetry: true, refreshing: false, density: .regular,
+                    retryTitle: "Request Keychain Access", retry: {}
+                )
+            }
+            DashboardMetricCard {
+                AccountNameText(text: provider.displayName).padding(WidgetRowView.horizontalInset)
+            } rows: {
+                GrokBuildKeychainAccessRow(refreshing: false) {}
+            }
+        }
+        .frame(width: 292)
+        .padding(14)
+        .background(PanelStyleSetting.fallback.trayColor)
+        .environment(\.colorScheme, .dark)
+        let host = NSHostingView(rootView: view)
+        host.appearance = NSAppearance(named: .darkAqua)
+        try capture(host, named: "grok-build-keychain.png", minimumHeight: 160)
+    }
+
     func testMenuBarMetricsControlsRenderAtPopoverWidth() throws {
         let suite = "quotabar.review.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

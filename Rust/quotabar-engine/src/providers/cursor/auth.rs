@@ -79,7 +79,7 @@ impl CursorAuthError {
         match self {
             CursorAuthError::NotLoggedIn => "Not logged in. Sign in to the Grok Build desktop app.",
             CursorAuthError::CredentialPermissionRequired => {
-                "macOS needs permission to read your Cursor Keychain item. Refresh to be asked once, then choose Always Allow."
+                "macOS needs permission to read the Grok Build sign-in. Select Request Keychain Access, then choose Always Allow."
             }
             CursorAuthError::CredentialsUnreadable => {
                 "QuotaBar couldn't read Cursor's local credential data. Check access to Cursor's state database and login Keychain, then refresh again."
