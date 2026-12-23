@@ -40,6 +40,7 @@ fn request(home: &TempDir) -> ScanRequest {
         include_points: true,
         enabled_sources: None,
         capy_calls: Vec::new(),
+        background: false,
     }
 }
 
@@ -860,4 +861,30 @@ fn claude_leaves_out_the_wait_for_new_and_cached_input() {
     );
     assert!((estimate.start_seconds - 2.0).abs() < 0.1, "{estimate:?}");
     assert!(claude.today.tokens / claude.today.seconds < 80.0);
+}
+
+#[test]
+fn routine_cleanup_keeps_timing_files_from_being_read_again() {
+    let home = TempDir::new().unwrap();
+    write_events(
+        &home.path().join(".pi/agent/sessions/p/s.jsonl"),
+        &[json!({"type": "message", "message": {"role": "user"}})],
+    );
+    let engine = crate::engine::Engine::new(Vec::new());
+    let scan = || {
+        let window = window();
+        let reply = engine.call(
+            &json!({"method": "generationSpeedScan", "params": {
+                "zcodePath": "", "home": home.path(), "enabledSources": ["pi"], "background": true,
+                "window": {"nowMs": window.now_ms, "todayMs": window.today_ms,
+                    "yesterdayMs": window.yesterday_ms, "weekMs": 0}
+            }})
+            .to_string(),
+        );
+        let reply: Value = serde_json::from_str(&reply).unwrap();
+        reply["ok"]["pi"]["files"].clone()
+    };
+    assert_eq!(scan()["parsed"], 1);
+    engine.call(&json!({"method": "unloadCaches", "params": {"keepTiming": true}}).to_string());
+    assert_eq!(scan()["cacheHits"], 1);
 }

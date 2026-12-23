@@ -12,9 +12,12 @@ use crate::context::{CancelToken, Cancelled};
 use crate::sqlite;
 use rusqlite::params;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// A call can start before the window opens and still finish inside it.
 const MAX_CALL_MS: i64 = 300_000;
+/// These databases reach gigabytes, so a month of calls can outlast the default five seconds.
+const QUERY_BUDGET: Duration = Duration::from_secs(60);
 
 /// Fork copies keep their original creation time, which is older than the forked session; Agent
 /// Speed skips them by that gap so a copied call never counts twice. Errored calls are dropped.
@@ -64,7 +67,7 @@ pub(super) fn scan(
     let mut unsupported = 0;
     for path in databases {
         cancel.check()?;
-        let connection = match sqlite::open_read_only(path) {
+        let connection = match sqlite::open_read_only_within(path, QUERY_BUDGET) {
             Ok(Some(connection)) => connection,
             Ok(None) => continue,
             Err(_) => {

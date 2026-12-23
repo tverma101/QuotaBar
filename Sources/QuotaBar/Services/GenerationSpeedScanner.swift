@@ -51,6 +51,8 @@ struct GenerationSpeedScanner: Sendable {
     /// Retained history for the screen's widest configured period; never less than a week.
     var historyDays = 7
     var includePoints = false
+    /// Nobody is waiting for the result, so the read keeps to the background CPU allowance.
+    var inBackground = false
     var freebuffCatalogURL: URL? = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/QuotaBar/freebuff-model-identities.json")
 
@@ -72,7 +74,8 @@ struct GenerationSpeedScanner: Sendable {
             enabledSources: enabledSources,
             capyCalls: capyCalls,
             window: GenerationSpeedScanWindow(now: now, calendar: calendar, historyDays: historyDays),
-            includePoints: includePoints
+            includePoints: includePoints,
+            inBackground: inBackground
         )
         report.scannedAt = now
         if capyIsIncomplete { report.capy.issue = .unavailable }

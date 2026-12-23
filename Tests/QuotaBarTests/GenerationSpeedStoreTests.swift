@@ -61,17 +61,37 @@ final class GenerationSpeedStoreTests: XCTestCase {
 
         defaults.set(true, forKey: GenerationSpeedStore.visitedKey)
         let stale = GenerationSpeedStore()
+        let read = expectation(description: "read ahead")
         stale.readAhead(defaults: defaults, now: now) {
-            scans += 1
+            read.fulfill()
             return self.report(scannedAt: now)
         }
-        // The screen's load waits for the read already running instead of starting a second one.
-        await stale.load(force: false, now: now) {
-            scans += 10
+        await fulfillment(of: [read], timeout: 5)
+    }
+
+    func testOpeningTheScreenReplacesASlowReadAhead() async {
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        defaults.set(true, forKey: GenerationSpeedStore.visitedKey)
+        let store = GenerationSpeedStore()
+        let now = Self.fixedNoon()
+        let started = expectation(description: "read ahead started")
+        let stopped = expectation(description: "read ahead cancelled")
+        store.readAhead(defaults: defaults, now: now) {
+            started.fulfill()
+            do {
+                try await Task.sleep(for: .seconds(60))
+            } catch {
+                stopped.fulfill()
+                throw error
+            }
             return self.report(scannedAt: now)
         }
-        XCTAssertEqual(scans, 1)
-        XCTAssertNotNil(stale.report)
+        await fulfillment(of: [started], timeout: 5)
+        await store.load(force: false, now: now) { self.report(scannedAt: now) }
+        XCTAssertEqual(store.report?.scannedAt, now)
+        await fulfillment(of: [stopped], timeout: 5)
+        XCTAssertFalse(store.isLoading)
+        XCTAssertFalse(store.didFail)
     }
 
     func testReopeningThePopoverKeepsARecentReportWithoutRescanning() async {
