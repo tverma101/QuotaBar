@@ -250,8 +250,15 @@ contribution from an iCloud-combined spend total. When a provider publishes the 
 partly unreadable source together with its history warning, the cache fences that subset against the
 retained history: days it reports lower (or not at all) keep their retained values, while days it
 covers at higher tokens still update. At equal tokens, missing cost, cost completeness, model rows,
-unknown models, API estimates, or provenance are kept from the last good history. A complete scan
-without the warning replaces history wholesale, so genuine deletions and corrections still apply.
+unknown models, API estimates, or provenance are kept from the last good history.
+
+A recorded day keeps its total when its source later forgets it, for example after a chat or log
+cleanup, or when an export only covers the last 30 days. Every completed scan is compared with the
+saved history one day at a time: a higher or equal total takes the new scan, including corrected
+prices, and a lower or missing one keeps the saved day with its models and cost. If this Mac's time
+zone or the set of accounts sharing a source changes, usage can move between days or cards, so only
+saved days older than everything the new scan covers are kept. Switching to a different account still
+starts that card over, except for OpenCode and Antigravity, whose history belongs to this Mac.
 
 Rows that have never had data show "No data" rather than made-up numbers.
 

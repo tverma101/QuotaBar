@@ -47,6 +47,8 @@ struct ProviderSnapshotCache {
         /// can overlap without fencing the other domain's still-running result.
         var storedQuotaOrders: [String: UInt64]
         var storedHistoryOrders: [String: UInt64]
+        /// How each stored history was split into days and cards. Missing for older payloads.
+        var historyGroupings: [String: UsageHistoryGrouping]
         /// Written `true` by native-source builds. A blob recorded before the native switch (or by
         /// a build without the marker) still holds T3/agy-sourced Antigravity rows, so decoding it
         /// drops that provider's snapshot and stamp rather than rendering foreign-source data.
@@ -58,6 +60,7 @@ struct ProviderSnapshotCache {
             let storedRefreshOrders: [String: UInt64]
             let storedQuotaOrders: [String: UInt64]
             let storedHistoryOrders: [String: UInt64]
+            let historyGroupings: [String: UsageHistoryGrouping]
             let antigravityUsesNativeSources: Bool
         }
 
@@ -68,6 +71,7 @@ struct ProviderSnapshotCache {
                 storedRefreshOrders: storedRefreshOrders,
                 storedQuotaOrders: storedQuotaOrders,
                 storedHistoryOrders: storedHistoryOrders,
+                historyGroupings: historyGroupings,
                 antigravityUsesNativeSources: antigravityUsesNativeSources
             )
         }
@@ -79,6 +83,7 @@ struct ProviderSnapshotCache {
             case storedRefreshOrders
             case storedQuotaOrders
             case storedHistoryOrders
+            case historyGroupings
             case antigravityUsesNativeSources
         }
 
@@ -88,7 +93,8 @@ struct ProviderSnapshotCache {
             issuedRefreshOrders: [String: UInt64] = [:],
             storedRefreshOrders: [String: UInt64] = [:],
             storedQuotaOrders: [String: UInt64] = [:],
-            storedHistoryOrders: [String: UInt64] = [:]
+            storedHistoryOrders: [String: UInt64] = [:],
+            historyGroupings: [String: UsageHistoryGrouping] = [:]
         ) {
             self.snapshots = snapshots
             self.producedByIdentityKeys = producedByIdentityKeys
@@ -96,6 +102,7 @@ struct ProviderSnapshotCache {
             self.storedRefreshOrders = storedRefreshOrders
             self.storedQuotaOrders = storedQuotaOrders
             self.storedHistoryOrders = storedHistoryOrders
+            self.historyGroupings = historyGroupings
         }
 
         init(from decoder: Decoder) throws {
@@ -120,6 +127,10 @@ struct ProviderSnapshotCache {
             storedHistoryOrders = try values.decodeIfPresent(
                 [String: UInt64].self,
                 forKey: .storedHistoryOrders
+            ) ?? [:]
+            historyGroupings = try values.decodeIfPresent(
+                [String: UsageHistoryGrouping].self,
+                forKey: .historyGroupings
             ) ?? [:]
             // Pre-native-source payloads carried T3/agy-derived Antigravity rows; drop that provider's
             // snapshot and identity stamp before any read or merge sees them. Other providers are
@@ -429,8 +440,10 @@ struct ProviderSnapshotCache {
         refreshOrder: UInt64? = nil,
         scope: ProviderRefreshContext.Scope? = nil,
         historyDescriptor: UsageHistoryDescriptor? = nil,
+        historySourceIDs: [String] = [],
         panelMetersIncludesHistory: Bool = false,
-        now: Date = Date()
+        now: Date = Date(),
+        calendar: Calendar = .current
     ) -> StoreResult {
         guard !snapshot.lines.contains(where: \.isError) else {
             AppLog.debug(.cache, "skip write \(snapshot.providerID) (error snapshot)")
@@ -518,11 +531,41 @@ struct ProviderSnapshotCache {
                 return
             }
 
-            var storedSnapshot = snapshot
             let identityMatches = existingIdentityKey == storedIdentityKey
+            // These two read this Mac's conversation databases; their account identity covers quota only.
+            let historyBelongsToThisMac = providerID == "antigravity" || providerID == "opencode"
+            var incoming = snapshot
+            if scope != nil, historyAccepted, let history = snapshot.usageHistory, let historyDescriptor {
+                let grouping = UsageHistoryGrouping(
+                    timeZone: calendar.timeZone.identifier, sourceIDs: historySourceIDs
+                )
+                let savedGrouping = payload.historyGroupings.updateValue(grouping, forKey: providerID)
+                // `merge` fences a partial read (one with a warning) itself, along with its freshness.
+                if snapshot.historyWarning == nil || !identityMatches,
+                   identityMatches || historyBelongsToThisMac,
+                   let saved = payload.snapshots[providerID]?.usageHistory,
+                   let kept = history.preservingRecordedUsage(
+                    from: saved,
+                    within: UsageHistoryWindow.lifetimeDayKeys(through: now, calendar: calendar),
+                    savedGrouping: savedGrouping,
+                    grouping: grouping,
+                    legacyCostsAreEstimated: historyDescriptor.estimatedCost || providerID == "opencode"
+                   )
+                {
+                    incoming.usageHistory = kept.history
+                    AppLog.debug(
+                        .cache,
+                        "\(providerID) scan covered less than recorded; kept \(kept.retainedDays.count) saved days"
+                    )
+                }
+            } else if !identityMatches && !historyBelongsToThisMac {
+                payload.historyGroupings.removeValue(forKey: providerID)
+            }
+
+            var storedSnapshot = incoming
             if let scope, identityMatches {
                 storedSnapshot = Self.merge(
-                    snapshot,
+                    incoming,
                     over: payload.snapshots[providerID],
                     scope: scope,
                     updateQuota: quotaAccepted,
@@ -536,7 +579,7 @@ struct ProviderSnapshotCache {
                 // machine-local. An account switch clears plan/meters and can safely carry the local
                 // history into the newly attributed snapshot.
                 storedSnapshot = Self.merge(
-                    snapshot,
+                    incoming,
                     over: Self.clearingQuotaState(previous),
                     scope: scope,
                     updateQuota: quotaAccepted,
@@ -732,11 +775,11 @@ struct ProviderSnapshotCache {
     /// all — intact, fenced together with its model/pricing provenance. At equal tokens it also
     /// keeps missing cost, cost-completeness, model rows, unknown models, API estimates, and
     /// provenance rather than letting a less detailed fold drop them; higher-token days still
-    /// take the fresh values. A warning-free fold is a complete scan and replaces retained
-    /// history wholesale, so legitimate retractions and corrections keep flowing. Account
-    /// identity is the caller's fence: this only runs inside `merge`,
-    /// which the account-switch verbatim path bypasses; Antigravity's machine-local fold merge
-    /// carries the same local history by design.
+    /// take the fresh values. Complete scans go through
+    /// `ProviderUsageHistory.preservingRecordedUsage`; this also keeps detail a partial read drops
+    /// at equal tokens, which a complete scan may correct, and the older freshness stamp. Account identity is the caller's
+    /// fence: this only runs inside `merge`, which the account-switch verbatim path bypasses;
+    /// Antigravity's machine-local fold merge carries the same local history by design.
     private static func retainingPriorDaysIfIncomplete(
         _ incomingHistory: ProviderUsageHistory,
         incoming: ProviderSnapshot,
@@ -900,6 +943,7 @@ struct ProviderSnapshotCache {
             let order = refreshOrder ?? Self.nextOrder(after: newestOrder)
             payload.snapshots.removeValue(forKey: providerID)
             payload.producedByIdentityKeys.removeValue(forKey: providerID)
+            payload.historyGroupings.removeValue(forKey: providerID)
             payload.issuedRefreshOrders[providerID] = max(
                 payload.issuedRefreshOrders[providerID, default: 0], order
             )
@@ -1090,7 +1134,10 @@ struct ProviderSnapshotCache {
             issuedRefreshOrders: fragment(object["issuedRefreshOrders"], as: [String: UInt64].self) ?? [:],
             storedRefreshOrders: fragment(object["storedRefreshOrders"], as: [String: UInt64].self) ?? [:],
             storedQuotaOrders: fragment(object["storedQuotaOrders"], as: [String: UInt64].self) ?? [:],
-            storedHistoryOrders: fragment(object["storedHistoryOrders"], as: [String: UInt64].self) ?? [:]
+            storedHistoryOrders: fragment(object["storedHistoryOrders"], as: [String: UInt64].self) ?? [:],
+            historyGroupings: fragment(
+                object["historyGroupings"], as: [String: UsageHistoryGrouping].self
+            ) ?? [:]
         )
         // Mirror the primary decoder's pre-native-source Antigravity drop.
         if (object["antigravityUsesNativeSources"] as? Bool) != true {
