@@ -287,11 +287,13 @@ final class CapyProviderTests: XCTestCase {
     }
 
     func testDefaultRows() {
-        let ids = Set(provider(http: billingHTTP()).widgetDescriptors.map(\.id))
+        let ids = provider(http: billingHTTP()).widgetDescriptors.map(\.id)
         let enabled = DefaultLayout.metricIDs.filter { $0.hasPrefix("capy.") }
-        XCTAssertEqual(enabled, ["capy.today", "capy.month", "capy.last30", "capy.billed", "capy.balance"])
-        XCTAssertTrue(ids.isSuperset(of: enabled))
-        XCTAssertEqual(enabled.filter { !DefaultLayout.expandedMetricIDs.contains($0) }, ["capy.today", "capy.month"])
+        XCTAssertEqual(enabled, ["capy.trend", "capy.today", "capy.yesterday", "capy.last30", "capy.billed", "capy.balance"])
+        // Card order comes from the descriptors; the three periods must stay together to share one strip.
+        XCTAssertEqual(ids.filter { enabled.contains($0) }, enabled)
+        // Billing rows hide without a key, so nothing may sit behind an empty More toggle.
+        XCTAssertFalse(DefaultLayout.expandedMetricIDs.contains { $0.hasPrefix("capy.") })
         XCTAssertFalse(DefaultLayout.pinnedMetricIDs.contains { $0.hasPrefix("capy.") })
     }
 

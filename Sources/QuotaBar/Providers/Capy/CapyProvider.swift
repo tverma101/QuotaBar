@@ -21,11 +21,11 @@ final class CapyProvider: ProviderRuntime {
         metrics: [
             .init(id: "billed", title: "Billed This Month",
                   request: .init(path: "/api/v1/usage", query: ["from": "{start}"]), period: .month,
-                  values: [.init(fields: ["totals.billedDollars"], unit: "dollars")], onDemand: true, optional: true),
+                  values: [.init(fields: ["totals.billedDollars"], unit: "dollars")], optional: true),
             // Unlimited accounts and project keys have no balance to report.
             .init(id: "balance", title: "Balance", request: .init(path: "/api/v1/usage/balance"),
                   values: [.init(fields: ["remainingDollars"], unit: "dollars")], word: "left",
-                  onDemand: true, optional: true)
+                  optional: true)
         ]
     )
 
@@ -52,13 +52,12 @@ final class CapyProvider: ProviderRuntime {
     var widgetDescriptors: [WidgetDescriptor] {
         let tiles = WidgetDescriptor.spendTiles(provider: provider)
         return [
-            tiles[0],
-            .values(id: "capy.month", provider: provider, title: "This Month", isUsagePeriod: true),
             .usageTrend(provider: provider).exportingHistory(
                 scope: .machineLocal, estimatedCost: true,
                 sourceNote: Self.historyDescriptor.sourceNote, includesThisMonth: true
             ),
-            tiles[1], tiles[2]
+            tiles[0], tiles[1], tiles[2],
+            .values(id: "capy.month", provider: provider, title: "This Month", isUsagePeriod: true)
         ] + billing.widgetDescriptors
     }
 

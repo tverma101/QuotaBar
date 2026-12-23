@@ -7,11 +7,11 @@ free models count too.
 
 | Row | Shows | Needs a key |
 |---|---|---|
-| Today, This Month | Tokens, and what they would cost at public API prices | No |
-| 30 Days (On Demand) | The same, including today | No |
-| 7 Days, Usage Trend | Off by default; turn them on in **Customize** | No |
-| Billed This Month (On Demand) | What Capy billed | Yes |
-| Balance (On Demand) | Remaining Capy credit, when your account has one | Yes |
+| Usage Trend | Tokens or estimated cost for each day | No |
+| Today, 7 Days, 30 Days | Tokens, and what they would cost at public API prices | No |
+| This Month | The same; off by default, turn it on in **Customize** | No |
+| Billed This Month | What Capy billed | Yes |
+| Balance | Remaining Capy credit, when your account has one | Yes |
 
 The dollar amounts next to tokens are estimates, not charges. A free model still shows what its tokens
 would cost at its normal price. For DeepSeek V4.1 Flash, that is DeepSeek's own price, which doubles in

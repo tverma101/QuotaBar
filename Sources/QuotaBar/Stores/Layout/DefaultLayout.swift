@@ -1,9 +1,9 @@
 import Foundation
 
 /// Metrics enabled on first launch. Core quota meters and trends stay visible above the fold, while
-/// optional balance and spend-history rows are usually tucked behind each provider's caret. Freebuff's
-/// rows are always visible by owner choice, and its Daily Hours meter carries the owner-requested
-/// menu-bar pin. `LayoutStore` filters this to whatever the active registry actually knows, so
+/// optional balance and spend-history rows are usually tucked behind each provider's caret. Capy's and
+/// Freebuff's rows are always visible by owner choice, and Freebuff's Daily Hours meter carries the
+/// owner-requested menu-bar pin. `LayoutStore` filters this to whatever the active registry actually knows, so
 /// registries that don't define an ID (e.g. the test fixtures) silently ignore it. The provider-section
 /// order isn't seeded here: an empty saved order reconciles to plain registry order in `LayoutStore`.
 enum DefaultLayout {
@@ -11,7 +11,7 @@ enum DefaultLayout {
         "antigravity.geminiPro", "antigravity.geminiWeekly", "antigravity.argonWeekly", "antigravity.claude", "antigravity.claudeWeekly",
         "antigravity.trend", "antigravity.today", "antigravity.yesterday", "antigravity.last30",
 
-        "capy.today", "capy.month", "capy.last30", "capy.billed", "capy.balance",
+        "capy.trend", "capy.today", "capy.yesterday", "capy.last30", "capy.billed", "capy.balance",
 
         "claude.session", "claude.weekly", "claude.fable", "claude.trend",
         "claude.extra", "claude.today", "claude.yesterday", "claude.last30",
@@ -111,8 +111,6 @@ enum DefaultLayout {
         // pool pair and spend-history rows sit below the caret, matching the other local scanners.
         "antigravity.argonWeekly", "antigravity.claude", "antigravity.claudeWeekly",
         "antigravity.today", "antigravity.yesterday", "antigravity.last30",
-        // Capy: Today and This Month stay above the fold. Billing rows need the optional API key.
-        "capy.yesterday", "capy.last30", "capy.billed", "capy.balance",
         // Claude's core meters (Session, Weekly, Fable, Extra, Usage Trend) stay above the fold;
         // optional Sonnet and spend-history rows sit below the caret.
         "claude.sonnet", "claude.today", "claude.yesterday", "claude.last30",
