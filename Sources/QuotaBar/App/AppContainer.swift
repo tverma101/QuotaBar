@@ -136,6 +136,11 @@ final class AppContainer {
             onOpenCodeGoKeysChanged: onOpenCodeGoKeysChanged,
             isProviderEnabled: { [enablement] in enablement.isEnabled($0) }
         )
+        let providerCards = providers.compactMap { $0 as? ProviderCardRuntime }
+        // Adding a card is the user's choice to use it, so it starts on until they turn it off.
+        for card in providerCards where !enablement.userChoiceProviderIDs.contains(card.provider.id) {
+            enablement.enableDetectedProvider(card.provider.id)
+        }
         let registry = WidgetRegistry.from(providers)
         let apiKeyProviders = providers.compactMap { $0 as? any APIKeyManaging }
         let goKeyProviders = providers.compactMap { $0 as? any GoKeyManaging }
@@ -144,11 +149,13 @@ final class AppContainer {
             registry: registry,
             defaultMetricIDs: LayoutOrdering.knownMetricIDs(
                 Self.accountScopedDefaults(DefaultLayout.metricIDs, registry: registry) + registry.descriptors
-                    .filter { $0.isSpendTile && $0.metricLabel == TotalSpendPeriod.last30.lineLabel }.map(\.id),
+                    .filter { $0.isSpendTile && $0.metricLabel == TotalSpendPeriod.last30.lineLabel }.map(\.id)
+                    + providerCards.flatMap(\.defaultMetricIDs),
                 registry: registry
             ),
             defaultPinnedMetricIDs: Self.accountScopedDefaults(DefaultLayout.pinnedMetricIDs, registry: registry),
-            defaultExpandedMetricIDs: Self.accountScopedDefaults(DefaultLayout.expandedMetricIDs, registry: registry),
+            defaultExpandedMetricIDs: Self.accountScopedDefaults(DefaultLayout.expandedMetricIDs, registry: registry)
+                + providerCards.flatMap(\.defaultOnDemandMetricIDs),
             isProviderEnabled: { [enablement] in enablement.isEnabled($0) }
         )
         var providerIdentityKeys = accountAssembly.identityKeysByCard
@@ -302,6 +309,8 @@ final class AppContainer {
         // snapshot closure reads the live layout/enablement so `app_daily_active` always reflects
         // the current configuration.
         let telemetryStore = TelemetryStore()
+        // Card names and IDs are words the user chose, so they stay on this Mac.
+        let cardIDs = Set(providerCards.map(\.provider.id))
         let telemetry = TelemetryRecorder(
             sink: isHeadless ? InertTelemetrySink() : PostHogTelemetrySink(enabled: telemetryStore.enabled),
             store: telemetryStore,
@@ -310,11 +319,14 @@ final class AppContainer {
                 // from the dashboard and menu bar, so exclude it here too — keeping the metric arrays
                 // consistent with `enabledProviders` (which is also enablement-filtered).
                 let providerOn: (String) -> Bool = { metricID in
-                    guard let providerID = registry.descriptor(id: metricID)?.providerID else { return false }
+                    guard let providerID = registry.descriptor(id: metricID)?.providerID,
+                          !cardIDs.contains(providerID) else { return false }
                     return enablement.isEnabled(providerID)
                 }
                 return TelemetryConfigSnapshot(
-                    enabledProviders: registry.providers.map(\.id).filter { enablement.isEnabled($0) },
+                    enabledProviders: registry.providers.map(\.id).filter {
+                        enablement.isEnabled($0) && !cardIDs.contains($0)
+                    },
                     enabledMetricIDs: layout.placed.map(\.descriptorID).filter(providerOn),
                     pinnedMetricIDs: layout.pinnedMetricIDs.filter(providerOn),
                     expandedMetricIDs: layout.expandedMetricIDs.filter(providerOn),
@@ -323,6 +335,7 @@ final class AppContainer {
             }
         )
         dataStore.onRefreshOutcome = { [weak telemetry] providerID, outcome, category, manual in
+            guard !cardIDs.contains(providerID) else { return }
             telemetry?.record(providerID: providerID, outcome: outcome, category: category, manual: manual)
         }
         self.telemetry = telemetry

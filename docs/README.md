@@ -35,6 +35,7 @@ What each provider tracks, where its credentials come from, and what to do when 
 - [OpenCode](providers/opencode.md)
 - [OpenRouter](providers/openrouter.md)
 - [Z.ai](providers/zai.md)
+- [Provider cards](provider-cards.md) — add another service, such as Capy, from a JSON file
 
 ## Development
 

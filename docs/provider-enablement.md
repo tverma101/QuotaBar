@@ -10,6 +10,10 @@ A fresh install starts with Claude, Codex, Grok Build, Freebuff, and any registe
 
 An update can add new provider cards to QuotaBar, but they remain off until you enable them in **Customize**. The next time you open Customize, local setup discovery includes the newly supported providers. Installing or signing in to the provider's own app never changes your QuotaBar provider selection.
 
+## When you add a provider card
+
+A [provider card](provider-cards.md) you add yourself starts on, because adding it is the choice. If you turn it off, it stays off.
+
 ## Your choices always stick
 
 Everything you set in Customize — providers on or off, metric layout, menu-bar stars — carries across updates untouched. Newly shipped optional providers are added to Customize but never turned on automatically.

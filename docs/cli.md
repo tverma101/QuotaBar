@@ -232,6 +232,16 @@ rates for each subscription. The receiver stores timing, model, and output count
 `~/.quotabar/provider-usage.sqlite3`. The agent or proxy continues to call its own endpoint.
 Receipts carry neither prompts nor API credentials.
 
+## Provider Cards on macOS
+
+Add a service QuotaBar doesn't support yet from a JSON file. See [Provider cards](provider-cards.md).
+
+```sh
+quotabar provider card add docs/provider-cards/capy.json
+quotabar provider card list
+quotabar provider card remove capy
+```
+
 ## Custom Provider Quotas on macOS
 
 Freebuff supports a local quota recipe on its existing card. The Token Speed subscriptions

@@ -11,6 +11,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var isReloadingProviderCatalog = false
     private var pendingProviderCatalogReloads = ProviderCatalogReloadQueue()
     private var codexAccountsCLIObserver: (any NSObjectProtocol)?
+    private var providerCardsObserver: (any NSObjectProtocol)?
     private var providerCustomizationObserver: (any NSObjectProtocol)?
 
     public override init() {
@@ -106,6 +107,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         restorePresentationState: StatusItemController.ReplacementPresentationState? = nil
     ) {
         observeCodexAccountsCLI()
+        observeProviderCards()
         if providerCustomizationObserver == nil, let bundleID = Bundle.main.bundleIdentifier {
             providerCustomizationObserver = ProviderCustomizationCLI.observe(bundleIdentifier: bundleID) { [weak self] request in
                 guard let container = self?.container else {
@@ -336,6 +338,20 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 AppLog.info(.lifecycle, "Codex accounts changed from the command line")
+                self?.reloadAfterCodexAccountRegistration()
+            }
+        }
+    }
+
+    /// `quotabar provider card add|remove` edits recipes from another process. The Codex path is the
+    /// full catalog rebuild, so a new card appears without relaunching.
+    private func observeProviderCards() {
+        guard providerCardsObserver == nil else { return }
+        providerCardsObserver = DistributedNotificationCenter.default().addObserver(
+            forName: ProviderCardStore.changedNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                AppLog.info(.lifecycle, "Provider cards changed from the command line")
                 self?.reloadAfterCodexAccountRegistration()
             }
         }
