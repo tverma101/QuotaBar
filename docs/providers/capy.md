@@ -46,6 +46,7 @@ Key section. If billing can't load, your local usage stays on the card.
 
 With automatic refresh on, QuotaBar watches for changes to Capy’s local history. It checks
 changes about every 15 seconds while usage is visible and within five minutes when hidden.
+It reads only the files that changed, within the [CPU limit for scans](../refreshing.md#cpu-limits-for-scans).
 
 Capy clears old chats from this Mac. QuotaBar keeps their token counts for a year, without any chat text.
 

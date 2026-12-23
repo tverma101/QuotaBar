@@ -32,34 +32,38 @@ enum ChromiumStorageReader {
         var cursor = ByteCursor(input)
         let length = try cursor.varint()
         guard length <= 256 * 1024 * 1024 else { throw ReadError.damaged }
-        var output: [UInt8] = []
-        output.reserveCapacity(length)
-        while !cursor.isAtEnd {
-            let tag = Int(try cursor.byte())
-            let count: Int
-            let offset: Int
-            switch tag & 3 {
-            case 0:
-                var literal = tag >> 2
-                if literal >= 60 { literal = try cursor.littleEndian(literal - 59) }
-                output.append(contentsOf: try cursor.take(literal + 1))
-                continue
-            case 1:
-                count = ((tag >> 2) & 7) + 4
-                offset = ((tag >> 5) << 8) | Int(try cursor.byte())
-            case 2:
-                count = (tag >> 2) + 1
-                offset = try cursor.littleEndian(2)
-            default:
-                count = (tag >> 2) + 1
-                offset = try cursor.littleEndian(4)
+        // Every write below is checked against `length` first.
+        return try [UInt8](unsafeUninitializedCapacity: length) { output, written in
+            while !cursor.isAtEnd {
+                let tag = Int(try cursor.byte())
+                let count: Int
+                let offset: Int
+                switch tag & 3 {
+                case 0:
+                    var literal = tag >> 2
+                    if literal >= 60 { literal = try cursor.littleEndian(literal - 59) }
+                    let bytes = try cursor.take(literal + 1)
+                    guard bytes.count <= length - written else { throw ReadError.damaged }
+                    _ = UnsafeMutableBufferPointer(rebasing: output[written..<(written + bytes.count)]).initialize(from: bytes)
+                    written += bytes.count
+                    continue
+                case 1:
+                    count = ((tag >> 2) & 7) + 4
+                    offset = ((tag >> 5) << 8) | Int(try cursor.byte())
+                case 2:
+                    count = (tag >> 2) + 1
+                    offset = try cursor.littleEndian(2)
+                default:
+                    count = (tag >> 2) + 1
+                    offset = try cursor.littleEndian(4)
+                }
+                guard offset > 0, offset <= written, count <= length - written else { throw ReadError.damaged }
+                // Copies may overlap their own output, so they go one byte at a time.
+                for index in written..<(written + count) { output[index] = output[index - offset] }
+                written += count
             }
-            guard offset > 0, offset <= output.count, output.count + count <= length else { throw ReadError.damaged }
-            // Copies may overlap their own output, so they go one byte at a time.
-            for _ in 0..<count { output.append(output[output.count - offset]) }
+            guard written == length else { throw ReadError.damaged }
         }
-        guard output.count == length else { throw ReadError.damaged }
-        return output
     }
 
     // MARK: - LevelDB
@@ -170,7 +174,9 @@ struct ByteCursor {
     }
 
     mutating func littleEndian(_ count: Int) throws -> Int {
-        try take(count).reversed().reduce(0) { $0 << 8 | Int($1) }
+        var result = 0
+        for (position, byte) in try take(count).enumerated() { result |= Int(byte) << (position * 8) }
+        return result
     }
 
     mutating func varint() throws -> Int {

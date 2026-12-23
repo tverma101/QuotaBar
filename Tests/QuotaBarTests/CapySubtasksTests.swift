@@ -80,6 +80,18 @@ final class CapySubtasksTests: XCTestCase {
         XCTAssertEqual(usage.first { $0.tokens == 500 }?.usage, TokenBreakdown(input: 50, cacheRead: 400, output: 50))
     }
 
+    func testOnlyWholeFieldLinesInAPreviewAreRead() {
+        let lines = [
+            "[\n  {", "\"path\": \"1\",", "\t\"model\": \"caf\u{E9}/model\",  ", "\"tokens\": 12x,", "\"tokens\": 1234567890123456,",
+            "\"tokens\": \"70\",", "\"tokens\": -5,", "\"tokens\":80,", "\"tokens\": 90 ,", "text \"tokens\": 91,", "\"tokens\": ",
+            "\"note\": \"a \\\"tokens\\\": 92\",", "   \"tokens\": 1000", "\"tokens\": 2000,", "\"path\": \""
+        ]
+        let preview = V8Value.object(["tool": .string("subagent_list"), "preview": .object(["text": .string(lines.joined(separator: "\n"))])])
+        let subtasks = read([event("main", "2026-12-23", "01:00", "tool_result", ["data": .object(["calls": .array([preview])])])])
+        XCTAssertEqual(subtasks.subtasks.values.map(\.total), [1000])
+        XCTAssertEqual(subtasks.subtasks.values.first?.model, "caf\u{E9}/model")
+    }
+
     func testNumbersInOtherToolOutputAreIgnored() {
         var event = list("main", at: "01:00", [row(1, input: 100, cached: 0, output: 0)], tool: "read")
         event = replacing(event, value: [["path": "1", "status": "done", "tokens": 500]])

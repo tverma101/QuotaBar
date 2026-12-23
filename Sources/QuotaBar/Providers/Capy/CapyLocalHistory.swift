@@ -65,7 +65,8 @@ struct CapyLocalHistory: Sendable {
 
     func scan(now: Date, pricing: ModelPricing) -> Scan {
         let (saved, isIncomplete) = update(now: now)
-        return Scan(usage: fold(saved, now: now, pricing: pricing), isIncomplete: isIncomplete)
+        let usage = JSONLAccountingWorkPacer.shared.perform { fold(saved, now: now, pricing: pricing) }
+        return Scan(usage: usage, isIncomplete: isIncomplete)
     }
 
     // MARK: - Reading
@@ -89,9 +90,12 @@ struct CapyLocalHistory: Sendable {
                 var unreadable: Set<String> = []
                 for file in sources where !alreadyRead.contains(file.stamp) {
                     do {
-                        for event in try Self.events(in: file.url) {
-                            if let receipt = Self.receipt(event) { found[receipt.id] = receipt }
-                            subtasks.read(event)
+                        // This runs inside the app, so it pauses after each file to stay within the shared CPU limit.
+                        try JSONLAccountingWorkPacer.shared.perform {
+                            for event in try Self.events(in: file.url) {
+                                if let receipt = Self.receipt(event) { found[receipt.id] = receipt }
+                                subtasks.read(event)
+                            }
                         }
                     } catch ChromiumStorageReader.ReadError.fileVanished {
                         throw ChromiumStorageReader.ReadError.fileVanished
@@ -163,10 +167,16 @@ struct CapyLocalHistory: Sendable {
 
     private static func events(inStored value: ArraySlice<UInt8>) throws -> [V8Value] {
         guard let payload = try V8Value.payload(of: value),
-              markers.contains(where: { payload.firstRange(of: $0) != nil }) else { return [] }
+              markers.contains(where: { holds($0, in: payload) }) else { return [] }
         let decoded = try V8Value.decode(payload)
         if decoded["key"]?.string?.hasPrefix(CapyThreadSummary.prefix) == true { return [decoded] }
         return decoded.elements
+    }
+
+    private static func holds(_ marker: [UInt8], in payload: [UInt8]) -> Bool {
+        payload.withUnsafeBytes { payload in
+            marker.withUnsafeBytes { memmem(payload.baseAddress, payload.count, $0.baseAddress, $0.count) != nil }
+        }
     }
 
     /// One finished model reply. `inputTokens` includes cache reads and writes.
@@ -249,12 +259,19 @@ struct CapyLocalHistory: Sendable {
     private func fold(_ saved: Ledger, now: Date, pricing: ModelPricing) -> LogUsageScan {
         let latest = JSONLScanning.maximumTimestamp(now: now)
         var days = DailyUsageAccumulator()
+        // Thousands of replies share a few models, and finding a price searches the whole price list.
+        var known: [String: (name: String, price: ModelRates?)] = [:]
+        func rates(_ model: String) -> (name: String, price: ModelRates?) {
+            if let found = known[model] { return found }
+            let publicName = Self.publicName(model, pricing: pricing)
+            let found = (name: Self.displayName(publicName), price: pricing.resolve(model: publicName))
+            known[model] = found
+            return found
+        }
         func add(_ date: Date, model: String, tokens: Int, usage: TokenBreakdown?) {
             guard date <= latest else { return }
             let day = DailyUsageAccumulator.dayKey(from: date, calendar: calendar)
-            let publicName = Self.publicName(model, pricing: pricing)
-            let price = pricing.resolve(model: publicName)
-            let model = Self.displayName(publicName)
+            let (model, price) = rates(model)
             let cost = usage.flatMap { price?.costDollars(for: $0, at: date) }
             days.add(day: day, tokens: tokens, cost: cost, model: model, costIsComplete: cost != nil)
             days.recordApiEstimate(day: day, cost: cost, tokens: tokens)

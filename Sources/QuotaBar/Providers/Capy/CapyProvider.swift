@@ -46,7 +46,8 @@ final class CapyProvider: ProviderRuntime {
         provider = billing.provider
     }
 
-    /// Only changed files are read, so there is nothing to hand to a worker.
+    /// Only changed files are read, so there is little to hand to a worker. The scan keeps to the CPU limit
+    /// that work inside the app shares.
     var usesAccountingWorker: Bool { false }
 
     var widgetDescriptors: [WidgetDescriptor] {

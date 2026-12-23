@@ -112,6 +112,29 @@ final class CapyProviderTests: XCTestCase {
         XCTAssertEqual(Set(receipts.map(\.id)), ["first", "second"])
     }
 
+    func testABackgroundScanStaysWithinTheSharedCPULimit() throws {
+        try write((0..<150).map { reply("\($0)") }, to: "blob/3/00/0", as: .blob)
+        for copy in 1..<30 {
+            try FileManager.default.copyItem(at: storage("blob/3/00/0"), to: storage("blob/3/00/\(copy)"))
+        }
+        func threadCPU() -> Double { Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1e9 }
+        let cpu = threadCPU(), start = ContinuousClock.now
+        let receipts = ProviderRefreshContext.$scope.withValue(.panelAccounting) {
+            ProviderRefreshContext.$accountingCPUThrottleEnabled.withValue(true) { history.receipts(now: Self.evening).0 }
+        }
+        let used = threadCPU() - cpu
+        XCTAssertEqual(receipts.count, 150)
+        // The limit is a quarter of a core. A busy Mac only makes the scan slower, never faster. The limiter
+        // may spend up to a tenth of a second of saved allowance first.
+        XCTAssertGreaterThan((ContinuousClock.now - start) / .seconds(1), used * 2.5 - 0.1)
+        XCTAssertGreaterThan(used, 0.07, "too little work to show the limit")
+    }
+
+    func testAccentedTextIsReadAsLatin1() throws {
+        let value = try V8Value.decode([0x22, 5] + [0x63, 0x61, 0x66, 0xE9, 0x21])
+        XCTAssertEqual(value.string, "caf\u{E9}!")
+    }
+
     func testUnopenedSubtasksAddToTodayAndShowALowerBound() async throws {
         let text = "{\n \"path\": \"1\",\n \"model\": \"deepseek/deepseek-v4.1-flash-1214-ads\",\n \"tokens\": 2000,\n"
             + " \"uncached_input\": 1000,\n \"cache_read\": 900,\n \"cache_write\": 0,\n \"output\": 100\n}"

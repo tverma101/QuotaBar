@@ -49,7 +49,7 @@ A short burst above the limit is allowed after a quiet spell, so a small refresh
 - **The app enforces the limit.** History scans run in a separate process. QuotaBar measures that
   process and everything it starts, and pauses them when they overspend. A scanner does not have to
   cooperate, so a new or misbehaving one is limited too. If QuotaBar quits, the scan ends with it.
-- **Scans inside the app share one limit.** Token Speed, including its custom providers, and
+- **Scans inside the app share one limit.** Capy history, Token Speed (including its custom providers) and
   refreshes you start by hand run in the app. All their threads share the same allowance.
 - **An interrupted scan continues.** Parsed log files are saved as the scan goes, and a large log
   keeps the lines already read. A scan that is cancelled, times out or is cut short by a restart picks up
