@@ -30,6 +30,9 @@ struct GenerationSpeedCurve: Equatable, Sendable {
         let finishedAt: Date
         let rate: Double
         let seconds: Double
+        /// How much the reply counts towards a typical speed: equally, or by its output when the
+        /// wait before it was estimated.
+        var weight = 1.0
     }
 
     static let intervals = 56
@@ -63,7 +66,7 @@ struct GenerationSpeedCurve: Equatable, Sendable {
             while high < sorted.count, sorted[high].finishedAt <= to { high += 1 }
             let near = sorted[low..<high]
             guard near.count >= minimum else { return Sample(date: date, speed: nil, responseTime: nil) }
-            return Sample(date: date, speed: Self.median(near.map(\.rate)),
+            return Sample(date: date, speed: Self.typicalRate(near),
                           responseTime: near.reduce(0) { $0 + $1.seconds } / Double(near.count))
         }
     }
@@ -76,10 +79,20 @@ struct GenerationSpeedCurve: Equatable, Sendable {
         return focus == .speed ? (high.0, low.0) : (low.0, high.0)
     }
 
-    static func median(_ values: [Double]) -> Double? {
-        guard !values.isEmpty else { return nil }
-        let sorted = values.sorted()
-        let middle = sorted.count / 2
-        return sorted.count.isMultiple(of: 2) ? sorted[middle - 1] + (sorted[middle] - sorted[middle - 1]) / 2 : sorted[middle]
+    /// The median rate: half of the replies' weight is at or below it, halfway between two replies when
+    /// they split it evenly.
+    static func typicalRate(_ replies: some Collection<Reply>) -> Double? {
+        let sorted = replies.sorted { $0.rate < $1.rate }
+        let half = sorted.reduce(0) { $0 + $1.weight } / 2
+        var covered = 0.0
+        for (index, reply) in sorted.enumerated() {
+            covered += reply.weight
+            if covered > half { return reply.rate }
+            if covered == half {
+                let next = index + 1 < sorted.count ? sorted[index + 1].rate : reply.rate
+                return reply.rate + (next - reply.rate) / 2
+            }
+        }
+        return nil
     }
 }

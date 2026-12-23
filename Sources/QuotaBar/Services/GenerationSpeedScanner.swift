@@ -154,7 +154,7 @@ public enum GenerationSpeedDiagnostics {
         let models: ModelReadings
         let transcriptFiles: GenerationSpeedReading.TranscriptFiles?
         let databaseFiles: GenerationSpeedReading.DatabaseFiles?
-        let streamingEstimate: GenerationSpeedReading.StreamingPeriods?
+        let writingEstimates: [String: GenerationSpeedReading.WritingEstimate]?
 
         init(_ reading: GenerationSpeedReading) {
             today = Measurement(reading.today)
@@ -164,7 +164,7 @@ public enum GenerationSpeedDiagnostics {
             models = ModelReadings(reading)
             transcriptFiles = reading.files
             databaseFiles = reading.databases
-            streamingEstimate = reading.streaming
+            writingEstimates = reading.writing?.isEmpty == false ? reading.writing : nil
         }
     }
 

@@ -11,6 +11,7 @@ import {
   formatResponses,
   otherFocus,
   shownModel,
+  speedUnit,
   type SpeedAnalytics,
   type SpeedFocus,
   type SpeedModel,
@@ -42,7 +43,8 @@ export function SpeedCard({
 }) {
   const [pickedId, setPickedId] = useState<string | null>(null)
   const [showsAll, setShowsAll] = useState(false)
-  const { models, streaming } = analytics
+  const { models } = analytics
+  const hasEstimates = models.some((model) => model.estimated)
   const shown = shownModel(models, pickedId)
   if (!shown) return null
 
@@ -51,14 +53,14 @@ export function SpeedCard({
   const highest = Math.max(...models.map((model) => model[focus] ?? 0))
   const figure = (metric: SpeedFocus): FocusFigure => ({
     main: formatReading(shown[metric], metric),
-    unit: metric === "speed" ? "tok/s" : "avg response",
+    unit: metric === "speed" ? speedUnit(source, shown) : "avg response",
   })
   const companion = otherFocus(focus)
   const note = [
     timing,
     "Each point on the line covers the replies that finished around then.",
-    streaming
-      ? `Streaming is estimated from ${formatCountNumber(streaming.calls)} calls${analytics.streamingSpansWeek ? " over 7 days" : ""} by separating start-up and prompt reading from writing time.`
+    hasEstimates
+      ? "Speeds marked est. leave out the wait before writing, prompt reading included, which is estimated from the model’s replies once there are 80. Response time still counts it."
       : null,
   ].filter((part) => part != null).join(" ")
 
@@ -90,7 +92,7 @@ export function SpeedCard({
         </div>
         <FocusFigures
           figures={[figure(focus), figure(companion)]}
-          label={`${[focus, companion].map((metric) => `${SPEED_FOCUS_TITLE[metric]} ${figure(metric).main}${metric === "speed" ? " tok/s" : ""}`).join(", ")}. Swap Focus to ${SPEED_FOCUS_TITLE[companion]}`}
+          label={`${[focus, companion].map((metric) => `${SPEED_FOCUS_TITLE[metric]} ${figure(metric).main}${metric === "speed" ? ` ${figure(metric).unit}` : ""}`).join(", ")}. Swap Focus to ${SPEED_FOCUS_TITLE[companion]}`}
           compact={compact}
           onSwap={onSwap}
         />
@@ -99,6 +101,7 @@ export function SpeedCard({
           <div className={cn("mt-[10px] flex flex-col", compact ? "gap-[6px]" : "gap-[8px]")}>
             {(showsAll ? models : models.slice(0, COLLAPSED_MODEL_COUNT)).map((model) => (
               <ModelRow key={model.id} model={model} focus={focus} highest={highest} shown={model.id === shown.id}
+                countsWaiting={hasEstimates && !model.estimated}
                 onPick={() => setPickedId(model.id)} />
             ))}
             {models.length > COLLAPSED_MODEL_COUNT ? (
@@ -120,21 +123,6 @@ export function SpeedCard({
             <SpeedCurveChart curve={shown.curve} focus={focus} typical={typical} />
           </div>
         ) : null}
-
-        {streaming ? (
-          <dl className="mt-3 grid grid-cols-2 gap-2 border-t border-hairline pt-3">
-            {[
-              ["Streaming", formatReading(streaming.tokensPerSecond, "speed")],
-              ["Start Delay", formatReading(streaming.startSeconds, "responseTime")],
-            ].map(([name, value]) => (
-              <div key={name}>
-                <dt className="font-mono text-[9.5px] font-semibold uppercase tracking-[0.9px] text-muted-foreground">{name}</dt>
-                <dd className="text-[15px] font-medium tabular-nums">{value}</dd>
-                <dd className="text-[11px] text-muted-foreground">{analytics.streamingSpansWeek ? "7-day estimate" : "estimate"}</dd>
-              </div>
-            ))}
-          </dl>
-        ) : null}
       </section>
     </GroupCard>
   )
@@ -146,12 +134,15 @@ function ModelRow({
   focus,
   highest,
   shown,
+  countsWaiting,
   onPick,
 }: {
   model: SpeedModel
   focus: SpeedFocus
   highest: number
   shown: boolean
+  /** Whether this speed counts waiting while others in the card leave it out. */
+  countsWaiting: boolean
   onPick: () => void
 }) {
   const value = model[focus]
@@ -165,7 +156,7 @@ function ModelRow({
       <span className="flex items-baseline gap-2 text-[13px] tabular-nums">
         <span className={cn("min-w-0 truncate", shown && "font-semibold")} title={model.name}>{model.name}</span>
         <span className="shrink-0 text-[12px] text-muted-foreground">
-          {formatCountNumber(model.samples)}{model.requested ? " · requested" : ""}
+          {formatCountNumber(model.samples)}{model.requested ? " · requested" : ""}{countsWaiting ? " · incl. wait" : ""}
         </span>
         <span className="ml-auto shrink-0 font-medium">{formatReading(value, focus)}</span>
         <span className="w-[44px] shrink-0 text-right text-[12px] text-muted-foreground">

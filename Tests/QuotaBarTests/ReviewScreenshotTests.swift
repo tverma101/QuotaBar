@@ -404,7 +404,8 @@ extension ReviewScreenshotTests {
                 let duration = total.durationMs / total.count + (index < total.durationMs % total.count ? 1 : 0)
                 let tokens = total.tokens / total.count + (index < total.tokens % total.count ? 1 : 0)
                 let finish = start + 18_000_000 + Int64(index) * 275_000
-                freebuffPoints.append(.init(finishedMs: finish, durationMs: Int64(duration), outputTokens: Int64(tokens), model: model))
+                freebuffPoints.append(.init(finishedMs: finish, durationMs: Int64(duration), outputTokens: Int64(tokens), model: model,
+                                            writingMs: model == 0 ? Int64(duration) * 7 / 10 : nil))
             }
         }
         let report = GenerationSpeedReport(
@@ -427,7 +428,7 @@ extension ReviewScreenshotTests {
                     "DeepSeek V4.1 Flash Fast": .init(tokens: 4_590, seconds: 54, samples: 78),
                     "DeepSeek V4 Flash": .init(tokens: 3_000, seconds: 46, samples: 50),
                 ], yesterday: ["DeepSeek V4.1 Flash Fast": .init(tokens: 2_400, seconds: 40, samples: 38)]),
-                streaming: .init(today: .init(tokensPerSecond: 93.7, startSeconds: 1.4, calls: 128)),
+                writing: ["DeepSeek V4.1 Flash Fast": .init(tokensPerSecond: 121, startSeconds: 0.2, calls: 120)],
                 points: freebuffPoints, pointModels: ["DeepSeek V4.1 Flash Fast", "DeepSeek V4 Flash"]
             ),
             opencode: GenerationSpeedReading(today: .init(tokens: 5_700, seconds: 100, samples: 42)),

@@ -56,6 +56,9 @@ pub(super) struct Item<'a> {
 #[derive(Deserialize)]
 pub(super) struct Usage {
     pub(super) output_tokens: Option<i64>,
+    pub(super) input_tokens: Option<i64>,
+    pub(super) cache_creation_input_tokens: Option<i64>,
+    pub(super) cache_read_input_tokens: Option<i64>,
 }
 
 #[derive(Deserialize)]

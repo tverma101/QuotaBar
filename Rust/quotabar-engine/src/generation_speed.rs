@@ -107,6 +107,15 @@ struct Sample {
     duration_ms: i64,
     output_tokens: i64,
     model: Option<String>,
+    /// Set by sources whose recorded time includes waiting for the first token.
+    prompt: Option<Prompt>,
+}
+
+/// What a reply had to read before it could start writing.
+#[derive(Clone, Copy, Debug)]
+struct Prompt {
+    uncached: i64,
+    cached: i64,
 }
 
 fn model_name(value: &str) -> Option<String> {
@@ -157,16 +166,18 @@ struct Reading {
     databases: Option<DatabaseFiles>,
     models: ModelPeriods,
     /// Every timed response in the retained history window as `[finished_ms, duration_ms,
-    /// output_tokens, model index]`, so the panel can draw trends and rate spreads without a
-    /// second scan.
-    points: Vec<[i64; 4]>,
+    /// output_tokens, model index, writing_ms]`, so the panel can draw trends and rate spreads
+    /// without a second scan. Writing time is the whole duration unless `writing` names the model.
+    points: Vec<[i64; 5]>,
+    /// The prompt behind each of `points`.
+    #[serde(skip)]
+    prompts: Vec<Option<Prompt>>,
     /// Model names indexed by `points`; empty is unattributed timing, as in `models`.
     point_models: Vec<String>,
     #[serde(skip)]
     point_model_index: HashMap<String, usize>,
-    /// Estimated writing speed per period, for sources whose timing includes prompt reading.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    streaming: Option<streaming::Periods>,
+    /// Models whose waiting time was estimated and left out of their points' writing time.
+    writing: BTreeMap<String, streaming::Estimate>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -213,7 +224,9 @@ impl Reading {
             sample.duration_ms,
             sample.output_tokens,
             index as i64,
+            sample.duration_ms,
         ]);
+        self.prompts.push(sample.prompt);
         // The named week bucket keeps its seven-day meaning even when the screen retains more.
         if sample.finished_ms >= window.week_ms {
             self.week.add(sample);
@@ -422,6 +435,7 @@ impl Reading {
 
     fn drop_points(&mut self) {
         self.points = Vec::new();
+        self.prompts = Vec::new();
         self.point_models = Vec::new();
     }
 }
@@ -447,10 +461,9 @@ impl GenerationSpeedReport {
     }
 }
 
-/// Whole-call timing, so writing speed is estimated as it is for Freebuff.
+/// Whole-call timing, so the wait is estimated as it is for Freebuff and Claude.
 fn read_calls(timed: &[TimedCall], window: ScanWindow) -> Reading {
     let mut reading = Reading::default();
-    let mut calls = Vec::with_capacity(timed.len());
     for call in timed {
         reading.add(
             &Sample {
@@ -458,18 +471,15 @@ fn read_calls(timed: &[TimedCall], window: ScanWindow) -> Reading {
                 duration_ms: call.duration_ms,
                 output_tokens: call.output,
                 model: model_name(&call.model),
+                prompt: Some(Prompt {
+                    uncached: call.uncached_input,
+                    cached: call.cached_input,
+                }),
             },
             window,
         );
-        calls.push(streaming::Call {
-            finished_ms: call.finished_ms,
-            duration_ms: call.duration_ms,
-            uncached_input: call.uncached_input,
-            cached_input: call.cached_input,
-            output: call.output,
-        });
     }
-    reading.streaming = streaming::estimate_periods(&calls, window);
+    streaming::separate_waiting(&mut reading);
     reading
 }
 
@@ -501,6 +511,7 @@ fn scan_antigravity(
                 duration_ms: row.end_ms.saturating_sub(row.start_ms),
                 output_tokens: row.output_tokens,
                 model: row.model.as_deref().and_then(model_name),
+                prompt: None,
             },
             window,
         );
@@ -563,6 +574,7 @@ fn scan_zcode(path: &Path, window: ScanWindow, cancel: &CancelToken) -> Result<R
                         .get::<_, Option<String>>(3)?
                         .as_deref()
                         .and_then(model_name),
+                    prompt: None,
                 },
                 window,
             );

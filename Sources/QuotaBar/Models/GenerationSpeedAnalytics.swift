@@ -12,7 +12,10 @@ struct GenerationSpeedAnalytics: Sendable {
         /// The wire key: empty when unattributed, tab-prefixed for a requested (not served) model.
         let id: String
         let totals: GenerationSpeedTotals
-        /// The median reply's rate, when there are enough replies to have one.
+        /// The same replies timed over their writing alone, when the wait before it was estimated.
+        let writing: GenerationSpeedTotals?
+        /// The median reply's rate, when there are enough replies to have one. Estimated replies
+        /// count by their output, since a short one's timing is mostly the wait.
         let medianRate: Double?
         let previousRate: Double?
         let displayName: String?
@@ -28,7 +31,9 @@ struct GenerationSpeedAnalytics: Sendable {
             displayName ?? (id.isEmpty ? "Unattributed"
                 : GenerationSpeedReading.Model.shortened(isRequested ? String(id.dropFirst()) : id))
         }
-        var rate: Double? { totals.rate }
+        /// Whether speeds leave out an estimated wait.
+        var isEstimated: Bool { writing != nil }
+        var rate: Double? { (writing ?? totals).rate }
         /// The rate a row shows: the median, which a few odd replies can't skew, or the average of too few.
         var typicalRate: Double? { medianRate ?? rate }
 
@@ -41,10 +46,6 @@ struct GenerationSpeedAnalytics: Sendable {
     let medianRate: Double?
     let models: [Model]
     let previousRate: Double?
-    /// Writing speed with start-up and prompt reading separated out, when the source needs it.
-    /// A period with too few calls for its own fit uses the 7-day one (`streamingSpansWeek`).
-    let streaming: GenerationSpeedReading.StreamingEstimate?
-    let streamingSpansWeek: Bool
 
     var rate: Double? { totals.rate }
 
@@ -62,8 +63,8 @@ struct GenerationSpeedAnalytics: Sendable {
 
     var hasResponses: Bool { totals.samples > 0 }
 
-    private static func median(_ rates: [Double], minimumSamples: Int) -> Double? {
-        rates.count >= minimumSamples ? GenerationSpeedCurve.median(rates) : nil
+    private static func median(_ replies: [GenerationSpeedCurve.Reply], minimumSamples: Int) -> Double? {
+        replies.count >= minimumSamples ? GenerationSpeedCurve.typicalRate(replies) : nil
     }
 
     init(reading: GenerationSpeedReading, period: GenerationSpeedPeriod, now: Date, calendar: Calendar = .current) {
@@ -105,81 +106,69 @@ struct GenerationSpeedAnalytics: Sendable {
             ? calendar.date(byAdding: .day, value: -1, to: range.lowerBound).map { $0..<range.lowerBound }
             : nil
 
-        var repliesByName: [String: [GenerationSpeedCurve.Reply]] = [:]
-        var allRates: [Double] = []
-        var modelRates: [Int: [Double]] = [:]
-        var previous = GenerationSpeedTotals()
-        var previousModelTotals: [String: GenerationSpeedTotals] = [:]
         let points = reading.points ?? []
         let pointModels = reading.pointModels ?? []
-        allRates.reserveCapacity(points.count)
+        let estimated = Set((reading.writing ?? [:]).keys)
+        var replies: [String: [GenerationSpeedCurve.Reply]] = [:]
+        var allReplies: [GenerationSpeedCurve.Reply] = []
+        var pointTotals: [String: GenerationSpeedTotals] = [:]
+        var writing: [String: GenerationSpeedTotals] = [:]
+        var previous = GenerationSpeedTotals()
+        var previousModels: [String: GenerationSpeedTotals] = [:]
+        allReplies.reserveCapacity(points.count)
         for point in points where point.outputTokens > 0 && point.durationMs > 0 {
             let finished = point.finishedAt
+            let name = pointModels.indices.contains(point.model) ? pointModels[point.model] : ""
+            let isEstimated = estimated.contains(name)
             if range.contains(finished) {
-                let rate = Double(point.outputTokens) * 1000 / Double(max(1, point.durationMs))
-                allRates.append(rate)
-                modelRates[point.model, default: []].append(rate)
-                let name = pointModels.indices.contains(point.model) ? pointModels[point.model] : ""
-                repliesByName[name, default: []].append(.init(finishedAt: finished, rate: rate, seconds: Double(point.durationMs) / 1000))
+                let reply = GenerationSpeedCurve.Reply(
+                    finishedAt: finished,
+                    rate: Double(point.outputTokens) * 1000 / Double(max(1, point.writingMs)),
+                    seconds: Double(point.durationMs) / 1000,
+                    weight: isEstimated ? Double(point.outputTokens) : 1
+                )
+                allReplies.append(reply)
+                replies[name, default: []].append(reply)
+                pointTotals[name, default: .init()].add(point.totals)
+                if isEstimated { writing[name, default: .init()].add(point.writing) }
             } else if previousRange?.contains(finished) == true {
                 previous.add(point.totals)
-                if pointModels.indices.contains(point.model) {
-                    previousModelTotals[pointModels[point.model], default: .init()].add(point.totals)
-                }
+                previousModels[name, default: .init()].add(isEstimated ? point.writing : point.totals)
             }
         }
-
-        var ratesByName: [String: [Double]] = [:]
-        for (index, rates) in modelRates where pointModels.indices.contains(index) {
-            ratesByName[pointModels[index], default: []].append(contentsOf: rates)
+        if bucket == .today {
+            // The scan's own bucket, except where the comparison is between writing speeds.
+            previousModels = reading.models.yesterday.merging(previousModels.filter { estimated.contains($0.key) }) { $1 }
         }
 
+        func model(_ id: String, totals: GenerationSpeedTotals, displayName: String?) -> Model {
+            let own = replies[id] ?? []
+            return Model(
+                id: id,
+                totals: totals,
+                writing: writing[id],
+                medianRate: Self.median(own, minimumSamples: Self.modelMinimumSamples),
+                previousRate: id.isEmpty ? nil : previousModels[id].flatMap {
+                    $0.samples >= Self.comparisonMinimumSamples ? $0.rate : nil
+                },
+                displayName: displayName,
+                curve: GenerationSpeedCurve(replies: own, range: range)
+            )
+        }
         if let bucket {
-            if bucket == .today { previousModelTotals = reading.models.yesterday }
             totals = reading.totals(for: bucket)
-            models = reading.models(for: bucket).map { model in
-                let prior = previousModelTotals[model.id]
-                return Model(
-                    id: model.id,
-                    totals: model.totals,
-                    medianRate: Self.median(ratesByName[model.id] ?? [], minimumSamples: Self.modelMinimumSamples),
-                    previousRate: model.id.isEmpty ? nil : prior.flatMap {
-                        $0.samples >= Self.comparisonMinimumSamples ? $0.rate : nil
-                    },
-                    displayName: model.displayName,
-                    curve: GenerationSpeedCurve(replies: repliesByName[model.id] ?? [], range: range)
-                )
-            }
+            models = reading.models(for: bucket).map { model($0.id, totals: $0.totals, displayName: $0.displayName) }
         } else {
             // A range with no matching bucket is folded from its own timed responses.
-            var totalsByName: [String: GenerationSpeedTotals] = [:]
-            for point in points where range.contains(point.finishedAt) {
-                let name = pointModels.indices.contains(point.model) ? pointModels[point.model] : ""
-                totalsByName[name, default: .init()].add(point.totals)
-            }
-            totals = totalsByName.values.reduce(into: GenerationSpeedTotals()) { $0.add($1) }
-            models = totalsByName.map { id, totals in
-                Model(
-                    id: id,
-                    totals: totals,
-                    medianRate: Self.median(ratesByName[id] ?? [], minimumSamples: Self.modelMinimumSamples),
-                    previousRate: id.isEmpty ? nil : previousModelTotals[id].flatMap {
-                        $0.samples >= Self.comparisonMinimumSamples ? $0.rate : nil
-                    },
-                    displayName: reading.modelDisplayNames?[id],
-                    curve: GenerationSpeedCurve(replies: repliesByName[id] ?? [], range: range)
-                )
-            }
-            .sorted { left, right in
-                if left.id.isEmpty != right.id.isEmpty { return right.id.isEmpty }
-                if left.totals.samples != right.totals.samples { return left.totals.samples > right.totals.samples }
-                return left.id < right.id
-            }
+            totals = pointTotals.values.reduce(into: GenerationSpeedTotals()) { $0.add($1) }
+            models = pointTotals.map { model($0.key, totals: $0.value, displayName: reading.modelDisplayNames?[$0.key]) }
+                .sorted { left, right in
+                    if left.id.isEmpty != right.id.isEmpty { return right.id.isEmpty }
+                    if left.totals.samples != right.totals.samples { return left.totals.samples > right.totals.samples }
+                    return left.id < right.id
+                }
         }
-        medianRate = Self.median(allRates, minimumSamples: Self.sourceMinimumSamples)
-        let own = bucket.flatMap { reading.streaming(for: $0) }
-        streaming = own ?? reading.streaming(for: .week)
-        streamingSpansWeek = bucket == .week || (own == nil && streaming != nil)
+        medianRate = Self.median(allReplies, minimumSamples: Self.sourceMinimumSamples)
         if bucket == .today {
             previousRate = reading.yesterday.samples >= Self.comparisonMinimumSamples ? reading.yesterday.rate : nil
         } else {
@@ -193,6 +182,12 @@ extension GenerationSpeedReport.Section {
     var iconProviderID: String? {
         guard case .standard(let source) = id, source != .zcode else { return nil }
         return source.dashboardProviderID
+    }
+
+    /// Whether a speed taken from the whole recorded time counts waiting as well as writing.
+    var timesWaiting: Bool {
+        guard case .standard(let source) = id else { return false }
+        return source.timesWaiting
     }
 
     var timing: String {

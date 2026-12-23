@@ -1,20 +1,24 @@
 import { describe, expect, it } from "vitest"
 import {
-  analyzeSpeed, formatReading, shownModel, speedScanWindow, speedSourceFor, type SpeedReading,
+  analyzeSpeed, formatReading, shownModel, speedScanWindow, speedSourceFor, speedUnit, type SpeedReading,
 } from "@/lib/generation-speed"
 
 const NOW = new Date(2026, 6, 15, 15, 0)
 const at = (daysAgo: number, hour = 12) => new Date(2026, 6, 15 - daysAgo, hour).getTime()
-const reading = (points: SpeedReading["points"], pointModels: string[], extra: Partial<SpeedReading> = {}): SpeedReading =>
+type Point = SpeedReading["points"][number]
+/** A reply timed only as a whole. */
+const whole = (points: [number, number, number, number][]) =>
+  points.map((point): Point => [...point, point[1]])
+const reading = (points: Point[], pointModels: string[], extra: Partial<SpeedReading> = {}): SpeedReading =>
   ({ issue: null, points, pointModels, ...extra })
 
 describe("analyzeSpeed", () => {
   it("measures each model on its own, most used first with unnamed replies last", () => {
-    const result = analyzeSpeed(reading([
+    const result = analyzeSpeed(reading(whole([
       [at(0), 1000, 100, 0], [at(0), 1000, 100, 0], [at(0), 1000, 100, 0], [at(0), 1000, 100, 0],
       [at(0), 1000, 40, 1], [at(0), 1000, 50, 1], [at(0), 1000, 900, 1],
       [at(0), 4000, 80, 2], [at(0), 2000, 40, 2],
-    ], ["", "openrouter/fast", "\tasked"]), "Today", NOW)
+    ]), ["", "openrouter/fast", "\tasked"]), "Today", NOW)
     expect(result.samples).toBe(9)
     expect(result.models.map((m) => [m.name, m.requested, m.samples])).toEqual([
       ["fast", false, 3], ["asked", true, 2], ["Unattributed", false, 4],
@@ -25,7 +29,7 @@ describe("analyzeSpeed", () => {
   })
 
   it("keeps each period to its own calendar days", () => {
-    const source = reading([[at(0), 1000, 10, 0], [at(6, 0), 1000, 10, 0], [at(7, 23), 1000, 10, 0], [at(29, 0), 1000, 10, 0]], ["m"])
+    const source = reading(whole([[at(0), 1000, 10, 0], [at(6, 0), 1000, 10, 0], [at(7, 23), 1000, 10, 0], [at(29, 0), 1000, 10, 0]]), ["m"])
     expect(analyzeSpeed(source, "Today", NOW).samples).toBe(1)
     expect(analyzeSpeed(source, "7 Days", NOW).samples).toBe(2)
     expect(analyzeSpeed(source, "30 Days", NOW).samples).toBe(4)
@@ -35,25 +39,32 @@ describe("analyzeSpeed", () => {
   it("compares only today, and only with enough replies yesterday", () => {
     const day = (daysAgo: number, tokens: number, count: number, model = 0) =>
       Array.from({ length: count }, (): [number, number, number, number] => [at(daysAgo), 1000, tokens, model])
-    const source = reading([...day(0, 120, 1), ...day(1, 100, 3), ...day(0, 5, 1, 1), ...day(1, 5, 2, 1)], ["a", "b"])
+    const source = reading(whole([...day(0, 120, 1), ...day(1, 100, 3), ...day(0, 5, 1, 1), ...day(1, 5, 2, 1)]), ["a", "b"])
     const today = analyzeSpeed(source, "Today", NOW).models
     expect(today.find((m) => m.id === "a")!.change).toBeCloseTo(0.2)
     expect(today.find((m) => m.id === "b")!.change).toBeNull()
     expect(analyzeSpeed(source, "7 Days", NOW).models[0]!.change).toBeNull()
   })
 
-  it("uses the week's streaming estimate when today has none", () => {
-    const week = { tokensPerSecond: 80, startSeconds: 2, calls: 50 }
-    const today = { tokensPerSecond: 90, startSeconds: 1, calls: 20 }
-    const run = (value: typeof today | null, period: "Today" | "7 Days") =>
-      analyzeSpeed(reading([], [], { streaming: { today: value, yesterday: null, week } }), period, NOW)
-    expect(run(today, "Today")).toMatchObject({ streaming: today, streamingSpansWeek: false })
-    expect(run(null, "Today")).toMatchObject({ streaming: week, streamingSpansWeek: true })
-    expect(run(today, "7 Days")).toMatchObject({ streaming: week, streamingSpansWeek: true })
+  it("leads with writing speed where the wait was estimated, counting replies by their output", () => {
+    const writing = { m: { tokensPerSecond: 200, startSeconds: 2, calls: 90 } }
+    // Three short replies that were mostly waiting, and one long one.
+    const source = reading([
+      [at(0), 2500, 20, 0, 400], [at(0), 2500, 20, 0, 400], [at(0), 2500, 20, 0, 400], [at(0), 7000, 1000, 0, 5000],
+      [at(0), 2000, 100, 1, 2000],
+      ...Array.from({ length: 3 }, (): Point => [at(1), 4000, 200, 0, 2000]),
+    ], ["m", "few"], { writing })
+    const [model, few] = analyzeSpeed(source, "Today", NOW).models
+    expect(model).toMatchObject({ estimated: true, speed: 200, responseTime: 3.625 })
+    expect(model!.change).toBeCloseTo(1060 / 6.2 / 100 - 1)
+    expect(few).toMatchObject({ estimated: false, speed: 50 })
+    expect(speedUnit("claude", model!)).toBe("tok/s est.")
+    expect(speedUnit("claude", few!)).toBe("tok/s incl. wait")
+    expect(speedUnit("codex", few!)).toBe("tok/s")
   })
 
   it("falls back to the most used model when the picked one has no replies", () => {
-    const { models } = analyzeSpeed(reading([[at(0), 1000, 1, 0], [at(0), 1000, 1, 0], [at(0), 1000, 1, 1]], ["a", "b"]), "Today", NOW)
+    const { models } = analyzeSpeed(reading(whole([[at(0), 1000, 1, 0], [at(0), 1000, 1, 0], [at(0), 1000, 1, 1]]), ["a", "b"]), "Today", NOW)
     expect(shownModel(models, "b")!.id).toBe("b")
     expect(shownModel(models, "gone")!.id).toBe("a")
     expect(shownModel([], "a")).toBeNull()

@@ -17,8 +17,9 @@ const report = async (_command: string, args: { window: { nowMs: number } }) => 
   return {
     claude: {
       issue: null,
-      points: [[now, 1000, 100, 0], [now, 1000, 100, 0], [now, 1000, 100, 0], [now, 2000, 80, 1]],
+      points: [[now, 1000, 100, 0, 500], [now, 1000, 100, 0, 500], [now, 1000, 100, 0, 500], [now, 2000, 80, 1, 2000]],
       pointModels: ["opus", "haiku"],
+      writing: { opus: { tokensPerSecond: 200, startSeconds: 0.5, calls: 80 } },
     },
     codex: { ...empty, issue: "unavailable" },
     antigravity: empty, freebuff: empty, muse: empty, opencode: empty, zcode: empty,
@@ -40,14 +41,14 @@ it("shows one model at a time and switches when another is clicked", async () =>
   render(<TokenSpeedView providers={providers} />)
   const card = await screen.findByRole("region", { name: "Claude" })
   expect(invoke).toHaveBeenCalledWith("scan_generation_speed", expect.objectContaining({ sources: ["claude", "codex", "freebuff"] }))
-  expect(figures()).toEqual(["100tok/s", "1.0savg response"])
+  expect(figures()).toEqual(["200tok/s est.", "1.0savg response"])
 
   fireEvent.click(within(card).getByRole("button", { name: /haiku/ }))
-  expect(figures()).toEqual(["40.0tok/s", "2.0savg response"])
+  expect(figures()).toEqual(["40.0tok/s incl. wait", "2.0savg response"])
   expect(within(card).getByRole("button", { name: /haiku/ })).toHaveAttribute("aria-pressed", "true")
 
   fireEvent.click(within(card).getByRole("button", { name: /Swap Focus to Response Time/ }))
-  expect(figures()).toEqual(["2.0savg response", "40.0tok/s"])
+  expect(figures()).toEqual(["2.0savg response", "40.0tok/s incl. wait"])
   expect(saveView).toHaveBeenCalledWith({ focus: "responseTime", period: "Today" })
 
   // A tool whose history can't be read says so; one that never recorded timing isn't listed.

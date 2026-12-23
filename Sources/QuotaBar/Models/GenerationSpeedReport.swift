@@ -27,6 +27,15 @@ enum GenerationSpeedSource: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    /// Whether the recorded time also covers waiting for the first token, so a speed taken from it
+    /// reads low next to tools that time only the writing.
+    var timesWaiting: Bool {
+        switch self {
+        case .claude, .freebuff, .capy, .muse, .pi: true
+        case .codex, .antigravity, .opencode, .zcode: false
+        }
+    }
+
     /// The dashboard provider whose card menu opens this source, if it has one.
     var dashboardProviderID: String? {
         switch self {
@@ -136,32 +145,29 @@ struct GenerationSpeedReading: Sendable, Decodable {
         var name: String { reportedName ?? "Unattributed" }
     }
 
-    /// Estimated writing speed with start-up and prompt reading separated out, for sources that
-    /// only time whole calls (Freebuff, Capy). See `generation_speed_streaming.rs`.
-    struct StreamingEstimate: Sendable, Codable, Equatable {
+    /// How one model's replies split into waiting and writing, for sources that only time whole
+    /// replies. See `generation_speed_streaming.rs`.
+    struct WritingEstimate: Sendable, Codable, Equatable {
         let tokensPerSecond: Double
         let startSeconds: Double
         let calls: Int
     }
 
-    struct StreamingPeriods: Sendable, Codable, Equatable {
-        var today: StreamingEstimate?
-        var yesterday: StreamingEstimate?
-        var week: StreamingEstimate?
-    }
-
-    /// One timed response, compactly encoded as [finish, duration, output tokens, model index].
+    /// One timed response, compactly encoded as [finish, duration, output tokens, model index, writing].
     struct Point: Sendable, Decodable, Equatable {
         let finishedMs: Int64
         let durationMs: Int64
         let outputTokens: Int64
         let model: Int
+        /// The part of the duration spent writing: all of it unless the wait was estimated.
+        let writingMs: Int64
 
-        init(finishedMs: Int64, durationMs: Int64, outputTokens: Int64, model: Int) {
+        init(finishedMs: Int64, durationMs: Int64, outputTokens: Int64, model: Int, writingMs: Int64? = nil) {
             self.finishedMs = finishedMs
             self.durationMs = durationMs
             self.outputTokens = outputTokens
             self.model = model
+            self.writingMs = writingMs ?? durationMs
         }
 
         init(from decoder: any Decoder) throws {
@@ -170,11 +176,16 @@ struct GenerationSpeedReading: Sendable, Decodable {
             durationMs = try fields.decode(Int64.self)
             outputTokens = try fields.decode(Int64.self)
             model = try fields.decode(Int.self)
+            writingMs = try fields.decode(Int64.self)
         }
 
         var finishedAt: Date { Date(timeIntervalSince1970: Double(finishedMs) / 1000) }
         var totals: GenerationSpeedTotals {
             .init(tokens: Double(outputTokens), seconds: Double(durationMs) / 1000, samples: 1)
+        }
+        /// The same reply timed over its writing alone.
+        var writing: GenerationSpeedTotals {
+            .init(tokens: Double(outputTokens), seconds: Double(writingMs) / 1000, samples: 1)
         }
     }
 
@@ -191,18 +202,11 @@ struct GenerationSpeedReading: Sendable, Decodable {
     var files: TranscriptFiles?
     var databases: DatabaseFiles?
     var models = ModelPeriods()
-    var streaming: StreamingPeriods?
+    /// Models whose wait was estimated and left out of their points' writing time.
+    var writing: [String: WritingEstimate]?
     var points: [Point]?
     var pointModels: [String]?
     var modelDisplayNames: [String: String]?
-
-    func streaming(for period: GenerationSpeedPeriod) -> StreamingEstimate? {
-        switch period {
-        case .today: streaming?.today
-        case .yesterday: streaming?.yesterday
-        case .week: streaming?.week
-        }
-    }
 
     func totals(for period: GenerationSpeedPeriod) -> GenerationSpeedTotals {
         switch period {

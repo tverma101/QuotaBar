@@ -17,9 +17,9 @@ The dollar amounts next to tokens are estimates, not charges. A free model still
 would cost at its normal price. For DeepSeek V4.1 Flash, that is DeepSeek's own price, which doubles in
 weekday peak hours. Models appear without Capy's vendor prefix or its "-ads" label for free models.
 
-**Token Speed** also shows how fast each Capy model replies. The time runs from sending a request to its
-finished reply, so it includes reading the prompt. After 80 replies, the card adds an estimate of the
-writing speed alone.
+**Token Speed** also shows how fast each Capy model writes. Capy only records how long a whole reply took,
+so once a model has 80 replies, QuotaBar estimates the wait before writing and leaves it out. That speed is
+marked **est.** Until then it is marked **incl. wait** and reads lower.
 
 ## Turn it on
 

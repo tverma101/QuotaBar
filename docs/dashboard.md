@@ -48,7 +48,21 @@ custom number of days (Token Speed keeps up to 90). The same gesture works on th
 spend periods, where the setting also applies to the corresponding period on provider spend
 rows.
 
-Rates divide recorded output tokens by the sum of their measured response time. A dash means
+### What the Speed Covers
+
+Some tools record when writing began, and some only record how long the whole reply took. For Claude,
+Freebuff, and Capy, QuotaBar estimates the wait before writing (start-up and prompt reading) from each
+model's own replies and leaves it out, so their speeds compare with tools that time only the writing.
+
+- **tok/s est.** is that estimated writing speed. It is the typical speed across the text written, so
+  many short replies don't outweigh long ones.
+- **tok/s incl. wait** counts the waiting too, so it reads lower than the real writing speed. A model
+  shows it until it has 80 timed replies of varied length. Muse Code and Pi always do.
+- Plain **tok/s** was measured by the tool.
+
+Response time always covers the whole reply, waiting included.
+
+Speeds divide output tokens by the time covered above. A dash means
 there is no usable measurement for that period. **Partial** means some local timing history
 could not be read.
 
@@ -64,8 +78,7 @@ could not be read.
 | Capy | Request start through the finished reply, including reading its prompt | The reply’s model |
 
 Freebuff Desktop records timing for auto-run manager calls. Chat turns supply token counts without timing. Because each manager call’s time includes reading its
-prompt, Freebuff also shows an estimated writing speed once it has enough calls. Capy does the same. The estimate
-separates start-up and prompt reading from writing time across many calls. OpenCode calls from
+prompt, its speed is estimated as described above. OpenCode calls from
 versions that do not record a first-token time are left out.
 
 Codex skips responses containing output items that lack matching spans, including tool calls whose
