@@ -14,7 +14,7 @@ The Windows x64 installer includes `quotabar-cli.exe` in the per-user QuotaBar f
 With Git and stable Rust installed, make a shallow checkout of the release tag and build the CLI crate. Cargo embeds the bundled provider plugins during the build.
 
 ```powershell
-git clone --depth 1 --branch v0.7.2-beta.2 https://github.com/tverma101/QuotaBar.git
+git clone --depth 1 --branch v0.7.10-beta.6 https://github.com/tverma101/QuotaBar.git
 cd QuotaBar/windows
 cargo build --release --locked -p quotabar-cli
 .\target\release\quotabar-cli.exe read codex
