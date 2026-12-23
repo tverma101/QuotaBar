@@ -46,7 +46,44 @@
     "settingsTabTray": "Systeemvak",
     "settingsTabLook": "Uiterlijk",
     "settingsTabProviders": "Providers",
-    "settingsTabAdvanced": "Geavanceerd"
+    "settingsTabAdvanced": "Geavanceerd",
+    "settingsPages": {
+      "general": {
+        "title": "Algemeen",
+        "subtitle": "Opstarten, updates en sneltoets"
+      },
+      "appearance": {
+        "title": "Weergave",
+        "subtitle": "Thema, dichtheid en beweging"
+      },
+      "tray": {
+        "title": "Systeemvak",
+        "subtitle": "Pictogramstijl en inhoud"
+      },
+      "usage": {
+        "title": "Gebruik en kosten",
+        "subtitle": "Meters, vernieuwen en valuta"
+      },
+      "notifications": {
+        "title": "Meldingen",
+        "subtitle": "Quotameldingen en geluid"
+      },
+      "accounts": {
+        "title": "Accounts",
+        "subtitle": "Inloggen, hernoemen en verwijderen"
+      },
+      "privacy": {
+        "title": "Privacy en geschiedenis",
+        "subtitle": "Zichtbaarheid en opgeslagen gebruik"
+      },
+      "tools": {
+        "title": "Hulpmiddelen en ondersteuning",
+        "subtitle": "Lokale API, logboeken en herstellen"
+      },
+      "history": {
+        "title": "Opgeslagen geschiedenis"
+      }
+    }
   },
   "footer": {
     "downloadingUpdate": "Update downloaden {{progress}}%",
@@ -126,7 +163,6 @@
     },
     "trayIcon": {
       "title": "Systeemvak- / menubalkpictogram",
-      "descriptionModern": "Kies hoe het gebruik in het systeemvak wordt weergegeven. Bij ondersteunde stijlen kun je de aanbieder en meetwaarde kiezen.",
       "configureReadout": "Gebruiksweergave instellen",
       "descriptionClassic": "Wat naast de klok (Linux/Windows) of in de menubalk (macOS) wordt weergegeven. Nieuwe installaties gebruiken standaard Plugin (providerlogo + gebruik). Wanneer Cursor is ingeschakeld en u Plugin, Logo fill, Logo grid of Pie kiest, kunt u kiezen welke Cursor-statistiek de weergave aanstuurt (Credits worden in dollars in het systeemvak getoond).",
       "aria": "Menubalkpictogramstijl"
@@ -231,6 +267,20 @@
         "365": "1 jaar",
         "0": "Voor altijd"
       }
+    },
+    "rows": {
+      "showUsageAs": "Gebruik tonen als",
+      "refreshEvery": "Vernieuwen elke",
+      "resetTimes": "Resettijden",
+      "countdown": "Aftellen",
+      "exactTime": "Exacte tijd",
+      "theme": "Thema",
+      "layout": "Indeling",
+      "density": "Dichtheid",
+      "currency": "Valuta",
+      "resetAll": "Alle instellingen herstellen…",
+      "reduceAnimations": "Animaties verminderen",
+      "interfaceScale": "Interface-schaal"
     }
   }
 }

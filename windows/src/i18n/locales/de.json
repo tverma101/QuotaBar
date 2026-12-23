@@ -46,7 +46,44 @@
     "settingsTabTray": "Tray",
     "settingsTabLook": "Aussehen",
     "settingsTabProviders": "Anbieter",
-    "settingsTabAdvanced": "Erweitert"
+    "settingsTabAdvanced": "Erweitert",
+    "settingsPages": {
+      "general": {
+        "title": "Allgemein",
+        "subtitle": "Start, Updates und Tastenkürzel"
+      },
+      "appearance": {
+        "title": "Darstellung",
+        "subtitle": "Design, Dichte und Bewegung"
+      },
+      "tray": {
+        "title": "Infobereich",
+        "subtitle": "Symbolstil und Anzeige"
+      },
+      "usage": {
+        "title": "Nutzung & Kosten",
+        "subtitle": "Anzeigen, Aktualisierung und Währung"
+      },
+      "notifications": {
+        "title": "Mitteilungen",
+        "subtitle": "Kontingentwarnungen und Ton"
+      },
+      "accounts": {
+        "title": "Konten",
+        "subtitle": "Anmelden, umbenennen und entfernen"
+      },
+      "privacy": {
+        "title": "Datenschutz & Verlauf",
+        "subtitle": "Sichtbarkeit und gespeicherte Nutzung"
+      },
+      "tools": {
+        "title": "Werkzeuge & Hilfe",
+        "subtitle": "Lokale API, Protokolle und Zurücksetzen"
+      },
+      "history": {
+        "title": "Gespeicherter Verlauf"
+      }
+    }
   },
   "footer": {
     "downloadingUpdate": "Update wird heruntergeladen {{progress}}%",
@@ -126,7 +163,6 @@
     },
     "trayIcon": {
       "title": "Tray- / Menüleistensymbol",
-      "descriptionModern": "Wähle, wie die Nutzung im Infobereich angezeigt wird. Bei unterstützten Stilen kannst du Anbieter und Messwert auswählen.",
       "configureReadout": "Nutzungsanzeige konfigurieren",
       "descriptionClassic": "Was neben der Uhr (Linux/Windows) oder in der Menüleiste (macOS) angezeigt wird. Neue Installationen verwenden standardmäßig Plugin (Anbieterlogo + Nutzung). Wenn Cursor aktiviert ist und Sie Plugin, Logo fill, Logo grid oder Pie wählen, können Sie festlegen, welche Cursor-Metrik die Anzeige steuert (Credits werden im Tray in Dollar angezeigt).",
       "aria": "Menüleistensymbol-Stil"
@@ -231,6 +267,20 @@
         "365": "1 Jahr",
         "0": "Für immer"
       }
+    },
+    "rows": {
+      "showUsageAs": "Nutzung anzeigen als",
+      "refreshEvery": "Aktualisieren alle",
+      "resetTimes": "Zurücksetzungszeiten",
+      "countdown": "Countdown",
+      "exactTime": "Genaue Uhrzeit",
+      "theme": "Design",
+      "layout": "Layout",
+      "density": "Dichte",
+      "currency": "Währung",
+      "resetAll": "Alle Einstellungen zurücksetzen…",
+      "reduceAnimations": "Animationen reduzieren",
+      "interfaceScale": "Oberflächenskalierung"
     }
   }
 }

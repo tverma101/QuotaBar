@@ -57,7 +57,7 @@ export function useModernPanel({
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || showAbout ||
-          (event.target instanceof HTMLElement && event.target.closest("[role='alertdialog'], [role='dialog'][aria-modal='true']"))) return
+          (event.target instanceof HTMLElement && event.target.closest("[role='menu'], [role='alertdialog'], [role='dialog'][aria-modal='true']"))) return
       if (event.key === "Escape") {
         event.preventDefault()
         if (canGoBack) handlers.current.onBack()

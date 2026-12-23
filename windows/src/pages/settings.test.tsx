@@ -221,21 +221,17 @@ describe("SettingsPage", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Notification permission denied")
   })
 
-  it("resets panel scroll on a Settings tab change and puts Codex tray visibility in Tray", async () => {
+  it("resets panel scroll on a compact Settings tab change", () => {
     render(<div data-panel-scroll data-testid="panel-scroll"><I18nProvider>
-      <SettingsPage {...defaultProps} presentation="modern" uiLayout="modern" />
+      <SettingsPage {...defaultProps} compactSettings />
     </I18nProvider></div>)
     const scroll = screen.getByTestId("panel-scroll")
     const settingsTabs = screen.getByRole("navigation", { name: "Settings sections" })
-    const general = within(settingsTabs).getByRole("button", { name: "General" })
-    const tray = within(settingsTabs).getByRole("button", { name: /tray/i })
-    expect(screen.queryByRole("switch", { name: "Hide Codex from System Tray" })).not.toBeInTheDocument()
     scroll.scrollTop = 120
-    fireEvent.click(general)
+    fireEvent.click(within(settingsTabs).getByRole("button", { name: "General" }))
     expect(scroll.scrollTop).toBe(120)
-    fireEvent.click(tray)
+    fireEvent.click(within(settingsTabs).getByRole("button", { name: /tray/i }))
     expect(scroll.scrollTop).toBe(0)
-    expect(screen.getByRole("switch", { name: "Hide Codex from System Tray" })).toBeVisible()
   })
 
   it("edits the active tray readout without changing the icon style", async () => {
@@ -263,7 +259,7 @@ describe("SettingsPage", () => {
     ))
     const onAddProviderAccount = vi.fn()
     renderSettings({
-      ...defaultProps, presentation: "modern", onAddProviderAccount,
+      ...defaultProps, onAddProviderAccount,
       plugins: [{ id: "codex", baseProviderId: "codex", name: "Codex", enabled: true, primaryCandidates: [], trayReadoutLabels: [], trayLines: [] }],
     })
     expect(screen.getByRole("heading", { name: "Codex Accounts" })).toBeInTheDocument()
@@ -431,8 +427,7 @@ describe("SettingsPage", () => {
     tauriMocks.invoke.mockImplementation((command) => Promise.resolve(
       command === "list_usage_history" || command === "list_usage_daily" ? [] : undefined,
     ))
-    renderSettings({ ...defaultProps, presentation: "modern" })
-    await userEvent.click(screen.getByRole("button", { name: "Advanced" }))
+    renderSettings(defaultProps)
     expect(await screen.findByRole("button", { name: "Export to folder…" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Clear history" })).toBeInTheDocument()
     await waitFor(() => expect(tauriMocks.invoke).toHaveBeenCalledWith("list_usage_history", { limit: 500 }))

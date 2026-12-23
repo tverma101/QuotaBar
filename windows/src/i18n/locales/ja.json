@@ -46,7 +46,44 @@
     "settingsTabTray": "トレイ",
     "settingsTabLook": "外観",
     "settingsTabProviders": "プロバイダー",
-    "settingsTabAdvanced": "詳細"
+    "settingsTabAdvanced": "詳細",
+    "settingsPages": {
+      "general": {
+        "title": "一般",
+        "subtitle": "起動、アップデート、ショートカット"
+      },
+      "appearance": {
+        "title": "外観",
+        "subtitle": "テーマ、密度、動き"
+      },
+      "tray": {
+        "title": "システムトレイ",
+        "subtitle": "アイコンのスタイルと表示内容"
+      },
+      "usage": {
+        "title": "使用量と支出",
+        "subtitle": "メーター、更新、通貨"
+      },
+      "notifications": {
+        "title": "通知",
+        "subtitle": "クォータの通知とサウンド"
+      },
+      "accounts": {
+        "title": "アカウント",
+        "subtitle": "サインイン、名前の変更、削除"
+      },
+      "privacy": {
+        "title": "プライバシーと履歴",
+        "subtitle": "表示設定と保存した使用量"
+      },
+      "tools": {
+        "title": "ツールとサポート",
+        "subtitle": "ローカル API、ログ、リセット"
+      },
+      "history": {
+        "title": "保存した履歴"
+      }
+    }
   },
   "footer": {
     "downloadingUpdate": "アップデートをダウンロード中 {{progress}}%",
@@ -126,7 +163,6 @@
     },
     "trayIcon": {
       "title": "トレイ / メニューバーアイコン",
-      "descriptionModern": "使用量をシステムトレイに表示する方法を選択します。対応するスタイルでは、プロバイダーと指標を選べます。",
       "configureReadout": "トレイの使用量表示を設定",
       "descriptionClassic": "時計の横（Linux/Windows）またはメニューバー（macOS）に表示される内容。新規インストールはデフォルトで Plugin（プロバイダーロゴ + 使用量）です。Cursor が有効で Plugin、Logo fill、Logo grid、または Pie を選択した場合、トレイ表示を駆動する Cursor メトリクスを選択できます（Credits はトレイでドル表示）。",
       "aria": "メニューバーアイコンスタイル"
@@ -231,6 +267,20 @@
         "365": "1年",
         "0": "永久"
       }
+    },
+    "rows": {
+      "showUsageAs": "使用量の表示",
+      "refreshEvery": "更新間隔",
+      "resetTimes": "リセット時刻",
+      "countdown": "カウントダウン",
+      "exactTime": "正確な時刻",
+      "theme": "テーマ",
+      "layout": "レイアウト",
+      "density": "密度",
+      "currency": "通貨",
+      "resetAll": "すべての設定をリセット…",
+      "reduceAnimations": "アニメーションを減らす",
+      "interfaceScale": "インターフェーススケール"
     }
   }
 }
