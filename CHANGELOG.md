@@ -13,7 +13,7 @@ This prerelease includes the Windows 11 x64 installer. Users on the public v0.7.
 
 ## v0.7.2-beta.2
 
-This prerelease includes an unsigned Windows 11 x64 installer. The macOS app is available to build from the same tag. [Download and SHA-256 checksum](https://github.com/tverma101/QuotaBar/releases/tag/v0.7.2-beta.2)
+This prerelease includes an unsigned Windows 11 x64 installer. Its download has been retired.
 
 ### Windows
 
@@ -25,7 +25,7 @@ This prerelease includes an unsigned Windows 11 x64 installer. The macOS app is 
 
 ## v0.7.2-beta.1
 
-This beta ships the Windows x64 installer. The native macOS app is available to build from source at the same tag.
+This beta ships the Windows x64 installer. Its download has been retired.
 
 ### New Features
 
@@ -52,8 +52,8 @@ This beta ships the Windows x64 installer. The native macOS app is available to 
 ### Installation and Updates
 
 - **Windows 11 x64.** Run the setup executable and open QuotaBar from Start. The dashboard is available from the gauge in the notification area. The installer is unsigned, so Windows may show a publisher or SmartScreen prompt.
-- **macOS 15 or later.** Install Xcode 26 or later and stable Rust, check out this release tag, and follow the [source build instructions](https://github.com/tverma101/QuotaBar/blob/v0.7.2-beta.1/README.md#build-from-source).
-- For updates, open **About QuotaBar → Downloads and Updates**. Quit QuotaBar before installing a newer Windows build. On macOS, check out the newer tag and rebuild.
+- **macOS 15 or later.** Install Xcode 26 or later and stable Rust, and follow the [source build instructions](README.md#build-from-source).
+- For updates, open **About QuotaBar → Downloads and Updates**. Quit QuotaBar before installing a newer Windows build. On macOS, update your checkout and rebuild.
 
 ## v0.7.1
 
