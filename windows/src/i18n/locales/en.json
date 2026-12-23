@@ -46,7 +46,44 @@
     "settingsTabTray": "Tray",
     "settingsTabLook": "Look",
     "settingsTabProviders": "Providers",
-    "settingsTabAdvanced": "Advanced"
+    "settingsTabAdvanced": "Advanced",
+    "settingsPages": {
+      "general": {
+        "title": "General",
+        "subtitle": "Startup, updates, and shortcut"
+      },
+      "appearance": {
+        "title": "Appearance",
+        "subtitle": "Theme, density, and motion"
+      },
+      "tray": {
+        "title": "System Tray",
+        "subtitle": "Icon style and what it shows"
+      },
+      "usage": {
+        "title": "Usage & Spend",
+        "subtitle": "Meters, refresh, and currency"
+      },
+      "notifications": {
+        "title": "Notifications",
+        "subtitle": "Quota alerts and sound"
+      },
+      "accounts": {
+        "title": "Accounts",
+        "subtitle": "Sign in, rename, and remove"
+      },
+      "privacy": {
+        "title": "Privacy & History",
+        "subtitle": "Visibility and saved usage"
+      },
+      "tools": {
+        "title": "Tools & Support",
+        "subtitle": "Local API, logs, and reset"
+      },
+      "history": {
+        "title": "Saved History"
+      }
+    }
   },
   "footer": {
     "downloadingUpdate": "Downloading update {{progress}}%",
@@ -128,7 +165,6 @@
     },
     "trayIcon": {
       "title": "Tray / menu bar icon",
-      "descriptionModern": "Choose how usage appears in the system tray. For supported styles, you can choose the provider and metric.",
       "configureReadout": "Configure Tray Readout",
       "descriptionClassic": "What shows next to the clock (Linux/Windows) or in the menu bar (macOS). New installs default to Plugin (provider logo + usage). When Cursor is enabled and you pick Plugin, Logo fill, Logo grid, or Pie, you can choose which Cursor metric drives the readout (Credits show as dollars in the tray).",
       "aria": "Menubar icon style"
@@ -244,6 +280,20 @@
         "365": "1 year",
         "0": "Forever"
       }
+    },
+    "rows": {
+      "showUsageAs": "Show Usage As",
+      "refreshEvery": "Refresh Every",
+      "resetTimes": "Reset Times",
+      "countdown": "Countdown",
+      "exactTime": "Exact Time",
+      "theme": "Theme",
+      "layout": "Layout",
+      "density": "Density",
+      "currency": "Currency",
+      "resetAll": "Reset All Settings…",
+      "interfaceScale": "Interface Scale",
+      "reduceAnimations": "Reduce Animations"
     }
   }
 }

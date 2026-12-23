@@ -1,6 +1,7 @@
 import { useShallow } from "zustand/react/shallow"
 import { OverviewPage } from "@/pages/overview"
 import { ProviderDetailPage } from "@/pages/provider-detail"
+import type { SettingsPageId } from "@/lib/settings-pages"
 import { SettingsPage, type ProviderAccountCredentialInput } from "@/pages/settings"
 import type { DisplayPluginState } from "@/hooks/app/use-app-plugin-views"
 import type { SettingsPluginState } from "@/hooks/app/use-settings-plugin-list"
@@ -75,6 +76,8 @@ export type AppContentProps = AppContentDerivedProps &
   AppContentActionProps & {
     compactSettings?: boolean
     viewOverride?: "home" | "settings"
+    settingsPage?: SettingsPageId
+    onOpenSettingsPage?: (page: SettingsPageId) => void
   }
 
 export function AppContent({
@@ -118,6 +121,8 @@ export function AppContent({
   onSetTrayReadout,
   cursorRequestsLineAvailable,
   compactSettings = false,
+  settingsPage,
+  onOpenSettingsPage,
   viewOverride,
 }: AppContentProps) {
   const { activeView } = useAppUiStore(
@@ -259,6 +264,8 @@ export function AppContent({
         cursorRequestsLineAvailable={cursorRequestsLineAvailable}
         presentation={uiLayout === "modern" ? "modern" : "classic"}
         compactSettings={compactSettings}
+        settingsPage={settingsPage}
+        onOpenSettingsPage={onOpenSettingsPage}
       />
       </div>
     )

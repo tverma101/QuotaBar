@@ -2,7 +2,7 @@ import { useEffect, useState } from "react"
 import { invoke } from "@tauri-apps/api/core"
 import { Checkbox } from "@/components/ui/checkbox"
 
-export function CodexAutoResetSetting() {
+export function useCodexAutoReset() {
   const [enabled, setEnabled] = useState<boolean | null>(null)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -26,6 +26,11 @@ export function CodexAutoResetSetting() {
     }
   }
 
+  return { enabled, saving, error, update }
+}
+
+export function CodexAutoResetSetting() {
+  const { enabled, saving, error, update } = useCodexAutoReset()
   return (
     <section>
       <label className="flex items-center justify-between gap-2 font-semibold">

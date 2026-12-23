@@ -46,7 +46,44 @@
     "settingsTabTray": "Barre système",
     "settingsTabLook": "Apparence",
     "settingsTabProviders": "Fournisseurs",
-    "settingsTabAdvanced": "Avancé"
+    "settingsTabAdvanced": "Avancé",
+    "settingsPages": {
+      "general": {
+        "title": "Général",
+        "subtitle": "Démarrage, mises à jour et raccourci"
+      },
+      "appearance": {
+        "title": "Apparence",
+        "subtitle": "Thème, densité et animations"
+      },
+      "tray": {
+        "title": "Zone de notification",
+        "subtitle": "Style de l’icône et contenu"
+      },
+      "usage": {
+        "title": "Utilisation et dépenses",
+        "subtitle": "Jauges, actualisation et devise"
+      },
+      "notifications": {
+        "title": "Notifications",
+        "subtitle": "Alertes de quota et son"
+      },
+      "accounts": {
+        "title": "Comptes",
+        "subtitle": "Connexion, renommage et suppression"
+      },
+      "privacy": {
+        "title": "Confidentialité et historique",
+        "subtitle": "Visibilité et utilisation enregistrée"
+      },
+      "tools": {
+        "title": "Outils et assistance",
+        "subtitle": "API locale, journaux et réinitialisation"
+      },
+      "history": {
+        "title": "Historique enregistré"
+      }
+    }
   },
   "footer": {
     "downloadingUpdate": "Téléchargement de la mise à jour {{progress}}%",
@@ -126,7 +163,6 @@
     },
     "trayIcon": {
       "title": "Icône barre système / barre de menu",
-      "descriptionModern": "Choisissez comment l’utilisation s’affiche dans la zone de notification. Pour les styles compatibles, vous pouvez choisir le fournisseur et la mesure.",
       "configureReadout": "Configurer l’indicateur d’utilisation",
       "descriptionClassic": "Ce qui s'affiche à côté de l'horloge (Linux/Windows) ou dans la barre de menu (macOS). Les nouvelles installations utilisent Plugin par défaut (logo du fournisseur + utilisation). Lorsque Cursor est activé et que vous choisissez Plugin, Logo fill, Logo grid ou Pie, vous pouvez choisir quelle métrique Cursor pilote l'affichage (les Credits s'affichent en dollars dans la barre système).",
       "aria": "Style d'icône de la barre de menu"
@@ -231,6 +267,20 @@
         "365": "1 an",
         "0": "Pour toujours"
       }
+    },
+    "rows": {
+      "showUsageAs": "Afficher l’utilisation",
+      "refreshEvery": "Actualiser toutes les",
+      "resetTimes": "Heures de réinitialisation",
+      "countdown": "Compte à rebours",
+      "exactTime": "Heure exacte",
+      "theme": "Thème",
+      "layout": "Disposition",
+      "density": "Densité",
+      "currency": "Devise",
+      "resetAll": "Réinitialiser tous les réglages…",
+      "reduceAnimations": "Réduire les animations",
+      "interfaceScale": "Échelle de l'interface"
     }
   }
 }

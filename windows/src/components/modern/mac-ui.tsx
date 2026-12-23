@@ -54,7 +54,7 @@ export function RoundButton({
       aria-label={label}
       onClick={onClick}
       className={cn(
-        "flex size-7 items-center justify-center rounded-full bg-control text-foreground/90 outline-none transition-colors hover:bg-control-hover focus-visible:ring-2 focus-visible:ring-ring",
+        "modern-control flex size-7 items-center justify-center text-foreground/90",
         className,
       )}
     >

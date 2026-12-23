@@ -158,17 +158,19 @@ interface GlobalShortcutSectionProps {
   onGlobalShortcutChange: (value: GlobalShortcut) => void | Promise<void>
 }
 
-export function GlobalShortcutSection({
+/** The field that records, shows and clears the shortcut. `compact` fits a Modern settings row. */
+export function ShortcutRecorder({
   globalShortcut,
   onGlobalShortcutChange,
-}: GlobalShortcutSectionProps) {
+  onError,
+  compact = false,
+}: GlobalShortcutSectionProps & { onError: (message: string | null) => void; compact?: boolean }) {
   const platform = usePlatform()
   const [isRecording, setIsRecording] = useState(false)
   const [saving, setSaving] = useState(false)
   const saveInProgress = useRef(false)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const restoreTriggerFocus = useRef(false)
-  const [shortcutError, setShortcutError] = useState<string | null>(null)
   // Track pressed keys using event.code (physical key location)
   const pressedCodesRef = useRef<Set<string>>(new Set())
   const [pendingShortcut, setPendingShortcut] = useState<string | null>(null)
@@ -198,11 +200,11 @@ export function GlobalShortcutSection({
     if (saveInProgress.current) return
     saveInProgress.current = true
     setSaving(true)
-    setShortcutError(null)
+    onError(null)
     try {
       await onGlobalShortcutChange(shortcut)
     } catch (error) {
-      setShortcutError(error instanceof Error ? error.message : String(error))
+      onError(error instanceof Error ? error.message : String(error))
     } finally {
       saveInProgress.current = false
       setSaving(false)
@@ -210,7 +212,7 @@ export function GlobalShortcutSection({
   }
 
   const startRecording = () => {
-    setShortcutError(null)
+    onError(null)
     setIsRecording(true)
     pressedCodesRef.current = new Set()
     setPendingShortcut(null)
@@ -277,6 +279,59 @@ export function GlobalShortcutSection({
 
   const hasShortcut = globalShortcut !== null
 
+  return isRecording ? (
+      <div
+        ref={recordingRef}
+        tabIndex={0}
+        role="textbox"
+        aria-label="Press keys to record shortcut"
+        onKeyDown={handleKeyDown}
+        onKeyUp={handleKeyUp}
+        onBlur={handleBlur}
+        className={cn(
+          compact ? "modern-field min-w-28 px-[9px] text-xs" : "w-full h-8 px-3 text-sm rounded-md border-2 border-primary bg-muted/50",
+          "flex items-center outline-none",
+          !pendingDisplay && "text-muted-foreground"
+        )}
+      >
+        {getDisplayValue()}
+      </div>
+    ) : (
+      <div className={compact ? "modern-field flex items-center text-xs" : "flex h-8 items-center rounded-md border bg-muted/50 text-sm"}>
+        <button
+          ref={triggerRef}
+          type="button"
+          disabled={saving}
+          onClick={startRecording}
+          className={cn(
+            "h-full min-w-0 flex-1 text-left focus-visible:ring-2 focus-visible:ring-ring",
+            compact ? "px-[9px] outline-none" : "rounded-md px-3 hover:bg-muted",
+            !hasShortcut && "text-muted-foreground"
+          )}
+        >
+          {getDisplayValue()}
+        </button>
+        {hasShortcut ? (
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => {
+              restoreTriggerFocus.current = true
+              void commitShortcut(null)
+            }}
+            className="mr-2 rounded p-0.5 text-muted-foreground hover:bg-background/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            aria-label="Clear shortcut"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        ) : null}
+      </div>
+    )
+}
+
+export function GlobalShortcutSection({ globalShortcut, onGlobalShortcutChange }: GlobalShortcutSectionProps) {
+  const [shortcutError, setShortcutError] = useState<string | null>(null)
+
   return (
     <section>
       <h3 className="text-lg font-semibold mb-0">Global Shortcut</h3>
@@ -285,55 +340,7 @@ export function GlobalShortcutSection({
         as the main modifier; on Wayland some desktops block global shortcuts unless portal access
         is allowed.
       </p>
-      <div className="space-y-2">
-        {isRecording ? (
-          <div
-            ref={recordingRef}
-            tabIndex={0}
-            role="textbox"
-            aria-label="Press keys to record shortcut"
-            onKeyDown={handleKeyDown}
-            onKeyUp={handleKeyUp}
-            onBlur={handleBlur}
-            className={cn(
-              "w-full h-8 px-3 text-sm rounded-md border-2 border-primary bg-muted/50",
-              "flex items-center outline-none",
-              !pendingDisplay && "text-muted-foreground"
-            )}
-          >
-            {getDisplayValue()}
-          </div>
-        ) : (
-          <div className="flex h-8 items-center rounded-md border bg-muted/50 text-sm">
-            <button
-              ref={triggerRef}
-              type="button"
-              disabled={saving}
-              onClick={startRecording}
-              className={cn(
-                "h-full min-w-0 flex-1 rounded-md px-3 text-left hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring",
-                !hasShortcut && "text-muted-foreground"
-              )}
-            >
-              {getDisplayValue()}
-            </button>
-            {hasShortcut ? (
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => {
-                  restoreTriggerFocus.current = true
-                  void commitShortcut(null)
-                }}
-                className="mr-2 rounded p-0.5 text-muted-foreground hover:bg-background/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-                aria-label="Clear shortcut"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            ) : null}
-          </div>
-        )}
-      </div>
+      <ShortcutRecorder globalShortcut={globalShortcut} onGlobalShortcutChange={onGlobalShortcutChange} onError={setShortcutError} />
       <p className="mt-2 text-xs text-muted-foreground">
         Press Escape to cancel recording, or use Clear shortcut to remove it. Example: Super+Shift+O on Linux.
       </p>
