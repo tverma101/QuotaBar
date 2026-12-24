@@ -216,6 +216,12 @@ struct GenerationSpeedReading: Sendable, Decodable {
         }
     }
 
+    /// Drop the bulky per-response chart data while keeping the small totals and model rows.
+    mutating func removeChartPoints() {
+        points = nil
+        pointModels = nil
+    }
+
     private func modelTotals(for period: GenerationSpeedPeriod) -> [String: GenerationSpeedTotals] {
         switch period {
         case .today: models.today
@@ -273,8 +279,15 @@ struct GenerationSpeedReport: Sendable, Decodable {
         }
 
         let provider: Registration
-        let reading: GenerationSpeedReading
-        let subscriptionReadings: [String: GenerationSpeedReading]
+        var reading: GenerationSpeedReading
+        var subscriptionReadings: [String: GenerationSpeedReading]
+
+        mutating func removeChartPoints() {
+            reading.removeChartPoints()
+            for key in subscriptionReadings.keys {
+                subscriptionReadings[key]?.removeChartPoints()
+            }
+        }
     }
 
     struct Section: Identifiable {
@@ -382,6 +395,30 @@ struct GenerationSpeedReport: Sendable, Decodable {
         case .pi: pi
         case .zcode: zcode
         case .capy: capy
+        }
+    }
+
+    var hasChartPoints: Bool {
+        GenerationSpeedSource.allCases.contains { self[$0].points != nil }
+            || customProviders.contains { entry in
+                entry.reading.points != nil || entry.subscriptionReadings.values.contains { $0.points != nil }
+            }
+    }
+
+    /// Drop per-response chart data from every reading, standard and custom, while keeping totals
+    /// and model rows so the screen can still show its summary at once.
+    mutating func removeChartPoints() {
+        claude.removeChartPoints()
+        codex.removeChartPoints()
+        antigravity.removeChartPoints()
+        freebuff.removeChartPoints()
+        muse.removeChartPoints()
+        opencode.removeChartPoints()
+        pi.removeChartPoints()
+        zcode.removeChartPoints()
+        capy.removeChartPoints()
+        for index in customProviders.indices {
+            customProviders[index].removeChartPoints()
         }
     }
 }

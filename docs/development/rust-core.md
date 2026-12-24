@@ -100,6 +100,14 @@ Shared engine infrastructure:
   worker the app enforces the limit instead (`ScanCPUGovernor`), and the engine does not wait again.
 - Scan progress (`scan/progress.rs`). Parsed files reach the on-disk cache during a scan, not only at
   the end, so a cancelled scan continues on the next pass.
+- Scan cache bounds (`scan/store.rs`). The shared SQLite cache checkpoints every 4,000 WAL pages
+  and sets `journal_size_limit` to 4 MiB so the WAL cannot grow with connection uptime. Once a day
+  (checked on open and before store operations, so a long-lived connection is covered) it truncates
+  the WAL, removes partitions and results unused for 35 days, and vacuums when enough pages are free.
+  Any use of a partition or result refreshes its stamp in the small `scan_usage` table at most once a
+  day; the cached rows themselves are not rewritten. Warm loads stream rows through `for_each_file`. Unit tests use a
+  per-process temporary store so fixture rows never enter the app cache. See the
+  [memory and SSD audit](memory-ssd-audit.md).
 
 Swift owns the UI, account discovery and identity selection, the Keychain/environment host
 callbacks, and iCloud history reconciliation. Freebuff keeps its receipt and model-identity

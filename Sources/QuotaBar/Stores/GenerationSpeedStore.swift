@@ -91,6 +91,16 @@ final class GenerationSpeedStore {
         prefetchID += 1
     }
 
+    /// Drops the bulky per-response chart points once the report is old enough that the next popover
+    /// open reads it again anyway, so freeing them never causes an extra scan. Totals and model rows
+    /// stay, so the screen still shows a summary at once. Call only while the panel is closed.
+    func releaseStaleChartPoints(now: Date = Date()) {
+        guard var report, now.timeIntervalSince(report.scannedAt) >= Self.readAheadFreshness,
+              report.hasChartPoints else { return }
+        report.removeChartPoints()
+        self.report = report
+    }
+
     func load(
         force: Bool,
         now: Date = Date(),

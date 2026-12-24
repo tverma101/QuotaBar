@@ -678,10 +678,11 @@ impl<P: LineParser> IncrementalScanner<P> {
         let Some(store) = self.store else {
             return HashMap::new();
         };
-        let rows = store.load_partition(&self.partition, P::LAYOUT);
-        let mut files = HashMap::with_capacity(rows.len());
+        let mut files = HashMap::new();
         let mut corrupt = 0usize;
-        for row in rows {
+        // Stream rows one at a time: materializing the whole partition first keeps every encoded
+        // blob alive while the decoded rows are allocated, roughly doubling the warm-start peak.
+        store.for_each_file(&self.partition, P::LAYOUT, |row| {
             let decoded = (|| {
                 let items: Vec<P::Item> = codec::seq_from_bytes(&row.items)?;
                 let fragment: Vec<P::Item> = codec::seq_from_bytes(&row.fragment_items)?;
@@ -705,7 +706,7 @@ impl<P: LineParser> IncrementalScanner<P> {
                 }
                 None => corrupt += 1,
             }
-        }
+        });
         if corrupt > 0 {
             qlog!(
                 Warn,
