@@ -143,6 +143,7 @@ pub(super) fn dispatch(engine: &Engine, method: &str, params: Value) -> Result<V
             let request: crate::generation_speed::ScanRequest = from_params(params)?;
             let mut cancel = CancelToken::new();
             engine.register_token(request.request_id, &mut cancel);
+            cancel.background = request.background;
             let scan = crate::generation_speed::scan_report(&request, &cancel);
             engine.finish_token(request.request_id);
             match scan {
@@ -151,7 +152,10 @@ pub(super) fn dispatch(engine: &Engine, method: &str, params: Value) -> Result<V
             }
         }
         "unloadCaches" => {
-            crate::generation_speed::clear_cache();
+            let p: UnloadParams = from_params_or_default(params)?;
+            if !p.keep_timing.unwrap_or(false) {
+                crate::generation_speed::clear_cache();
+            }
             if let Some(pricing) = crate::pricing::shared_if_initialized() {
                 pricing.clear_caches();
             }
@@ -331,6 +335,13 @@ struct RefreshParams {
     paced: Option<bool>,
     config: Option<Value>,
     include_identity: Option<bool>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UnloadParams {
+    /// Spare Token Speed's small timing caches, which cost far more to rebuild than they free.
+    keep_timing: Option<bool>,
 }
 
 #[derive(Default, Deserialize)]

@@ -329,7 +329,8 @@ enum RustEngine {
         enabledSources: [String]? = nil,
         capyCalls: [GenerationSpeedCall] = [],
         window: GenerationSpeedScanWindow,
-        includePoints: Bool
+        includePoints: Bool,
+        inBackground: Bool = false
     ) async throws -> GenerationSpeedReport {
         prepare()
         let requestID = requestCounter.next()
@@ -338,6 +339,7 @@ enum RustEngine {
             "codexHomes": codexHomes,
             "window": try jsonObject(window),
             "includePoints": includePoints,
+            "background": inBackground,
             "requestId": requestID,
         ]
         if !capyCalls.isEmpty { parameters["capyCalls"] = try jsonObject(capyCalls) }
@@ -381,9 +383,9 @@ enum RustEngine {
         }
     }
 
-    static func unloadCaches() async {
+    static func unloadCaches(keepingTiming: Bool = false) async {
         prepare()
-        if case .failure(let error) = await call(["method": "unloadCaches", "params": [:]]) {
+        if case .failure(let error) = await call(["method": "unloadCaches", "params": ["keepTiming": keepingTiming]]) {
             AppLog.warn(LogTag.refresh, "engine unloadCaches failed: \(error.localizedDescription)")
         }
     }

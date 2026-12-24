@@ -78,6 +78,7 @@ struct Meter {
 
 thread_local! {
     static METER: Cell<Meter> = const { Cell::new(Meter { background: false, reading: None }) };
+    static WAITED: Cell<Duration> = const { Cell::new(Duration::ZERO) };
 }
 
 /// Charge this thread for its work since the last checkpoint and wait out any overdraft. Returns
@@ -96,8 +97,8 @@ pub(crate) fn checkpoint(background: bool, stopped: impl Fn() -> bool) -> Durati
 }
 
 /// [`checkpoint`] for code without a cancel token. The thread keeps the priority it last scanned at.
-pub(crate) fn checkpoint_inherited() -> Duration {
-    settle(|| false)
+pub(crate) fn checkpoint_inherited() {
+    settle(|| false);
 }
 
 fn settle(stopped: impl Fn() -> bool) -> Duration {
@@ -140,8 +141,22 @@ fn settle(stopped: impl Fn() -> bool) -> Duration {
             }
             std::thread::sleep(left.min(MAX_NAP));
         }
-        now.elapsed()
+        let waited = now.elapsed();
+        WAITED.set(WAITED.get() + waited);
+        waited
     })
+}
+
+/// How long this thread has been held to its allowance so far, wherever that happened.
+pub(crate) fn thread_waited() -> Duration {
+    WAITED.get()
+}
+
+/// Stands in for a pause, without the CPU work that would earn one.
+#[cfg(test)]
+pub(crate) fn pause_for_test(duration: Duration) {
+    std::thread::sleep(duration);
+    WAITED.set(WAITED.get() + duration);
 }
 
 /// A wall-clock limit that allows for the time an outside governor keeps this process paused.

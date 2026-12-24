@@ -471,13 +471,16 @@ final class WidgetDataStore {
         rebuildDerivedViewState(now: now())
     }
 
-    func unloadProviderCachesForMemoryPressure() async {
+    /// `keepingTiming` spares Token Speed's small timing caches. Routine cycles go over the app's own
+    /// soft limit often, and dropping those caches frees little while forcing every timing file to be
+    /// read again; only a request from macOS clears them.
+    func unloadProviderCachesForMemoryPressure(keepingTiming: Bool = false) async {
         // The combined Claude dashboard snapshot is recomputable from the live snapshots.
         claudeCombinedHistoryCache = nil
         // Providers served by the Rust engine keep their recomputable local-accounting caches there.
         // Unload them as one engine pass so account-scoped Claude/Codex cards share the same pressure
         // response without depending on which Swift wrapper the catalog constructed.
-        await RustEngine.unloadCaches()
+        await RustEngine.unloadCaches(keepingTiming: keepingTiming)
         // Callers relieve the malloc zone at the end of the chain so one free-list walk covers
         // every unload in the cycle.
     }

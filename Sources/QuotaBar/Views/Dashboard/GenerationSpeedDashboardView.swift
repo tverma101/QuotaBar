@@ -146,7 +146,8 @@ struct GenerationSpeedDashboardView: View {
                 codexHomes: codexHomes,
                 enabledSources: sources,
                 historyDays: historyDays,
-                includePoints: true
+                includePoints: true,
+                inBackground: true
             ).scan()
         }
     }

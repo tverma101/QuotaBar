@@ -1000,7 +1000,7 @@ final class AppContainer {
                                 underMemoryPressure: shouldUnloadCaches
                             )
                             if shouldUnloadCaches {
-                                await dataStore.unloadProviderCachesForMemoryPressure()
+                                await dataStore.unloadProviderCachesForMemoryPressure(keepingTiming: true)
                                 await ModelPricingStore.shared.clearCaches()
                             }
                             ProcessMemoryBudget.releaseAllocatorFreePages()

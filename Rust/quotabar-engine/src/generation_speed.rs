@@ -57,6 +57,9 @@ pub struct ScanRequest {
     /// Capy replies the macOS app already read; the engine has no reader for Capy's storage.
     #[serde(default)]
     pub capy_calls: Vec<TimedCall>,
+    /// Nobody is waiting for this read, so it keeps to the background CPU allowance.
+    #[serde(default)]
+    pub background: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
