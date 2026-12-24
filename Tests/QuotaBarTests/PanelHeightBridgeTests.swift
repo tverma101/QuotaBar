@@ -25,7 +25,7 @@ final class PanelHeightBridgeTests: XCTestCase {
         PanelHeightBridge.push(560)
         PanelHeightBridge.push(600)
 
-        await fulfillment(of: [firstApply], timeout: 1)
+        await fulfillment(of: [firstApply], timeout: TestLimit.hang)
         await fulfillment(of: [secondApply], timeout: 0.05)
         XCTAssertEqual(applied, [600])
     }
@@ -59,7 +59,7 @@ final class PanelHeightBridgeTests: XCTestCase {
         PanelHeightBridge.invalidate()
         PanelHeightBridge.push(760) // measured for the display being opened on now
 
-        await fulfillment(of: [openingApply], timeout: 1)
+        await fulfillment(of: [openingApply], timeout: TestLimit.hang)
         XCTAssertEqual(applied, [760])
     }
 
@@ -76,7 +76,7 @@ final class PanelHeightBridgeTests: XCTestCase {
 
         _ = PanelHeightModifier(height: 640).effectValue(size: CGSize(width: 320, height: 640))
 
-        await fulfillment(of: [firstApply], timeout: 1)
+        await fulfillment(of: [firstApply], timeout: TestLimit.hang)
         XCTAssertEqual(applied, [640])
     }
 

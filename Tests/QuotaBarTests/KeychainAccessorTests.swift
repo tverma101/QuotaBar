@@ -548,7 +548,7 @@ final class KeychainRefreshReadTests: XCTestCase {
         func readGenericPassword(service: String, allowInteraction: Bool) throws -> String? {
             guard allowInteraction else { throw KeychainError.interactionNotAllowed }
             preflightStarted.signal()
-            _ = releasePreflight.wait(timeout: .now() + 5)
+            _ = releasePreflight.wait(timeout: .now() + TestLimit.hold)
             guard ProviderRefreshContext.keychainReadCancellationToken?.isCancelled == true else {
                 throw KeychainError.readFailed("The preflight fixture was released without cancellation.")
             }
@@ -799,7 +799,7 @@ final class KeychainRefreshReadTests: XCTestCase {
                 }
             }
             XCTAssertEqual(
-                keychain.interactiveReadStarted.wait(timeout: .now() + 2), .success,
+                keychain.interactiveReadStarted.wait(timeout: .now() + TestLimit.hang), .success,
                 "the first same-item reader must own the one interactive query"
             )
 
@@ -808,7 +808,7 @@ final class KeychainRefreshReadTests: XCTestCase {
                     try keychain.readGenericPasswordForRefresh(service: service)
                 }
             }
-            let deadline = Date().addingTimeInterval(2)
+            let deadline = Date().addingTimeInterval(TestLimit.hang)
             while KeychainPermissionGate.shared.interactiveQueryWaiterCountForTesting() == 0,
                   Date() < deadline
             {
@@ -952,7 +952,7 @@ final class KeychainRefreshReadTests: XCTestCase {
         let background = Task.detached {
             try? keychain.readGenericPasswordForRefresh(service: "racing.item")
         }
-        XCTAssertEqual(keychain.firstReadStarted.wait(timeout: .now() + 2), .success)
+        XCTAssertEqual(keychain.firstReadStarted.wait(timeout: .now() + TestLimit.hang), .success)
 
         let value = try await withManualRefresh {
             try keychain.readGenericPasswordForRefresh(service: "racing.item")
@@ -976,7 +976,7 @@ final class KeychainRefreshReadTests: XCTestCase {
         defer { olderKeychain.releaseInteractive.signal() }
 
         XCTAssertEqual(
-            olderKeychain.interactiveStarted.wait(timeout: .now() + 2), .success,
+            olderKeychain.interactiveStarted.wait(timeout: .now() + TestLimit.hang), .success,
             "the older action must be paused inside its interactive read"
         )
 
@@ -1070,7 +1070,7 @@ final class KeychainRefreshReadTests: XCTestCase {
             defer { ownerKeychain.releasePreflight.signal() }
 
             XCTAssertEqual(
-                ownerKeychain.preflightStarted.wait(timeout: .now() + 2), .success,
+                ownerKeychain.preflightStarted.wait(timeout: .now() + TestLimit.hang), .success,
                 "the first read must hold its lease before the sibling starts"
             )
             let sibling = Task {
@@ -1083,8 +1083,8 @@ final class KeychainRefreshReadTests: XCTestCase {
                     return nil
                 }
             }
-            XCTAssertEqual(siblingEntered.wait(timeout: .now() + 2), .success)
-            let deadline = Date().addingTimeInterval(2)
+            XCTAssertEqual(siblingEntered.wait(timeout: .now() + TestLimit.hang), .success)
+            let deadline = Date().addingTimeInterval(TestLimit.hang)
             while KeychainPermissionGate.shared.interactiveQueryWaiterCountForTesting() == 0,
                   Date() < deadline
             {
@@ -1117,7 +1117,7 @@ final class KeychainRefreshReadTests: XCTestCase {
             try await withManualRefresh {
                 try await loadOffMainActor {
                     olderLoadStarted.signal()
-                    _ = releaseOlderLoad.wait(timeout: .now() + 5)
+                    _ = releaseOlderLoad.wait(timeout: .now() + TestLimit.hold)
                     return try olderKeychain.readGenericPasswordForRefresh(service: service)
                 }
             }
@@ -1125,7 +1125,7 @@ final class KeychainRefreshReadTests: XCTestCase {
         defer { releaseOlderLoad.signal() }
 
         XCTAssertEqual(
-            olderLoadStarted.wait(timeout: .now() + 2), .success,
+            olderLoadStarted.wait(timeout: .now() + TestLimit.hang), .success,
             "the older manual action must be queued before its first Keychain read"
         )
 
@@ -1164,7 +1164,7 @@ final class KeychainRefreshReadTests: XCTestCase {
         defer { keychain.releaseSilentRead.signal() }
 
         XCTAssertEqual(
-            keychain.silentReadStarted.wait(timeout: .now() + 2), .success,
+            keychain.silentReadStarted.wait(timeout: .now() + TestLimit.hang), .success,
             "the task must reach its silent Keychain read before cancellation"
         )
         action.cancel()
@@ -1201,7 +1201,7 @@ final class KeychainRefreshReadTests: XCTestCase {
                 let token = ProviderRefreshContext.keychainReadCancellationToken!
                 firstTokenBox.set(token)
                 firstStarted.signal()
-                _ = releaseFirst.wait(timeout: .now() + 5)
+                _ = releaseFirst.wait(timeout: .now() + TestLimit.hold)
                 return token
             }
         }
@@ -1210,13 +1210,13 @@ final class KeychainRefreshReadTests: XCTestCase {
                 let token = ProviderRefreshContext.keychainReadCancellationToken!
                 secondTokenBox.set(token)
                 secondStarted.signal()
-                _ = releaseSecond.wait(timeout: .now() + 5)
+                _ = releaseSecond.wait(timeout: .now() + TestLimit.hold)
                 return token
             }
         }
 
-        XCTAssertEqual(firstStarted.wait(timeout: .now() + 5), .success)
-        XCTAssertEqual(secondStarted.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(firstStarted.wait(timeout: .now() + TestLimit.hang), .success)
+        XCTAssertEqual(secondStarted.wait(timeout: .now() + TestLimit.hang), .success)
         second.cancel()
 
         let firstToken = try! XCTUnwrap(firstTokenBox.value)
@@ -1329,7 +1329,7 @@ private extension KeychainRefreshReadTests {
             lock.unlock()
             if readNumber == 1 {
                 firstReadStarted.signal()
-                _ = releaseFirstRead.wait(timeout: .now() + 3)
+                _ = releaseFirstRead.wait(timeout: .now() + TestLimit.hold)
             }
             throw KeychainError.interactionNotAllowed
         }
@@ -1360,7 +1360,7 @@ private extension KeychainRefreshReadTests {
             if allowInteraction {
                 lock.unlock()
                 interactiveReadStarted.signal()
-                _ = releaseInteractiveRead.wait(timeout: .now() + 5)
+                _ = releaseInteractiveRead.wait(timeout: .now() + TestLimit.hold)
                 lock.lock()
                 authorizationGranted = true
                 lock.unlock()
@@ -1386,7 +1386,7 @@ private extension KeychainRefreshReadTests {
         func readGenericPassword(service: String, allowInteraction: Bool) throws -> String? {
             guard allowInteraction else { throw KeychainError.interactionNotAllowed }
             interactiveStarted.signal()
-            _ = releaseInteractive.wait(timeout: .now() + 5)
+            _ = releaseInteractive.wait(timeout: .now() + TestLimit.hold)
             throw KeychainError.interactionNotAllowed
         }
 
@@ -1417,7 +1417,7 @@ private extension KeychainRefreshReadTests {
                 return "should-not-be-read"
             }
             silentReadStarted.signal()
-            _ = releaseSilentRead.wait(timeout: .now() + 5)
+            _ = releaseSilentRead.wait(timeout: .now() + TestLimit.hold)
             if Task.isCancelled { throw CancellationError() }
             throw KeychainError.interactionNotAllowed
         }

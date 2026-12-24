@@ -304,7 +304,8 @@ final class LocalUsageServerLifecycleTests: XCTestCase {
         previous.stop()
 
         let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(testPort)/v1/limits"))
-        for _ in 0..<60 where !replacementServed {
+        let deadline = ContinuousClock.now + .seconds(TestLimit.hang)
+        while !replacementServed, ContinuousClock.now < deadline {
             _ = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 1))
             try await Task.sleep(for: .milliseconds(50))
         }
@@ -313,7 +314,8 @@ final class LocalUsageServerLifecycleTests: XCTestCase {
 
     @MainActor
     private func waitUntil(_ condition: () -> Bool) async throws -> Bool {
-        for _ in 0..<100 {
+        let deadline = ContinuousClock.now + .seconds(TestLimit.hang)
+        while ContinuousClock.now < deadline {
             if condition() { return true }
             try await Task.sleep(for: .milliseconds(50))
         }

@@ -66,7 +66,7 @@ final class GenerationSpeedStoreTests: XCTestCase {
             read.fulfill()
             return self.report(scannedAt: now)
         }
-        await fulfillment(of: [read], timeout: 5)
+        await fulfillment(of: [read], timeout: TestLimit.hang)
     }
 
     func testOpeningTheScreenReplacesASlowReadAhead() async {
@@ -86,10 +86,10 @@ final class GenerationSpeedStoreTests: XCTestCase {
             }
             return self.report(scannedAt: now)
         }
-        await fulfillment(of: [started], timeout: 5)
+        await fulfillment(of: [started], timeout: TestLimit.hang)
         await store.load(force: false, now: now) { self.report(scannedAt: now) }
         XCTAssertEqual(store.report?.scannedAt, now)
-        await fulfillment(of: [stopped], timeout: 5)
+        await fulfillment(of: [stopped], timeout: TestLimit.hang)
         XCTAssertFalse(store.isLoading)
         XCTAssertFalse(store.didFail)
     }
@@ -110,7 +110,7 @@ final class GenerationSpeedStoreTests: XCTestCase {
             read.fulfill()
             return self.report(scannedAt: now)
         }
-        await fulfillment(of: [read], timeout: 5)
+        await fulfillment(of: [read], timeout: TestLimit.hang)
     }
 
     func testFreebuffModelDisplayNamesPreserveDistinctKeys() {
@@ -263,7 +263,7 @@ final class GenerationSpeedStoreTests: XCTestCase {
             read.fulfill()
             return try await scan()
         }
-        await fulfillment(of: [read], timeout: 5)
+        await fulfillment(of: [read], timeout: TestLimit.hang)
         XCTAssertEqual(scans, 2)
     }
 

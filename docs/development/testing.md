@@ -57,6 +57,17 @@ QUOTABAR_CLAUDE_PARSE_BENCH=1 swift test --filter testClaudeParseBenchmarkRustVs
 QUOTABAR_CODEX_PARSE_BENCH=1 swift test --filter testCodexParseBenchmarkRustVsSwift
 ```
 
+## Writing tests that do not flake
+
+Hosted macOS runners have few cores and are often busy, so anything can take many seconds there.
+
+- **Wait for the event, not for time.** Use `waitUntil` or an expectation. A fixed sleep followed by a check that something *did* happen fails on a slow machine.
+- **Use `TestLimit.hang` for every wait.** It only ends a stuck test. A passing test returns as soon as the event happens, so a long limit costs nothing. A fake that holds work back uses the longer `TestLimit.hold`.
+- **Do not check that something was fast.** Check what it did. To show that cancelling or a deadline ended some work, make that work last far longer than the limit.
+- **For CPU or pacing limits, check a rule that extra delay cannot break,** as `ScanCPUGovernorTests` does.
+- **Short waits are fine to show that something did *not* happen.** A slow machine cannot make those fail.
+- **Await blocking work from the test.** Polling for a detached task to start can wait a long time on a busy machine. `result(of:cancellingWhen:)` cancels work safely once it is running.
+
 ## Interpreting skips
 
 A few Swift tests intentionally skip on CI because they require local account state, a real ledger, or an explicit benchmarking/live-validation opt-in. A successful hosted CI run does not certify those environment-dependent checks. Do not inject live credentials into CI just to remove a skip; use local opt-in instructions in the corresponding test when authorized.

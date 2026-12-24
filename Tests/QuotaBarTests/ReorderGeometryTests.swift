@@ -32,7 +32,7 @@ final class ReorderGeometryTests: XCTestCase {
         clipView.scroll(to: scrolledOrigin)
         scroll.reflectScrolledClipView(clipView)
         // AppKit forwards the native bounds change to SwiftUI on the next update.
-        let deadline = ContinuousClock.now + .seconds(1)
+        let deadline = ContinuousClock.now + .seconds(TestLimit.hang)
         while frameStore.panelFrame(for: "5") == original, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
             host.layoutSubtreeIfNeeded()
@@ -80,7 +80,7 @@ final class ReorderGeometryTests: XCTestCase {
             let clipView = scroll.contentView
             clipView.scroll(to: CGPoint(x: clipView.bounds.minX, y: y))
             scroll.reflectScrolledClipView(clipView)
-            let deadline = ContinuousClock.now + .seconds(1)
+            let deadline = ContinuousClock.now + .seconds(TestLimit.hang)
             while !condition(), ContinuousClock.now < deadline {
                 try await Task.sleep(for: .milliseconds(10))
                 host.layoutSubtreeIfNeeded()

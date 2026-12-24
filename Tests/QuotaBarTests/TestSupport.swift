@@ -1,3 +1,4 @@
+import os
 import XCTest
 @testable import QuotaBar
 
@@ -513,13 +514,42 @@ final class RoutingHTTPClient: HTTPClient, @unchecked Sendable {
     }
 }
 
+/// How long a test waits before it calls something stuck. These only end a hang: every wait returns
+/// as soon as its event happens, so a long limit costs a passing test nothing, while a short one
+/// fails whenever a busy CI machine is slow. See docs/development/testing.md.
+enum TestLimit {
+    /// Waiting for something that must happen.
+    static let hang: TimeInterval = 60
+    /// A fake holding work back until the test releases it. Longer than `hang`, so a test that is
+    /// waiting on held work fails instead of being let through when the hold runs out.
+    static let hold: TimeInterval = 300
+}
+
+/// Runs `task` to its end and cancels it once `ready` holds. The check runs on a thread of its own:
+/// Swift can leave a detached task unstarted for many seconds on a saturated machine, but the caller
+/// awaiting it here raises its priority, and a real thread needs no turn on Swift's shared pool.
+func result<T: Sendable>(
+    of task: Task<T, any Error>, cancellingWhen ready: @escaping @Sendable () -> Bool
+) async -> Result<T, any Error> {
+    let finished = OSAllocatedUnfairLock(initialState: false)
+    Thread.detachNewThread {
+        while !finished.withLock({ $0 }) {
+            if ready() { return task.cancel() }
+            Thread.sleep(forTimeInterval: 0.005)
+        }
+    }
+    let result = await task.result
+    finished.withLock { $0 = true }
+    return result
+}
+
 /// Poll `condition` until it holds, or fail the test after `timeout`. The suite used to spin
 /// `while !condition { await Task.yield() }` — an unbounded, un-yielding busy loop that can
 /// live-lock the MainActor on loaded or low-core machines and run forever. Every spin waits here
 /// with a bounded deadline and a real suspension between polls.
 func waitUntil(
     _ condition: @MainActor () -> Bool,
-    timeout: Duration = .seconds(60),
+    timeout: Duration = .seconds(TestLimit.hang),
     poll: Duration = .milliseconds(2),
     _ message: String,
     file: StaticString = #filePath,

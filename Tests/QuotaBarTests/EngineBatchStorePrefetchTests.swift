@@ -55,7 +55,7 @@ private struct PausingScanWorker: ProcessRunning {
     func run(executable: String, arguments: [String], environment: [String: String],
              timeout: TimeInterval, onStdoutLine: @escaping @Sendable (Data) -> Void) throws -> ProcessResult {
         onStdoutLine(first)
-        guard finish.wait(timeout: .now() + 5) == .success else {
+        guard finish.wait(timeout: .now() + TestLimit.hold) == .success else {
             throw ProcessRunnerError.timedOut(executable: executable, timeout: timeout)
         }
         onStdoutLine(second)
@@ -187,7 +187,7 @@ final class EngineBatchStorePrefetchTests: XCTestCase {
                 await store.refreshAllWithOutcomes(force: true)
             }
         }
-        await fulfillment(of: [firstPublished], timeout: 2)
+        await fulfillment(of: [firstPublished], timeout: TestLimit.hang)
         XCTAssertEqual(store.localSnapshots["a"]?.plan, "batch-a")
         XCTAssertNil(store.localSnapshots["b"])
         XCTAssertTrue(store.refreshingProviderIDs.contains("b"))
