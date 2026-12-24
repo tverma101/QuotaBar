@@ -87,7 +87,7 @@ struct CapyLocalHistory: Sendable {
                 let alreadyRead = Set((saved.source ?? "").components(separatedBy: "\n"))
                 var found: [String: Receipt] = [:]
                 var subtasks = CapySubtasks()
-                var unreadable: Set<String> = []
+                var unreadable: [String: String] = [:]
                 for file in sources where !alreadyRead.contains(file.stamp) {
                     do {
                         // This runs inside the app, so it pauses after each file to stay within the shared CPU limit.
@@ -100,18 +100,23 @@ struct CapyLocalHistory: Sendable {
                     } catch ChromiumStorageReader.ReadError.fileVanished {
                         throw ChromiumStorageReader.ReadError.fileVanished
                     } catch {
-                        unreadable.insert(file.stamp)
+                        let reason = (error as? ChromiumStorageReader.ReadError).map { "\($0)" } ?? error.localizedDescription
+                        unreadable[file.stamp] = "\(file.name): \(reason)"
                     }
                 }
                 isIncomplete = !unreadable.isEmpty
-                if isIncomplete { AppLog.warn(LogTag.plugin("capy"), "could not read \(unreadable.count) of \(sources.count) saved chat files") }
+                if isIncomplete {
+                    let examples = unreadable.values.sorted().prefix(3).joined(separator: ", ")
+                    AppLog.warn(LogTag.plugin("capy"),
+                                "could not read \(unreadable.count) of \(sources.count) saved chat files (\(examples))")
+                }
                 let cutoff = calendar.date(byAdding: .day, value: -Self.retainedDays, to: now) ?? .distantPast
                 let merged = Dictionary(saved.receipts.map { ($0.id, $0) }, uniquingKeysWith: { $1 })
                     .merging(found) { $1 }.values.filter { $0.date >= cutoff }
                 var allSubtasks = saved.subtasks ?? CapySubtasks()
                 allSubtasks.merge(subtasks, since: cutoff, calendar: calendar)
                 // Leaving out a file that couldn't be read makes the next refresh try it again.
-                saved = Ledger(source: sources.map(\.stamp).filter { !unreadable.contains($0) }.joined(separator: "\n"),
+                saved = Ledger(source: sources.map(\.stamp).filter { unreadable[$0] == nil }.joined(separator: "\n"),
                                receipts: merged.sorted { ($0.date, $0.id) < ($1.date, $1.id) }, subtasks: allSubtasks)
                 save(saved)
                 return (saved, isIncomplete)
@@ -128,6 +133,8 @@ struct CapyLocalHistory: Sendable {
 
     private struct SourceFile {
         let url: URL
+        /// The path inside Capy's storage folder.
+        let name: String
         let stamp: String
     }
 
@@ -145,15 +152,16 @@ struct CapyLocalHistory: Sendable {
                 guard !isDatabase || ["log", "ldb"].contains(url.pathExtension),
                       let values = try? url.resourceValues(forKeys: keys), values.isRegularFile == true else { return nil }
                 let modified = values.contentModificationDate?.timeIntervalSince1970 ?? 0
-                let relative = url.path.dropFirst(storage.path.count)
-                return SourceFile(url: url, stamp: "\(relative) \(values.fileSize ?? 0) \(modified)")
+                let relative = String(url.path.dropFirst(storage.path.count))
+                return SourceFile(url: url, name: relative, stamp: "\(relative) \(values.fileSize ?? 0) \(modified)")
             }
         }.sorted { $0.stamp < $1.stamp }
     }
 
     static func events(in file: URL) throws -> [V8Value] {
         guard ["log", "ldb"].contains(file.pathExtension) else {
-            return try events(inStored: ChromiumStorageReader.read(file)[...])
+            let bytes = try ChromiumStorageReader.read(file)
+            return isAttachment(bytes) ? [] : try events(inStored: bytes[...])
         }
         return try ChromiumStorageReader.values(in: file).flatMap { value -> [V8Value] in
             // IndexedDB puts its own version number before each value. Other rows hold keys and indexes.
@@ -161,6 +169,14 @@ struct CapyLocalHistory: Sendable {
             guard (try? cursor.varint()) != nil, cursor.peek == 0xFF else { return [] }
             return try events(inStored: cursor.rest)
         }
+    }
+
+    /// Capy keeps images beside its chats. A saved chat starts with 0xFF and a small version number; a JPEG also
+    /// starts with 0xFF, but a larger number follows. An empty or zero-filled file may be an unfinished chat.
+    private static func isAttachment(_ bytes: [UInt8]) -> Bool {
+        guard let first = bytes.first else { return false }
+        if first == 0xFF { return bytes.count > 1 && bytes[1] >= 0x80 }
+        return bytes.contains { $0 != 0 }
     }
 
     private static let markers = [Array("inputTokens".utf8)] + CapySubtasks.markers

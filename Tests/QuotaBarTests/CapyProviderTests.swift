@@ -173,6 +173,46 @@ final class CapyProviderTests: XCTestCase {
         XCTAssertFalse(history.receipts(now: Self.evening).isIncomplete)
     }
 
+    func testImagesSavedBesideChatsAreNotReportedAsUnreadable() throws {
+        try write([reply("chat")], to: "blob/3/00/1f", as: .blob)
+        let png: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13]
+        // Read as a chat, this JPEG header would claim to hold compressed data.
+        let jpeg: [UInt8] = [0xFF, 0xD8, 0xFF, 0xE1, 0x01, 0x02, 0x45, 0x78, 0x69, 0x66]
+        try FileManager.default.createDirectory(at: storage("blob/1/00"), withIntermediateDirectories: true)
+        try Data(png).write(to: storage("blob/1/00/4"))
+        try Data(jpeg).write(to: storage("blob/1/00/5"))
+        let (receipts, isIncomplete) = history.receipts(now: Self.evening)
+        XCTAssertFalse(isIncomplete)
+        XCTAssertEqual(receipts.map(\.id), ["chat"])
+
+        // With every file accounted for, an unchanged scan leaves the saved counts alone.
+        let old = Date(timeIntervalSince1970: 1_000_000)
+        try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: history.ledger.path)
+        XCTAssertFalse(history.receipts(now: Self.evening).isIncomplete)
+        let saved = try FileManager.default.attributesOfItem(atPath: history.ledger.path)
+        XCTAssertEqual(saved[.modificationDate] as? Date, old)
+    }
+
+    func testUnfinishedFilesAreReportedByNameAndReason() throws {
+        let logs = LogFile(directory: directory.appendingPathComponent("logs"), fileName: "capy.log")
+        let originalSink = AppLog.sink
+        AppLog.sink = logs
+        AppLog.reloadLevel(.info)
+        logs.open()
+        defer {
+            AppLog.sink = originalSink
+            AppLog.reloadLevel()
+        }
+        try FileManager.default.createDirectory(at: storage("blob/3/00"), withIntermediateDirectories: true)
+        try Data().write(to: storage("blob/3/00/1e"))
+        try Data(count: 64).write(to: storage("blob/3/00/1f"))
+        XCTAssertTrue(history.receipts(now: Self.evening).isIncomplete)
+        let text = try String(contentsOf: directory.appendingPathComponent("logs/capy.log"), encoding: .utf8)
+        XCTAssertTrue(text.contains("could not read 2 of 2 saved chat files"), text)
+        XCTAssertTrue(text.contains("/3/00/1e: truncated"), text)
+        XCTAssertTrue(text.contains("/3/00/1f: damaged"), text)
+    }
+
     func testDamagedInputThrowsInsteadOfCrashing() throws {
         let valid = Self.blob([reply("x")])
         for length in 0..<valid.count { _ = try? V8Value.payload(of: valid.prefix(length)[...]).map(V8Value.decode) }
