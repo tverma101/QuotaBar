@@ -230,8 +230,18 @@ pub(crate) fn query_text_with_options(
         }
         output.push('\n');
     }
-    let trimmed = output.trim();
-    Ok((!trimmed.is_empty()).then(|| trimmed.to_owned()))
+    let start = output.len() - output.trim_start().len();
+    let end = output.trim_end().len();
+    if start >= end {
+        return Ok(None);
+    }
+    // Drop surrounding whitespace in place: only leading whitespace needs a new buffer.
+    if start == 0 {
+        output.truncate(end);
+        Ok(Some(output))
+    } else {
+        Ok(Some(output[start..end].to_owned()))
+    }
 }
 
 /// Visit each result row without materializing the query as one text blob. Usage scanners use

@@ -157,7 +157,9 @@ final class LogFile: @unchecked Sendable {
             // other process appended since our last write. A plain FileHandle opened for writing
             // keeps a private offset and overwrote the other process's lines (corrupting the log).
             try writer.write(contentsOf: data)
-            size = Self.fileSize(descriptor: writer.fileDescriptor) ?? (size + data.count)
+            // The next append re-stats before its rotation check; another process's writes do not
+            // need a second stat here. Track our own bytes to keep the cached size current.
+            size += data.count
         } catch {
             failLocked("write failed: \(error.localizedDescription)")
         }

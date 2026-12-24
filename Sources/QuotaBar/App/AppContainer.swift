@@ -1137,6 +1137,7 @@ final class AppContainer {
     func purgeClosedPanelCaches() {
         Task { @MainActor in
             URLCache.shared.removeAllCachedResponses()
+            GenerationSpeedStore.shared.releaseChartPoints()
             ProcessMemoryBudget.releaseAllocatorFreePages()
         }
     }

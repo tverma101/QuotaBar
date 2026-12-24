@@ -16,6 +16,7 @@ pub mod incremental;
 mod progress;
 pub mod reader;
 pub mod store;
+mod store_maintenance;
 
 pub use codec::{Reader, Record, Writer};
 pub use discover::{discover, discover_all, DiscoveredFile, Extensions, Revision};

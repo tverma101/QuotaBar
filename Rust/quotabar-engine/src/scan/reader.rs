@@ -35,7 +35,8 @@ pub fn read_lines(
     file.seek(SeekFrom::Start(start))?;
     let mut remaining = end.saturating_sub(start);
     let mut pending: Vec<u8> = Vec::new();
-    let mut chunk = vec![0u8; CHUNK];
+    // Size the read buffer to this read instead of zeroing 256 KiB for every small file.
+    let mut chunk = vec![0u8; remaining.min(CHUNK as u64) as usize];
     let mut offset = start;
     let mut committed_end = start;
     let mut bytes_read = 0u64;
