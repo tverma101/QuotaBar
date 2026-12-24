@@ -305,6 +305,30 @@ struct ProviderSnapshotCache {
         }
     }
 
+    /// Usage of every verified Grok Build account except the one whose history the card shows now.
+    /// This includes a saved card that is withheld because its account isn't verified yet.
+    func otherGrokBuildHistories(shownIdentityKey: String?) -> [RetainedProviderHistory] {
+        var payload = loadPayload()
+        payload.setAsideGrokBuildHistory()
+        return payload.grokBuildHistories
+            .filter { identityKey, saved in
+                // A credential key changes when the login is renewed, so it can be the shown account again.
+                identityKey != shownIdentityKey && !saved.usage.series.daily.isEmpty
+                    && !identityKey.hasPrefix(CursorAuthStore.credentialCacheIdentityPrefix)
+            }
+            .sorted { $0.key < $1.key }
+            .map { identityKey, saved in
+                let family = GrokBuildAccountHistory.providerID
+                return RetainedProviderHistory(
+                    provider: Provider(
+                        id: ProviderAccountID.make(family: family, identityKey: identityKey),
+                        displayName: "Grok Build (Saved Account)", icon: .providerMark(family)
+                    ),
+                    identityKey: identityKey, usage: saved.usage
+                )
+            }
+    }
+
     /// Trim persisted usage history without treating the old provider values as freshly fetched.
     /// Startup uses one bulk rewrite so detail older than the lifetime window does not remain in the shared
     /// UserDefaults blob or get re-decoded on every later launch.

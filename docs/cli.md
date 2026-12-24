@@ -108,7 +108,8 @@ quotabar customize menu-bar codex-family hide
 quotabar customize menu-bar codex-family show
 ```
 
-`customize history` lists saved usage for providers and accounts whose sources are unavailable.
+`customize history` lists saved usage for providers and accounts whose sources are unavailable,
+including Grok Build accounts you have switched away from.
 It shows the provider ID, day count, token count, and whether the usage counts toward totals.
 Use that ID with `include` or `exclude` while QuotaBar is running. Excluding it preserves the saved data.
 Use the bundled helper at `/Applications/QuotaBar.app/Contents/Helpers/quotabar` if `quotabar` is outside your PATH.
