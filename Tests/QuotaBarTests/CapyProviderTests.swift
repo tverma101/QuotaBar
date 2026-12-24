@@ -173,6 +173,63 @@ final class CapyProviderTests: XCTestCase {
         XCTAssertFalse(history.receipts(now: Self.evening).isIncomplete)
     }
 
+    func testImagesSavedBesideChatsAreNotReportedAsUnreadable() throws {
+        try write([reply("chat")], to: "blob/3/00/1f", as: .blob)
+        let png: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13]
+        // Read as a chat, this JPEG header would claim to hold compressed data.
+        let jpeg: [UInt8] = [0xFF, 0xD8, 0xFF, 0xE1, 0x01, 0x02, 0x45, 0x78, 0x69, 0x66]
+        try FileManager.default.createDirectory(at: storage("blob/1/00"), withIntermediateDirectories: true)
+        try Data(png).write(to: storage("blob/1/00/4"))
+        try Data(jpeg).write(to: storage("blob/1/00/5"))
+        let (receipts, isIncomplete) = history.receipts(now: Self.evening)
+        XCTAssertFalse(isIncomplete)
+        XCTAssertEqual(receipts.map(\.id), ["chat"])
+
+        // With every file accounted for, an unchanged scan leaves the saved counts alone.
+        let old = Date(timeIntervalSince1970: 1_000_000)
+        try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: history.ledger.path)
+        XCTAssertFalse(history.receipts(now: Self.evening).isIncomplete)
+        let saved = try FileManager.default.attributesOfItem(atPath: history.ledger.path)
+        XCTAssertEqual(saved[.modificationDate] as? Date, old)
+    }
+
+    func testChromiumsUndoCopiesAreNotReadAsChats() throws {
+        // An undo copy starts with 0x0A and its length. This length's first byte is 0xFF, as in a saved chat.
+        let text = Array("inputTokens".utf8)
+        let undo = [0x0A] + Self.varint(255) + [0x0A] + text + [UInt8](repeating: 0, count: 254 - text.count)
+        XCTAssertEqual(undo[1], 0xFF)
+        try write([reply("chat")], to: "leveldb/000004.log", as: .log)
+        try Data(Self.log([undo], key: Self.undoKey)).write(to: storage("leveldb/000005.log"))
+        try Data(Self.table([undo, undo], compressed: true, key: Self.undoKey)).write(to: storage("leveldb/000006.ldb"))
+        let (receipts, isIncomplete) = history.receipts(now: Self.evening)
+        XCTAssertFalse(isIncomplete)
+        XCTAssertEqual(receipts.map(\.id), ["chat"])
+
+        // The same bytes saved as a record are damage, and still reported.
+        try Data(Self.log([undo])).write(to: storage("leveldb/000007.log"))
+        XCTAssertTrue(history.receipts(now: Self.evening).isIncomplete)
+    }
+
+    func testUnfinishedFilesAreReportedByNameAndReason() throws {
+        let logs = LogFile(directory: directory.appendingPathComponent("logs"), fileName: "capy.log")
+        let originalSink = AppLog.sink
+        AppLog.sink = logs
+        AppLog.reloadLevel(.info)
+        logs.open()
+        defer {
+            AppLog.sink = originalSink
+            AppLog.reloadLevel()
+        }
+        try FileManager.default.createDirectory(at: storage("blob/3/00"), withIntermediateDirectories: true)
+        try Data().write(to: storage("blob/3/00/1e"))
+        try Data(count: 64).write(to: storage("blob/3/00/1f"))
+        XCTAssertTrue(history.receipts(now: Self.evening).isIncomplete)
+        let text = try String(contentsOf: directory.appendingPathComponent("logs/capy.log"), encoding: .utf8)
+        XCTAssertTrue(text.contains("could not read 2 of 2 saved chat files"), text)
+        XCTAssertTrue(text.contains("/3/00/1e: truncated"), text)
+        XCTAssertTrue(text.contains("/3/00/1f: damaged"), text)
+    }
+
     func testDamagedInputThrowsInsteadOfCrashing() throws {
         let valid = Self.blob([reply("x")])
         for length in 0..<valid.count { _ = try? V8Value.payload(of: valid.prefix(length)[...]).map(V8Value.decode) }
@@ -425,10 +482,15 @@ final class CapyProviderTests: XCTestCase {
         [0xFF, 17, 2] + snappy([0xFF, 21, 0xFE] + [UInt8](repeating: 0, count: 12) + [0xFF, 16] + v8(events))
     }
 
-    private static func log(_ values: [[UInt8]]) -> [UInt8] {
+    /// Database 1, object store 1, index 1: a saved record.
+    private static let recordKey: [UInt8] = [0, 1, 1, 1]
+    /// Chromium's undo copies belong to no database.
+    private static let undoKey: [UInt8] = [0, 0, 0, 0, 0x32]
+
+    private static func log(_ values: [[UInt8]], key: [UInt8] = recordKey) -> [UInt8] {
         var batch = little(1, 8) + little(values.count, 4)
         for (index, value) in values.enumerated() {
-            batch += [1, 1, UInt8(index)] + varint(value.count) + value
+            batch += [1, UInt8(key.count + 1)] + key + [UInt8(truncatingIfNeeded: index)] + varint(value.count) + value
         }
         var output: [UInt8] = [], offset = 0
         while offset < batch.count {
@@ -441,11 +503,16 @@ final class CapyProviderTests: XCTestCase {
         return output
     }
 
-    private static func table(_ values: [[UInt8]], compressed: Bool) -> [UInt8] {
+    private static func table(_ values: [[UInt8]], compressed: Bool, key: [UInt8] = recordKey) -> [UInt8] {
         func block(_ values: [[UInt8]]) -> [UInt8] {
-            values.enumerated().flatMap { index, value in
-                [0, 1] + varint(value.count) + [UInt8(index)] + value
-            } + little(0, 4) + little(1, 4)
+            var content: [UInt8] = []
+            for (index, value) in values.enumerated() {
+                // Later keys share the first one's start.
+                let shared = index == 0 ? 0 : key.count
+                content += [UInt8(shared), UInt8(key.count - shared + 1)] + varint(value.count)
+                content += key.dropFirst(shared) + [UInt8(index)] + value
+            }
+            return content + little(0, 4) + little(1, 4)
         }
         var output: [UInt8] = []
         func append(_ content: [UInt8]) -> [UInt8] {
