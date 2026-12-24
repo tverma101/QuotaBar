@@ -214,13 +214,13 @@ final class CodexAuthStoreTests: XCTestCase {
             try await ProviderRefreshContext.$isManual.withValue(true) {
                 try await ProviderRefreshContext.$manualActionID.withValue(olderActionID) {
                     saveStarted.signal()
-                    _ = releaseSave.wait(timeout: .now() + 5)
+                    _ = releaseSave.wait(timeout: .now() + TestLimit.hold)
                     try store.save(persistedState, replacing: original)
                 }
             }
         }
 
-        XCTAssertEqual(saveStarted.wait(timeout: .now() + 2), .success)
+        XCTAssertEqual(saveStarted.wait(timeout: .now() + TestLimit.hang), .success)
         _ = KeychainPermissionGate.shared.beginManualAction()
         releaseSave.signal()
         try await save.value

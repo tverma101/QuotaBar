@@ -40,7 +40,7 @@ final class LoginShellEnvironmentTests: XCTestCase {
             value = env.value(for: "OPENROUTER_API_KEY")
             captured.fulfill()
         }
-        wait(for: [captured], timeout: 5)
+        wait(for: [captured], timeout: TestLimit.hang)
         XCTAssertEqual(value, "sk-or-test")
         XCTAssertEqual(runner.callCount, 1)
     }

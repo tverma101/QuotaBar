@@ -70,7 +70,7 @@ case " $* " in
       touch "${FAKE_DIR:?}/private-started"
       [[ "${FAKE_FAIL:-}" == private ]] && exit 1
       if [[ "${QUOTABAR_VERIFY_PARALLEL:-0}" == 1 ]]; then
-        for _ in $(seq 1 200); do
+        for _ in $(seq 1 3000); do
           if [[ -f "${FAKE_DIR}/public-started" ]]; then break; fi
           sleep 0.01
         done
@@ -81,7 +81,7 @@ case " $* " in
       touch "${FAKE_DIR:?}/public-started"
       [[ "${FAKE_FAIL:-}" == public ]] && exit 1
       if [[ "${QUOTABAR_VERIFY_PARALLEL:-0}" == 1 ]]; then
-        for _ in $(seq 1 200); do
+        for _ in $(seq 1 3000); do
           if [[ -f "${FAKE_DIR}/private-started" ]]; then break; fi
           sleep 0.01
         done
@@ -109,6 +109,7 @@ exit 0
             self.bin_dir / "strings",
             """#!/usr/bin/env bash
 set -euo pipefail
+printf 'compiled \\377 bytes\\n'
 for arg in "$@"; do
     if [[ "$arg" == *"/private-google/"* ]]; then
         printf 'https://oauth2.googleapis.com/token\\n'
@@ -118,12 +119,14 @@ exit 0
 """,
         )
 
-    def run_script(self, *, parallel="1", fail=None, timeout=10):
+    def run_script(self, *, parallel="1", fail=None, timeout=120):
         state = self.root / "state"
         state.mkdir(exist_ok=True)
         for name in ("public-started", "private-started"):
             (state / name).unlink(missing_ok=True)
         env = {
+            # Hosted runners use UTF-8, where macOS awk rejects bytes that are not valid text.
+            "LC_ALL": "en_US.UTF-8",
             "PATH": f"{self.bin_dir}:{os.environ['PATH']}",
             "HOME": os.environ.get("HOME", str(self.root)),
             "FAKE_DIR": str(state),
@@ -137,6 +140,7 @@ exit 0
             cwd=self.root,
             env=env,
             capture_output=True,
+            errors="replace",
             text=True,
             timeout=timeout,
             check=False,

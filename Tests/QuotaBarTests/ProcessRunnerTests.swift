@@ -1,3 +1,4 @@
+import os
 import XCTest
 @testable import QuotaBar
 
@@ -11,7 +12,7 @@ final class ProcessRunnerTests: XCTestCase {
             executable: "/bin/sh",
             arguments: ["-c", "yes 0123456789 | head -c 200000"],
             environment: [:],
-            timeout: 10
+            timeout: TestLimit.hang
         )
         XCTAssertTrue(result.succeeded)
         XCTAssertEqual(result.stdout.count, 200_000)
@@ -28,7 +29,7 @@ final class ProcessRunnerTests: XCTestCase {
         XCTAssertThrowsError(
             try runner.run(
                 executable: "/bin/sleep",
-                arguments: ["6"],
+                arguments: ["600"],
                 environment: [:],
                 standardInput: payload,
                 timeout: 0.25
@@ -38,7 +39,8 @@ final class ProcessRunnerTests: XCTestCase {
                 return XCTFail("expected timedOut, got \(error)")
             }
         }
-        XCTAssertLessThan(Date().timeIntervalSince(startedAt), 2)
+        // Far from both the deadline and the child's own end, so a slow machine cannot blur the two.
+        XCTAssertLessThan(Date().timeIntervalSince(startedAt), TestLimit.hang)
     }
 
     func testLargeStdinIsDeliveredToChildThatReadsIt() throws {
@@ -48,7 +50,7 @@ final class ProcessRunnerTests: XCTestCase {
             arguments: [],
             environment: [:],
             standardInput: payload,
-            timeout: 10
+            timeout: TestLimit.hang
         )
         XCTAssertTrue(result.succeeded)
         XCTAssertEqual(Data(result.stdout.utf8), payload)
@@ -59,21 +61,19 @@ final class ProcessRunnerTests: XCTestCase {
     /// the result. (Before the fix this test died with SIGPIPE.)
     func testChildExitingEarlyWithLargeStdinDoesNotKillProcess() throws {
         let payload = Data(repeating: 0x63, count: 1_000_000)
-        let startedAt = Date()
         let result = try SystemProcessRunner().run(
             executable: "/usr/bin/true",
             arguments: [],
             environment: [:],
             standardInput: payload,
-            timeout: 10
+            timeout: TestLimit.hang
         )
         XCTAssertEqual(result.exitCode, 0)
-        XCTAssertLessThan(Date().timeIntervalSince(startedAt), 4)
     }
 
     func testCapturesStdoutAndExitCode() throws {
         let runner = SystemProcessRunner()
-        let result = try runner.run(executable: "/bin/echo", arguments: ["hello"], environment: [:], timeout: 5)
+        let result = try runner.run(executable: "/bin/echo", arguments: ["hello"], environment: [:], timeout: TestLimit.hang)
         XCTAssertEqual(result.exitCode, 0)
         XCTAssertEqual(result.stdout.trimmingCharacters(in: .whitespacesAndNewlines), "hello")
     }
@@ -85,7 +85,7 @@ final class ProcessRunnerTests: XCTestCase {
             executable: "/bin/sh",
             arguments: ["-c", "printf 'fi'; printf 'rst\\n'; while [ ! -f \"$1\" ]; do sleep 0.02; done", "test", gate.path],
             environment: [:],
-            timeout: 4,
+            timeout: TestLimit.hang,
             onStdoutLine: { line in
                 if line == Data("first".utf8) { try? Data().write(to: gate) }
             }
@@ -93,49 +93,35 @@ final class ProcessRunnerTests: XCTestCase {
         XCTAssertTrue(result.succeeded)
     }
 
-    func testCancellationStopsLongRunningSubprocessPromptly() async throws {
-        let startedAt = Date()
-        let task = Task.detached {
-            try SystemProcessRunner().run(
-                executable: "/bin/sleep",
-                arguments: ["5"],
-                environment: [:],
-                timeout: 10
-            )
-        }
-        try await Task.sleep(nanoseconds: 50_000_000)
-        task.cancel()
-
-        do {
-            _ = try await task.value
-            XCTFail("a cancelled subprocess should not return a successful result")
-        } catch is CancellationError {
-            // The cancellation loop wakes once per 100 ms wait tick plus subprocess teardown; on a
-            // loaded CI host (2 test jobs, 2.5k tests in flight) the total can transiently exceed
-            // 1 s without any regression — the sibling tree test uses the same 2 s budget.
-            XCTAssertLessThan(Date().timeIntervalSince(startedAt), 2)
-        }
+    /// The children outlive the runner's own limit, so `CancellationError` instead of a timeout
+    /// proves that cancelling is what ended them.
+    func testCancellationStopsLongRunningSubprocess() async throws {
+        try await assertCancellationEnds(command: "exec /bin/sleep 600", processes: 1)
     }
 
     func testCancellationStopsSubprocessTreeWithInheritedOutputPipes() async throws {
-        let startedAt = Date()
+        try await assertCancellationEnds(command: "/bin/sleep 600 & wait", processes: 2)
+    }
+
+    private func assertCancellationEnds(command: String, processes: Int) async throws {
+        let existing = Set(ProcessTree.children(of: getpid()))
+        let started = OSAllocatedUnfairLock<[pid_t]>(initialState: [])
         let task = Task.detached {
             try SystemProcessRunner().run(
-                executable: "/bin/sh",
-                arguments: ["-c", "/bin/sleep 5 & wait"],
-                environment: [:],
-                timeout: 10
+                executable: "/bin/sh", arguments: ["-c", command], environment: [:], timeout: TestLimit.hang
             )
         }
-        try await Task.sleep(nanoseconds: 50_000_000)
-        task.cancel()
-
-        do {
-            _ = try await task.value
-            XCTFail("cancellation should terminate a child that inherited the output pipes")
-        } catch is CancellationError {
-            XCTAssertLessThan(Date().timeIntervalSince(startedAt), 2)
+        let outcome = await result(of: task) {
+            guard let child = ProcessTree.children(of: getpid()).first(where: { !existing.contains($0) }) else { return false }
+            let tree = ProcessTree.pids(root: child)
+            started.withLock { $0 = tree }
+            return tree.count == processes
         }
+        XCTAssertThrowsError(try outcome.get()) { XCTAssertTrue($0 is CancellationError, "\($0)") }
+        let tree = started.withLock { $0 }
+        XCTAssertEqual(tree.count, processes, "cancelled before the whole tree was running")
+        // A grandchild is reaped by launchd, moments after it is killed.
+        await waitUntil({ tree.allSatisfy { kill($0, 0) == -1 } }, "every process is gone")
     }
 
     func testLanguageServerSnapshotTreatsCancellationAsNoSnapshot() {

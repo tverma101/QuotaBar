@@ -278,7 +278,7 @@ final class RefreshBatchCoalescingTests: XCTestCase {
         async let forced: Void = store.refreshAll(force: true)
 
         // The batch's memory check runs after the coalescing decision, before provider work.
-        await waitUntil({ batchStarts == 2 }, timeout: .seconds(5), "forced batch started")
+        await waitUntil({ batchStarts == 2 }, "forced batch started")
         gate.openGate()
         _ = await (background, forced)
 
@@ -518,7 +518,7 @@ final class RefreshBatchCoalescingTests: XCTestCase {
 
         func refresh() async -> ProviderSnapshot {
             if !enter(manualActionID: ProviderRefreshContext.manualActionID) {
-                let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+                let deadline = ContinuousClock.now.advanced(by: .seconds(TestLimit.hold))
                 while !isReleased {
                     if ContinuousClock.now >= deadline { break }
                     try? await Task.sleep(for: .milliseconds(2))
@@ -528,7 +528,7 @@ final class RefreshBatchCoalescingTests: XCTestCase {
         }
 
         func waitForEntries(_ n: Int) async throws {
-            let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+            let deadline = ContinuousClock.now.advanced(by: .seconds(TestLimit.hang))
             while entries < n {
                 if ContinuousClock.now >= deadline {
                     throw NSError(domain: "RefreshBatchCoalescingTests", code: 1,

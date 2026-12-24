@@ -71,7 +71,10 @@ Engine-backed providers — credentials, API calls, mapping, and their local his
   never evicts another's. A shared limit of about 262,000 cached responses bounds memory.
   An unchanged file with no usable timing can hit the
   same cache. A replacement or edit triggers a fresh check, including for unknown formats. Partial
-  reads stay out of the cache. Antigravity reads planner steps; Freebuff reads auto-run manager
+  reads stay out of the cache. Parsed timing from Claude, Codex, Pi, Antigravity, and OpenCode is
+  also saved in the scan cache (`generation_speed_store.rs`), one entry per file, so a restart reuses
+  every unchanged file and OpenCode's database is queried only after it changes. Raise `RULES` there
+  whenever a source's parsing changes, or old entries keep the old results. Antigravity reads planner steps; Freebuff reads auto-run manager
   receipts; OpenCode reads `session_message` first-token and stream-end times; ZCode queries
   recorded timings. Each goes through read-only SQLite, so reads include changes still in the WAL.
 

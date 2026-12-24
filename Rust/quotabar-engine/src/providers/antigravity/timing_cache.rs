@@ -1,55 +1,18 @@
-//! Bounded in-memory cache of complete planner-response scans.
+//! Bounded in-memory cache of complete planner-response scans, backed by the on-disk scan cache.
 
 use super::AntigravityResponse;
-use crate::scan::Revision;
+use crate::generation_speed::store::{self, DatabaseRead, DatabaseStamp, SavedTiming};
 use std::collections::VecDeque;
-use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 const MAX_DATABASES: usize = 1_024;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct DatabaseStamp {
-    main: Revision,
-    wal: Option<Revision>,
-    journal: Option<Revision>,
-}
-
-impl DatabaseStamp {
-    pub(super) fn read(path: &Path) -> io::Result<Self> {
-        fn sidecar(path: &Path, suffix: &str) -> io::Result<Option<Revision>> {
-            let mut name = path.as_os_str().to_owned();
-            name.push(suffix);
-            match Revision::read(Path::new(&name)) {
-                Ok(revision) => Ok(Some(revision)),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-                Err(error) => Err(error),
-            }
-        }
-        Ok(Self {
-            main: Revision::read(path)?,
-            wal: sidecar(path, "-wal")?,
-            journal: sidecar(path, "-journal")?,
-        })
-    }
-
-    /// Whether any write could have landed since `since_ms`. An empty sidecar holds no frames, so
-    /// its timestamp says nothing about content: Antigravity resets every conversation's WAL on
-    /// launch, which would otherwise make the whole history look fresh and force a full re-read.
-    pub(super) fn updated_since(self, since_ms: i64) -> bool {
-        let sidecars = [self.wal, self.journal].into_iter().flatten();
-        std::iter::once(self.main)
-            .chain(sidecars.filter(|revision| revision.size > 0))
-            .any(|revision| revision.mtime_ns / 1_000_000 >= since_ms)
-    }
-}
+const SOURCE: &str = "antigravity";
 
 struct Entry {
     path: PathBuf,
-    stamp: DatabaseStamp,
-    since_ms: i64,
+    read: DatabaseRead,
     rows: Arc<[AntigravityResponse]>,
     bytes: usize,
 }
@@ -69,11 +32,30 @@ pub(super) fn read(
     path: &Path,
     stamp: DatabaseStamp,
     since_ms: i64,
+    saved: SavedTiming,
+) -> Option<Arc<[AntigravityResponse]>> {
+    if let Some(rows) = read_memory(path, stamp, since_ms) {
+        return Some(rows);
+    }
+    let saved = store::load::<DatabaseRead, _>(saved, SOURCE, path)?;
+    if !saved.stamp.covers(stamp, since_ms) {
+        return None;
+    }
+    let rows: Arc<[AntigravityResponse]> = saved.rows.into();
+    keep(path, saved.stamp, Arc::clone(&rows));
+    Some(rows)
+}
+
+fn read_memory(
+    path: &Path,
+    stamp: DatabaseStamp,
+    since_ms: i64,
 ) -> Option<Arc<[AntigravityResponse]>> {
     let mut cache = cache().lock().unwrap_or_else(|error| error.into_inner());
-    let index = cache.entries.iter().position(|entry| {
-        entry.path == path && entry.stamp == stamp && entry.since_ms <= since_ms
-    })?;
+    let index = cache
+        .entries
+        .iter()
+        .position(|entry| entry.path == path && entry.read.covers(stamp, since_ms))?;
     let entry = cache.entries.remove(index)?;
     let rows = Arc::clone(&entry.rows);
     cache.entries.push_back(entry);
@@ -85,7 +67,14 @@ pub(super) fn store(
     stamp: DatabaseStamp,
     since_ms: i64,
     rows: Arc<[AntigravityResponse]>,
+    saved: SavedTiming,
 ) {
+    let read = DatabaseRead { stamp, since_ms };
+    store::save(saved, SOURCE, path, &read, &rows);
+    keep(path, read, rows);
+}
+
+fn keep(path: &Path, read: DatabaseRead, rows: Arc<[AntigravityResponse]>) {
     let bytes = std::mem::size_of_val(rows.as_ref())
         + rows
             .iter()
@@ -109,8 +98,7 @@ pub(super) fn store(
     cache.bytes += bytes;
     cache.entries.push_back(Entry {
         path: path.to_path_buf(),
-        stamp,
-        since_ms,
+        read,
         rows,
         bytes,
     });
@@ -118,37 +106,4 @@ pub(super) fn store(
 
 pub(super) fn clear() {
     *cache().lock().unwrap_or_else(|error| error.into_inner()) = Cache::default();
-}
-
-#[cfg(test)]
-mod tests {
-    use super::DatabaseStamp;
-    use std::fs::{self, File};
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-    fn write(path: &std::path::Path, bytes: &[u8], age: Duration) {
-        fs::write(path, bytes).unwrap();
-        File::options()
-            .write(true)
-            .open(path)
-            .unwrap()
-            .set_modified(SystemTime::now() - age)
-            .unwrap();
-    }
-
-    #[test]
-    fn an_empty_wal_touched_this_week_does_not_make_an_old_database_fresh() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let db = dir.path().join("a.db");
-        let wal = dir.path().join("a.db-wal");
-        let week_ago = SystemTime::now() - Duration::from_secs(7 * 86_400);
-        let since_ms = week_ago.duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
-        write(&db, b"main", Duration::from_secs(30 * 86_400));
-        write(&wal, b"", Duration::from_secs(3_600));
-        assert!(!DatabaseStamp::read(&db).unwrap().updated_since(since_ms));
-
-        // A WAL with frames written this week does mean new content.
-        write(&wal, b"frames", Duration::from_secs(3_600));
-        assert!(DatabaseStamp::read(&db).unwrap().updated_since(since_ms));
-    }
 }

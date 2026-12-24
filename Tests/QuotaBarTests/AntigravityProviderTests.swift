@@ -326,13 +326,13 @@ final class AntigravityProviderTests: XCTestCase {
             try await ProviderRefreshContext.$isManual.withValue(true) {
                 try await ProviderRefreshContext.$manualActionID.withValue(olderActionID) {
                     saveStarted.signal()
-                    _ = releaseSave.wait(timeout: .now() + 5)
+                    _ = releaseSave.wait(timeout: .now() + TestLimit.hold)
                     return try store.cacheToken("ya29.rotated", expiresIn: 3_600, matching: source)
                 }
             }
         }
 
-        XCTAssertEqual(saveStarted.wait(timeout: .now() + 2), .success)
+        XCTAssertEqual(saveStarted.wait(timeout: .now() + TestLimit.hang), .success)
         _ = KeychainPermissionGate.shared.beginManualAction()
         releaseSave.signal()
 
@@ -548,7 +548,7 @@ final class AntigravityProviderTests: XCTestCase {
         )
 
         let refresh = Task { await provider.refresh() }
-        let planStartedBeforeSummaryFinished = await http.waitForPlanStart(timeout: .seconds(2))
+        let planStartedBeforeSummaryFinished = await http.waitForPlanStart(timeout: .seconds(TestLimit.hang))
         await http.releaseSummary()
         let snapshot = await refresh.value
 
@@ -1273,7 +1273,7 @@ private final class BlockingSuccessfulKeychain: KeychainAccessing, @unchecked Se
 
     func readGenericPassword(service: String) throws -> String? {
         readStarted.signal()
-        _ = releaseRead.wait(timeout: .now() + 5)
+        _ = releaseRead.wait(timeout: .now() + TestLimit.hold)
         return value
     }
 
@@ -1307,7 +1307,7 @@ private final class BlockingAntigravityFiles: TextFileAccessing, @unchecked Send
         lock.unlock()
         if shouldBlock {
             readStarted.signal()
-            _ = releaseRead.wait(timeout: .now() + 5)
+            _ = releaseRead.wait(timeout: .now() + TestLimit.hold)
         }
         return content
     }
@@ -1379,7 +1379,7 @@ private actor AntigravityPlanConcurrencyHTTPClient: HTTPClient {
 }
 
 private func waitForAntigravityTestSignal(_ semaphore: DispatchSemaphore) -> DispatchTimeoutResult {
-    semaphore.wait(timeout: .now() + 2)
+    semaphore.wait(timeout: .now() + TestLimit.hang)
 }
 
 private actor AntigravityOAuthResponseGate {

@@ -344,7 +344,7 @@ final class CodexAutoResetCoordinatorTests: XCTestCase {
         defaults.set(true, forKey: CodexAutoResetCoordinator.enabledKey)
         subject.restart()
 
-        await fulfillment(of: [lookedUp], timeout: 1)
+        await fulfillment(of: [lookedUp], timeout: TestLimit.hang)
         XCTAssertEqual(lookups, 1)
     }
 

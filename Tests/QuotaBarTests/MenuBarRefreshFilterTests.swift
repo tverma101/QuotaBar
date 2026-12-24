@@ -499,7 +499,7 @@ final class MenuBarRefreshFilterTests: XCTestCase {
                 await store.refreshAll(force: true)
             }
         }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(TestLimit.hang))
         while !runtime.isWaiting, ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(1))
         }

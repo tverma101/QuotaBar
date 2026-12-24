@@ -3,7 +3,7 @@
 //! <https://github.com/zoefix/agent-speed/blob/main/spec/METRICS.md>
 
 use super::{
-    model_name, streaming, Prompt, ReadIssue, Reading, Sample, ScanWindow, TranscriptFiles,
+    model_name, store, streaming, Prompt, ReadIssue, Reading, Sample, ScanWindow, TranscriptFiles,
 };
 use crate::context::{CancelToken, Cancelled};
 use crate::scan::{discover, Extensions, Revision};
@@ -55,11 +55,22 @@ pub(super) enum Source {
     Pi,
 }
 
+impl Source {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::Pi => "pi",
+        }
+    }
+}
+
 pub(super) fn scan(
     roots: &[PathBuf],
     source: Source,
     window: ScanWindow,
     cancel: &CancelToken,
+    saved: store::SavedTiming,
 ) -> Result<Reading, Cancelled> {
     let mut reading = Reading::default();
     let mut files = Vec::new();
@@ -93,7 +104,8 @@ pub(super) fn scan(
         if file.revision.size > MAX_READ_BYTES {
             reading.issue = Some(ReadIssue::Unavailable);
         }
-        let Some((samples, cache_hit)) = samples_for_file(&file.path, source, cancel)? else {
+        let Some((samples, cache_hit)) = samples_for_file(&file.path, source, cancel, saved)?
+        else {
             reading.issue = Some(ReadIssue::Unavailable);
             stats.unreadable += 1;
             continue;
@@ -126,10 +138,12 @@ fn samples_for_file(
     path: &Path,
     source: Source,
     cancel: &CancelToken,
+    saved: store::SavedTiming,
 ) -> Result<Option<FileSamples>, Cancelled> {
     let Ok(revision) = Revision::read(path) else {
         return Ok(None);
     };
+    restore_saved_entry(path, source, saved);
     let mut resume: Option<(u64, Arc<Vec<TimedResponse>>)> = None;
     {
         let mut cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
@@ -161,10 +175,16 @@ fn samples_for_file(
         return Ok(None);
     };
     let before = Revision::of(&metadata);
-    let start = resume.as_ref().map_or_else(
-        || before.size.saturating_sub(MAX_READ_BYTES),
-        |(cached_size, _)| cached_size.saturating_sub(RESUME_OVERLAP),
-    );
+    let start = match &resume {
+        None => before.size.saturating_sub(MAX_READ_BYTES),
+        Some((cached_size, _)) => {
+            let Ok(start) = line_start(&mut file, cached_size.saturating_sub(RESUME_OVERLAP))
+            else {
+                return Ok(None);
+            };
+            start
+        }
+    };
     let Ok(mut samples) = parse_range(&mut file, start, before.size, source, cancel)? else {
         return Ok(None);
     };
@@ -184,6 +204,7 @@ fn samples_for_file(
 
     // A session that grew while it was read is stored at the size read, so the next scan resumes there.
     if samples.len() <= MAX_CACHE_RESPONSES_PER_FILE {
+        store::save(saved, source.name(), path, &before, &samples);
         let entry = CacheEntry {
             path: path.to_path_buf(),
             source,
@@ -199,6 +220,37 @@ fn samples_for_file(
         );
     }
     Ok(Some((samples, false)))
+}
+
+/// Bring back what an earlier run of the app parsed from this file, as if it had just been read. The
+/// caller still compares revisions, so a changed file is read again and a grown one is resumed.
+fn restore_saved_entry(path: &Path, source: Source, saved: store::SavedTiming) {
+    let is_cached = |cache: &VecDeque<CacheEntry>| {
+        cache
+            .iter()
+            .any(|entry| entry.path == path && entry.source == source)
+    };
+    if is_cached(&CACHE.lock().unwrap_or_else(|error| error.into_inner())) {
+        return;
+    }
+    let Some(saved) = store::load::<Revision, TimedResponse>(saved, source.name(), path) else {
+        return;
+    };
+    let mut cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
+    if is_cached(&cache) {
+        return;
+    }
+    insert_cache_entry(
+        &mut cache,
+        CacheEntry {
+            path: path.to_path_buf(),
+            source,
+            revision: saved.stamp,
+            samples: Arc::new(saved.rows),
+        },
+        MAX_CACHE_FILES_PER_SOURCE,
+        MAX_CACHE_RESPONSES,
+    );
 }
 
 /// Least-recently-used insertion. A source only evicts its own oldest file when it reaches its file
@@ -257,6 +309,24 @@ fn merge_samples(
         .chain(second)
         .filter(|(id, _)| seen.insert(id.clone()))
         .collect()
+}
+
+/// Where the line containing `offset` begins. A tool result can be longer than the overlap and also
+/// mark where the next response starts, so a resumed read must not begin partway through one.
+fn line_start(file: &mut File, offset: u64) -> io::Result<u64> {
+    let mut end = offset;
+    let mut buffer = vec![0; READ_BUFFER_BYTES];
+    while end > 0 {
+        let start = end.saturating_sub(READ_BUFFER_BYTES as u64);
+        let block = &mut buffer[..(end - start) as usize];
+        file.seek(SeekFrom::Start(start))?;
+        file.read_exact(block)?;
+        if let Some(newline) = block.iter().rposition(|&byte| byte == b'\n') {
+            return Ok(start + newline as u64 + 1);
+        }
+        end = start;
+    }
+    Ok(0)
 }
 
 /// Parse complete lines from `start` to the metadata snapshot, one line in memory at a time. A line
