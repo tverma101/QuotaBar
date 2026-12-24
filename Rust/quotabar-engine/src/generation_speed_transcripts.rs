@@ -175,10 +175,16 @@ fn samples_for_file(
         return Ok(None);
     };
     let before = Revision::of(&metadata);
-    let start = resume.as_ref().map_or_else(
-        || before.size.saturating_sub(MAX_READ_BYTES),
-        |(cached_size, _)| cached_size.saturating_sub(RESUME_OVERLAP),
-    );
+    let start = match &resume {
+        None => before.size.saturating_sub(MAX_READ_BYTES),
+        Some((cached_size, _)) => {
+            let Ok(start) = line_start(&mut file, cached_size.saturating_sub(RESUME_OVERLAP))
+            else {
+                return Ok(None);
+            };
+            start
+        }
+    };
     let Ok(mut samples) = parse_range(&mut file, start, before.size, source, cancel)? else {
         return Ok(None);
     };
@@ -303,6 +309,24 @@ fn merge_samples(
         .chain(second)
         .filter(|(id, _)| seen.insert(id.clone()))
         .collect()
+}
+
+/// Where the line containing `offset` begins. A tool result can be longer than the overlap and also
+/// mark where the next response starts, so a resumed read must not begin partway through one.
+fn line_start(file: &mut File, offset: u64) -> io::Result<u64> {
+    let mut end = offset;
+    let mut buffer = vec![0; READ_BUFFER_BYTES];
+    while end > 0 {
+        let start = end.saturating_sub(READ_BUFFER_BYTES as u64);
+        let block = &mut buffer[..(end - start) as usize];
+        file.seek(SeekFrom::Start(start))?;
+        file.read_exact(block)?;
+        if let Some(newline) = block.iter().rposition(|&byte| byte == b'\n') {
+            return Ok(start + newline as u64 + 1);
+        }
+        end = start;
+    }
+    Ok(0)
 }
 
 /// Parse complete lines from `start` to the metadata snapshot, one line in memory at a time. A line

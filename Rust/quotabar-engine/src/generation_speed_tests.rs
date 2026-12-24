@@ -379,6 +379,39 @@ fn codex_append_keeps_samples_that_sit_before_the_resumed_tail() {
     assert_eq!(scan().today.tokens, 140.0);
 }
 
+/// The long tool result marks where the next response starts, so resuming partway through it lost
+/// that response, and the saved timing then kept it lost.
+#[test]
+fn codex_append_after_a_line_longer_than_the_overlap_is_counted() {
+    let home = TempDir::new().unwrap();
+    let path = home.path().join(".codex/sessions/rollout.jsonl");
+    let base = NOW - 60_000;
+    let mut events = vec![
+        json!({"type":"session_meta","payload":{}}),
+        json!({"type":"response_item","payload":{
+            "type":"function_call_output","output":"x".repeat(1_200_000)}}),
+    ];
+    write_events(&path, &events);
+    let scan = || {
+        scan_report(&request(&home), &CancelToken::new())
+            .unwrap()
+            .codex
+    };
+    assert_eq!(scan().today.tokens, 0.0);
+
+    events.extend([
+        json!({"type":"event_msg","payload":{
+            "type":"item_completed","thread_id":"thread","turn_id":"turn",
+            "started_at_ms":base,"completed_at_ms":base + 2_000,
+            "item":{"type":"Reasoning","id":"r"}}}),
+        json!({"type":"response_item","payload":{"type":"reasoning","id":"r"}}),
+        json!({"type":"token_usage_record","timestamp":timestamp(base + 2_000),"payload":{
+            "thread_id":"thread","turn_id":"turn","response_id":"r","usage":{"output_tokens":100}}}),
+    ]);
+    write_events(&path, &events);
+    assert_eq!(scan().today.tokens, 100.0);
+}
+
 #[test]
 fn transcript_cache_recovers_when_an_unsupported_file_is_replaced_then_appended() {
     let home = TempDir::new().unwrap();
@@ -731,6 +764,20 @@ fn opencode_times_first_token_to_stream_end_for_output_and_reasoning() {
         )
         .unwrap();
     assert_eq!(tokens(&request(&home)), 800.0);
+
+    // A row that cannot be read keeps the calls before it, with a notice, and is not saved.
+    connection
+        .execute(
+            "INSERT INTO session_message SELECT 'g', session_id, type, 2, time_created, time_updated, \
+             json_set(data, '$.tokens.output', 'many') FROM session_message WHERE id = 'a'",
+            [],
+        )
+        .unwrap();
+    for _ in 0..2 {
+        let report = scan_report(&request(&home), &CancelToken::new()).unwrap();
+        assert_eq!(report.opencode.issue, Some(ReadIssue::Unavailable));
+        assert_eq!(report.opencode.today.tokens, 800.0);
+    }
 }
 
 #[test]

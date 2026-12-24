@@ -84,9 +84,9 @@ pub(super) fn scan(
                     unsupported += 1;
                     continue;
                 }
-                Read::Failed => {
+                Read::Failed(samples) => {
                     reading.issue = Some(ReadIssue::Unavailable);
-                    continue;
+                    samples
                 }
                 Read::Complete(samples) => {
                     // A write during the read leaves it unclear which revision these rows match.
@@ -120,7 +120,8 @@ enum Read {
     Missing,
     /// Legacy (1.x) stores keep no per-call stream timing.
     Unsupported,
-    Failed,
+    /// Holds the calls read before the failure. Shown with a notice, never saved.
+    Failed(Vec<Sample>),
     Complete(Vec<Sample>),
 }
 
@@ -130,10 +131,10 @@ fn read(path: &Path, since_ms: i64, cancel: &CancelToken) -> Result<Read, Cancel
     let connection = match sqlite::open_read_only_within(path, QUERY_BUDGET) {
         Ok(Some(connection)) => connection,
         Ok(None) => return Ok(Read::Missing),
-        Err(_) => return Ok(Read::Failed),
+        Err(_) => return Ok(Read::Failed(Vec::new())),
     };
-    let result = (|| -> rusqlite::Result<Vec<Sample>> {
-        let mut samples = Vec::new();
+    let mut samples = Vec::new();
+    let result = (|| -> rusqlite::Result<()> {
         let mut statement = connection.prepare(RESPONSES)?;
         let mut rows = statement.query(params![since_ms.saturating_sub(MAX_CALL_MS), since_ms])?;
         while !cancel.is_cancelled() {
@@ -157,13 +158,13 @@ fn read(path: &Path, since_ms: i64, cancel: &CancelToken) -> Result<Read, Cancel
                 prompt: None,
             });
         }
-        Ok(samples)
+        Ok(())
     })();
     // Checked before the rows are used, so a read cut short is never saved as complete.
     cancel.check()?;
     Ok(match result {
-        Ok(samples) => Read::Complete(samples),
+        Ok(()) => Read::Complete(samples),
         Err(error) if error.to_string().contains("no such table") => Read::Unsupported,
-        Err(_) => Read::Failed,
+        Err(_) => Read::Failed(samples),
     })
 }
