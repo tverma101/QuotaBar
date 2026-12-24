@@ -61,8 +61,7 @@ final class WidgetDataStoreTests: XCTestCase {
             defaults: defaults
         )
         let refresh = Task { await store.refresh(providerID: provider.id, force: true, bypassSnapshotCache: true) }
-        for _ in 0..<1_000 where !runtime.didStart { await Task.yield() }
-        XCTAssertTrue(runtime.didStart)
+        await waitUntil({ runtime.didStart }, "the refresh starts")
 
         store.cancelActiveProviderRefreshesForCatalogReload()
 
@@ -245,14 +244,14 @@ final class WidgetDataStoreTests: XCTestCase {
                     await store.refresh(providerID: provider.id, force: true, bypassSnapshotCache: true)
                 }
             }
-            await fulfillment(of: [foldStarted], timeout: 1)
+            await fulfillment(of: [foldStarted], timeout: TestLimit.hang)
 
             let retryTask = Task {
                 await ProviderRefreshContext.$scope.withValue(.panelMeters) {
                     await store.refresh(providerID: provider.id, force: true, bypassSnapshotCache: true)
                 }
             }
-            await fulfillment(of: [metersStarted], timeout: 1)
+            await fulfillment(of: [metersStarted], timeout: TestLimit.hang)
             let metersStartedBeforeFoldFinished = runtime.didStartPanelMeters && !runtime.didFinishFold
 
             var retryOutcome: WidgetDataStore.RefreshOutcome
@@ -525,9 +524,9 @@ final class WidgetDataStoreTests: XCTestCase {
         }
 
         XCTAssertEqual(firstAttempt, .skipped)
-        for _ in 0..<2_000 where store.localSnapshots[provider.id]?.usageHistory != history {
-            try await Task.sleep(for: .milliseconds(1))
-        }
+        await waitUntil(
+            { store.localSnapshots[provider.id]?.usageHistory == history }, "the silent retry publishes history"
+        )
 
         XCTAssertEqual(runtime.refreshCount, 2, "the silent retry should fetch meters and then fold local history")
         XCTAssertEqual(runtime.observedScopes, [.panelMeters, .panelAccounting])
@@ -585,9 +584,9 @@ final class WidgetDataStoreTests: XCTestCase {
         }
 
         XCTAssertEqual(firstAttempt, .skipped)
-        for _ in 0..<2_000 where store.localSnapshots[provider.id]?.usageHistory == nil {
-            try await Task.sleep(for: .milliseconds(1))
-        }
+        await waitUntil(
+            { store.localSnapshots[provider.id]?.usageHistory != nil }, "the silent retry publishes history"
+        )
         XCTAssertEqual(runtime.refreshCount, 1, "Hermes' meter pass already includes its SQLite history scan")
         XCTAssertEqual(runtime.observedScopes, [.panelMeters])
         XCTAssertEqual(runtime.observedManualValues, [false])
@@ -887,9 +886,9 @@ final class WidgetDataStoreTests: XCTestCase {
         }
         XCTAssertEqual(staleFold, .skipped)
 
-        for _ in 0..<500 where store.localSnapshots[provider.id]?.usageHistory != history {
-            await Task.yield()
-        }
+        await waitUntil(
+            { store.localSnapshots[provider.id]?.usageHistory == history }, "the silent retry publishes history"
+        )
 
         XCTAssertEqual(runtime.refreshCount, 2, "the stale fold is replaced by one silent local fold")
         XCTAssertEqual(store.localSnapshots[provider.id]?.plan, "Go")

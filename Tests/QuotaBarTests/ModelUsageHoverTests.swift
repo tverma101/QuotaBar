@@ -235,8 +235,7 @@ final class ModelUsageHoverTests: XCTestCase {
         XCTAssertFalse(state.isPresented)
 
         state.inlineHover(true)
-        try? await Task.sleep(for: .milliseconds(40))
-        XCTAssertTrue(state.isPresented, "opens after the reveal dwell while the row is hovered")
+        await waitUntil({ state.isPresented }, "opens after the reveal dwell while the row is hovered")
 
         state.inlineHover(false)
         state.detailHover(true)
@@ -244,8 +243,7 @@ final class ModelUsageHoverTests: XCTestCase {
         XCTAssertTrue(state.isPresented, "stays open while the cursor is inside the popover")
 
         state.detailHover(false)
-        try? await Task.sleep(for: .milliseconds(40))
-        XCTAssertFalse(state.isPresented, "closes once the cursor has left both the row and the popover")
+        await waitUntil({ !state.isPresented }, "closes once the cursor has left both the row and the popover")
     }
 
     func testHoverPopoverStateQuickPassDoesNotOpen() async {
@@ -276,14 +274,13 @@ final class ModelUsageHoverTests: XCTestCase {
 
         HoverPopoverState.setScrolling(false)
         hovered.inlineHover(true)
-        await waitUntil({ hovered.isPresented }, timeout: .seconds(1), "hover resumes when scrolling ends")
+        await waitUntil({ hovered.isPresented }, "hover resumes when scrolling ends")
     }
 
     func testHoverPopoverStateDismissForcesClosed() async {
         let state = HoverPopoverState(revealDelay: .milliseconds(1), hideGrace: .milliseconds(1))
         state.inlineHover(true)
-        try? await Task.sleep(for: .milliseconds(40))
-        XCTAssertTrue(state.isPresented)
+        await waitUntil({ state.isPresented }, "opens after the reveal dwell")
 
         state.dismiss()
         XCTAssertFalse(state.isPresented, "teardown closes it immediately")

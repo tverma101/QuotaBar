@@ -163,11 +163,14 @@ final class AdversarialRefreshHardeningTests: XCTestCase {
             shouldDefer: { await gate.isDeferring() }
         )
         handler()
-        try? await Task.sleep(for: .milliseconds(250))
+        let deadline = ContinuousClock.now + .seconds(TestLimit.hang)
+        while await gate.checks == 0, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
         let checksWhileDeferred = await gate.checks
         XCTAssertGreaterThan(checksWhileDeferred, 0, "handler should poll shouldDefer while blocked")
         await gate.setDeferring(false)
-        await fulfillment(of: [unloaded], timeout: 5)
+        await fulfillment(of: [unloaded], timeout: TestLimit.hang)
     }
 
     // MARK: - Session discovery: no whole-home walk when sessions dirs missing

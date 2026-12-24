@@ -241,7 +241,7 @@ final class StaleWhileRevalidateTests: XCTestCase {
         let task = Task {
             await store.refresh(providerID: provider.id, force: true)
         }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(TestLimit.hang))
         while !runtime.isWaiting, ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(1))
         }

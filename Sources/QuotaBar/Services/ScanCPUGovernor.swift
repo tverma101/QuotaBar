@@ -88,6 +88,7 @@ final class ScanCPUGovernor {
     private let rootPID: pid_t
     private var meter: ScanCPUMeter
     private var paused: [pid_t] = []
+    var isPaused: Bool { meter.isPaused }
 
     init(rootPID: pid_t, budget: ScanCPUBudget) {
         self.rootPID = rootPID
