@@ -18,6 +18,9 @@ mod opencode;
 #[path = "generation_speed_muse.rs"]
 mod muse;
 
+#[path = "generation_speed_store.rs"]
+pub(crate) mod store;
+
 pub(crate) fn custom_usage(params: serde_json::Value) -> Result<serde_json::Value, String> {
     let command = serde_json::from_value(params)
         .map_err(|_| "Invalid custom provider command or receipt fields.")?;
@@ -291,6 +294,10 @@ pub fn scan_report(
             .flatten()
     };
 
+    // Unit tests always use another home, and their shared store is already a temporary one.
+    let saved: store::SavedTiming =
+        (request.home.is_none() || cfg!(test)).then(crate::scan::ScanStore::shared);
+
     let claude_roots = configured_roots(environment("CLAUDE_CONFIG_DIR"));
     let claude_roots = if claude_roots.is_empty() {
         vec![
@@ -344,16 +351,28 @@ pub fn scan_report(
         std::thread::scope(|scope| {
             let claude = want_claude.then(|| {
                 scope.spawn(|| {
-                    transcripts::scan(&claude_roots, transcripts::Source::Claude, window, cancel)
+                    transcripts::scan(
+                        &claude_roots,
+                        transcripts::Source::Claude,
+                        window,
+                        cancel,
+                        saved,
+                    )
                 })
             });
             let codex = want_codex.then(|| {
                 scope.spawn(|| {
-                    transcripts::scan(&codex_roots, transcripts::Source::Codex, window, cancel)
+                    transcripts::scan(
+                        &codex_roots,
+                        transcripts::Source::Codex,
+                        window,
+                        cancel,
+                        saved,
+                    )
                 })
             });
-            let antigravity =
-                want_antigravity.then(|| scope.spawn(|| scan_antigravity(&home, window, cancel)));
+            let antigravity = want_antigravity
+                .then(|| scope.spawn(|| scan_antigravity(&home, window, cancel, saved)));
             let freebuff = want_freebuff
                 .then(|| scope.spawn(|| freebuff::scan(&freebuff_roots, window, cancel)));
             let muse = want_muse.then(|| {
@@ -361,11 +380,12 @@ pub fn scan_report(
                     muse::scan(&home, &environment, window, cancel, request.home.is_none())
                 })
             });
-            let opencode = want_opencode
-                .then(|| scope.spawn(|| opencode::scan(&opencode_databases, window, cancel)));
+            let opencode = want_opencode.then(|| {
+                scope.spawn(|| opencode::scan(&opencode_databases, window, cancel, saved))
+            });
             let pi = want_pi.then(|| {
                 scope.spawn(|| {
-                    transcripts::scan(&[pi_root], transcripts::Source::Pi, window, cancel)
+                    transcripts::scan(&[pi_root], transcripts::Source::Pi, window, cancel, saved)
                 })
             });
             let zcode = want_zcode.then(|| {
@@ -490,12 +510,14 @@ fn scan_antigravity(
     home: &Path,
     window: ScanWindow,
     cancel: &CancelToken,
+    saved: store::SavedTiming,
 ) -> Result<Reading, Cancelled> {
     let responses = crate::providers::antigravity::timing::scan_responses(
         home,
         window.history_start_ms(),
         window.now_ms,
         cancel,
+        saved,
     )?;
     let mut antigravity = Reading {
         issue: responses

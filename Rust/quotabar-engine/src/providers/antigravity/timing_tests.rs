@@ -3,6 +3,16 @@ use crate::providers::antigravity::proto::{encode_bytes_field, encode_varint_fie
 use rusqlite::params;
 use tempfile::TempDir;
 
+fn scan_responses(
+    home: &Path,
+    since_ms: i64,
+    now_ms: i64,
+    cancel: &CancelToken,
+) -> Result<GenerationResponseScan, Cancelled> {
+    let saved = Some(crate::scan::ScanStore::shared());
+    super::scan_responses(home, since_ms, now_ms, cancel, saved)
+}
+
 const NOW_MS: i64 = 1_795_262_400_000;
 
 fn timestamp(ms: i64) -> Vec<u8> {
@@ -208,6 +218,16 @@ fn warm_cache_invalidates_only_the_database_changed_in_a_live_wal() {
     );
     assert!(!refreshed.has_read_failures);
     assert_eq!(scan().database_cache_hits, 2);
+
+    // A restart loses the in-memory copies, and Antigravity's own launch touches empty WALs.
+    clear_cache();
+    fs::write(idle_path.with_extension("db-wal"), b"").unwrap();
+    let restarted = scan();
+    assert_eq!(
+        (restarted.databases_parsed, restarted.database_cache_hits),
+        (0, 2)
+    );
+    assert_eq!(restarted.responses.len(), 3);
 }
 
 #[test]

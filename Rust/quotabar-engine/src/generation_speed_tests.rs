@@ -379,6 +379,39 @@ fn codex_append_keeps_samples_that_sit_before_the_resumed_tail() {
     assert_eq!(scan().today.tokens, 140.0);
 }
 
+/// The long tool result marks where the next response starts, so resuming partway through it lost
+/// that response, and the saved timing then kept it lost.
+#[test]
+fn codex_append_after_a_line_longer_than_the_overlap_is_counted() {
+    let home = TempDir::new().unwrap();
+    let path = home.path().join(".codex/sessions/rollout.jsonl");
+    let base = NOW - 60_000;
+    let mut events = vec![
+        json!({"type":"session_meta","payload":{}}),
+        json!({"type":"response_item","payload":{
+            "type":"function_call_output","output":"x".repeat(1_200_000)}}),
+    ];
+    write_events(&path, &events);
+    let scan = || {
+        scan_report(&request(&home), &CancelToken::new())
+            .unwrap()
+            .codex
+    };
+    assert_eq!(scan().today.tokens, 0.0);
+
+    events.extend([
+        json!({"type":"event_msg","payload":{
+            "type":"item_completed","thread_id":"thread","turn_id":"turn",
+            "started_at_ms":base,"completed_at_ms":base + 2_000,
+            "item":{"type":"Reasoning","id":"r"}}}),
+        json!({"type":"response_item","payload":{"type":"reasoning","id":"r"}}),
+        json!({"type":"token_usage_record","timestamp":timestamp(base + 2_000),"payload":{
+            "thread_id":"thread","turn_id":"turn","response_id":"r","usage":{"output_tokens":100}}}),
+    ]);
+    write_events(&path, &events);
+    assert_eq!(scan().today.tokens, 100.0);
+}
+
 #[test]
 fn transcript_cache_recovers_when_an_unsupported_file_is_replaced_then_appended() {
     let home = TempDir::new().unwrap();
@@ -703,6 +736,48 @@ fn opencode_times_first_token_to_stream_end_for_output_and_reasoning() {
         }
     );
     assert_eq!(report.opencode.models.today["fast-model"].samples, 1);
+
+    // An unchanged database is answered from the saved timing: a marked copy of it shows up.
+    let path = data.join("opencode.db");
+    let shared = Some(crate::scan::ScanStore::shared());
+    let saved = store::load::<store::DatabaseRead, Sample>(shared, "opencode", &path).unwrap();
+    let mut marked = saved.rows.clone();
+    marked[0].output_tokens = 77;
+    store::save(shared, "opencode", &path, &saved.stamp, &marked);
+    let tokens = |request: &ScanRequest| {
+        let report = scan_report(request, &CancelToken::new()).unwrap();
+        assert_eq!(report.opencode.issue, None);
+        report.opencode.today.tokens
+    };
+    assert_eq!(tokens(&request(&home)), 77.0);
+
+    // A longer history than the saved one needs a fresh read, and so does any write.
+    let mut longer = request(&home);
+    longer.window.history_ms = Some(window().week_ms - DAY);
+    assert_eq!(tokens(&longer), 400.0);
+    let connection = Connection::open(&path).unwrap();
+    connection
+        .execute(
+            "INSERT INTO session_message SELECT 'f', session_id, type, 1, time_created, \
+             time_updated, data FROM session_message WHERE id = 'a'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(tokens(&request(&home)), 800.0);
+
+    // A row that cannot be read keeps the calls before it, with a notice, and is not saved.
+    connection
+        .execute(
+            "INSERT INTO session_message SELECT 'g', session_id, type, 2, time_created, time_updated, \
+             json_set(data, '$.tokens.output', 'many') FROM session_message WHERE id = 'a'",
+            [],
+        )
+        .unwrap();
+    for _ in 0..2 {
+        let report = scan_report(&request(&home), &CancelToken::new()).unwrap();
+        assert_eq!(report.opencode.issue, Some(ReadIssue::Unavailable));
+        assert_eq!(report.opencode.today.tokens, 800.0);
+    }
 }
 
 #[test]
@@ -861,6 +936,35 @@ fn claude_leaves_out_the_wait_for_new_and_cached_input() {
     );
     assert!((estimate.start_seconds - 2.0).abs() < 0.1, "{estimate:?}");
     assert!(claude.today.tokens / claude.today.seconds < 80.0);
+}
+
+#[test]
+fn transcripts_read_before_a_restart_are_reused_and_resumed() {
+    let home = TempDir::new().unwrap();
+    let path = home.path().join(".claude/projects/p/session.jsonl");
+    let mut events = claude_response("one", "m", NOW - 60_000, 100);
+    write_events(&path, &events);
+    let scan = || {
+        // A restart keeps the files on disk and loses everything in memory.
+        clear_cache();
+        let claude = scan_report(&request(&home), &CancelToken::new())
+            .unwrap()
+            .claude;
+        let files = claude.files.unwrap();
+        (files.parsed, files.cache_hits, claude.today.tokens)
+    };
+    assert_eq!(scan(), (1, 0, 100.0));
+    assert_eq!(scan(), (0, 1, 100.0));
+
+    events.extend(claude_response("two", "m", NOW - 30_000, 50));
+    write_events(&path, &events);
+    assert_eq!(scan(), (1, 0, 150.0));
+    assert_eq!(scan(), (0, 1, 150.0));
+
+    // A replacement under the same name shares nothing with the saved timing.
+    fs::remove_file(&path).unwrap();
+    write_events(&path, &claude_response("three", "m", NOW - 20_000, 7));
+    assert_eq!(scan(), (1, 0, 7.0));
 }
 
 #[test]
