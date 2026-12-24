@@ -1,60 +1,37 @@
-# How to Capture Logs for a Bug Report
+# Capture Logs for a Bug Report
 
-Use this when OpenUsage is not working and you need to share debug info.
+Use this when QuotaBar is not working and you need to share diagnostic information.
 
 - Audience: non-technical users
-- Time: ~2 minutes
-- Platform: macOS
+- Time: about two minutes
+- Platform: Windows (also applies to the Tauri Linux desktop app)
 
-## 1) Set log level to Debug
+## 1. Set the log level to Debug
 
-1. In your macOS menu bar, find the OpenUsage icon.
-2. Right-click it (or hold `Control` and click).
-3. Open `Debug Level`.
-4. Select `Debug`.
+Open Settings and find the log controls in the Advanced or Tools & Support section. Set **Log Level** to **Debug**.
 
-If OpenUsage does not open at all, skip this step and continue.
+## 2. Reproduce the issue once
 
-## 2) Reproduce the issue once
+Repeat the action that fails, then return to Settings.
 
-1. Do the action that fails.
-2. Wait for the failure to happen.
-3. Stop after 1-2 attempts (enough data, less noise).
+## 3. Copy and review the recent log
 
-## 3) Open the log folder in Finder
+Select **Copy Recent Log** (Modern layout) or **Copy log tail** (Classic layout). This copies a short diagnostics report, not the raw log file.
 
-1. Open Finder.
-2. Press `Shift` + `Command` + `G`.
-3. Paste this path:
+The report masks common secret patterns, replaces account instance IDs with anonymous account numbers, and omits the absolute log file path. Redaction is best-effort: paste into a local text editor first and remove any remaining personal information or credentials.
 
-```text
-~/Library/Logs/com.sunstory.openusage
-```
+Do not attach raw log files or your local log path to a public issue.
 
-4. Press `Enter`.
+## 4. Report the issue
 
-## 4) Attach log files to your GitHub issue
+After reviewing the report, open a [QuotaBar GitHub issue](https://github.com/tverma101/QuotaBar/issues/new/choose), paste the report, and include:
 
-1. Attach `openusage.log`.
-2. If you also see files like `openusage.log.1`, attach those too.
-3. Drag the files directly into your issue/comment on GitHub.
+- What you expected and what happened instead
+- When it happened (local time and timezone)
+- Which provider was affected
 
-## 5) Add this context in the same issue comment
+If the app cannot start, describe the problem without logs; the maintainer may request additional information privately. Report vulnerabilities through the [security policy](../../SECURITY.md), not public issues.
 
-Copy/paste and fill:
+## 5. Restore the log level
 
-```text
-What I expected:
-What happened instead:
-When it happened (local time + timezone):
-Which provider was affected (Codex / Claude / Cursor / etc.):
-OpenUsage version:
-```
-
-## Privacy note
-
-Logs are redacted for common secrets, but still review before sharing in public.
-
-## Optional: switch log level back
-
-After sending logs, set `Debug Level` back to `Error`.
+Set the log level back to your previous value after reproducing the issue.
