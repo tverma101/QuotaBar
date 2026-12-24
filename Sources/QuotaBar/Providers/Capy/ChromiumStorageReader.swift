@@ -7,7 +7,7 @@ enum ChromiumStorageReader {
         case truncated, unsupportedCompression, damaged, fileVanished
     }
 
-    /// Every serialized value stored inline in the LevelDB files. A partly written last log record is
+    /// Every saved record's value stored inline in the LevelDB files. A partly written last log record is
     /// normal while the app is running, and ends that file.
     static func values(in file: URL) throws -> [ArraySlice<UInt8>] {
         let bytes = try read(file)
@@ -101,8 +101,10 @@ enum ChromiumStorageReader {
         var values: [ArraySlice<UInt8>] = []
         for _ in 0..<count {
             let isPut = try cursor.byte() == 1
-            _ = try cursor.take(cursor.varint())
-            if isPut { values.append(try cursor.take(cursor.varint())) }
+            let key = try cursor.take(cursor.varint())
+            guard isPut else { continue }
+            let value = try cursor.take(cursor.varint())
+            if isSavedRecord(key) { values.append(value) }
         }
         return values
     }
@@ -114,9 +116,22 @@ enum ChromiumStorageReader {
         _ = try footer.varint()
         let index = try block(in: bytes, offset: footer.varint(), length: footer.varint())
         return try entries(index).flatMap { handle in
-            var cursor = ByteCursor(handle)
+            var cursor = ByteCursor(handle.value)
             return try entries(block(in: bytes, offset: cursor.varint(), length: cursor.varint()))
+                .filter { isSavedRecord($0.key[...]) }.map(\.value)
         }
+    }
+
+    /// Whether an IndexedDB key belongs to a saved record. Chromium also stores indexes, settings and undo copies, whose
+    /// bytes can look like a record by chance. A key starts with the sizes of three numbers, then the numbers:
+    /// database, object store and index. Saved records use index 1.
+    private static func isSavedRecord(_ key: ArraySlice<UInt8>) -> Bool {
+        var cursor = ByteCursor(key)
+        guard let sizes = try? Int(cursor.byte()),
+              let database = try? cursor.littleEndian((sizes >> 5) + 1),
+              let store = try? cursor.littleEndian(((sizes >> 2) & 7) + 1),
+              let index = try? cursor.littleEndian((sizes & 3) + 1) else { return false }
+        return database > 0 && store > 0 && index == 1
     }
 
     private static func block(in bytes: [UInt8], offset: Int, length: Int) throws -> [UInt8] {
@@ -129,21 +144,24 @@ enum ChromiumStorageReader {
         }
     }
 
-    private static func entries(_ block: [UInt8]) throws -> [ArraySlice<UInt8>] {
+    private static func entries(_ block: [UInt8]) throws -> [(key: [UInt8], value: ArraySlice<UInt8>)] {
         guard block.count >= 4 else { throw ReadError.truncated }
         var trailer = ByteCursor(block[(block.count - 4)...])
         let restarts = try trailer.littleEndian(4)
         guard restarts <= (block.count - 4) / 4 else { throw ReadError.damaged }
         var cursor = ByteCursor(block[..<(block.count - 4 - restarts * 4)])
-        var values: [ArraySlice<UInt8>] = []
+        var entries: [(key: [UInt8], value: ArraySlice<UInt8>)] = []
+        var key: [UInt8] = []
         while !cursor.isAtEnd {
-            _ = try cursor.varint()
+            // Each key leaves out the start it shares with the one before.
+            let shared = try cursor.varint()
             let keyLength = try cursor.varint()
             let valueLength = try cursor.varint()
-            _ = try cursor.take(keyLength)
-            values.append(try cursor.take(valueLength))
+            guard shared <= key.count else { throw ReadError.damaged }
+            key = try Array(key.prefix(shared)) + cursor.take(keyLength)
+            entries.append((key, try cursor.take(valueLength)))
         }
-        return values
+        return entries
     }
 }
 

@@ -164,7 +164,7 @@ struct CapyLocalHistory: Sendable {
             return isAttachment(bytes) ? [] : try events(inStored: bytes[...])
         }
         return try ChromiumStorageReader.values(in: file).flatMap { value -> [V8Value] in
-            // IndexedDB puts its own version number before each value. Other rows hold keys and indexes.
+            // IndexedDB puts its own version number before each value.
             var cursor = ByteCursor(value)
             guard (try? cursor.varint()) != nil, cursor.peek == 0xFF else { return [] }
             return try events(inStored: cursor.rest)
