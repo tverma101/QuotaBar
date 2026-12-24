@@ -18,7 +18,7 @@ Repeat the action that fails, then return to Settings.
 
 Select **Copy Recent Log** (Modern layout) or **Copy log tail** (Classic layout). This copies a short diagnostics report, not the raw log file.
 
-The report masks common secret patterns, replaces account instance IDs with anonymous account numbers, and omits the absolute log file path. Redaction is best-effort: paste into a local text editor first and remove any remaining personal information or credentials.
+The report masks common secret patterns, replaces account instance IDs with anonymous account numbers, masks common absolute filesystem paths, and omits the absolute log file path. Redaction is best-effort: paste into a local text editor first and remove any remaining personal information or credentials.
 
 Do not attach raw log files or your local log path to a public issue.
 

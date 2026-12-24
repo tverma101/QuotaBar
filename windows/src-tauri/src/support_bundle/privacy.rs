@@ -1,4 +1,5 @@
 //! Prepare the diagnostic log we offer to users for public issue reports.
+use quotabar_core::log_redaction::redact_absolute_paths;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -325,6 +326,13 @@ fn process_log_tail_for_bundle(
     let collapsed = collapse_consecutive_identical_runs(filtered);
     let take_start = collapsed.len().saturating_sub(OUT_MAX_LINES);
     for line in &collapsed[take_start..] {
+        // Older reports contain this untagged producer even after its account was
+        // removed from settings. Harvest the full ID before replacing shorter IDs.
+        if let Some((_, rest)) = line.split_once("publishing probe ") {
+            if let Some((id, _)) = rest.split_once(" panicked") {
+                aliases.insert_tagged_id(id.trim());
+            }
+        }
         for tag in line.split("[plugin:").skip(1) {
             if let Some((id, _)) = tag.split_once(']') {
                 aliases.insert_tagged_id(id.trim());
@@ -333,7 +341,7 @@ fn process_log_tail_for_bundle(
     }
     let tail: String = collapsed[take_start..].join("\n");
     // Redact before truncating: a long ID or secret can otherwise be cut in half.
-    let redacted = redact_sensitive_text(&aliases.redact(&tail));
+    let redacted = redact_sensitive_text(&aliases.redact(&redact_absolute_paths(&tail)));
     truncate_chars_with_note(&redacted, OUT_MAX_CHARS)
 }
 

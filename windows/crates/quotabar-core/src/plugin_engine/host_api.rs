@@ -1,3 +1,4 @@
+use crate::log_redaction::redact_absolute_paths;
 use aes_gcm::{
     AesGcm, Nonce,
     aead::{Aead, KeyInit, OsRng, generic_array::typenum::U16, rand_core::RngCore},
@@ -440,18 +441,6 @@ fn redact_google_cookie_pairs(text: &str) -> String {
             format!("{}={}", &caps[1], redact_value(&caps[2]))
         })
         .into_owned()
-}
-
-/// Replace absolute filesystem paths (Unix, Windows drive, UNC, WSL) with [PATH]. The word boundary
-/// keeps `https://` intact, and the profile folder may contain spaces (`C:\Users\Jane Doe\...`).
-fn redact_absolute_paths(text: &str) -> String {
-    if let Ok(path_re) = regex_lite::Regex::new(
-        r#"(/(?:Users|home|opt|private|var|tmp|Applications|mnt)/[^\s"')]+|\b[A-Za-z]:[\\/]+(?:(?i:users)[\\/]+[^\\/"'<>|:*?\r\n]+[\\/]+)?[^\s"')]*|\\\\[^\s"')]+)"#,
-    ) {
-        path_re.replace_all(text, "[PATH]").to_string()
-    } else {
-        text.to_string()
-    }
 }
 
 /// Redact sensitive patterns in response body for logging

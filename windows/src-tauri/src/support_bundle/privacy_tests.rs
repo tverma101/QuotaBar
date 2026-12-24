@@ -205,7 +205,12 @@ fn real_log_read_anonymizes_account_ids_without_rewriting_disk() {
     ));
     std::fs::create_dir(&dir).unwrap();
     let log = dir.join("test.log");
-    let raw = "[plugin:cursor:private-client] failed; Authorization: Bearer SyntheticToken123\n";
+    let raw = r#"[plugin:cursor:private-client] failed; Authorization: Bearer SyntheticToken123
+[quotabar_lib][INFO] Created default user config at C:\Users\Fixture User\.quotabar\config.json
+[quotabar_lib][ERROR] publishing probe cursor:private-client-removed panicked
+[quotabar_lib][ERROR] open /home/Fixture User/.config/example failed
+[quotabar_lib][ERROR] GET https://example.test/v1/usage failed
+"#;
     {
         let mut file = std::fs::File::create(&log).unwrap();
         file.write_all(raw.as_bytes()).unwrap();
@@ -224,6 +229,12 @@ fn real_log_read_anonymizes_account_ids_without_rewriting_disk() {
     assert!(report.contains("[plugin:cursor:account#1] failed"));
     assert!(!report.contains("private-client"));
     assert!(!report.contains("SyntheticToken123"));
+    assert!(!report.contains("Fixture User"));
+    assert!(report.contains("Created default user config at [PATH]"));
+    assert!(report.contains("publishing probe cursor:account#2 panicked"));
+    assert!(!report.contains("removed"));
+    assert!(report.contains("open [PATH] failed"));
+    assert!(report.contains("GET https://example.test/v1/usage failed"));
     assert_eq!(std::fs::read_to_string(&log).unwrap(), raw);
     std::fs::remove_dir_all(dir).unwrap();
 }
