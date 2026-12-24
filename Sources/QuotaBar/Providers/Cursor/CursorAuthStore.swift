@@ -45,6 +45,7 @@ enum CursorAuthError: Error, LocalizedError, Equatable {
 
 struct CursorAuthStore: Sendable {
     static let unresolvedCacheIdentityPrefix = "cursor-unresolved-"
+    static let credentialCacheIdentityPrefix = "cursor-credential-"
     static let stateDBPath = "~/Library/Application Support/Cursor/User/globalStorage/state.vscdb"
     static let accessTokenKey = "cursorAuth/accessToken"
     static let refreshTokenKey = "cursorAuth/refreshToken"
@@ -410,7 +411,7 @@ struct CursorAuthStore: Sendable {
 
     private static func cacheIdentityKey(credential: String) -> String {
         let digest = SHA256.hash(data: Data(credential.utf8))
-        return "cursor-credential-\(digest.map { String(format: "%02x", $0) }.joined())"
+        return "\(credentialCacheIdentityPrefix)\(digest.map { String(format: "%02x", $0) }.joined())"
     }
 
     private static func sqlEscaped(_ value: String) -> String {

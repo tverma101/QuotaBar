@@ -130,18 +130,56 @@ final class WidgetDataStoreAccountCacheTests: XCTestCase {
             XCTAssertEqual(store.snapshots["cursor"]?.usageHistory, recorded.usageHistory)
             _ = await store.refresh(providerID: "cursor", force: true)
             XCTAssertNil(store.snapshots["cursor"]?.usageHistory, "another account must not show A's usage")
+            XCTAssertEqual(store.includedRetainedHistory.map(\.usage), [recorded.usageHistory],
+                           "A's tokens must stay in the totals")
 
             runtime.identity = accountA
             runtime.snapshot = snapshot("cursor", used: 60)
             let reopened = makeStore(launchIdentity: interruption)
+            XCTAssertEqual(reopened.includedRetainedHistory.map(\.usage), [recorded.usageHistory])
             await ProviderRefreshContext.$scope.withValue(.panelMeters) {
                 _ = await reopened.refresh(providerID: "cursor", force: true)
             }
             XCTAssertEqual(reopened.snapshots["cursor"]?.usageHistory, recorded.usageHistory)
+            XCTAssertTrue(reopened.includedRetainedHistory.isEmpty, "A's tokens must not count twice")
             XCTAssertEqual(
                 reopened.snapshots["cursor"]?.line(label: "Session"), runtime.snapshot.line(label: "Session")
             )
             XCTAssertEqual(makeCache().producedByIdentityKey(providerID: "cursor"), accountA)
+        }
+    }
+
+    func testAllTimeTokensSurviveAGrokBuildAccountSwitch() async {
+        let now = TestLocalInstant.date(2026, 11, 28, 12)
+        func usage(_ date: String, _ tokens: Int) -> ProviderUsageHistory {
+            ProviderUsageHistory(series: DailyUsageSeries(daily: [
+                DailyUsageEntry(date: date, totalTokens: tokens, costUSD: nil)
+            ]))
+        }
+        for withheldAtLaunch in [false, true] {
+            let defaults = makeUserDefaults("grok-switch-total-\(withheldAtLaunch)")
+            let cache = ProviderSnapshotCache(userDefaults: defaults, storageKey: "snapshots", now: { now })
+            var recorded = snapshot("cursor", used: 40)
+            recorded.usageHistory = usage("2026-11-28", 500)
+            cache.store(recorded, producedByIdentityKey: "cursor-account-A")
+            var other = snapshot("cursor", used: 1)
+            other.usageHistory = usage("2026-11-28", 7)
+            let runtime = VerifiedCursorProvider(snapshot: other, identity: "cursor-account-B")
+            let store = WidgetDataStore(
+                registry: WidgetRegistry(providers: [runtime.provider], descriptors: []), providers: [runtime],
+                cache: cache, defaults: defaults, now: { now },
+                providerIdentityKeys: ["cursor": withheldAtLaunch
+                    ? CursorAuthStore.unresolvedCacheIdentityPrefix + "launch" : "cursor-account-A"]
+            )
+            func countedTokens() -> Int {
+                ([store.snapshots["cursor"]?.usageHistory].compactMap { $0 }
+                    + store.includedRetainedHistory.map(\.usage))
+                    .flatMap(\.series.daily).reduce(0) { $0 + $1.totalTokens }
+            }
+            XCTAssertEqual(countedTokens(), 500)
+            _ = await store.refresh(providerID: "cursor", force: true)
+            XCTAssertEqual(countedTokens(), 507)
+            XCTAssertEqual(store.totalSpendByPeriod[.today]?.totalTokens, 500, "the total card counts A")
         }
     }
 
