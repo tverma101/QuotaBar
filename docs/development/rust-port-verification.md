@@ -5,8 +5,9 @@ and tests both Rust feature sets, links the private Google configuration in its 
 build directory, then links and tests the public app and CLI. It runs every check and exits
 with a failure if any check fails.
 
-CI runs the public suite once, then uses `verify_rust_port.sh --after-public-suite` to reuse
-those public artifacts for the transport checks. Both Rust configurations reuse their own Cargo
+CI splits this across two Macs that run at the same time. One runs the public suite, then
+`verify_rust_port.sh --public-artifacts` to scan what the suite built. The other runs every
+remaining check with `verify_rust_port.sh --without-public-suite`. Both Rust configurations reuse their own Cargo
 build directories between engine tests and archive builds. With `QUOTABAR_VERIFY_PARALLEL=1`
 (used by macOS CI), the public engine tests stream their output alongside the private ladder, and
 each concurrent Cargo build is capped at two jobs for the 3-core / 7 GB hosted runner. Every stage
