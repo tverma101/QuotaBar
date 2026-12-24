@@ -1,7 +1,7 @@
 //! Bounded in-memory cache of complete planner-response scans, backed by the on-disk scan cache.
 
 use super::AntigravityResponse;
-use crate::generation_speed::store::{self, DatabaseRead, DatabaseStamp};
+use crate::generation_speed::store::{self, DatabaseRead, DatabaseStamp, SavedTiming};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -32,11 +32,12 @@ pub(super) fn read(
     path: &Path,
     stamp: DatabaseStamp,
     since_ms: i64,
+    saved: SavedTiming,
 ) -> Option<Arc<[AntigravityResponse]>> {
     if let Some(rows) = read_memory(path, stamp, since_ms) {
         return Some(rows);
     }
-    let saved = store::load::<DatabaseRead, _>(SOURCE, path)?;
+    let saved = store::load::<DatabaseRead, _>(saved, SOURCE, path)?;
     if !saved.stamp.covers(stamp, since_ms) {
         return None;
     }
@@ -66,9 +67,10 @@ pub(super) fn store(
     stamp: DatabaseStamp,
     since_ms: i64,
     rows: Arc<[AntigravityResponse]>,
+    saved: SavedTiming,
 ) {
     let read = DatabaseRead { stamp, since_ms };
-    store::save(SOURCE, path, &read, &rows);
+    store::save(saved, SOURCE, path, &read, &rows);
     keep(path, read, rows);
 }
 

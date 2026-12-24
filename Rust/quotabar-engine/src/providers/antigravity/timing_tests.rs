@@ -3,6 +3,16 @@ use crate::providers::antigravity::proto::{encode_bytes_field, encode_varint_fie
 use rusqlite::params;
 use tempfile::TempDir;
 
+fn scan_responses(
+    home: &Path,
+    since_ms: i64,
+    now_ms: i64,
+    cancel: &CancelToken,
+) -> Result<GenerationResponseScan, Cancelled> {
+    let saved = Some(crate::scan::ScanStore::shared());
+    super::scan_responses(home, since_ms, now_ms, cancel, saved)
+}
+
 const NOW_MS: i64 = 1_795_262_400_000;
 
 fn timestamp(ms: i64) -> Vec<u8> {

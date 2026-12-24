@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 #[path = "timing_cache.rs"]
 mod timing_cache;
-use crate::generation_speed::store::DatabaseStamp;
+use crate::generation_speed::store::{DatabaseStamp, SavedTiming};
 
 const STEP_SIZE_GUARD: i64 = 1_048_576;
 const MAX_TOKENS: u64 = 10_000_000;
@@ -49,6 +49,7 @@ pub fn scan_responses(
     since_ms: i64,
     now_ms: i64,
     cancel: &CancelToken,
+    saved: SavedTiming,
 ) -> Result<GenerationResponseScan, Cancelled> {
     let paths = conversation_databases(home);
     // Each database is independent, so a cold scan reads them on a few threads. Results keep path
@@ -67,7 +68,7 @@ pub fn scan_responses(
                 return Ok(done);
             };
             cancel.check()?;
-            done.push((index, read_one(path, since_ms, cancel)?));
+            done.push((index, read_one(path, since_ms, cancel, saved)?));
         }
     };
     let batches = std::thread::scope(|scope| {
@@ -136,14 +137,19 @@ enum Outcome {
     },
 }
 
-fn read_one(path: &Path, since_ms: i64, cancel: &CancelToken) -> Result<Outcome, Cancelled> {
+fn read_one(
+    path: &Path,
+    since_ms: i64,
+    cancel: &CancelToken,
+    saved: SavedTiming,
+) -> Result<Outcome, Cancelled> {
     let stamp = match DatabaseStamp::read(path) {
         Ok(stamp) if stamp.updated_since(since_ms) => stamp,
         Ok(_) => return Ok(Outcome::Skipped),
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Outcome::Skipped),
         Err(_) => return Ok(Outcome::Failed),
     };
-    if let Some(rows) = timing_cache::read(path, stamp, since_ms) {
+    if let Some(rows) = timing_cache::read(path, stamp, since_ms, saved) {
         return Ok(Outcome::Cached(rows));
     }
     let Some((rows, models_read)) = read_database(path, since_ms, cancel)? else {
@@ -151,7 +157,7 @@ fn read_one(path: &Path, since_ms: i64, cancel: &CancelToken) -> Result<Outcome,
     };
     let rows: Arc<[AntigravityResponse]> = rows.into();
     if models_read && DatabaseStamp::read(path).ok() == Some(stamp) {
-        timing_cache::store(path, stamp, since_ms, Arc::clone(&rows));
+        timing_cache::store(path, stamp, since_ms, Arc::clone(&rows), saved);
     }
     Ok(Outcome::Parsed {
         rows,

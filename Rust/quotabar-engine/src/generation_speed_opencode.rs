@@ -63,6 +63,7 @@ pub(super) fn scan(
     databases: &[PathBuf],
     window: ScanWindow,
     cancel: &CancelToken,
+    saved: store::SavedTiming,
 ) -> Result<Reading, Cancelled> {
     let mut reading = Reading::default();
     let mut supported = 0;
@@ -71,12 +72,12 @@ pub(super) fn scan(
     for path in databases {
         cancel.check()?;
         let stamp = DatabaseStamp::read(path).ok();
-        let saved = stamp.and_then(|stamp| {
-            store::load::<DatabaseRead, Sample>(SOURCE, path)
-                .filter(|saved| saved.stamp.covers(stamp, since_ms))
+        let reusable = stamp.and_then(|stamp| {
+            store::load::<DatabaseRead, Sample>(saved, SOURCE, path)
+                .filter(|entry| entry.stamp.covers(stamp, since_ms))
         });
-        let samples = match saved {
-            Some(saved) => saved.rows,
+        let samples = match reusable {
+            Some(entry) => entry.rows,
             None => match read(path, since_ms, cancel)? {
                 Read::Missing => continue,
                 Read::Unsupported => {
@@ -92,7 +93,13 @@ pub(super) fn scan(
                     if let Some(stamp) =
                         stamp.filter(|&stamp| DatabaseStamp::read(path).ok() == Some(stamp))
                     {
-                        store::save(SOURCE, path, &DatabaseRead { stamp, since_ms }, &samples);
+                        store::save(
+                            saved,
+                            SOURCE,
+                            path,
+                            &DatabaseRead { stamp, since_ms },
+                            &samples,
+                        );
                     }
                     samples
                 }

@@ -11,6 +11,10 @@ use std::path::Path;
 /// Raise this whenever any source's parsing changes: entries read under other rules are ignored.
 const RULES: &[u8] = b"1";
 
+/// Where timing is saved. `None` when the scan was pointed at another home folder, such as a test's
+/// temporary one: its files must not leave entries in the app's cache.
+pub(crate) type SavedTiming = Option<&'static ScanStore>;
+
 /// Timing parsed from one file, with the revision it was parsed at.
 pub(crate) struct Entry<S, T> {
     pub stamp: S,
@@ -22,19 +26,30 @@ fn key(source: &str, path: &Path) -> String {
 }
 
 /// The last saved timing for `path`. The caller decides whether its stamp is still current.
-pub(crate) fn load<S: Record, T: Record>(source: &str, path: &Path) -> Option<Entry<S, T>> {
-    let bytes = ScanStore::shared().load_result(&key(source, path), RULES)?;
+pub(crate) fn load<S: Record, T: Record>(
+    saved: SavedTiming,
+    source: &str,
+    path: &Path,
+) -> Option<Entry<S, T>> {
+    let bytes = saved?.load_result(&key(source, path), RULES)?;
     let mut reader = Reader::new(&bytes);
     let stamp = S::decode(&mut reader)?;
     let rows = reader.seq()?;
     reader.is_empty().then_some(Entry { stamp, rows })
 }
 
-pub(crate) fn save<S: Record, T: Record>(source: &str, path: &Path, stamp: &S, rows: &[T]) {
+pub(crate) fn save<S: Record, T: Record>(
+    saved: SavedTiming,
+    source: &str,
+    path: &Path,
+    stamp: &S,
+    rows: &[T],
+) {
+    let Some(saved) = saved else { return };
     let mut writer = Writer::new();
     stamp.encode(&mut writer);
     writer.seq(rows);
-    ScanStore::shared().store_result(&key(source, path), RULES, &writer.into_bytes());
+    saved.store_result(&key(source, path), RULES, &writer.into_bytes());
 }
 
 /// The revision of a SQLite database and the start of the window read from it.

@@ -70,6 +70,7 @@ pub(super) fn scan(
     source: Source,
     window: ScanWindow,
     cancel: &CancelToken,
+    saved: store::SavedTiming,
 ) -> Result<Reading, Cancelled> {
     let mut reading = Reading::default();
     let mut files = Vec::new();
@@ -103,7 +104,8 @@ pub(super) fn scan(
         if file.revision.size > MAX_READ_BYTES {
             reading.issue = Some(ReadIssue::Unavailable);
         }
-        let Some((samples, cache_hit)) = samples_for_file(&file.path, source, cancel)? else {
+        let Some((samples, cache_hit)) = samples_for_file(&file.path, source, cancel, saved)?
+        else {
             reading.issue = Some(ReadIssue::Unavailable);
             stats.unreadable += 1;
             continue;
@@ -136,11 +138,12 @@ fn samples_for_file(
     path: &Path,
     source: Source,
     cancel: &CancelToken,
+    saved: store::SavedTiming,
 ) -> Result<Option<FileSamples>, Cancelled> {
     let Ok(revision) = Revision::read(path) else {
         return Ok(None);
     };
-    restore_saved_entry(path, source);
+    restore_saved_entry(path, source, saved);
     let mut resume: Option<(u64, Arc<Vec<TimedResponse>>)> = None;
     {
         let mut cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
@@ -195,7 +198,7 @@ fn samples_for_file(
 
     // A session that grew while it was read is stored at the size read, so the next scan resumes there.
     if samples.len() <= MAX_CACHE_RESPONSES_PER_FILE {
-        store::save(source.name(), path, &before, &samples);
+        store::save(saved, source.name(), path, &before, &samples);
         let entry = CacheEntry {
             path: path.to_path_buf(),
             source,
@@ -215,7 +218,7 @@ fn samples_for_file(
 
 /// Bring back what an earlier run of the app parsed from this file, as if it had just been read. The
 /// caller still compares revisions, so a changed file is read again and a grown one is resumed.
-fn restore_saved_entry(path: &Path, source: Source) {
+fn restore_saved_entry(path: &Path, source: Source, saved: store::SavedTiming) {
     let is_cached = |cache: &VecDeque<CacheEntry>| {
         cache
             .iter()
@@ -224,7 +227,7 @@ fn restore_saved_entry(path: &Path, source: Source) {
     if is_cached(&CACHE.lock().unwrap_or_else(|error| error.into_inner())) {
         return;
     }
-    let Some(saved) = store::load::<Revision, TimedResponse>(source.name(), path) else {
+    let Some(saved) = store::load::<Revision, TimedResponse>(saved, source.name(), path) else {
         return;
     };
     let mut cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());

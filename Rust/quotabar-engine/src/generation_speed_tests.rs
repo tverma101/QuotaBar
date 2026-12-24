@@ -706,10 +706,11 @@ fn opencode_times_first_token_to_stream_end_for_output_and_reasoning() {
 
     // An unchanged database is answered from the saved timing: a marked copy of it shows up.
     let path = data.join("opencode.db");
-    let saved = store::load::<store::DatabaseRead, Sample>("opencode", &path).unwrap();
+    let shared = Some(crate::scan::ScanStore::shared());
+    let saved = store::load::<store::DatabaseRead, Sample>(shared, "opencode", &path).unwrap();
     let mut marked = saved.rows.clone();
     marked[0].output_tokens = 77;
-    store::save("opencode", &path, &saved.stamp, &marked);
+    store::save(shared, "opencode", &path, &saved.stamp, &marked);
     let tokens = |request: &ScanRequest| {
         let report = scan_report(request, &CancelToken::new()).unwrap();
         assert_eq!(report.opencode.issue, None);
