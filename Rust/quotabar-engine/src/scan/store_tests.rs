@@ -61,20 +61,39 @@ fn partitions_layouts_and_removals() {
         Some(&b"value"[..])
     );
     assert_eq!(store.load_result("k", b"fp2"), None);
+}
 
-    // Re-storing an unchanged result within a day does not rewrite its row.
-    store.store_result_at("unchanged", b"fp", b"value", 1_000);
-    store.store_result_at("unchanged", b"fp", b"value", 1_500);
-    let updated: i64 = store
-        .with("updated at", |conn| {
-            conn.query_row(
-                "SELECT updated_at FROM scan_results WHERE key = 'unchanged'",
-                [],
-                |row| row.get(0),
-            )
+/// Rows written on this connection so far.
+fn writes(store: &ScanStore) -> u64 {
+    store
+        .with("changes", |conn| {
+            conn.query_row("SELECT total_changes()", [], |row| row.get::<_, i64>(0))
         })
-        .unwrap();
-    assert_eq!(updated, 1_000);
+        .unwrap() as u64
+}
+
+#[test]
+fn using_an_unchanged_cache_writes_one_small_stamp_a_day() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ScanStore::at(dir.path().join("scan.sqlite3"));
+    let yesterday = unix_now() - 2 * 86_400;
+    let rows: Vec<StoredFile> = (0..20).map(|i| row(&format!("/{i}"), 1)).collect();
+    store.commit_at("p", 1, &rows, &[], yesterday);
+    store.store_result_at("k", b"fp", b"value", yesterday);
+    let use_everything = || {
+        store.load_partition("p", 1);
+        store.load_partition_revisions("p", 1);
+        store.commit("p", 1, &[], &[]);
+        store.load_result("k", b"fp");
+        store.store_result("k", b"fp", b"value");
+    };
+
+    let before = writes(&store);
+    use_everything();
+    // One stamp for the partition and one for the result, however many rows they hold.
+    assert_eq!(writes(&store) - before, 2);
+    use_everything();
+    assert_eq!(writes(&store) - before, 2);
 }
 
 #[test]
@@ -171,7 +190,7 @@ fn open_runs_maintenance_at_most_once_per_day() {
     {
         let conn = Connection::open(&path).unwrap();
         conn.execute(
-            "UPDATE scan_files SET updated_at = ?1",
+            "UPDATE scan_usage SET used_at = ?1",
             params![now - RETENTION_SECONDS - 60],
         )
         .unwrap();
@@ -197,7 +216,7 @@ fn long_lived_connection_runs_maintenance_when_due() {
     store
         .with("age", |conn| {
             conn.execute(
-                "UPDATE scan_files SET updated_at = ?1",
+                "UPDATE scan_usage SET used_at = ?1",
                 params![now - RETENTION_SECONDS - 60],
             )?;
             conn.execute(
@@ -267,7 +286,7 @@ fn maintenance_reclaims_space_and_truncates_wal() {
 }
 
 #[test]
-fn legacy_database_is_migrated_and_backfilled() {
+fn a_database_without_usage_records_starts_its_retention_now() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("scan.sqlite3");
     {
@@ -308,17 +327,8 @@ fn legacy_database_is_migrated_and_backfilled() {
         Some(&b"\x04\x05"[..])
     );
 
-    let conn = Connection::open(&path).unwrap();
-    let version: i64 = conn
-        .query_row("PRAGMA user_version", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(version, 1);
-    let files_updated: i64 = conn
-        .query_row("SELECT updated_at FROM scan_files", [], |row| row.get(0))
-        .unwrap();
-    let results_updated: i64 = conn
-        .query_row("SELECT updated_at FROM scan_results", [], |row| row.get(0))
-        .unwrap();
-    assert!(files_updated > 0);
-    assert!(results_updated > 0);
+    store.maintain_at(unix_now() + RETENTION_SECONDS - 60);
+    assert_eq!(count_files(&path, "old"), 1);
+    store.maintain_at(unix_now() + RETENTION_SECONDS + 60);
+    assert_eq!(count_files(&path, "old"), 0);
 }

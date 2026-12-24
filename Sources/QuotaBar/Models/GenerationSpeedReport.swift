@@ -398,6 +398,13 @@ struct GenerationSpeedReport: Sendable, Decodable {
         }
     }
 
+    var hasChartPoints: Bool {
+        GenerationSpeedSource.allCases.contains { self[$0].points != nil }
+            || customProviders.contains { entry in
+                entry.reading.points != nil || entry.subscriptionReadings.values.contains { $0.points != nil }
+            }
+    }
+
     /// Drop per-response chart data from every reading, standard and custom, while keeping totals
     /// and model rows so the screen can still show its summary at once.
     mutating func removeChartPoints() {

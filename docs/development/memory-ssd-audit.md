@@ -35,11 +35,11 @@ been run inside an installed app.
 - **Bounded scan cache** (`Rust/quotabar-engine/src/scan/store.rs`,
   `scan/store_maintenance.rs`): SQLite now sets `wal_autocheckpoint = 4000` and
   `journal_size_limit = 4 MiB`. A daily maintenance pass, checked before store operations as well
-  as on open, truncates the WAL, removes rows unused for 35 days (matching the Swift JSONL cache
-  retention), and runs `VACUUM` only when pruning freed at least 8 MiB and a quarter of the file.
-  Reads, unchanged result writes, and empty commits refresh `updated_at` at most once per day;
-  commits stamp changed rows on write. Older databases gain the `updated_at` columns with a
-  one-time backfill, so existing warm caches are kept.
+  as on open, truncates the WAL, removes partitions and results unused for 35 days (matching the
+  Swift JSONL cache retention), and runs `VACUUM` only when pruning freed at least 8 MiB and a
+  quarter of the file. Last use is kept in a small `scan_usage` table and refreshed at most once a
+  day, so keeping a cache alive never reads or rewrites its large rows. Entries from older builds
+  start their 35 days at the first maintenance pass, so existing warm caches are kept.
 - **Streaming warm load** (`scan/store.rs`, `scan/incremental.rs`): a partition is visited row by
   row, so encoded blobs are freed before the next row is decoded instead of coexisting with the
   whole decoded partition.
@@ -47,24 +47,21 @@ been run inside an installed app.
   requested, and `query_text` trims trailing whitespace in place without copying the result.
 - **Test isolation** (`scan/store.rs`): `ScanStore::shared()` uses a per-process temporary database
   under `#[cfg(test)]`, and removes stale test caches older than a day.
-- **Closed-panel Token Speed trim** (`GenerationSpeedStore`, `GenerationSpeedReport`,
-  `AppContainer`): closing the panel drops chart points from the cached report while keeping totals
-  and model rows. Popover read-ahead skips trimmed reports so unrelated opens stay cheap; opening
-  the Token Speed screen rescans to fill the chart.
-- **Fewer copies** (`ChromiumStorageReader.read`, `LogFile.append`): LevelDB files are mapped with
-  `Data(contentsOf:options: .mappedIfSafe)` before the single array copy, and the post-write `fstat`
-  is removed.
+- **Token Speed trim** (`GenerationSpeedStore`, `GenerationSpeedReport`, `AppContainer`): while the
+  panel is closed, chart points are dropped from a report older than the ten-minute read-ahead limit.
+  The next popover open reads such a report again anyway, so the trim never causes an extra scan.
+  Totals and model rows stay.
+- **Fewer system calls** (`LogFile.append`): the post-write `fstat` is removed.
 
 ## Verification
 
-- `cargo test --release --manifest-path Rust/quotabar-engine/Cargo.toml --tests` (627 library
-  tests plus integration targets) covers
-  WAL pragmas, retention pruning, once-a-day touch, no-op commit refresh, long-lived connection
-  maintenance, legacy migration, streaming loads, and a seeded >8 MiB cache that shrinks under
+- `cargo test --release --manifest-path Rust/quotabar-engine/Cargo.toml --tests` covers
+  WAL pragmas, retention pruning, once-a-day use stamps, no-op commits, long-lived connection
+  maintenance, databases without usage records, streaming loads, and a seeded >8 MiB cache that shrinks under
   `VACUUM` with its WAL truncated. Integration targets pass; the three opt-in measurement tests
   stay ignored as before.
 - `swift test -j 2 --disable-index-store --filter 'GenerationSpeedStoreTests|LogFileTests'`
-  (16 tests) covers the Token Speed trim/rescan behavior and log rotation.
+  covers the Token Speed trim and read-ahead behavior and log rotation.
 - Not run: an installed-app run, memory measurements after a long session, or `malloc_history`
   attribution of the dirty allocator pages.
 

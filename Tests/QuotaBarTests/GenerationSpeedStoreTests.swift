@@ -202,7 +202,7 @@ final class GenerationSpeedStoreTests: XCTestCase {
         XCTAssertEqual(scans, 2)
     }
 
-    func testClosedPanelCleanupDropsChartPointsAndNextLoadRescans() async {
+    func testClosedPanelCleanupDropsOnlyChartPointsThatWouldBeReadAgain() async {
         let store = GenerationSpeedStore()
         let now = Self.fixedNoon()
         var scans = 0
@@ -224,28 +224,27 @@ final class GenerationSpeedStoreTests: XCTestCase {
         await store.load(force: false, now: now, scan: scan)
         XCTAssertEqual(store.report?.opencode.points?.count, 1)
 
-        store.releaseChartPoints()
+        store.releaseStaleChartPoints(now: now.addingTimeInterval(GenerationSpeedStore.readAheadFreshness - 1))
+        XCTAssertEqual(store.report?.opencode.points?.count, 1, "a reusable report keeps its chart")
+
+        let later = now.addingTimeInterval(GenerationSpeedStore.readAheadFreshness)
+        store.releaseStaleChartPoints(now: later)
         XCTAssertNil(store.report?.opencode.points)
         XCTAssertNil(store.report?.opencode.pointModels)
         XCTAssertNil(store.report?.customProviders.first?.reading.points)
         XCTAssertNil(store.report?.customProviders.first?.subscriptionReadings["sub"]?.points)
         XCTAssertEqual(store.report?.opencode.today.tokens, 100, "totals stay for the next first paint")
 
-        // Opening the popover on another screen must not rescan just because points were trimmed.
+        // The next popover open reads ahead as usual, which brings the chart back.
         let defaults = UserDefaults(suiteName: UUID().uuidString)!
         defaults.set(true, forKey: GenerationSpeedStore.visitedKey)
-        var readAheads = 0
-        store.readAhead(defaults: defaults, now: now) {
-            readAheads += 1
-            return self.report(scannedAt: now)
+        let read = expectation(description: "read ahead")
+        store.readAhead(defaults: defaults, now: later) {
+            read.fulfill()
+            return try await scan()
         }
-        try? await Task.sleep(for: .milliseconds(20))
-        XCTAssertEqual(readAheads, 0)
-
-        await store.load(force: false, now: now, scan: scan)
-        XCTAssertEqual(scans, 2, "missing chart points force a fresh scan inside the freshness window")
-        XCTAssertEqual(store.report?.opencode.points?.count, 1)
-        XCTAssertEqual(store.report?.customProviders.first?.reading.points?.count, 1)
+        await fulfillment(of: [read], timeout: 5)
+        XCTAssertEqual(scans, 2)
     }
 
     func testStoreRescansWhenNewSourceIsEnabledButNotWhenSourceIsRemoved() async {

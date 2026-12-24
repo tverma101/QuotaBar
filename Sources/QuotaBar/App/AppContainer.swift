@@ -1003,6 +1003,9 @@ final class AppContainer {
                                 await dataStore.unloadProviderCachesForMemoryPressure()
                                 await ModelPricingStore.shared.clearCaches()
                             }
+                            if !transparency.popoverShown {
+                                GenerationSpeedStore.shared.releaseStaleChartPoints()
+                            }
                             ProcessMemoryBudget.releaseAllocatorFreePages()
                             accountingTask = nil
                             accountingTaskIsAutomatic = false
@@ -1137,7 +1140,7 @@ final class AppContainer {
     func purgeClosedPanelCaches() {
         Task { @MainActor in
             URLCache.shared.removeAllCachedResponses()
-            GenerationSpeedStore.shared.releaseChartPoints()
+            GenerationSpeedStore.shared.releaseStaleChartPoints()
             ProcessMemoryBudget.releaseAllocatorFreePages()
         }
     }

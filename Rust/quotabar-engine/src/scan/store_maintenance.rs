@@ -1,10 +1,10 @@
-//! SQLite schema, migrations, and bounded-housekeeping for `ScanStore`.
+//! SQLite schema and bounded housekeeping for `ScanStore`.
 //!
-//! The store keeps one connection open for the app's lifetime. Without a WAL size limit and a
-//! checkpoint floor, that connection's WAL grows with every write. The schema also carries a
-//! `updated_at` stamp per file checkpoint and folded result so unused rows can be pruned after 35
-//! days.
+//! The store keeps one connection open for the app's lifetime, so without a size limit its WAL never
+//! shrinks. `scan_usage` records when each partition and result was last used, apart from the cached
+//! rows: those carry large blobs, and stamping them in place would rewrite the whole cache every day.
 
+use crate::qlog;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -17,16 +17,15 @@ pub(super) const WAL_AUTOCHECKPOINT_PAGES: i64 = 4000;
 /// Cached checkpoints and folded results unused for 35 days are removed. This matches the Swift
 /// JSONL scan cache's stale-identity retention.
 pub(super) const RETENTION_SECONDS: i64 = 35 * 86_400;
-/// Reads, unchanged result writes, and no-op commits refresh `updated_at` at most once per day;
-/// changed rows are stamped on write.
-pub(super) const TOUCH_INTERVAL_SECONDS: i64 = 86_400;
+/// Last use is refreshed at most this often, so using the cache does not add a write to every scan.
+const TOUCH_INTERVAL_SECONDS: i64 = 86_400;
 /// Retention maintenance runs at most once per day per database.
 const MAINTENANCE_INTERVAL_SECONDS: i64 = 86_400;
 /// Rewrite the database after pruning only when this much space became free and freed pages are at
 /// least a quarter of the file, so VACUUM work stays proportional to the space it reclaims.
 const VACUUM_MIN_FREE_BYTES: i64 = 8 * 1024 * 1024;
 
-pub(super) const SCHEMA_TABLES: &str = "
+pub(super) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS scan_files (
     partition TEXT NOT NULL,
     path TEXT NOT NULL,
@@ -42,14 +41,18 @@ CREATE TABLE IF NOT EXISTS scan_files (
     state BLOB NOT NULL,
     items BLOB NOT NULL,
     fragment_items BLOB NOT NULL,
-    updated_at INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (partition, path)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS scan_results (
     key TEXT PRIMARY KEY NOT NULL,
-    updated_at INTEGER NOT NULL DEFAULT 0,
     fingerprint BLOB NOT NULL,
     value BLOB NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS scan_usage (
+    kind INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    used_at INTEGER NOT NULL,
+    PRIMARY KEY (kind, name)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS scan_maintenance (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -57,12 +60,12 @@ CREATE TABLE IF NOT EXISTS scan_maintenance (
 );
 ";
 
-/// Indexes are created after the column migration: an older database does not have `updated_at`
-/// until `migrate` adds it, so an index over that column cannot be part of the table batch.
-pub(super) const SCHEMA_INDEXES: &str = "
-CREATE INDEX IF NOT EXISTS scan_files_updated_at ON scan_files(updated_at);
-CREATE INDEX IF NOT EXISTS scan_results_updated_at ON scan_results(updated_at);
-";
+/// What a `scan_usage` row names: a partition of `scan_files`, or a key of `scan_results`.
+#[derive(Clone, Copy)]
+pub(super) enum Kind {
+    Files = 0,
+    Result = 1,
+}
 
 pub(super) fn unix_now() -> i64 {
     SystemTime::now()
@@ -70,48 +73,26 @@ pub(super) fn unix_now() -> i64 {
         .map_or(0, |duration| duration.as_secs() as i64)
 }
 
-fn has_column(conn: &Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
-    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
-    let mut rows = stmt.query([])?;
-    while let Some(row) = rows.next()? {
-        let name: String = row.get(1)?;
-        if name == column {
-            return Ok(true);
+/// Record that `name` was used, at most once a day. Best effort: a busy cache only delays the stamp.
+pub(super) fn mark_used(conn: &Connection, kind: Kind, name: &str, now: i64) {
+    let stamp = || -> rusqlite::Result<()> {
+        // Look first, because even an upsert that changes nothing takes the write lock.
+        let used_at: Option<i64> = conn
+            .prepare_cached("SELECT used_at FROM scan_usage WHERE kind = ?1 AND name = ?2")?
+            .query_row(params![kind as i64, name], |row| row.get(0))
+            .optional()?;
+        if used_at.map_or(true, |at| at <= now.saturating_sub(TOUCH_INTERVAL_SECONDS)) {
+            conn.execute(
+                "INSERT INTO scan_usage (kind, name, used_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(kind, name) DO UPDATE SET used_at = excluded.used_at",
+                params![kind as i64, name, now],
+            )?;
         }
+        Ok(())
+    };
+    if let Err(error) = stamp() {
+        qlog!(Warn, "scan-cache", "could not record cache use: {error}");
     }
-    Ok(false)
-}
-
-pub(super) fn migrate(conn: &mut Connection, now: i64) -> rusqlite::Result<()> {
-    let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    if version >= 1 {
-        return Ok(());
-    }
-    let files_missing = !has_column(conn, "scan_files", "updated_at")?;
-    let results_missing = !has_column(conn, "scan_results", "updated_at")?;
-    let tx = conn.transaction()?;
-    if files_missing {
-        tx.execute_batch(
-            "ALTER TABLE scan_files ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0",
-        )?;
-    }
-    if results_missing {
-        tx.execute_batch(
-            "ALTER TABLE scan_results ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0",
-        )?;
-    }
-    // Rows from older builds have no timestamp; start their retention window now rather than
-    // dropping caches a warm app still uses.
-    tx.execute(
-        "UPDATE scan_files SET updated_at = ?1 WHERE updated_at = 0",
-        params![now],
-    )?;
-    tx.execute(
-        "UPDATE scan_results SET updated_at = ?1 WHERE updated_at = 0",
-        params![now],
-    )?;
-    tx.pragma_update(None, "user_version", 1)?;
-    tx.commit()
 }
 
 fn maintenance_due(conn: &Connection, now: i64) -> rusqlite::Result<bool> {
@@ -140,14 +121,24 @@ pub(super) fn maintain_if_due(conn: &mut Connection, now: i64) -> rusqlite::Resu
 pub(super) fn run_maintenance(conn: &mut Connection, now: i64) -> rusqlite::Result<()> {
     let cutoff = now.saturating_sub(RETENTION_SECONDS);
     let tx = conn.transaction()?;
+    // Rows written by a build without usage records start their retention window now.
     tx.execute(
-        "DELETE FROM scan_files WHERE updated_at < ?1",
+        "INSERT OR IGNORE INTO scan_usage (kind, name, used_at)
+         SELECT DISTINCT 0, partition, ?1 FROM scan_files
+         UNION ALL SELECT 1, key, ?1 FROM scan_results",
+        params![now],
+    )?;
+    tx.execute(
+        "DELETE FROM scan_files WHERE partition IN
+            (SELECT name FROM scan_usage WHERE kind = 0 AND used_at < ?1)",
         params![cutoff],
     )?;
     tx.execute(
-        "DELETE FROM scan_results WHERE updated_at < ?1",
+        "DELETE FROM scan_results WHERE key IN
+            (SELECT name FROM scan_usage WHERE kind = 1 AND used_at < ?1)",
         params![cutoff],
     )?;
+    tx.execute("DELETE FROM scan_usage WHERE used_at < ?1", params![cutoff])?;
     tx.execute(
         "INSERT INTO scan_maintenance (id, last_pruned_at) VALUES (1, ?1)
          ON CONFLICT(id) DO UPDATE SET last_pruned_at = excluded.last_pruned_at",

@@ -5,14 +5,14 @@
 //! and a busy timeout let the dev and release builds share the file. A corrupt or foreign row is a
 //! cache miss (the file is re-parsed), never an error the user sees.
 //!
-//! Disk use is bounded. The WAL is capped after checkpoints, and rows unused for 35 days are pruned
-//! once per day when the store opens. Reads and unchanged result writes refresh a row's `updated_at`
-//! at most once a day, so using the cache does not add a write to every refresh.
+//! Disk use is bounded. The WAL is capped after checkpoints, and partitions and results unused for 35
+//! days are pruned once a day. Last use lives in its own small table and is refreshed at most once a
+//! day, so keeping a cache alive never reads or rewrites its large rows.
 
 use super::discover::Revision;
 use super::store_maintenance::{
-    maintain_if_due, migrate, run_maintenance, unix_now, JOURNAL_SIZE_LIMIT_BYTES, SCHEMA_INDEXES,
-    SCHEMA_TABLES, TOUCH_INTERVAL_SECONDS, WAL_AUTOCHECKPOINT_PAGES,
+    maintain_if_due, mark_used, unix_now, Kind, JOURNAL_SIZE_LIMIT_BYTES, SCHEMA,
+    WAL_AUTOCHECKPOINT_PAGES,
 };
 use crate::qlog;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -65,16 +65,13 @@ impl ScanStore {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let mut conn = Connection::open(path)?;
+        let conn = Connection::open(path)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "wal_autocheckpoint", WAL_AUTOCHECKPOINT_PAGES)?;
         conn.pragma_update(None, "journal_size_limit", JOURNAL_SIZE_LIMIT_BYTES)?;
-        conn.execute_batch(SCHEMA_TABLES)?;
-        let now = unix_now();
-        migrate(&mut conn, now)?;
-        conn.execute_batch(SCHEMA_INDEXES)?;
+        conn.execute_batch(SCHEMA)?;
         Ok(conn)
     }
 
@@ -122,39 +119,22 @@ impl ScanStore {
     /// warm-load peak to one row's encoded blobs instead of the whole partition's.
     pub fn for_each_file(&self, partition: &str, layout: u32, mut visit: impl FnMut(StoredFile)) {
         let _ = self.with("load", |conn| {
-            let now = unix_now();
-            let mut oldest: Option<i64> = None;
-            {
-                let mut stmt = conn.prepare_cached(
-                    "SELECT path, size, mtime_ns, ctime_ns, dev, ino, committed_end, fragment_len, anchor,
-                            state, items, fragment_items, updated_at
-                     FROM scan_files WHERE partition = ?1 AND layout = ?2",
-                )?;
-                let mut rows = stmt.query(params![partition, layout])?;
-                while let Some(row) = rows.next()? {
-                    let updated_at: i64 = row.get(12)?;
-                    oldest = Some(oldest.map_or(updated_at, |old| old.min(updated_at)));
-                    let anchor: Option<Vec<u8>> = row.get(8)?;
-                    visit(StoredFile {
-                        path: row.get(0)?,
-                        revision: Revision {
-                            size: row.get::<_, i64>(1)? as u64,
-                            mtime_ns: row.get(2)?,
-                            ctime_ns: row.get(3)?,
-                            dev: row.get::<_, i64>(4)? as u64,
-                            ino: row.get::<_, i64>(5)? as u64,
-                        },
-                        committed_end: row.get::<_, i64>(6)? as u64,
-                        fragment_len: row.get::<_, i64>(7)? as u64,
-                        anchor: anchor.and_then(|a| a.try_into().ok()),
-                        state: row.get(9)?,
-                        items: row.get(10)?,
-                        fragment_items: row.get(11)?,
-                    });
-                }
+            let mut visited = 0usize;
+            let result = visit_files(conn, partition, layout, |file| {
+                visited += 1;
+                visit(file);
+            });
+            if visited > 0 {
+                mark_used(conn, Kind::Files, partition, unix_now());
             }
-            touch_files_if_stale(conn, partition, layout, oldest, now);
-            Ok(())
+            match result {
+                // Retrying would hand the visitor the same rows twice. Unread rows are cache misses.
+                Err(error) if visited > 0 => {
+                    qlog!(Warn, "scan-cache", "load stopped early: {error}");
+                    Ok(())
+                }
+                other => other,
+            }
         });
     }
 
@@ -177,11 +157,9 @@ impl ScanStore {
         layout: u32,
     ) -> Vec<(String, Revision)> {
         self.with("load revisions", |conn| {
-            let now = unix_now();
-            let mut oldest: Option<i64> = None;
-            let rows = {
+            let rows: Vec<(String, Revision)> = {
                 let mut stmt = conn.prepare_cached(
-                    "SELECT path, size, mtime_ns, ctime_ns, dev, ino, updated_at FROM scan_files
+                    "SELECT path, size, mtime_ns, ctime_ns, dev, ino FROM scan_files
                      WHERE partition = ?1 AND layout = ?2
                        AND LENGTH(items) > 0 AND LENGTH(fragment_items) > 0",
                 )?;
@@ -195,44 +173,30 @@ impl ScanStore {
                             dev: row.get::<_, i64>(4)? as u64,
                             ino: row.get::<_, i64>(5)? as u64,
                         },
-                        row.get::<_, i64>(6)?,
                     ))
                 })?;
-                let mut collected = Vec::new();
-                for row in rows {
-                    let (path, revision, updated_at) = row?;
-                    oldest = Some(oldest.map_or(updated_at, |old| old.min(updated_at)));
-                    collected.push((path, revision));
-                }
-                collected
+                rows.collect::<rusqlite::Result<_>>()?
             };
-            touch_files_if_stale(conn, partition, layout, oldest, now);
+            if !rows.is_empty() {
+                mark_used(conn, Kind::Files, partition, unix_now());
+            }
             Ok(rows)
         })
         .unwrap_or_default()
     }
 
     /// Upsert `changed`, delete `removed`, and drop rows of other layouts, in one transaction.
-    /// An empty commit still refreshes the partition's retention stamp once a day: a scanner that
-    /// keeps reusing its loaded rows must not lose them to the retention sweep.
+    /// An empty commit still counts as use: a scanner that keeps reusing its loaded rows must not
+    /// lose them to the retention sweep.
     pub fn commit(&self, partition: &str, layout: u32, changed: &[StoredFile], removed: &[String]) {
         if changed.is_empty() && removed.is_empty() {
-            self.touch_partition(partition, layout);
+            self.with("touch", |conn| {
+                mark_used(conn, Kind::Files, partition, unix_now());
+                Ok(())
+            });
             return;
         }
         self.commit_at(partition, layout, changed, removed, unix_now());
-    }
-
-    fn touch_partition(&self, partition: &str, layout: u32) {
-        let _ = self.with("touch", |conn| {
-            let oldest: Option<i64> = conn.query_row(
-                "SELECT MIN(updated_at) FROM scan_files WHERE partition = ?1 AND layout = ?2",
-                params![partition, layout],
-                |row| row.get(0),
-            )?;
-            touch_files_if_stale(conn, partition, layout, oldest, unix_now());
-            Ok(())
-        });
     }
 
     fn commit_at(
@@ -249,8 +213,8 @@ impl ScanStore {
                 let mut upsert = tx.prepare_cached(
                     "INSERT OR REPLACE INTO scan_files
                      (partition, path, layout, size, mtime_ns, ctime_ns, dev, ino, committed_end,
-                      fragment_len, anchor, state, items, fragment_items, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                      fragment_len, anchor, state, items, fragment_items)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                 )?;
                 for file in changed {
                     upsert.execute(params![
@@ -268,7 +232,6 @@ impl ScanStore {
                         file.state,
                         file.items,
                         file.fragment_items,
-                        now,
                     ])?;
                 }
                 let mut delete =
@@ -280,37 +243,27 @@ impl ScanStore {
                     "DELETE FROM scan_files WHERE partition = ?1 AND layout != ?2",
                     params![partition, layout],
                 )?;
-                // Keep unchanged rows of an active partition alive too: the scanner just proved
-                // the partition is in use, even if those rows did not change.
-                tx.execute(
-                    "UPDATE scan_files SET updated_at = ?1 WHERE partition = ?2 AND updated_at <= ?3",
-                    params![now, partition, now.saturating_sub(TOUCH_INTERVAL_SECONDS)],
-                )?;
             }
-            tx.commit()
+            tx.commit()?;
+            mark_used(conn, Kind::Files, partition, now);
+            Ok(())
         });
     }
 
     /// A folded result cached under `key`, valid only while `fingerprint` matches.
     pub fn load_result(&self, key: &str, fingerprint: &[u8]) -> Option<Vec<u8>> {
         self.with("load result", |conn| {
-            let now = unix_now();
-            let found: Option<(Vec<u8>, i64)> = conn
+            let found = conn
                 .query_row(
-                    "SELECT value, updated_at FROM scan_results WHERE key = ?1 AND fingerprint = ?2",
+                    "SELECT value FROM scan_results WHERE key = ?1 AND fingerprint = ?2",
                     params![key, fingerprint],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
+                    |row| row.get(0),
                 )
                 .optional()?;
-            if let Some((_, updated_at)) = &found {
-                if *updated_at <= now.saturating_sub(TOUCH_INTERVAL_SECONDS) {
-                    let _ = conn.execute(
-                        "UPDATE scan_results SET updated_at = ?1 WHERE key = ?2 AND updated_at <= ?3",
-                        params![now, key, now.saturating_sub(TOUCH_INTERVAL_SECONDS)],
-                    );
-                }
+            if found.is_some() {
+                mark_used(conn, Kind::Result, key, unix_now());
             }
-            Ok(found.map(|(value, _)| value))
+            Ok(found)
         })
         .flatten()
     }
@@ -322,50 +275,59 @@ impl ScanStore {
     fn store_result_at(&self, key: &str, fingerprint: &[u8], value: &[u8], now: i64) {
         self.with("store result", |conn| {
             conn.execute(
-                "INSERT INTO scan_results (key, updated_at, fingerprint, value)
-                 VALUES (?1, ?2, ?3, ?4)
+                "INSERT INTO scan_results (key, fingerprint, value) VALUES (?1, ?2, ?3)
                  ON CONFLICT(key) DO UPDATE SET
-                    updated_at = excluded.updated_at,
-                    fingerprint = excluded.fingerprint,
-                    value = excluded.value
+                    fingerprint = excluded.fingerprint, value = excluded.value
                  WHERE scan_results.fingerprint != excluded.fingerprint
-                    OR scan_results.value != excluded.value
-                    OR scan_results.updated_at <= ?5",
-                params![
-                    key,
-                    now,
-                    fingerprint,
-                    value,
-                    now.saturating_sub(TOUCH_INTERVAL_SECONDS)
-                ],
+                    OR scan_results.value != excluded.value",
+                params![key, fingerprint, value],
             )?;
+            mark_used(conn, Kind::Result, key, now);
             Ok(())
         });
     }
 
-    /// Run retention maintenance now. Production calls this from `open` at most once per day; the
-    /// test seam pins the clock.
+    /// Run retention maintenance now, at a pinned clock. Production runs it when it is due.
     #[cfg(test)]
     fn maintain_at(&self, now: i64) {
-        let _ = self.with("maintain", |conn| run_maintenance(conn, now));
+        let _ = self.with("maintain", |conn| {
+            super::store_maintenance::run_maintenance(conn, now)
+        });
     }
 }
 
-fn touch_files_if_stale(
+fn visit_files(
     conn: &Connection,
     partition: &str,
     layout: u32,
-    oldest: Option<i64>,
-    now: i64,
-) {
-    let cutoff = now.saturating_sub(TOUCH_INTERVAL_SECONDS);
-    if oldest.is_some_and(|updated_at| updated_at <= cutoff) {
-        let _ = conn.execute(
-            "UPDATE scan_files SET updated_at = ?1
-             WHERE partition = ?2 AND layout = ?3 AND updated_at <= ?4",
-            params![now, partition, layout, cutoff],
-        );
+    mut visit: impl FnMut(StoredFile),
+) -> rusqlite::Result<()> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT path, size, mtime_ns, ctime_ns, dev, ino, committed_end, fragment_len, anchor,
+                state, items, fragment_items
+         FROM scan_files WHERE partition = ?1 AND layout = ?2",
+    )?;
+    let mut rows = stmt.query(params![partition, layout])?;
+    while let Some(row) = rows.next()? {
+        let anchor: Option<Vec<u8>> = row.get(8)?;
+        visit(StoredFile {
+            path: row.get(0)?,
+            revision: Revision {
+                size: row.get::<_, i64>(1)? as u64,
+                mtime_ns: row.get(2)?,
+                ctime_ns: row.get(3)?,
+                dev: row.get::<_, i64>(4)? as u64,
+                ino: row.get::<_, i64>(5)? as u64,
+            },
+            committed_end: row.get::<_, i64>(6)? as u64,
+            fragment_len: row.get::<_, i64>(7)? as u64,
+            anchor: anchor.and_then(|a| a.try_into().ok()),
+            state: row.get(9)?,
+            items: row.get(10)?,
+            fragment_items: row.get(11)?,
+        });
     }
+    Ok(())
 }
 
 #[cfg(test)]

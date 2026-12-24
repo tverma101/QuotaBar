@@ -103,9 +103,9 @@ Shared engine infrastructure:
 - Scan cache bounds (`scan/store.rs`). The shared SQLite cache checkpoints every 4,000 WAL pages
   and sets `journal_size_limit` to 4 MiB so the WAL cannot grow with connection uptime. Once a day
   (checked on open and before store operations, so a long-lived connection is covered) it truncates
-  the WAL, removes file and result rows unused for 35 days, and vacuums when enough pages are free.
-  Reads, unchanged result writes, and empty commits refresh retention at most once a day; changed
-  rows are stamped on write. Warm loads stream rows through `for_each_file`. Unit tests use a
+  the WAL, removes partitions and results unused for 35 days, and vacuums when enough pages are free.
+  Any use of a partition or result refreshes its stamp in the small `scan_usage` table at most once a
+  day; the cached rows themselves are not rewritten. Warm loads stream rows through `for_each_file`. Unit tests use a
   per-process temporary store so fixture rows never enter the app cache. See the
   [memory and SSD audit](memory-ssd-audit.md).
 

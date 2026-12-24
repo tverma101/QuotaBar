@@ -35,12 +35,9 @@ final class GenerationSpeedStore {
     private(set) var scannedSources: Set<String>?
     /// How many trailing days of timing the cached `report` retained.
     private(set) var scannedHistoryDays = 7
-    /// True after the closed-panel cleanup dropped the bulky chart points; the next open rescans
-    /// so the chart fills in again.
-    private var chartPointsReleased = false
 
     /// Reads Token Speed in the background for people who have used it. Skipped while the kept
-    /// report is fresh, its chart points were trimmed on panel close, or a read is already running.
+    /// report is fresh or a read is already running.
     func readAhead(
         defaults: UserDefaults = .standard,
         now: Date = Date(),
@@ -48,7 +45,6 @@ final class GenerationSpeedStore {
         requiredDays: Int = 7,
         scan: @escaping @MainActor () async throws -> GenerationSpeedReport
     ) {
-        guard !chartPointsReleased else { return }
         guard defaults.bool(forKey: Self.visitedKey),
               !isFresh(now, within: Self.readAheadFreshness, covering: requiredSources, days: requiredDays) else { return }
         prefetch(now: now, requiredSources: requiredSources, requiredDays: requiredDays, scan: scan)
@@ -61,7 +57,6 @@ final class GenerationSpeedStore {
         days requiredDays: Int = 7
     ) -> Bool {
         guard !didFail, let report else { return false }
-        guard !chartPointsReleased else { return false }
         guard now.timeIntervalSince(report.scannedAt) < age else { return false }
         // Day buckets move at midnight, so a report from before midnight is stale even when young.
         guard Calendar.current.isDate(report.scannedAt, inSameDayAs: now) else { return false }
@@ -96,13 +91,14 @@ final class GenerationSpeedStore {
         prefetchID += 1
     }
 
-    /// Drops the bulky per-response chart points when the panel closes. Totals and model rows stay
-    /// so reopening shows a summary at once; the next Token Speed screen open reads fresh points.
-    func releaseChartPoints() {
-        guard !chartPointsReleased, var report else { return }
+    /// Drops the bulky per-response chart points once the report is old enough that the next popover
+    /// open reads it again anyway, so freeing them never causes an extra scan. Totals and model rows
+    /// stay, so the screen still shows a summary at once. Call only while the panel is closed.
+    func releaseStaleChartPoints(now: Date = Date()) {
+        guard var report, now.timeIntervalSince(report.scannedAt) >= Self.readAheadFreshness,
+              report.hasChartPoints else { return }
         report.removeChartPoints()
         self.report = report
-        chartPointsReleased = true
     }
 
     func load(
@@ -142,7 +138,6 @@ final class GenerationSpeedStore {
             report = updated
             scannedSources = sources
             scannedHistoryDays = max(7, days)
-            chartPointsReleased = false
             didFail = false
         } catch is CancellationError {
             return

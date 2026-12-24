@@ -20,10 +20,7 @@ enum ChromiumStorageReader {
 
     static func read(_ file: URL) throws -> [UInt8] {
         do {
-            // Map the file instead of reading it into a temporary Data and copying it again into an
-            // array: LevelDB files can be several MB each and are scanned repeatedly.
-            let data = try Data(contentsOf: file, options: .mappedIfSafe)
-            return [UInt8](data)
+            return [UInt8](try Data(contentsOf: file))
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             // The database compacts itself, so a listed file can disappear before it is read.
             throw ReadError.fileVanished
