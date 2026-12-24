@@ -183,6 +183,28 @@ final class WidgetDataStoreAccountCacheTests: XCTestCase {
         }
     }
 
+    func testSavedGrokBuildAccountFollowsShowTurnedOffProviders() {
+        let now = TestLocalInstant.date(2026, 11, 28, 12)
+        for (enabled, showsTurnedOff, counted) in [(false, false, false), (false, true, true), (true, false, true)] {
+            let defaults = makeUserDefaults("grok-off-\(enabled)-\(showsTurnedOff)")
+            let cache = ProviderSnapshotCache(userDefaults: defaults, storageKey: "snapshots", now: { now })
+            var recorded = snapshot("cursor", used: 40)
+            recorded.usageHistory = ProviderUsageHistory(series: DailyUsageSeries(daily: [
+                DailyUsageEntry(date: "2026-11-28", totalTokens: 500, costUSD: nil)
+            ]))
+            cache.store(recorded, producedByIdentityKey: "cursor-account-A")
+            let runtime = VerifiedCursorProvider(snapshot: recorded, identity: "cursor-account-A")
+            let store = WidgetDataStore(
+                registry: WidgetRegistry(providers: [runtime.provider], descriptors: []), providers: [runtime],
+                cache: cache, defaults: defaults, isProviderEnabled: { _ in enabled },
+                showsDisabledProviderUsage: { showsTurnedOff }, now: { now },
+                providerIdentityKeys: ["cursor": CursorAuthStore.unresolvedCacheIdentityPrefix + "launch"]
+            )
+            XCTAssertEqual(store.retainedHistory.count, 1)
+            XCTAssertEqual(store.includedRetainedHistory.count, counted ? 1 : 0)
+        }
+    }
+
     func testOnlyABlockedGrokBuildSignInOffersTheKeychainRequest() async {
         let runtime = VerifiedCursorProvider(snapshot: snapshot("cursor", used: 1), identity: "cursor-account-A")
         let defaults = makeUserDefaults("grok-keychain-request")

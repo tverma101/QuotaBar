@@ -175,7 +175,10 @@ final class WidgetDataStore {
     private(set) var excludedRetainedHistoryIDs: Set<String>
 
     var includedRetainedHistory: [RetainedProviderHistory] {
-        retainedHistory.filter { !excludedRetainedHistoryIDs.contains($0.id) }
+        // Saved Grok Build accounts follow the provider's own switch, like the card they came from.
+        let countsGrokBuild = isProviderEnabled(GrokBuildAccountHistory.providerID) || showsDisabledProviderUsage()
+        return (retiredSourceHistory + (countsGrokBuild ? otherGrokBuildHistory : []))
+            .filter { !excludedRetainedHistoryIDs.contains($0.id) }
     }
 
     func setRetainedHistoryIncluded(_ included: Bool, for providerID: String) {
