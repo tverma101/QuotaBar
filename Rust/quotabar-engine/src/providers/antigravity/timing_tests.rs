@@ -208,6 +208,16 @@ fn warm_cache_invalidates_only_the_database_changed_in_a_live_wal() {
     );
     assert!(!refreshed.has_read_failures);
     assert_eq!(scan().database_cache_hits, 2);
+
+    // A restart loses the in-memory copies, and Antigravity's own launch touches empty WALs.
+    clear_cache();
+    fs::write(idle_path.with_extension("db-wal"), b"").unwrap();
+    let restarted = scan();
+    assert_eq!(
+        (restarted.databases_parsed, restarted.database_cache_hits),
+        (0, 2)
+    );
+    assert_eq!(restarted.responses.len(), 3);
 }
 
 #[test]

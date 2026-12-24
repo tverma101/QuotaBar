@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 #[path = "timing_cache.rs"]
 mod timing_cache;
-use timing_cache::DatabaseStamp;
+use crate::generation_speed::store::DatabaseStamp;
 
 const STEP_SIZE_GUARD: i64 = 1_048_576;
 const MAX_TOKENS: u64 = 10_000_000;

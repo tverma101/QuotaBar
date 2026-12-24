@@ -18,6 +18,9 @@ mod opencode;
 #[path = "generation_speed_muse.rs"]
 mod muse;
 
+#[path = "generation_speed_store.rs"]
+pub(crate) mod store;
+
 pub(crate) fn custom_usage(params: serde_json::Value) -> Result<serde_json::Value, String> {
     let command = serde_json::from_value(params)
         .map_err(|_| "Invalid custom provider command or receipt fields.")?;

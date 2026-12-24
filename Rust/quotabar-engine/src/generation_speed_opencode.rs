@@ -7,6 +7,7 @@
 //! Row semantics follow Agent Speed's OpenCode specification, section 4.5.
 //! <https://github.com/zoefix/agent-speed/blob/main/spec/METRICS.md>
 
+use super::store::{self, DatabaseRead, DatabaseStamp};
 use super::{model_name, ReadIssue, Reading, Sample, ScanWindow};
 use crate::context::{CancelToken, Cancelled};
 use crate::sqlite;
@@ -18,6 +19,7 @@ use std::time::Duration;
 const MAX_CALL_MS: i64 = 300_000;
 /// These databases reach gigabytes, so a month of calls can outlast the default five seconds.
 const QUERY_BUDGET: Duration = Duration::from_secs(60);
+const SOURCE: &str = "opencode";
 
 /// Fork copies keep their original creation time, which is older than the forked session; Agent
 /// Speed skips them by that gap so a copied call never counts twice. Errored calls are dropped.
@@ -26,12 +28,12 @@ const RESPONSES: &str = "\
            json_extract(m.data, '$.tokens.output'), json_extract(m.data, '$.tokens.reasoning'), \
            json_extract(m.data, '$.model.id') \
     FROM session_message m JOIN session_v2 s ON s.id = m.session_id \
-    WHERE m.type = 'assistant' AND m.time_created BETWEEN ?1 AND ?2 AND json_valid(m.data) \
+    WHERE m.type = 'assistant' AND m.time_created >= ?1 AND json_valid(m.data) \
       AND json_type(m.data, '$.error') IS NULL \
       AND COALESCE(json_extract(m.data, '$.time.created'), m.time_created) >= s.time_created - 2000 \
       AND typeof(json_extract(m.data, '$.time.firstToken')) = 'integer' \
       AND typeof(json_extract(m.data, '$.time.streamed')) = 'integer' \
-      AND json_extract(m.data, '$.time.streamed') BETWEEN ?3 AND ?2";
+      AND json_extract(m.data, '$.time.streamed') >= ?2";
 
 /// Every `opencode*.db` in OpenCode's data folder (one per release channel), like the usage
 /// provider: `$OPENCODE_DATA_DIR`, else `$XDG_DATA_HOME/opencode`, else `~/.local/share/opencode`.
@@ -65,59 +67,96 @@ pub(super) fn scan(
     let mut reading = Reading::default();
     let mut supported = 0;
     let mut unsupported = 0;
+    let since_ms = window.history_start_ms();
     for path in databases {
         cancel.check()?;
-        let connection = match sqlite::open_read_only_within(path, QUERY_BUDGET) {
-            Ok(Some(connection)) => connection,
-            Ok(None) => continue,
-            Err(_) => {
-                reading.issue = Some(ReadIssue::Unavailable);
-                continue;
-            }
+        let stamp = DatabaseStamp::read(path).ok();
+        let saved = stamp.and_then(|stamp| {
+            store::load::<DatabaseRead, Sample>(SOURCE, path)
+                .filter(|saved| saved.stamp.covers(stamp, since_ms))
+        });
+        let samples = match saved {
+            Some(saved) => saved.rows,
+            None => match read(path, since_ms, cancel)? {
+                Read::Missing => continue,
+                Read::Unsupported => {
+                    unsupported += 1;
+                    continue;
+                }
+                Read::Failed => {
+                    reading.issue = Some(ReadIssue::Unavailable);
+                    continue;
+                }
+                Read::Complete(samples) => {
+                    // A write during the read leaves it unclear which revision these rows match.
+                    if let Some(stamp) =
+                        stamp.filter(|&stamp| DatabaseStamp::read(path).ok() == Some(stamp))
+                    {
+                        store::save(SOURCE, path, &DatabaseRead { stamp, since_ms }, &samples);
+                    }
+                    samples
+                }
+            },
         };
-        let result = (|| -> rusqlite::Result<()> {
-            let mut statement = connection.prepare(RESPONSES)?;
-            let mut rows = statement.query(params![
-                window.history_start_ms().saturating_sub(MAX_CALL_MS),
-                window.now_ms,
-                window.history_start_ms()
-            ])?;
-            while !cancel.is_cancelled() {
-                let Some(row) = rows.next()? else { break };
-                let first_ms: i64 = row.get(0)?;
-                let finished_ms: i64 = row.get(1)?;
-                // OpenCode reports reasoning separately from the rest of the output.
-                let tokens = [row.get::<_, Option<i64>>(2)?, row.get::<_, Option<i64>>(3)?]
-                    .into_iter()
-                    .flatten()
-                    .map(|value| value.max(0))
-                    .fold(0_i64, i64::saturating_add);
-                reading.add(
-                    &Sample {
-                        finished_ms,
-                        duration_ms: finished_ms.saturating_sub(first_ms),
-                        output_tokens: tokens,
-                        model: row
-                            .get::<_, Option<String>>(4)?
-                            .as_deref()
-                            .and_then(model_name),
-                        prompt: None,
-                    },
-                    window,
-                );
-            }
-            Ok(())
-        })();
-        cancel.check()?;
-        match result {
-            Ok(()) => supported += 1,
-            // Legacy (1.x) stores keep no per-call stream timing.
-            Err(error) if error.to_string().contains("no such table") => unsupported += 1,
-            Err(_) => reading.issue = Some(ReadIssue::Unavailable),
+        supported += 1;
+        for sample in &samples {
+            reading.add(sample, window);
         }
     }
     if supported == 0 && unsupported > 0 && reading.issue.is_none() {
         reading.issue = Some(ReadIssue::Unsupported);
     }
     Ok(reading)
+}
+
+enum Read {
+    Missing,
+    /// Legacy (1.x) stores keep no per-call stream timing.
+    Unsupported,
+    Failed,
+    Complete(Vec<Sample>),
+}
+
+/// Every timed call since `since_ms`. Calls dated in the future are included, because the result can
+/// be reused once their time comes; `Reading::add` leaves them out until then.
+fn read(path: &Path, since_ms: i64, cancel: &CancelToken) -> Result<Read, Cancelled> {
+    let connection = match sqlite::open_read_only_within(path, QUERY_BUDGET) {
+        Ok(Some(connection)) => connection,
+        Ok(None) => return Ok(Read::Missing),
+        Err(_) => return Ok(Read::Failed),
+    };
+    let result = (|| -> rusqlite::Result<Vec<Sample>> {
+        let mut samples = Vec::new();
+        let mut statement = connection.prepare(RESPONSES)?;
+        let mut rows = statement.query(params![since_ms.saturating_sub(MAX_CALL_MS), since_ms])?;
+        while !cancel.is_cancelled() {
+            let Some(row) = rows.next()? else { break };
+            let first_ms: i64 = row.get(0)?;
+            let finished_ms: i64 = row.get(1)?;
+            // OpenCode reports reasoning separately from the rest of the output.
+            let output_tokens = [row.get::<_, Option<i64>>(2)?, row.get::<_, Option<i64>>(3)?]
+                .into_iter()
+                .flatten()
+                .map(|value| value.max(0))
+                .fold(0_i64, i64::saturating_add);
+            samples.push(Sample {
+                finished_ms,
+                duration_ms: finished_ms.saturating_sub(first_ms),
+                output_tokens,
+                model: row
+                    .get::<_, Option<String>>(4)?
+                    .as_deref()
+                    .and_then(model_name),
+                prompt: None,
+            });
+        }
+        Ok(samples)
+    })();
+    // Checked before the rows are used, so a read cut short is never saved as complete.
+    cancel.check()?;
+    Ok(match result {
+        Ok(samples) => Read::Complete(samples),
+        Err(error) if error.to_string().contains("no such table") => Read::Unsupported,
+        Err(_) => Read::Failed,
+    })
 }

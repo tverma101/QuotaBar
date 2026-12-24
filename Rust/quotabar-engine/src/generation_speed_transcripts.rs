@@ -3,7 +3,7 @@
 //! <https://github.com/zoefix/agent-speed/blob/main/spec/METRICS.md>
 
 use super::{
-    model_name, streaming, Prompt, ReadIssue, Reading, Sample, ScanWindow, TranscriptFiles,
+    model_name, store, streaming, Prompt, ReadIssue, Reading, Sample, ScanWindow, TranscriptFiles,
 };
 use crate::context::{CancelToken, Cancelled};
 use crate::scan::{discover, Extensions, Revision};
@@ -53,6 +53,16 @@ pub(super) enum Source {
     Claude,
     Codex,
     Pi,
+}
+
+impl Source {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::Pi => "pi",
+        }
+    }
 }
 
 pub(super) fn scan(
@@ -130,6 +140,7 @@ fn samples_for_file(
     let Ok(revision) = Revision::read(path) else {
         return Ok(None);
     };
+    restore_saved_entry(path, source);
     let mut resume: Option<(u64, Arc<Vec<TimedResponse>>)> = None;
     {
         let mut cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
@@ -184,6 +195,7 @@ fn samples_for_file(
 
     // A session that grew while it was read is stored at the size read, so the next scan resumes there.
     if samples.len() <= MAX_CACHE_RESPONSES_PER_FILE {
+        store::save(source.name(), path, &before, &samples);
         let entry = CacheEntry {
             path: path.to_path_buf(),
             source,
@@ -199,6 +211,37 @@ fn samples_for_file(
         );
     }
     Ok(Some((samples, false)))
+}
+
+/// Bring back what an earlier run of the app parsed from this file, as if it had just been read. The
+/// caller still compares revisions, so a changed file is read again and a grown one is resumed.
+fn restore_saved_entry(path: &Path, source: Source) {
+    let is_cached = |cache: &VecDeque<CacheEntry>| {
+        cache
+            .iter()
+            .any(|entry| entry.path == path && entry.source == source)
+    };
+    if is_cached(&CACHE.lock().unwrap_or_else(|error| error.into_inner())) {
+        return;
+    }
+    let Some(saved) = store::load::<Revision, TimedResponse>(source.name(), path) else {
+        return;
+    };
+    let mut cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
+    if is_cached(&cache) {
+        return;
+    }
+    insert_cache_entry(
+        &mut cache,
+        CacheEntry {
+            path: path.to_path_buf(),
+            source,
+            revision: saved.stamp,
+            samples: Arc::new(saved.rows),
+        },
+        MAX_CACHE_FILES_PER_SOURCE,
+        MAX_CACHE_RESPONSES,
+    );
 }
 
 /// Least-recently-used insertion. A source only evicts its own oldest file when it reaches its file
