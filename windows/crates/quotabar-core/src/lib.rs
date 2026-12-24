@@ -1,6 +1,7 @@
 //! Shared plugin engine and path helpers for QuotaBar (Tauri app + CLI).
 
 pub mod paths;
+pub mod log_redaction;
 pub mod plugin_engine;
 pub mod chromium_cookies;
 pub mod generation_speed;
