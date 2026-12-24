@@ -228,11 +228,12 @@ final class PricingDiscoveryRegressionTests: XCTestCase {
     }
 
     private func eventually(_ condition: () async -> Bool, file: StaticString = #filePath, line: UInt = #line) async {
-        for _ in 0..<200 {
+        let deadline = ContinuousClock.now + .seconds(TestLimit.hang)
+        while ContinuousClock.now < deadline {
             if await condition() { return }
             try? await Task.sleep(for: .milliseconds(10))
         }
-        XCTFail("Discovery did not settle within two seconds", file: file, line: line)
+        XCTFail("Discovery did not settle", file: file, line: line)
     }
 }
 

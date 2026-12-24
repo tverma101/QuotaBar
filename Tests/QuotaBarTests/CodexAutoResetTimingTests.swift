@@ -55,7 +55,7 @@ final class CodexAutoResetTimingTests: XCTestCase {
         )], defaults: defaults(), now: { self.base }, wakeCenter: center)
         defer { subject.stop() }
         subject.start()
-        await fulfillment(of: [checkedAgain], timeout: 1)
+        await fulfillment(of: [checkedAgain], timeout: TestLimit.hang)
         XCTAssertEqual(checks, 2)
     }
 
@@ -81,10 +81,10 @@ final class CodexAutoResetTimingTests: XCTestCase {
         )], defaults: defaults(), now: { self.base }, wakeCenter: center)
         defer { subject.stop(); release?.resume(); release = nil }
         subject.start()
-        await fulfillment(of: [began], timeout: 1)
+        await fulfillment(of: [began], timeout: TestLimit.hang)
         center.post(name: CodexAutoResetCoordinator.wakeNotification, object: nil)
         release?.resume(); release = nil
-        await fulfillment(of: [checkedAgain], timeout: 1)
+        await fulfillment(of: [checkedAgain], timeout: TestLimit.hang)
         XCTAssertEqual(writes, 1)
     }
 

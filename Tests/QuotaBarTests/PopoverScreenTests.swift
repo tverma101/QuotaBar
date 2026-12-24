@@ -93,7 +93,7 @@ final class PopoverScreenTests: XCTestCase {
             exp.fulfill()
         }
         XCTAssertFalse(ran, "menu-host navigation must not run synchronously on the action stack")
-        await fulfillment(of: [exp], timeout: 1.0)
+        await fulfillment(of: [exp], timeout: TestLimit.hang)
         XCTAssertTrue(ran)
     }
 
@@ -288,7 +288,7 @@ final class PopoverScreenTests: XCTestCase {
             exp.fulfill()
         }
         XCTAssertEqual(order, ["action-stack"])
-        await fulfillment(of: [exp], timeout: 1.0)
+        await fulfillment(of: [exp], timeout: TestLimit.hang)
         XCTAssertEqual(order, ["action-stack", "after-dismiss"])
     }
 

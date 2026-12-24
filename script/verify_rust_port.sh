@@ -119,14 +119,16 @@ reject_release_with_private_access() {
 
 check_public_artifacts() {
     local output public_bin product
+    # Compiled output is not text: in a UTF-8 locale macOS awk stops at the first stray byte, so match
+    # bytes instead.
     # The private archive is a positive control for the same marker used to check the public one.
-    output="$(strings "$private_archive" | awk '/https:\/\/(oauth2\.googleapis\.com|[^ \/]*cloudcode-pa\.googleapis\.com)/ {print}')" || return 1
+    output="$(strings "$private_archive" | LC_ALL=C awk '/https:\/\/(oauth2\.googleapis\.com|[^ \/]*cloudcode-pa\.googleapis\.com)/ {print}')" || return 1
     [[ -n "$output" ]] || return 1
-    output="$(strings "$public_archive" | awk '/https:\/\/(oauth2\.googleapis\.com|[^ \/]*cloudcode-pa\.googleapis\.com)/ {print}')" || return 1
+    output="$(strings "$public_archive" | LC_ALL=C awk '/https:\/\/(oauth2\.googleapis\.com|[^ \/]*cloudcode-pa\.googleapis\.com)/ {print}')" || return 1
     [[ -z "$output" ]] || return 1
     public_bin="$(swift build --show-bin-path)" || return 1
     for product in QuotaBar quotabar-cli; do
-        output="$(strings "$public_bin/$product" | awk '/\/api\/v1\/(freebuff\/(session|models)|cloud\/history)/ {print}')" || return 1
+        output="$(strings "$public_bin/$product" | LC_ALL=C awk '/\/api\/v1\/(freebuff\/(session|models)|cloud\/history)/ {print}')" || return 1
         [[ -z "$output" ]] || return 1
     done
 }

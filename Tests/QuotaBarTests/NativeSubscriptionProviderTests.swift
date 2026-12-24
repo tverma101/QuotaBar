@@ -596,7 +596,7 @@ final class NativeSubscriptionProviderTests: XCTestCase {
             hiddenInterval: .seconds(600), eventLatency: 0.02
         )
         watcher.setEnabled(true)
-        func waitUntil(_ condition: @escaping () -> Bool, timeout: Duration = .seconds(5)) async throws {
+        func waitUntil(_ condition: @escaping () -> Bool, timeout: Duration = .seconds(TestLimit.hang)) async throws {
             let deadline = ContinuousClock.now + timeout
             while !condition(), ContinuousClock.now < deadline {
                 try await Task.sleep(for: .milliseconds(10))

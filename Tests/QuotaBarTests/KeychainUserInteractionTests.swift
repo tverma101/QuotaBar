@@ -102,12 +102,12 @@ final class KeychainUserInteractionTests: XCTestCase {
             defer { finished.leave() }
             XCTAssertEqual(interaction.perform(allowInteraction: false) {
                 silentStarted.signal()
-                XCTAssertEqual(releaseSilent.wait(timeout: .now() + 3), .success)
+                XCTAssertEqual(releaseSilent.wait(timeout: .now() + TestLimit.hold), .success)
                 XCTAssertFalse(policy.get().1)
                 return errSecSuccess
             }, errSecSuccess)
         }
-        XCTAssertEqual(silentStarted.wait(timeout: .now() + 2), .success)
+        XCTAssertEqual(silentStarted.wait(timeout: .now() + TestLimit.hang), .success)
         finished.enter()
         DispatchQueue.global().async {
             defer { finished.leave() }
@@ -118,12 +118,12 @@ final class KeychainUserInteractionTests: XCTestCase {
                 return errSecSuccess
             }, errSecSuccess)
         }
-        XCTAssertEqual(interactiveAttempted.wait(timeout: .now() + 2), .success)
+        XCTAssertEqual(interactiveAttempted.wait(timeout: .now() + TestLimit.hang), .success)
         XCTAssertEqual(interactiveStarted.wait(timeout: .now() + 0.05), .timedOut)
         XCTAssertEqual(policy.history, [false])
         releaseSilent.signal()
-        XCTAssertEqual(finished.wait(timeout: .now() + 3), .success)
-        XCTAssertEqual(interactiveStarted.wait(timeout: .now() + 1), .success)
+        XCTAssertEqual(finished.wait(timeout: .now() + TestLimit.hang), .success)
+        XCTAssertEqual(interactiveStarted.wait(timeout: .now() + TestLimit.hang), .success)
         XCTAssertTrue(policy.get().1)
         XCTAssertEqual(policy.history, [false, true, true, true])
     }

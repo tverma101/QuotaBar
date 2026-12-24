@@ -83,7 +83,7 @@ final class ProviderEnablementStoreTests: XCTestCase {
 
         store.setEnabled(false, for: "codex")   // enabled -> disabled: a real change
 
-        wait(for: [posted], timeout: 1)
+        wait(for: [posted], timeout: TestLimit.hang)
     }
 
     func testNoOpToggleDoesNotPostDidChangeNotification() {

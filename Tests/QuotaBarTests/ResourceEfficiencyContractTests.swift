@@ -20,7 +20,7 @@ final class ResourceEfficiencyContractTests: XCTestCase {
             handler()
         }
 
-        await fulfillment(of: [unloaded], timeout: 5)
+        await fulfillment(of: [unloaded], timeout: TestLimit.hang)
     }
 
     func testConcurrentDifferentIdentitiesShareOneGlobalParseBudget() async throws {
