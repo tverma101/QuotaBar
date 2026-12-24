@@ -1,17 +1,16 @@
 # Contributing to QuotaBar
 
 > **Fork note:** this is QuotaBar, a fork of [OpenUsage](https://github.com/robinebers/openusage).
-> The workflow below is upstream's, and it is enforced here too — `.github/workflows/pr-policy.yml`
-> runs against this repository. Open an issue here first; if the bug or feature belongs to upstream
+> The workflow below is upstream's, and it applies here too. Maintainers enforce it by hand. Open an issue here first; if the bug or feature belongs to upstream
 > rather than to this fork, take it to [robinebers/openusage](https://github.com/robinebers/openusage/issues).
 
-QuotaBar accepts contributions through a strict, issue-first workflow, and the quality bar is deliberately high. **By design, most external pull requests are closed** — automation closes any that don't follow the rules below. Read this entire document before opening a PR.
+QuotaBar accepts contributions through a strict, issue-first workflow, and the quality bar is deliberately high. **By design, most external pull requests are closed** — maintainers close any that don't follow the rules below. Read this entire document before opening a PR.
 
 ## Philosophy
 
 QuotaBar focuses on clean design, fast performance, and tracking AI coding subscription usage. Contributions that try to expand that scope, add unnecessary complexity, or compromise the UX will be closed.
 
-If you're unsure whether your idea fits, open an issue first. External pull requests without a linked, maintainer-approved issue assigned to their author are closed automatically — without review.
+If you're unsure whether your idea fits, open an issue first. External pull requests without a linked, maintainer-approved issue assigned to their author are closed without review.
 
 ## Ground Rules
 
@@ -26,14 +25,14 @@ If you're unsure whether your idea fits, open an issue first. External pull requ
 
 ## Pull Request Policy
 
-External pull requests are gatekept automatically and **closed** if they:
+Maintainers **close** external pull requests that:
 
 - **Have no approved issue** — they don't link an open issue labeled `approved`.
 - **Aren't assigned to the author** — the PR author isn't one of the approved issue's assignees.
 
-Approved external PRs that add more than 1,000 lines receive an automatic warning encouraging a smaller, more focused change; deletions don't count toward that threshold, and the PR stays open. Visual changes still require before/after screenshots, which maintainers check during review.
+Keep approved external PRs under 1,000 added lines where you can; larger ones are hard to review and are rarely merged. Deletions don't count. Visual changes still require before/after screenshots, which maintainers check during review.
 
-Closures aren't personal and are reversible: get the issue approved and assigned to you, then reopen or open a focused replacement. Maintainers, collaborators, and Dependabot may open PRs directly, and maintainers can override the automation with the `keep-open` label.
+Closures aren't personal and are reversible: get the issue approved and assigned to you, then reopen or open a focused replacement. Maintainers, collaborators, and Dependabot may open PRs directly. Maintainers can add the `keep-open` label to stop an inactive PR from being closed.
 
 ## License Agreement
 
@@ -86,7 +85,7 @@ Don't open a PR for a feature without an approved issue assigned to you first. [
 
 ## What Gets Rejected
 
-- External PRs without an approved issue assigned to their author (closed automatically)
+- External PRs without an approved issue assigned to their author
 - PRs that bundle unrelated changes; PRs with more than 1,000 added lines receive an automatic warning
 - Features that expand the scope beyond usage tracking
 - Changes that compromise speed, simplicity, or the existing UX
