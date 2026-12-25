@@ -141,7 +141,8 @@ the app is closed. For an immediate one-shot refresh, use `quotabar <provider> -
 A provider or account ID that isn't available yet stays queued until QuotaBar knows and enables it.
 One damaged or newer-format request file does not prevent the rest of the queue from running.
 `scan status` reports those files and QuotaBar leaves their contents intact. An interrupted claim
-becomes eligible five minutes after it started. If a request only partially succeeds, subsequent
+becomes eligible five minutes after it started. If cancellation stops a claimed scan before any
+work starts, it is eligible again immediately. If a request only partially succeeds, subsequent
 attempts only scan the remaining providers. Failures retry after 15 minutes and then after one hour.
 After three failures the job stays queued for an explicit retry. A successful request leaves the
 queue. Worker errors preserve each affected provider's last good history.
