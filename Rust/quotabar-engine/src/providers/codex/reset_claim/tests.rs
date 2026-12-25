@@ -463,3 +463,29 @@ fn available_credits_filters_unavailable_and_unsupported_rows() {
     );
     assert!(!result.auth_rejected);
 }
+
+#[test]
+fn matched_credits_cache_stays_bounded_and_keeps_recent_replay() {
+    for index in 0..(MAX_MATCHED_CREDITS + 5) {
+        let key = matched_key("codex-test-bound", &format!("request-{index}"));
+        remember_matched_credit(
+            key,
+            MatchedCredit {
+                credit_id: format!("credit-{index}"),
+                owner: Owner {
+                    account_id: Some("test-account".into()),
+                    access_token: "test-token".into(),
+                },
+            },
+        );
+    }
+    assert!(
+        matched_credit_count() <= MAX_MATCHED_CREDITS,
+        "process-lifetime replay matches must stay at or below the cap"
+    );
+    let newest = matched_key("codex-test-bound", &format!("request-{}", MAX_MATCHED_CREDITS + 4));
+    assert!(
+        cached_matched_credit(&newest).is_some(),
+        "the newest replay match must remain available"
+    );
+}
