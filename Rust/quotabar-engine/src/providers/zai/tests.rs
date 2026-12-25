@@ -333,9 +333,8 @@ fn provider_refresh_plan_cache_failures_and_scopes() {
             headers: Vec::new(),
             body: b"{}".to_vec(),
         })]);
-        let snap_401 =
-            ZAIProvider::new(spec.clone(), http_401.clone(), empty_scanner(&dir))
-                .refresh(&ctx(NOW));
+        let snap_401 = ZAIProvider::new(spec.clone(), http_401.clone(), empty_scanner(&dir))
+            .refresh(&ctx(NOW));
         assert_eq!(snap_401.error_category, Some(ErrorCategory::AuthInvalid));
         assert_eq!(
             error_badge(&snap_401).as_deref(),
@@ -348,9 +347,8 @@ fn provider_refresh_plan_cache_failures_and_scopes() {
             headers: Vec::new(),
             body: b"{}".to_vec(),
         })]);
-        let snap_500 =
-            ZAIProvider::new(spec.clone(), http_500.clone(), empty_scanner(&dir))
-                .refresh(&ctx(NOW));
+        let snap_500 = ZAIProvider::new(spec.clone(), http_500.clone(), empty_scanner(&dir))
+            .refresh(&ctx(NOW));
         assert_eq!(snap_500.error_category, Some(ErrorCategory::Http5xx));
         assert_eq!(
             error_badge(&snap_500).as_deref(),
@@ -378,9 +376,8 @@ fn provider_refresh_plan_cache_failures_and_scopes() {
         let http_ncp = MockClient::new(vec![Ok(ok_json(
             r#"{"code":500,"msg":"当前用户不存在coding plan","success":false}"#,
         ))]);
-        let ncp_snap =
-            ZAIProvider::new(spec.clone(), http_ncp.clone(), empty_scanner(&dir))
-                .refresh(&ctx(NOW));
+        let ncp_snap = ZAIProvider::new(spec.clone(), http_ncp.clone(), empty_scanner(&dir))
+            .refresh(&ctx(NOW));
         assert_eq!(ncp_snap.error_category, Some(ErrorCategory::NotAvailable));
         assert_eq!(
             error_badge(&ncp_snap).as_deref(),
