@@ -29,10 +29,18 @@ final class WidgetDataStoreTimeSensitiveRenderTests: XCTestCase {
             label: "Weekend Build", used: 0, limit: 1, format: .percent,
             resetsAt: start.addingTimeInterval(60), detail: "Expires soon"
         )
-        cache.store(ProviderSnapshot(
+        // Cache a realistic provider snapshot: enabled providers contribute their rendered spend
+        // rows (not the normalized history alone) to the default Today total.
+        let local = ProviderSnapshot(
             providerID: provider.id, displayName: provider.displayName,
             lines: [quota, promotion], refreshedAt: start, usageHistory: history(20)
-        ))
+        )
+        let localRendered = UsageHistorySnapshotRenderer.render(
+            local: local, history: history(20), descriptor: try XCTUnwrap(trend.historyResource),
+            now: start, combined: false
+        )
+        XCTAssertNotNil(localRendered.line(label: "Today"))
+        cache.store(localRendered, now: start)
         let store = WidgetDataStore(
             registry: registry, providers: [], cache: cache, defaults: defaults, now: { now }
         )
