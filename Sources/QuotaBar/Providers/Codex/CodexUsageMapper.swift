@@ -266,17 +266,11 @@ enum CodexUsageMapper {
         ]
     }
 
-    /// Whether the dedicated reset-credits endpoint can add anything to this usage response. A
-    /// failed usage response already decides the snapshot, and a body that reports zero available
-    /// credits has no expiry data worth a second request. Missing, malformed, or positive counts
-    /// still fetch the dedicated payload for its count and expiry list.
+    /// A failed usage response already decides the snapshot. For successful usage responses the
+    /// dedicated endpoint remains authoritative for both count and expiry, even when embedded count
+    /// is zero.
     static func shouldFetchResetCredits(_ response: HTTPResponse) -> Bool {
-        guard (200..<300).contains(response.statusCode) else { return false }
-        guard let body = ProviderParse.jsonObject(response.body),
-              let credits = body["rate_limit_reset_credits"] as? [String: Any],
-              let count = ProviderParse.number(credits["available_count"])
-        else { return true }
-        return count != 0
+        (200..<300).contains(response.statusCode)
     }
 
     /// On-demand reset credits: the floored available count plus each still-available credit's expiry

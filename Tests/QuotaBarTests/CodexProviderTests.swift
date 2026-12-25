@@ -694,7 +694,7 @@ final class CodexUsageMapperTests: XCTestCase {
         func response(_ status: Int, _ json: String) -> HTTPResponse {
             HTTPResponse(statusCode: status, headers: [:], body: Data(json.utf8))
         }
-        XCTAssertFalse(CodexUsageMapper.shouldFetchResetCredits(
+        XCTAssertTrue(CodexUsageMapper.shouldFetchResetCredits(
             response(200, #"{ "rate_limit_reset_credits": { "available_count": 0 } }"#)
         ))
         XCTAssertFalse(CodexUsageMapper.shouldFetchResetCredits(response(429, "{}")))
@@ -847,14 +847,26 @@ final class CodexProviderTests: XCTestCase {
         })
     }
 
-    func testZeroResetCreditsSkipsDedicatedRequest() async {
+    func testZeroEmbeddedResetCreditsPreservesDedicatedCountAndExpiry() async {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
         let http = RoutingHTTPClient { request in
-            XCTAssertEqual(request.url, CodexUsageClient.usageURL)
-            return HTTPResponse(
-                statusCode: 200,
-                headers: [:],
-                body: Data(#"{"rate_limit_reset_credits":{"available_count":0}}"#.utf8)
-            )
+            switch request.url {
+            case CodexUsageClient.usageURL:
+                return HTTPResponse(
+                    statusCode: 200,
+                    headers: [:],
+                    body: Data(#"{"rate_limit_reset_credits":{"available_count":0}}"#.utf8)
+                )
+            case CodexUsageClient.resetCreditsURL:
+                return HTTPResponse(
+                    statusCode: 200,
+                    headers: [:],
+                    body: Data(#"{"available_count":1,"credits":[{"status":"available","expires_at":1800003600}]}"#.utf8)
+                )
+            default:
+                XCTFail("unexpected Codex endpoint: \(request.url)")
+                return HTTPResponse(statusCode: 500, headers: [:], body: Data())
+            }
         }
         let provider = CodexSwiftReferenceProvider(
             authStore: CodexAuthStore(
@@ -866,13 +878,21 @@ final class CodexProviderTests: XCTestCase {
             logUsageScanner: CodexLogFixture.scanner(home: nil),
             proxyUsageScanner: CodexProxyUsageScanner(databasePaths: { [] }),
             routerUsageScanner: CodexRouterUsageScanner(ledgerPaths: { [] }, identityAliases: { [:] }),
-            allowsUnattributedPiUsage: false
+            allowsUnattributedPiUsage: false,
+            now: { now }
         )
 
         let snapshot = await provider.refresh()
 
         XCTAssertNil(snapshot.errorCategory)
-        XCTAssertEqual(http.requests.map(\.url), [CodexUsageClient.usageURL])
+        XCTAssertEqual(http.requests.map(\.url), [CodexUsageClient.usageURL, CodexUsageClient.resetCreditsURL])
+        guard case .values(_, let values, _, let expiriesAt, _, _) =
+            snapshot.lines.first(where: { $0.label == "Rate Limit Resets" })
+        else {
+            return XCTFail("expected dedicated reset credit values")
+        }
+        XCTAssertEqual(values, [MetricValue(number: 1, kind: .count, label: "available")])
+        XCTAssertEqual(expiriesAt, [now.addingTimeInterval(3600)])
     }
 
     func testResetCreditsCancellationStopsProviderRefresh() async {

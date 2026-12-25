@@ -908,7 +908,7 @@ mod tests {
     }
 
     #[test]
-    fn skips_reset_credits_request_when_usage_fails_or_reports_zero() {
+    fn skips_reset_credits_only_on_usage_failure_and_preserves_dedicated_authority() {
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -937,7 +937,8 @@ mod tests {
             allows_unattributed_pi_usage: false,
             shared_attribution: None,
         };
-        let ctx = RefreshContext::new(crate::context::Scope::PanelMeters);
+        let mut ctx = RefreshContext::new(crate::context::Scope::PanelMeters);
+        ctx.now = 1_800_000_000.0;
 
         let failed_http = http::mock::MockClient::new(vec![
             Ok(http::mock::MockClient::json(429, "{}").unwrap()),
@@ -954,14 +955,26 @@ mod tests {
                 r#"{"rate_limit_reset_credits":{"available_count":0}}"#,
             )
             .unwrap()),
-            Ok(http::mock::MockClient::json(200, r#"{"available_count":1}"#).unwrap()),
+            Ok(http::mock::MockClient::json(
+                200,
+                r#"{"available_count":1,"credits":[{"status":"available","expires_at":1800003600}]}"#,
+            )
+            .unwrap()),
         ]);
-        let _ = CodexProvider::new(zero_http.clone(), home.clone())
+        let zero = CodexProvider::new(zero_http.clone(), home.clone())
             .refresh_with_config(&ctx, config.clone());
+        assert_eq!(zero.error_category, None);
         let zero_requests = zero_http.requests.lock().unwrap();
-        assert_eq!(zero_requests.len(), 1);
+        assert_eq!(zero_requests.len(), 2);
         assert_eq!(zero_requests[0].url, client::USAGE_URL);
+        assert_eq!(zero_requests[1].url, client::RESET_CREDITS_URL);
         drop(zero_requests);
+        assert!(matches!(
+            zero.lines.iter().find(|line| line.label() == "Rate Limit Resets"),
+            Some(MetricLine::Values { values, expiries_at, .. })
+                if values.len() == 1 && values[0].number == 1.0
+                    && expiries_at == &[1_800_003_600.0]
+        ));
 
         let positive_http = http::mock::MockClient::new(vec![
             Ok(http::mock::MockClient::json(
