@@ -22,8 +22,8 @@ set -euo pipefail
 #        LOCAL_APP_VERSION  preserve an existing installed version for a local non-release build
 #        RELEASE            "1" requires a v-prefixed tag at HEAD and builds universal arm64 + x86_64
 #                           with the production app identity; install preserves the destination identity
-#        ICLOUD_PROVISIONING_PROFILE  optional override for the development provisioning profile;
-#                         otherwise the newest matching installed profile is selected automatically
+#        ICLOUD_PROVISIONING_PROFILE  optional matching profile (explicit for release builds);
+#                         development builds otherwise select the newest matching installed profile
 #        QUOTABAR_LOCAL_PROVIDERS  "1" compiles local provider overrides from
 #                         Sources/QuotaBar/LocalProviders. See docs/development/local-providers.md.
 #        QUOTABAR_BUILD_PROFILE  owner build profile sourced before the defaults (default
@@ -201,8 +201,14 @@ APP_BINARY="$APP_MACOS/$TARGET_NAME"
 CLI_BINARY="$APP_HELPERS/quotabar"
 INFO_PLIST="$APP_CONTENTS/Info.plist"
 RESOURCE_BUNDLE_NAME="${TARGET_NAME}_${TARGET_NAME}.bundle"
-ENTITLEMENTS="$ROOT_DIR/script/QuotaBar.dev.entitlements.plist"
-SIGN_ENTITLEMENTS="$ROOT_DIR/script/QuotaBar.local.entitlements.plist"
+if [ "$RELEASE" = "1" ]; then
+  ENTITLEMENTS="$ROOT_DIR/script/QuotaBar.release.entitlements.plist"
+  # A Developer ID build without a profile needs no entitlement file.
+  SIGN_ENTITLEMENTS=""
+else
+  ENTITLEMENTS="$ROOT_DIR/script/QuotaBar.dev.entitlements.plist"
+  SIGN_ENTITLEMENTS="$ROOT_DIR/script/QuotaBar.local.entitlements.plist"
+fi
 INSTALL_DEST="/Applications/$APP_DISPLAY.app"
 INSTALL_STAGE="${INSTALL_DEST}.staging.$$"
 INSTALL_BACKUP="${INSTALL_DEST}.backup.$$"
@@ -603,7 +609,9 @@ if [ -n "${ICLOUD_PROVISIONING_PROFILE:-}" ] && [ ! -f "$ICLOUD_PROVISIONING_PRO
   exit 1
 fi
 
-if [ -z "${ICLOUD_PROVISIONING_PROFILE:-}" ]; then
+# Shipping builds use only an explicitly selected production profile, never an
+# automatically discovered development profile.
+if [ "$RELEASE" != "1" ] && [ -z "${ICLOUD_PROVISIONING_PROFILE:-}" ]; then
   ICLOUD_PROVISIONING_PROFILE=$("$ROOT_DIR/script/find_icloud_provisioning_profile.sh" \
     "$BUNDLE_ID" "$ICLOUD_CONTAINER_ID" || true)
 fi
@@ -611,53 +619,32 @@ fi
 if [ -n "${ICLOUD_PROVISIONING_PROFILE:-}" ]; then
   echo "==> using iCloud provisioning profile: $ICLOUD_PROVISIONING_PROFILE"
   cp "$ICLOUD_PROVISIONING_PROFILE" "$APP_CONTENTS/embedded.provisionprofile"
-  SIGN_ENTITLEMENTS="$DIST_DIR/QuotaBar.dev.resolved.entitlements.plist"
+  SIGN_ENTITLEMENTS="$DIST_DIR/$APP_DISPLAY.signed.entitlements.plist"
   "$ROOT_DIR/script/render_icloud_entitlements.sh" \
     "$ENTITLEMENTS" "$ICLOUD_PROVISIONING_PROFILE" "$SIGN_ENTITLEMENTS" \
-    "$ICLOUD_CONTAINER_ID"
+    "$ICLOUD_CONTAINER_ID" "$BUNDLE_ID" "$RELEASE"
 else
-  echo "WARNING: no matching installed iCloud provisioning profile was found; iCloud Sync will be unavailable in this build." >&2
+  echo "WARNING: no matching iCloud provisioning profile was selected; iCloud Sync will be unavailable in this build." >&2
 fi
 
-# Resolve the entitlements actually used for signing.
-#
-# The keychain access group is only claimed when this build is backed by a provisioning profile.
-# An app signed with a bare development certificate and no profile is not authorized for any access
-# group, and declaring one anyway makes launchd refuse to spawn the app (RBSRequestErrorDomain
-# Code=5 / POSIX 163, "Launchd job spawn failed"). So the group is added only once a profile has been
-# resolved above; dev builds fall back to the implicit group derived from the bundle id.
-#
-# Deriving the group from BUNDLE_ID rather than hardcoding it also keeps a dev bundle and a production
-# bundle in different groups, so they cannot read or overwrite each other's keychain items.
-#
-# Note the code, not this entitlement, is what stops the refresh-time Keychain dialogs: provider reads
-# go through `readGenericPasswordForRefresh`, which is silent unless the user asked for a refresh.
-DEVELOPMENT_TEAM="${DEVELOPMENT_TEAM:-LD48G22523}"
-if [[ ! "$DEVELOPMENT_TEAM" =~ ^[A-Z0-9]+$ ]]; then
-  echo "invalid DEVELOPMENT_TEAM: $DEVELOPMENT_TEAM" >&2
-  exit 1
-fi
-RESOLVED_ENTITLEMENTS="$DIST_DIR/$APP_DISPLAY.signed.entitlements.plist"
-/bin/cp "$SIGN_ENTITLEMENTS" "$RESOLVED_ENTITLEMENTS"
-if [ -n "$ICLOUD_PROVISIONING_PROFILE" ]; then
-  /usr/libexec/PlistBuddy -c "Add :keychain-access-groups array" "$RESOLVED_ENTITLEMENTS" >/dev/null
-  /usr/libexec/PlistBuddy -c "Add :keychain-access-groups:0 string $DEVELOPMENT_TEAM.$BUNDLE_ID" \
-    "$RESOLVED_ENTITLEMENTS" >/dev/null
-  echo "==> keychain access group: $DEVELOPMENT_TEAM.$BUNDLE_ID"
-else
-  echo "==> no provisioning profile: omitting keychain-access-groups (unclaimed groups block launch)"
+# The renderer adds only the exact profile-authorized application ID group.
+# A no-profile development build retains its debugging entitlement; a shipping
+# build without a profile does not claim any entitlement.
+ENTITLEMENT_ARGS=()
+if [ -n "$SIGN_ENTITLEMENTS" ]; then
+  ENTITLEMENT_ARGS=(--entitlements "$SIGN_ENTITLEMENTS")
 fi
 
 if [ -n "$CODESIGN_IDENTITY" ] && [ "$CODESIGN_IDENTITY" != "-" ]; then
   /usr/bin/codesign --force --options runtime --sign "$CODESIGN_IDENTITY" "$CLI_BINARY" >/dev/null
   /usr/bin/codesign --force --options runtime \
     --sign "$CODESIGN_IDENTITY" \
-    --entitlements "$RESOLVED_ENTITLEMENTS" \
+    ${ENTITLEMENT_ARGS[@]+"${ENTITLEMENT_ARGS[@]}"} \
     "$STAGING_APP_BUNDLE" >/dev/null
   echo "==> signed with: $CODESIGN_IDENTITY"
 else
   /usr/bin/codesign --force --sign - "$CLI_BINARY" >/dev/null
-  /usr/bin/codesign --force --sign - --entitlements "$RESOLVED_ENTITLEMENTS" "$STAGING_APP_BUNDLE" >/dev/null
+  /usr/bin/codesign --force --sign - ${ENTITLEMENT_ARGS[@]+"${ENTITLEMENT_ARGS[@]}"} "$STAGING_APP_BUNDLE" >/dev/null
   echo "WARNING: no Apple Development identity found; ad-hoc signed." >&2
 fi
 
@@ -667,6 +654,14 @@ if [ "$STAGED_BUNDLE_ID" != "$BUNDLE_ID" ]; then
   exit 1
 fi
 /usr/bin/codesign --verify --deep --strict "$STAGING_APP_BUNDLE" >/dev/null
+if [ -n "${ICLOUD_PROVISIONING_PROFILE:-}" ]; then
+  expected_team=$(/usr/libexec/PlistBuddy -c 'Print :com.apple.developer.team-identifier' "$SIGN_ENTITLEMENTS")
+  signed_team=$(/usr/bin/codesign -d --verbose=4 "$STAGING_APP_BUNDLE" 2>&1 | /usr/bin/sed -n 's/^TeamIdentifier=//p')
+  if [ "$signed_team" != "$expected_team" ]; then
+    echo "staged signature team does not match the provisioning profile" >&2
+    exit 1
+  fi
+fi
 
 echo "==> verifying staged bundle identity and signature"
 stop_running_bundle "$APP_BUNDLE"
