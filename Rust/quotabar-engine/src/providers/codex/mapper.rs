@@ -50,6 +50,28 @@ struct WindowCandidate {
     fallback_kind: WindowKind,
 }
 
+/// Whether the dedicated reset-credits endpoint can add anything to this usage response. A failed
+/// usage response already decides the snapshot, and a usage body that reports zero available
+/// credits has no expiry data worth a second request. Missing, malformed, or positive counts still
+/// fetch the dedicated payload for its count and expiry list.
+pub fn should_fetch_reset_credits(response: &Response) -> bool {
+    if !response.is_success() {
+        return false;
+    }
+    let Some(body) = serde_json::from_slice::<Value>(&response.body)
+        .ok()
+        .and_then(|value| value.as_object().cloned())
+    else {
+        return true;
+    };
+    let reported_zero = body
+        .get("rate_limit_reset_credits")
+        .and_then(Value::as_object)
+        .and_then(|credits| parse::number(credits.get("available_count")))
+        == Some(0.0);
+    !reported_zero
+}
+
 pub fn map_usage_response(
     response: &Response,
     reset_credits: Option<&Response>,

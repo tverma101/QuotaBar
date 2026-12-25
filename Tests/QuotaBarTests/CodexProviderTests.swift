@@ -690,6 +690,23 @@ final class CodexUsageMapperTests: XCTestCase {
                        [MetricValue(number: 0, kind: .count, label: "available")])
     }
 
+    func testDedicatedResetCreditsFetchIsSkippedOnlyWhenUnused() {
+        func response(_ status: Int, _ json: String) -> HTTPResponse {
+            HTTPResponse(statusCode: status, headers: [:], body: Data(json.utf8))
+        }
+        XCTAssertFalse(CodexUsageMapper.shouldFetchResetCredits(
+            response(200, #"{ "rate_limit_reset_credits": { "available_count": 0 } }"#)
+        ))
+        XCTAssertFalse(CodexUsageMapper.shouldFetchResetCredits(response(429, "{}")))
+        XCTAssertTrue(CodexUsageMapper.shouldFetchResetCredits(
+            response(200, #"{ "rate_limit_reset_credits": { "available_count": 2 } }"#)
+        ))
+        XCTAssertTrue(CodexUsageMapper.shouldFetchResetCredits(response(200, "{}")))
+        XCTAssertTrue(CodexUsageMapper.shouldFetchResetCredits(
+            response(200, #"{ "rate_limit_reset_credits": { "available_count": null } }"#)
+        ))
+    }
+
     func testDedicatedEndpointSortsAvailableExpiriesWithExplicitOrMissingStatus() throws {
         let usage = HTTPResponse(statusCode: 200, headers: [:], body: Data("{}".utf8))
         let expectedExpiries = [
@@ -828,6 +845,34 @@ final class CodexProviderTests: XCTestCase {
             if case .badge(_, let value, _, _) = line { return value == "No usage data" }
             return false
         })
+    }
+
+    func testZeroResetCreditsSkipsDedicatedRequest() async {
+        let http = RoutingHTTPClient { request in
+            XCTAssertEqual(request.url, CodexUsageClient.usageURL)
+            return HTTPResponse(
+                statusCode: 200,
+                headers: [:],
+                body: Data(#"{"rate_limit_reset_credits":{"available_count":0}}"#.utf8)
+            )
+        }
+        let provider = CodexSwiftReferenceProvider(
+            authStore: CodexAuthStore(
+                environment: FakeEnvironment(["CODEX_HOME": "/tmp/codex-home"]),
+                files: FakeFiles(["/tmp/codex-home/auth.json": #"{"tokens":{"access_token":"token"}}"#]),
+                keychain: FakeKeychain()
+            ),
+            usageClient: CodexUsageClient(http: http),
+            logUsageScanner: CodexLogFixture.scanner(home: nil),
+            proxyUsageScanner: CodexProxyUsageScanner(databasePaths: { [] }),
+            routerUsageScanner: CodexRouterUsageScanner(ledgerPaths: { [] }, identityAliases: { [:] }),
+            allowsUnattributedPiUsage: false
+        )
+
+        let snapshot = await provider.refresh()
+
+        XCTAssertNil(snapshot.errorCategory)
+        XCTAssertEqual(http.requests.map(\.url), [CodexUsageClient.usageURL])
     }
 
     func testResetCreditsCancellationStopsProviderRefresh() async {

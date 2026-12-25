@@ -442,9 +442,13 @@ impl CodexProvider {
             .tokens
             .as_ref()
             .and_then(|t| t.account_id.clone());
-        let reset_credits = CodexClient::new(self.http.clone())
-            .fetch_reset_credits(&current_token, account_id.as_deref(), &ctx.cancel)
-            .ok();
+        let reset_credits = if mapper::should_fetch_reset_credits(&response) {
+            CodexClient::new(self.http.clone())
+                .fetch_reset_credits(&current_token, account_id.as_deref(), &ctx.cancel)
+                .ok()
+        } else {
+            None
+        };
         let mut mapped = map_usage_response(&response, reset_credits.as_ref(), ctx.now)
             .map_err(ProbeFailure::Usage)?;
 
@@ -901,6 +905,80 @@ mod tests {
                 vec![PathBuf::from("/tmp/host-login-shell-codex")]
             );
         });
+    }
+
+    #[test]
+    fn skips_reset_credits_request_when_usage_fails_or_reports_zero() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let home = std::env::temp_dir().join(format!(
+            "quotabar-codex-reset-skip-{}-{stamp}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(
+            home.join("auth.json"),
+            r#"{"tokens":{"access_token":"token","account_id":"ACCT-RESET"}}"#,
+        )
+        .unwrap();
+        let config = CodexConfig {
+            card_id: Some("codex".into()),
+            display_name: None,
+            expected_identity_key: Some("acct-reset".into()),
+            initial_account_identity_key: None,
+            candidate_auth_homes: vec![home.to_string_lossy().into_owned()],
+            additional_auth_homes: vec![],
+            keychain_auth_homes: vec![],
+            log_homes: vec![home.to_string_lossy().into_owned()],
+            peer_homes: vec![],
+            allows_keychain_fallback: false,
+            allows_unattributed_pi_usage: false,
+            shared_attribution: None,
+        };
+        let ctx = RefreshContext::new(crate::context::Scope::PanelMeters);
+
+        let failed_http = http::mock::MockClient::new(vec![
+            Ok(http::mock::MockClient::json(429, "{}").unwrap()),
+            Ok(http::mock::MockClient::json(200, r#"{"available_count":1}"#).unwrap()),
+        ]);
+        let failed = CodexProvider::new(failed_http.clone(), home.clone())
+            .refresh_with_config(&ctx, config.clone());
+        assert!(failed.error_category.is_some());
+        assert_eq!(failed_http.requests.lock().unwrap().len(), 1);
+
+        let zero_http = http::mock::MockClient::new(vec![
+            Ok(http::mock::MockClient::json(
+                200,
+                r#"{"rate_limit_reset_credits":{"available_count":0}}"#,
+            )
+            .unwrap()),
+            Ok(http::mock::MockClient::json(200, r#"{"available_count":1}"#).unwrap()),
+        ]);
+        let _ = CodexProvider::new(zero_http.clone(), home.clone())
+            .refresh_with_config(&ctx, config.clone());
+        let zero_requests = zero_http.requests.lock().unwrap();
+        assert_eq!(zero_requests.len(), 1);
+        assert_eq!(zero_requests[0].url, client::USAGE_URL);
+        drop(zero_requests);
+
+        let positive_http = http::mock::MockClient::new(vec![
+            Ok(http::mock::MockClient::json(
+                200,
+                r#"{"rate_limit_reset_credits":{"available_count":1}}"#,
+            )
+            .unwrap()),
+            Ok(http::mock::MockClient::json(200, r#"{"available_count":1}"#).unwrap()),
+        ]);
+        let _ = CodexProvider::new(positive_http.clone(), home.clone())
+            .refresh_with_config(&ctx, config);
+        let positive_requests = positive_http.requests.lock().unwrap();
+        assert_eq!(positive_requests.len(), 2);
+        assert_eq!(positive_requests[1].url, client::RESET_CREDITS_URL);
+        drop(positive_requests);
+
+        std::fs::remove_dir_all(&home).ok();
     }
 
     #[test]
