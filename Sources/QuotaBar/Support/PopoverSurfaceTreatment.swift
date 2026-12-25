@@ -10,10 +10,8 @@ import SwiftUI
 enum PopoverSurfaceTreatment: Equatable, Sendable {
     /// Today's solid panel: opaque tray, opaque card base.
     case opaque
-    /// The page clears to whatever is behind the window (the behind-window vibrancy desktop, the party
-    /// tint over it, or the drunk haze); cards drop their opaque base for a frosted `.regularMaterial`
-    /// so text stays legible over it — the HIG-correct "translucent but legible" content material, not a
-    /// bare fill. Shared by Increase Transparency, party, and drunk.
+    /// The page reveals the behind-window vibrancy backdrop; cards use frosted `.regularMaterial`
+    /// so text stays legible over it, rather than using a bare fill.
     case translucent
 }
 

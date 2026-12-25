@@ -94,9 +94,8 @@ snapshot has actually expired.
 
 The AppKit panel remains mounted after it is ordered out, but time-driven SwiftUI content does not run in
 the background: `VisibilityGatedPeriodicTimeline` structurally mounts low-frequency countdown/age clocks
-only while `PopoverTransparencyStore.popoverShown` is true. Continuous easter-egg animation uses the same
-visibility gate. This keeps the panel responsive when opened without leaving display links or periodic
-timers consuming idle CPU while it is hidden. The menu-bar image observer separately coalesces rapid
+only while `PopoverTransparencyStore.popoverShown` is true. This keeps the panel responsive when opened
+without leaving periodic timers consuming idle CPU while it is hidden. The menu-bar image observer separately coalesces rapid
 observable writes into one delayed render and skips reapplying the same memoized image.
 
 Providers with spend tiles carry an explicit history scope beside their export descriptors. Machine-local

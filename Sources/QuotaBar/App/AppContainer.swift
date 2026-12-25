@@ -41,8 +41,8 @@ final class AppContainer {
     /// Anonymous usage telemetry (mandatory daily activity and crashes, optional provider rollups).
     /// Exposed so Settings can toggle extra analytics and termination can flush queued events.
     let telemetry: TelemetryRecorder
-    /// Source of truth for the popover's transparency: the persisted Increase Transparency toggle, the
-    /// ephemeral secret-code easter-egg state, and the system accessibility flags it yields to. Read by both
+    /// Source of truth for the persisted Increase Transparency toggle and the system accessibility
+    /// flags it yields to. Read by both
     /// the SwiftUI surface and the AppKit panel (`StatusItemController`).
     let transparency: PopoverTransparencyStore
     /// The menu bar's screen-share privacy mode: the persisted Hide From Screen Share toggle
