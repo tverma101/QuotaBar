@@ -38,17 +38,25 @@ describe("UsageHistoryView cost copy", () => {
     render(<UsageHistoryView nowMs={nowMs} onOpenSettings={() => {}} />)
     expect(await screen.findAllByText("No cost data")).not.toHaveLength(0)
     expect(screen.queryByText("$0.00")).toBeNull()
-    expect(screen.getByText("Estimated from local logs, not provider billing.")).toBeInTheDocument()
+    expect(screen.getByText("Costs are estimates or unverified, not confirmed provider billing.")).toBeInTheDocument()
   })
 
   it("acknowledges billing rows instead of denying provider billing", async () => {
-    retainedRows.splice(0, retainedRows.length, row("cursor_billing", 2.5))
+    retainedRows.splice(0, retainedRows.length, row("cursor_billing_csv", 2.5))
     render(<UsageHistoryView nowMs={nowMs} onOpenSettings={() => {}} />)
     expect(
-      await screen.findByText("Includes recorded provider billing where available; other totals are estimates from local logs."),
+      await screen.findByText("Includes recorded provider billing where available; ≈ marks estimates or unverified costs."),
     ).toBeInTheDocument()
-    expect(screen.queryByText("Estimated from local logs, not provider billing.")).toBeNull()
+    expect(screen.queryByText("Costs are estimates or unverified, not confirmed provider billing.")).toBeNull()
   })
+  it.each(["cursor_billing", "cursor_events"])("does not call %s provider billing", async (source) => {
+    retainedRows.splice(0, retainedRows.length, row(source, 2.5))
+    render(<UsageHistoryView nowMs={nowMs} onOpenSettings={() => {}} />)
+    expect(await screen.findByText("Costs are estimates or unverified, not confirmed provider billing.")).toBeInTheDocument()
+    expect(screen.getAllByText("≈$2.50").length).toBeGreaterThan(0)
+    expect(screen.queryByText(/Includes recorded provider billing/)).toBeNull()
+  })
+
 })
 
 describe("UsageHistoryView accounts", () => {
@@ -61,12 +69,12 @@ describe("UsageHistoryView accounts", () => {
     )
     render(<UsageHistoryView nowMs={nowMs} onOpenSettings={() => {}} />)
     const card = await screen.findByRole("button", { name: /2 accounts/ })
-    expect(within(card).getByText("$5.00")).toBeInTheDocument()
+    expect(within(card).getByText("≈$5.00")).toBeInTheDocument()
     expect(card).toHaveTextContent("800 tokens")
     expect(screen.queryByText("Codex — Work")).toBeNull()
 
     await user.click(card)
-    expect(screen.getByText("Codex — Work").closest("li")).toHaveTextContent("Codex — Work$3.00400 tokens")
-    expect(screen.getByText("Codex — Home").closest("li")).toHaveTextContent("Codex — Home$2.00400 tokens")
+    expect(screen.getByText("Codex — Work").closest("li")).toHaveTextContent("Codex — Work≈$3.00400 tokens")
+    expect(screen.getByText("Codex — Home").closest("li")).toHaveTextContent("Codex — Home≈$2.00400 tokens")
   })
 })

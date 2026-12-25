@@ -113,11 +113,12 @@ pub fn ingest_json(app_data_dir: &Path, instance_id: &str, payload_json: &str) -
     // row, so repricing may move cost down. Cursor billing is re-read from the server, so an
     // equally complete billing row is a correction and may move a day down.
     //
-    // Cursor emits transcript estimates before it tries the billing export.
-    // A billed day always stays intact when only an estimate arrives.
+    // Cursor emits transcript estimates before it tries the dashboard export.
+    // Both export kinds (and legacy exports whose provenance is unknown) survive a
+    // transcript-only refresh. Equally complete new exports can correct a day.
     let replaces = "((excluded.total_tokens IS NOT NULL) + (excluded.input_tokens IS NOT NULL) + (excluded.output_tokens IS NOT NULL)
             >= (usage_daily.total_tokens IS NOT NULL) + (usage_daily.input_tokens IS NOT NULL) + (usage_daily.output_tokens IS NOT NULL)
-        AND (excluded.source = 'cursor_billing'
+        AND (excluded.source IN ('cursor_billing', 'cursor_billing_csv', 'cursor_events')
             OR COALESCE(excluded.total_tokens, 0) >= COALESCE(usage_daily.total_tokens, 0)))";
     let value = |column: &str| {
         format!(
@@ -133,13 +134,25 @@ pub fn ingest_json(app_data_dir: &Path, instance_id: &str, payload_json: &str) -
                 THEN excluded.{column} ELSE usage_daily.{column} END"
         )
     };
+    // The source must describe the cost which survives the merge, even if the
+    // incoming projection is too partial to replace tokens but fills a cost gap.
+    // Otherwise an estimated cost can inherit a stale confirmed-billing label.
+    let cost_source = format!(
+        "source = CASE
+            WHEN excluded.cost_usd IS NOT NULL
+                AND (usage_daily.cost_usd IS NULL OR {replaces})
+                THEN excluded.source
+            WHEN usage_daily.cost_usd IS NOT NULL THEN usage_daily.source
+            WHEN {replaces} THEN excluded.source
+            ELSE usage_daily.source END"
+    );
     let upsert = format!(
         "INSERT INTO usage_daily (
             instance_id, day_key, display_name, total_tokens, input_tokens,
             output_tokens, cost_usd, source, ingested_at_ms
         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
         ON CONFLICT(instance_id, day_key) DO UPDATE SET {}
-        WHERE usage_daily.source != 'cursor_billing'
+        WHERE usage_daily.source NOT IN ('cursor_billing', 'cursor_billing_csv', 'cursor_events')
            OR excluded.source != 'cursor_transcripts'",
         [
             label("display_name"),
@@ -147,7 +160,7 @@ pub fn ingest_json(app_data_dir: &Path, instance_id: &str, payload_json: &str) -
             value("input_tokens"),
             value("output_tokens"),
             value("cost_usd"),
-            label("source"),
+            cost_source,
             label("ingested_at_ms"),
         ]
         .join(", ")
@@ -507,4 +520,49 @@ mod tests {
         assert_eq!(rows[0].total_tokens, Some(900));
         assert_eq!(rows[0].cost_usd, Some(2.0));
     }
+    #[test]
+    fn cursor_export_source_follows_the_surviving_cost() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_settings(dir.path(), true);
+        let estimated = r#"{"source":"cursor_events","daily":[{"date":"2026-05-01","totalTokens":1000,"inputTokens":600,"outputTokens":400,"costUsd":2.5}]}"#;
+        let unpriced_csv = r#"{"source":"cursor_billing_csv","daily":[{"date":"2026-05-01","totalTokens":900,"inputTokens":500,"outputTokens":400}]}"#;
+        let billed = r#"{"source":"cursor_billing_csv","daily":[{"date":"2026-05-01","totalTokens":900,"inputTokens":500,"outputTokens":400,"costUsd":0.0}]}"#;
+        let transcripts = r#"{"source":"cursor_transcripts","daily":[{"date":"2026-05-01","totalTokens":4000}]}"#;
+        ingest_json(dir.path(), "cursor", estimated).unwrap();
+        ingest_json(dir.path(), "cursor", unpriced_csv).unwrap();
+        let rows = list_recent(dir.path(), 10, Some("cursor")).unwrap();
+        assert_eq!(rows[0].cost_usd, Some(2.5));
+        assert_eq!(rows[0].source, "cursor_events");
+
+        ingest_json(dir.path(), "cursor", billed).unwrap();
+        ingest_json(dir.path(), "cursor", transcripts).unwrap();
+        let rows = list_recent(dir.path(), 10, Some("cursor")).unwrap();
+        assert_eq!(rows[0].source, "cursor_billing_csv");
+        assert_eq!(rows[0].cost_usd, Some(0.0));
+        assert_eq!(rows[0].total_tokens, Some(900));
+
+        // A subsequent complete event projection may replace the day's value,
+        // but it must never keep the prior billing attribution.
+        ingest_json(dir.path(), "cursor", estimated).unwrap();
+        let rows = list_recent(dir.path(), 10, Some("cursor")).unwrap();
+        assert_eq!(rows[0].source, "cursor_events");
+        assert_eq!(rows[0].cost_usd, Some(2.5));
+        ingest_json(dir.path(), "cursor", transcripts).unwrap();
+        assert_eq!(list_recent(dir.path(), 10, Some("cursor")).unwrap()[0].source, "cursor_events");
+    }
+
+    #[test]
+    fn estimate_filling_unpriced_csv_does_not_inherit_billing_source() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_settings(dir.path(), true);
+        let unpriced_csv = r#"{"source":"cursor_billing_csv","daily":[{"date":"2026-05-01","totalTokens":1000,"inputTokens":600,"outputTokens":400}]}"#;
+        let partial_estimate = r#"{"source":"cursor_events","daily":[{"date":"2026-05-01","totalTokens":50,"costUsd":1.5}]}"#;
+        ingest_json(dir.path(), "cursor", unpriced_csv).unwrap();
+        ingest_json(dir.path(), "cursor", partial_estimate).unwrap();
+        let rows = list_recent(dir.path(), 10, Some("cursor")).unwrap();
+        assert_eq!(rows[0].source, "cursor_events");
+        assert_eq!(rows[0].cost_usd, Some(1.5));
+        assert_eq!(rows[0].total_tokens, Some(1000));
+    }
+
 }

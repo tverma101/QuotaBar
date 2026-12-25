@@ -142,9 +142,13 @@ fn parse_int_cell(s: &str) -> u64 {
     digits.parse().unwrap_or(0)
 }
 
-fn parse_cost_cell(s: &str) -> f64 {
+fn parse_cost_cell(s: &str) -> Result<f64> {
     let t = s.trim().trim_start_matches('$').replace(',', "");
-    t.parse().unwrap_or(0.0)
+    let value: f64 = t.parse().context("Cursor CSV contains a missing or invalid Cost value")?;
+    if !value.is_finite() {
+        bail!("Cursor CSV contains a nonfinite Cost value");
+    }
+    Ok(value)
 }
 
 fn csv_date_to_yyyymmdd(raw: &str) -> Result<String> {
@@ -241,7 +245,7 @@ pub fn parse_usage_csv(text: &str, since: &str, until: &str) -> Result<Vec<CsvUs
         let cache_read = parse_int_cell(get("Cache Read")?);
         let output_tokens = parse_int_cell(get("Output Tokens")?);
         let total_tokens = parse_int_cell(get("Total Tokens")?);
-        let cost_usd = parse_cost_cell(get("Cost")?);
+        let cost_usd = parse_cost_cell(get("Cost")?)?;
 
         let sum_tokens = input_cache_write + input_no_cache + cache_read + output_tokens;
         if input_no_cache == 0
@@ -1643,6 +1647,19 @@ mod tests {
         assert_eq!(rows[0].cache_read, 300);
         assert_eq!(rows[0].output_tokens, 400);
         assert!((rows[0].cost_usd - 1.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn csv_cost_requires_a_finite_recorded_value() {
+        let header = "Date,Kind,Model,Max Mode,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost";
+        for value in ["", "not-a-cost", "NaN", "inf"] {
+            let csv = format!("{header}\n2026-03-01,Usage,gpt-5,No,0,50,0,50,100,{value}\n");
+            assert!(parse_usage_csv(&csv, "20260301", "20260331").is_err());
+        }
+        let csv = format!("{header}\n2026-03-01,Usage,gpt-5,No,0,50,0,50,100,$0.00\n");
+        let rows = parse_usage_csv(&csv, "20260301", "20260331").unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].cost_usd, 0.0);
     }
 
     #[test]

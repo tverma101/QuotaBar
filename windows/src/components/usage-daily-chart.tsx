@@ -1,6 +1,6 @@
 import { useMemo } from "react"
 import { timelineDayKey } from "@/lib/history-token-timeline"
-import type { UsageDailyRow } from "@/lib/usage-daily"
+import { isEstimatedUsageCost, type UsageDailyRow } from "@/lib/usage-daily"
 import {
   UsageInteractiveChart,
   formatTokenValue,
@@ -16,7 +16,9 @@ const CHART_STROKES = [
 
 function sourceLabel(source: string): string {
   if (source === "cursor_transcripts") return "estimated from agent transcripts"
-  if (source === "cursor_billing") return "from billing export"
+  if (source === "cursor_billing_csv") return "from recorded billing CSV"
+  if (source === "cursor_events") return "estimated at API rates, not billed"
+  if (source === "cursor_billing") return "legacy usage export (cost unverified)"
   if (source === "local_logs" || source === "ccusage") return "from local CLI logs"
   if (source === "vmbox") return "includes VM Box usage"
   if (source === "vmbox_stale") return "includes last known VM Box usage"
@@ -58,7 +60,7 @@ export function UsageDailyChart({ rows, instanceFilter, className }: UsageDailyC
         value: r.totalTokens ?? 0,
         detail: [
           sourceLabel(r.source),
-          r.costUsd != null ? `~$${r.costUsd.toFixed(2)}` : null,
+          r.costUsd != null ? `${isEstimatedUsageCost(r) ? "~" : ""}$${r.costUsd.toFixed(2)}` : null,
         ]
           .filter(Boolean)
           .join(" · "),
