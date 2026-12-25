@@ -301,7 +301,8 @@ struct ProviderSnapshotCache {
                       liveAccounts[family]?.contains(record.identityKey) != true else { return nil }
             }
             let provider = Provider(id: id, displayName: snapshot.displayName, icon: .providerMark(family))
-            return RetainedProviderHistory(provider: provider, identityKey: identity, usage: usage)
+            return RetainedProviderHistory(provider: provider, identityKey: identity, usage: usage,
+                                           refreshedAt: snapshot.historyRefreshedAt ?? snapshot.refreshedAt)
         }
     }
 
@@ -322,9 +323,9 @@ struct ProviderSnapshotCache {
                 return RetainedProviderHistory(
                     provider: Provider(
                         id: ProviderAccountID.make(family: family, identityKey: identityKey),
-                        displayName: "Grok Build (Saved Account)", icon: .providerMark(family)
+                        displayName: "Grok Build", icon: .providerMark(family)
                     ),
-                    identityKey: identityKey, usage: saved.usage
+                    identityKey: identityKey, usage: saved.usage, refreshedAt: saved.refreshedAt
                 )
             }
     }

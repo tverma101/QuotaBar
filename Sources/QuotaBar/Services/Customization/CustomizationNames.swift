@@ -75,6 +75,21 @@ struct CustomizationNames {
         ))
     }
 
+    /// Saved history by ID, or by name. Accounts that share a name, such as "Grok Build", are one answer.
+    static func retainedHistoryIDs(_ text: String, in histories: [RetainedProviderHistory]) throws -> [String] {
+        if histories.contains(where: { $0.id == text }) { return [text] }
+        let wanted = key(text)
+        guard !wanted.isEmpty else { throw Failure("Provide a provider name or ID.") }
+        for names in [{ key($0.id) }, { key($0.provider.displayName) },
+                      { key(ProviderAccountID.family(of: $0.id)) }] as [(RetainedProviderHistory) -> String] {
+            let matches = histories.filter { names($0) == wanted }.map(\.id)
+            if !matches.isEmpty { return matches }
+        }
+        throw Failure("No saved history for \"\(text)\". " + hint(
+            for: text, among: histories.flatMap { [$0.id, $0.provider.displayName] }, list: "quotabar customize history"
+        ))
+    }
+
     // MARK: - Text matching
 
     nonisolated static func key(_ text: String) -> String {

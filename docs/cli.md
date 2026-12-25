@@ -102,6 +102,7 @@ Settings. The global shortcut, iCloud Sync, and Codex auto reset can only be cha
 quotabar customize history
 quotabar customize history codex exclude
 quotabar customize history codex include
+quotabar customize history "grok build" exclude
 quotabar customize menu-bar all hide
 quotabar customize menu-bar all show
 quotabar customize menu-bar codex-family hide
@@ -109,9 +110,9 @@ quotabar customize menu-bar codex-family show
 ```
 
 `customize history` lists saved usage for providers and accounts whose sources are unavailable,
-including Grok Build accounts you have switched away from.
-It shows the provider ID, day count, token count, and whether the usage counts toward totals.
-Use that ID with `include` or `exclude` while QuotaBar is running. Excluding it preserves the saved data.
+including the Grok Build accounts you have switched away from. Their usage is part of the one Grok Build card.
+It shows the name, ID, first and last day, day count, token count, and whether the usage counts toward totals.
+Use the name or ID with `include` or `exclude` while QuotaBar is running. Excluding it preserves the saved data.
 Use the bundled helper at `/Applications/QuotaBar.app/Contents/Helpers/quotabar` if `quotabar` is outside your PATH.
 
 ## History scan mode and queue

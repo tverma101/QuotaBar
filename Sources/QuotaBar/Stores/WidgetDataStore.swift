@@ -174,11 +174,9 @@ final class WidgetDataStore {
     var retainedHistory: [RetainedProviderHistory] { retiredSourceHistory + otherGrokBuildHistory }
     private(set) var excludedRetainedHistoryIDs: Set<String>
 
+    /// Counted usage that has no card of its own. Earlier Grok Build accounts are part of the Grok Build card.
     var includedRetainedHistory: [RetainedProviderHistory] {
-        // Saved Grok Build accounts follow the provider's own switch, like the card they came from.
-        let countsGrokBuild = isProviderEnabled(GrokBuildAccountHistory.providerID) || showsDisabledProviderUsage()
-        return (retiredSourceHistory + (countsGrokBuild ? otherGrokBuildHistory : []))
-            .filter { !excludedRetainedHistoryIDs.contains($0.id) }
+        retiredSourceHistory.filter { !excludedRetainedHistoryIDs.contains($0.id) }
     }
 
     func setRetainedHistoryIncluded(_ included: Bool, for providerID: String) {
@@ -191,7 +189,32 @@ final class WidgetDataStore {
         }
         defaults.set(excludedRetainedHistoryIDs.sorted(), forKey: Self.excludedRetainedHistoryKey)
         historyPresentationRevision &+= 1
-        rebuildDerivedViewState(now: now())
+        rebuildRenderedSnapshots()
+    }
+
+    /// Grok Build is one card whichever account is signed in: limits come from the current account,
+    /// and usage covers every account. The stored snapshots stay separate per account.
+    private func addingOtherGrokBuildUsage(to values: [String: ProviderSnapshot]) -> [String: ProviderSnapshot] {
+        let id = GrokBuildAccountHistory.providerID
+        let others = otherGrokBuildHistory.filter { !excludedRetainedHistoryIDs.contains($0.id) }
+        guard let latest = others.map(\.refreshedAt).max(), let provider = registry.provider(id: id) else { return values }
+        let card = values[id] ?? ProviderSnapshot(
+            providerID: id, displayName: provider.displayName, lines: [], refreshedAt: latest
+        )
+        let renderDate = now()
+        let usage = UsageHistoryAggregator.combinedCardHistory(
+            [card.usageHistory].compactMap { $0 } + others.map(\.usage), now: renderDate
+        )
+        var result = values
+        if let descriptor = registry.historyDescriptorsByProvider[id] {
+            result[id] = UsageHistorySnapshotRenderer.render(
+                local: card, history: usage, descriptor: descriptor, now: renderDate, combined: false
+            )
+        } else {
+            result[id] = card
+            result[id]?.usageHistory = usage
+        }
+        return result
     }
 
     /// Switching accounts replaces the Grok Build card, but the earlier account's tokens still count.
@@ -590,8 +613,10 @@ final class WidgetDataStore {
         }
         loaded = applyingBuildQuotaPolicy(to: loaded)
         self.localSnapshots = loaded
-        self.snapshots = Self.removingExpiredZCodePromotions(from: loaded, through: retentionDate)
         updateOtherGrokBuildHistory()
+        self.snapshots = Self.removingExpiredZCodePromotions(
+            from: addingOtherGrokBuildUsage(to: loaded), through: retentionDate
+        )
         if vmBoxHistory != nil {
             _ = refreshVMBoxIfChanged(now: now())
             rebuildRenderedSnapshots()
@@ -2421,7 +2446,7 @@ final class WidgetDataStore {
     private func rebuildRenderedSnapshots() {
         let renderDate = now()
         updateOtherGrokBuildHistory()
-        let policySnapshots = applyingBuildQuotaPolicy(to: localSnapshots)
+        let policySnapshots = addingOtherGrokBuildUsage(to: applyingBuildQuotaPolicy(to: localSnapshots))
         let vmBox = lastVMBoxHistory
         let peerDocuments = UsageHistoryDocument.newestByDevice(peerHistoryDocuments + vmBox.documents)
         guard !peerDocuments.isEmpty else {
