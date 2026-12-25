@@ -326,8 +326,8 @@ final class WidgetDataStore {
     /// so per-call use multiplies an IOKit syscall by provider × render. Falls back to the live
     /// computation when no rebuild has run yet.
     @ObservationIgnored private var renderedStalenessThreshold: TimeInterval?
-    /// The local day the rendered snapshots were built under. Lets the periodic VM Box check
-    /// rebuild on day rollover even when the drop itself did not change.
+    /// The local day the rendered snapshots were built under. Lets the periodic presentation check
+    /// rebuild on day rollover even when the cached accounting itself did not change.
     @ObservationIgnored private var renderedDayKey: String?
 
     /// Global inputs the widget map was last resolved from. A provider-scoped refresh patches
@@ -473,9 +473,7 @@ final class WidgetDataStore {
     /// Wired by `ICloudUsageSyncStore`; debounced there so a concurrent provider batch produces one file.
     @ObservationIgnored var onLocalHistoryChanged: (@MainActor () -> Void)?
     @ObservationIgnored private var peerHistoryDocuments: [UsageHistoryDocument] = []
-    @ObservationIgnored private var vmBoxHistory: VMBoxUsageHistory?
-    @ObservationIgnored private var vmBoxHistoryTask: Task<Void, Never>?
-    @ObservationIgnored private var lastVMBoxHistory = VMBoxUsageHistory.Result()
+    @ObservationIgnored private var periodicRenderTask: Task<Void, Never>?
     /// The merged daily fold is reused across quota-only refreshes. Its value arrays are shared with
     /// rendered snapshots through copy-on-write, while history, peer, enablement, and day changes
     /// explicitly invalidate it.
@@ -562,7 +560,6 @@ final class WidgetDataStore {
         postNotification: (@MainActor (String, String, String, String) async -> Bool)? = nil,
         providerIdentityKeys: [String: String] = [:],
         savedAccountRecords: [ProviderAccountRecord] = [],
-        vmBoxHistoryDirectory: URL? = nil,
         foldBatch: EngineFoldBatchClient? = nil
     ) {
         precondition(slowProviderRefreshThreshold >= 0)
@@ -592,7 +589,6 @@ final class WidgetDataStore {
             }
         self.providerIdentityKeys = providerIdentityKeys
         self.excludedRetainedHistoryIDs = Set(defaults.stringArray(forKey: Self.excludedRetainedHistoryKey) ?? [])
-        self.vmBoxHistory = vmBoxHistoryDirectory.map(VMBoxUsageHistory.init(directory:))
         self.foldBatch = foldBatch ?? .shared
         self.meterStyle = defaults.enumValue(forKey: Self.meterStyleKey, default: .remaining)
         self.resetDisplayMode = defaults.enumValue(forKey: Self.resetDisplayModeKey, default: .relative)
@@ -634,21 +630,24 @@ final class WidgetDataStore {
         self.snapshots = Self.removingExpiredZCodePromotions(
             from: addingOtherGrokBuildUsage(to: loaded), through: retentionDate
         )
-        if vmBoxHistory != nil {
-            _ = refreshVMBoxIfChanged(now: now())
-            rebuildRenderedSnapshots()
-            vmBoxHistoryTask = Task { [weak self] in
-                while !Task.isCancelled {
-                    do { try await Task.sleep(for: .seconds(30)) } catch { return }
-                    guard let self else { return }
-                    self.vmBoxPeriodicCheck()
-                }
+    }
+
+    /// The app owns this presentation timer; the one-shot CLI and tests do not need an idle task.
+    /// Its initial render publishes the derived maps, then only time-sensitive changes rebuild.
+    func startPeriodicRenderRefresh() {
+        guard periodicRenderTask == nil else { return }
+        rebuildRenderedSnapshots()
+        periodicRenderTask = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(30)) } catch { return }
+                guard let self else { return }
+                self.refreshTimeSensitiveRendering()
             }
         }
     }
 
     deinit {
-        vmBoxHistoryTask?.cancel()
+        periodicRenderTask?.cancel()
     }
 
     /// The first launch with accounting admission control can infer a recent pass from local
@@ -2288,7 +2287,6 @@ final class WidgetDataStore {
     /// available to direct API reads, but disabled providers stop receiving peer contributions.
     func providerEnablementDidChange(changedProviderIDs: Set<String> = []) {
         invalidateMergedHistoryCache()
-        _ = refreshVMBoxIfChanged(now: now())
         rebuildRenderedSnapshots()
         let disabledProviderIDs = changedProviderIDs.filter { !isProviderEnabled($0) }
         let enabledProviderIDs = changedProviderIDs.filter { isProviderEnabled($0) }
@@ -2345,7 +2343,6 @@ final class WidgetDataStore {
         peerHistoryDocuments = UsageHistoryDocument.newestByDevice(documents)
             .filter { $0.deviceID != ownDeviceID }
         invalidateMergedHistoryCache()
-        _ = refreshVMBoxIfChanged(now: now())
         rebuildRenderedSnapshots()
     }
 
@@ -2353,7 +2350,6 @@ final class WidgetDataStore {
         guard !peerHistoryDocuments.isEmpty else { return }
         peerHistoryDocuments = []
         invalidateMergedHistoryCache()
-        _ = refreshVMBoxIfChanged(now: now())
         rebuildRenderedSnapshots()
     }
 
@@ -2401,54 +2397,16 @@ final class WidgetDataStore {
         )
     }
 
-    /// Recomputes `snapshots` from `localSnapshots` and the peer set, **assigning only when the result
-    /// actually differs**.
-    ///
-    /// Assigning unconditionally is what made the dashboard feel like it was thrashing. The cache-hit path
-    /// already compared before rebuilding, but the *success* path did not — so every successful provider
-    /// refresh replaced the whole array even when the provider returned byte-identical data. In SwiftUI that
-    /// invalidates the views holding it, which is why tapping a token-usage row opened its detail popover
-    /// and the popover immediately closed itself: opening the panel fires a forced refresh, the refresh
-    /// reassigned `snapshots`, and the popover the user had just opened was torn down and rebuilt. It
-    /// looked like constant refreshing, and it re-triggered on every retry.
-    ///
-    /// The guard makes the whole family idempotent — one place, so every caller benefits and none can
-    /// forget it. `ProviderSnapshot` is `Equatable`, so the comparison is cheap relative to the work this
-    /// function has just done.
-    /// Reloads the VM Box accounting drop and retains the result the renderer uses. Returns whether
-    /// it changed, so the periodic check can skip the merge/render pass while the drop is untouched —
-    /// `rebuildRenderedSnapshots` itself no longer pays the directory scan on every provider publish.
-    @discardableResult
-    private func refreshVMBoxIfChanged(now: Date) -> Bool {
-        guard let vmBoxHistory else { return false }
-        var providerIDs = Set(registry.providers.map(\.id))
-        if defaults.object(forKey: VMBoxUsageHistory.includeOpenCodePreference) as? Bool == false {
-            providerIDs.remove("opencode")
-        }
-        let vmBox = vmBoxHistory.load(
-            identityKeys: providerIdentityKeys,
-            providerIDs: providerIDs,
-            now: now
-        )
-        guard vmBox != lastVMBoxHistory else { return false }
-        lastVMBoxHistory = vmBox
-        invalidateMergedHistoryCache()
-        return true
-    }
-
-    /// The periodic VM Box check. Rebuilds only when something the render depends on moved: the
-    /// drop's contents, the local day (spend/history windows re-window), or a lapsed ZCode promo row.
-    /// The common case — an untouched drop mid-day — costs one directory scan instead of a full
-    /// merge + render + dictionary compare.
-    private func vmBoxPeriodicCheck() {
+    /// Rebuild only when a local-day window changes or a visible promotion expires.
+    /// The normal idle check needs no directory scan and no provider refresh.
+    func refreshTimeSensitiveRendering() {
         let checkDate = now()
-        let vmBoxChanged = refreshVMBoxIfChanged(now: checkDate)
         let dayRolled = renderedDayKey != nil
             && renderedDayKey != DailyUsageAccumulator.dayKey(from: checkDate)
         let promoExpired = snapshots != Self.removingExpiredZCodePromotions(
             from: snapshots, through: checkDate
         )
-        if vmBoxChanged || dayRolled || promoExpired {
+        if dayRolled || promoExpired {
             rebuildRenderedSnapshots()
         }
     }
@@ -2473,15 +2431,28 @@ final class WidgetDataStore {
         return visible
     }
 
+    /// Recomputes `snapshots` from `localSnapshots` and the peer set, **assigning only when the result
+    /// actually differs**.
+    ///
+    /// Assigning unconditionally is what made the dashboard feel like it was thrashing. The cache-hit path
+    /// already compared before rebuilding, but the *success* path did not — so every successful provider
+    /// refresh replaced the whole array even when the provider returned byte-identical data. In SwiftUI that
+    /// invalidates the views holding it, which is why tapping a token-usage row opened its detail popover
+    /// and the popover immediately closed itself: opening the panel fires a forced refresh, the refresh
+    /// reassigned `snapshots`, and the popover the user had just opened was torn down and rebuilt. It
+    /// looked like constant refreshing, and it re-triggered on every retry.
+    ///
+    /// The guard makes the whole family idempotent — one place, so every caller benefits and none can
+    /// forget it. `ProviderSnapshot` is `Equatable`, so the comparison is cheap relative to the work this
+    /// function has just done.
     private func rebuildRenderedSnapshots(changedProviderID: String? = nil) {
         let renderDate = now()
         updateOtherGrokBuildHistory()
         let policySnapshots = addingOtherGrokBuildUsage(to: applyingBuildQuotaPolicy(to: localSnapshots))
-        let vmBox = lastVMBoxHistory
-        let peerDocuments = UsageHistoryDocument.newestByDevice(peerHistoryDocuments + vmBox.documents)
+        let peerDocuments = peerHistoryDocuments
         guard !peerDocuments.isEmpty else {
             let rendered = Self.removingExpiredZCodePromotions(
-                from: applyingVMBoxWarnings(vmBox.warnings, to: applyingVMBoxZCodeTotal(vmBox.documents, to: policySnapshots)),
+                from: policySnapshots,
                 through: renderDate
             )
             publishRenderedSnapshots(rendered, renderDate: renderDate, changedProviderID: changedProviderID)
@@ -2528,8 +2499,6 @@ final class WidgetDataStore {
                 now: renderDate
             )
         }
-        rendered = applyingVMBoxZCodeTotal(vmBox.documents, to: rendered)
-        rendered = applyingVMBoxWarnings(vmBox.warnings, to: rendered)
         rendered = Self.removingExpiredZCodePromotions(from: rendered, through: renderDate)
         publishRenderedSnapshots(rendered, renderDate: renderDate, changedProviderID: changedProviderID)
     }
@@ -2679,41 +2648,6 @@ final class WidgetDataStore {
         return result
     }
 
-
-    private func applyingVMBoxWarnings(_ warnings: [String: String], to values: [String: ProviderSnapshot]) -> [String: ProviderSnapshot] {
-        var result = values
-        for (id, warning) in warnings where isProviderEnabled(id) {
-            guard var snapshot = result[id] else { continue }
-            snapshot.historyWarning = [snapshot.historyWarning, warning].compactMap { $0 }.joined(separator: " · ")
-            result[id] = snapshot
-        }
-        return result
-    }
-
-    /// Older installations expose ZCode's cumulative Tokens tile rather than daily history.
-    /// Preserve that existing metric and its layout settings; newer daily-history catalogs use
-    /// the normal merger above. Neither path changes Z.ai Coding Plan quota meters.
-    private func applyingVMBoxZCodeTotal(_ documents: [UsageHistoryDocument], to values: [String: ProviderSnapshot]) -> [String: ProviderSnapshot] {
-        guard registry.historyDescriptorsByProvider["zai"] == nil,
-              registry.descriptors.contains(where: { $0.id == "zai.zcodeTokens" }),
-              isProviderEnabled("zai")
-        else { return values }
-        let remote = documents.compactMap { $0.providers["zai"] }.flatMap(\.series.daily)
-            .reduce(0.0) { $0 + Double($1.totalTokens) }
-        guard remote > 0, remote.isFinite else { return values }
-        var result = values
-        var snapshot = result["zai"] ?? ProviderSnapshot(providerID: "zai", displayName: "Z.ai", lines: [], refreshedAt: .distantPast)
-        var local = 0.0
-        for line in snapshot.lines {
-            if case let .values(label, numbers, _, _, _, _) = line, label == "ZCode Tokens" {
-                local += numbers.filter { $0.kind == .count }.reduce(0) { $0 + $1.number }
-            }
-        }
-        snapshot.lines.removeAll { $0.label == "ZCode Tokens" }
-        snapshot.lines.append(.values(label: "ZCode Tokens", values: [MetricValue(number: local + remote, kind: .count, label: "tokens")]))
-        result["zai"] = snapshot
-        return result
-    }
 
     private func invalidateMergedHistoryCache() {
         mergedHistoryCache = nil
