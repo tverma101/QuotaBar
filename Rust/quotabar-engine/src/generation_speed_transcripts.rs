@@ -456,8 +456,10 @@ impl Claude {
                 previous
             }
             "user" => {
+                // A tool can finish while the reply that called it is still being written, so its
+                // result does not end the reply. The next request or the end of the file does.
                 self.pending_start = None;
-                self.finish()
+                None
             }
             "system" if event.subtype == Some("api_error") => {
                 self.pending_start = None;

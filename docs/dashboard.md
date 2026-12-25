@@ -68,7 +68,7 @@ could not be read.
 
 | Source | Recorded interval | Model label |
 | --- | --- | --- |
-| Claude | API request marker through the last response block, including time to first token | The response’s model |
+| Claude | API request marker through the last response block, including time to first token and any tools that finish while it is still writing | The response’s model |
 | Codex | Reasoning and message timestamps paired with the same response’s token record | The usage record or the matching turn’s requested model, labeled separately |
 | Antigravity | Planner-response creation through end of generation | The response model linked to that planner step |
 | Freebuff | Start through finish of each auto-run manager call, including reading its prompt | The call’s model, named from the saved Freebuff model list |
