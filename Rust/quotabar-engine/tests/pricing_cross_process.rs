@@ -122,6 +122,11 @@ fn pricing_lock_child() {
         thread::sleep(Duration::from_millis(5));
     }
 
+    // Isolate the test process from any real app proxy configuration.
+    quotabar_engine::paths::configure(quotabar_engine::paths::Paths {
+        home: cache_dir.join("fixture-home"),
+        app_data: cache_dir.join("fixture-app-data"),
+    });
     let base = format!("http://127.0.0.1:{port}");
     let store = PricingStore::new(StoreConfig {
         http: http::shared(),
@@ -169,6 +174,15 @@ fn pricing_lock_serializes_two_os_processes_and_writes_shared_state() {
             .arg("pricing_lock_child")
             .arg("--exact")
             .arg("--nocapture")
+            // No ambient HTTP or system proxy may redirect the loopback fixture.
+            .env("NO_PROXY", "*")
+            .env("no_proxy", "*")
+            .env_remove("HTTP_PROXY")
+            .env_remove("http_proxy")
+            .env_remove("HTTPS_PROXY")
+            .env_remove("https_proxy")
+            .env_remove("ALL_PROXY")
+            .env_remove("all_proxy")
             .env("QB_PRICING_CHILD", role)
             .env("QB_CACHE_DIR", cache.path())
             .env("QB_PORT", port.to_string())
@@ -230,7 +244,11 @@ fn pricing_lock_serializes_two_os_processes_and_writes_shared_state() {
     let state: Value =
         serde_json::from_slice(&std::fs::read(cache.path().join("state.json")).unwrap()).unwrap();
     let entries = state.as_array().unwrap();
-    assert_eq!(entries.len(), 8, "state.json must keep all four source states");
+    assert_eq!(
+        entries.len(),
+        8,
+        "state.json must keep all four source states"
+    );
     for source in SOURCES {
         assert!(
             entries
