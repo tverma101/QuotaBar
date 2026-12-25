@@ -144,7 +144,7 @@ describe("antigravity-cli plugin", () => {
     ])
   })
 
-  it("retries retrieveUserQuotaSummary after 401 using refresh_token", async () => {
+  it("does not refresh or write Keychain after quota summary 401", async () => {
     const ctx = makeCtx()
     setKeychain(
       ctx,
@@ -172,15 +172,10 @@ describe("antigravity-cli plugin", () => {
     })
 
     const plugin = await loadPlugin()
-    const result = plugin.probe(ctx)
-
-    expect(result.lines.find((line) => line.label === "Session").used).toBe(12)
-    expect(summaryCalls).toBe(2)
-    expect(ctx.host.keychain.writeGenericPasswordForAccount).toHaveBeenCalledWith(
-      "gemini",
-      "antigravity",
-      expect.stringContaining("fresh-token")
-    )
+    expect(() => plugin.probe(ctx)).toThrow(SESSION_EXPIRED_MESSAGE)
+    expect(ctx.host.http.request.mock.calls.some(([opts]) => opts.url === GOOGLE_OAUTH_URL)).toBe(false)
+    expect(ctx.host.keychain.writeGenericPasswordForAccount).not.toHaveBeenCalled()
+    expect(summaryCalls).toBe(1)
   })
 
   it("loads an OAuth-style JSON keychain token", async () => {
@@ -357,7 +352,7 @@ describe("antigravity-cli plugin", () => {
     expect(() => plugin.probe(ctx)).toThrow(SESSION_EXPIRED_MESSAGE)
   })
 
-  it("refreshes an expired access token before quota requests", async () => {
+  it("does not send expired access token or refresh credential", async () => {
     const ctx = makeCtx()
     const expiredAt = new Date(Date.now() - 60_000).toISOString()
     setKeychain(
@@ -387,16 +382,13 @@ describe("antigravity-cli plugin", () => {
     })
 
     const plugin = await loadPlugin()
-    const result = plugin.probe(ctx)
-    expect(result.plan).toBe("Pro")
-    expect(ctx.host.keychain.writeGenericPasswordForAccount).toHaveBeenCalledWith(
-      "gemini",
-      "antigravity",
-      expect.stringContaining("fresh-token")
-    )
+    expect(() => plugin.probe(ctx)).toThrow(SESSION_EXPIRED_MESSAGE)
+    expect(ctx.host.http.request.mock.calls.some(([opts]) => opts.url === GOOGLE_OAUTH_URL)).toBe(false)
+    expect(ctx.host.keychain.writeGenericPasswordForAccount).not.toHaveBeenCalled()
+    expect(ctx.host.http.request).not.toHaveBeenCalled()
   })
 
-  it("retries Cloud Code after 401 using refresh_token", async () => {
+  it("does not refresh or write Keychain after Cloud Code 401", async () => {
     const ctx = makeCtx()
     setKeychain(
       ctx,
@@ -428,9 +420,10 @@ describe("antigravity-cli plugin", () => {
     })
 
     const plugin = await loadPlugin()
-    const result = plugin.probe(ctx)
-    expect(result.plan).toBe("Retry OK")
-    expect(loadCalls).toBe(2)
+    expect(() => plugin.probe(ctx)).toThrow(SESSION_EXPIRED_MESSAGE)
+    expect(ctx.host.http.request.mock.calls.some(([opts]) => opts.url === GOOGLE_OAUTH_URL)).toBe(false)
+    expect(ctx.host.keychain.writeGenericPasswordForAccount).not.toHaveBeenCalled()
+    expect(loadCalls).toBe(1)
   })
 
   it("throws a clear request failure on transport errors", async () => {

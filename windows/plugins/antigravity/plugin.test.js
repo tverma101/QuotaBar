@@ -864,7 +864,7 @@ describe("antigravity plugin", () => {
     ])
   })
 
-  it("refreshes an expired agy keychain access token after an auth failure", async () => {
+  it("does not exchange an agy keychain refresh token after auth failure", async () => {
     const ctx = makeCtx()
     setupSqliteMock(ctx, null)
     ctx.host.ls.discover.mockReturnValue(null)
@@ -893,11 +893,10 @@ describe("antigravity plugin", () => {
     })
 
     const plugin = await loadPlugin()
-    const result = plugin.probe(ctx)
-
-    expect(refreshCalls).toBe(1)
-    expect(summaryAuths).toEqual(["Bearer agy-expired", "Bearer agy-refreshed"])
-    expect(result.lines).toHaveLength(4)
+    expect(() => plugin.probe(ctx)).toThrow(LOGIN_MESSAGE)
+    expect(ctx.host.http.request.mock.calls.some(([opts]) => String(opts.url).includes("oauth2.googleapis.com"))).toBe(false)
+    expect(refreshCalls).toBe(0)
+    expect(summaryAuths).toEqual(["Bearer agy-expired"])
   })
 
   it("tries agy Cloud Code even when the keychain token matches a SQLite token", async () => {
@@ -1174,7 +1173,7 @@ describe("antigravity plugin", () => {
     expect(capturedAuth).toBe("Bearer ya29.access-only")
   })
 
-  it("sends correct form-urlencoded POST to Google OAuth", async () => {
+  it("never sends a Google OAuth exchange body", async () => {
     const ctx = makeCtx()
     const futureExpiry = Math.floor(Date.now() / 1000) + 3600
     const protoB64 = makeOAuthSentinelB64(ctx, { accessToken: "ya29.expired", refreshToken: "1//my-refresh", expirySeconds: futureExpiry })
@@ -1200,13 +1199,10 @@ describe("antigravity plugin", () => {
     })
 
     const plugin = await loadPlugin()
-    plugin.probe(ctx)
-
-    expect(oauthHeaders["Content-Type"]).toBe("application/x-www-form-urlencoded")
-    expect(oauthBody).toContain("client_id=")
-    expect(oauthBody).toContain("client_secret=")
-    expect(oauthBody).toContain("refresh_token=" + encodeURIComponent("1//my-refresh"))
-    expect(oauthBody).toContain("grant_type=refresh_token")
+    expect(() => plugin.probe(ctx)).toThrow(LOGIN_MESSAGE)
+    expect(ctx.host.http.request.mock.calls.some(([opts]) => String(opts.url).includes("oauth2.googleapis.com"))).toBe(false)
+    expect(oauthHeaders).toBeNull()
+    expect(oauthBody).toBeNull()
   })
 
   it("throws when all tokens fail and refresh returns invalid_grant", async () => {
@@ -1261,7 +1257,7 @@ describe("antigravity plugin", () => {
     expect(result.lines.length).toBeGreaterThan(0)
   })
 
-  it("tries both tokens before refreshing", async () => {
+  it("tries both candidate tokens without refreshing", async () => {
     const ctx = makeCtx()
     const futureExpiry = Math.floor(Date.now() / 1000) + 3600
     const protoB64 = makeOAuthSentinelB64(ctx, { accessToken: "ya29.both-fail", refreshToken: "1//refresh", expirySeconds: futureExpiry })
@@ -1289,16 +1285,14 @@ describe("antigravity plugin", () => {
     })
 
     const plugin = await loadPlugin()
-    const result = plugin.probe(ctx)
-
-    expect(refreshCalled).toBe(true)
-    expect(capturedTokens.filter((t) => t === "Bearer ya29.both-fail").length).toBeGreaterThan(0)
-    expect(capturedTokens.filter((t) => t === "Bearer ya29.cached-also-bad").length).toBeGreaterThan(0)
-    expect(capturedTokens[capturedTokens.length - 1]).toBe("Bearer ya29.refreshed")
-    expect(result.lines.length).toBeGreaterThan(0)
+    expect(() => plugin.probe(ctx)).toThrow(LOGIN_MESSAGE)
+    expect(ctx.host.http.request.mock.calls.some(([opts]) => String(opts.url).includes("oauth2.googleapis.com"))).toBe(false)
+    expect(refreshCalled).toBe(false)
+    expect(capturedTokens).toContain("Bearer ya29.both-fail")
+    expect(capturedTokens).toContain("Bearer ya29.cached-also-bad")
   })
 
-  it("deduplicates DB access token and identical cached token", async () => {
+  it("deduplicates DB access token and identical cached token without refreshing", async () => {
     const ctx = makeCtx()
     const futureExpiry = Math.floor(Date.now() / 1000) + 3600
     const protoB64 = makeOAuthSentinelB64(ctx, { accessToken: "ya29.same-token", refreshToken: "1//refresh", expirySeconds: futureExpiry })
@@ -1324,14 +1318,12 @@ describe("antigravity plugin", () => {
     })
 
     const plugin = await loadPlugin()
-    const result = plugin.probe(ctx)
-
-    const sameTokenCalls = capturedTokens.filter((t) => t === "Bearer ya29.same-token")
-    expect(sameTokenCalls.length).toBe(1)
-    expect(result.lines.length).toBeGreaterThan(0)
+    expect(() => plugin.probe(ctx)).toThrow(LOGIN_MESSAGE)
+    expect(ctx.host.http.request.mock.calls.some(([opts]) => String(opts.url).includes("oauth2.googleapis.com"))).toBe(false)
+    expect(capturedTokens.filter((t) => t === "Bearer ya29.same-token")).toHaveLength(1)
   })
 
-  it("caches refreshed token to pluginDataDir", async () => {
+  it("never writes a new token cache after rejected refresh", async () => {
     const ctx = makeCtx()
     const futureExpiry = Math.floor(Date.now() / 1000) + 3600
     const protoB64 = makeOAuthSentinelB64(ctx, { accessToken: "ya29.will-fail", refreshToken: "1//refresh", expirySeconds: futureExpiry })
@@ -1353,14 +1345,10 @@ describe("antigravity plugin", () => {
     })
 
     const plugin = await loadPlugin()
-    plugin.probe(ctx)
-
+    expect(() => plugin.probe(ctx)).toThrow(LOGIN_MESSAGE)
+    expect(ctx.host.http.request.mock.calls.some(([opts]) => String(opts.url).includes("oauth2.googleapis.com"))).toBe(false)
     const cachePath = ctx.app.pluginDataDir + "/auth.json"
-    expect(ctx.host.fs.writeText).toHaveBeenCalledWith(cachePath, expect.any(String))
-    const cached = JSON.parse(ctx.host.fs.writeText.mock.calls.find((c) => c[0] === cachePath)[1])
-    expect(cached.accessToken).toBe("ya29.refreshed")
-    expect(cached.expiresAtMs).toBeGreaterThan(Date.now())
-    expect(cached.credentialFingerprint).toBe(cacheFingerprint(ctx, "1//refresh"))
+    expect(ctx.host.fs.writeText).not.toHaveBeenCalledWith(cachePath, expect.any(String))
   })
 
   it("uses cached token bound to local refresh credential when DB access token missing", async () => {
@@ -1435,7 +1423,7 @@ describe("antigravity plugin", () => {
     expect(ctx.host.http.request).not.toHaveBeenCalled()
   })
 
-  it("skips expired DB access token and falls through to refresh", async () => {
+  it("skips expired DB access token without exchanging refresh token", async () => {
     const ctx = makeCtx()
     const pastExpiry = Math.floor(Date.now() / 1000) - 3600
     setupSqliteMock(ctx, makeOAuthSentinelB64(ctx, { accessToken: "ya29.expired-proto-token", refreshToken: "1//refresh", expirySeconds: pastExpiry }))
@@ -1455,11 +1443,10 @@ describe("antigravity plugin", () => {
     })
 
     const plugin = await loadPlugin()
-    plugin.probe(ctx)
-
-    // Expired DB token must NOT be sent. The refreshed token is used instead.
-    expect(capturedAuths).not.toContain("Bearer ya29.expired-proto-token")
-    expect(capturedAuths[0]).toBe("Bearer ya29.refreshed")
+    expect(() => plugin.probe(ctx)).toThrow(LOGIN_MESSAGE)
+    expect(ctx.host.http.request.mock.calls.some(([opts]) => String(opts.url).includes("oauth2.googleapis.com"))).toBe(false)
+    expect(ctx.host.http.request).not.toHaveBeenCalled()
+    expect(capturedAuths).toEqual([])
   })
 
   it("throws when cache file is corrupt and no DB tokens", async () => {
@@ -1702,7 +1689,7 @@ describe("antigravity plugin", () => {
     expect(() => plugin.probe(ctx)).toThrow(LOGIN_MESSAGE)
   })
 
-  it("handles refresh response missing access_token", async () => {
+  it("does not request an OAuth response for invalid access token", async () => {
     const ctx = makeCtx()
     const futureExpiry = Math.floor(Date.now() / 1000) + 3600
     setupSqliteMock(ctx, makeOAuthSentinelB64(ctx, { accessToken: "ya29.will-fail", refreshToken: "1//refresh", expirySeconds: futureExpiry }))
@@ -1723,7 +1710,7 @@ describe("antigravity plugin", () => {
 
     const plugin = await loadPlugin()
     expect(() => plugin.probe(ctx)).toThrow(LOGIN_MESSAGE)
-    expect(oauthCalls).toBe(1)
+    expect(oauthCalls).toBe(0)
   })
 
   it("continues to next Cloud Code base URL after non-2xx response", async () => {
@@ -1819,7 +1806,7 @@ describe("antigravity plugin", () => {
 
   // --- Regression tests for unified-schema bug fixes ---
 
-  it("refresh-token-only state (no access token, no cache) refreshes and succeeds", async () => {
+  it("refresh-token-only state never performs a credential exchange", async () => {
     const ctx = makeCtx()
     setupSqliteMock(ctx, makeOAuthSentinelB64(ctx, { accessToken: null, refreshToken: "1//only-refresh", expirySeconds: null }))
     ctx.host.ls.discover.mockReturnValue(null)
@@ -1843,14 +1830,14 @@ describe("antigravity plugin", () => {
     })
 
     const plugin = await loadPlugin()
-    const result = plugin.probe(ctx)
-
-    expect(refreshCalls).toBe(1)
-    expect(capturedAuths[capturedAuths.length - 1]).toBe("Bearer ya29.from-refresh")
-    expect(result.lines.length).toBeGreaterThan(0)
+    expect(() => plugin.probe(ctx)).toThrow(LOGIN_MESSAGE)
+    expect(ctx.host.http.request.mock.calls.some(([opts]) => String(opts.url).includes("oauth2.googleapis.com"))).toBe(false)
+    expect(refreshCalls).toBe(0)
+    expect(capturedAuths).toEqual([])
+    expect(ctx.host.http.request).not.toHaveBeenCalled()
   })
 
-  it("expired access token + valid refresh token: refresh is called exactly once with the refreshed token", async () => {
+  it("expired access token with refresh token is never sent or exchanged", async () => {
     const ctx = makeCtx()
     const pastExpiry = Math.floor(Date.now() / 1000) - 60
     setupSqliteMock(ctx, makeOAuthSentinelB64(ctx, { accessToken: "ya29.expired", refreshToken: "1//refresh", expirySeconds: pastExpiry }))
@@ -1875,11 +1862,11 @@ describe("antigravity plugin", () => {
     })
 
     const plugin = await loadPlugin()
-    plugin.probe(ctx)
-
-    expect(refreshCalls).toBe(1)
-    // The expired token must never be sent, and Cloud Code is called exactly once with the refreshed token.
-    expect(ccCallTokens).toEqual(["Bearer ya29.new"])
+    expect(() => plugin.probe(ctx)).toThrow(LOGIN_MESSAGE)
+    expect(ctx.host.http.request.mock.calls.some(([opts]) => String(opts.url).includes("oauth2.googleapis.com"))).toBe(false)
+    expect(refreshCalls).toBe(0)
+    expect(ccCallTokens).toEqual([])
+    expect(ctx.host.http.request).not.toHaveBeenCalled()
   })
 
   it("DB access token equals cached token: Cloud Code is called exactly once", async () => {

@@ -9,10 +9,6 @@
   const SESSION_EXPIRED_MESSAGE =
     "Google sign-in expired. Run `agy` and complete Google sign-in again."
   const REQUEST_FAILED_MESSAGE = "Antigravity CLI quota request failed. Check your connection and try again."
-  const GOOGLE_OAUTH_URL = "https://oauth2.googleapis.com/token"
-  const GOOGLE_CLIENT_ID =
-    "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com"
-  const GOOGLE_CLIENT_SECRET = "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"
   const TOKEN_EXPIRY_SKEW_MS = 60 * 1000
 
   const CLOUD_CODE_BASES = [
@@ -184,80 +180,6 @@
     return expiryMs <= Date.now() + TOKEN_EXPIRY_SKEW_MS
   }
 
-  function writeKeychainAuth(ctx, serialized) {
-    if (
-      !ctx.host.keychain ||
-      typeof ctx.host.keychain.writeGenericPasswordForAccount !== "function"
-    ) {
-      return
-    }
-    try {
-      ctx.host.keychain.writeGenericPasswordForAccount(
-        KEYCHAIN_SERVICE,
-        KEYCHAIN_ACCOUNT,
-        serialized
-      )
-    } catch (e) {
-      ctx.host.log.warn("antigravity-cli keychain write failed: " + String(e))
-    }
-  }
-
-  function mergeRefreshedToken(parsed, accessToken, expiresInSeconds) {
-    var root = parsed && typeof parsed === "object" ? parsed : {}
-    var token =
-      root.token && typeof root.token === "object" ? Object.assign({}, root.token) : {}
-    token.access_token = accessToken
-    token.token_type = token.token_type || "Bearer"
-    token.expiry = new Date(
-      Date.now() + (typeof expiresInSeconds === "number" ? expiresInSeconds : 3600) * 1000
-    ).toISOString()
-    root.token = token
-    return root
-  }
-
-  function refreshAccessToken(ctx, refreshTokenValue, parsed) {
-    if (!refreshTokenValue) return null
-    ctx.host.log.info("antigravity-cli attempting Google OAuth token refresh")
-    var resp
-    try {
-      resp = ctx.host.http.request({
-        method: "POST",
-        url: GOOGLE_OAUTH_URL,
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        bodyText:
-          "client_id=" +
-          encodeURIComponent(GOOGLE_CLIENT_ID) +
-          "&client_secret=" +
-          encodeURIComponent(GOOGLE_CLIENT_SECRET) +
-          "&refresh_token=" +
-          encodeURIComponent(refreshTokenValue) +
-          "&grant_type=refresh_token",
-        timeoutMs: 15000,
-      })
-    } catch (e) {
-      ctx.host.log.warn("antigravity-cli OAuth refresh failed: " + String(e))
-      return null
-    }
-    if (!resp || resp.status < 200 || resp.status >= 300) {
-      ctx.host.log.warn(
-        "antigravity-cli OAuth refresh HTTP " + String(resp && resp.status)
-      )
-      return null
-    }
-    var body = ctx.util.tryParseJson(resp.bodyText)
-    if (!body || typeof body.access_token !== "string" || !body.access_token.trim()) {
-      ctx.host.log.warn("antigravity-cli OAuth refresh missing access_token")
-      return null
-    }
-    var accessToken = body.access_token.trim()
-    var expiresIn = typeof body.expires_in === "number" ? body.expires_in : 3600
-    if (parsed && typeof parsed === "object") {
-      var merged = mergeRefreshedToken(parsed, accessToken, expiresIn)
-      writeKeychainAuth(ctx, JSON.stringify(merged))
-    }
-    return accessToken
-  }
-
   function resolveAccessToken(ctx) {
     var injected = ctx.util.readProviderCredential && ctx.util.readProviderCredential()
     if (injected && injected.accessToken) {
@@ -266,8 +188,7 @@
         return injected.accessToken
       }
       if (injected.refreshToken) {
-        var refreshedFromAccount = refreshAccessToken(ctx, injected.refreshToken, null)
-        if (refreshedFromAccount) return refreshedFromAccount
+        ctx.host.log.warn("Antigravity OAuth refresh is unavailable in QuotaBar")
       }
       throw SESSION_EXPIRED_MESSAGE
     }
@@ -282,8 +203,7 @@
     if (accessToken && !isAccessTokenExpired(expiryMs)) return accessToken
 
     if (refreshToken) {
-      var refreshed = refreshAccessToken(ctx, refreshToken, parsed)
-      if (refreshed) return refreshed
+      ctx.host.log.warn("Antigravity OAuth refresh is unavailable in QuotaBar")
     }
 
     if (accessToken && isAccessTokenExpired(expiryMs)) {
@@ -397,15 +317,8 @@
     return function onAuthFailure() {
       if (authState.retried) return null
       authState.retried = true
-      var raw = readKeychainValue(ctx)
-      var payload = parseKeychainPayload(ctx, raw)
-      var refreshToken = readRefreshToken(payload.parsed)
-      if (!refreshToken) return null
-      var refreshed = refreshAccessToken(ctx, refreshToken, payload.parsed)
-      if (refreshed) {
-        authState.token = refreshed
-        return refreshed
-      }
+      // Do not reread the Keychain or exchange any refresh credential after a rejected request.
+      ctx.host.log.warn("Antigravity OAuth refresh is unavailable in QuotaBar")
       return null
     }
   }

@@ -28,13 +28,8 @@ pub const LOAD_CODE_ASSIST_PATH: &str = "/v1internal:loadCodeAssist";
 pub const RETRIEVE_QUOTA_PATH: &str = "/v1internal:retrieveUserQuota";
 #[cfg(feature = "google-private-access")]
 pub const QUOTA_SUMMARY_PATH: &str = "/v1internal:retrieveUserQuotaSummary";
-#[cfg(feature = "google-private-access")]
+#[cfg(all(test, feature = "google-private-access"))]
 pub const GOOGLE_OAUTH_URL: &str = "https://oauth2.googleapis.com/token";
-#[cfg(feature = "google-private-access")]
-pub const GOOGLE_CLIENT_ID: &str =
-    "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com";
-#[cfg(feature = "google-private-access")]
-pub const GOOGLE_CLIENT_SECRET: &str = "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";
 #[cfg(feature = "google-private-access")]
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -72,18 +67,6 @@ impl CloudCodeBatch {
             CloudCodeBatch::Unavailable => CloudCodeOutcome::Unavailable,
         }
     }
-}
-
-#[cfg(feature = "google-private-access")]
-#[derive(Clone, Debug, PartialEq)]
-pub enum TokenRefresh {
-    Refreshed {
-        access_token: String,
-        expires_in: f64,
-    },
-    ClientConfigurationInvalid,
-    AuthFailed,
-    Unavailable,
 }
 
 pub struct AntigravityClient {
@@ -246,73 +229,6 @@ impl AntigravityClient {
             CloudCodeBatch::NotFound
         } else {
             CloudCodeBatch::Unavailable
-        }
-    }
-
-    #[cfg(feature = "google-private-access")]
-    pub fn refresh_google_token(&self, refresh_token: &str, cancel: &CancelToken) -> TokenRefresh {
-        if cancel.is_cancelled() {
-            return TokenRefresh::Unavailable;
-        }
-        let form = [
-            format!("client_id={}", http::url_form_encode(GOOGLE_CLIENT_ID)),
-            format!(
-                "client_secret={}",
-                http::url_form_encode(GOOGLE_CLIENT_SECRET)
-            ),
-            format!("refresh_token={}", http::url_form_encode(refresh_token)),
-            "grant_type=refresh_token".to_string(),
-        ]
-        .join("&");
-        let request = Request::post_form(GOOGLE_OAUTH_URL, form).timeout(REQUEST_TIMEOUT);
-        let response = match self.http.send(&request, cancel) {
-            Ok(response) => response,
-            Err(_) => return TokenRefresh::Unavailable,
-        };
-        match response.status {
-            200..=299 => {
-                let Ok(root) = serde_json::from_slice::<serde_json::Value>(&response.body) else {
-                    return TokenRefresh::Unavailable;
-                };
-                let access = root
-                    .get("access_token")
-                    .and_then(|value| value.as_str())
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty());
-                let Some(access) = access else {
-                    return TokenRefresh::Unavailable;
-                };
-                TokenRefresh::Refreshed {
-                    access_token: access.to_string(),
-                    expires_in: root
-                        .get("expires_in")
-                        .and_then(|value| value.as_f64())
-                        .unwrap_or(3600.0),
-                }
-            }
-            408 | 429 => TokenRefresh::Unavailable,
-            400..=499 => {
-                let error = serde_json::from_slice::<serde_json::Value>(&response.body)
-                    .ok()
-                    .and_then(|root| {
-                        root.get("error")
-                            .and_then(|value| value.as_str())
-                            .map(str::to_string)
-                    });
-                match error.as_deref() {
-                    Some(
-                        "invalid_client"
-                        | "deleted_client"
-                        | "invalid_request"
-                        | "unauthorized_client"
-                        | "unsupported_grant_type"
-                        | "invalid_scope",
-                    ) => TokenRefresh::ClientConfigurationInvalid,
-                    Some("invalid_grant") => TokenRefresh::AuthFailed,
-                    _ => TokenRefresh::AuthFailed,
-                }
-            }
-            _ => TokenRefresh::Unavailable,
         }
     }
 }
