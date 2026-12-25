@@ -135,10 +135,15 @@ public struct HistoryScanQueue: Sendable {
 
     /// The menu-bar scheduler is the sole queue consumer. Restarted or replaced schedulers
     /// clear interrupted claims but keep the retry deadline set before launching a worker.
-    func recoverInterrupted() throws {
-        guard FileManager.default.fileExists(atPath: directory.path) else { return }
+    func recoverInterrupted(didAcquireLock: (@Sendable () -> Void)? = nil) throws {
+        guard !Task.isCancelled, FileManager.default.fileExists(atPath: directory.path) else { return }
         try transaction {
+            didAcquireLock?()
+            // A replaced scheduler may have been cancelled while waiting on the file lock.
+            // Its recovery must not clear attempts owned by the replacement scheduler.
+            guard !Task.isCancelled else { return }
             for var job in try readEntries().jobs where job.attempt != nil {
+                guard !Task.isCancelled else { return }
                 job.attempt = nil
                 try write(job)
             }
@@ -168,6 +173,26 @@ public struct HistoryScanQueue: Sendable {
             try write(job)
             return Claim(id: job.id, attempt: attempt, providerIDs: eligibleIDs)
         }
+    }
+
+    /// A cancelled scheduler may have persisted a claim but never started its scan. Release just
+    /// that attempt, without counting a failure or disturbing a replacement scheduler's claim.
+    func releaseUnstartedClaim(_ claim: Claim) throws {
+        let released = try transaction { () -> Bool in
+            var job: Job
+            do {
+                job = try readJob(at: url(for: claim.id))
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+                return false
+            }
+            guard job.attempt == claim.attempt else { return false }
+            job.attempt = nil
+            // No scan started, so it need not wait for the interrupted-scan recovery delay.
+            job.nextAttemptAt = nil
+            try write(job)
+            return true
+        }
+        if released { Self.signal() }
     }
 
     func finish(_ claim: Claim, successfulIDs: Set<String>, now: Date) throws {
@@ -304,5 +329,55 @@ public struct HistoryScanQueue: Sendable {
             case .notFound: "No scan request with that ID. Run 'quotabar scan status' to list queued scan requests."
             }
         }
+    }
+}
+
+/// Runs `HistoryScanQueue` file operations off the main actor. The refresh loop used to read the
+/// mode file and scan or rewrite queue entries (plus take the cross-process lock) on the main actor
+/// on every wake. The actor keeps that work on the cooperative pool while preserving the queue's
+/// on-disk format and file-lock contract.
+actor HistoryScanQueueWorker {
+    private let queue: HistoryScanQueue
+    private let didClaim: (@Sendable () -> Void)?
+
+    init(queue: HistoryScanQueue = HistoryScanQueue(), didClaim: (@Sendable () -> Void)? = nil) {
+        self.queue = queue
+        self.didClaim = didClaim
+    }
+
+    func recoverInterrupted(didAcquireLock: (@Sendable () -> Void)? = nil) throws {
+        try queue.recoverInterrupted(didAcquireLock: didAcquireLock)
+    }
+
+    func mode() throws -> HistoryScanQueue.Mode {
+        try queue.mode()
+    }
+
+    func enqueueRouterArchiveBackfill(
+        enabledHistoryIDs: Set<String>, mode: HistoryScanQueue.Mode, now: Date = Date()
+    ) throws {
+        try queue.enqueueRouterArchiveBackfill(enabledHistoryIDs: enabledHistoryIDs, mode: mode, now: now)
+    }
+
+    func claim(
+        availableIDs: Set<String>, now: Date, mode: HistoryScanQueue.Mode = .automatic
+    ) throws -> HistoryScanQueue.Claim? {
+        guard !Task.isCancelled else { return nil }
+        guard let claim = try queue.claim(availableIDs: availableIDs, now: now, mode: mode)
+        else { return nil }
+        didClaim?()
+        if Task.isCancelled {
+            try queue.releaseUnstartedClaim(claim)
+            return nil
+        }
+        return claim
+    }
+
+    func releaseUnstartedClaim(_ claim: HistoryScanQueue.Claim) throws {
+        try queue.releaseUnstartedClaim(claim)
+    }
+
+    func finish(_ claim: HistoryScanQueue.Claim, successfulIDs: Set<String>, now: Date) throws {
+        try queue.finish(claim, successfulIDs: successfulIDs, now: now)
     }
 }
