@@ -322,6 +322,35 @@ final class HistoryScanQueueTests: XCTestCase {
         XCTAssertTrue(try HistoryScanQueue(directory: directory).status().jobs.isEmpty)
     }
 
+    func testCancelledWorkerRecoveryAfterAcquiringTheLockPreservesLiveAttempt() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("QuotaBarQueueCancelledRecoveryTests-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let queue = HistoryScanQueue(directory: directory)
+        _ = try queue.enqueue(providerID: "codex", now: now)
+        let claim = try XCTUnwrap(queue.claim(availableIDs: ["codex"], now: now))
+        let before = try XCTUnwrap(queue.status().jobs.first)
+        let worker = HistoryScanQueueWorker(queue: queue)
+        let task = Task {
+            try await worker.recoverInterrupted(didAcquireLock: {
+                // Simulate cancellation while waiting for the lock, without a timing race.
+                withUnsafeCurrentTask { $0?.cancel() }
+            })
+        }
+        try await task.value
+        let preserved = try XCTUnwrap(queue.status().jobs.first)
+        XCTAssertEqual(preserved.attempt, claim.attempt)
+        XCTAssertEqual(preserved.nextAttemptAt, before.nextAttemptAt)
+        XCTAssertEqual(preserved.remainingIDs, before.remainingIDs)
+        XCTAssertEqual(preserved.failures, before.failures)
+
+        // A fresh, noncancelled scheduler still recovers an interrupted attempt as before.
+        try await worker.recoverInterrupted()
+        let recovered = try XCTUnwrap(queue.status().jobs.first)
+        XCTAssertNil(recovered.attempt)
+        XCTAssertEqual(recovered.nextAttemptAt, before.nextAttemptAt)
+    }
+
     func testWorkerDoesNotPersistAClaimWhenCancelledBeforeItStarts() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("QuotaBarQueueCancelledTests-\(UUID())")

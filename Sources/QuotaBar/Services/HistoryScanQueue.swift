@@ -135,10 +135,15 @@ public struct HistoryScanQueue: Sendable {
 
     /// The menu-bar scheduler is the sole queue consumer. Restarted or replaced schedulers
     /// clear interrupted claims but keep the retry deadline set before launching a worker.
-    func recoverInterrupted() throws {
-        guard FileManager.default.fileExists(atPath: directory.path) else { return }
+    func recoverInterrupted(didAcquireLock: (@Sendable () -> Void)? = nil) throws {
+        guard !Task.isCancelled, FileManager.default.fileExists(atPath: directory.path) else { return }
         try transaction {
+            didAcquireLock?()
+            // A replaced scheduler may have been cancelled while waiting on the file lock.
+            // Its recovery must not clear attempts owned by the replacement scheduler.
+            guard !Task.isCancelled else { return }
             for var job in try readEntries().jobs where job.attempt != nil {
+                guard !Task.isCancelled else { return }
                 job.attempt = nil
                 try write(job)
             }
@@ -340,8 +345,8 @@ actor HistoryScanQueueWorker {
         self.didClaim = didClaim
     }
 
-    func recoverInterrupted() throws {
-        try queue.recoverInterrupted()
+    func recoverInterrupted(didAcquireLock: (@Sendable () -> Void)? = nil) throws {
+        try queue.recoverInterrupted(didAcquireLock: didAcquireLock)
     }
 
     func mode() throws -> HistoryScanQueue.Mode {
