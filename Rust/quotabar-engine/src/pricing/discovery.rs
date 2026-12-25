@@ -306,12 +306,11 @@ impl PricingStore {
             self.finish_aborted_discovery();
             return;
         };
-        let changed = self.config.source_urls.contains_key(&SourceId::OpenRouter)
-            && self.fetch_within(SourceId::OpenRouter, deadline);
+        let result = self.fetch_within(SourceId::OpenRouter, deadline);
         let now = self.now();
         let mut guard = self.lock();
         let state = &mut *guard;
-        if changed {
+        if result == Some(true) {
             self.rebuild_pricing(state);
             let matched = names
                 .iter()
@@ -329,7 +328,7 @@ impl PricingStore {
         if self.config.source_urls.contains_key(&SourceId::OpenRouter) {
             self.write_source_states(state);
         }
-        if !deadline.is_some_and(|d| Instant::now() >= d) {
+        if result.is_some() {
             state.discovery.back_off(&names, &state.pricing, now);
             state.discovery.apply_miss_streak(&names, &state.pricing);
             self.write_discovery_misses(state);

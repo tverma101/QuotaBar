@@ -455,3 +455,104 @@ fn discovery_preserves_newer_unrelated_source_state() {
     assert_eq!(reader.status()["sources"]["litellm"]["fetchedAt"], fetched);
     assert!(reader.status()["sources"]["openrouter"]["fetchedAt"].is_number());
 }
+
+struct RetryBudgetHttp {
+    calls: Arc<std::sync::atomic::AtomicUsize>,
+    early_transport_timeout: bool,
+}
+
+impl HttpClient for RetryBudgetHttp {
+    fn send(&self, request: &Request, cancel: &CancelToken) -> Result<Response, HttpError> {
+        if self.calls.load(Ordering::SeqCst) == 0 {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            assert!(request.timeout <= Duration::from_millis(150));
+            if self.early_transport_timeout {
+                // The HTTP client's truncated timeout can fire just before the caller deadline.
+                return Err(HttpError::Transport("The request timed out.".to_string()));
+            }
+            let fallback = Instant::now() + Duration::from_secs(1);
+            while !cancel.is_cancelled() && Instant::now() < fallback {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert!(cancel.is_cancelled());
+            return Err(HttpError::Cancelled);
+        }
+        CountingHttp(Arc::clone(&self.calls)).send(request, cancel)
+    }
+}
+
+#[test]
+fn aborted_hourly_openrouter_refresh_does_not_consume_miss_or_source_backoff() {
+    for early_transport_timeout in [false, true] {
+        let dir = TempDir::new().unwrap();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let store = PricingStore::new(StoreConfig {
+            http: Arc::new(RetryBudgetHttp {
+                calls: Arc::clone(&calls),
+                early_transport_timeout,
+            }),
+            cache_dir: Some(dir.path().to_path_buf()),
+            now: Arc::new(crate::context::now_timestamp),
+            source_urls: HashMap::from([(
+                SourceId::OpenRouter,
+                "https://openrouter.test/models".to_string(),
+            )]),
+            bundled: Arc::new(|_| None),
+        });
+        // Put the unresolved name in the local pending queue without fetching.
+        let file = store.acquire_refresh_lock(None).unwrap();
+        store.report_unknown_models(["mystery"]);
+        store.run_discovery_now_deadline(false, Some(Instant::now() + Duration::from_millis(30)));
+        drop(file);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        store.refresh_now_deadline(Some(Instant::now() + Duration::from_millis(150)));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(store.status()["sources"]["openrouter"]["failedAt"].is_null());
+        assert!(store.status()["sources"]["openrouter"]["fetchedAt"].is_null());
+        assert!(!dir.path().join("discovery_misses.json").exists());
+
+        // A follow-up genuine discovery can retry immediately, rather than being blocked by
+        // either the failed-source cool-off or a falsely reserved discovery floor.
+        store.run_discovery_now(false);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert!(store.status()["sources"]["openrouter"]["fetchedAt"].is_number());
+        let misses: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(dir.path().join("discovery_misses.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            misses["mystery"], 1,
+            "only the completed retry burns one miss"
+        );
+    }
+}
+
+struct UpstreamFailureHttp;
+
+impl HttpClient for UpstreamFailureHttp {
+    fn send(&self, _request: &Request, _cancel: &CancelToken) -> Result<Response, HttpError> {
+        Err(HttpError::Transport(
+            "Could not connect to the server.".to_string(),
+        ))
+    }
+}
+
+#[test]
+fn genuine_upstream_failure_retains_source_backoff_without_false_model_miss() {
+    let dir = TempDir::new().unwrap();
+    let store = PricingStore::new(StoreConfig {
+        http: Arc::new(UpstreamFailureHttp),
+        cache_dir: Some(dir.path().to_path_buf()),
+        now: Arc::new(crate::context::now_timestamp),
+        source_urls: HashMap::from([(
+            SourceId::OpenRouter,
+            "https://openrouter.test/models".to_string(),
+        )]),
+        bundled: Arc::new(|_| None),
+    });
+    store.report_unknown_models(["mystery"]);
+    store.run_discovery_now(false);
+    assert!(store.status()["sources"]["openrouter"]["failedAt"].is_number());
+    assert!(!dir.path().join("discovery_misses.json").exists());
+}
