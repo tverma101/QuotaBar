@@ -208,10 +208,16 @@ final class IncrementalDerivedStateTests: XCTestCase {
             $0.metricLabel == "Today"
         })
         let meter = WidgetDescriptor.percent(id: "beta.session", provider: beta, title: "Session")
+        // The cache accepts a history domain only for a provider advertising history export.
+        // Without this descriptor, the first cache write strips alpha's history and stamp,
+        // and the resolver correctly falls back to its unchanged legacy spend line.
+        let trend = WidgetDescriptor.usageTrend(provider: alpha).exportingHistory(
+            scope: .machineLocal, estimatedCost: true, sourceNote: "From test logs"
+        )
         let session = FreebuffActiveSession(instanceID: "fixture", expiresAt: expiry)
         let alphaRuntime = Runtime(
             provider: alpha,
-            descriptors: [countdown, today],
+            descriptors: [countdown, today, trend],
             snapshot: ProviderSnapshot.make(
                 provider: alpha,
                 plan: "Pro",
@@ -238,7 +244,7 @@ final class IncrementalDerivedStateTests: XCTestCase {
             )
         }
         let betaRuntime = Runtime(provider: beta, descriptors: [meter], snapshot: betaSnapshot(used: 1))
-        let descriptors = [countdown, today, meter]
+        let descriptors = [countdown, today, trend, meter]
         let suiteName = "QuotaBarTests.IncrementalDerivedState.Clock." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -253,6 +259,9 @@ final class IncrementalDerivedStateTests: XCTestCase {
         )
         await store.refreshAll(force: true, bypassSnapshotCache: true, bypassFailureBackoff: true)
         let unchangedAlpha = try XCTUnwrap(store.snapshots[alpha.id])
+        let retainedHistory = try XCTUnwrap(unchangedAlpha.usageHistory)
+        XCTAssertEqual(retainedHistory.series.daily.map(\.costUSD), [3])
+        XCTAssertEqual(unchangedAlpha.historyRefreshedAt, stamp)
         XCTAssertEqual(store.widgetDataByDescriptorID[countdown.id]?.activeSessions, [session])
         XCTAssertEqual(store.widgetDataByDescriptorID[countdown.id]?.traySessionExpiriesAt, [expiry])
         XCTAssertEqual(store.widgetDataByDescriptorID[today.id]?.values.filter { $0.kind == .dollars }.map(\.number), [12])
