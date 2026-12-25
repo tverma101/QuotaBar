@@ -73,6 +73,28 @@ final class LogUsageAggregateCacheTests: XCTestCase {
         XCTAssertEqual(second?.series.daily.first?.totalTokens, 100)
     }
 
+    func testExpiredEntriesAreDroppedFromMemory() async {
+        let cache = makeCache()
+        let fingerprints = ["ledger": LogUsageSourceFingerprint.of([file("/l.jsonl", size: 10, mtime: now)])]
+        let counter = Counter()
+        let result = scan([("2026-04-29", 100)])
+
+        _ = await completeScan(cache: cache,
+            key: "old", pricingStamp: "p1", daysBack: 30, fingerprints: fingerprints, now: now,
+            compute: countingCompute(result, counter)
+        )
+        let firstCount = await cache.cachedEntryCountForTesting()
+        XCTAssertEqual(firstCount, 1)
+
+        let later = now.addingTimeInterval(LogUsageAggregateCache.maxReuseAge + 1)
+        _ = await completeScan(cache: cache,
+            key: "new", pricingStamp: "p1", daysBack: 30, fingerprints: fingerprints, now: later,
+            compute: countingCompute(result, counter)
+        )
+        let secondCount = await cache.cachedEntryCountForTesting()
+        XCTAssertEqual(secondCount, 1, "expired aggregates must be dropped from memory")
+    }
+
     /// A persisted aggregate carrying `validUntil` (e.g. a future-dated event's eligibility time)
     /// must stop serving once `now` reaches it — otherwise the newly eligible event never lands.
     func testPersistedAggregateStopsReusingOnceValidUntilPasses() async {

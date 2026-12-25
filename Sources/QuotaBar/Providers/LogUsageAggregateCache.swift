@@ -137,6 +137,7 @@ actor LogUsageAggregateCache {
     ) async -> AggregateCacheOutcome {
         precondition(!key.isEmpty)
         let days = max(1, daysBack)
+        pruneStaleMemoryEntries(now: now)
         _ = loadEntryIfNeeded(key: key)
         if let entry = entries[key],
            entry.schemaVersion == Self.schemaVersion,
@@ -180,6 +181,28 @@ actor LogUsageAggregateCache {
             persist(entry)
             return .complete(fresh, damagedLines: damagedLines)
         }
+    }
+
+    /// Keeps in-memory entries bounded to the same reuse horizon as disk entries. Without this,
+    /// keys removed from disk by `pruneStaleFiles` stay in `entries` and `loadedKeys` for the
+    /// whole process lifetime, growing with every pricing or source generation.
+    private func pruneStaleMemoryEntries(now: Date) {
+        let staleKeys = entries.compactMap { key, entry -> String? in
+            let schemaMatches = entry.schemaVersion == Self.schemaVersion
+            let freshEnough = now >= entry.computedAt
+                && now.timeIntervalSince(entry.computedAt) <= Self.maxReuseAge
+            return schemaMatches && freshEnough ? nil : key
+        }
+        guard !staleKeys.isEmpty else { return }
+        for key in staleKeys {
+            entries.removeValue(forKey: key)
+            loadedKeys.remove(key)
+        }
+    }
+
+    /// Number of aggregates currently retained in memory (tests only).
+    func cachedEntryCountForTesting() -> Int {
+        entries.count
     }
 
     /// Drops every in-memory and on-disk entry (tests only).
