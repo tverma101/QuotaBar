@@ -34,8 +34,9 @@ directly; do not supply OAuth tokens to QuotaBar.
 Note the daily numbers can be nonzero on days you never opened Antigravity: the fold counts every
 generation the IDE recorded locally — including autonomous/background agent turns. QuotaBar cannot
 distinguish an agent turn from one you typed, and it will not silently drop either, so the history
-is simply what Antigravity's stores hold. If you don't want these rows counted, disable the provider;
-the provider stops refreshing; retained local history is not erased.
+is simply what Antigravity's stores hold. Disable the provider to stop refreshing; switch off
+**Show Turned-Off Providers** in Settings → **Usage & Spend** to exclude its saved usage from the
+dashboard, Total Spend, and History. Retained local history is not erased.
 
 QuotaBar reads generation token counts, including the fixed system prompt, from every local
 conversation store:
