@@ -85,6 +85,19 @@ struct CustomizeProviderDetailView: View {
                 get: { container.enablement.isEnabled(providerID) },
                 set: { container.enablement.setEnabled($0, for: providerID) }
             ))
+            if !container.enablement.isEnabled(providerID),
+               container.dataStore.snapshots[providerID] != nil
+                   || container.dataStore.excludedRetainedHistoryIDs.contains(providerID) {
+                SettingsDivider()
+                SettingsToggleRow("Show Saved Usage", isOn: Binding(
+                    get: { !container.dataStore.excludedRetainedHistoryIDs.contains(providerID) },
+                    set: { container.dataStore.setTurnedOffUsageIncluded($0, for: providerID) }
+                ))
+                SettingsCaption("Hides this provider’s saved usage in the dashboard, Total Spend and History without deleting it. Turning the provider back on always shows its live usage.")
+                if !layout.showsDisabledProviderUsage {
+                    SettingsCaption("Show Turned-Off Providers in Settings → Usage & Spend is off. This preference applies when that setting is on.")
+                }
+            }
         }
     }
 

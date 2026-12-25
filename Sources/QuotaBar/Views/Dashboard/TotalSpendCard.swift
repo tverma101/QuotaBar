@@ -48,6 +48,7 @@ struct TotalSpendCard: View {
             turnedOff: layout.dormantSpendCapableProviders,
             retained: dataStore.includedRetainedHistory.map(\.provider),
             showsDisabledProviderUsage: layout.showsDisabledProviderUsage,
+            excludedSavedUsageIDs: dataStore.excludedRetainedHistoryIDs,
             hasSavedHistory: { ProviderUsageVisibility.hasSavedDailyUsage(dataStore.snapshots[$0]?.usageHistory) }
         )
     }

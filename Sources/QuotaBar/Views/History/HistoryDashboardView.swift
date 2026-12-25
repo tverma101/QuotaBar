@@ -25,6 +25,7 @@ struct HistoryDashboardView: View {
         let providers = ProviderUsageVisibility.historyProviderIDs(
             layout.orderedProviderIDs(),
             showsDisabledProviderUsage: layout.showsDisabledProviderUsage,
+            excludedSavedUsageIDs: dataStore.excludedRetainedHistoryIDs,
             isProviderEnabled: layout.isProviderEnabled
         ).map { id in
             ProviderSelection(

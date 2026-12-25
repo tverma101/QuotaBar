@@ -7,6 +7,17 @@ import Foundation
 /// These decide only what is *shown*. Refresh selection, notifications, the menu-bar strip and
 /// account pooling keep reading provider enablement directly.
 enum ProviderUsageVisibility {
+    /// A saved-usage exclusion applies only while the provider is off. Enabling it must always
+    /// restore ordinary live visibility, regardless of its dormant preference.
+    static func includesProvider(
+        _ id: String,
+        showsDisabledProviderUsage: Bool,
+        excludedSavedUsageIDs: Set<String>,
+        isProviderEnabled: (String) -> Bool
+    ) -> Bool {
+        isProviderEnabled(id) || (showsDisabledProviderUsage && !excludedSavedUsageIDs.contains(id))
+    }
+
     /// Provider groups the dashboard (and its share menu) show, in the caller's order.
     ///
     /// `groups` is `LayoutStore.displayGroups`, which already includes turned-off providers while
@@ -16,12 +27,15 @@ enum ProviderUsageVisibility {
     static func dashboardGroups(
         _ groups: [ProviderGroup],
         showsDisabledProviderUsage: Bool,
+        excludedSavedUsageIDs: Set<String> = [],
         isProviderEnabled: (String) -> Bool,
         hasSnapshot: (String) -> Bool
     ) -> [ProviderGroup] {
         groups.filter { group in
             if isProviderEnabled(group.provider.id) { return true }
-            return showsDisabledProviderUsage && hasSnapshot(group.provider.id)
+            return includesProvider(group.provider.id, showsDisabledProviderUsage: showsDisabledProviderUsage,
+                                    excludedSavedUsageIDs: excludedSavedUsageIDs, isProviderEnabled: isProviderEnabled)
+                && hasSnapshot(group.provider.id)
         }
     }
 
@@ -58,9 +72,11 @@ enum ProviderUsageVisibility {
         turnedOff: [Provider],
         retained: [Provider],
         showsDisabledProviderUsage: Bool,
+        excludedSavedUsageIDs: Set<String> = [],
         hasSavedHistory: (String) -> Bool = { _ in true }
     ) -> [Provider] {
-        let shownOff = showsDisabledProviderUsage ? turnedOff.filter { hasSavedHistory($0.id) } : []
+        let shownOff = showsDisabledProviderUsage
+            ? turnedOff.filter { !excludedSavedUsageIDs.contains($0.id) && hasSavedHistory($0.id) } : []
         return shownOff + retained
     }
 
@@ -69,8 +85,12 @@ enum ProviderUsageVisibility {
     static func historyProviderIDs(
         _ orderedIDs: [String],
         showsDisabledProviderUsage: Bool,
+        excludedSavedUsageIDs: Set<String> = [],
         isProviderEnabled: (String) -> Bool
     ) -> [String] {
-        orderedIDs.filter { isProviderEnabled($0) || showsDisabledProviderUsage }
+        orderedIDs.filter {
+            includesProvider($0, showsDisabledProviderUsage: showsDisabledProviderUsage,
+                             excludedSavedUsageIDs: excludedSavedUsageIDs, isProviderEnabled: isProviderEnabled)
+        }
     }
 }

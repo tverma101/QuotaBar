@@ -14,6 +14,7 @@ struct CustomizeProviderListView: View {
 
     @State private var activeProviderID: String?
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
+    @AppStorage(AccountNamePrivacySetting.key) private var maskAccountNames = AccountNamePrivacySetting.defaultValue
 
     private struct Group: Identifiable {
         let row: ProviderRow
@@ -43,12 +44,40 @@ struct CustomizeProviderListView: View {
                 setupDiscoverySummary(for: available)
                 providerSection("Available Providers", groups: available)
             }
+            savedHistorySection
             ProviderHealthSection()
         }
         .animation(Motion.spring, value: providerGroups.map(\.id))
         .animation(Motion.spring, value: container.providerSetupDiscovery.isScanning)
         .animation(Motion.spring, value: container.providerSetupDiscovery.foundProviderIDs)
         .onAppear { container.discoverLocalProviderSetups() }
+    }
+
+    @ViewBuilder
+    private var savedHistorySection: some View {
+        let histories = container.dataStore.removedProviderHistory
+        if !histories.isEmpty {
+            SettingsSection("Saved History") {
+                // Keep the excluded rows here so the user can restore them. Use stable row IDs,
+                // and distinguish equally named masked accounts without exposing their suffixes.
+                let names = histories.map { history in
+                    let name = history.provider.displayName
+                    return maskAccountNames ? AccountNameText.splitAccountSuffix(name)?.family ?? name : name
+                }
+                ForEach(Array(histories.enumerated()), id: \.element.id) { index, history in
+                    if index > 0 { SettingsDivider() }
+                    let name = names[index]
+                    let matching = names.indices.filter { names[$0] == name }
+                    let label = matching.count > 1
+                        ? "\(name) (\((matching.firstIndex(of: index) ?? 0) + 1))" : name
+                    SettingsToggleRow("Include \(label)", isOn: Binding(
+                        get: { !container.dataStore.excludedRetainedHistoryIDs.contains(history.id) },
+                        set: { container.dataStore.setRetainedHistoryIncluded($0, for: history.id) }
+                    ))
+                }
+                SettingsCaption("Choose whether saved history from removed providers counts in Total Spend and History. Turning a switch off does not delete usage.")
+            }
+        }
     }
 
     @ViewBuilder

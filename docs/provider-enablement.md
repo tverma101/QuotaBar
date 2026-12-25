@@ -26,7 +26,7 @@ The **Reset All Customization** button at the top of the Customize provider list
 
 The app persists provider choices and legacy discovery metadata:
 
-- **Enabled providers** — the providers currently on. Refreshes, the menu bar and notifications follow it. The dashboard, Total Spend and History also keep a turned-off provider's last-known usage while **Show Turned-Off Providers** is on (the default); that setting only changes what is shown, never what is refreshed.
+- **Enabled providers** — the providers currently on. Refreshes, the menu bar and notifications follow it. The dashboard, Total Spend and History also keep a turned-off provider's last-known usage while **Show Turned-Off Providers** is on (the default) and the provider’s **Show Saved Usage** is on in Customize; those settings only change what is shown, never what is refreshed or saved.
 - **Known providers** — every provider this install has seen. Newly registered providers stay off until you enable them. Old pending credential-probe records from earlier builds are discarded.
 - **Local setup discovery** — opening Customize runs the providers' local-only `hasLocalCredentials()` checks. Results are held in memory for the current app session, used only for row hints, and never change enabled providers.
 
