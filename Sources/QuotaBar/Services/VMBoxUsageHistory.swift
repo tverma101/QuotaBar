@@ -43,6 +43,8 @@ final class VMBoxUsageHistory {
                 at: directory, includingPropertiesForKeys: nil
             ).filter { $0.lastPathComponent.hasPrefix("vmbox-") && $0.pathExtension == "json" }
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            // The directory is gone, so no device receipt remains to report.
+            cache.removeAll()
             return result
         } catch {
             AppLog.warn(.config, "VM Box accounting directory is unreadable")
@@ -52,6 +54,11 @@ final class VMBoxUsageHistory {
             AppLog.warn(.config, "VM Box accounting exceeds the device-file limit")
             return retainedResult(identityKeys: identityKeys, providerIDs: providerIDs, now: now)
         }
+        // This listing is complete, so files that no longer exist must stop contributing. Keep
+        // cached entries only for listed files; an unreadable replacement of a listed file is
+        // still handled below by retaining its last good receipt.
+        let listedFiles = Set(files)
+        cache = cache.filter { listedFiles.contains($0.key) }
         for file in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
             do {
                 let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
