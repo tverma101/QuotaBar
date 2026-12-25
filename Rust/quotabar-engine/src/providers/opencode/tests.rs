@@ -378,9 +378,7 @@ fn go_account_fetches_are_parallel_and_bounded() {
     std::fs::create_dir_all(&data).unwrap();
     let saved: Vec<String> = (0..5)
         .map(|index| {
-            format!(
-                r#"{{"id":"key-{index}","label":"Account {index}","key":"sk-go-{index}"}}"#
-            )
+            format!(r#"{{"id":"key-{index}","label":"Account {index}","key":"sk-go-{index}"}}"#)
         })
         .collect();
     std::fs::write(
@@ -419,16 +417,19 @@ fn go_account_fetches_are_parallel_and_bounded() {
         .lines
         .iter()
         .filter_map(|line| match line {
-            crate::model::MetricLine::Progress {
-                label, detail, ..
-            } if label.starts_with("Session (") => {
+            crate::model::MetricLine::Progress { label, detail, .. }
+                if label.starts_with("Session (") =>
+            {
                 Some((label.clone(), detail.clone().unwrap_or_default()))
             }
             _ => None,
         })
         .collect();
     let expected_labels: Vec<String> = (0..5).map(|i| format!("Session (Account {i})")).collect();
-    let labels: Vec<String> = session_rows.iter().map(|(label, _)| label.clone()).collect();
+    let labels: Vec<String> = session_rows
+        .iter()
+        .map(|(label, _)| label.clone())
+        .collect();
     assert_eq!(
         labels, expected_labels,
         "results must be rendered in saved-key order regardless of completion order"
@@ -447,3 +448,83 @@ fn go_account_fetches_are_parallel_and_bounded() {
     );
 }
 
+struct PanickingGoHttp {
+    attempts: AtomicUsize,
+}
+
+impl HttpClient for PanickingGoHttp {
+    fn send(&self, request: &Request, _: &CancelToken) -> Result<Response, HttpError> {
+        self.attempts.fetch_add(1, Ordering::SeqCst);
+        if request.headers.iter().any(|(name, value)| {
+            name.eq_ignore_ascii_case("Authorization") && value == "Bearer sk-go-1"
+        }) {
+            panic!("synthetic Go transport panic");
+        }
+        Ok(Response {
+            status: 200,
+            headers: vec![],
+            body: br#"{"usage":{"rolling":{"status":"ok","percent":20},"weekly":{"status":"ok","percent":30},"monthly":{"status":"ok","percent":40}}}"#.to_vec(),
+        })
+    }
+}
+
+#[test]
+fn panicking_go_account_reports_failure_without_losing_other_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let saved: Vec<String> = (0..5)
+        .map(|index| {
+            format!(r#"{{"id":"key-{index}","label":"Account {index}","key":"sk-go-{index}"}}"#)
+        })
+        .collect();
+    std::fs::write(
+        auth::saved_keys_path(dir.path()),
+        format!("[{}]", saved.join(",")),
+    )
+    .unwrap();
+    let http = Arc::new(PanickingGoHttp {
+        attempts: AtomicUsize::new(0),
+    });
+    let provider = OpenCodeProvider::with_parts(
+        dir.path().to_path_buf(),
+        dir.path().to_path_buf(),
+        http.clone(),
+    );
+    let mut ctx = context(&data);
+    ctx.scope = Scope::PanelMeters;
+    let all = provider.refresh(&ctx);
+    let labels: Vec<_> = all
+        .lines
+        .iter()
+        .map(|line| line.label())
+        .filter(|label| label.starts_with("Session ("))
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "Session (Account 0)",
+            "Session (Account 2)",
+            "Session (Account 3)",
+            "Session (Account 4)"
+        ]
+    );
+    assert_eq!(
+        all.warning.as_deref(),
+        Some(ClientError::Unavailable(String::new()).message())
+    );
+    assert_eq!(all.clears_prior_menu_bar_quota_state, Some(true));
+    assert_eq!(http.attempts.load(Ordering::SeqCst), 5);
+
+    ctx.config.as_mut().unwrap()["activeKeyID"] = serde_json::json!("key-1");
+    let selected = provider.refresh(&ctx);
+    assert!(!selected
+        .lines
+        .iter()
+        .any(|line| line.label().starts_with("Session")));
+    assert_eq!(
+        selected.warning.as_deref(),
+        Some(ClientError::Unavailable(String::new()).message())
+    );
+    assert_eq!(selected.clears_prior_menu_bar_quota_state, Some(true));
+}

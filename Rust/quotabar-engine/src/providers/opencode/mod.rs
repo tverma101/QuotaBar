@@ -294,8 +294,18 @@ impl OpenCodeProvider {
                                         local.push((index, Err(ClientError::Cancelled)));
                                         break;
                                     }
-                                    let result =
-                                        client.fetch_usage(&unique[index].key, &ctx.cancel);
+                                    // A panic in one transport must not discard earlier results
+                                    // from this worker or leave this key silently absent.
+                                    let result = std::panic::catch_unwind(
+                                        std::panic::AssertUnwindSafe(|| {
+                                            client.fetch_usage(&unique[index].key, &ctx.cancel)
+                                        }),
+                                    )
+                                    .unwrap_or_else(|_| {
+                                        Err(ClientError::Unavailable(
+                                            "account usage worker panicked".into(),
+                                        ))
+                                    });
                                     let stop = matches!(result, Err(ClientError::Cancelled));
                                     local.push((index, result));
                                     if stop {
@@ -310,11 +320,9 @@ impl OpenCodeProvider {
                     for handle in handles {
                         match handle.join() {
                             Ok(local) => combined.extend(local),
-                            Err(_) => qlog!(
-                                Error,
-                                host::plugin_tag(ID),
-                                "account usage worker panicked"
-                            ),
+                            Err(_) => {
+                                qlog!(Error, host::plugin_tag(ID), "account usage worker panicked")
+                            }
                         }
                     }
                     combined
