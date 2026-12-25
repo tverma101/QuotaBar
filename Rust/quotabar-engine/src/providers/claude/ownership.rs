@@ -33,6 +33,7 @@ const READ_LIMIT: usize = 1024 * 1024;
 const CHUNK: usize = 64 * 1024;
 const OWNER_MARKER: &[u8] = br#""ownerOrganizationUuid""#;
 const USAGE_MARKER: &[u8] = br#""usage":{"#;
+const MAX_ENTRIES: usize = 1024;
 
 struct CachedIdentity {
     revision: Revision,
@@ -67,13 +68,20 @@ pub fn shared_identity(file: &DiscoveredFile, cancel: &CancelToken) -> Ownership
     match read_ownership_prefix(&file.path, cancel) {
         Some(identity) => {
             diagnostic_gate::clear_prefix(&failure_prefix);
-            index().lock().unwrap_or_else(|e| e.into_inner()).insert(
+            let mut entries = index().lock().unwrap_or_else(|e| e.into_inner());
+            // Ownership metadata is re-read from the file on a miss, so eviction never drops
+            // live attribution; it only bounds growth across a long-lived process.
+            if !entries.contains_key(&file.path) && entries.len() >= MAX_ENTRIES {
+                entries.clear();
+            }
+            entries.insert(
                 file.path.clone(),
                 CachedIdentity {
                     revision: file.revision,
                     identity: identity.clone(),
                 },
             );
+            drop(entries);
             identity.into_lookup()
         }
         None => {
@@ -197,4 +205,50 @@ pub fn read_ownership_prefix(path: &Path, cancel: &CancelToken) -> Option<Owners
         carry.drain(..line_start);
     }
     Some(prefix)
+}
+
+#[cfg(test)]
+pub(crate) fn cached_entry_count_for_test() -> usize {
+    index().lock().unwrap_or_else(|e| e.into_inner()).len()
+}
+
+#[cfg(test)]
+pub(crate) fn clear_for_test() {
+    index().lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scan::{DiscoveredFile, Revision};
+
+    #[test]
+    fn ownership_index_is_bounded_and_rereads_evicted_files() {
+        clear_for_test();
+        let dir = tempfile::tempdir().unwrap();
+        let owner = "11111111-1111-1111-1111-111111111111";
+        let line = format!("{{\"ownerOrganizationUuid\":\"{owner}\",\"usage\":{{}}}}\n");
+        let mut first = None;
+        for n in 0..=MAX_ENTRIES {
+            let path = dir.path().join(format!("session-{n}.jsonl"));
+            std::fs::write(&path, &line).unwrap();
+            let revision = Revision::read(&path).unwrap();
+            let file = DiscoveredFile { path, revision };
+            if n == 0 {
+                first = Some(file.clone());
+            }
+            assert!(matches!(
+                shared_identity(&file, &CancelToken::new()),
+                OwnershipLookup::Readable { .. }
+            ));
+        }
+        assert!(cached_entry_count_for_test() <= MAX_ENTRIES);
+        match shared_identity(first.as_ref().unwrap(), &CancelToken::new()) {
+            OwnershipLookup::Readable {
+                organization_id, ..
+            } => assert_eq!(organization_id.as_deref(), Some(owner)),
+            other => panic!("evicted entry must be re-read: {other:?}"),
+        }
+        clear_for_test();
+    }
 }

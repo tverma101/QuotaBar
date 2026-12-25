@@ -472,6 +472,37 @@ final class ClaudeLogUsageScannerTests: XCTestCase {
         XCTAssertNil(scan)
     }
 
+    func testOwnershipIndexIsBoundedAndRereadsEvictedFiles() async throws {
+        await ClaudeSessionOwnershipIndex.shared.resetForTesting()
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("claude-ownership-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let owner = "11111111-1111-1111-1111-111111111111"
+        let data = Data("{\"ownerOrganizationUuid\":\"\(owner)\",\"usage\":{}}\n".utf8)
+        var first: JSONLScanning.DiscoveredFile?
+        for index in 0...ClaudeSessionOwnershipIndex.maxEntries {
+            let url = directory.appendingPathComponent("session-\(index).jsonl")
+            try data.write(to: url)
+            let file = JSONLScanning.DiscoveredFile(
+                path: url.path, size: data.count, mtime: Date(timeIntervalSince1970: 0), attributeMtime: nil
+            )
+            if index == 0 { first = file }
+            guard case .readable(let organizationID, _, _) = await ClaudeSessionOwnershipIndex.shared.identity(for: file) else {
+                return XCTFail("ownership lookup failed for session-\(index)")
+            }
+            XCTAssertEqual(organizationID, owner)
+        }
+        let count = await ClaudeSessionOwnershipIndex.shared.cachedEntryCountForTesting()
+        XCTAssertLessThanOrEqual(count, ClaudeSessionOwnershipIndex.maxEntries, "ownership cache must stay bounded")
+        let reread = await ClaudeSessionOwnershipIndex.shared.identity(for: try XCTUnwrap(first))
+        guard case .readable(let organizationID, _, _) = reread else {
+            return XCTFail("evicted ownership entry must be re-readable")
+        }
+        XCTAssertEqual(organizationID, owner)
+        await ClaudeSessionOwnershipIndex.shared.resetForTesting()
+    }
+
     func testOrganizationScanSeparatesTerminalSessionsAndTheirSubagents() async throws {
         let now = Date()
         let timestamp = OpenUsageISO8601.string(from: now)

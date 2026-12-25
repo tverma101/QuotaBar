@@ -16,8 +16,9 @@ enum ClaudeLogUsageScanResult: Sendable {
 
 /// Account-scoped Claude cards share physical logs. Cache ownership metadata across those cards so
 /// each candidate session is classified once; nonmatching usage rows never enter the parse/fold cache.
-private actor ClaudeSessionOwnershipIndex {
+actor ClaudeSessionOwnershipIndex {
     static let shared = ClaudeSessionOwnershipIndex()
+    static let maxEntries = 1024
     private static let ownershipReadDiagnosticBase = "claude.session.ownership-read."
 
     private struct CachedIdentity {
@@ -49,6 +50,11 @@ private actor ClaudeSessionOwnershipIndex {
             return .unreadable
         }
         DiagnosticGate.clearFailures(prefix: Self.failureDiagnosticPrefix(for: file.path))
+        // Ownership metadata is re-read from the file on a miss, so dropping old entries never
+        // drops live attribution; it only bounds growth across a long-lived process.
+        if entries[file.path] == nil, entries.count >= Self.maxEntries {
+            entries.removeAll(keepingCapacity: true)
+        }
         entries[file.path] = CachedIdentity(
             size: file.size, mtime: file.mtime, attributeMtime: file.attributeMtime,
             organizationID: identity.organizationID, accountID: identity.accountID,
@@ -59,6 +65,14 @@ private actor ClaudeSessionOwnershipIndex {
             accountID: identity.accountID,
             isAmbiguous: identity.isAmbiguous
         )
+    }
+
+    func cachedEntryCountForTesting() -> Int {
+        entries.count
+    }
+
+    func resetForTesting() {
+        entries.removeAll(keepingCapacity: true)
     }
 
     private static func failureDiagnosticPrefix(for path: String) -> String {
