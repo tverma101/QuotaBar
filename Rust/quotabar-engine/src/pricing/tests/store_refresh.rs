@@ -468,6 +468,7 @@ impl HttpClient for RetryBudgetHttp {
             assert!(request.timeout <= Duration::from_millis(150));
             if self.early_transport_timeout {
                 // The HTTP client's truncated timeout can fire just before the caller deadline.
+                std::thread::sleep(request.timeout.saturating_sub(Duration::from_millis(5)));
                 return Err(HttpError::Transport("The request timed out.".to_string()));
             }
             let fallback = Instant::now() + Duration::from_secs(1);
@@ -528,31 +529,31 @@ fn aborted_hourly_openrouter_refresh_does_not_consume_miss_or_source_backoff() {
     }
 }
 
-struct UpstreamFailureHttp;
+struct UpstreamFailureHttp(&'static str);
 
 impl HttpClient for UpstreamFailureHttp {
     fn send(&self, _request: &Request, _cancel: &CancelToken) -> Result<Response, HttpError> {
-        Err(HttpError::Transport(
-            "Could not connect to the server.".to_string(),
-        ))
+        Err(HttpError::Transport(self.0.to_string()))
     }
 }
 
 #[test]
 fn genuine_upstream_failure_retains_source_backoff_without_false_model_miss() {
-    let dir = TempDir::new().unwrap();
-    let store = PricingStore::new(StoreConfig {
-        http: Arc::new(UpstreamFailureHttp),
-        cache_dir: Some(dir.path().to_path_buf()),
-        now: Arc::new(crate::context::now_timestamp),
-        source_urls: HashMap::from([(
-            SourceId::OpenRouter,
-            "https://openrouter.test/models".to_string(),
-        )]),
-        bundled: Arc::new(|_| None),
-    });
-    store.report_unknown_models(["mystery"]);
-    store.run_discovery_now(false);
-    assert!(store.status()["sources"]["openrouter"]["failedAt"].is_number());
-    assert!(!dir.path().join("discovery_misses.json").exists());
+    for error in ["Could not connect to the server.", "The request timed out."] {
+        let dir = TempDir::new().unwrap();
+        let store = PricingStore::new(StoreConfig {
+            http: Arc::new(UpstreamFailureHttp(error)),
+            cache_dir: Some(dir.path().to_path_buf()),
+            now: Arc::new(crate::context::now_timestamp),
+            source_urls: HashMap::from([(
+                SourceId::OpenRouter,
+                "https://openrouter.test/models".to_string(),
+            )]),
+            bundled: Arc::new(|_| None),
+        });
+        store.report_unknown_models(["mystery"]);
+        store.run_discovery_now_deadline(false, Some(Instant::now() + Duration::from_secs(2)));
+        assert!(store.status()["sources"]["openrouter"]["failedAt"].is_number());
+        assert!(!dir.path().join("discovery_misses.json").exists());
+    }
 }

@@ -677,11 +677,13 @@ impl PricingStore {
         if cancel.is_cancelled() {
             return Err(FetchError::Aborted);
         }
+        let started = Instant::now();
         self.config.http.send(request, cancel).map_err(|error| {
-            // The transport also reports timeout as an ordinary error. When the caller supplied
-            // a smaller timeout, that is exhaustion of its local budget, not a source outage.
+            // A shortened request timeout may elapse just before the caller's monotonic deadline.
+            // Distinguish that from an earlier independent connect/transport timeout.
             let budget_timeout = deadline.is_some()
                 && request.timeout < FETCH_TIMEOUT
+                && started.elapsed().saturating_add(Duration::from_millis(10)) >= request.timeout
                 && matches!(&error, HttpError::Transport(message) if message == "The request timed out.");
             if cancel.is_cancelled() || error == HttpError::Cancelled || budget_timeout {
                 FetchError::Aborted
