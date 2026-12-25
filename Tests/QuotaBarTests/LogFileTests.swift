@@ -1,4 +1,5 @@
 import XCTest
+import os
 @testable import QuotaBar
 
 /// Covers the resolved path suffix (mirrors the Tauri `builds_log_file_path_from_log_dir` test) and
@@ -58,6 +59,149 @@ final class LogFileTests: XCTestCase {
         let contents = try String(contentsOf: fileURL, encoding: .utf8)
         XCTAssertTrue(contents.contains("[config] hello"), contents)
         XCTAssertTrue(contents.hasSuffix("\n"))
+    }
+
+    /// The production sink queues writes on a serial utility queue so a slow disk cannot stall the
+    /// main actor. Ordering and rotation must be identical to the synchronous path.
+    func testAsynchronousAppendFlushesInOrderAcrossRotation() throws {
+        let cap = 250
+        let log = LogFile(directory: tempDir, fileName: "QuotaBar.log", maxBytes: cap, asynchronous: true)
+        log.open()
+        for index in 0..<40 {
+            log.append(String(format: "line-%02d", index) + "xxxx")
+        }
+        log.flush()
+
+        let mainURL = tempDir.appendingPathComponent("QuotaBar.log")
+        let archiveURL = tempDir.appendingPathComponent("QuotaBar.1.log")
+        let archive = try String(contentsOf: archiveURL, encoding: .utf8)
+        let main = try String(contentsOf: mainURL, encoding: .utf8)
+        let lines = (archive + main).split(separator: "\n").map(String.init)
+        XCTAssertEqual(lines, (0..<40).map { String(format: "line-%02d", $0) + "xxxx" })
+    }
+
+    /// A burst that fits under the cap is written in one batch. Every line must arrive once, in
+    /// order, and a later burst must append after it.
+    func testAsynchronousBurstKeepsEveryLineInOrder() throws {
+        let log = LogFile(directory: tempDir, fileName: "QuotaBar.log", maxBytes: 10_000, asynchronous: true)
+        log.open()
+        let first = (0..<200).map { "burst-\($0)" }
+        for line in first { log.append(line) }
+        log.flush()
+        let second = ["later-0", "later-1"]
+        for line in second { log.append(line) }
+        log.flush()
+
+        let contents = try String(contentsOf: tempDir.appendingPathComponent("QuotaBar.log"), encoding: .utf8)
+        XCTAssertEqual(contents.split(separator: "\n").map(String.init), first + second)
+    }
+
+    /// A burst that crosses the cap must rotate at the same line boundary as single appends.
+    func testAsynchronousBurstThatCrossesCapRotatesLikeSingleAppends() throws {
+        let cap = 100
+        let log = LogFile(directory: tempDir, fileName: "QuotaBar.log", maxBytes: cap, asynchronous: true)
+        log.open()
+        let line = String(repeating: "c", count: 29) // 30 bytes with newline; three fit in 100
+        for _ in 0..<4 { log.append(line) }
+        log.flush()
+
+        let archiveURL = tempDir.appendingPathComponent("QuotaBar.1.log")
+        let mainURL = tempDir.appendingPathComponent("QuotaBar.log")
+        let archiveSize = (try FileManager.default.attributesOfItem(atPath: archiveURL.path)[.size] as? Int) ?? -1
+        let mainSize = (try FileManager.default.attributesOfItem(atPath: mainURL.path)[.size] as? Int) ?? -1
+        XCTAssertEqual(archiveSize, 90, "archive holds the three pre-rotation lines")
+        XCTAssertEqual(mainSize, 30, "fresh main file holds only the post-rotation line")
+    }
+
+    func testAsynchronousBufferBoundsBytesAndReportsOmissions() throws {
+        let queue = DispatchQueue(label: "test.logfile.bounded")
+        queue.suspend()
+        let log = LogFile(
+            directory: tempDir, fileName: "QuotaBar.log", asynchronous: true,
+            maxPendingBytes: 9, asynchronousQueue: queue
+        )
+        // No writer can drain yet. Two accepted lines consume exactly nine UTF-8 bytes.
+        log.append("abc")
+        log.append("defg")
+        for _ in 0..<200 { log.append("too large for the full pending buffer") }
+        queue.resume()
+        log.flush()
+        let file = tempDir.appendingPathComponent("QuotaBar.log")
+        let lines = try String(contentsOf: file, encoding: .utf8).split(separator: "\n")
+        XCTAssertEqual(lines.count, 3)
+        XCTAssertEqual(lines.prefix(2).map(String.init), ["abc", "defg"])
+        XCTAssertTrue(lines.last?.contains("[WARN] [logfile] File log buffer full: omitted log lines: 200") == true)
+
+        log.append("later")
+        log.flush()
+        XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).hasSuffix("later\n"))
+    }
+
+    func testAsynchronousBufferAlsoBoundsLineCount() throws {
+        let queue = DispatchQueue(label: "test.logfile.linecount")
+        queue.suspend()
+        let log = LogFile(
+            directory: tempDir, fileName: "QuotaBar.log", asynchronous: true,
+            asynchronousQueue: queue
+        )
+        for _ in 0..<4_097 { log.append("x") }
+        queue.resume()
+        log.flush()
+        let file = tempDir.appendingPathComponent("QuotaBar.log")
+        let lines = try String(contentsOf: file, encoding: .utf8).split(separator: "\n")
+        XCTAssertEqual(lines.count, 4_097)
+        XCTAssertTrue(lines.prefix(4_096).allSatisfy { $0 == "x" })
+        XCTAssertTrue(lines.last?.contains("omitted log lines: 1") == true)
+    }
+
+    /// A producer injects new work during every batch. The first drain must yield to a previously
+    /// queued marker, rather than wait for the producer to stop. A flush after stopping production
+    /// must then include every accepted line.
+    func testAsynchronousDrainYieldsBetweenBatchesAndFlushKeepsAcceptedLines() throws {
+        let queue = DispatchQueue(label: "test.logfile.yield")
+        let producer = OSAllocatedUnfairLock(initialState: (log: Optional<LogFile>.none, remaining: 3))
+        let observed = OSAllocatedUnfairLock<String?>(initialState: nil)
+        let marker = DispatchSemaphore(value: 0)
+        let file = tempDir.appendingPathComponent("QuotaBar.log")
+        queue.suspend()
+        let log = LogFile(
+            directory: tempDir, fileName: "QuotaBar.log", asynchronous: true,
+            asynchronousQueue: queue, didWriteBatch: {
+                producer.withLock { state in
+                    guard state.remaining > 0 else { return }
+                    state.log?.append("late-\(state.remaining)")
+                    state.remaining -= 1
+                }
+            }
+        )
+        producer.withLock { $0.log = log }
+        log.append("before")
+        queue.async {
+            observed.withLock { $0 = try? String(contentsOf: file, encoding: .utf8) }
+            marker.signal()
+        }
+        queue.resume()
+        XCTAssertEqual(marker.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(observed.withLock { $0 }, "before\n")
+        let accepted = producer.withLock { state in
+            let count = 3 - state.remaining
+            state.remaining = 0
+            state.log = nil
+            return count
+        }
+        log.flush()
+        let expected = ["before"] + (0..<accepted).map { "late-\(3 - $0)" }
+        let lines = try String(contentsOf: file, encoding: .utf8).split(separator: "\n").map(String.init)
+        XCTAssertEqual(lines, expected)
+    }
+
+    func testAsynchronousOpenCompletesOnFlush() throws {
+        let log = LogFile(directory: tempDir, fileName: "QuotaBar.log", asynchronous: true)
+        log.open()
+        log.flush()
+        XCTAssertTrue(FileManager.default.fileExists(
+            atPath: tempDir.appendingPathComponent("QuotaBar.log").path
+        ))
     }
 
     func testRotationCreatesBackupWhenCapExceeded() throws {

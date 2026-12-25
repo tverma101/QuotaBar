@@ -1747,22 +1747,33 @@ final class WidgetDataStore {
                 await ProviderRefreshDeadline.snapshot(from: provider, timeout: providerRefreshTimeout)
             }
         }
-        guard isCurrentProviderRequest(providerID: providerID, generation: requestGeneration) else {
-            AppLog.debug(.refresh, "superseded provider request (\(providerID)); discarding stale result")
+        // The large snapshot fragment can be prepared off the actor without touching any cache
+        // state. All ownership/identity decisions, the final merge/write, freshness mark and
+        // in-memory publication remain one uninterrupted actor turn after this suspension.
+        var prepared: ProviderSnapshotJSON.PreparedFragment? = nil
+        if let candidate = fetchedSnapshot, candidate.usageHistory != nil,
+           Self.errorMessage(in: candidate) == nil, candidate.errorCategory != .cancelled,
+           !Task.isCancelled, isProviderEnabled(providerID),
+           isCurrentProviderRequest(providerID: providerID, generation: requestGeneration) {
+            prepared = await cache.prepareSnapshotOffMain(candidate, retainingHistoryThrough: now())
+        }
+        guard !Task.isCancelled, isProviderEnabled(providerID),
+              isCurrentProviderRequest(providerID: providerID, generation: requestGeneration)
+        else {
+            AppLog.debug(.refresh, "cancelled, disabled, or superseded provider request (\(providerID)); discarding stale result")
             return .skipped
         }
-        if let cacheRefreshOrder {
-            let isCurrent = await cache.isCurrentRefreshOffMain(
-                providerID: providerID,
-                order: cacheRefreshOrder,
-                scope: scope,
-                hasHistoryDomain: registry.historyDescriptorsByProvider[providerID] != nil,
-                panelMetersIncludesHistory: providersByID[providerID]?.panelMetersRefreshIncludesHistory == true
-            )
-            guard isCurrent else {
-                AppLog.debug(.refresh, "superseded cross-process provider request (\(providerID))")
-                return .skipped
-            }
+        if let cacheRefreshOrder,
+           !cache.isCurrentRefresh(
+            providerID: providerID,
+            order: cacheRefreshOrder,
+            scope: scope,
+            hasHistoryDomain: registry.historyDescriptorsByProvider[providerID] != nil,
+            panelMetersIncludesHistory: providersByID[providerID]?.panelMetersRefreshIncludesHistory == true
+           )
+        {
+            AppLog.debug(.refresh, "superseded cross-process provider request (\(providerID))")
+            return .skipped
         }
         // Antigravity's history is machine-local, so a fold-scope result can never prove which
         // Google account owns the cached quota. Ignore any identity it reports — including a key
@@ -1863,7 +1874,7 @@ final class WidgetDataStore {
                 // this clear while this full result still carries the newest valid history.
                 _ = clearPriorQuotaState(for: providerID, refreshOrder: cacheRefreshOrder)
             }
-            guard await mergeHistoryFromFailedRefresh(
+            guard mergeHistoryFromFailedRefresh(
                 snapshot,
                 providerID: providerID,
                 notifyHistoryChange: notifyHistoryChange,
@@ -1953,7 +1964,7 @@ final class WidgetDataStore {
             snapshotForCache = snapshot
             AppLog.debug(.refresh, "preserved last-good history for \(providerID) after scan miss")
         }
-        let cacheWrite = await cache.storeOffMain(
+        let cacheWrite = cache.store(
             snapshotForCache,
             producedByIdentityKey: providerIdentityKeys[providerID],
             refreshOrder: cacheRefreshOrder,
@@ -1961,7 +1972,8 @@ final class WidgetDataStore {
             historyDescriptor: registry.historyDescriptorsByProvider[providerID],
             historySourceIDs: historySourceIDs(for: providerID),
             panelMetersIncludesHistory: providersByID[providerID]?.panelMetersRefreshIncludesHistory == true,
-            now: now()
+            now: now(),
+            prepared: prepared
         )
         var persistedToBlob = true
         var historyChanged = false
@@ -2045,7 +2057,7 @@ final class WidgetDataStore {
         providerID: String,
         notifyHistoryChange: Bool,
         refreshOrder: UInt64?
-    ) async -> Bool {
+    ) -> Bool {
         guard let incomingHistory = failedSnapshot.usageHistory,
               let descriptor = registry.historyDescriptorsByProvider[providerID]
         else { return true }
@@ -2090,7 +2102,7 @@ final class WidgetDataStore {
             combined: false
         )
         historyOnly.quotaRefreshedAt = .distantPast
-        let cacheResult = await cache.storeOffMain(
+        let cacheResult = cache.store(
             historyOnly,
             producedByIdentityKey: providerIdentityKeys[providerID],
             refreshOrder: refreshOrder,
