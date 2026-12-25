@@ -5,6 +5,7 @@ import os
 import plistlib
 import subprocess
 import tempfile
+import zipfile
 import unittest
 from pathlib import Path
 
@@ -69,6 +70,170 @@ class PublishTests(unittest.TestCase):
             self.assertEqual(run("git", "-C", origin, "rev-parse", "update-feed").stdout, before)
 
 
+class InstallerTransactionTests(unittest.TestCase):
+    """Exercise the actual installer control flow with synthetic macOS tools.
+
+    OpenSSL verifies the signed fixture, but app launch, code signing checks
+    and macOS utilities are simulated; the native tests below are still needed.
+    No real app is installed and no network request is made.
+    """
+    def setUp(self):
+        holder = tempfile.TemporaryDirectory()
+        self.addCleanup(holder.cleanup)
+        self.folder = Path(holder.name)
+        self.apps = self.folder / "Applications"
+        self.dest = self.apps / "QuotaBar.app"
+        for name in ("Applications", "bin", "fixture", "tmp"):
+            (self.folder / name).mkdir()
+        self.key, public = make_key(self.folder)
+        source = (ROOT / "script/install.sh").read_text()
+        source = source.replace('PUBLIC_KEY=""', f'PUBLIC_KEY="{public}"', 1)
+
+        def tool(name, contents, absolute=True):
+            nonlocal source
+            path = self.folder / "bin" / name
+            path.write_text(contents)
+            path.chmod(0o755)
+            if absolute:
+                source = source.replace("/usr/bin/" + name + " ", str(path) + " ")
+
+        tool("uname", "#!/bin/bash\necho Darwin\n", absolute=False)
+        tool("curl", FAKE_CURL, absolute=False)
+        tool("plutil", """#!/usr/bin/env python3
+import json, plistlib, sys
+try:
+    raw = open(sys.argv[-1], 'rb').read()
+    try:
+        info = plistlib.loads(raw)
+    except Exception:
+        info = json.loads(raw)
+    print(info[sys.argv[2]])
+except Exception:
+    sys.exit(1)
+""")
+        tool("sw_vers", "#!/bin/bash\necho 26.0\n")
+        tool("base64", """#!/usr/bin/env python3
+import base64, sys
+sys.stdout.buffer.write(base64.b64decode(sys.stdin.buffer.read()))
+""")
+        tool("ditto", """#!/usr/bin/env python3
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[-2]) as archive:
+    archive.extractall(sys.argv[-1])
+""")
+        tool("codesign", "#!/bin/bash\nexit 0\n")
+        tool("pgrep", "#!/bin/bash\nexit 1\n")
+        tool("open", """#!/bin/bash
+case "${OPEN_RESULT:-success}" in
+  terminate) kill -TERM "$PPID"; exit 1 ;;
+  kill) kill -KILL "$PPID"; exit 1 ;;
+  failure) exit 1 ;;
+esac
+""")
+        tool("trash", "#!/bin/bash\nrm -rf -- \"$1\"\n")
+        tool("mv", """#!/bin/bash
+case "$1" in
+  */prepared.app) [[ "${FAIL_REPLACEMENT:-0}" == 1 ]] && exit 1 ;;
+  */previous.app) [[ "${FAIL_RECOVERY:-0}" == 1 ]] && exit 1 ;;
+esac
+exec /bin/mv "$@"
+""", absolute=False)
+        self.script = self.folder / "install.sh"
+        self.script.write_text(source)
+
+    @staticmethod
+    def info(version):
+        return {"CFBundleIdentifier": "com.tverma101.quotabar",
+                "CFBundleShortVersionString": version, "QuotaBarUpdatePublicKey": "key"}
+
+    def installed(self, version):
+        (self.dest / "Contents").mkdir(parents=True)
+        (self.dest / "Contents/Info.plist").write_bytes(plistlib.dumps(self.info(version)))
+
+    def offer(self, version):
+        archive = self.folder / "fixture/app.zip"
+        with zipfile.ZipFile(archive, "w") as output:
+            output.writestr("QuotaBar.app/Contents/Info.plist", plistlib.dumps(self.info(version)))
+        macos_update.sign(archive, self.key)
+        feed = macos_update.build_feed(version, Path(f"{archive}.sig").read_text().strip(),
+                                        "a" * 40, "b" * 40, "2026-01-01T00:00:00Z")
+        (self.folder / "fixture/latest.json").write_text(json.dumps(feed))
+
+    def install(self, **env):
+        return subprocess.run(["/bin/bash", str(self.script)], capture_output=True, text=True, env={
+            "PATH": f"{self.folder}/bin:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": os.environ["HOME"],
+            "TMPDIR": str(self.folder / "tmp"), "FIXTURE": str(self.folder / "fixture"),
+            "QUOTABAR_INSTALL_DIR": str(self.apps), **env}, timeout=10)
+
+    def version(self, path):
+        plist = path / "Contents/Info.plist"
+        return plistlib.loads(plist.read_bytes())["CFBundleShortVersionString"] if plist.exists() else None
+
+    def previous_copies(self):
+        return list(self.apps.glob(".quotabar-install.*/previous.app"))
+
+    def test_refuses_matching_signed_older_feed_for_public_install(self):
+        self.installed("1.1.0")
+        for offered in ("1.0.0", "1.1.0-beta.10"):
+            self.offer(offered)
+            result = self.install()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("older than the installed version", result.stderr)
+            self.assertEqual(self.version(self.dest), "1.1.0")
+        self.offer("1.1.0")
+        self.assertEqual(self.install().returncode, 0, "same-version repair remains allowed")
+
+    def test_beta_order_and_successful_update(self):
+        self.installed("1.0.0-beta.9")
+        self.offer("1.0.0-beta.10")
+        self.assertEqual(self.install().returncode, 0)
+        self.assertEqual(self.version(self.dest), "1.0.0-beta.10")
+        self.assertEqual(self.previous_copies(), [])
+        self.assertFalse((self.apps / ".quotabar-install.lock").exists())
+
+    def test_open_failure_restores_previous_app(self):
+        self.installed("1.0.0")
+        self.offer("1.1.0")
+        result = self.install(OPEN_RESULT="failure")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("previous copy was restored", result.stderr)
+        self.assertEqual(self.version(self.dest), "1.0.0")
+
+    def test_termination_restores_previous_app(self):
+        self.installed("1.0.0")
+        self.offer("1.1.0")
+        result = self.install(OPEN_RESULT="terminate")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.version(self.dest), "1.0.0")
+
+    def test_failed_replacement_restores_previous_app(self):
+        self.installed("1.0.0")
+        self.offer("1.1.0")
+        result = self.install(FAIL_REPLACEMENT="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.version(self.dest), "1.0.0")
+
+    def test_unrecoverable_failure_keeps_previous_bundle(self):
+        self.installed("1.0.0")
+        self.offer("1.1.0")
+        result = self.install(OPEN_RESULT="failure", FAIL_RECOVERY="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("previous copy is in", result.stderr)
+        prior = self.previous_copies()
+        self.assertEqual(len(prior), 1)
+        self.assertEqual(self.version(prior[0]), "1.0.0")
+
+    def test_uncatchable_kill_keeps_previous_bundle_and_blocks_another_install(self):
+        self.installed("1.0.0")
+        self.offer("1.1.0")
+        self.assertNotEqual(self.install(OPEN_RESULT="kill").returncode, 0)
+        prior = self.previous_copies()
+        self.assertEqual(len(prior), 1)
+        self.assertEqual(self.version(prior[0]), "1.0.0")
+        self.assertIn("another install", self.install().stderr)
+        self.assertEqual(self.version(prior[0]), "1.0.0")
+
+
 @unittest.skipUnless(os.uname().sysname == "Darwin", "the installer needs macOS tools")
 class InstallerTests(unittest.TestCase):
     def setUp(self):
@@ -126,6 +291,19 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(self.installed_version(), version)
         self.assertEqual(list((self.folder / "tmp").iterdir()), [], "nothing is left behind")
+
+    def test_older_public_archive_and_failed_open_keep_installed_version(self):
+        self.make_app(self.apps / "QuotaBar.app", "1.1.0")
+        self.offer("1.0.0")
+        self.assertIn("older than the installed version", self.install().stderr)
+        self.assertEqual(self.installed_version(), "1.1.0")
+        self.offer("1.2.0")
+        # Use real macOS archive/signature tools, but never launch an app.
+        self.script.write_text(self.script.read_text().replace("/usr/bin/open -g ", "/usr/bin/false "))
+        result = self.install(QUOTABAR_NO_OPEN="0")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("previous copy was restored", result.stderr)
+        self.assertEqual(self.installed_version(), "1.1.0")
 
     def test_refuses_downloads_it_cannot_trust(self):
         self.offer("1.0.0")

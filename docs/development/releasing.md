@@ -23,7 +23,17 @@ curl -fsSL https://raw.githubusercontent.com/tverma101/QuotaBar/main/script/inst
 ```
 
 The command and the app both check the download against `PUBLIC_KEY` in `script/install.sh`, then check
-its bundle ID and version. An update that cannot be opened is replaced by the previous copy.
+its bundle ID and version. The terminal installer refuses an older offered version when a public build
+is already installed (re-installing the same version is allowed). It keeps the previous app beside
+the destination until the replacement is placed and macOS accepts the open request. On replacement
+or open failure, or a catchable interruption, it tries to restore the previous copy. An accepted open
+request does not establish that the app stays running.
+
+If installation is forcibly interrupted or recovery fails, the previous app remains in the printed
+installation folder. Recover it before removing the interrupted install's lock and trying again.
+Never remove a lock belonging to a running installer.
+
+The in-app updater attempts to restore the previous copy if its relaunch request fails.
 
 The workflow needs three repository secrets:
 
