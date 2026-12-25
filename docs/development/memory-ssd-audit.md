@@ -48,8 +48,9 @@ been run inside an installed app.
 - **Test isolation** (`scan/store.rs`): `ScanStore::shared()` uses a per-process temporary database
   under `#[cfg(test)]`, and removes stale test caches older than a day.
 - **Token Speed trim** (`GenerationSpeedStore`, `GenerationSpeedReport`, `AppContainer`): closing the
-  panel cancels an in-flight read-ahead, and while the panel is closed chart points are dropped from a
-  report older than the ten-minute read-ahead limit.
+  panel cancels an in-flight read-ahead and prevents its result from being published. A synchronous
+  local scan already underway may finish. While the panel is closed, chart points are dropped
+  from a report older than the ten-minute read-ahead limit.
   The next popover open reads such a report again anyway, so the trim never causes an extra scan.
   Totals and model rows stay.
 - **Fewer system calls** (`LogFile.append`): the post-write `fstat` is removed.
