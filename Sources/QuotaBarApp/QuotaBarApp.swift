@@ -16,6 +16,7 @@ enum QuotaBarMain {
                 arguments: arguments,
                 defaultsDomain: Bundle.main.bundleIdentifier ?? "com.tverma101.quotabar"
             )
+            QuotaBarLogging.flush()
             exit(status)
         }
         if arguments.contains("--diagnose") {
@@ -23,6 +24,7 @@ enum QuotaBarMain {
                 arguments: arguments,
                 defaultsDomain: Bundle.main.bundleIdentifier ?? "com.tverma101.quotabar"
             )
+            QuotaBarLogging.flush()
             exit(status)
         }
         OpenUsageApp.main()
