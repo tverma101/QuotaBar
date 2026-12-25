@@ -7,6 +7,7 @@ struct PopoverFooter: View {
     let layout: LayoutStore
     let dataStore: WidgetDataStore
     let horizontalPadding: CGFloat
+    var updates = AppUpdateStore.shared
     let onHeightChange: (PopoverScreen, CGFloat) -> Void
 
     @ViewBuilder
@@ -15,10 +16,13 @@ struct PopoverFooter: View {
             if screen.isConfiguration || screen == .generationSpeed {
                 EmptyView()
             } else {
-                HStack(alignment: .center, spacing: 8) {
-                    footerIdentity
-                    Spacer(minLength: 8)
-                    HeaderView(screen: screen)
+                VStack(spacing: 10) {
+                    if screen == .dashboard { AppUpdatePrompt(updates: updates) }
+                    HStack(alignment: .center, spacing: 8) {
+                        footerIdentity
+                        Spacer(minLength: 8)
+                        HeaderView(screen: screen)
+                    }
                 }
             }
         }

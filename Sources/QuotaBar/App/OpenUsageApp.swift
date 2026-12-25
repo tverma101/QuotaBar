@@ -79,6 +79,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         // the Theme picker on the Settings screen re-applies it on change.
         AppearanceSetting.applyCurrent()
         showLoadingStatusItem()
+        AppUpdateStore.shared.start { [weak self] in self?.container?.transparency.popoverShown ?? false }
 
         if ShellEnvironmentSnapshotStore.launchSnapshot == nil,
            !LoginShellEnvironment.shared.capturedSuccessfully {

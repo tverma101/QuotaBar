@@ -106,7 +106,19 @@ The reset keeps your analytics choice, credentials, registered Codex home paths,
 
 ## Updates
 
-Open **Options → About QuotaBar → Downloads and Updates** to find the current installers on GitHub. Quit QuotaBar before replacing the macOS app in Applications.
+If you installed QuotaBar on macOS with the install command, it checks for updates at launch and every 15 minutes. It downloads a new version in the background, verifies it, and then asks in the dashboard:
+
+| Choice | What it does |
+|---|---|
+| Update Now | Installs this version and restarts QuotaBar. |
+| Always Update | Installs this version and later ones without asking. |
+| Later | Hides the question until there is a newer version. |
+
+With **Always Update** on, QuotaBar waits until its panel is closed, then installs and restarts. Each version is tried automatically once. If it is offered again, QuotaBar asks instead. Change this, or check for updates yourself, in **Settings → General → Updates**.
+
+macOS may ask again for Keychain access after an update, because QuotaBar has no Apple developer signature.
+
+Copies built from source have no **Updates** section and never replace themselves. Rebuild from a newer version instead.
 
 ## Version
 

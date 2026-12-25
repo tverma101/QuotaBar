@@ -32,7 +32,7 @@ Both platforms track the same core usage concepts, but provider support and plat
 
 **Windows 11 x64.** Run the setup program, open **QuotaBar** from Start, then click the gauge in the taskbar notification area. Check the hidden icons if needed. The installer has no Windows publisher signature, so Windows may show a SmartScreen warning. [Download v0.7.10-beta.6](https://github.com/tverma101/QuotaBar/releases/download/v0.7.10-beta.6/QuotaBar_0.7.10-beta.6_x64-setup.exe) · [Release notes and checksum](https://github.com/tverma101/QuotaBar/releases/tag/v0.7.10-beta.6)
 
-**macOS 15 or later.** Build QuotaBar from the same release tag. After launching, click the gauge in the menu bar. [macOS source build instructions](#build-from-source)
+**macOS 15 or later.** There is no macOS download yet. Build QuotaBar from the same release tag. After launching, click the gauge in the menu bar. [macOS source build instructions](#build-from-source)
 
 **Linux.** Build the Debian package on Ubuntu 24.04 or a compatible system, then open **QuotaBar** from the app menu. [Linux build instructions](docs/development/linux.md#install-the-desktop-app)
 

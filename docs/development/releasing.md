@@ -2,6 +2,52 @@
 
 ## macOS
 
+### Terminal install and in-app updates
+
+This path needs no paid Apple account. The app is signed with QuotaBar's own certificate and is not
+notarized, so offer it only through the install command. A copy downloaded in a browser is blocked by
+Gatekeeper.
+
+1. Wait for **CI** to pass on the `main` commit you want to ship.
+2. In GitHub Actions, open **macOS Update → Run workflow** on `main` and enter the approved version.
+   Leave **publish** off to build and check a candidate without offering it to anyone.
+3. Run it again with **publish** on. The run publishes the app and `macos/latest.json` together on the
+   `update-feed` branch. Installed copies then offer the update.
+
+The version must be newer than the one the macOS feed offers. The macOS and Windows feeds are separate.
+
+New users install with:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/tverma101/QuotaBar/main/script/install.sh | bash
+```
+
+The command and the app both check the download against `PUBLIC_KEY` in `script/install.sh`, then check
+its bundle ID and version. The terminal installer refuses an older offered version when a public build
+is already installed (re-installing the same version is allowed). It keeps the previous app beside
+the destination until the replacement is placed and macOS accepts the open request. On replacement
+or open failure, or a catchable interruption, it tries to restore the previous copy. An accepted open
+request does not establish that the app stays running.
+
+If installation is forcibly interrupted or recovery fails, the previous app remains in the printed
+installation folder. Recover it before removing the interrupted install's lock and trying again.
+Never remove a lock belonging to a running installer.
+
+The in-app updater attempts to restore the previous copy if its relaunch request fails.
+
+The workflow needs three repository secrets:
+
+| Secret | What it is |
+|---|---|
+| `MACOS_UPDATE_PRIVATE_KEY` | The P-256 private key (PEM) that matches `PUBLIC_KEY`. |
+| `MACOS_SIGNING_CERTIFICATE` | A self-signed code signing certificate and key (base64 `.p12`). |
+| `MACOS_SIGNING_CERTIFICATE_PASSWORD` | The `.p12` password. |
+
+Keep an offline backup of both. Losing the update key means installed copies can never update again.
+Changing the certificate makes macOS ask for privacy permissions again.
+
+### Notarized release
+
 Only ship a build from the exact approved release tag. A local development build is not suitable for distribution. The release owner needs an installed **Developer ID Application** identity and a configured `notarytool` Keychain profile; never commit signing or notarization credentials. A provisioning profile is not required for notarization. iCloud Sync remains unavailable without its own matching profile.
 
 Run [the test suites](testing.md) on the candidate. With `CODESIGN_IDENTITY` set to your Developer ID Application identity and `NOTARY_PROFILE` set to your notarytool profile name, run from the repository root:

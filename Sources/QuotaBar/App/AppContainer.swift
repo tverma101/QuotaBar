@@ -465,6 +465,7 @@ final class AppContainer {
         snooze.resetToDefaults()
         transparency.resetToDefaults()
         privacy.hideUsageWhileScreenSharing = false
+        AppUpdateStore.shared.alwaysUpdate = false
         // Same as flipping the Settings toggle off: stops syncing and removes this Mac's document
         // from the shared iCloud container (peers keep their own history).
         iCloudSync.enabled = false

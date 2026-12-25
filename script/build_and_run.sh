@@ -22,6 +22,9 @@ set -euo pipefail
 #        LOCAL_APP_VERSION  preserve an existing installed version for a local non-release build
 #        RELEASE            "1" requires a v-prefixed tag at HEAD and builds universal arm64 + x86_64
 #                           with the production app identity; install preserves the destination identity
+#        QUOTABAR_UPDATE_VERSION  with RELEASE=1, builds this version for the public update feed
+#                         without a tag, and turns on in-app updates. Never set it for owner builds.
+#        QUOTABAR_UPDATE_PUBLIC_KEY  overrides the update key in script/install.sh for a test build
 #        ICLOUD_PROVISIONING_PROFILE  optional override for the development provisioning profile;
 #                         otherwise the newest matching installed profile is selected automatically
 #        QUOTABAR_GOOGLE_PRIVATE_ACCESS  "1" builds a private owner binary that reads Antigravity's
@@ -177,7 +180,27 @@ if [ "$QUOTABAR_GOOGLE_PRIVATE_ACCESS" = "1" ]; then
   echo "==> private owner build: Antigravity live limits enabled (not for distribution)"
   SWIFT_BUILD_FLAGS+=(-Xswiftc -DQUOTABAR_GOOGLE_PRIVATE_ACCESS)
 fi
-if [ "$RELEASE" = "1" ]; then
+QUOTABAR_UPDATE_VERSION="${QUOTABAR_UPDATE_VERSION:-}"
+UPDATE_PUBLIC_KEY=""
+if [ -n "$QUOTABAR_UPDATE_VERSION" ]; then
+  if [ "$RELEASE" != "1" ] || [ "$MODE" != "build" ]; then
+    echo "QUOTABAR_UPDATE_VERSION is only for RELEASE=1 with the build command" >&2
+    exit 1
+  fi
+  if [[ ! "$QUOTABAR_UPDATE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ ]]; then
+    echo "invalid QUOTABAR_UPDATE_VERSION: $QUOTABAR_UPDATE_VERSION" >&2
+    exit 1
+  fi
+  # script/install.sh holds the only copy of the public key, so both checks always agree.
+  UPDATE_PUBLIC_KEY="${QUOTABAR_UPDATE_PUBLIC_KEY:-$(sed -n 's/^PUBLIC_KEY="\(.*\)"$/\1/p' "$ROOT_DIR/script/install.sh")}"
+  if [[ ! "$UPDATE_PUBLIC_KEY" =~ ^[A-Za-z0-9+/]+=*$ ]]; then
+    echo "script/install.sh has no update key yet; see docs/development/releasing.md" >&2
+    exit 1
+  fi
+  APP_VERSION="$QUOTABAR_UPDATE_VERSION"
+  APP_BUILD="${APP_VERSION%%-*}"
+  DISPLAY_VERSION="$APP_VERSION"
+elif [ "$RELEASE" = "1" ]; then
   RELEASE_TAG="$(git -C "$ROOT_DIR" describe --exact-match --tags HEAD 2>/dev/null || true)"
   if [[ "$RELEASE_TAG" != v* ]]; then
     echo "RELEASE=1 requires an exact v-prefixed Git release tag at HEAD" >&2
@@ -574,6 +597,7 @@ cat >"$INFO_PLIST" <<PLIST
   $(if [ "$QUOTABAR_GOOGLE_PRIVATE_ACCESS" = "1" ]; then echo '<true/>'; else echo '<false/>'; fi)
   <key>QuotaBarLocalProviders</key>
   $(if [ "$QUOTABAR_LOCAL_PROVIDERS" = "1" ]; then echo '<true/>'; else echo '<false/>'; fi)
+  $(if [ -n "$UPDATE_PUBLIC_KEY" ]; then echo "<key>QuotaBarUpdatePublicKey</key><string>$UPDATE_PUBLIC_KEY</string>"; fi)
   <key>LSMinimumSystemVersion</key>
   <string>$MIN_SYSTEM_VERSION</string>
   <key>CFBundleIconName</key>
@@ -610,7 +634,8 @@ if [ -n "${ICLOUD_PROVISIONING_PROFILE:-}" ] && [ ! -f "$ICLOUD_PROVISIONING_PRO
   exit 1
 fi
 
-if [ -z "${ICLOUD_PROVISIONING_PROFILE:-}" ]; then
+ICLOUD_PROVISIONING_PROFILE="${ICLOUD_PROVISIONING_PROFILE:-}"
+if [ -z "${ICLOUD_PROVISIONING_PROFILE:-}" ] && [ -z "$QUOTABAR_UPDATE_VERSION" ]; then
   ICLOUD_PROVISIONING_PROFILE=$("$ROOT_DIR/script/find_icloud_provisioning_profile.sh" \
     "$BUNDLE_ID" "$ICLOUD_CONTAINER_ID" || true)
 fi
@@ -646,6 +671,10 @@ if [[ ! "$DEVELOPMENT_TEAM" =~ ^[A-Z0-9]+$ ]]; then
 fi
 RESOLVED_ENTITLEMENTS="$DIST_DIR/$APP_DISPLAY.signed.entitlements.plist"
 /bin/cp "$SIGN_ENTITLEMENTS" "$RESOLVED_ENTITLEMENTS"
+if [ -n "$QUOTABAR_UPDATE_VERSION" ]; then
+  # Public builds must not let other processes attach to QuotaBar and read its memory.
+  /usr/libexec/PlistBuddy -c "Delete :com.apple.security.get-task-allow" "$RESOLVED_ENTITLEMENTS" >/dev/null
+fi
 if [ -n "$ICLOUD_PROVISIONING_PROFILE" ]; then
   /usr/libexec/PlistBuddy -c "Add :keychain-access-groups array" "$RESOLVED_ENTITLEMENTS" >/dev/null
   /usr/libexec/PlistBuddy -c "Add :keychain-access-groups:0 string $DEVELOPMENT_TEAM.$BUNDLE_ID" \
