@@ -466,7 +466,7 @@ pub mod mock {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Read;
+    use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::sync::mpsc;
     use std::thread;
@@ -586,5 +586,106 @@ mod tests {
         );
         assert!(closed, "cancelling must close the held connection");
         assert_eq!(retries, 0, "a cancelled request must not retry on a new connection");
+    }
+
+    #[test]
+    fn reqwest_client_round_trips_over_a_real_loopback_socket() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut received = Vec::new();
+            let mut chunk = [0u8; 1024];
+            while !received.windows(4).any(|window| window == b"\r\n\r\n") {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(count) => received.extend_from_slice(&chunk[..count]),
+                }
+            }
+            let body = br#"{"ok":true}"#;
+            let headers = format!(
+                "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nX-Reply: yes\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(headers.as_bytes()).unwrap();
+            stream.write_all(body).unwrap();
+            stream.flush().unwrap();
+            String::from_utf8_lossy(&received).into_owned()
+        });
+        let client = ReqwestClient::build();
+        let request = Request::get(format!("http://{address}/ok")).header("X-Test", "value");
+        let response = client.send(&request, &CancelToken::new()).unwrap();
+        let request_text = server.join().unwrap();
+
+        assert_eq!(response.status, 201);
+        assert_eq!(response.header("x-reply"), Some("yes"));
+        assert_eq!(response.json(), Some(serde_json::json!({"ok": true})));
+        assert!(
+            request_text.starts_with("GET /ok HTTP/1.1"),
+            "request must cross the loopback socket: {request_text:?}"
+        );
+        assert!(
+            request_text.to_ascii_lowercase().contains("x-test: value"),
+            "request header must cross the loopback socket: {request_text:?}"
+        );
+    }
+
+    #[test]
+    fn reqwest_client_timeout_stays_a_transport_timeout_on_the_wire() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_nonblocking(true).unwrap();
+            let mut buffer = [0u8; 1024];
+            let mut received = Vec::new();
+            let read_deadline = Instant::now() + Duration::from_secs(3);
+            while !received.windows(4).any(|window| window == b"\r\n\r\n") {
+                match stream.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(count) => received.extend_from_slice(&buffer[..count]),
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        if Instant::now() >= read_deadline {
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+            let close_deadline = Instant::now() + Duration::from_secs(3);
+            let mut closed = false;
+            while Instant::now() < close_deadline && !closed {
+                match stream.read(&mut buffer) {
+                    Ok(0) => closed = true,
+                    Ok(_) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => closed = true,
+                }
+            }
+            closed
+        });
+        let client = ReqwestClient::build();
+        let request = Request::get(format!("http://{address}/timeout"))
+            .timeout(Duration::from_millis(250));
+        let started = Instant::now();
+        let result = client.send(&request, &CancelToken::new());
+        let elapsed = started.elapsed();
+        let closed = server.join().unwrap();
+
+        match result {
+            Err(HttpError::Transport(message)) => {
+                assert_eq!(message, "The request timed out.");
+            }
+            other => panic!("timeout must stay a transport timeout, got {other:?}"),
+        }
+        assert!(elapsed >= Duration::from_millis(180));
+        assert!(elapsed < Duration::from_millis(1200));
+        assert!(closed, "a timed-out request must close its connection");
     }
 }
