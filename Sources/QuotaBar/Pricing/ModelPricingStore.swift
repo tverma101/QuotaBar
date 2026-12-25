@@ -5,7 +5,9 @@ import Foundation
 /// and the QuotaBar pricing supplement on gh-pages). `current()` never blocks on the network — it serves
 /// the freshest data on hand and revalidates in the background (stale-while-revalidate).
 actor ModelPricingStore {
-    static let shared = ModelPricingStore()
+    static let shared = ModelPricingStore(remoteRefresh: {
+        await ModelPricingStore.refreshViaRustEngine()
+    })
 
     /// Refetch a source this long after its last success.
     private static let refreshInterval: TimeInterval = 60 * 60
@@ -31,6 +33,9 @@ actor ModelPricingStore {
 
     private let http: any HTTPClient
     private let cacheDirectory: URL
+    /// When set, due catalogue refreshes run through this owner (the Rust pricing store in the
+    /// app) and the shared disk cache is reloaded afterwards instead of fetching every feed again.
+    private let remoteRefresh: (@Sendable () async -> Bool)?
     // `now`, `sourceURLs`, `loaded`, `pricing`, `refreshTask`, and the `loadIfNeeded`/`rebuildPricing`/
     // `fetch`/`cacheExists` helpers are internal rather than private because
     // `ModelPricingStore+Discovery.swift` is a separate file and Swift `private` is file-scoped.
@@ -65,10 +70,12 @@ actor ModelPricingStore {
         cacheDirectory: URL? = nil,
         now: @escaping @Sendable () -> Date = Date.init,
         sourceURLs: [SourceID: URL] = ModelPricingStore.defaultSourceURLs,
-        bundledData: @escaping @Sendable (String) -> Data? = ModelPricingStore.bundledResourceData
+        bundledData: @escaping @Sendable (String) -> Data? = ModelPricingStore.bundledResourceData,
+        remoteRefresh: (@Sendable () async -> Bool)? = nil
     ) {
         self.http = http
         self.cacheDirectory = cacheDirectory ?? Self.defaultCacheDirectory
+        self.remoteRefresh = remoteRefresh
         self.now = now
         self.sourceURLs = sourceURLs
         self.bundledData = bundledData
@@ -94,6 +101,24 @@ actor ModelPricingStore {
             return nil
         }
         return try? Data(contentsOf: url)
+    }
+
+    /// Production owner of catalogue downloads: the Rust engine shares the same cache directory
+    /// and `state.json` and feeds every Rust provider, so refreshing it here avoids a second set of
+    /// four feed requests from the Swift store.
+    private static func refreshViaRustEngine() async -> Bool {
+        do {
+            let status = try await RustEngine.pricingRefresh(background: false, maxSeconds: 30)
+            return status["loaded"] as? Bool ?? false
+        } catch {
+            AppLog.warn("pricing", "Rust pricing refresh unavailable, keeping cached data: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    /// Test seam: confirms the production shared store is wired to the single Rust refresher.
+    func usesRemoteRefreshForTesting() -> Bool {
+        remoteRefresh != nil
     }
 
     /// The pricing snapshot to use for a scan/parse pass. Kicks a background refresh when any
@@ -305,8 +330,22 @@ actor ModelPricingStore {
 
     private func refreshDueSources() async {
         defer { refreshTask = nil }
+        let dueSources = SourceID.allCases.filter { isDue($0) }
+        guard !dueSources.isEmpty else { return }
+        if let remoteRefresh {
+            let refreshed = await remoteRefresh()
+            sourceStates = readSourceStates()
+            rebuildPricing()
+            // The Rust refresh may have just fetched OpenRouter; keep the discovery floor so an
+            // unknown-model check does not immediately repeat that request from Swift.
+            lastOpenRouterAttemptAt = now()
+            if refreshed {
+                AppLog.info("pricing", "pricing refreshed via Rust engine (\(pricing.openRouter.entries.count) OpenRouter, \(pricing.primary.entries.count) LiteLLM, \(pricing.secondary.entries.count) models.dev, \(pricing.supplement.pricing.count) supplement models)")
+            }
+            return
+        }
         var changed = false
-        for source in SourceID.allCases where isDue(source) {
+        for source in dueSources where sourceURLs[source] != nil {
             if await fetch(source) {
                 changed = true
             }

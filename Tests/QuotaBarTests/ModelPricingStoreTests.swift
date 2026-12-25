@@ -55,6 +55,7 @@ final class ModelPricingStoreTests: XCTestCase {
 
     private func makeStore(
         handler: @escaping @Sendable (HTTPRequest) async throws -> HTTPResponse,
+        remoteRefresh: (@Sendable () async -> Bool)? = nil,
         now: @escaping @Sendable () -> Date = Date.init
     ) -> (ModelPricingStore, RoutingHTTPClient) {
         let http = RoutingHTTPClient(handler: handler)
@@ -62,7 +63,8 @@ final class ModelPricingStoreTests: XCTestCase {
             http: http,
             cacheDirectory: tempDir,
             now: now,
-            bundledData: Self.bundledFixtures
+            bundledData: Self.bundledFixtures,
+            remoteRefresh: remoteRefresh
         )
         return (store, http)
     }
@@ -386,6 +388,35 @@ final class ModelPricingStoreTests: XCTestCase {
                 name == "pricing_supplement" ? Data(json.utf8) : Self.bundledFixtures(name)
             }
         )
+    }
+
+    func testRemoteRefreshDelegatesWithoutDuplicateSwiftRequestsAndReloadsCache() async throws {
+        let remoteCalls = OSAllocatedUnfairLockedCounter()
+        let (rustOwner, _) = makeStore(handler: { Self.respond(to: $0) })
+        let (store, http) = makeStore(handler: { Self.respond(to: $0) }, remoteRefresh: {
+            remoteCalls.increment()
+            await rustOwner.refreshNow()
+            return true
+        })
+
+        await store.refreshNow()
+
+        XCTAssertEqual(remoteCalls.value, 1)
+        XCTAssertTrue(
+            http.requests.isEmpty,
+            "delegated refresh must not repeat the four Swift feed requests; got \(http.requests.map { $0.url.absoluteString })"
+        )
+        let pricing = await store.current()
+        XCTAssertEqual(pricing.resolve(model: "fetched-model")?.inputPerMillion, 5, "reloaded Swift cache")
+        XCTAssertEqual(pricing.resolve(model: "fetched-openrouter-model")?.inputPerMillion, 7, "reloaded OpenRouter cache")
+
+        await store.refreshNow()
+        XCTAssertEqual(remoteCalls.value, 1, "fresh shared state must not trigger another remote refresh")
+    }
+
+    func testSharedStoreUsesSingleRustRefresher() async {
+        let delegated = await ModelPricingStore.shared.usesRemoteRefreshForTesting()
+        XCTAssertTrue(delegated, "the production Swift pricing store must not download feeds the Rust store owns")
     }
 
     func testFailureRetryIntervalPreventsHammering() async throws {
