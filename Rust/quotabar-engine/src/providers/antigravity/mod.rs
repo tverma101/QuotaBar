@@ -28,7 +28,7 @@ use self::auth::AuthError;
 use self::cli_usage::CliUsage;
 use self::client::AntigravityClient;
 #[cfg(feature = "google-private-access")]
-use self::client::{CloudCodeBatch, CloudCodeOutcome, TokenRefresh};
+use self::client::{CloudCodeBatch, CloudCodeOutcome};
 #[cfg(feature = "google-private-access")]
 use self::discovery::{Discovered, Options};
 #[cfg(feature = "google-private-access")]
@@ -393,70 +393,16 @@ impl AntigravityProvider {
                 CloudProbe::Unavailable => saw_transient = true,
             }
         }
+        // Legacy OAuth exchange has been removed: never send the refresh credential or
+        // attempt a follow-up quota request using a newly derived access token.
         if (saw_auth_failure || !had_attempts) && token.refresh_token.is_some() {
-            match self
-                .client
-                .refresh_google_token(token.refresh_token.as_deref().unwrap(), &ctx.cancel)
-            {
-                TokenRefresh::Refreshed {
-                    access_token,
-                    expires_in,
-                } => {
-                    if !self
-                        .auth
-                        .cache_token(
-                            &access_token,
-                            expires_in,
-                            &token,
-                            ctx.now,
-                            ctx.is_manual,
-                            ctx.request_id,
-                        )
-                        .map_err(auth_failure)?
-                    {
-                        return Err((
-                            AuthError::AuthExpired.message().into(),
-                            ErrorCategory::AuthExpired,
-                        ));
-                    }
-                    return match self.fetch_cloud_code(&access_token, ctx) {
-                        CloudProbe::Success(result) => Ok(result),
-                        CloudProbe::AuthFailed => Err((
-                            AuthError::AuthExpired.message().into(),
-                            ErrorCategory::AuthExpired,
-                        )),
-                        CloudProbe::Forbidden => Err((
-                            "Antigravity denied access to quota data.".into(),
-                            ErrorCategory::AuthInvalid,
-                        )),
-                        CloudProbe::NotFound => Err((
-                            "Antigravity's quota endpoint is unavailable for this account.".into(),
-                            ErrorCategory::NotAvailable,
-                        )),
-                        CloudProbe::Unavailable => Err((
-                            "Antigravity is temporarily unavailable. Try again later.".into(),
-                            ErrorCategory::Network,
-                        )),
-                    };
-                }
-                TokenRefresh::AuthFailed => {
-                    return Err((
-                        AuthError::AuthExpired.message().into(),
-                        ErrorCategory::AuthExpired,
-                    ))
-                }
-                TokenRefresh::ClientConfigurationInvalid => return Err((
-                    "QuotaBar's Google OAuth client was rejected. Update QuotaBar and try again."
-                        .into(),
-                    ErrorCategory::AuthInvalid,
-                )),
-                TokenRefresh::Unavailable => {
-                    return Err((
-                        "Antigravity is temporarily unavailable. Try again later.".into(),
-                        ErrorCategory::Network,
-                    ))
-                }
+            if ctx.is_cancelled() {
+                return Err(("Refresh cancelled.".into(), ErrorCategory::Cancelled));
             }
+            return Err((
+                "Antigravity OAuth refresh is unavailable in QuotaBar.".into(),
+                ErrorCategory::AuthInvalid,
+            ));
         }
         if saw_auth_failure
             || (had_attempts
