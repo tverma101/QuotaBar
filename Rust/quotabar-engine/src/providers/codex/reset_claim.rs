@@ -15,7 +15,7 @@ use crate::parse;
 use crate::qlog;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub const ID: &str = "codex";
@@ -179,9 +179,66 @@ struct MatchedCredit {
     owner: Owner,
 }
 
-fn matched_credits() -> &'static Mutex<HashMap<String, MatchedCredit>> {
-    static MATCHED: OnceLock<Mutex<HashMap<String, MatchedCredit>>> = OnceLock::new();
-    MATCHED.get_or_init(|| Mutex::new(HashMap::new()))
+/// In-process replay records for recent manual claims. The map is bounded so each distinct
+/// redeem request cannot grow it until exit; persistence of the idempotency ledger remains the
+/// restart source. The oldest lookup is evicted first when a new key arrives at the cap.
+const MAX_MATCHED_CREDITS: usize = 64;
+
+#[derive(Default)]
+struct MatchedCredits {
+    entries: HashMap<String, MatchedCredit>,
+    order: VecDeque<String>,
+}
+
+impl MatchedCredits {
+    fn get(&self, key: &str) -> Option<MatchedCredit> {
+        self.entries.get(key).cloned()
+    }
+
+    fn insert(&mut self, key: String, credit: MatchedCredit) {
+        if self.entries.contains_key(&key) {
+            if let Some(position) = self.order.iter().position(|entry| entry == &key) {
+                self.order.remove(position);
+            }
+        }
+        while self.order.len() >= MAX_MATCHED_CREDITS {
+            if let Some(oldest) = self.order.pop_front() {
+                self.entries.remove(&oldest);
+            }
+        }
+        self.entries.insert(key.clone(), credit);
+        self.order.push_back(key);
+    }
+
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+fn matched_credits() -> &'static Mutex<MatchedCredits> {
+    static MATCHED: OnceLock<Mutex<MatchedCredits>> = OnceLock::new();
+    MATCHED.get_or_init(|| Mutex::new(MatchedCredits::default()))
+}
+
+fn cached_matched_credit(key: &str) -> Option<MatchedCredit> {
+    matched_credits()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .get(key)
+}
+
+fn remember_matched_credit(key: String, credit: MatchedCredit) {
+    matched_credits()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .insert(key, credit);
+}
+
+fn matched_credit_count() -> usize {
+    matched_credits()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .len()
 }
 
 fn matched_key(provider_id: &str, redeem_request_id: &str) -> String {
@@ -559,11 +616,7 @@ fn claim_with_clock(
     let cached = if request.automatic {
         None
     } else {
-        matched_credits()
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .get(&key)
-            .cloned()
+        cached_matched_credit(&key)
     };
     // A cached key is the in-session replay record. A persisted `isRetry` may also carry the
     // original credit id after a restart; a first automatic attempt still has to preflight the
@@ -700,16 +753,13 @@ fn claim_with_clock(
                         .cloned(),
                 );
                 if !request.automatic {
-                    matched_credits()
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner())
-                        .insert(
-                            key,
-                            MatchedCredit {
-                                credit_id: credit_id.clone(),
-                                owner: owner.clone(),
-                            },
-                        );
+                    remember_matched_credit(
+                        key,
+                        MatchedCredit {
+                            credit_id: credit_id.clone(),
+                            owner: owner.clone(),
+                        },
+                    );
                 }
                 (credit_id, owner, preferred)
             }
