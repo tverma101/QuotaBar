@@ -33,9 +33,10 @@ AGENTS.md is the source of truth for agent instructions in this repository. CLAU
 - iCloud Sync is inert: its container must be registered in the owner's Apple Developer team first.
   Do not treat the Settings section as a working feature.
 - **Public builds follow Google's Antigravity and Gemini terms.** They read local Antigravity
-  conversation history, plus limits from one official command: the user's own installed
+  conversation history. The macOS engine may consult one official command: the user's own installed
   `agy usage --json`, run as-is (no copied credentials, no custom home, launched only when local
-  Antigravity activity, a passed reset, or a 30-minute idle ceiling says limits could have moved). Never add any other public-build path that reads Antigravity/Gemini/`agy` logins,
+  Antigravity activity, a passed reset, or a 30-minute idle ceiling says limits could have moved). The
+  public presentation policy currently hides quota meters. Never add any other public-build path that reads Antigravity/Gemini/`agy` logins,
   refreshes Google tokens, probes Antigravity's language server, wraps other `agy` commands, reads
   Google browser cookies, or calls Cloud Code, Google OAuth, or gemini.google.com. Such access belongs only behind
   `QUOTABAR_GOOGLE_PRIVATE_ACCESS` (`GoogleTermsPolicy` / `AntigravityQuotaAccess` on macOS,
