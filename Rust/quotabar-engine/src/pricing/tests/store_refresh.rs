@@ -323,3 +323,135 @@ fn second_store_over_shared_cache_reloads_state_instead_of_duplicating_fetch() {
         "second store must re-read state and skip duplicate pricing feeds"
     );
 }
+
+#[test]
+fn concurrent_discovery_rechecks_shared_state_under_refresh_lock() {
+    let dir = TempDir::new().unwrap();
+    let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let make_store = || {
+        PricingStore::new(StoreConfig {
+            http: Arc::new(CountingHttp(Arc::clone(&fetches))),
+            cache_dir: Some(dir.path().to_path_buf()),
+            now: Arc::new(crate::context::now_timestamp),
+            source_urls: HashMap::from([(
+                SourceId::OpenRouter,
+                "https://openrouter.test/models".to_string(),
+            )]),
+            bundled: Arc::new(|_| None),
+        })
+    };
+    let first = make_store();
+    let second = make_store();
+    // Both stores loaded the same stale disk state, before either attempts discovery.
+    let _ = first.status();
+    let _ = second.status();
+    let file = first.acquire_refresh_lock(None).unwrap();
+    for store in [&first, &second] {
+        store.report_unknown_models(["mystery"]);
+        store.schedule_discovery_if_queued(false);
+    }
+    assert_eq!(first.status()["discoveryRunning"], true);
+    assert_eq!(second.status()["discoveryRunning"], true);
+    assert_eq!(
+        fetches.load(Ordering::SeqCst),
+        0,
+        "discovery must honor the shared lock"
+    );
+    drop(file);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    first.join_pricing_activity(Some(deadline));
+    second.join_pricing_activity(Some(deadline));
+    assert_eq!(first.status()["discoveryRunning"], false);
+    assert_eq!(second.status()["discoveryRunning"], false);
+    assert_eq!(
+        fetches.load(Ordering::SeqCst),
+        1,
+        "stale workers must not duplicate discovery"
+    );
+    let misses: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("discovery_misses.json")).unwrap())
+            .unwrap();
+    assert_eq!(misses["mystery"], 1);
+}
+
+struct DeadlineHttp {
+    saw_cancellation: Arc<AtomicBool>,
+}
+
+impl HttpClient for DeadlineHttp {
+    fn send(&self, request: &Request, cancel: &CancelToken) -> Result<Response, HttpError> {
+        assert!(request.timeout <= Duration::from_millis(150));
+        let fallback = Instant::now() + Duration::from_secs(1);
+        while !cancel.is_cancelled() && Instant::now() < fallback {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        self.saw_cancellation
+            .store(cancel.is_cancelled(), Ordering::SeqCst);
+        Err(HttpError::Cancelled)
+    }
+}
+
+#[test]
+fn discovery_deadline_bounds_lock_wait_and_inflight_request() {
+    let dir = TempDir::new().unwrap();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let store = PricingStore::new(StoreConfig {
+        http: Arc::new(DeadlineHttp {
+            saw_cancellation: Arc::clone(&cancelled),
+        }),
+        cache_dir: Some(dir.path().to_path_buf()),
+        now: Arc::new(crate::context::now_timestamp),
+        source_urls: HashMap::from([(
+            SourceId::OpenRouter,
+            "https://openrouter.test/models".to_string(),
+        )]),
+        bundled: Arc::new(|_| None),
+    });
+    let file = store.acquire_refresh_lock(None).unwrap();
+    store.report_unknown_models(["mystery"]);
+    let start = Instant::now();
+    store.run_discovery_now_deadline(false, Some(start + Duration::from_millis(150)));
+    assert!(start.elapsed() < Duration::from_millis(750));
+    assert!(!cancelled.load(Ordering::SeqCst));
+    assert_eq!(store.status()["discoveryRunning"], false);
+    drop(file);
+    // The expired lock wait must not reserve the discovery floor or consume the pending name.
+    let start = Instant::now();
+    store.run_discovery_now_deadline(false, Some(start + Duration::from_millis(150)));
+    assert!(start.elapsed() < Duration::from_millis(750));
+    assert!(cancelled.load(Ordering::SeqCst));
+    assert_eq!(store.status()["discoveryRunning"], false);
+    assert!(
+        !dir.path().join("discovery_misses.json").exists(),
+        "an interrupted request must not burn an unknown model miss"
+    );
+}
+
+#[test]
+fn discovery_preserves_newer_unrelated_source_state() {
+    let dir = TempDir::new().unwrap();
+    let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let discovery = PricingStore::new(StoreConfig {
+        http: Arc::new(CountingHttp(Arc::clone(&fetches))),
+        cache_dir: Some(dir.path().to_path_buf()),
+        now: Arc::new(crate::context::now_timestamp),
+        source_urls: HashMap::from([(
+            SourceId::OpenRouter,
+            "https://openrouter.test/models".to_string(),
+        )]),
+        bundled: Arc::new(|_| None),
+    });
+    // Cache state is loaded before a different worker updates LiteLLM.
+    let _ = discovery.status();
+    let (refresh, _, release) = latch_store(&dir);
+    *release.0.lock().unwrap() = true;
+    refresh.refresh_now();
+    let fetched = refresh.status()["sources"]["litellm"]["fetchedAt"].clone();
+    assert!(fetched.is_number());
+    discovery.report_unknown_models(["mystery"]);
+    discovery.run_discovery_now(false);
+    assert_eq!(fetches.load(Ordering::SeqCst), 1);
+    let (reader, _, _) = latch_store(&dir);
+    assert_eq!(reader.status()["sources"]["litellm"]["fetchedAt"], fetched);
+    assert!(reader.status()["sources"]["openrouter"]["fetchedAt"].is_number());
+}

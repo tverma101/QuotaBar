@@ -120,7 +120,8 @@ pub(super) struct StoreState {
     pub(super) discovery: DiscoveryState,
 }
 
-enum RefreshFileLockError {
+#[derive(Debug)]
+pub(super) enum RefreshFileLockError {
     Deadline,
     Unavailable,
 }
@@ -493,13 +494,17 @@ impl PricingStore {
     /// Take the shared cache-refresh lock so a second process (for example the main app and a
     /// short-lived scan worker) waits, re-reads `state.json`, and skips the feeds the first process
     /// just refreshed. A lock file is held until dropped at the end of the refresh.
-    fn acquire_refresh_lock(
+    pub(super) fn acquire_refresh_lock(
         &self,
         deadline: Option<Instant>,
     ) -> Result<std::fs::File, RefreshFileLockError> {
         let dir = self.cache_dir();
         if let Err(error) = std::fs::create_dir_all(&dir) {
-            qlog!(Warn, "pricing", "could not create pricing cache directory: {error}");
+            qlog!(
+                Warn,
+                "pricing",
+                "could not create pricing cache directory: {error}"
+            );
             return Err(RefreshFileLockError::Unavailable);
         }
         let path = dir.join("refresh.lock");
@@ -511,21 +516,32 @@ impl PricingStore {
         {
             Ok(file) => file,
             Err(error) => {
-                qlog!(Warn, "pricing", "could not open pricing refresh lock: {error}");
+                qlog!(
+                    Warn,
+                    "pricing",
+                    "could not open pricing refresh lock: {error}"
+                );
                 return Err(RefreshFileLockError::Unavailable);
             }
         };
         loop {
+            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                return Err(RefreshFileLockError::Deadline);
+            }
             match file.try_lock() {
                 Ok(()) => return Ok(file),
                 Err(std::fs::TryLockError::WouldBlock) => {
-                    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-                        return Err(RefreshFileLockError::Deadline);
-                    }
-                    std::thread::sleep(Duration::from_millis(25));
+                    let delay = Duration::from_millis(25);
+                    std::thread::sleep(deadline.map_or(delay, |d| {
+                        d.saturating_duration_since(Instant::now()).min(delay)
+                    }));
                 }
                 Err(std::fs::TryLockError::Error(error)) => {
-                    qlog!(Warn, "pricing", "could not lock pricing refresh lock: {error}");
+                    qlog!(
+                        Warn,
+                        "pricing",
+                        "could not lock pricing refresh lock: {error}"
+                    );
                     return Err(RefreshFileLockError::Unavailable);
                 }
             }
@@ -535,25 +551,15 @@ impl PricingStore {
     /// Expects `refresh_running` already set by the caller; clears it when done.
     fn refresh_due_sources(self: &Arc<Self>, deadline: Option<Instant>) {
         let _refresh_lock = match self.acquire_refresh_lock(deadline) {
-            Ok(file) => Some(file),
-            Err(RefreshFileLockError::Deadline) => {
-                let mut state = self.lock();
-                state.refresh_running = false;
-                drop(state);
-                self.refresh_condvar.notify_all();
+            Ok(file) => file,
+            Err(_) => {
+                self.finish_aborted_refresh();
                 return;
             }
-            Err(RefreshFileLockError::Unavailable) => None,
         };
         let due: Vec<SourceId> = {
             let mut guard = self.lock();
-            self.load_if_needed(&mut guard);
-            let disk_states = self.read_source_states();
-            if disk_states != guard.source_states {
-                guard.source_states = disk_states;
-                self.read_discovery_misses(&mut guard.discovery);
-                self.rebuild_pricing(&mut guard);
-            }
+            self.reload_shared_state(&mut guard);
             SourceId::ALL
                 .into_iter()
                 .filter(|s| self.is_due(&guard, *s))
@@ -597,15 +603,26 @@ impl PricingStore {
         self.refresh_condvar.notify_all();
     }
 
-    /// Fetch one source and update its cache file. Returns true when new data was stored.
-    pub(super) fn fetch(&self, source: SourceId) -> bool {
-        self.fetch_within(source, None)
+    /// Under refresh.lock, re-read shared state before deciding whether to fetch or write.
+    pub(super) fn reload_shared_state(&self, state: &mut StoreState) {
+        self.load_if_needed(state);
+        let disk_states = self.read_source_states();
+        if disk_states != state.source_states {
+            state.source_states = disk_states;
+            self.rebuild_pricing(state);
+        }
+        // Misses can change independently of state.json.
+        self.read_discovery_misses(&mut state.discovery);
     }
 
     /// `fetch` bounded by an optional deadline: requests still in flight when it passes finish
     /// (a single bounded request each), but no new page or retry starts past it, and the
     /// per-request timeout shrinks to the remaining budget so the total stays near the deadline.
-    fn fetch_within(&self, source: SourceId, deadline: Option<Instant>) -> bool {
+    pub(super) fn fetch_within(&self, source: SourceId, deadline: Option<Instant>) -> bool {
+        let cancel = deadline.map_or_else(CancelToken::new, CancelToken::with_deadline);
+        if cancel.is_cancelled() {
+            return false;
+        }
         let Some(url) = self.config.source_urls.get(&source).cloned() else {
             return false;
         };
@@ -626,7 +643,7 @@ impl PricingStore {
         if let Some(etag) = etag {
             request = request.header("If-None-Match", etag);
         }
-        let outcome = match self.config.http.send(&request, &CancelToken::new()) {
+        let outcome = match self.config.http.send(&request, &cancel) {
             Ok(response) if response.status == 200 => {
                 let fetched_at = self.now();
                 self.validated_cache_data(source, &response.body, fetched_at)
@@ -643,6 +660,7 @@ impl PricingStore {
     /// Every page is fetched before a new snapshot is written; a partial sequence never replaces a
     /// complete catalogue. OpenRouter sends no ETag, so requests are unconditional.
     fn fetch_open_router_within(&self, base_url: &str, deadline: Option<Instant>) -> bool {
+        let cancel = deadline.map_or_else(CancelToken::new, CancelToken::with_deadline);
         let outcome = (|| -> Result<Option<(Option<String>, f64)>, String> {
             let mut all: Vec<Value> = Vec::new();
             let mut expected: Option<i64> = None;
@@ -659,7 +677,7 @@ impl PricingStore {
                 let response = self
                     .config
                     .http
-                    .send(&Request::get(url).timeout(timeout), &CancelToken::new())
+                    .send(&Request::get(url).timeout(timeout), &cancel)
                     .map_err(|e| e.to_string())?;
                 if response.status == 304 && page_index == 0 {
                     return Ok(None);

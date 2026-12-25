@@ -17,7 +17,9 @@ use super::store::{spawn, PricingStore, SourceId, StoreState};
 use crate::{paths, qlog};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
+const DISCOVERY_BUDGET: Duration = Duration::from_secs(30);
 const RETRY_INTERVAL: f64 = 5.0 * 60.0;
 const MAX_MISS_STREAK: u32 = 3;
 const MAX_TRACKED: usize = 64;
@@ -170,9 +172,8 @@ impl DiscoveryState {
 
 impl PricingStore {
     pub(super) fn read_discovery_misses(&self, state: &mut DiscoveryState) {
-        if let Ok(data) = std::fs::read(self.cache_dir().join(MISSES_FILE)) {
-            state.restore_misses(&data);
-        }
+        let data = std::fs::read(self.cache_dir().join(MISSES_FILE)).unwrap_or_default();
+        state.restore_misses(&data);
     }
 
     pub(super) fn write_discovery_misses(&self, state: &StoreState) {
@@ -198,38 +199,67 @@ impl PricingStore {
     /// Start one background discovery round if names are queued and every guard allows it. Called
     /// from `current()` and after each provider refresh, with that refresh's scope.
     pub fn schedule_discovery_if_queued(self: &Arc<Self>, skip_model_catalog_refresh: bool) {
-        if let Some(wanted) = self.claim_discovery_round(skip_model_catalog_refresh) {
+        if self.reserve_discovery_round(skip_model_catalog_refresh) {
             let store = self.clone();
             if !spawn("quotabar-pricing-discovery", move || {
                 let cleanup = Arc::clone(&store);
-                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| store.discover(wanted)))
-                    .is_err()
+                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    store.discover(skip_model_catalog_refresh, None)
+                }))
+                .is_err()
                 {
                     cleanup.finish_aborted_discovery();
                 }
             }) {
-                self.lock().discovery.running = false;
+                self.finish_aborted_discovery();
             }
         }
     }
 
     /// Run a queued discovery round on the calling thread (tests).
     pub fn run_discovery_now(self: &Arc<Self>, skip_model_catalog_refresh: bool) {
-        if let Some(wanted) = self.claim_discovery_round(skip_model_catalog_refresh) {
-            self.discover(wanted);
+        self.run_discovery_now_deadline(skip_model_catalog_refresh, None);
+    }
+
+    pub fn run_discovery_now_deadline(
+        self: &Arc<Self>,
+        skip_model_catalog_refresh: bool,
+        deadline: Option<Instant>,
+    ) {
+        if !deadline.is_some_and(|d| Instant::now() >= d)
+            && self.reserve_discovery_round(skip_model_catalog_refresh)
+        {
+            self.discover(skip_model_catalog_refresh, deadline);
         }
     }
 
-    fn claim_discovery_round(&self, skip_model_catalog_refresh: bool) -> Option<BTreeSet<String>> {
-        let now = self.now();
+    /// Reserve local activity without holding the state mutex while waiting for the file lock.
+    fn reserve_discovery_round(&self, skip_model_catalog_refresh: bool) -> bool {
         let mut guard = self.lock();
         let state = &mut *guard;
-        let drained = self.sink.drain();
-        let discovery = &mut state.discovery;
-        discovery.pending.extend(drained);
-        discovery.bound_pending();
-        discovery.prune_completed(&state.pricing);
-        if discovery.pending.is_empty() || discovery.running || state.refresh_running {
+        state.discovery.pending.extend(self.sink.drain());
+        state.discovery.bound_pending();
+        if state.discovery.running || state.refresh_running {
+            return false;
+        }
+        if self
+            .wanted_discovery(state, skip_model_catalog_refresh)
+            .is_none()
+        {
+            return false;
+        }
+        state.discovery.running = true;
+        true
+    }
+
+    fn wanted_discovery(
+        &self,
+        state: &mut StoreState,
+        skip_model_catalog_refresh: bool,
+    ) -> Option<BTreeSet<String>> {
+        let now = self.now();
+        state.discovery.prune_completed(&state.pricing);
+        if state.discovery.pending.is_empty() {
             return None;
         }
         // A menu-bar pass may only download a catalogue that is missing entirely.
@@ -252,15 +282,32 @@ impl PricingStore {
         if wanted.is_empty() {
             return None;
         }
-        // Reserve the floor now so a second caller cannot pass the same checks before the fetch runs.
-        discovery.running = true;
-        discovery.last_open_router_attempt = Some(now);
         Some(wanted)
     }
 
-    fn discover(self: &Arc<Self>, names: BTreeSet<String>) {
+    fn discover(self: &Arc<Self>, skip_model_catalog_refresh: bool, deadline: Option<Instant>) {
+        // Cap detached rounds as well: a paginated discovery must not monopolize the shared
+        // lock for one full request timeout per page. Waiting for the lock consumes this budget.
+        let deadline = Some(deadline.unwrap_or_else(|| Instant::now() + DISCOVERY_BUDGET));
+        let _refresh_lock = match self.acquire_refresh_lock(deadline) {
+            Ok(file) => file,
+            Err(_) => {
+                self.finish_aborted_discovery();
+                return;
+            }
+        };
+        let names = {
+            let mut state = self.lock();
+            self.reload_shared_state(&mut state);
+            // Another process may have completed a refresh/discovery while we waited.
+            self.wanted_discovery(&mut state, skip_model_catalog_refresh)
+        };
+        let Some(names) = names.filter(|_| !deadline.is_some_and(|d| Instant::now() >= d)) else {
+            self.finish_aborted_discovery();
+            return;
+        };
         let changed = self.config.source_urls.contains_key(&SourceId::OpenRouter)
-            && self.fetch(SourceId::OpenRouter);
+            && self.fetch_within(SourceId::OpenRouter, deadline);
         let now = self.now();
         let mut guard = self.lock();
         let state = &mut *guard;
@@ -282,9 +329,11 @@ impl PricingStore {
         if self.config.source_urls.contains_key(&SourceId::OpenRouter) {
             self.write_source_states(state);
         }
-        state.discovery.back_off(&names, &state.pricing, now);
-        state.discovery.apply_miss_streak(&names, &state.pricing);
-        self.write_discovery_misses(state);
+        if !deadline.is_some_and(|d| Instant::now() >= d) {
+            state.discovery.back_off(&names, &state.pricing, now);
+            state.discovery.apply_miss_streak(&names, &state.pricing);
+            self.write_discovery_misses(state);
+        }
         state.discovery.running = false;
         drop(guard);
         self.refresh_condvar().notify_all();

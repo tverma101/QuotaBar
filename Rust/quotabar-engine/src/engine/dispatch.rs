@@ -215,7 +215,7 @@ pub(super) fn dispatch(engine: &Engine, method: &str, params: Value) -> Result<V
             store.report_unknown_models(p.names.iter().map(String::as_str));
             store.refresh_now_deadline(deadline);
             if deadline.is_none_or(|deadline| std::time::Instant::now() < deadline) {
-                store.run_discovery_now(false);
+                store.run_discovery_now_deadline(false, deadline);
             }
             store.join_pricing_activity(deadline);
             Ok(store.status())

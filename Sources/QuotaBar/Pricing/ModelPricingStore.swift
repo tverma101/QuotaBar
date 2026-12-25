@@ -183,6 +183,7 @@ actor ModelPricingStore {
         guard !loaded else { return }
         loaded = true
         sourceStates = readSourceStates()
+        if remoteDiscover != nil { unresolvedMissStreaks = readRemoteDiscoveryMisses() }
         rebuildPricing()
     }
 
@@ -358,12 +359,13 @@ actor ModelPricingStore {
         if let remoteRefresh {
             let refreshed = await remoteRefresh()
             sourceStates = readSourceStates()
+            if remoteDiscover != nil { unresolvedMissStreaks = readRemoteDiscoveryMisses() }
             rebuildPricing()
             // The Rust refresh may have just fetched OpenRouter; keep the discovery floor so an
             // unknown-model check does not immediately repeat that request from Swift.
             lastOpenRouterAttemptAt = now()
             if refreshed {
-                AppLog.info("pricing", "pricing refreshed via Rust engine (\(pricing.openRouter.entries.count) OpenRouter, \(pricing.primary.entries.count) LiteLLM, \(pricing.secondary.entries.count) models.dev, \(pricing.supplement.pricing.count) supplement models)")
+                AppLog.info("pricing", "pricing cache reloaded from Rust engine (\(pricing.openRouter.entries.count) OpenRouter, \(pricing.primary.entries.count) LiteLLM, \(pricing.secondary.entries.count) models.dev, \(pricing.supplement.pricing.count) supplement models)")
             }
             return
         }
@@ -577,6 +579,23 @@ actor ModelPricingStore {
             return [:]
         }
         return states
+    }
+
+    /// Rust owns persisted miss accounting in production. Reading its atomically written file
+    /// avoids guessing whether a remote call actually attempted OpenRouter (it may be rate-limited,
+    /// cancelled, or join another process).
+    func readRemoteDiscoveryMisses() -> [String: Int] {
+        let file = cacheDirectory.appendingPathComponent("discovery_misses.json")
+        guard let handle = try? FileHandle(forReadingFrom: file) else { return [:] }
+        defer { try? handle.close() }
+        // Rust bounds this to 128 names of at most 200 UTF-8 bytes each; even escaped JSON fits.
+        let limit = 256 * 1024
+        guard let data = try? handle.read(upToCount: limit + 1), data.count <= limit,
+              let misses = try? JSONDecoder().decode([String: Int].self, from: data),
+              misses.count <= Self.maxTrackedUnknownModels * 2 else { return [:] }
+        return misses.filter { name, count in
+            name.utf8.count <= 200 && count > 0 && count <= Self.maxDiscoveryMissStreak
+        }
     }
 
     func writeSourceStates() {

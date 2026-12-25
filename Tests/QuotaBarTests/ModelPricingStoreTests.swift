@@ -456,6 +456,50 @@ final class ModelPricingStoreTests: XCTestCase {
         )
     }
 
+    func testRemoteDiscoveryOnlyUsesPersistedRustMisses() async throws {
+        let (blocked, blockedHTTP) = makeStore(
+            handler: { Self.respond(to: $0) },
+            remoteRefresh: { true },
+            remoteDiscover: { _ in true } // loaded status, but Rust made no attempt
+        )
+        await blocked.reportUnknownModels(["mystery"])
+        await blocked.runUnresolvedDiscoveryIfNeeded()
+        let blockedMisses = await blocked.unresolvedMissStreaks
+        XCTAssertNil(blockedMisses["mystery"])
+        XCTAssertTrue(blockedHTTP.requests.isEmpty)
+
+        let file = tempDir.appendingPathComponent("discovery_misses.json")
+        let (attempted, attemptedHTTP) = makeStore(
+            handler: { Self.respond(to: $0) },
+            remoteRefresh: { true },
+            remoteDiscover: { _ in
+                do {
+                    try Data(#"{"mystery":3}"#.utf8).write(to: file, options: .atomic)
+                    return true
+                } catch {
+                    return false
+                }
+            }
+        )
+        await attempted.reportUnknownModels(["mystery"])
+        await attempted.runUnresolvedDiscoveryIfNeeded()
+        let attemptedMisses = await attempted.unresolvedMissStreaks
+        let pending = await attempted.pendingUnknownModels
+        XCTAssertEqual(attemptedMisses["mystery"], 3)
+        XCTAssertFalse(pending.contains("mystery"))
+        XCTAssertTrue(attemptedHTTP.requests.isEmpty)
+
+        let calls = OSAllocatedUnfairLockedCounter()
+        let (reloaded, _) = makeStore(
+            handler: { Self.respond(to: $0) },
+            remoteRefresh: { true },
+            remoteDiscover: { _ in calls.increment(); return true }
+        )
+        await reloaded.reportUnknownModels(["mystery"])
+        await reloaded.runUnresolvedDiscoveryIfNeeded()
+        XCTAssertEqual(calls.value, 0, "persisted Rust misses survive another Swift store")
+    }
+
     func testSharedStoreUsesSingleRustRefresher() async {
         let refreshes = await ModelPricingStore.shared.usesRemoteRefreshForTesting()
         let discovers = await ModelPricingStore.shared.usesRemoteDiscoveryForTesting()
