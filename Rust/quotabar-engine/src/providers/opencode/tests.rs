@@ -315,6 +315,7 @@ struct ConcurrencyHTTP {
 struct ConcurrencyState {
     active: usize,
     max_active: usize,
+    released: bool,
     authorizations: Vec<String>,
 }
 
@@ -333,11 +334,16 @@ impl HttpClient for ConcurrencyHTTP {
             });
         };
         let mut state = self.state.lock().unwrap();
+        let index = authorization
+            .rsplit('-')
+            .next()
+            .and_then(|value| value.parse::<i64>().ok())
+            .unwrap_or(0);
         state.active += 1;
         state.max_active = state.max_active.max(state.active);
         state.authorizations.push(authorization);
-        let deadline = Instant::now() + Duration::from_millis(250);
-        while state.active < self.target && Instant::now() < deadline {
+        let deadline = Instant::now() + Duration::from_millis(1000);
+        while !state.released && state.active < self.target && Instant::now() < deadline {
             let remaining = deadline.saturating_duration_since(Instant::now());
             let (next, timeout) = self.changed.wait_timeout(state, remaining).unwrap();
             state = next;
@@ -345,13 +351,22 @@ impl HttpClient for ConcurrencyHTTP {
                 break;
             }
         }
+        if state.active >= self.target {
+            state.released = true;
+        }
         state.active -= 1;
         self.changed.notify_all();
         drop(state);
+        let rolling = 10 + index * 10;
+        let weekly = 20 + index * 10;
+        let monthly = 30 + index * 10;
+        let body = format!(
+            r#"{{"usage":{{"rolling":{{"status":"ok","percent":{rolling}}},"weekly":{{"status":"ok","percent":{weekly}}},"monthly":{{"status":"ok","percent":{monthly}}}}}}}"#
+        );
         Ok(Response {
             status: 200,
             headers: vec![],
-            body: br#"{"usage":{"rolling":{"status":"ok","percent":25},"weekly":{"status":"ok","percent":35},"monthly":{"status":"ok","percent":45}}}"#.to_vec(),
+            body: body.into_bytes(),
         })
     }
 }
@@ -377,6 +392,7 @@ fn go_account_fetches_are_parallel_and_bounded() {
         state: Mutex::new(ConcurrencyState {
             active: 0,
             max_active: 0,
+            released: false,
             authorizations: Vec::new(),
         }),
         changed: Condvar::new(),
@@ -397,6 +413,37 @@ fn go_account_fetches_are_parallel_and_bounded() {
         state.max_active,
         super::GO_FETCH_CONCURRENCY,
         "keys must overlap up to the concurrency limit, never above it"
+    );
+    drop(state);
+    let session_rows: Vec<(String, String)> = snapshot
+        .lines
+        .iter()
+        .filter_map(|line| match line {
+            crate::model::MetricLine::Progress {
+                label, detail, ..
+            } if label.starts_with("Session (") => {
+                Some((label.clone(), detail.clone().unwrap_or_default()))
+            }
+            _ => None,
+        })
+        .collect();
+    let expected_labels: Vec<String> = (0..5).map(|i| format!("Session (Account {i})")).collect();
+    let labels: Vec<String> = session_rows.iter().map(|(label, _)| label.clone()).collect();
+    assert_eq!(
+        labels, expected_labels,
+        "results must be rendered in saved-key order regardless of completion order"
+    );
+    let expected_details = [
+        "$10.80 of $12.00",
+        "$9.60 of $12.00",
+        "$8.40 of $12.00",
+        "$7.20 of $12.00",
+        "$6.00 of $12.00",
+    ];
+    let details: Vec<String> = session_rows.into_iter().map(|(_, detail)| detail).collect();
+    assert_eq!(
+        details, expected_details,
+        "each key's response must stay mapped to that key's account label"
     );
 }
 
