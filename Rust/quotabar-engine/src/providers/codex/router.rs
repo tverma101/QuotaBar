@@ -1266,10 +1266,10 @@ fn shared_scanner(
             .collect::<String>(),
         retention_days
     );
-    let mut registry = shared_registry()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    crate::scan::make_room_for_registry(&mut registry, &key);
+    let mut registry = shared_registry().lock().unwrap_or_else(|e| e.into_inner());
+    crate::scan::make_room_for_registry(&mut registry, &key, |scanner| {
+        Arc::strong_count(scanner) == 1
+    });
     registry
         .entry(key.clone())
         .or_insert_with(|| {
@@ -1391,17 +1391,14 @@ mod cache_bound_tests {
     use super::*;
 
     #[test]
-    fn scanner_registry_is_bounded() {
-        shared_registry().lock().unwrap_or_else(|e| e.into_inner()).clear();
+    fn active_scanner_retains_identity_under_registry_pressure() {
+        let path = PathBuf::from("/tmp/codex-router-bound-held.jsonl");
+        let held = shared_scanner(&[path.clone()], 35);
         for index in 0..=crate::scan::MAX_SCANNER_REGISTRY_ENTRIES {
             let path = PathBuf::from(format!("/tmp/codex-router-bound-{index}.jsonl"));
             let _ = shared_scanner(&[path], 35);
         }
-        assert!(
-            shared_registry().lock().unwrap_or_else(|e| e.into_inner()).len()
-                <= crate::scan::MAX_SCANNER_REGISTRY_ENTRIES
-        );
-        shared_registry().lock().unwrap_or_else(|e| e.into_inner()).clear();
+        assert!(Arc::ptr_eq(&held, &shared_scanner(&[path], 35)));
     }
 }
 

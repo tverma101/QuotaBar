@@ -508,7 +508,9 @@ impl GrokLogUsageScanner {
 fn scanner_for_identity(identity: &str) -> Arc<IncrementalScanner<GrokLineParser>> {
     let partition = format!("grok:{}", stable_fingerprint(identity));
     let mut reg = registry().lock().unwrap_or_else(|e| e.into_inner());
-    crate::scan::make_room_for_registry(&mut reg, &partition);
+    crate::scan::make_room_for_registry(&mut reg, &partition, |scanner| {
+        Arc::strong_count(scanner) == 1
+    });
     reg.entry(partition.clone())
         .or_insert_with(|| {
             Arc::new(IncrementalScanner::new(
@@ -531,16 +533,12 @@ mod cache_bound_tests {
     use super::*;
 
     #[test]
-    fn scanner_registry_is_bounded() {
-        registry().lock().unwrap_or_else(|e| e.into_inner()).clear();
+    fn active_scanner_retains_identity_under_registry_pressure() {
+        let held = scanner_for_identity("bound-held");
         for index in 0..=crate::scan::MAX_SCANNER_REGISTRY_ENTRIES {
             let _ = scanner_for_identity(&format!("bound-{index}"));
         }
-        assert!(
-            registry().lock().unwrap_or_else(|e| e.into_inner()).len()
-                <= crate::scan::MAX_SCANNER_REGISTRY_ENTRIES
-        );
-        registry().lock().unwrap_or_else(|e| e.into_inner()).clear();
+        assert!(Arc::ptr_eq(&held, &scanner_for_identity("bound-held")));
     }
 }
 

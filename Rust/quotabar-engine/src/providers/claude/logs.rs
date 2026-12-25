@@ -51,7 +51,9 @@ fn shared_registry() -> &'static Mutex<HashMap<String, Arc<ClaudeIncrementalScan
 fn incremental_for_identity(identity: &str) -> Arc<ClaudeIncrementalScanner> {
     let partition = format!("claude:{}", stable_fingerprint(identity));
     let mut registry = lock(shared_registry());
-    crate::scan::make_room_for_registry(&mut registry, &partition);
+    crate::scan::make_room_for_registry(&mut registry, &partition, |scanner| {
+        Arc::strong_count(scanner) == 1
+    });
     registry
         .entry(partition.clone())
         .or_insert_with(|| {
@@ -795,15 +797,12 @@ mod cache_bound_tests {
     use super::*;
 
     #[test]
-    fn scanner_registry_is_bounded() {
-        lock(shared_registry()).clear();
+    fn active_scanner_retains_identity_under_registry_pressure() {
+        let held = incremental_for_identity("bound-held");
         for index in 0..=crate::scan::MAX_SCANNER_REGISTRY_ENTRIES {
             let _ = incremental_for_identity(&format!("bound-{index}"));
         }
-        assert!(
-            lock(shared_registry()).len() <= crate::scan::MAX_SCANNER_REGISTRY_ENTRIES
-        );
-        lock(shared_registry()).clear();
+        assert!(Arc::ptr_eq(&held, &incremental_for_identity("bound-held")));
     }
 }
 

@@ -26,17 +26,61 @@ pub use incremental::{
 };
 pub use store::ScanStore;
 
-/// Maximum entries retained by a provider's process-wide incremental-scanner registry.
+/// Target number of entries retained by each provider's process-wide scanner registry.
+/// An actively held scanner may exceed this limit until the next registry access after release.
 pub(crate) const MAX_SCANNER_REGISTRY_ENTRIES: usize = 32;
 
-/// Make room before inserting a new scanner identity. Scanners are rebuildable optimizations over
-/// the durable parse store, so clearing a full registry never drops committed usage data.
+/// Evict only idle scanners. An external owner may be scanning or still hold its partition's
+/// synchronization state; replacing that scanner would create a second writer for the same
+/// persisted partition. Call under the registry mutex, before looking up/inserting the key.
+/// Protected active entries may temporarily exceed the target, then become eligible on release.
 pub(crate) fn make_room_for_registry<K: Eq + std::hash::Hash, V>(
     registry: &mut std::collections::HashMap<K, V>,
     key: &K,
+    is_idle: impl Fn(&V) -> bool,
 ) {
-    if !registry.contains_key(key) && registry.len() >= MAX_SCANNER_REGISTRY_ENTRIES {
-        registry.clear();
+    let inserting = usize::from(!registry.contains_key(key));
+    let mut excess = (registry.len() + inserting).saturating_sub(MAX_SCANNER_REGISTRY_ENTRIES);
+    if excess == 0 {
+        return;
+    }
+    registry.retain(|candidate, value| {
+        if excess > 0 && candidate != key && is_idle(value) {
+            excess -= 1;
+            false
+        } else {
+            true
+        }
+    });
+}
+
+#[cfg(test)]
+mod registry_tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    #[test]
+    fn active_partitions_keep_identity_and_idle_entries_are_pruned() {
+        let mut registry = HashMap::<usize, Arc<usize>>::new();
+        let lookup = |registry: &mut HashMap<usize, Arc<usize>>, key| {
+            make_room_for_registry(registry, &key, |value| Arc::strong_count(value) == 1);
+            registry.entry(key).or_insert_with(|| Arc::new(key)).clone()
+        };
+        let held: Vec<_> = (0..=MAX_SCANNER_REGISTRY_ENTRIES)
+            .map(|key| lookup(&mut registry, key))
+            .collect();
+        assert_eq!(
+            registry.len(),
+            held.len(),
+            "active entries may exceed the idle target"
+        );
+        assert!(Arc::ptr_eq(&held[0], &lookup(&mut registry, 0)));
+        drop(held);
+        for key in 100..100 + MAX_SCANNER_REGISTRY_ENTRIES * 2 {
+            drop(lookup(&mut registry, key));
+            assert!(registry.len() <= MAX_SCANNER_REGISTRY_ENTRIES);
+        }
     }
 }
 
