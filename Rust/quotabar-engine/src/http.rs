@@ -476,6 +476,7 @@ mod tests {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         listener.set_nonblocking(true).unwrap();
         let address = listener.local_addr().unwrap();
+        let (ready_tx, ready_rx) = mpsc::channel();
         let server = thread::spawn(move || {
             let connect_deadline = Instant::now() + Duration::from_secs(5);
             let mut stream = loop {
@@ -514,12 +515,13 @@ mod tests {
                 }
             }
             assert!(complete, "request headers were not received");
+            let _ = ready_tx.send(());
             let mut closed = false;
             let close_deadline = Instant::now() + Duration::from_secs(5);
             while Instant::now() < close_deadline && !closed {
                 match stream.read(&mut buffer) {
                     Ok(0) => closed = true,
-                    Ok(_) => {}
+                    Ok(count) => received.extend_from_slice(&buffer[..count]),
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
                     Err(_) => closed = true,
                 }
@@ -540,21 +542,27 @@ mod tests {
             (String::from_utf8_lossy(&received).into_owned(), closed, retries)
         });
 
+        let client = Arc::new(ReqwestClient::build());
         let cancel = CancelToken::new();
-        let trigger = {
-            let cancel = cancel.clone();
-            thread::spawn(move || {
-                thread::sleep(Duration::from_millis(100));
-                cancel.cancel();
-            })
-        };
-        let client = ReqwestClient::build();
         let request = Request::get(format!("http://{address}/slow"))
             .timeout(Duration::from_millis(1200));
-        let started = Instant::now();
-        let result = client.send(&request, &cancel);
-        let elapsed = started.elapsed();
-        trigger.join().unwrap();
+        let sender = {
+            let client = Arc::clone(&client);
+            let cancel = cancel.clone();
+            let request = request.clone();
+            thread::spawn(move || {
+                let started = Instant::now();
+                let result = client.send(&request, &cancel);
+                (result, started.elapsed())
+            })
+        };
+        ready_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("server must receive the request headers before cancellation starts");
+        let cancel_for_trigger = cancel.clone();
+        thread::sleep(Duration::from_millis(100));
+        cancel_for_trigger.cancel();
+        let (result, elapsed) = sender.join().unwrap();
         let (request_text, closed, retries) = server.join().unwrap();
 
         assert_eq!(
@@ -570,7 +578,12 @@ mod tests {
             request_text.starts_with("GET /slow HTTP/1.1"),
             "request must reach the local server: {request_text:?}"
         );
+        assert_eq!(
+            request_text.matches("GET /slow HTTP/1.1").count(),
+            1,
+            "a cancelled request must not be sent again on the same connection: {request_text:?}"
+        );
         assert!(closed, "cancelling must close the held connection");
-        assert_eq!(retries, 0, "a cancelled request must not retry");
+        assert_eq!(retries, 0, "a cancelled request must not retry on a new connection");
     }
 }
