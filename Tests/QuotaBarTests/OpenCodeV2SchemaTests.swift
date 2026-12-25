@@ -443,42 +443,69 @@ final class OpenCodeV2SchemaTests: XCTestCase {
         XCTAssertThrowsError(try sources.providers())
     }
 
+    /// A synchronous probe double; actual file revision stamps come from isolated fixtures.
+    private final class CountingSchemaSQLite: SQLiteAccessing, @unchecked Sendable {
+        private(set) var reads: [String: Int] = [:]
+        var outputs: [String: String] = [:]
+
+        func queryValue(path: String, sql: String) throws -> String? {
+            XCTAssertEqual(sql, OpenCodeDatabaseSchemaProbe.detectionSQL)
+            reads[path, default: 0] += 1
+            return outputs[path] ?? "session_message"
+        }
+
+        func execute(path: String, sql: String) throws {
+            XCTFail("schema detection must not write to SQLite")
+        }
+    }
+
     func testSchemaMemoBoundsDatabasePathsAndKeepsNewestEntry() throws {
         OpenCodeDatabaseSchemaProbe.resetMemoForTesting()
         defer { OpenCodeDatabaseSchemaProbe.resetMemoForTesting() }
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("opencode-schema-memo-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let sqlite = CountingSchemaSQLite()
+
+        func fixture(_ name: String) throws -> URL {
+            let file = directory.appendingPathComponent(name)
+            try Data([0]).write(to: file)
+            return file
+        }
 
         for index in 0..<OpenCodeDatabaseSchemaProbe.memoLimit {
-            OpenCodeDatabaseSchemaProbe.storeMemo(
-                path: "/tmp/opencode-\(index).db",
-                stamp: "stamp-\(index)",
-                schema: .v2
-            )
+            let file = try fixture("opencode-\(index).db")
+            XCTAssertEqual(try OpenCodeDatabaseSchemaProbe.detect(sqlite: sqlite, path: file.path), .v2)
+            XCTAssertEqual(sqlite.reads[file.path], 1)
         }
         XCTAssertEqual(
             OpenCodeDatabaseSchemaProbe.memoCountForTesting(),
             OpenCodeDatabaseSchemaProbe.memoLimit
         )
 
-        OpenCodeDatabaseSchemaProbe.storeMemo(
-            path: "/tmp/opencode-overflow.db",
-            stamp: "overflow",
-            schema: .legacy
-        )
-        XCTAssertLessThanOrEqual(
+        let newest = try fixture("opencode-overflow.db")
+        sqlite.outputs[newest.path] = "message"
+        XCTAssertEqual(try OpenCodeDatabaseSchemaProbe.detect(sqlite: sqlite, path: newest.path), .legacy)
+        XCTAssertEqual(
             OpenCodeDatabaseSchemaProbe.memoCountForTesting(),
             OpenCodeDatabaseSchemaProbe.memoLimit,
-            "one new database path must not grow the process-lifetime schema memo past its bound"
+            "a new database path must evict one entry without dropping the newest"
         )
+        // A second detect on the unchanged revision must reuse the newest entry's stored schema.
+        XCTAssertEqual(try OpenCodeDatabaseSchemaProbe.detect(sqlite: sqlite, path: newest.path), .legacy)
+        XCTAssertEqual(sqlite.reads[newest.path], 1)
 
-        // Re-storing a path already present does not evict another live entry.
-        OpenCodeDatabaseSchemaProbe.storeMemo(
-            path: "/tmp/opencode-overflow.db",
-            stamp: "overflow-2",
-            schema: .mixed
-        )
-        XCTAssertLessThanOrEqual(
+        // Change the real file stamp (size differs even if timestamps have coarse resolution).
+        // Re-storing this already present path must update its schema without another eviction.
+        try Data([0, 1]).write(to: newest)
+        sqlite.outputs[newest.path] = "session_message,message"
+        XCTAssertEqual(try OpenCodeDatabaseSchemaProbe.detect(sqlite: sqlite, path: newest.path), .mixed)
+        XCTAssertEqual(
             OpenCodeDatabaseSchemaProbe.memoCountForTesting(),
             OpenCodeDatabaseSchemaProbe.memoLimit
         )
+        XCTAssertEqual(try OpenCodeDatabaseSchemaProbe.detect(sqlite: sqlite, path: newest.path), .mixed)
+        XCTAssertEqual(sqlite.reads[newest.path], 2, "the updated revision must now be memoized")
     }
 }
