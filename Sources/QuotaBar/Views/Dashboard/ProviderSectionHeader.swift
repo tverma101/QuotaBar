@@ -26,8 +26,6 @@ struct ProviderSectionHeader: View {
     /// Header type and icon track the density setting like the rows do, so Compact shrinks the
     /// whole section anatomy — not just the rows under it.
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
-    /// Party easter egg: pulse the provider mark. Off by default everywhere else.
-    @Environment(\.popoverPartyMode) private var partyMode
     @Environment(\.popoverIsVisible) private var popoverIsVisible
     @State private var isHovered = false
 
@@ -55,7 +53,6 @@ struct ProviderSectionHeader: View {
             // to the whole header at the caller, so the logo itself stays presentational.
             ProviderIcon(source: provider.icon, inset: 0.04)
                 .frame(width: density.headerIconSize, height: density.headerIconSize)
-                .partyPulse(partyMode)
             // Baseline-aligned pair: the plan badge (and stale tag) are smaller type and sit on the
             // name's text baseline, so the words line up along the bottom rather than floating centered.
             HStack(alignment: .firstTextBaseline, spacing: 6) {

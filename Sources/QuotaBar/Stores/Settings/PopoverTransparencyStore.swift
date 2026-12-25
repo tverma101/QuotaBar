@@ -1,11 +1,8 @@
 import AppKit
 import Observation
 
-/// Single source of truth for the popover's transparency: the persisted "Increase Transparency"
-/// preference, the ephemeral secret-code easter-egg state, and the live macOS accessibility flags that
-/// both the proper toggle and the egg must yield to. Both SwiftUI (via `surfaceTreatment`) and the AppKit panel
-/// (`StatusItemController`, via `effectiveStyle`) read this one store, so the SwiftUI surface and the
-/// window can't drift apart.
+/// Single source of truth for the persisted Increase Transparency preference and live macOS
+/// accessibility requirements. SwiftUI and the AppKit panel use the same resolved style.
 @MainActor
 @Observable
 final class PopoverTransparencyStore {
@@ -21,21 +18,8 @@ final class PopoverTransparencyStore {
         }
     }
 
-    /// Ephemeral easter-egg state. Never persisted: it clears on quit, but survives panel open/close
-    /// within a run, so the only way out is re-typing the code.
-    private(set) var secretCodeActive = false
-    /// "Drunk Mode" — escalates the party into the woozy, barely-readable state. Only meaningful while
-    /// `secretCodeActive`; cleared whenever the egg turns off.
-    var drunkMode = false
-
-    /// Whether the popover is currently on-screen (ordered-on). Runtime-transient like `secretCodeActive`
-    /// — never persisted. Set by `StatusItemController` at its `showPanel`/`hidePanel` chokepoints (the
-    /// authoritative on-screen state, flipped synchronously with `makeKeyAndOrderFront`/`orderOut`) and
-    /// read by the SwiftUI egg via `\.popoverIsVisible` to **mount** its animation loops only while
-    /// visible — so a closed popover with the egg still active spends no CPU animating. Deliberately NOT
-    /// derived from occlusion or window key state: a `.canJoinAllSpaces` panel is briefly fully occluded
-    /// mid Space-switch while still following the user on-screen, so an occlusion gate would freeze the
-    /// animation on the very panel the user is now looking at.
+    /// The panel's on-screen state, set at the controller's show/hide chokepoints. Runtime-only:
+    /// visibility gates periodic countdowns and resets hover state without relying on occlusion.
     private(set) var popoverShown = false
 
     /// Live system accessibility flags. Read from `NSWorkspace` and refreshed on the change notification.
@@ -61,44 +45,14 @@ final class PopoverTransparencyStore {
 
     deinit { accessibilityObservation?.cancel() }
 
-    /// Toggled by `TooMuchTransparencyKeyReader` when the full code is entered — so a second entry turns
-    /// the egg off. Exiting drops back to the base state (Normal / Increase Transparency): the persisted
-    /// `increaseTransparency` is preserved untouched (its Settings toggle is disabled while the egg runs),
-    /// so the resolver returns to whichever base the user was in before.
-    func toggleSecretCode() {
-        setSecretCode(!secretCodeActive)
-    }
-
-    /// The Settings "Party Mode" toggle (shown only while the egg is active). Reading mirrors the egg
-    /// state; setting it `false` exits the egg entirely — the only way *in* is the secret code, so the
-    /// toggle is never rendered while off and `set(true)` can't be reached from the UI. Turning it off
-    /// from "Party Mode + Drunk Mode" also clears Drunk Mode (you can't be drunk without the party), so
-    /// both rows disappear together.
-    var partyModeActive: Bool {
-        get { secretCodeActive }
-        set { setSecretCode(newValue) }
-    }
-
-    /// Single point that flips the egg, so the cheat code and the Party Mode toggle share one exit path:
-    /// leaving the egg always clears Drunk Mode (state 4 → base, never a dangling drunk-without-party).
-    private func setSecretCode(_ active: Bool) {
-        guard active != secretCodeActive else { return }
-        secretCodeActive = active
-        if !active { drunkMode = false }
-        AppLog.info(.statusItem, "Too-much-transparency egg \(active ? "enabled" : "disabled")")
-    }
-
-    /// Restores the transparency preference to its default (off) and exits the easter egg — the
-    /// Settings "Reset All Settings" path. Without the egg exit, a reset during Party/Drunk Mode
-    /// would keep overriding the freshly-reset preference with the party look.
+    /// Restores only the persisted transparency preference (Settings' Reset All path).
     func resetToDefaults() {
-        setSecretCode(false)
         increaseTransparency = false
     }
 
     /// Flips the on-screen flag from `StatusItemController`'s show/hide chokepoints. Guards on change so a
     /// redundant set doesn't churn observers. Orthogonal to `effectiveStyle` (it never enters `resolve`),
-    /// so toggling it re-renders only the SwiftUI egg's mount gate, never the AppKit backdrop crossfade.
+    /// so toggling it never triggers the AppKit backdrop crossfade.
     func setPopoverShown(_ shown: Bool) {
         guard shown != popoverShown else { return }
         popoverShown = shown
@@ -108,8 +62,6 @@ final class PopoverTransparencyStore {
     var effectiveStyle: PopoverTransparencyStyle {
         PopoverTransparencyStyle.resolve(
             increaseTransparency: increaseTransparency,
-            secretCodeActive: secretCodeActive,
-            drunkMode: drunkMode,
             reduceTransparency: reduceTransparency,
             increaseContrast: increaseContrast
         )
@@ -118,26 +70,10 @@ final class PopoverTransparencyStore {
     /// SwiftUI surface treatment derived from the resolved style.
     var surfaceTreatment: PopoverSurfaceTreatment { effectiveStyle.surfaceTreatment }
 
-    /// True exactly when an egg animation loop should be mounted and ticking: the popover is on-screen
-    /// AND the resolved style is one of the animated egg states. The headless test seam for "no animation
-    /// work while the popover is hidden" — the SwiftUI loops gate on the same two inputs
-    /// (`\.popoverIsVisible` plus the party/drunk style). Reads `effectiveStyle`, so the accessibility
-    /// clamp (which resolves the egg to `.opaque`) correctly reports no animation even with the code on.
-    var eggAnimationsActive: Bool {
-        popoverShown && (effectiveStyle == .party || effectiveStyle == .drunk)
-    }
-
     /// True when the user turned the proper toggle on but a system accessibility setting is overriding it
     /// — so Settings can show a friendly "paused" note instead of silently doing nothing.
     var isPaused: Bool {
         increaseTransparency && (reduceTransparency || increaseContrast)
-    }
-
-    /// True when the egg is active but a system accessibility setting (Reduce Transparency / Increase
-    /// Contrast) is clamping the panel back to opaque — so Settings can explain why the party looks
-    /// normal rather than leaving the user puzzled that the code "did nothing".
-    var partyPaused: Bool {
-        secretCodeActive && (reduceTransparency || increaseContrast)
     }
 
     /// Accessibility display options post to `NSWorkspace`'s OWN notification center (never `.default`).

@@ -8,8 +8,8 @@ import AppKit
 /// labels for structure, large numbers for the values people open the popover to read, and line meters. Usage colors keep their meaning — the
 /// pace verdict stays on the system blue/yellow/red so it tracks accessibility settings.
 ///
-/// By default the popover is a solid, opaque panel; the opt-in Increase Transparency mode (and the
-/// secret-code egg) make it translucent. Liquid Glass stays reserved for the chrome (top bar, footer),
+/// By default the popover is a solid, opaque panel; opt-in Increase Transparency makes it
+/// translucent. Liquid Glass stays reserved for the chrome (top bar, footer),
 /// never the data cards.
 enum Theme {
     /// Hierarchical secondary tint for the provider marks.
@@ -159,7 +159,7 @@ extension View {
 }
 
 /// Backs `cardSurface` and `liftedRowSurface`. On the opaque panel a live group takes the saved panel
-/// style while a lifted drag preview keeps the solid card with a hairline edge. Under the translucent treatment (Increase Transparency / the secret-code egg) both use a
+/// style while a lifted drag preview keeps the solid card with a hairline edge. Under the translucent treatment (Increase Transparency) both use a
 /// frosted wash so the behind-window vibrancy backdrop shows through.
 private struct CardSurfaceModifier: ViewModifier {
     let isLifted: Bool

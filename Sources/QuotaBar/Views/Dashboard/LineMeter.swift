@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// The dashboard meter: a hairline track, a filled line up to the current level, and a knob at the
-/// level itself. The fill and knob take the severity color (or the party gradient); the even-pace
+/// level itself. The fill and knob take the severity color; the even-pace
 /// tick is a short quiet mark on the track. Without data only the empty track shows — no knob, so a
 /// missing reading never looks like a zero.
 ///

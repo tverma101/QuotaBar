@@ -46,9 +46,6 @@ struct WidgetRowView: View {
     @Environment(\.codexResetClaimRouter) private var codexResetClaimRouter
     @Environment(CodexAutoResetCoordinator.self) private var codexAutoReset: CodexAutoResetCoordinator?
     @AppStorage(CodexAutoResetCoordinator.enabledKey) private var autoUseResets = false
-    /// Party easter egg: fill meter bars with the party gradient instead of the severity color. Off by
-    /// default everywhere else.
-    @Environment(\.popoverPartyMode) private var partyMode
 
     /// The metric label font comes from the density setting: point sizes — not just padding — are
     /// what make Compact read as a denser mode.
@@ -695,7 +692,7 @@ struct WidgetRowView: View {
         LineMeter(
             fraction: data.fraction,
             hasData: data.hasData,
-            fill: partyMode ? PartyMode.meterFill : severityColor(state.severity),
+            fill: severityColor(state.severity),
             tick: data.paceTick(for: state),
             knobSize: density.meterKnobSize
         )
