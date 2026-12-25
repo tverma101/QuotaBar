@@ -2073,7 +2073,7 @@ final class AntigravityDbUsageScannerTests: XCTestCase {
         let total = TotalSpendAggregator.total(
             for: .today,
             providers: [provider.provider],
-            snapshots: [provider.provider.id: snapshot]
+            snapshots: [provider.provider.id: snapshot], now: fixedNow
         )
         XCTAssertEqual(total.slices.map(\.provider.id), ["antigravity"])
         XCTAssertEqual(total.totalUSD, 3, accuracy: 0.000_001)

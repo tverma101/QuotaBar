@@ -528,6 +528,84 @@ final class TotalSpendAggregatorTests: XCTestCase {
         XCTAssertEqual(slice.amountUSD, 20)
     }
 
+    func testEnabledTotalCacheChangesSourceWhenHistoryStampChangesWithoutLegacyLineChange() throws {
+        let now = try date("2026-10-27T18:00:00Z")
+        let prior = try date("2026-10-26T18:00:00Z")
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        var value = snapshot(claude, lines: [spendLine("Today", dollars: 9, tokens: 90, estimated: true)])
+        value.usageHistory = history(days: [("2026-10-27", 10, 1)])
+        value.historyRefreshedAt = now
+        let cache = TotalSpendAggregationCache()
+        func total() -> TotalSpend {
+            cache.total(for: .today, providers: [claude], snapshots: [claude.id: value],
+                        dormantHistories: [:], now: now, calendar: calendar)
+        }
+        XCTAssertEqual(total().totalTokens, 90)
+        XCTAssertEqual(total().totalUSD, 9)
+        value.historyRefreshedAt = prior
+        XCTAssertEqual(total().totalTokens, 10)
+        XCTAssertEqual(total().totalUSD, 1)
+        XCTAssertTrue(total().isEstimated)
+        value.usageHistory = history(days: [("2026-10-27", 25, 2.5)])
+        XCTAssertEqual(total().totalTokens, 25)
+        XCTAssertEqual(total().totalUSD, 2.5)
+        value.usageHistory?.estimatedCostDays = []
+        XCTAssertFalse(total().isEstimated)
+        value.historyRefreshedAt = now
+        XCTAssertEqual(total().totalTokens, 90)
+        XCTAssertEqual(total().totalUSD, 9)
+    }
+
+    func testCalendarChangeRewindowsStaleEnabledHistory() throws {
+        let now = try date("2026-10-27T18:00:00Z")
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        var west = utc
+        west.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: -8 * 3600))
+        var value = snapshot(claude, lines: [spendLine("Today", dollars: 9, tokens: 90)])
+        value.historyRefreshedAt = try date("2026-10-27T02:00:00Z")
+        value.usageHistory = history(days: [("2026-10-27", 10, 1)])
+        let cache = TotalSpendAggregationCache()
+        func total(_ calendar: Calendar) -> TotalSpend {
+            cache.total(for: .today, providers: [claude], snapshots: [claude.id: value],
+                        dormantHistories: [:], now: now, calendar: calendar)
+        }
+        XCTAssertEqual(total(utc).totalTokens, 90)
+        XCTAssertEqual(total(west).totalTokens, 10)
+        XCTAssertEqual(total(utc).totalTokens, 90)
+    }
+
+    func testOldEstimatedHistoryRemainsEstimatedAcrossEveryHistoryWindow() throws {
+        let now = try date("2026-10-27T18:00:00Z")
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        var value = snapshot(claude, lines: [spendLine("Today", dollars: 1, tokens: 10, estimated: true)])
+        value.historyRefreshedAt = try date("2026-10-26T18:00:00Z")
+        value.usageHistory = history(days: [("2026-10-27", 10, 1)])
+        let selections: [SpendPeriodSettings.Selection?] = [nil, .init(preset: .week), .init(preset: .custom, customDays: 2)]
+        let cache = TotalSpendAggregationCache()
+        for explicitMeasured in [false, true] {
+            if explicitMeasured { value.usageHistory?.estimatedCostDays = [] }
+            let saved = try XCTUnwrap(value.usageHistory)
+            for selection in selections {
+                for dormant in [false, true] {
+                    let total = cache.total(for: .today, providers: [claude], snapshots: [claude.id: value],
+                                            dormantHistories: dormant ? [claude.id: saved] : [:],
+                                            now: now, calendar: calendar, selection: selection)
+                    XCTAssertEqual(total.totalUSD, 1)
+                    XCTAssertEqual(total.isEstimated, !explicitMeasured)
+                }
+            }
+        }
+        value.usageHistory?.estimatedCostDays = nil
+        let removed = cache.total(for: .today, providers: [claude], snapshots: [:],
+                                  dormantHistories: [claude.id: try XCTUnwrap(value.usageHistory)],
+                                  now: now, calendar: calendar)
+        XCTAssertEqual(removed.totalUSD, 1)
+        XCTAssertTrue(removed.isEstimated)
+    }
+
     private func history(days: [(String, Int, Double?)]) -> ProviderUsageHistory {
         ProviderUsageHistory(series: DailyUsageSeries(daily: days.map { date, tokens, cost in
             DailyUsageEntry(date: date, totalTokens: tokens, costUSD: cost, costIsComplete: cost != nil)
