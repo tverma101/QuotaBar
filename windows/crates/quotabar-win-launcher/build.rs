@@ -99,6 +99,10 @@ fn write_payload(
     // Track the directory itself so additions cannot reuse an earlier cached payload.
     println!("cargo:rerun-if-changed={}", bundle.display());
     println!("cargo:rerun-if-changed={}", validator.display());
+    // The expected source can change while the staged bundle stays unchanged.
+    for id in ["antigravity", "antigravity-cli"] {
+        println!("cargo:rerun-if-changed={}", root.join("plugins").join(id).display());
+    }
     let status = std::process::Command::new("node")
         .arg(&validator)
         .arg(&bundle)
