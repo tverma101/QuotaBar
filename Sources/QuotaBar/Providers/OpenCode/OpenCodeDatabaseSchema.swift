@@ -77,8 +77,28 @@ enum OpenCodeDatabaseSchemaProbe {
         let output = try sqlite.queryValue(path: path, sql: detectionSQL)
         let schema = schema(fromProbeOutput: output)
         guard schema != .unknown, let stamp else { return schema }
-        memo.withLock { $0[path] = (stamp: stamp, schema: schema) }
+        storeMemo(path: path, stamp: stamp, schema: schema)
         return schema
+    }
+
+    /// Keep at most 64 database paths in the process-lifetime memo. Evicting a cached layout is
+    /// always safe: the next scan re-probes SQLite for the same answer.
+    static let memoLimit = 64
+
+    static func storeMemo(path: String, stamp: String, schema: OpenCodeDatabaseSchema) {
+        memo.withLock { entries in
+            if entries[path] == nil && entries.count >= memoLimit {
+                if let evicted = entries.keys.first {
+                    entries.removeValue(forKey: evicted)
+                }
+            }
+            entries[path] = (stamp: stamp, schema: schema)
+        }
+    }
+
+    /// Test seam for the process-lifetime memo bound.
+    static func memoCountForTesting() -> Int {
+        memo.withLock { $0.count }
     }
 
     /// Forget every memoized layout (tests).

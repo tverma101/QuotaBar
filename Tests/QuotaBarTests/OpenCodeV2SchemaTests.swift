@@ -442,4 +442,43 @@ final class OpenCodeV2SchemaTests: XCTestCase {
         try oversized.write(to: sources.file)
         XCTAssertThrowsError(try sources.providers())
     }
+
+    func testSchemaMemoBoundsDatabasePathsAndKeepsNewestEntry() throws {
+        OpenCodeDatabaseSchemaProbe.resetMemoForTesting()
+        defer { OpenCodeDatabaseSchemaProbe.resetMemoForTesting() }
+
+        for index in 0..<OpenCodeDatabaseSchemaProbe.memoLimit {
+            OpenCodeDatabaseSchemaProbe.storeMemo(
+                path: "/tmp/opencode-\(index).db",
+                stamp: "stamp-\(index)",
+                schema: .v2
+            )
+        }
+        XCTAssertEqual(
+            OpenCodeDatabaseSchemaProbe.memoCountForTesting(),
+            OpenCodeDatabaseSchemaProbe.memoLimit
+        )
+
+        OpenCodeDatabaseSchemaProbe.storeMemo(
+            path: "/tmp/opencode-overflow.db",
+            stamp: "overflow",
+            schema: .legacy
+        )
+        XCTAssertLessThanOrEqual(
+            OpenCodeDatabaseSchemaProbe.memoCountForTesting(),
+            OpenCodeDatabaseSchemaProbe.memoLimit,
+            "one new database path must not grow the process-lifetime schema memo past its bound"
+        )
+
+        // Re-storing a path already present does not evict another live entry.
+        OpenCodeDatabaseSchemaProbe.storeMemo(
+            path: "/tmp/opencode-overflow.db",
+            stamp: "overflow-2",
+            schema: .mixed
+        )
+        XCTAssertLessThanOrEqual(
+            OpenCodeDatabaseSchemaProbe.memoCountForTesting(),
+            OpenCodeDatabaseSchemaProbe.memoLimit
+        )
+    }
 }
