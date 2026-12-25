@@ -945,7 +945,7 @@ mod tests {
         ]);
         let failed = CodexProvider::new(failed_http.clone(), home.clone())
             .refresh_with_config(&ctx, config.clone());
-        assert!(failed.error_category.is_some());
+        assert_eq!(failed.error_category, Some(ErrorCategory::RateLimited));
         assert_eq!(failed_http.requests.lock().unwrap().len(), 1);
 
         let zero_http = http::mock::MockClient::new(vec![

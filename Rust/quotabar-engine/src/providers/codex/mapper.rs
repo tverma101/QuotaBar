@@ -54,7 +54,7 @@ struct WindowCandidate {
 /// usage response already decides the snapshot, and a usage body that reports zero available
 /// credits has no expiry data worth a second request. Missing, malformed, or positive counts still
 /// fetch the dedicated payload for its count and expiry list.
-pub fn should_fetch_reset_credits(response: &Response) -> bool {
+pub(crate) fn should_fetch_reset_credits(response: &Response) -> bool {
     if !response.is_success() {
         return false;
     }
