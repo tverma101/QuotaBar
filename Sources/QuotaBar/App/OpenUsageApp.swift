@@ -83,20 +83,39 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         if ShellEnvironmentSnapshotStore.launchSnapshot == nil,
            !LoginShellEnvironment.shared.capturedSuccessfully {
             Task { [weak self] in
-                let captured = await Task.detached(priority: .userInitiated) {
-                    _ = LoginShellEnvironment.shared.ensureCaptured()
-                    return LoginShellEnvironment.shared.capturedSuccessfully
-                }.value
-                if !captured {
-                    await Task.detached(priority: .utility) {
-                        _ = LoginShellEnvironment.shared.retryCaptureAfterFailure()
-                    }.value
-                }
-                self?.finishLaunching(isFreshInstall: isFreshInstall)
+                await Self.runShellCaptureBeforeLaunch(
+                    capture: {
+                        await Task.detached(priority: .userInitiated) {
+                            _ = LoginShellEnvironment.shared.ensureCaptured()
+                            return LoginShellEnvironment.shared.capturedSuccessfully
+                        }.value
+                    },
+                    retry: {
+                        await Task.detached(priority: .utility) {
+                            _ = LoginShellEnvironment.shared.retryCaptureAfterFailure()
+                        }.value
+                    },
+                    finish: { [weak self] in
+                        self?.finishLaunching(isFreshInstall: isFreshInstall)
+                    }
+                )
             }
             return
         }
         finishLaunching(isFreshInstall: isFreshInstall)
+    }
+
+    /// Runs the launch-time shell capture off-main, then finishes launching. A failed capture
+    /// still finishes launching before the bounded retry runs, so cached quota data is not held
+    /// behind a second shell timeout.
+    nonisolated static func runShellCaptureBeforeLaunch(
+        capture: @escaping @Sendable () async -> Bool,
+        retry: @escaping @Sendable () async -> Void,
+        finish: @escaping @MainActor () -> Void
+    ) async {
+        let captured = await capture()
+        await finish()
+        if !captured { await retry() }
     }
 
     private func finishLaunching(
