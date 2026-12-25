@@ -322,6 +322,76 @@ final class HistoryScanQueueTests: XCTestCase {
         XCTAssertTrue(try HistoryScanQueue(directory: directory).status().jobs.isEmpty)
     }
 
+    func testWorkerDoesNotPersistAClaimWhenCancelledBeforeItStarts() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("QuotaBarQueueCancelledTests-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let queue = HistoryScanQueue(directory: directory)
+        let now = self.now
+        _ = try queue.enqueue(providerID: "codex", now: now)
+        let worker = HistoryScanQueueWorker(queue: queue)
+        let (gate, continuation) = AsyncStream<Void>.makeStream()
+        let task = Task {
+            var iterator = gate.makeAsyncIterator()
+            _ = await iterator.next()
+            return try await worker.claim(availableIDs: ["codex"], now: now)
+        }
+        task.cancel()
+        continuation.finish()
+        let claimed = try await task.value
+        XCTAssertNil(claimed)
+        let job = try XCTUnwrap(queue.status().jobs.first)
+        XCTAssertNil(job.attempt)
+        XCTAssertNil(job.remainingIDs, "a cancelled call must not modify the job")
+        XCTAssertNil(job.nextAttemptAt)
+    }
+
+    func testWorkerCancellationAfterPersistingClaimReleasesItWithoutFailure() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("QuotaBarQueueCancelledTests-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let queue = HistoryScanQueue(directory: directory)
+        let now = self.now
+        let issued = try queue.enqueue(providerID: "codex", now: now)
+        let worker = HistoryScanQueueWorker(queue: queue, didClaim: {
+            // Deterministically cancel the worker's caller between persisting and returning.
+            withUnsafeCurrentTask { $0?.cancel() }
+        })
+        let task = Task { try await worker.claim(availableIDs: ["codex"], now: now) }
+        let cancelledClaim = try await task.value
+        XCTAssertNil(cancelledClaim)
+        let status = try XCTUnwrap(queue.status().jobs.first)
+        XCTAssertEqual(status.id, issued.id)
+        XCTAssertNil(status.attempt)
+        XCTAssertEqual(status.failures, 0)
+        XCTAssertNil(status.nextAttemptAt)
+        let replacement = try XCTUnwrap(queue.claim(availableIDs: ["codex"], now: now))
+        XCTAssertEqual(replacement.id, issued.id)
+    }
+
+    func testReleaseUnstartedClaimDoesNotClearAReplacementOrOtherAttempt() throws {
+        try withQueue { queue, _ in
+            let firstJob = try queue.enqueue(providerID: "codex", now: now)
+            let secondJob = try queue.enqueue(providerID: "devin", now: now)
+            let first = try XCTUnwrap(queue.claim(availableIDs: ["codex"], now: now))
+            let second = try XCTUnwrap(queue.claim(availableIDs: ["devin"], now: now))
+            XCTAssertEqual(first.id, firstJob.id)
+            XCTAssertEqual(second.id, secondJob.id)
+            try queue.releaseUnstartedClaim(first)
+            let jobs = try queue.status().jobs
+            XCTAssertNil(try XCTUnwrap(jobs.first { $0.id == first.id }).attempt)
+            XCTAssertEqual(jobs.first { $0.id == second.id }?.attempt, second.attempt)
+
+            let replacement = try XCTUnwrap(queue.claim(availableIDs: ["codex"], now: now))
+            XCTAssertNotEqual(replacement.attempt, first.attempt)
+            // Cancellation from the old scheduler arrives late after the new claim.
+            try queue.releaseUnstartedClaim(first)
+            let current = try queue.status().jobs
+            XCTAssertEqual(current.first { $0.id == first.id }?.attempt, replacement.attempt)
+            XCTAssertEqual(current.first { $0.id == second.id }?.attempt, second.attempt)
+        }
+    }
+
     private func withQueue(_ body: (HistoryScanQueue, URL) throws -> Void) throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("QuotaBarQueueTests-\(UUID())")
         defer { try? FileManager.default.removeItem(at: directory) }

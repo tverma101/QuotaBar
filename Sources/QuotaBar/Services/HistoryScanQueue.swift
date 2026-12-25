@@ -170,6 +170,26 @@ public struct HistoryScanQueue: Sendable {
         }
     }
 
+    /// A cancelled scheduler may have persisted a claim but never started its scan. Release just
+    /// that attempt, without counting a failure or disturbing a replacement scheduler's claim.
+    func releaseUnstartedClaim(_ claim: Claim) throws {
+        let released = try transaction { () -> Bool in
+            var job: Job
+            do {
+                job = try readJob(at: url(for: claim.id))
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+                return false
+            }
+            guard job.attempt == claim.attempt else { return false }
+            job.attempt = nil
+            // No scan started, so it need not wait for the interrupted-scan recovery delay.
+            job.nextAttemptAt = nil
+            try write(job)
+            return true
+        }
+        if released { Self.signal() }
+    }
+
     func finish(_ claim: Claim, successfulIDs: Set<String>, now: Date) throws {
         try transaction {
             let stored: Job
@@ -313,9 +333,11 @@ public struct HistoryScanQueue: Sendable {
 /// on-disk format and file-lock contract.
 actor HistoryScanQueueWorker {
     private let queue: HistoryScanQueue
+    private let didClaim: (@Sendable () -> Void)?
 
-    init(queue: HistoryScanQueue = HistoryScanQueue()) {
+    init(queue: HistoryScanQueue = HistoryScanQueue(), didClaim: (@Sendable () -> Void)? = nil) {
         self.queue = queue
+        self.didClaim = didClaim
     }
 
     func recoverInterrupted() throws {
@@ -335,7 +357,19 @@ actor HistoryScanQueueWorker {
     func claim(
         availableIDs: Set<String>, now: Date, mode: HistoryScanQueue.Mode = .automatic
     ) throws -> HistoryScanQueue.Claim? {
-        try queue.claim(availableIDs: availableIDs, now: now, mode: mode)
+        guard !Task.isCancelled else { return nil }
+        guard let claim = try queue.claim(availableIDs: availableIDs, now: now, mode: mode)
+        else { return nil }
+        didClaim?()
+        if Task.isCancelled {
+            try queue.releaseUnstartedClaim(claim)
+            return nil
+        }
+        return claim
+    }
+
+    func releaseUnstartedClaim(_ claim: HistoryScanQueue.Claim) throws {
+        try queue.releaseUnstartedClaim(claim)
     }
 
     func finish(_ claim: HistoryScanQueue.Claim, successfulIDs: Set<String>, now: Date) throws {

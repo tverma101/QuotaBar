@@ -729,7 +729,12 @@ final class AppContainer {
                         let claim = try await scanQueue.claim(
                             availableIDs: enabledHistoryIDs, now: Date(), mode: scanMode
                         )
-                        if Task.isCancelled { break }
+                        if Task.isCancelled {
+                            // Cancellation can arrive after the worker returns the persisted attempt,
+                            // but before this scheduler starts its scan.
+                            if let claim { try await scanQueue.releaseUnstartedClaim(claim) }
+                            break
+                        }
                         DiagnosticGate.clearFailure("history-scan-queue.claim")
                         if let claim {
                             accountingTaskIsAutomatic = false
@@ -761,6 +766,7 @@ final class AppContainer {
                         }
                     }
                 }
+                if Task.isCancelled { break }
                 let quotaRefreshDue = Self.quotaRefreshIsDue(
                     lastQuotaRefreshContinuousTime: lastQuotaRefreshContinuousTime,
                     nowContinuousTime: nowContinuousTime,
