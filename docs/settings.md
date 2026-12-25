@@ -74,7 +74,7 @@ All three alerts default off. The first time you turn one on, QuotaBar asks for 
 | Setting | Options | What it does |
 |---|---|---|
 | Hide From Screen Share | On / Off | Off (default). On replaces the menu bar strip with the QuotaBar icon and wordmark while your screen is being shared or recorded, and restores your starred metrics the moment the capture ends. See [Menu bar](menu-bar.md#hiding-usage-while-screen-sharing). |
-| Hide Account Names | On / Off | On (default). Masks account names across the dashboard, history, Total Spend legend, shared screenshots, and popover menus. Click an interactive mask to reveal or re-hide a name for this view. |
+| Hide Account Names | On / Off | On (default). Masks account names across the dashboard, history, Total Spend legend, shared screenshots, and popover menus. Customize row accessibility labels also respect this setting. Click an interactive mask to reveal or re-hide a name for this view. |
 | Share Anonymous Analytics | On / Off | On (default) shares extra anonymous usage analytics — provider-refresh summaries and error categories. Off stops that extra sharing; a daily activity ping still runs in builds with an analytics token configured, and the standard build sends nothing. Crash reports are never sent. See [Privacy & Usage Data](privacy.md) for exactly what is and isn't sent. |
 
 ### iCloud Sync
