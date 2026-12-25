@@ -118,11 +118,22 @@ final class SpendPeriodSettingsTests: XCTestCase {
         let today = try XCTUnwrap(registry.descriptor(id: "devin.today"))
         let yesterday = try XCTUnwrap(registry.descriptor(id: "devin.yesterday"))
         XCTAssertEqual(tokenCount(store.data(for: today)), 40)
+        let totals = TotalSpendAggregationCache()
+        XCTAssertEqual(totals.total(for: .today, providers: [provider], snapshots: store.snapshots,
+                                    dormantHistories: [:], now: now).totalTokens, 40)
 
         now = TestLocalInstant.date(2026, 11, 26, 0)
         XCTAssertEqual(tokenCount(store.data(for: today)) ?? 0, 0)
         XCTAssertEqual(tokenCount(store.data(for: yesterday)), 40)
-        XCTAssertEqual(store.snapshots[provider.id]?.refreshedAt, snapshot.refreshedAt)
+        XCTAssertEqual(store.snapshots[provider.id], snapshot)
+        XCTAssertEqual(totals.total(for: .today, providers: [provider], snapshots: store.snapshots,
+                                    dormantHistories: [:], now: now).totalTokens, 0)
+        let prior = totals.total(for: .yesterday, providers: [provider], snapshots: store.snapshots,
+                                 dormantHistories: [:], now: now)
+        XCTAssertEqual(prior.totalTokens, 40)
+        XCTAssertEqual(prior.totalUSD, 4)
+        XCTAssertEqual(TotalSpendAggregator.total(for: .today, providers: [provider],
+                                                  snapshots: store.snapshots, now: now).totalTokens, 0)
     }
 
     private func tokenCount(_ data: WidgetData) -> Double? {

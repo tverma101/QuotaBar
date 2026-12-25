@@ -52,27 +52,27 @@ struct TotalSpendCard: View {
         )
     }
 
-    private var total: TotalSpend { total(for: period) }
-
-    private func total(for candidate: TotalSpendPeriod) -> TotalSpend {
+    private func total(for candidate: TotalSpendPeriod, now: Date) -> TotalSpend {
         aggregationCache.total(
             for: candidate, providers: providers, snapshots: dataStore.snapshots,
             dormantHistories: dataStore.dormantUsageHistories(for: dormantProviders.map(\.id)),
-            selection: dataStore.spendPeriods.selection(for: candidate)
+            now: now, selection: dataStore.spendPeriods.selection(for: candidate)
         )
     }
 
     var body: some View {
-        card(pair: total.pair(focusing: metric))
+        VisibilityGatedPeriodicTimeline(every: 30) { now in
+            card(total: total(for: period, now: now), focusedMetric: metric)
+        }
     }
 
     // MARK: - Header
 
     /// Top row inside the card: the focused metric as a mono label and the info mark on the left, the
     /// share control on the right. The period control sits under the figure, on its own row.
-    private var header: some View {
+    private func header(total: TotalSpend, focusedMetric: TotalSpendMetric) -> some View {
         HStack(spacing: 6) {
-            Text(metric.title)
+            Text(focusedMetric.title)
                 .microLabel()
                 .lineLimit(1)
                 .accessibilityAddTraits(.isHeader)
@@ -81,7 +81,7 @@ struct TotalSpendCard: View {
                 .foregroundStyle(.tertiary)
                 .hoverTooltip { infoTooltip }
             Spacer(minLength: 6)
-            shareButton
+            shareButton(total: total, focusedMetric: focusedMetric)
         }
     }
 
@@ -107,11 +107,11 @@ struct TotalSpendCard: View {
         return "Only includes \(names.formatted(.list(type: .and))). \(coverageNote)"
     }
 
-    private var shareButton: some View {
-        CopyFeedbackButton(accessibilityLabel: "Copy \(metric.title) Screenshot") {
+    private func shareButton(total: TotalSpend, focusedMetric: TotalSpendMetric) -> some View {
+        CopyFeedbackButton(accessibilityLabel: "Copy \(focusedMetric.title) Screenshot") {
             ShareCardRenderer.shareTotalSpend(
                 total: total,
-                metric: metric,
+                metric: focusedMetric,
                 appearance: colorScheme,
                 layout: layout
             )
@@ -120,14 +120,15 @@ struct TotalSpendCard: View {
 
     // MARK: - Card
 
-    private func card(pair: TotalSpendPair) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            header
+    private func card(total: TotalSpend, focusedMetric: TotalSpendMetric) -> some View {
+        let pair = total.pair(focusing: focusedMetric)
+        return VStack(alignment: .leading, spacing: 10) {
+            header(total: total, focusedMetric: focusedMetric)
             if pair.isEmpty {
                 periodPicker
                 emptyState
             } else {
-                TotalSpendHeroContent(pair: pair, onSwap: { metricRawValue = metric.other.rawValue }) {
+                TotalSpendHeroContent(pair: pair, onSwap: { metricRawValue = focusedMetric.other.rawValue }) {
                     periodPicker
                 }
             }
@@ -141,7 +142,7 @@ struct TotalSpendCard: View {
             Button("Share Screenshot") {
                 ShareCardRenderer.shareTotalSpend(
                     total: total,
-                    metric: metric,
+                    metric: focusedMetric,
                     appearance: colorScheme,
                     layout: layout
                 )

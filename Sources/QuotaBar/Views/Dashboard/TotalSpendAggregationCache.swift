@@ -16,8 +16,6 @@ final class TotalSpendAggregationCache {
     ) -> TotalSpend {
         // `now` doubles as the key's day component and the aggregator's window anchor, so the two
         // can't disagree across a midnight boundary.
-        let usesHistory = selection.map { $0.legacyLineLabel == nil } ?? false
-        let label = selection?.legacyLineLabel ?? period.lineLabel
         let key = Key(
             period: period,
             selection: selection,
@@ -27,11 +25,10 @@ final class TotalSpendAggregationCache {
             inputs: providers.map { provider in
                 Input(
                     provider: provider,
-                    line: !usesHistory && dormantHistories[provider.id] == nil
-                        ? snapshots[provider.id]?.line(label: label)
-                        : nil,
-                    history: dormantHistories[provider.id]
-                        ?? (usesHistory ? snapshots[provider.id]?.usageHistory : nil)
+                    source: TotalSpendAggregator.inputSource(
+                        period: period, snapshot: snapshots[provider.id], dormantHistory: dormantHistories[provider.id],
+                        now: now, calendar: calendar, selection: selection
+                    )
                 )
             }
         )
@@ -63,11 +60,10 @@ final class TotalSpendAggregationCache {
         let inputs: [Input]
     }
 
-    /// The one thing the aggregator reads from each provider: its period spend line when enabled,
-    /// or its retained daily history when dormant — never the whole snapshot.
+    /// The aggregator's exact selected line or dated history, including its provenance fallback.
+    /// A change of history freshness can switch sources without changing the raw spend line.
     private struct Input: Equatable {
         let provider: Provider
-        let line: MetricLine?
-        let history: ProviderUsageHistory?
+        let source: TotalSpendAggregator.InputSource
     }
 }
