@@ -95,6 +95,120 @@ final class LogUsageAggregateCacheTests: XCTestCase {
         XCTAssertEqual(secondCount, 1, "expired aggregates must be dropped from memory")
     }
 
+    func testMissingEmptyAndIncompleteScopesDoNotRetainKeys() async {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "openusage-aggregate-\(UUID().uuidString)", isDirectory: true
+        )
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = LogUsageAggregateCache(directory: directory)
+        let fingerprints = ["ledger": LogUsageSourceFingerprint.of([file("/l.jsonl", size: 10, mtime: now)])]
+        for index in 0..<140 {
+            _ = await cache.scan(
+                key: "missing-\(index)", pricingStamp: "p1", daysBack: 30,
+                fingerprints: fingerprints, now: now
+            ) {
+                switch index % 3 {
+                case 0: return .incomplete
+                case 1: return .deferredByFutureTimestamp
+                default: return .complete(nil, validUntil: nil)
+                }
+            }
+        }
+        let count = await cache.cachedEntryCountForTesting()
+        let active = await cache.activeComputationCountForTesting()
+        XCTAssertEqual(count, 0)
+        XCTAssertEqual(active, 0)
+
+        // A later process may populate a previously missing key; do not remember a negative lookup.
+        let writer = LogUsageAggregateCache(directory: directory)
+        let counter = Counter()
+        let result = scan([("2026-04-29", 100)])
+        _ = await completeScan(cache: writer, key: "missing-0", pricingStamp: "p1", daysBack: 30,
+            fingerprints: fingerprints, now: now, compute: countingCompute(result, counter))
+        let loaded = await completeScan(cache: cache, key: "missing-0", pricingStamp: "p1", daysBack: 30,
+            fingerprints: fingerprints, now: now, compute: countingCompute(nil, counter))
+        XCTAssertEqual(loaded?.series.daily.first?.totalTokens, 100)
+        XCTAssertEqual(counter.count, 1, "the previously missing key must be loaded from disk")
+    }
+
+    func testExpiredDiskEntryIsNotRetainedAfterIncompleteRecompute() async {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "openusage-aggregate-\(UUID().uuidString)", isDirectory: true
+        )
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let writer = LogUsageAggregateCache(directory: directory)
+        let fingerprints = ["ledger": LogUsageSourceFingerprint.of([file("/l.jsonl", size: 10, mtime: now)])]
+        let counter = Counter()
+        _ = await completeScan(cache: writer, key: "expired", pricingStamp: "p1", daysBack: 30,
+            fingerprints: fingerprints, now: now, compute: countingCompute(scan([("2026-04-29", 100)]), counter))
+        let reader = LogUsageAggregateCache(directory: directory)
+        _ = await reader.scan(key: "expired", pricingStamp: "p1", daysBack: 30,
+            fingerprints: fingerprints, now: now.addingTimeInterval(LogUsageAggregateCache.maxReuseAge + 1)
+        ) { .incomplete }
+        let count = await reader.cachedEntryCountForTesting()
+        XCTAssertEqual(count, 0, "an expired disk entry cannot become resident again")
+    }
+
+    func testFreshScopesHaveHardMemoryLimitAndEvictedEntryReloads() async {
+        let cache = makeCache()
+        let fingerprints = ["ledger": LogUsageSourceFingerprint.of([file("/l.jsonl", size: 10, mtime: now)])]
+        let result = scan([("2026-04-29", 100)])
+        let counter = Counter()
+        for index in 0...LogUsageAggregateCache.maximumMemoryEntries {
+            _ = await completeScan(cache: cache, key: "scope-\(index)", pricingStamp: "p1", daysBack: 30,
+                fingerprints: fingerprints, now: now, compute: countingCompute(result, counter))
+        }
+        let count = await cache.cachedEntryCountForTesting()
+        XCTAssertEqual(count, LogUsageAggregateCache.maximumMemoryEntries)
+        let loaded = await completeScan(cache: cache, key: "scope-0", pricingStamp: "p1", daysBack: 30,
+            fingerprints: fingerprints, now: now, compute: countingCompute(nil, counter))
+        XCTAssertEqual(loaded?.series.daily.first?.totalTokens, 100)
+        XCTAssertEqual(counter.count, LogUsageAggregateCache.maximumMemoryEntries + 1)
+        await cache.invalidateAllForTesting()
+    }
+
+    func testOlderSuspendedComputeCannotReplaceNewerAggregate() async {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "openusage-aggregate-\(UUID().uuidString)", isDirectory: true
+        )
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = LogUsageAggregateCache(directory: directory)
+        let fingerprints = ["ledger": LogUsageSourceFingerprint.of([file("/l.jsonl", size: 10, mtime: now)])]
+        let old = scan([("2026-04-29", 100)])
+        let new = scan([("2026-04-29", 200)])
+        let oldNow = now
+        let (started, signalStarted) = AsyncStream<Void>.makeStream()
+        let (released, signalReleased) = AsyncStream<Void>.makeStream()
+        let older = Task {
+            await cache.scan(key: "same", pricingStamp: "old", daysBack: 30,
+                fingerprints: fingerprints, now: oldNow
+            ) {
+                signalStarted.yield(())
+                signalStarted.finish()
+                for await _ in released { break }
+                return .complete(old, validUntil: nil)
+            }
+        }
+        for await _ in started { break }
+        let later = oldNow.addingTimeInterval(1)
+        _ = await cache.scan(key: "same", pricingStamp: "new", daysBack: 30,
+            fingerprints: fingerprints, now: later
+        ) { .complete(new, validUntil: nil) }
+        signalReleased.yield(())
+        signalReleased.finish()
+        _ = await older.value
+
+        let counter = Counter()
+        for reader in [cache, LogUsageAggregateCache(directory: directory)] {
+            let loaded = await completeScan(cache: reader, key: "same", pricingStamp: "new", daysBack: 30,
+                fingerprints: fingerprints, now: later, compute: countingCompute(nil, counter))
+            XCTAssertEqual(loaded?.series.daily.first?.totalTokens, 200)
+        }
+        XCTAssertEqual(counter.count, 0, "both memory and disk must keep the newer completed fold")
+        let active = await cache.activeComputationCountForTesting()
+        XCTAssertEqual(active, 0)
+    }
+
     /// A persisted aggregate carrying `validUntil` (e.g. a future-dated event's eligibility time)
     /// must stop serving once `now` reaches it — otherwise the newly eligible event never lands.
     func testPersistedAggregateStopsReusingOnceValidUntilPasses() async {
