@@ -1,7 +1,8 @@
 use super::*;
 use crate::context::{CancelToken, RefreshContext, Scope};
 use crate::http::{HttpClient, HttpError, Request, Response};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 struct FakeHttp {
     status: u16,
@@ -304,3 +305,98 @@ fn panel_meters_succeeds_for_local_only_database_and_fetches_go_when_logged_in()
     assert!(go_meters.lines.iter().any(|line| line.label() == "Session"));
     assert!(go_meters.usage_history.is_none());
 }
+
+struct ConcurrencyHTTP {
+    state: Mutex<ConcurrencyState>,
+    changed: Condvar,
+    target: usize,
+}
+
+struct ConcurrencyState {
+    active: usize,
+    max_active: usize,
+    authorizations: Vec<String>,
+}
+
+impl HttpClient for ConcurrencyHTTP {
+    fn send(&self, request: &Request, _: &CancelToken) -> Result<Response, HttpError> {
+        let authorization = request
+            .headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("Authorization"))
+            .map(|(_, value)| value.clone());
+        let Some(authorization) = authorization else {
+            return Ok(Response {
+                status: 200,
+                headers: vec![],
+                body: b"{}".to_vec(),
+            });
+        };
+        let mut state = self.state.lock().unwrap();
+        state.active += 1;
+        state.max_active = state.max_active.max(state.active);
+        state.authorizations.push(authorization);
+        let deadline = Instant::now() + Duration::from_millis(250);
+        while state.active < self.target && Instant::now() < deadline {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let (next, timeout) = self.changed.wait_timeout(state, remaining).unwrap();
+            state = next;
+            if timeout.timed_out() {
+                break;
+            }
+        }
+        state.active -= 1;
+        self.changed.notify_all();
+        drop(state);
+        Ok(Response {
+            status: 200,
+            headers: vec![],
+            body: br#"{"usage":{"rolling":{"status":"ok","percent":25},"weekly":{"status":"ok","percent":35},"monthly":{"status":"ok","percent":45}}}"#.to_vec(),
+        })
+    }
+}
+
+#[test]
+fn go_account_fetches_are_parallel_and_bounded() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let saved: Vec<String> = (0..5)
+        .map(|index| {
+            format!(
+                r#"{{"id":"key-{index}","label":"Account {index}","key":"sk-go-{index}"}}"#
+            )
+        })
+        .collect();
+    std::fs::write(
+        auth::saved_keys_path(dir.path()),
+        format!("[{}]", saved.join(",")),
+    )
+    .unwrap();
+    let http = Arc::new(ConcurrencyHTTP {
+        state: Mutex::new(ConcurrencyState {
+            active: 0,
+            max_active: 0,
+            authorizations: Vec::new(),
+        }),
+        changed: Condvar::new(),
+        target: super::GO_FETCH_CONCURRENCY,
+    });
+    let provider = OpenCodeProvider::with_parts(
+        dir.path().to_path_buf(),
+        dir.path().to_path_buf(),
+        http.clone(),
+    );
+    let mut ctx = context(&data);
+    ctx.scope = Scope::PanelMeters;
+    let snapshot = provider.refresh(&ctx);
+    assert_eq!(snapshot.error_category, None);
+    let state = http.state.lock().unwrap();
+    assert_eq!(state.authorizations.len(), 5, "one request per saved key");
+    assert_eq!(
+        state.max_active,
+        super::GO_FETCH_CONCURRENCY,
+        "keys must overlap up to the concurrency limit, never above it"
+    );
+}
+
