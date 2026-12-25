@@ -4,7 +4,7 @@ import Foundation
 /// with the last published local fold, so a quota-only update cannot hide pending usage. The
 /// fold also reads each session's `log.jsonl`, including sessions the database has not recorded
 /// yet, so the newest transcript is a source too.
-struct DevinHistoryRefreshSchedule {
+struct DevinHistoryRefreshSchedule: Sendable {
     private static let minimumInterval: TimeInterval = 15 * 60
 
     private let database: URL
@@ -124,5 +124,19 @@ struct DevinHistoryRefreshSchedule {
         } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
             return nil
         }
+    }
+}
+
+/// Owns one `DevinHistoryRefreshSchedule` off the main actor, so its database, WAL, and
+/// session-directory checks never block the refresh loop's actor.
+actor DevinHistoryRefreshProbe {
+    private var schedule: DevinHistoryRefreshSchedule
+
+    init(schedule: DevinHistoryRefreshSchedule = DevinHistoryRefreshSchedule()) {
+        self.schedule = schedule
+    }
+
+    func requestIfChanged(historyRefreshedAt: Date?, now: Date, uptime: TimeInterval) -> Bool {
+        schedule.requestIfChanged(historyRefreshedAt: historyRefreshedAt, now: now, uptime: uptime)
     }
 }
