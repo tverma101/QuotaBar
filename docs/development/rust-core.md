@@ -30,8 +30,7 @@ Requests and replies are JSON:
 ```
 
 Asynchronous calls run on an engine-owned thread (`qb_engine_call_async`), so a slow network or disk
-read never blocks Swift concurrency. Cancelling the Swift task cancels the engine request by ID. A
-few synchronous calls remain — credential status and in-process SQLite — and return immediately or
+read never blocks Swift concurrency. Cancelling the Swift task cancels the engine request by ID; a cancelled Rust HTTP request drops its in-flight reqwest future, closes the connection before the request timeout, and starts no retry. A few synchronous calls remain — credential status and in-process SQLite — and return immediately or
 run on a scanner's background actor; none performs network I/O. The reply's snapshot JSON is
 byte-compatible with the Swift `ProviderSnapshot` / `MetricLine` `Codable` shape, so the UI decodes
 it with the same models it already renders.
