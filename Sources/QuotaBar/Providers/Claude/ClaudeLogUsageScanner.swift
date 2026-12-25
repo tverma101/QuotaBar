@@ -272,7 +272,7 @@ actor ClaudeLogUsageScanner {
 
         guard var files = Self.usageFilesIfComplete(under: roots) else { return .incomplete }
         if let organizationID {
-            guard let owned = await ownedUsageFiles(files, organizationID: organizationID) else {
+            guard let owned = await ownedUsageFiles(files, organizationID: organizationID, since: since) else {
                 return .incomplete
             }
             files = owned
@@ -413,7 +413,7 @@ actor ClaudeLogUsageScanner {
             ?? (identityPaths.isEmpty ? "no-claude-root" : identityPaths.joined(separator: "\n"))
         guard var files = Self.usageFilesIfComplete(under: roots) else { return false }
         if let organizationID {
-            guard let owned = await ownedUsageFiles(files, organizationID: organizationID) else { return false }
+            guard let owned = await ownedUsageFiles(files, organizationID: organizationID, since: since) else { return false }
             files = owned
         }
         guard !Task.isCancelled else { return false }
@@ -672,7 +672,8 @@ actor ClaudeLogUsageScanner {
     /// inherit their parent session's ownership. Keep this outside the shared parsed-entry cache.
     private func ownedUsageFiles(
         _ files: [JSONLScanning.DiscoveredFile],
-        organizationID: String
+        organizationID: String,
+        since: Date
     ) async -> [JSONLScanning.DiscoveredFile]? {
         let coworkPrefix = homeDirectory()
             .appendingPathComponent("Library/Application Support/Claude/local-agent-mode-sessions")
@@ -684,6 +685,10 @@ actor ClaudeLogUsageScanner {
 
         for file in files {
             guard !Task.isCancelled else { return nil }
+            // The scanner skips files whose content mtime predates the window, so never spend an
+            // ownership-prefix read (or retain an index entry) for them. Keep `filesByPath` complete
+            // above so a recent subagent can still inherit its older parent session's ownership.
+            guard file.mtime >= since else { continue }
             guard seenPaths.insert(file.path).inserted else { continue }
             let canonicalPath = URL(fileURLWithPath: file.path).resolvingSymlinksInPath().path
             if canonicalPath.hasPrefix(coworkPrefix) {

@@ -7,6 +7,14 @@ import XCTest
 final class ClaudeLogUsageScannerTests: XCTestCase {
     private typealias Entry = ClaudeLogUsageScanner.Entry
 
+    private actor OwnershipRecorder {
+        private(set) var paths: [String] = []
+
+        func record(_ path: String) {
+            paths.append(path)
+        }
+    }
+
     /// Deterministic fixture pricing: input $10/M, output $20/M, cache write $12.5/M, read $1/M.
     private let pricing = ModelPricing(
         supplement: PricingSupplement(),
@@ -598,6 +606,43 @@ final class ClaudeLogUsageScannerTests: XCTestCase {
         let second = try XCTUnwrap(secondResult)
         XCTAssertEqual(second.series.daily.first?.totalTokens, 150)
         XCTAssertEqual(second.series.daily.first?.costUSD ?? 0, 0.25, accuracy: 1e-9)
+    }
+
+    func testOrganizationScanSkipsOwnershipReadsForOutOfWindowFiles() async throws {
+        let now = Date()
+        let usage = ClaudeLogFixture.usageLine(
+            timestamp: OpenUsageISO8601.string(from: now), input: 100, output: 50, costUSD: 0.25
+        )
+        let home = try ClaudeLogFixture.makeUserHome(claudeFiles: [
+            "workspace/recent.jsonl": usage,
+            "workspace/old.jsonl": usage
+        ])
+        defer { try? FileManager.default.removeItem(at: home) }
+        let oldFile = home.appendingPathComponent(".claude/projects/workspace/old.jsonl")
+        try FileManager.default.setAttributes(
+            [.modificationDate: now.addingTimeInterval(-60 * 24 * 60 * 60)],
+            ofItemAtPath: oldFile.path
+        )
+
+        let recorder = OwnershipRecorder()
+        let scanner = ClaudeLogUsageScanner(
+            environment: FakeEnvironment([:]),
+            homeDirectory: { home },
+            incrementalScanner: IncrementalJSONLScanner<Entry>(),
+            accountUUID: "user-a",
+            organizationUUID: "org-a",
+            ownershipLookup: { file in
+                await recorder.record(file.path)
+                return .readable(organizationID: "org-a", accountID: "user-a", isAmbiguous: false)
+            }
+        )
+        let result = await scanner.scanResult(now: now, pricing: pricing)
+        guard case .complete = result else {
+            return XCTFail("recent owned data must scan completely")
+        }
+        let paths = await recorder.paths
+        XCTAssertEqual(paths.count, 1, "files the parser skips by mtime must not trigger ownership reads")
+        XCTAssertTrue(paths[0].hasSuffix("recent.jsonl"))
     }
 
     func testOrganizationScanFailsWhenAnySessionOwnershipPreambleCannotBeRead() async throws {
