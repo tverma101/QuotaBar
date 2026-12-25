@@ -1730,8 +1730,20 @@ final class WidgetDataStore {
                 await ProviderRefreshDeadline.snapshot(from: provider, timeout: providerRefreshTimeout)
             }
         }
-        guard isCurrentProviderRequest(providerID: providerID, generation: requestGeneration) else {
-            AppLog.debug(.refresh, "superseded provider request (\(providerID)); discarding stale result")
+        // The large snapshot fragment can be prepared off the actor without touching any cache
+        // state. All ownership/identity decisions, the final merge/write, freshness mark and
+        // in-memory publication remain one uninterrupted actor turn after this suspension.
+        var prepared: ProviderSnapshotJSON.PreparedFragment? = nil
+        if let candidate = fetchedSnapshot, candidate.usageHistory != nil,
+           Self.errorMessage(in: candidate) == nil, candidate.errorCategory != .cancelled,
+           !Task.isCancelled, isProviderEnabled(providerID),
+           isCurrentProviderRequest(providerID: providerID, generation: requestGeneration) {
+            prepared = await cache.prepareSnapshotOffMain(candidate, retainingHistoryThrough: now())
+        }
+        guard !Task.isCancelled, isProviderEnabled(providerID),
+              isCurrentProviderRequest(providerID: providerID, generation: requestGeneration)
+        else {
+            AppLog.debug(.refresh, "cancelled, disabled, or superseded provider request (\(providerID)); discarding stale result")
             return .skipped
         }
         if let cacheRefreshOrder,
@@ -1943,7 +1955,8 @@ final class WidgetDataStore {
             historyDescriptor: registry.historyDescriptorsByProvider[providerID],
             historySourceIDs: historySourceIDs(for: providerID),
             panelMetersIncludesHistory: providersByID[providerID]?.panelMetersRefreshIncludesHistory == true,
-            now: now()
+            now: now(),
+            prepared: prepared
         )
         var persistedToBlob = true
         var historyChanged = false
