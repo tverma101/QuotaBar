@@ -48,7 +48,8 @@ cannot overwrite each other, and reads still use the in-memory mirror.
 
 When a single provider refresh changes one snapshot on the same local day, `WidgetDataStore` patches
 only that provider's widget entries in the derived view state instead of resolving every provider's
-descriptors again. Headers, totals, layout changes, and day rollovers still rebuild the full state.
+descriptors again. Headers, totals, day rollovers, and any layout or display-setting change still
+rebuild the full state.
 
 ## The provider pipeline
 

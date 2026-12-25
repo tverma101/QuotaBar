@@ -5,6 +5,15 @@ import XCTest
 /// A full rebuild from the same snapshots must produce the same headers, widgets, and totals.
 @MainActor
 final class IncrementalDerivedStateTests: XCTestCase {
+    @MainActor
+    private final class LayoutBox {
+        var descriptors: [WidgetDescriptor]
+
+        init(descriptors: [WidgetDescriptor]) {
+            self.descriptors = descriptors
+        }
+    }
+
     private final class Runtime: ProviderRuntime {
         let provider: Provider
         let widgetDescriptors: [WidgetDescriptor]
@@ -94,6 +103,7 @@ final class IncrementalDerivedStateTests: XCTestCase {
         let defaults = UserDefaults(suiteName: suiteName)!
         defaults.removePersistentDomain(forName: suiteName)
         defer { defaults.removePersistentDomain(forName: suiteName) }
+        let placedBox = LayoutBox(descriptors: allDescriptors)
         let store = WidgetDataStore(
             registry: WidgetRegistry(providers: [alpha, beta], descriptors: allDescriptors),
             providers: [alphaRuntime, betaRuntime],
@@ -104,6 +114,8 @@ final class IncrementalDerivedStateTests: XCTestCase {
                 now: { now }
             ),
             defaults: defaults,
+            orderedDescriptors: { placedBox.descriptors },
+            placedDescriptors: { placedBox.descriptors },
             now: { now },
             isOverSoftMemoryLimit: { false }
         )
@@ -142,6 +154,33 @@ final class IncrementalDerivedStateTests: XCTestCase {
         XCTAssertEqual(store.providerHeaderInfo, updatedHeaders)
         XCTAssertEqual(store.totalSpendByPeriod, updatedTotals)
         XCTAssertEqual(store.data(for: betaDescriptors[0]).used, 75)
+
+        // A display-setting change must force a full widget rebuild: alpha is not refreshed, yet
+        // its published widget must pick up the new meter style on beta's next publish.
+        store.meterStyle = .used
+        betaRuntime.snapshot = snapshot(for: beta, used: 55, refreshedAt: now.addingTimeInterval(120))
+        _ = await store.refresh(
+            providerID: beta.id,
+            force: true,
+            bypassSnapshotCache: true,
+            bypassFailureBackoff: true
+        )
+        XCTAssertEqual(store.widgetDataByDescriptorID[alphaDescriptors[0].id]?.displayMode, .used)
+        assertDerivedStateMatchesResolvers(store, descriptors: allDescriptors)
+
+        // A layout change must also force the full path, removing alpha's unplaced widget even
+        // though only beta refreshed.
+        let hiddenID = alphaDescriptors[0].id
+        placedBox.descriptors = allDescriptors.filter { $0.id != hiddenID }
+        betaRuntime.snapshot = snapshot(for: beta, used: 60, refreshedAt: now.addingTimeInterval(180))
+        _ = await store.refresh(
+            providerID: beta.id,
+            force: true,
+            bypassSnapshotCache: true,
+            bypassFailureBackoff: true
+        )
+        XCTAssertNil(store.widgetDataByDescriptorID[hiddenID])
+        assertDerivedStateMatchesResolvers(store, descriptors: placedBox.descriptors)
     }
 
     private func assertDerivedStateMatchesResolvers(

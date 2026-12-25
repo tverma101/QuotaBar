@@ -327,6 +327,18 @@ final class WidgetDataStore {
     /// The local day the rendered snapshots were built under. Lets the periodic VM Box check
     /// rebuild on day rollover even when the drop itself did not change.
     @ObservationIgnored private var renderedDayKey: String?
+
+    /// Global inputs the widget map was last resolved from. A provider-scoped refresh patches
+    /// only that provider's widgets only while these match; a layout or display-setting change
+    /// forces the full widget rebuild on the next publish.
+    private struct DerivedBuildInputs: Equatable {
+        let placedDescriptorIDs: [String]
+        let meterStyle: WidgetDisplayMode
+        let resetDisplayMode: ResetDisplayMode
+        let alwaysShowPacing: Bool
+        let spendPeriods: SpendPeriodSettings
+    }
+    @ObservationIgnored private var derivedBuildInputs: DerivedBuildInputs?
     /// Running batches keyed by their complete execution policy, so a second caller asking for the same
     /// thing joins it instead of starting its own set of per-provider tasks. Manual action identity is
     /// part of the key: a new Refresh Now must not join work whose Keychain prompt budget it superseded.
@@ -2546,10 +2558,21 @@ final class WidgetDataStore {
     /// `totalSpendByPeriod`) from the freshly rendered `snapshots`. Runs once per rebuild so views
     /// read memoized values instead of re-deriving them per render; each map is reassigned only when
     /// it actually changed, matching the `snapshots` write policy above. When `changedProviderID` is
-    /// set, only that provider's widget entries need resolving; headers and totals still refresh.
+    /// set and the global display/layout inputs are unchanged, only that provider's widget entries
+    /// need resolving; headers, totals, and input changes still rebuild the full state.
     private func rebuildDerivedViewState(now renderDate: Date, changedProviderID: String? = nil) {
         renderedStalenessThreshold = Self.stalenessThreshold
         renderedDayKey = DailyUsageAccumulator.dayKey(from: renderDate)
+        let placed = placedDescriptors()
+        let inputs = DerivedBuildInputs(
+            placedDescriptorIDs: placed.map(\.id),
+            meterStyle: meterStyle,
+            resetDisplayMode: resetDisplayMode,
+            alwaysShowPacing: alwaysShowPacing,
+            spendPeriods: spendPeriods
+        )
+        let canPatchWidgets = changedProviderID != nil && derivedBuildInputs == inputs
+        derivedBuildInputs = inputs
 
         var headers: [String: ProviderHeaderInfo] = [:]
         headers.reserveCapacity(snapshots.count)
@@ -2563,11 +2586,11 @@ final class WidgetDataStore {
         // map must stay a superset in both setting states: consumers look rows up by descriptor id,
         // and toggling Show Turned-Off Providers must not leave a dormant card reading "No data"
         // until the next refresh. Extra dormant entries never leak into the menu bar or share cards.
-        if let changedProviderID {
-            updateWidgetData(for: changedProviderID)
+        if let changedProviderID, canPatchWidgets {
+            updateWidgetData(for: changedProviderID, placedDescriptors: placed)
         } else {
             var resolved: [String: WidgetData] = [:]
-            for descriptor in placedDescriptors() where snapshots[descriptor.providerID] != nil {
+            for descriptor in placed where snapshots[descriptor.providerID] != nil {
                 resolved[descriptor.id] = data(for: descriptor)
             }
             if widgetDataByDescriptorID != resolved { widgetDataByDescriptorID = resolved }
@@ -2594,9 +2617,9 @@ final class WidgetDataStore {
 
     /// Patches the widget map for one provider whose rendered snapshot changed. Only placed
     /// descriptors of that provider are resolved; other providers keep their existing entries.
-    private func updateWidgetData(for providerID: String) {
+    private func updateWidgetData(for providerID: String, placedDescriptors: [WidgetDescriptor]) {
         var placedIDs = Set<String>()
-        for descriptor in placedDescriptors() where descriptor.providerID == providerID {
+        for descriptor in placedDescriptors where descriptor.providerID == providerID {
             placedIDs.insert(descriptor.id)
         }
         let hasSnapshot = snapshots[providerID] != nil
