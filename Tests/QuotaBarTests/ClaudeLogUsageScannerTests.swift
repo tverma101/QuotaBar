@@ -642,7 +642,54 @@ final class ClaudeLogUsageScannerTests: XCTestCase {
         }
         let paths = await recorder.paths
         XCTAssertEqual(paths.count, 1, "files the parser skips by mtime must not trigger ownership reads")
-        XCTAssertTrue(paths[0].hasSuffix("recent.jsonl"))
+        XCTAssertTrue(paths.first?.hasSuffix("recent.jsonl") == true)
+    }
+
+    func testOldSessionBecomesRecentDuringOwnershipLookupPreservesLastGoodHistory() async throws {
+        let now = Date()
+        let usage = ClaudeLogFixture.usageLine(
+            timestamp: OpenUsageISO8601.string(from: now), input: 100, output: 50, costUSD: 0.25
+        )
+        let home = try ClaudeLogFixture.makeUserHome(claudeFiles: [
+            "workspace/a-old.jsonl": usage,
+            "workspace/b-recent.jsonl": usage
+        ])
+        defer { try? FileManager.default.removeItem(at: home) }
+        let oldFile = home.appendingPathComponent(".claude/projects/workspace/a-old.jsonl")
+        func ageOldFile() throws {
+            try FileManager.default.setAttributes(
+                [.modificationDate: now.addingTimeInterval(-60 * 24 * 60 * 60)],
+                ofItemAtPath: oldFile.path
+            )
+        }
+        try ageOldFile()
+        let scanner = ClaudeLogUsageScanner(
+            environment: FakeEnvironment([:]),
+            homeDirectory: { home },
+            incrementalScanner: IncrementalJSONLScanner<Entry>(),
+            accountUUID: "user-a",
+            organizationUUID: "org-a",
+            ownershipLookup: { file in
+                // A deterministic change after discovery, while the scanner awaits another file.
+                if file.path.hasSuffix("b-recent.jsonl") {
+                    do {
+                        try Data((usage + "\n" + usage + "\n").utf8).write(to: oldFile, options: .atomic)
+                        try FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: oldFile.path)
+                    } catch { return .unreadable }
+                }
+                return .readable(organizationID: "org-a", accountID: "user-a", isAmbiguous: false)
+            }
+        )
+        let result = await scanner.scanResult(now: now, pricing: pricing)
+        guard case .incomplete = result else {
+            return XCTFail("an old session that reenters the window cannot yield a partial total")
+        }
+
+        try ageOldFile()
+        let folded = await scanner.foldParsedEntries(
+            now: now, roots: [home.appendingPathComponent(".claude")], visit: { _ in }
+        )
+        XCTAssertFalse(folded, "the gateway fold must also reject an old source becoming recent")
     }
 
     func testOrganizationScanFailsWhenAnySessionOwnershipPreambleCannotBeRead() async throws {
