@@ -24,6 +24,11 @@ if [[ ! "$jobs" =~ ^[1-9][0-9]*$ ]]; then
     printf 'QUOTABAR_TEST_JOBS must be a positive integer.\n' >&2
     exit 2
 fi
+split_tests="${QUOTABAR_SPLIT_TESTS:-0}"
+if [[ "$split_tests" != 0 && "$split_tests" != 1 ]]; then
+    printf 'QUOTABAR_SPLIT_TESTS must be 0 or 1.\n' >&2
+    exit 2
+fi
 
 printf '\n==> CI workflow and coverage contracts\n'
 bash script/test_ci_workflow.sh
@@ -45,7 +50,31 @@ fi
 if [ "${QUOTABAR_LOCAL_FREEBUFF:-0}" = "1" ] || [ "${QUOTABAR_GOOGLE_PRIVATE_ACCESS:-0}" = "1" ]; then
     swift_flags+=(-Xswiftc -DQUOTABAR_GOOGLE_PRIVATE_ACCESS)
 fi
-swift test -j "$jobs" --disable-index-store ${swift_flags[@]+"${swift_flags[@]}"}
+if [[ "$split_tests" == 1 ]]; then
+    swift build --build-tests -j "$jobs" --disable-index-store ${swift_flags[@]+"${swift_flags[@]}"}
+    # Most tests wait more than they compute, so two halves share the machine well. The second half is
+    # everything the first leaves out, so a new test always runs.
+    first_half='^QuotaBarTests\.[A-GS-Z]'
+    run_half() {
+        swift test --skip-build --ignore-lock --disable-index-store ${swift_flags[@]+"${swift_flags[@]}"} "$@"
+    }
+    half_log="$(mktemp)"
+    trap 'rm -f "$half_log"' EXIT
+    run_half --filter "$first_half" > "$half_log" 2>&1 &
+    half_pid=$!
+    second_status=0
+    run_half --skip "$first_half" || second_status=$?
+    first_status=0
+    wait "$half_pid" || first_status=$?
+    printf '\n==> Swift tests, other half\n'
+    cat "$half_log"
+    if [[ $first_status -ne 0 || $second_status -ne 0 ]]; then
+        printf 'Swift tests failed (exit %s and %s).\n' "$second_status" "$first_status" >&2
+        exit 1
+    fi
+else
+    swift test -j "$jobs" --disable-index-store ${swift_flags[@]+"${swift_flags[@]}"}
+fi
 
 if [[ ${1:-} == --build ]]; then
     # SwiftPM builds both executable products as part of its test build graph.
@@ -59,7 +88,7 @@ if [[ ${1:-} == --build ]]; then
 
     printf '\n==> Headless panel opens every screen\n'
     panel_dir="$(mktemp -d)"
-    trap 'rm -rf "$panel_dir"' EXIT
+    trap 'rm -rf "$panel_dir" ${half_log:+"$half_log"}' EXIT
     "$bin_dir/quotabar-cli" headless-panel --out "$panel_dir" \
         open usage shot usage open history shot history open speed shot speed \
         open customize shot customize open settings shot settings

@@ -148,7 +148,7 @@ Claude and Codex cache entries also remember which account produced them. If you
 signed in at the provider's default home between launches, the previous account's cached values are
 discarded at the next launch (the card starts empty and fills on its first fetch) instead of briefly
 showing the old account's limits and plan under the new login. Grok Build also sets the previous
-account's history aside and restores it when that account is verified again. OpenCode fingerprints its complete Go
+account's history aside but keeps counting it on the one Grok Build card. OpenCode fingerprints its complete Go
 key inventory, including a single key or an empty inventory. At launch, a changed or unreadable
 inventory clears cached quota meters while retaining machine-local spend history. During a refresh,
 an unreadable credential source withholds new Go quota requests and clears caps whose account owner

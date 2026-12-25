@@ -12,6 +12,7 @@ enum CustomProviderCommand: Equatable {
     case addCard(file: String)
     case listCards
     case removeCard(id: String)
+    case card([String])
     case help
 
     static func parse(_ arguments: [String]) throws -> Self {
@@ -31,7 +32,8 @@ enum CustomProviderCommand: Equatable {
             case ["list"]: return .listCards
             case let args where args.count == 2 && args[0] == "add": return .addCard(file: args[1])
             case let args where args.count == 2 && args[0] == "remove": return .removeCard(id: args[1].lowercased())
-            default: throw CLIError.usage("Use 'quotabar provider --help' for provider card commands.")
+            case let args where args.first.map(ProviderCardCLI.commands.contains) == true: return .card(args)
+            default: throw CLIError.usage("Use 'quotabar provider card help' for provider card commands.")
             }
         }
         switch arguments.first {
@@ -55,6 +57,9 @@ enum CustomProviderCommand: Equatable {
         switch self {
         case .help:
             print(Self.usage)
+            return
+        case let .card(arguments):
+            print(try await ProviderCardCLI.run(arguments))
             return
         case .list:
             data = try await CustomProviderUsage.list()
@@ -173,6 +178,8 @@ enum CustomProviderCommand: Equatable {
            quotabar provider quota set <provider-id> <configuration.json>
            quotabar provider quota list
            quotabar provider quota remove <provider-id>
+           quotabar provider card new <usage-url>
+           quotabar provider card help
            quotabar provider card add <card.json>
            quotabar provider card list
            quotabar provider card remove <card-id>
@@ -185,7 +192,8 @@ enum CustomProviderCommand: Equatable {
     Quota manages local live quota configuration independently of Token Speed.
     Freebuff supports a custom quota recipe with the existing Freebuff sign-in.
 
-    A card adds a provider from a JSON file, with no rebuild. Add its API key in Customize.
+    A card adds a provider with no rebuild. "card new" builds one from a usage URL and asks for the
+    API key; "card add" takes a JSON file, and its key goes in Customize.
     Removing a card also removes its saved key.
     """
 }

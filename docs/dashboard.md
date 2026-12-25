@@ -68,7 +68,7 @@ could not be read.
 
 | Source | Recorded interval | Model label |
 | --- | --- | --- |
-| Claude | API request marker through the last response block, including time to first token | The response’s model |
+| Claude | API request marker through the last response block, including time to first token and any tools that finish while it is still writing | The response’s model |
 | Codex | Reasoning and message timestamps paired with the same response’s token record | The usage record or the matching turn’s requested model, labeled separately |
 | Antigravity | Planner-response creation through end of generation | The response model linked to that planner step |
 | Freebuff | Start through finish of each auto-run manager call, including reading its prompt | The call’s model, named from the saved Freebuff model list |
@@ -83,7 +83,9 @@ versions that do not record a first-token time are left out.
 
 Codex skips responses containing output items that lack matching spans, including tool calls whose
 argument-generation time is missing. Timing boundaries vary by source, so compare rates within one
-source. Transcripts are read in full, up to 1,024 recently changed files per CLI and the last
+source. Some services write for a while and then send the text all at once, which would look impossibly fast.
+For Codex, OpenCode, ZCode, and custom providers, a reply far faster than that model's own longer
+replies is left out, because its real writing time was never recorded. Transcripts are read in full, up to 1,024 recently changed files per CLI and the last
 512 MB of each. A card says some history couldn’t be read only when files are over those limits or
 unreadable. The latest seven calendar days include today. Changing a Speed period can widen the history it reads, so it may
 rescan instead of reusing the current snapshot.

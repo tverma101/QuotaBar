@@ -156,16 +156,17 @@ extension ProviderCustomizationCLI {
 
     @MainActor
     private static func history(_ arguments: [String], in dataStore: WidgetDataStore) throws -> Response {
-        if let id = arguments.first {
-            guard dataStore.retainedHistory.contains(where: { $0.id == id }) else {
-                throw Failure("No retained history for that provider ID. Run 'quotabar customize history'.")
+        if let text = arguments.first {
+            for id in try CustomizationNames.retainedHistoryIDs(text, in: dataStore.retainedHistory) {
+                dataStore.setRetainedHistoryIncluded(arguments[1] == "include", for: id)
             }
-            dataStore.setRetainedHistoryIncluded(arguments[1] == "include", for: id)
         }
         return Response(retainedHistory: dataStore.retainedHistory.map { history in
-            Response.HistoryState(
-                id: history.id, included: !dataStore.excludedRetainedHistoryIDs.contains(history.id),
-                days: history.usage.series.daily.count,
+            let days = history.usage.series.daily.map(\.date)
+            return Response.HistoryState(
+                id: history.id, name: history.provider.displayName,
+                included: !dataStore.excludedRetainedHistoryIDs.contains(history.id),
+                days: days.count, firstDay: days.min(), lastDay: days.max(),
                 totalTokens: history.usage.series.daily.reduce(0) { ProviderParse.addingSaturating($0, $1.totalTokens) }
             )
         })
