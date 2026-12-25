@@ -69,6 +69,36 @@ final class GenerationSpeedStoreTests: XCTestCase {
         await fulfillment(of: [read], timeout: TestLimit.hang)
     }
 
+    /// `StatusItemController.hidePanel` flips `popoverShown` and replaces the hosting root with
+    /// `EmptyView` in the same runloop, so SwiftUI never delivers DashboardView's `.onChange(false)`.
+    /// The close hook must cancel a read-ahead started when the popover opened.
+    func testPanelCloseHookCancelsAnInFlightReadAhead() async {
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        defaults.set(true, forKey: GenerationSpeedStore.visitedKey)
+        let store = GenerationSpeedStore()
+        let now = Self.fixedNoon()
+        let started = expectation(description: "read ahead started")
+        let stopped = expectation(description: "read ahead cancelled on panel close")
+        store.readAhead(defaults: defaults, now: now) {
+            started.fulfill()
+            do {
+                try await Task.sleep(for: .seconds(60))
+            } catch {
+                stopped.fulfill()
+                throw error
+            }
+            return self.report(scannedAt: now)
+        }
+        await fulfillment(of: [started], timeout: TestLimit.hang)
+
+        // The same generation-speed call the panel-close hook makes.
+        store.releaseStaleChartPoints(now: now)
+
+        await fulfillment(of: [stopped], timeout: TestLimit.hang)
+        XCTAssertFalse(store.isLoading)
+        XCTAssertFalse(store.didFail)
+    }
+
     func testOpeningTheScreenReplacesASlowReadAhead() async {
         let defaults = UserDefaults(suiteName: UUID().uuidString)!
         defaults.set(true, forKey: GenerationSpeedStore.visitedKey)

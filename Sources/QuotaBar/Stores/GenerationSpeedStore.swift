@@ -91,10 +91,14 @@ final class GenerationSpeedStore {
         prefetchID += 1
     }
 
-    /// Drops the bulky per-response chart points once the report is old enough that the next popover
+    /// Panel-close cleanup: stops a Token Speed read-ahead that started when the popover opened and
+    /// drops the bulky per-response chart points once the report is old enough that the next popover
     /// open reads it again anyway, so freeing them never causes an extra scan. Totals and model rows
     /// stay, so the screen still shows a summary at once. Call only while the panel is closed.
+    /// SwiftUI `.onChange` cannot own the cancellation: `hidePanel` flips `popoverShown` and replaces
+    /// the hosting root in the same runloop, so the view may unmount without receiving it.
     func releaseStaleChartPoints(now: Date = Date()) {
+        cancelPrefetch()
         guard var report, now.timeIntervalSince(report.scannedAt) >= Self.readAheadFreshness,
               report.hasChartPoints else { return }
         report.removeChartPoints()

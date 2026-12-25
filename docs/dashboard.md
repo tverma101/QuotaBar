@@ -93,7 +93,7 @@ rescan instead of reusing the current snapshot.
 Opening Token Speed or clicking its refresh button reads local files. A result from the last 20
 seconds is shown again without rereading, unless the day has changed: the Today and Yesterday
 buckets move at midnight, so a result from before it is rescanned. After you first use Token Speed, opening the popover also
-reads it slowly in the background, on a small share of the CPU, so the screen opens faster. If you switch to it
+reads it slowly in the background, on a small share of the CPU, so the screen opens faster. Closing the popover stops an unfinished read-ahead. If you switch to it
 first, it finishes at full speed. Files that haven’t changed since they were last read are not read
 again, even after you restart QuotaBar. Token Speed makes no
 provider requests.
