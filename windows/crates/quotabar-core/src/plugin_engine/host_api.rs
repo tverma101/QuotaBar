@@ -4584,10 +4584,10 @@ abc
 
     #[test]
     fn redact_url_redacts_profile_arn_query_param() {
-        let url = "https://q.us-east-1.amazonaws.com/getUsageLimits?profileArn=arn:aws:codewhisperer:us-east-1:699475941385:profile/EHGA3GRVQMUK&origin=AI_EDITOR";
+        let url = "https://q.us-east-1.amazonaws.com/getUsageLimits?profileArn=arn:aws:codewhisperer:us-east-1:000000000000:profile/FIXTURE12345&origin=AI_EDITOR";
         let redacted = redact_url(url);
         assert!(
-            !redacted.contains("699475941385"),
+            !redacted.contains("000000000000"),
             "profileArn should be redacted, got: {}",
             redacted
         );
@@ -4617,7 +4617,7 @@ abc
 
     #[test]
     fn redact_body_redacts_jwt() {
-        let body = r#"{"token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"}"#;
+        let body = r#"{"token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJmaXh0dXJlIn0.fixture_signature_not_valid"}"#;
         let redacted = redact_body(body);
         // JWT gets redacted to first4...last4 format
         assert!(
@@ -4704,26 +4704,26 @@ abc
 
     #[test]
     fn redact_body_redacts_user_id_and_email() {
-        let body = r#"{"user_id": "user-iupzZ7KFykMLrnzpkHSq7wjo", "email": "rob@sunstory.com"}"#;
+        let body = r#"{"user_id": "user-fixtureabcdefghijklmnop", "email": "qa1@example.com"}"#;
         let redacted = redact_body(body);
         assert!(
-            !redacted.contains("user-iupzZ7KFykMLrnzpkHSq7wjo"),
+            !redacted.contains("user-fixtureabcdefghijklmnop"),
             "user_id should be redacted, got: {}",
             redacted
         );
         assert!(
-            !redacted.contains("rob@sunstory.com"),
+            !redacted.contains("qa1@example.com"),
             "email should be redacted, got: {}",
             redacted
         );
         // Should show first4...last4
         assert!(
-            redacted.contains("user...7wjo"),
+            redacted.contains("user...mnop"),
             "user_id should show first4...last4, got: {}",
             redacted
         );
         assert!(
-            redacted.contains("rob@....com"),
+            redacted.contains("qa1@....com"),
             "email should show first4...last4, got: {}",
             redacted
         );
@@ -4731,15 +4731,15 @@ abc
 
     #[test]
     fn redact_body_redacts_profile_arn_fields() {
-        let body = r#"{"profileArn":"arn:aws:codewhisperer:us-east-1:699475941385:profile/EHGA3GRVQMUK","profile_arn":"arn:aws:codewhisperer:us-east-1:699475941385:profile/EHGA3GRVQMUK"}"#;
+        let body = r#"{"profileArn":"arn:aws:codewhisperer:us-east-1:000000000000:profile/FIXTURE12345","profile_arn":"arn:aws:codewhisperer:us-east-1:000000000000:profile/FIXTURE12345"}"#;
         let redacted = redact_body(body);
         assert!(
-            !redacted.contains("699475941385"),
+            !redacted.contains("000000000000"),
             "profile arn should be redacted, got: {}",
             redacted
         );
         assert!(
-            redacted.contains("arn:...QMUK"),
+            redacted.contains("arn:...2345"),
             "profile arn should use first4...last4 redaction, got: {}",
             redacted
         );
@@ -4773,15 +4773,15 @@ abc
 
     #[test]
     fn redact_body_redacts_devin_org_and_account_display_name() {
-        let body = r#"{"orgId":"org-6b6e9de248db472bb25b296599ea3dc0","accountDisplayName":"rob@sunstory.com","devinInfo":{"org_id":"org-abcdef1234567890","account_display_name":"team@example.com"}}"#;
+        let body = r#"{"orgId":"org-0123456789abcdef0123456789abcdef","accountDisplayName":"qa1@example.com","devinInfo":{"org_id":"org-abcdef1234567890","account_display_name":"team@example.com"}}"#;
         let redacted = redact_body(body);
         assert!(
-            !redacted.contains("org-6b6e9de248db472bb25b296599ea3dc0"),
+            !redacted.contains("org-0123456789abcdef0123456789abcdef"),
             "orgId should be redacted, got: {}",
             redacted
         );
         assert!(
-            !redacted.contains("rob@sunstory.com"),
+            !redacted.contains("qa1@example.com"),
             "accountDisplayName should be redacted, got: {}",
             redacted
         );
@@ -4796,12 +4796,12 @@ abc
             redacted
         );
         assert!(
-            redacted.contains("org-...3dc0"),
+            redacted.contains("org-...cdef"),
             "orgId should show first4...last4, got: {}",
             redacted
         );
         assert!(
-            redacted.contains("rob@....com"),
+            redacted.contains("qa1@....com"),
             "accountDisplayName should show first4...last4, got: {}",
             redacted
         );
@@ -4809,15 +4809,15 @@ abc
 
     #[test]
     fn redact_body_redacts_team_id_payment_id_and_paths() {
-        let body = r#"{"teamId":"cc1ac023-9ff5-4c1f-a5a4-ae2a82df4243","paymentId":"cus_S5m1PGxjLWoc1c","binaryPath":"/opt/homebrew/bin/bunx","homePath":"/Users/rebers/.claude"}"#;
+        let body = r#"{"teamId":"00000000-0000-4000-8000-000000000001","paymentId":"cus_fixture12345678","binaryPath":"/opt/homebrew/bin/bunx","homePath":"/Users/fixture-user/.claude"}"#;
         let redacted = redact_body(body);
         assert!(
-            !redacted.contains("cc1ac023-9ff5-4c1f-a5a4-ae2a82df4243"),
+            !redacted.contains("00000000-0000-4000-8000-000000000001"),
             "teamId should be redacted, got: {}",
             redacted
         );
         assert!(
-            !redacted.contains("cus_S5m1PGxjLWoc1c"),
+            !redacted.contains("cus_fixture12345678"),
             "paymentId should be redacted, got: {}",
             redacted
         );
@@ -4827,7 +4827,7 @@ abc
             redacted
         );
         assert!(
-            !redacted.contains("/Users/rebers/.claude"),
+            !redacted.contains("/Users/fixture-user/.claude"),
             "path should be redacted, got: {}",
             redacted
         );
@@ -4840,7 +4840,7 @@ abc
 
     #[test]
     fn redact_log_message_redacts_jwt_and_api_key() {
-        let msg = "token=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U key=sk-1234567890abcdef";
+        let msg = "token=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJmaXh0dXJlIn0.fixture_signature_not_valid key=sk-1234567890abcdef";
         let redacted = redact_log_message(msg);
         assert!(
             !redacted.contains("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"),
@@ -4928,10 +4928,10 @@ abc
 
     #[test]
     fn redact_log_message_redacts_account_and_paths() {
-        let msg = "keychain read: service=Claude Code-credentials, account=rebers path=/opt/homebrew/bin/bunx home=/Users/rebers/.claude";
+        let msg = "keychain read: service=Claude Code-credentials, account=fixture-user path=/opt/homebrew/bin/bunx home=/Users/fixture-user/.claude";
         let redacted = redact_log_message(msg);
         assert!(
-            !redacted.contains("account=rebers"),
+            !redacted.contains("account=fixture-user"),
             "account should be redacted, got: {}",
             redacted
         );
@@ -4941,7 +4941,7 @@ abc
             redacted
         );
         assert!(
-            !redacted.contains("/Users/rebers/.claude"),
+            !redacted.contains("/Users/fixture-user/.claude"),
             "path should be redacted, got: {}",
             redacted
         );
@@ -4960,15 +4960,15 @@ abc
     #[test]
     fn redact_body_redacts_login_and_analytics_tracking_id() {
         let body =
-            r#"{"login":"robinebers","analytics_tracking_id":"c9df3f012bb8c2eb7aae6868ee8da6cf"}"#;
+            r#"{"login":"fixture-user","analytics_tracking_id":"0123456789abcdef0123456789abcdef"}"#;
         let redacted = redact_body(body);
         assert!(
-            !redacted.contains("robinebers"),
+            !redacted.contains("fixture-user"),
             "login should be redacted, got: {}",
             redacted
         );
         assert!(
-            !redacted.contains("c9df3f012bb8c2eb7aae6868ee8da6cf"),
+            !redacted.contains("0123456789abcdef0123456789abcdef"),
             "analytics_tracking_id should be redacted, got: {}",
             redacted
         );
@@ -4979,7 +4979,7 @@ abc
             redacted
         );
         assert!(
-            redacted.contains("c9df...a6cf"),
+            redacted.contains("0123...cdef"),
             "analytics_tracking_id should show first4...last4, got: {}",
             redacted
         );
@@ -4988,19 +4988,19 @@ abc
     #[test]
     fn redact_body_redacts_name_field() {
         let body =
-            r#"{"userStatus":{"name":"Robin Ebers","email":"rob@sunstory.com","planStatus":{}}}"#;
+            r#"{"userStatus":{"name":"Fixture Bob","email":"qa1@example.com","planStatus":{}}}"#;
         let redacted = redact_body(body);
         assert!(
-            !redacted.contains("Robin Ebers"),
+            !redacted.contains("Fixture Bob"),
             "name should be redacted, got: {}",
             redacted
         );
         assert!(
-            !redacted.contains("rob@sunstory.com"),
+            !redacted.contains("qa1@example.com"),
             "email should be redacted, got: {}",
             redacted
         );
-        // "Robin Ebers" is 11 chars (<=12) so becomes [REDACTED]
+        // "Fixture Bob" is 11 chars (<=12) so becomes [REDACTED]
         assert!(
             redacted.contains("\"name\": \"[REDACTED]\""),
             "name should show [REDACTED], got: {}",

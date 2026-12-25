@@ -221,8 +221,8 @@ final class AntigravityProviderTests: XCTestCase {
     func testParseListeningPorts() {
         let lsof = """
         COMMAND    PID   USER   FD   TYPE             DEVICE SIZE/OFF NODE NAME
-        language_ 4276 rebers    6u  IPv4 0xb01a07fcc634a8e1      0t0  TCP 127.0.0.1:52168 (LISTEN)
-        language_ 4276 rebers    7u  IPv4 0x7eb2d525b7317601      0t0  TCP 127.0.0.1:52169 (LISTEN)
+        language_ 4276 fixture   6u  IPv4 0xb01a07fcc634a8e1      0t0  TCP 127.0.0.1:52168 (LISTEN)
+        language_ 4276 fixture   7u  IPv4 0x7eb2d525b7317601      0t0  TCP 127.0.0.1:52169 (LISTEN)
         """
         XCTAssertEqual(LanguageServerDiscovery.parseListeningPorts(lsof), [52168, 52169])
     }
