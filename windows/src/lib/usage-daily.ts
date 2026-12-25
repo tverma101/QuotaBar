@@ -12,3 +12,10 @@ export type UsageDailyRow = {
   source: string
   ingestedAtMs: number
 }
+
+
+/** Only a source-proven Cursor CSV cost is confirmed billing. Legacy cursor_billing
+ * rows lack the source distinction; never upgrade them to billed retrospectively. */
+export function isEstimatedUsageCost(row: UsageDailyRow): boolean {
+  return row.source !== "cursor_billing_csv"
+}

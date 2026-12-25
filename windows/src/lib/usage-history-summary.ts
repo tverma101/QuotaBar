@@ -1,5 +1,5 @@
 import { foldFamilies } from "@/lib/provider-family"
-import type { UsageDailyRow } from "@/lib/usage-daily"
+import { isEstimatedUsageCost, type UsageDailyRow } from "@/lib/usage-daily"
 
 /** Totals behind the Modern "Usage History" screen, built from the local daily usage rows. */
 export type UsagePeriodTotal = {
@@ -7,6 +7,7 @@ export type UsagePeriodTotal = {
   tokens: number
   /** Any included row recorded a cost; without one the cost total is unknown, not $0. */
   costKnown: boolean
+  hasEstimatedCost: boolean
   /** Some included usage has no recorded cost (or a saturated count), so cost is a lower bound. */
   costIncomplete: boolean
 }
@@ -45,20 +46,24 @@ function add(total: UsagePeriodTotal, row: UsageDailyRow) {
   const tokens = row.totalTokens ?? 0
   total.cost += knownCost ?? 0
   total.tokens += tokens
-  if (knownCost != null) total.costKnown = true
-  if ((tokens > 0 && knownCost == null) || row.tokenCountSaturated === true) total.costIncomplete = true
+  if (knownCost != null) {
+    total.costKnown = true
+    total.hasEstimatedCost ||= isEstimatedUsageCost(row)
+  }
+  if ((tokens > 0 && knownCost == null) || (row.tokenCountSaturated === true && isEstimatedUsageCost(row))) total.costIncomplete = true
 }
 
 const largestFirst = (a: UsageHistoryProvider, b: UsageHistoryProvider) =>
   b.cost - a.cost || b.tokens - a.tokens || a.displayName.localeCompare(b.displayName)
 
-const empty = (): UsagePeriodTotal => ({ cost: 0, tokens: 0, costKnown: false, costIncomplete: false })
+const empty = (): UsagePeriodTotal => ({ cost: 0, tokens: 0, costKnown: false, hasEstimatedCost: false, costIncomplete: false })
 
 function merge(totals: UsagePeriodTotal[]): UsagePeriodTotal {
   return {
     cost: totals.reduce((sum, total) => sum + total.cost, 0),
     tokens: totals.reduce((sum, total) => sum + total.tokens, 0),
     costKnown: totals.some((total) => total.costKnown),
+    hasEstimatedCost: totals.some((total) => total.hasEstimatedCost),
     costIncomplete: totals.some((total) => total.costIncomplete),
   }
 }

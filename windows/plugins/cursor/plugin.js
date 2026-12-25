@@ -1513,7 +1513,9 @@
       if (ctx.host.usageDaily && typeof ctx.host.usageDaily.ingest === "function") {
         ctx.host.usageDaily.ingest({
           displayName: displayName,
-          source: "cursor_billing",
+          // Earlier hosts omitted source; keep those exports explicitly unverified.
+          source: resp.data.source === "csv" ? "cursor_billing_csv"
+            : resp.data.source === "events" ? "cursor_events" : "cursor_billing",
           daily: daily,
         })
       }

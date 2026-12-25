@@ -3,7 +3,7 @@ import type { TotalSpendMetric } from "@/lib/total-spend"
 import { formatCompactTokens } from "@/lib/usage-history-summary"
 
 /** One amount on a spend card. Null means the source has nothing for it, which is never zero. */
-export type SpendAmount = { value: number; lowerBound?: boolean } | null
+export type SpendAmount = { value: number; lowerBound?: boolean; estimated?: boolean } | null
 
 /** One provider's line: both amounts, plus its accounts when it stands for several. */
 export type SpendRow = {
@@ -18,7 +18,7 @@ export type SpendRow = {
 export function formatSpendAmount(amount: SpendAmount, metric: TotalSpendMetric): string {
   if (!amount) return "—"
   const value = metric === "cost" ? formatCompactMoney(amount.value) : formatCompactTokens(amount.value)
-  return `${amount.lowerBound ? "≥" : ""}${value}`
+  return `${amount.lowerBound ? "≥" : ""}${metric === "cost" && amount.estimated ? "≈" : ""}${value}`
 }
 
 /** Largest first by the metric in focus, then the providers that only have the other amount. */
