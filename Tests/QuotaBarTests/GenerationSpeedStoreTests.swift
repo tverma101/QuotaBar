@@ -200,6 +200,44 @@ final class GenerationSpeedStoreTests: XCTestCase {
         XCTAssertFalse(store.isLoading)
     }
 
+    func testCancelledQueuedForegroundCannotCancelNewReadAhead() async throws {
+        let store = GenerationSpeedStore()
+        let now = Self.fixedNoon()
+        let started = expectation(description: "new read ahead started")
+        var reply: CheckedContinuation<GenerationSpeedReport, Never>?
+        defer { reply?.resume(returning: report(scannedAt: now, tokens: 200)) }
+
+        // Queue the old foreground and cancel it before yielding the MainActor.
+        let oldForeground = Task { @MainActor in
+            await store.load(force: true, now: now) {
+                XCTFail("cancelled foreground must not begin reading")
+                return self.report(scannedAt: now, tokens: 1)
+            }
+        }
+        oldForeground.cancel()
+        let new = try XCTUnwrap(store.prefetch(now: now) {
+            // Keep the new task alive until the old foreground has finished, regardless of
+            // which one the MainActor schedules first.
+            await withCheckedContinuation { continuation in
+                reply = continuation
+                started.fulfill()
+            }
+        })
+        await oldForeground.value
+        XCTAssertFalse(new.isCancelled, "old foreground must not cancel a newly reopened read-ahead")
+        guard !new.isCancelled else { return }
+
+        await fulfillment(of: [started], timeout: TestLimit.hang)
+        XCTAssertTrue(store.isLoading)
+        let result = try XCTUnwrap(reply)
+        reply = nil
+        result.resume(returning: report(scannedAt: now, tokens: 200))
+        await new.value
+        XCTAssertEqual(store.report?.opencode.today.tokens, 200)
+        XCTAssertFalse(store.isLoading)
+        XCTAssertFalse(store.didFail)
+    }
+
     func testOpeningTheScreenReplacesASlowReadAhead() async {
         let defaults = UserDefaults(suiteName: UUID().uuidString)!
         defaults.set(true, forKey: GenerationSpeedStore.visitedKey)

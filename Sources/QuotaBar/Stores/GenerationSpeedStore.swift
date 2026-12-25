@@ -130,6 +130,9 @@ final class GenerationSpeedStore {
         requiredDays: Int = 7,
         scan: @MainActor () async throws -> GenerationSpeedReport
     ) async {
+        // A foreground view task can be cancelled before this MainActor call is scheduled.
+        // It must not cancel a read-ahead belonging to the newly reopened panel.
+        guard !Task.isCancelled else { return }
         // A read-ahead is deliberately slow. Files it finished stay cached, so starting over at full
         // speed is quicker than waiting for it.
         cancelPrefetch()
