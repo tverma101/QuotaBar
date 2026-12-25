@@ -94,6 +94,18 @@ final class VMBoxUsageHistoryTests: XCTestCase {
         XCTAssertNotNil(result.warnings["claude"])
     }
 
+    func testRemovedDeviceFileStopsContributingHistory() throws {
+        try write(tokens: 40)
+        let reader = VMBoxUsageHistory(directory: directory)
+        let first = reader.load(identityKeys: [:], providerIDs: ["zai"], now: now)
+        XCTAssertEqual(first.documents.first?.providers["zai"]?.series.daily.first?.totalTokens, 40)
+
+        try FileManager.default.removeItem(at: directory.appendingPathComponent("vmbox-fixture.json"))
+        let second = reader.load(identityKeys: [:], providerIDs: ["zai"], now: now)
+        XCTAssertTrue(second.documents.isEmpty, "a deleted device file must not keep contributing history")
+        XCTAssertTrue(second.warnings.isEmpty)
+    }
+
     func testOfflineAndCorruptReplacementRetainLastGoodReceipt() throws {
         try write(age: 600)
         let reader = VMBoxUsageHistory(directory: directory)
