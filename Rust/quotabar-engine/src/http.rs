@@ -468,6 +468,7 @@ mod tests {
     use super::*;
     use std::io::Read;
     use std::net::TcpListener;
+    use std::sync::mpsc;
     use std::thread;
     use std::time::Instant;
 
