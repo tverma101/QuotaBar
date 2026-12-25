@@ -260,3 +260,17 @@ describe("token timeline", () => {
     expect(formatCompactMoney(1_200_000)).toBe("$1.2M")
   })
 })
+
+it("includes known zero cost and preserves unpriced saturated token totals in a cost span", () => {
+  const timeline = buildTokenTimeline([
+    row("cursor", "2026-12-11", 0, { costUsd: 0, source: "cursor_billing_csv" }),
+    row("codex", "2026-12-11", 25, { tokenCountSaturated: true }),
+  ], now, "30 Days")
+  for (const index of [null, timeline.buckets.length - 1]) {
+    const span = tokenTimelineSpan(timeline, index, "cost")
+    expect(span.entries.map(entry => [entry.id, entry.costUsd])).toEqual([["cursor", 0]])
+    expect(span.totalTokens).toBe(25)
+    expect(span.saturated).toBe(true)
+    expect(span.costUsd).toBe(0)
+  }
+})
