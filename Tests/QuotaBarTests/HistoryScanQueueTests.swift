@@ -303,6 +303,25 @@ final class HistoryScanQueueTests: XCTestCase {
         XCTAssertTrue(try queue.status().jobs.isEmpty)
     }
 
+    func testWorkerActorForwardsQueueOperations() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("QuotaBarQueueWorkerTests-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let worker = HistoryScanQueueWorker(queue: HistoryScanQueue(directory: directory))
+
+        try await worker.recoverInterrupted()
+        let initialMode = try await worker.mode()
+        XCTAssertEqual(initialMode, .automatic)
+        try await worker.enqueueRouterArchiveBackfill(
+            enabledHistoryIDs: ["codex"], mode: .automatic, now: now
+        )
+        let claimed = try await worker.claim(availableIDs: ["codex"], now: now, mode: .automatic)
+        let claim = try XCTUnwrap(claimed)
+        XCTAssertEqual(claim.providerIDs, ["codex"])
+        try await worker.finish(claim, successfulIDs: ["codex"], now: now)
+        XCTAssertTrue(try HistoryScanQueue(directory: directory).status().jobs.isEmpty)
+    }
+
     private func withQueue(_ body: (HistoryScanQueue, URL) throws -> Void) throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("QuotaBarQueueTests-\(UUID())")
         defer { try? FileManager.default.removeItem(at: directory) }

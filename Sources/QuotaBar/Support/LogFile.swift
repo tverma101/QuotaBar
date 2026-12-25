@@ -1,10 +1,13 @@
 import Foundation
 import os
 
-/// Resolves the log file URL and owns a serial, lock-guarded `FileHandle` appender with single-archive
-/// rotation. `@unchecked Sendable` because all mutable state is guarded by an internal `NSLock`, so it
-/// can be written to from any isolation (the `Sendable` provider structs, the `@MainActor` UI, etc.) —
+/// Resolves the log file URL and owns a serial `FileHandle` appender with single-archive
+/// rotation. `@unchecked Sendable` because state is either guarded by an internal `NSLock`
+/// (synchronous sinks) or owned by the serial utility queue (the production sink), so it can be
+/// written to from any isolation (the `Sendable` provider structs, the `@MainActor` UI, etc.) —
 /// the `nonisolated`-static-`Logger` precedent in `LocalUsageServer`, plus the lock for the handle.
+/// The production sink buffers and writes on that queue so disk I/O never stalls its callers; the
+/// buffer lock is never held across file operations.
 ///
 /// Rotation matches the Tauri cap (`.max_file_size(10_000_000)`): when a write would exceed 10 MB the
 /// current file becomes `QuotaBar.1.log` and a fresh `QuotaBar.log` opens — bounding disk to ~20 MB
@@ -17,7 +20,9 @@ final class LogFile: @unchecked Sendable {
     /// `~/Library/Logs/QuotaBar/QuotaBar.log` via `FileManager`, never hardcoded from `$HOME`; the
     /// `Logs/QuotaBar` subfolder is a literal (not bundle-id-keyed), so the dev and release builds
     /// agree on the same file — acceptable since they are separate builds.
-    static let shared = LogFile(directory: defaultDirectory(), fileName: "QuotaBar.log")
+    static let shared = LogFile(
+        directory: defaultDirectory(), fileName: "QuotaBar.log", asynchronous: true
+    )
 
     /// The advertised log path (logged at startup, copied/revealed from Settings). Derived from the
     /// shared sink so the path shown to the user always equals where logs are actually written.
@@ -34,16 +39,30 @@ final class LogFile: @unchecked Sendable {
     private let fallbackLogger = Logger(subsystem: "QuotaBar", category: "logfile")
 
     private let lock = NSLock()
+    /// Serial queue for the production sink. `nil` keeps writes synchronous (tests and explicit
+    /// one-shot sinks).
+    private let writeQueue: DispatchQueue?
     private var handle: FileHandle?
     private var size = 0
     private var disabled = false
     private var opened = false
+    /// Lines buffered by the asynchronous sink until its serial queue drains them. A burst that
+    /// arrives while a drain is pending becomes one stat and one write instead of one per line.
+    private var pendingLines: [String] = []
+    private var drainScheduled = false
 
     /// - Parameters:
     ///   - directory: the folder the log file lives in (created on open if missing).
     ///   - fileName: the log file name (the archive appends `.1` before the extension).
     ///   - maxBytes: rotation cap; defaults to the 10 MB Tauri cap.
-    init(directory: URL, fileName: String, maxBytes: Int = defaultMaxBytes) {
+    ///   - asynchronous: queue writes and rotation on a serial utility queue so a slow disk never
+    ///     blocks the caller. Call `flush()` before the process exits.
+    init(
+        directory: URL,
+        fileName: String,
+        maxBytes: Int = defaultMaxBytes,
+        asynchronous: Bool = false
+    ) {
         self.directory = directory
         self.fileURL = directory.appendingPathComponent(fileName)
         self.maxBytes = maxBytes
@@ -51,6 +70,9 @@ final class LogFile: @unchecked Sendable {
         let ext = (fileName as NSString).pathExtension
         let archiveName = ext.isEmpty ? "\(base).1" : "\(base).1.\(ext)"
         self.archiveURL = directory.appendingPathComponent(archiveName)
+        self.writeQueue = asynchronous
+            ? DispatchQueue(label: "com.quotabar.logfile", qos: .utility)
+            : nil
     }
 
     /// Environment override for the log directory, e.g. to capture a run's logs somewhere convenient.
@@ -109,9 +131,20 @@ final class LogFile: @unchecked Sendable {
 
     /// Create the directory and file, seed the in-memory size from disk, and perform the launch-time
     /// trim (rotate once if an already-oversize file is left over from a long-dead session). Idempotent.
+    /// An asynchronous sink queues the open behind the same serial queue as its appends.
     func open() {
-        lock.lock()
-        defer { lock.unlock() }
+        if let writeQueue {
+            writeQueue.async { [self] in openOnOwner() }
+        } else {
+            lock.lock()
+            defer { lock.unlock() }
+            openOnOwner()
+        }
+    }
+
+    /// Opens the file once. The caller owns the file state: it holds `lock` in synchronous mode,
+    /// or runs on `writeQueue` in asynchronous mode.
+    private func openOnOwner() {
         guard !opened else { return }
         opened = true
         do {
@@ -122,24 +155,100 @@ final class LogFile: @unchecked Sendable {
     }
 
     /// Append one already-formatted line (a newline is added). Rotates first if the line would push the
-    /// file past the cap. No-op once the sink is disabled.
+    /// file past the cap. No-op once the sink is disabled. An asynchronous sink buffers the line and
+    /// drains the buffer on its serial queue in order, so a burst becomes one write when it fits.
     func append(_ line: String) {
+        guard let writeQueue else {
+            appendLocked(line)
+            return
+        }
         lock.lock()
-        defer { lock.unlock() }
-        guard !disabled else { return }
-        if !opened {
-            opened = true
-            do {
-                try openLocked()
-            } catch {
-                failLocked("open failed: \(error.localizedDescription)")
+        pendingLines.append(line)
+        let shouldSchedule = !drainScheduled
+        if shouldSchedule {
+            drainScheduled = true
+            // Enqueue while holding the lock so `flush()` cannot pass a line whose append returned.
+            writeQueue.async { [self] in drainPending() }
+        }
+        lock.unlock()
+    }
+
+    /// Waits until every queued write has reached the file. No-op for a synchronous sink.
+    func flush() {
+        writeQueue?.sync {}
+    }
+
+    /// Drains buffered lines on the serial queue. New lines that arrive during a write stay in the
+    /// buffer and are picked up by the next loop, so ordering matches call order.
+    private func drainPending() {
+        while true {
+            lock.lock()
+            if pendingLines.isEmpty {
+                drainScheduled = false
+                lock.unlock()
                 return
             }
+            let lines = pendingLines
+            pendingLines.removeAll(keepingCapacity: true)
+            lock.unlock()
+            // In asynchronous mode the serial queue owns the file state, so the buffer lock is
+            // never held across disk I/O. Callers keep appending while a write is in flight.
+            appendBatchLocked(lines)
         }
+    }
+
+    private func appendLocked(_ line: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        appendLineLocked(line)
+    }
+
+    /// Writes a buffered burst. When the whole burst fits under the cap it takes one stat and one
+    /// append write. A burst that crosses the cap falls back to the single-line path, so rotation
+    /// points and archive contents stay identical to one-at-a-time appends.
+    private func appendBatchLocked(_ lines: [String]) {
+        guard !lines.isEmpty else { return }
+        guard !disabled else { return }
+        guard ensureOpenLocked() else { return }
         guard let liveHandle = handle else { return }
 
         // The app and `quotabar-cli` share this file. Re-read the real size before deciding to
         // rotate: another process's appends are invisible to this handle's cached `size`.
+        size = Self.fileSize(descriptor: liveHandle.fileDescriptor) ?? size
+        let payloadBytes = lines.reduce(0) { $0 + $1.utf8.count + 1 }
+        guard size + payloadBytes <= maxBytes else {
+            for line in lines { appendLineLocked(line) }
+            return
+        }
+        var data = Data()
+        data.reserveCapacity(payloadBytes)
+        for line in lines {
+            data.append(contentsOf: line.utf8)
+            data.append(0x0A)
+        }
+        guard let writer = handle else { return }
+        do {
+            try writer.write(contentsOf: data)
+            size += data.count
+        } catch {
+            failLocked("write failed: \(error.localizedDescription)")
+        }
+    }
+
+    /// Opens the file on first use when needed. Returns false when the sink cannot write.
+    private func ensureOpenLocked() -> Bool {
+        if !opened { openOnOwner() }
+        return !disabled
+    }
+
+    /// One line of the synchronous path and the overflow fallback of a batch.
+    private func appendLineLocked(_ line: String) {
+        guard !disabled else { return }
+        guard ensureOpenLocked() else { return }
+        guard let liveHandle = handle else { return }
+
+        // Re-read the real size before deciding to rotate: another process's appends are invisible
+        // to this handle's cached `size`.
         size = Self.fileSize(descriptor: liveHandle.fileDescriptor) ?? size
         let data = Data("\(line)\n".utf8)
         if size + data.count > maxBytes {
@@ -171,7 +280,11 @@ final class LogFile: @unchecked Sendable {
         return Int(info.st_size)
     }
 
-    // MARK: - Locked internals (caller holds `lock`)
+    // MARK: - File-state internals
+    //
+    // In synchronous mode (`writeQueue == nil`) callers hold `lock` around these methods. In
+    // asynchronous mode they run only on `writeQueue` (open, drain, rotate), so `lock` guards only
+    // the pending line buffer and drain flag.
 
     private func openLocked() throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

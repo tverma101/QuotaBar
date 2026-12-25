@@ -60,6 +60,67 @@ final class LogFileTests: XCTestCase {
         XCTAssertTrue(contents.hasSuffix("\n"))
     }
 
+    /// The production sink queues writes on a serial utility queue so a slow disk cannot stall the
+    /// main actor. Ordering and rotation must be identical to the synchronous path.
+    func testAsynchronousAppendFlushesInOrderAcrossRotation() throws {
+        let cap = 250
+        let log = LogFile(directory: tempDir, fileName: "QuotaBar.log", maxBytes: cap, asynchronous: true)
+        log.open()
+        for index in 0..<40 {
+            log.append(String(format: "line-%02d", index) + "xxxx")
+        }
+        log.flush()
+
+        let mainURL = tempDir.appendingPathComponent("QuotaBar.log")
+        let archiveURL = tempDir.appendingPathComponent("QuotaBar.1.log")
+        let archive = try String(contentsOf: archiveURL, encoding: .utf8)
+        let main = try String(contentsOf: mainURL, encoding: .utf8)
+        let lines = (archive + main).split(separator: "\n").map(String.init)
+        XCTAssertEqual(lines, (0..<40).map { String(format: "line-%02d", $0) + "xxxx" })
+    }
+
+    /// A burst that fits under the cap is written in one batch. Every line must arrive once, in
+    /// order, and a later burst must append after it.
+    func testAsynchronousBurstKeepsEveryLineInOrder() throws {
+        let log = LogFile(directory: tempDir, fileName: "QuotaBar.log", maxBytes: 10_000, asynchronous: true)
+        log.open()
+        let first = (0..<200).map { "burst-\($0)" }
+        for line in first { log.append(line) }
+        log.flush()
+        let second = ["later-0", "later-1"]
+        for line in second { log.append(line) }
+        log.flush()
+
+        let contents = try String(contentsOf: tempDir.appendingPathComponent("QuotaBar.log"), encoding: .utf8)
+        XCTAssertEqual(contents.split(separator: "\n").map(String.init), first + second)
+    }
+
+    /// A burst that crosses the cap must rotate at the same line boundary as single appends.
+    func testAsynchronousBurstThatCrossesCapRotatesLikeSingleAppends() throws {
+        let cap = 100
+        let log = LogFile(directory: tempDir, fileName: "QuotaBar.log", maxBytes: cap, asynchronous: true)
+        log.open()
+        let line = String(repeating: "c", count: 29) // 30 bytes with newline; three fit in 100
+        for _ in 0..<4 { log.append(line) }
+        log.flush()
+
+        let archiveURL = tempDir.appendingPathComponent("QuotaBar.1.log")
+        let mainURL = tempDir.appendingPathComponent("QuotaBar.log")
+        let archiveSize = (try FileManager.default.attributesOfItem(atPath: archiveURL.path)[.size] as? Int) ?? -1
+        let mainSize = (try FileManager.default.attributesOfItem(atPath: mainURL.path)[.size] as? Int) ?? -1
+        XCTAssertEqual(archiveSize, 90, "archive holds the three pre-rotation lines")
+        XCTAssertEqual(mainSize, 30, "fresh main file holds only the post-rotation line")
+    }
+
+    func testAsynchronousOpenCompletesOnFlush() throws {
+        let log = LogFile(directory: tempDir, fileName: "QuotaBar.log", asynchronous: true)
+        log.open()
+        log.flush()
+        XCTAssertTrue(FileManager.default.fileExists(
+            atPath: tempDir.appendingPathComponent("QuotaBar.log").path
+        ))
+    }
+
     func testRotationCreatesBackupWhenCapExceeded() throws {
         // Small cap so a few lines trip rotation.
         let cap = 200

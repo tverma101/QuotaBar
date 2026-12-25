@@ -306,3 +306,39 @@ public struct HistoryScanQueue: Sendable {
         }
     }
 }
+
+/// Runs `HistoryScanQueue` file operations off the main actor. The refresh loop used to read the
+/// mode file and scan or rewrite queue entries (plus take the cross-process lock) on the main actor
+/// on every wake. The actor keeps that work on the cooperative pool while preserving the queue's
+/// on-disk format and file-lock contract.
+actor HistoryScanQueueWorker {
+    private let queue: HistoryScanQueue
+
+    init(queue: HistoryScanQueue = HistoryScanQueue()) {
+        self.queue = queue
+    }
+
+    func recoverInterrupted() throws {
+        try queue.recoverInterrupted()
+    }
+
+    func mode() throws -> HistoryScanQueue.Mode {
+        try queue.mode()
+    }
+
+    func enqueueRouterArchiveBackfill(
+        enabledHistoryIDs: Set<String>, mode: HistoryScanQueue.Mode, now: Date = Date()
+    ) throws {
+        try queue.enqueueRouterArchiveBackfill(enabledHistoryIDs: enabledHistoryIDs, mode: mode, now: now)
+    }
+
+    func claim(
+        availableIDs: Set<String>, now: Date, mode: HistoryScanQueue.Mode = .automatic
+    ) throws -> HistoryScanQueue.Claim? {
+        try queue.claim(availableIDs: availableIDs, now: now, mode: mode)
+    }
+
+    func finish(_ claim: HistoryScanQueue.Claim, successfulIDs: Set<String>, now: Date) throws {
+        try queue.finish(claim, successfulIDs: successfulIDs, now: now)
+    }
+}
