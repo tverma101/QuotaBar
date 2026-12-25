@@ -87,13 +87,13 @@ final class WidgetDataStoreAccountCacheTests: XCTestCase {
                 providerIdentityKeys: ["cursor": CursorAuthStore.unresolvedCacheIdentityPrefix + "launch"]
             )
 
-            XCTAssertNil(store.snapshots["cursor"])
+            XCTAssertNil(store.localSnapshots["cursor"])
             let outcome = await ProviderRefreshContext.$scope.withValue(.panelMeters) {
                 await store.refresh(providerID: "cursor")
             }
             XCTAssertEqual(outcome, .refreshed)
             XCTAssertEqual(store.snapshots["cursor"]?.line(label: "Session"), meters.line(label: "Session"))
-            XCTAssertEqual(store.snapshots["cursor"]?.usageHistory, verifiedAccount == "cursor-account-A" ? history : nil)
+            XCTAssertEqual(store.localSnapshots["cursor"]?.usageHistory, verifiedAccount == "cursor-account-A" ? history : nil)
             XCTAssertEqual(cache.producedByIdentityKey(providerID: "cursor"), verifiedAccount)
         }
     }
@@ -129,19 +129,81 @@ final class WidgetDataStoreAccountCacheTests: XCTestCase {
             let store = makeStore(launchIdentity: accountA)
             XCTAssertEqual(store.snapshots["cursor"]?.usageHistory, recorded.usageHistory)
             _ = await store.refresh(providerID: "cursor", force: true)
-            XCTAssertNil(store.snapshots["cursor"]?.usageHistory, "another account must not show A's usage")
+            XCTAssertNil(store.localSnapshots["cursor"]?.usageHistory, "A's usage must not be stored under B")
+            XCTAssertEqual(tokens(store), 500, "the one Grok Build card still counts A")
+            XCTAssertTrue(store.includedRetainedHistory.isEmpty, "A must not get a second row")
 
             runtime.identity = accountA
             runtime.snapshot = snapshot("cursor", used: 60)
             let reopened = makeStore(launchIdentity: interruption)
+            XCTAssertEqual(tokens(reopened), 500)
             await ProviderRefreshContext.$scope.withValue(.panelMeters) {
                 _ = await reopened.refresh(providerID: "cursor", force: true)
             }
             XCTAssertEqual(reopened.snapshots["cursor"]?.usageHistory, recorded.usageHistory)
+            XCTAssertTrue(reopened.retainedHistory.isEmpty, "A's tokens must not count twice")
             XCTAssertEqual(
                 reopened.snapshots["cursor"]?.line(label: "Session"), runtime.snapshot.line(label: "Session")
             )
             XCTAssertEqual(makeCache().producedByIdentityKey(providerID: "cursor"), accountA)
+        }
+    }
+
+    private func tokens(_ store: WidgetDataStore) -> Int? {
+        store.snapshots["cursor"]?.usageHistory?.series.daily.reduce(0) { $0 + $1.totalTokens }
+    }
+
+    func testGrokBuildStaysOneRowAcrossAccountSwitches() async throws {
+        let now = TestLocalInstant.date(2026, 11, 28, 12)
+        func usage(_ tokens: Int) -> ProviderUsageHistory {
+            ProviderUsageHistory(series: DailyUsageSeries(daily: [
+                DailyUsageEntry(date: "2026-11-28", totalTokens: tokens, costUSD: nil)
+            ]))
+        }
+        for withheldAtLaunch in [false, true] {
+            let defaults = makeUserDefaults("grok-switch-total-\(withheldAtLaunch)")
+            let cache = ProviderSnapshotCache(userDefaults: defaults, storageKey: "snapshots", now: { now })
+            var recorded = snapshot("cursor", used: 40)
+            recorded.usageHistory = usage(500)
+            cache.store(recorded, producedByIdentityKey: "cursor-account-A")
+            var other = snapshot("cursor", used: 1)
+            other.usageHistory = usage(7)
+            let runtime = VerifiedCursorProvider(snapshot: other, identity: "cursor-account-B")
+            let registry = WidgetRegistry(providers: [runtime.provider], descriptors: CursorProvider().widgetDescriptors)
+            runtime.snapshot = UsageHistorySnapshotRenderer.render(
+                local: other, history: usage(7),
+                descriptor: try XCTUnwrap(registry.historyDescriptorsByProvider["cursor"]), now: now, combined: false
+            )
+            let store = WidgetDataStore(
+                registry: registry, providers: [runtime], cache: cache, defaults: defaults, now: { now },
+                providerIdentityKeys: ["cursor": withheldAtLaunch
+                    ? CursorAuthStore.unresolvedCacheIdentityPrefix + "launch" : "cursor-account-A"]
+            )
+            XCTAssertEqual(tokens(store), 500)
+            _ = await store.refresh(providerID: "cursor", force: true)
+            XCTAssertEqual(tokens(store), 507)
+            XCTAssertEqual(store.snapshots["cursor"]?.line(label: "Session"), other.line(label: "Session"),
+                           "limits belong to the signed-in account")
+            let total = try XCTUnwrap(store.totalSpendByPeriod[.today])
+            XCTAssertEqual(total.totalTokens, 507)
+            XCTAssertEqual(total.slices.map(\.provider.id), ["cursor"])
+            XCTAssertEqual(cache.loadSnapshots(providerIDs: ["cursor"])["cursor"]?.usageHistory, other.usageHistory,
+                           "saved usage stays separate per account")
+
+            func history(_ arguments: String...) throws -> [ProviderCustomizationCLI.Response.HistoryState] {
+                let response = try ProviderCustomizationCLI.apply(.parse(["history"] + arguments), to: .testing(
+                    registry: registry, layout: LayoutStore(registry: registry, defaults: defaults),
+                    enablement: ProviderEnablementStore(defaults: defaults), dataStore: store, defaults: defaults
+                ))
+                return try XCTUnwrap(response.retainedHistory)
+            }
+            XCTAssertEqual(try history().map(\.name), ["Grok Build"])
+            XCTAssertEqual(try history("grok build", "exclude").map(\.included), [false])
+            XCTAssertEqual(tokens(store), 7)
+            XCTAssertEqual(store.totalSpendByPeriod[.today]?.totalTokens, 7)
+            XCTAssertEqual(try history("cursor", "include").map(\.included), [true])
+            XCTAssertEqual(tokens(store), 507)
+            XCTAssertThrowsError(try history("claude", "exclude"))
         }
     }
 

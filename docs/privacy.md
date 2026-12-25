@@ -66,9 +66,14 @@ Google's Antigravity and Gemini terms do not allow third-party apps to use their
 internal quota endpoints, or browser sessions. Public QuotaBar builds — on macOS and Windows — follow
 that: they never read Antigravity's or Gemini's Keychain login, never refresh Google tokens, never probe
 Antigravity's local language server, never read Google browser cookies, and never contact Google's
-Antigravity or Gemini services. Antigravity usage comes only from the conversation history it already
-stores on your computer, and that history never leaves it. On Windows the plugin host refuses these
-operations itself, so a plugin cannot reach them by mistake.
+Antigravity or Gemini services directly. Antigravity token usage comes from conversation history it
+already stores on your computer, and that history never leaves it. On macOS, if you have the official
+Antigravity CLI (1.5.22 or newer), QuotaBar runs your installed `agy usage --json` to read quota limits.
+The CLI handles its own sign-in and any network requests to Google; QuotaBar does not read or copy
+that sign-in. Without the CLI, the card shows local history only. See the
+[Antigravity provider details](providers/antigravity.md#public-builds-and-googles-terms) for when
+QuotaBar runs the command. On Windows, public builds show local history only and the plugin host
+refuses private Google access operations itself, so a plugin cannot reach them by mistake.
 
 Only a private build that its owner compiles with `QUOTABAR_GOOGLE_PRIVATE_ACCESS=1` reads Antigravity's
 login for live limits. In those builds the short-lived refreshed-token cache is tied to the current
