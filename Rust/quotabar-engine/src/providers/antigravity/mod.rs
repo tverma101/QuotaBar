@@ -135,8 +135,7 @@ impl AntigravityProvider {
         }
     }
 
-    #[cfg(test)]
-    fn with_pricing_override(mut self, pricing: Arc<ModelPricing>) -> Self {
+    pub fn with_pricing_override(mut self, pricing: Arc<ModelPricing>) -> Self {
         self.pricing_override = Some(pricing);
         self
     }
