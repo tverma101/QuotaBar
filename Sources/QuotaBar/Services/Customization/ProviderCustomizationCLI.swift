@@ -18,11 +18,12 @@ public enum ProviderCustomizationCLI {
            quotabar customize undo
            quotabar customize export [file] [--force]
            quotabar customize import <file>
-           quotabar customize history [<provider-id> <include|exclude>]
+           quotabar customize history [<provider> <include|exclude>]
 
     Use the names you see in QuotaBar ("7 Days", "Claude") or the IDs from list and show.
     "codex" means every Codex account. If one account has the ID "claude", use "claude-family"
-    for all of them. Reset clears undo, so export first to keep a copy.
+    for all of them. Grok Build is one card for every account you have signed in to; history lists
+    the earlier accounts it counts. Reset clears undo, so export first to keep a copy.
 
     Output is JSON. Add --table for a readable view. Keep QuotaBar open; changes show right away.
     """
@@ -63,8 +64,11 @@ public enum ProviderCustomizationCLI {
     struct Response: Codable {
         struct HistoryState: Codable {
             let id: String
+            let name: String?
             let included: Bool
             let days: Int
+            let firstDay: String?
+            let lastDay: String?
             let totalTokens: Int
         }
 
