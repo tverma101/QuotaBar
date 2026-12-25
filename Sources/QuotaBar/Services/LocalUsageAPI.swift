@@ -36,7 +36,7 @@ enum LocalUsageAPI {
     }
 
     static func respond(method: String, path: String, state: State) -> Response {
-        // Preflight support: OPTIONS anywhere is 204 + the CORS headers the server always sends.
+        // OPTIONS on an allowed native request is 204; the transport never enables CORS.
         if method == "OPTIONS" {
             return Response(status: 204, body: nil)
         }
@@ -87,6 +87,7 @@ enum LocalUsageAPI {
     }
 
     static let busy = error(503, "server_busy")
+    static let forbidden = error(403, "browser_request_not_allowed")
 
     private static func error(_ status: Int, _ code: String) -> Response {
         Response(status: status, body: Data(#"{"error":"\#(code)"}"#.utf8))
