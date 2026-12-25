@@ -1,5 +1,11 @@
 import Foundation
 
+/// `UserDefaults` is thread-safe but is not declared `Sendable` in this SDK. This box lets the
+/// background history probe read the registered Codex homes from its `@Sendable` closures.
+private struct SendableUserDefaults: @unchecked Sendable {
+    let defaults: UserDefaults
+}
+
 /// Lightweight, stat-only change detection for local-history providers and remote-export Cursor.
 ///
 /// The background maintenance sweep runs every four hours so idle Macs do almost no work. Without
@@ -7,33 +13,45 @@ import Foundation
 /// pi, Z.ai, or Cursor wait up to four hours for token usage to update. On each quota tick this
 /// checks only the active files' modification times (never opening databases or reading logs) and
 /// queues narrow `.panelAccounting` refreshes strictly for providers whose sources actually changed.
-struct LocalHistoryChangeSchedule {
+struct LocalHistoryChangeSchedule: Sendable {
     static let defaultVisibleInterval: TimeInterval = 60
     static let defaultHiddenInterval: TimeInterval = 5 * 60
     static let defaultBatteryHiddenInterval: TimeInterval = 10 * 60
     static let defaultDiscoveryInterval: TimeInterval = 5 * 60
     private static let newestFileLimit = 8
 
-    struct Sources {
-        var openCodeDirectories: () -> [String]
-        var openCodeConfigFile: () -> URL
-        var openCodeMuseBridgeRoot: () -> URL?
-        var claudeProjectRoots: () -> [URL]
-        var codexHomes: () -> [URL]
-        var codexProxyDatabases: () -> [URL]
-        var antigravityDirectories: () -> [URL]
-        var grokSessionsRoot: () -> URL
-        var hermesStateDB: () -> URL
-        var piSessionsDirectory: () -> URL
-        var zaiSQLiteDB: () -> URL
-        var zaiLevelDBDirectory: () -> URL
+    /// Inputs for one probe, captured on the caller's actor. The probe only reads these values and
+    /// the file system, so it can run on a background actor without touching UI state.
+    struct ProbeRequest: Sendable {
+        let enabledProviderIDs: Set<String>
+        let historyRefreshedAt: [String: Date]
+        let isVisible: Bool
+        let onBatteryOrLowPower: Bool
+        let now: Date
+        let uptime: TimeInterval
+    }
+
+    struct Sources: Sendable {
+        var openCodeDirectories: @Sendable () -> [String]
+        var openCodeConfigFile: @Sendable () -> URL
+        var openCodeMuseBridgeRoot: @Sendable () -> URL?
+        var claudeProjectRoots: @Sendable () -> [URL]
+        var codexHomes: @Sendable () -> [URL]
+        var codexProxyDatabases: @Sendable () -> [URL]
+        var antigravityDirectories: @Sendable () -> [URL]
+        var grokSessionsRoot: @Sendable () -> URL
+        var hermesStateDB: @Sendable () -> URL
+        var piSessionsDirectory: @Sendable () -> URL
+        var zaiSQLiteDB: @Sendable () -> URL
+        var zaiLevelDBDirectory: @Sendable () -> URL
 
         static func live(
             environment: EnvironmentReading = QuotaBarEnvironmentReader(),
             homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
             defaults: UserDefaults = .standard
         ) -> Sources {
-            Sources(
+            let defaultsBox = SendableUserDefaults(defaults: defaults)
+            return Sources(
                 openCodeDirectories: {
                     let primary = OpenCodePaths.dataDirectory(
                         environment: environment,
@@ -58,7 +76,7 @@ struct LocalHistoryChangeSchedule {
                     Self.discoverCodexHomes(
                         environment: environment,
                         homeDirectory: homeDirectory,
-                        defaults: defaults
+                        defaults: defaultsBox.defaults
                     )
                 },
                 codexProxyDatabases: {
@@ -248,6 +266,19 @@ struct LocalHistoryChangeSchedule {
             cursorHasNewActivity = true
         }
         lastCursorMeterSignature = signature
+    }
+
+    /// Dictionary-backed counterpart of the closure API below, for callers that capture provider
+    /// timestamps on one actor and run the probe on another.
+    mutating func requestChangedProviderIDs(_ request: ProbeRequest) -> Set<String> {
+        requestChangedProviderIDs(
+            enabledProviderIDs: request.enabledProviderIDs,
+            historyRefreshedAt: { request.historyRefreshedAt[$0] },
+            isVisible: request.isVisible,
+            onBatteryOrLowPower: request.onBatteryOrLowPower,
+            now: request.now,
+            uptime: request.uptime
+        )
     }
 
     mutating func requestChangedProviderIDs(
@@ -795,5 +826,25 @@ struct LocalHistoryChangeSchedule {
                 return nil
             }
         }.joined(separator: "|")
+    }
+}
+
+/// Owns one `LocalHistoryChangeSchedule` off the main actor. Each quota tick probes watched
+/// history trees with `lstat` and directory reads, and every five minutes walks them in full; on a
+/// large corpus that is thousands of blocking file-system calls. Keeping the schedule on its own
+/// actor prevents those calls from delaying panel rendering, scrolling, and refresh wakes.
+actor LocalHistoryChangeProbe {
+    private var schedule: LocalHistoryChangeSchedule
+
+    init(schedule: LocalHistoryChangeSchedule = LocalHistoryChangeSchedule()) {
+        self.schedule = schedule
+    }
+
+    func requestChangedProviderIDs(_ request: LocalHistoryChangeSchedule.ProbeRequest) -> Set<String> {
+        schedule.requestChangedProviderIDs(request)
+    }
+
+    func observeCursorSnapshot(_ snapshot: ProviderSnapshot?) {
+        schedule.observeCursorSnapshot(snapshot)
     }
 }

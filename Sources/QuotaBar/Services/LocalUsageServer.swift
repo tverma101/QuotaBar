@@ -127,7 +127,11 @@ final class LocalUsageServer {
                     buffered.append(data)
                 }
                 if let headEnd = buffered.range(of: Data("\r\n\r\n".utf8)) {
-                    let head = String(data: buffered[..<headEnd.lowerBound], encoding: .utf8) ?? ""
+                    guard headEnd.upperBound <= Self.headLimit,
+                          let head = String(data: buffered[..<headEnd.lowerBound], encoding: .utf8) else {
+                        self.finish(connection, with: LocalUsageAPI.forbidden)
+                        return
+                    }
                     self.finish(connection, with: self.route(head: head))
                 } else if error != nil || isComplete || buffered.count >= Self.headLimit {
                     self.finish(connection, with: nil)
@@ -139,6 +143,7 @@ final class LocalUsageServer {
     }
 
     private func route(head: String) -> LocalUsageAPI.Response {
+        guard LocalAPIAccessPolicy.allows(head, port: port) else { return LocalUsageAPI.forbidden }
         let (method, path) = Self.parseRequestLine(head)
         // Path is secret-free (the loopback API serves only normalized usage); Debug-only.
         AppLog.debug(.localAPI, "\(method) \(path)")
@@ -175,15 +180,13 @@ final class LocalUsageServer {
         let reason: String = switch response.status {
         case 200: "OK"
         case 204: "No Content"
+        case 403: "Forbidden"
         case 404: "Not Found"
         case 405: "Method Not Allowed"
         case 503: "Service Unavailable"
         default: "OK"
         }
         var head = "HTTP/1.1 \(response.status) \(reason)\r\n"
-        head += "Access-Control-Allow-Origin: *\r\n"
-        head += "Access-Control-Allow-Methods: GET, OPTIONS\r\n"
-        head += "Access-Control-Allow-Headers: Content-Type\r\n"
         head += "Connection: close\r\n"
         if let body = response.body {
             head += "Content-Type: application/json\r\n"
