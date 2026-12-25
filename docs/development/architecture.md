@@ -47,9 +47,9 @@ cache still takes its cross-process lock around load, merge, and save, so the ap
 cannot overwrite each other, and reads still use the in-memory mirror.
 
 When a single provider refresh changes one snapshot on the same local day, `WidgetDataStore` patches
-only that provider's widget entries in the derived view state instead of resolving every provider's
-descriptors again. Headers, totals, day rollovers, and any layout or display-setting change still
-rebuild the full state.
+that provider's widget entries in the derived view state plus session countdowns, which depend on
+the current clock. Headers and totals still rebuild fully, and day rollovers, calendar/time-zone
+changes, or any layout or display-setting change force all widgets to rebuild.
 
 ## The provider pipeline
 

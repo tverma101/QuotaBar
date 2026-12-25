@@ -183,6 +183,114 @@ final class IncrementalDerivedStateTests: XCTestCase {
         assertDerivedStateMatchesResolvers(store, descriptors: placedBox.descriptors)
     }
 
+    func testUnrelatedRefreshUpdatesSessionExpiriesAndRewindowsSpendAfterTimeZoneChange() async throws {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        var west = utc
+        west.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: -8 * 3600))
+        var calendar = utc
+        let day = DateComponents(year: 2027, month: 1, day: 10)
+        let start = try XCTUnwrap(utc.date(from: day))
+        let noon = start.addingTimeInterval(12 * 3600)
+        var current = noon
+        let stamp = start.addingTimeInterval(3600)
+        let expiry = noon.addingTimeInterval(10)
+        XCTAssertEqual(DailyUsageAccumulator.dayKey(from: noon, calendar: utc),
+                       DailyUsageAccumulator.dayKey(from: noon, calendar: west))
+        XCTAssertTrue(utc.isDate(stamp, inSameDayAs: noon))
+        XCTAssertFalse(west.isDate(stamp, inSameDayAs: noon))
+
+        let alpha = Provider(id: "alpha", displayName: "Alpha", icon: .providerMark("claude"))
+        let beta = Provider(id: "beta", displayName: "Beta", icon: .providerMark("claude"))
+        let countdown = WidgetDescriptor.percent(id: "alpha.session", provider: alpha, title: "Session")
+            .showingSessionTimersInMenuBar(metricLabel: "Active Sessions")
+        let today = try XCTUnwrap(WidgetDescriptor.spendTiles(provider: alpha).first {
+            $0.metricLabel == "Today"
+        })
+        let meter = WidgetDescriptor.percent(id: "beta.session", provider: beta, title: "Session")
+        let session = FreebuffActiveSession(instanceID: "fixture", expiresAt: expiry)
+        let alphaRuntime = Runtime(
+            provider: alpha,
+            descriptors: [countdown, today],
+            snapshot: ProviderSnapshot.make(
+                provider: alpha,
+                plan: "Pro",
+                lines: [
+                    .progress(label: "Session", used: 20, limit: 100, format: .percent),
+                    .values(label: "Active Sessions", values: [], expiriesAt: [expiry]),
+                    // A legacy tile is only trustworthy on the local day of its stamp.
+                    .values(label: "Today", values: [.init(number: 12, kind: .dollars)])
+                ],
+                refreshedAt: stamp,
+                usageHistory: ProviderUsageHistory(series: DailyUsageSeries(daily: [
+                    DailyUsageEntry(date: DailyUsageAccumulator.dayKey(from: noon, calendar: utc),
+                                    totalTokens: 120_000, costUSD: 3)
+                ])),
+                activeSessions: [session]
+            )
+        )
+        func betaSnapshot(used: Double) -> ProviderSnapshot {
+            ProviderSnapshot.make(
+                provider: beta,
+                plan: "Pro",
+                lines: [.progress(label: "Session", used: used, limit: 100, format: .percent)],
+                refreshedAt: noon.addingTimeInterval(used)
+            )
+        }
+        let betaRuntime = Runtime(provider: beta, descriptors: [meter], snapshot: betaSnapshot(used: 1))
+        let descriptors = [countdown, today, meter]
+        let suiteName = "QuotaBarTests.IncrementalDerivedState.Clock." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let store = WidgetDataStore(
+            registry: WidgetRegistry(providers: [alpha, beta], descriptors: descriptors),
+            providers: [alphaRuntime, betaRuntime],
+            cache: ProviderSnapshotCache(userDefaults: defaults, storageKey: "snapshots", ttl: 600, now: { noon }),
+            defaults: defaults,
+            now: { current },
+            spendCalendar: { calendar },
+            isOverSoftMemoryLimit: { false }
+        )
+        await store.refreshAll(force: true, bypassSnapshotCache: true, bypassFailureBackoff: true)
+        let unchangedAlpha = try XCTUnwrap(store.snapshots[alpha.id])
+        XCTAssertEqual(store.widgetDataByDescriptorID[countdown.id]?.activeSessions, [session])
+        XCTAssertEqual(store.widgetDataByDescriptorID[countdown.id]?.traySessionExpiriesAt, [expiry])
+        XCTAssertEqual(store.widgetDataByDescriptorID[today.id]?.values.filter { $0.kind == .dollars }.map(\.number), [12])
+
+        // Only beta refreshes; alpha's raw snapshot is unchanged throughout this fixture.
+        func refreshBeta(used: Double) async {
+            betaRuntime.snapshot = betaSnapshot(used: used)
+            let outcome = await store.refresh(providerID: beta.id, force: true, bypassSnapshotCache: true,
+                                              bypassFailureBackoff: true)
+            XCTAssertEqual(outcome, .refreshed)
+            XCTAssertEqual(store.snapshots[alpha.id], unchangedAlpha)
+            XCTAssertEqual(store.widgetDataByDescriptorID[meter.id]?.used, used)
+        }
+
+        current = noon.addingTimeInterval(20)
+        await refreshBeta(used: 2)
+        XCTAssertEqual(store.widgetDataByDescriptorID[countdown.id]?.activeSessions, [])
+        XCTAssertEqual(store.widgetDataByDescriptorID[countdown.id]?.traySessionExpiriesAt, [])
+        assertDerivedStateMatchesResolvers(store, descriptors: descriptors)
+
+        // A same-day clock correction must restore still-live timers, not leave them missing.
+        current = noon.addingTimeInterval(5)
+        await refreshBeta(used: 3)
+        XCTAssertEqual(store.widgetDataByDescriptorID[countdown.id]?.activeSessions, [session])
+        XCTAssertEqual(store.widgetDataByDescriptorID[countdown.id]?.traySessionExpiriesAt, [expiry])
+        assertDerivedStateMatchesResolvers(store, descriptors: descriptors)
+
+        // No global Calendar or TimeZone mutation. The local day key stays the same, but the
+        // saved history stamp is now yesterday, so another provider's spend needs re-windowing.
+        calendar = west
+        await refreshBeta(used: 4)
+        XCTAssertEqual(store.widgetDataByDescriptorID[today.id]?.values.filter { $0.kind == .dollars }.map(\.number), [3])
+        assertDerivedStateMatchesResolvers(store, descriptors: descriptors)
+        let incremental = store.widgetDataByDescriptorID
+        store.usageVisibilityDidChange()
+        XCTAssertEqual(store.widgetDataByDescriptorID, incremental)
+    }
+
     private func assertDerivedStateMatchesResolvers(
         _ store: WidgetDataStore,
         descriptors: [WidgetDescriptor],
