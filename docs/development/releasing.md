@@ -2,7 +2,7 @@
 
 ## macOS
 
-Only ship a build from the exact approved release tag. A local development build is not suitable for distribution. The release owner needs an installed **Developer ID Application** identity and a configured `notarytool` Keychain profile; never commit signing or notarization credentials. A provisioning profile is not required for notarization. iCloud Sync remains unavailable without its own matching profile.
+Only ship a build from the exact approved release tag. A local development build is not suitable for distribution. The release owner needs an installed **Developer ID Application** identity and a configured `notarytool` Keychain profile; never commit signing or notarization credentials. A provisioning profile is not required for notarization. iCloud Sync remains unavailable without its own matching production profile, explicitly selected with `ICLOUD_PROVISIONING_PROFILE`. A shipping build never uses the development debugging entitlement. The profile must authorize the production bundle, container, CloudDocuments service, Production environment and keychain access group, and match the signing team.
 
 Run [the test suites](testing.md) on the candidate. With `CODESIGN_IDENTITY` set to your Developer ID Application identity and `NOTARY_PROFILE` set to your notarytool profile name, run from the repository root:
 
