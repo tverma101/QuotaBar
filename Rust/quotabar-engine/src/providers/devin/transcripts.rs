@@ -160,12 +160,17 @@ impl DevinTranscriptUsageScanner {
         self.aggregate_cache_hits.load(Ordering::Relaxed)
     }
 
-    fn locations(&self) -> (PathBuf, Option<PathBuf>) {
+    fn locations(&self) -> io::Result<(PathBuf, Option<PathBuf>)> {
         match &self.fixed {
-            Some((t, db)) => (t.clone(), db.clone()),
+            Some((t, db)) => Ok((t.clone(), db.clone())),
             None => {
-                let cli = paths::xdg_data_home().join("devin/cli");
-                (cli.join("transcripts"), Some(cli.join("sessions.db")))
+                let root = paths::xdg_data_home();
+                // Visit the normal root even when its sources disappeared. The scanner
+                // clears its session checkpoints on that path, so a later recreation
+                // cannot reuse a stale in-memory session fold.
+                let cli = super::history_source::locate_cli([root.clone()])?
+                    .unwrap_or_else(|| root.join("devin/cli"));
+                Ok((cli.join("transcripts"), Some(cli.join("sessions.db"))))
             }
         }
     }
@@ -194,7 +199,16 @@ impl DevinTranscriptUsageScanner {
         }
         let since = since_date(days_back, now);
         let max_ts = now + FUTURE_TOLERANCE_SECONDS;
-        let (transcripts_dir, session_db) = self.locations();
+        let (transcripts_dir, session_db) = self.locations().inspect_err(|_| {
+            diagnostic_gate::log_once("devin.history.discovery", || {
+                qlog!(
+                    Warn,
+                    crate::host::plugin_tag(ID),
+                    "Devin history locations could not be checked"
+                );
+            });
+        })?;
+        diagnostic_gate::clear("devin.history.discovery");
 
         let db_entries = if let Some(db_path) = session_db {
             if db_path.try_exists()? {
