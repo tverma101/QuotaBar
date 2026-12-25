@@ -92,9 +92,12 @@ class PublicPortableBundleTests(unittest.TestCase):
         self.bundle = self.resources / "bundled_plugins"
         self.app = self.root / "target/release/bundle/macos/QuotaBar.app"
         self.app_bundle = self.app / "Contents/Resources/resources/bundled_plugins"
-        for bundle in (self.bundle, self.app_bundle):
+        for bundle in (self.bundle, self.app_bundle, self.root / "plugins"):
             self.plugin(bundle, "antigravity", "antigravity")
+            self.plugin(bundle, "antigravity-cli", "antigravity-cli")
+        for bundle in (self.bundle, self.app_bundle):
             self.plugin(bundle, "gemini-apps", "gemini-apps")
+        (self.root / "plugins/antigravity/README.md").write_text("source-only documentation", encoding="utf-8")
         (self.resources / "WINDOWS-PORTABLE.txt").write_text("fixture", encoding="utf-8")
         (self.root / "src-tauri/icons").mkdir(parents=True)
         for target in ("target/release", "target/x86_64-pc-windows-gnu/release"):
@@ -177,6 +180,29 @@ class PublicPortableBundleTests(unittest.TestCase):
         data = (out / "payload.bin").read_bytes()
         self.assertIn(b"resources/bundled_plugins/antigravity/plugin.json", data)
         self.assertNotIn(b"gemini-apps", data)
+
+    def test_staged_allowed_google_plugins_must_match_this_checkout(self):
+        shutil.rmtree(self.bundle / "gemini-apps")
+        shutil.rmtree(self.app_bundle / "gemini-apps")
+        command = ["node", str(self.scripts/"check-public-plugin-bundle.cjs"), str(self.bundle)]
+        for name in ("antigravity", "antigravity-cli"):
+            f = self.bundle / name / "plugin.js"
+            original = f.read_bytes()
+            f.write_text("// stale fixture, not current source", encoding="utf-8")
+            failed = subprocess.run(command, env=self.env, capture_output=True, text=True, timeout=10)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn("Stale allowed Google plugin resources", failed.stderr)
+            self.assertEqual(f.read_text(encoding="utf-8"), "// stale fixture, not current source")
+            f.write_bytes(original)
+        succeeded = subprocess.run(command, env=self.env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(succeeded.returncode, 0, succeeded.stderr)
+        f = self.app_bundle / "antigravity/plugin.js"
+        f.write_text("// stale app fixture", encoding="utf-8")
+        failed = subprocess.run(
+            ["node", str(self.scripts/"check-public-plugin-bundle.cjs"), "--app", str(self.app)],
+            env=self.env, capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("Stale allowed Google plugin resources", failed.stderr)
 
     def test_validator_accepts_public_bundle_and_rejects_renamed_manifest(self):
         shutil.rmtree(self.bundle / "gemini-apps")
