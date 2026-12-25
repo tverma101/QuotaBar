@@ -412,6 +412,31 @@ final class OpenCodeUsageScannerTests: XCTestCase {
             "managed must skip hardlinks present under peer ~/.codex when OpenCode passes default peerHomes; got \(managedFiles.map(\.path))"
         )
     }
+
+    func testGoAnchorMemoKeepsLatestRevisionPerPathAndBoundsPaths() {
+        OpenCodeUsageScanner.resetGoAnchorMemoForTesting()
+        defer { OpenCodeUsageScanner.resetGoAnchorMemoForTesting() }
+        OpenCodeUsageScanner.storeGoAnchorForTesting(path: "/tmp/oc-a.db", key: "v1", anchorMs: 1)
+        OpenCodeUsageScanner.storeGoAnchorForTesting(path: "/tmp/oc-a.db", key: "v2", anchorMs: 2)
+        XCTAssertEqual(OpenCodeUsageScanner.goAnchorMemoEntryCountForTesting(), 1)
+        XCTAssertNil(OpenCodeUsageScanner.cachedGoAnchorForTesting(path: "/tmp/oc-a.db", key: "v1"))
+        XCTAssertEqual(OpenCodeUsageScanner.cachedGoAnchorForTesting(path: "/tmp/oc-a.db", key: "v2"), 2)
+
+        for index in 0..<(OpenCodeUsageScanner.anchorMemoMaxPaths + 1) {
+            let path = "/tmp/oc-\(index).db"
+            OpenCodeUsageScanner.storeGoAnchorForTesting(path: path, key: "v1", anchorMs: Double(index))
+        }
+        XCTAssertLessThanOrEqual(
+            OpenCodeUsageScanner.goAnchorMemoEntryCountForTesting(),
+            OpenCodeUsageScanner.anchorMemoMaxPaths,
+            "anchor memo must stay bounded"
+        )
+        let last = OpenCodeUsageScanner.anchorMemoMaxPaths
+        XCTAssertEqual(
+            OpenCodeUsageScanner.cachedGoAnchorForTesting(path: "/tmp/oc-\(last).db", key: "v1"),
+            Double(last)
+        )
+    }
 }
 
 /// One `[time_created, cost, tokens, model, provider]` row in the `json_group_array` shape both

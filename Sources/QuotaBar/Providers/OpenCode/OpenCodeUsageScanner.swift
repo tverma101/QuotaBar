@@ -627,7 +627,7 @@ struct OpenCodeUsageScanner: Sendable {
             // cannot change unless the database file changes (any write moves size/mtime, which the
             // memo key catches, including a deleted oldest session), yet it re-ran on every refresh.
             let memoKey = Self.goAnchorMemoKey(path: path, schema: schema)
-            if let memoKey, let anchor = Self.cachedGoAnchor(key: memoKey) {
+            if let memoKey, let anchor = Self.cachedGoAnchor(path: path, key: memoKey) {
                 anchorMs = Swift.min(anchorMs ?? anchor, anchor)
             } else {
                 let anchorDiagnosticKey = "opencode.sqlite.anchor.\(JSONLScanCachePaths.stableFingerprint(path))"
@@ -642,7 +642,7 @@ struct OpenCodeUsageScanner: Sendable {
                         guard !Task.isCancelled else { return nil }
                         anchorMs = Swift.min(anchorMs ?? value, value)
                         if let memoKey {
-                            Self.storeGoAnchor(key: memoKey, anchorMs: value)
+                            Self.storeGoAnchor(path: path, key: memoKey, anchorMs: value)
                         }
                     }
                 } catch {
@@ -1788,20 +1788,53 @@ struct OpenCodeUsageScanner: Sendable {
     /// (SQLite frees pages in place, and a WAL-mode delete only grows `-wal`), nor from an insert
     /// carrying an *earlier* `time_created`. Either leaves a stale floor with no recovery signal,
     /// so correctness keeps the full-stamp key and pays the rescan on active databases.
-    private static let goAnchorMemo = OSAllocatedUnfairLock<[String: Double]>(initialState: [:])
+    private struct GoAnchorMemoEntry {
+        var key: String
+        var anchorMs: Double
+    }
+
+    /// At most one revision per database path, and at most `anchorMemoMaxPaths` paths. Eviction
+    /// only drops a cached SQL result; the next scan re-queries SQLite and gets the same answer.
+    static let anchorMemoMaxPaths = 64
+    private static let goAnchorMemo = OSAllocatedUnfairLock<[String: GoAnchorMemoEntry]>(initialState: [:])
 
     private static func goAnchorMemoKey(path: String, schema: OpenCodeDatabaseSchema) -> String? {
         guard let revision = OpenCodeDatabaseSchemaProbe.revisionStamp(path: path) else { return nil }
         // The layout is part of the key: the anchor query differs per layout, so a store that
         // migrates under the same file stamp cannot reuse the other layout's answer.
-        return "\(path)|\(schema)|\(revision)"
+        return "\(schema)|\(revision)"
     }
 
-    private static func cachedGoAnchor(key: String) -> Double? {
-        goAnchorMemo.withLock { $0[key] }
+    private static func cachedGoAnchor(path: String, key: String) -> Double? {
+        goAnchorMemo.withLock { cache in
+            guard let entry = cache[path], entry.key == key else { return nil }
+            return entry.anchorMs
+        }
     }
 
-    private static func storeGoAnchor(key: String, anchorMs: Double) {
-        goAnchorMemo.withLock { $0[key] = anchorMs }
+    private static func storeGoAnchor(path: String, key: String, anchorMs: Double) {
+        goAnchorMemo.withLock { cache in
+            if cache[path] == nil, cache.count >= Self.anchorMemoMaxPaths,
+               let evicted = cache.keys.sorted().first {
+                cache.removeValue(forKey: evicted)
+            }
+            cache[path] = GoAnchorMemoEntry(key: key, anchorMs: anchorMs)
+        }
+    }
+
+    static func goAnchorMemoEntryCountForTesting() -> Int {
+        goAnchorMemo.withLock { $0.count }
+    }
+
+    static func storeGoAnchorForTesting(path: String, key: String, anchorMs: Double) {
+        storeGoAnchor(path: path, key: key, anchorMs: anchorMs)
+    }
+
+    static func cachedGoAnchorForTesting(path: String, key: String) -> Double? {
+        cachedGoAnchor(path: path, key: key)
+    }
+
+    static func resetGoAnchorMemoForTesting() {
+        goAnchorMemo.withLock { $0.removeAll(keepingCapacity: true) }
     }
 }
