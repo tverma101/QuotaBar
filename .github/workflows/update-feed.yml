@@ -53,7 +53,10 @@ jobs:
             exit 1
           fi
           mkdir -p "$RUNNER_TEMP/assets"
-          gh release download "$TAG" -R "$REPO" -p "$installer.sig" -D "$RUNNER_TEMP/assets"
+          gh release download "$TAG" -R "$REPO" -p "$installer" -p "$installer.sig" -D "$RUNNER_TEMP/assets"
+          node windows/scripts/verify-update-signature.mjs \
+            "$RUNNER_TEMP/assets/$installer" "$RUNNER_TEMP/assets/$installer.sig" \
+            windows/src-tauri/tauri.conf.json
           echo "signature=$RUNNER_TEMP/assets/$installer.sig" >> "$GITHUB_OUTPUT"
           echo "publish=true" >> "$GITHUB_OUTPUT"
 
