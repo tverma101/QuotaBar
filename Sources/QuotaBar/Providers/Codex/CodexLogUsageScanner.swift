@@ -1191,6 +1191,28 @@ actor CodexLogUsageScanner {
         sharedTailCache.remove(key + (gatewayOnly ? "\ngateway" : ""))
     }
 
+    static func sessionInodeSetCacheEntryCountForTesting() -> Int {
+        SessionInodeSetCache.shared.entryCountForTesting()
+    }
+
+    static func seedSessionInodeSetCacheForTesting(key: String, storedAt: TimeInterval) {
+        SessionInodeSetCache.shared.seedForTesting(key: key, storedAt: storedAt)
+    }
+
+    static func resetSessionInodeSetCacheForTesting() {
+        SessionInodeSetCache.shared.reset()
+    }
+
+    static func lookupSessionInodeSetCacheForTesting(key: String) -> Int {
+        _ = SessionInodeSetCache.shared.lookupOrCompute(
+            key: key,
+            signature: "test",
+            shouldCache: { true },
+            compute: { [] }
+        )
+        return SessionInodeSetCache.shared.entryCountForTesting()
+    }
+
     /// Exposes the scanner's resolved CODEX_HOME list for multi-account wiring tests.
     func discoveredHomesForTesting() -> [URL] {
         Self.discoverCodexHomes(environment: environment, homeDirectory: homeDirectory)
@@ -1466,6 +1488,7 @@ actor CodexLogUsageScanner {
         /// *within* one refresh window, not across windows, so a minute of reuse costs nothing and caps
         /// how long a new file can go unseen.
         private static let maxAge: TimeInterval = 60
+        private static let maxEntries = 32
 
         private let lock = NSLock()
         private var entries: [String: (signature: String, storedAt: TimeInterval, inodes: Set<FileIdentity>)] = [:]
@@ -1478,6 +1501,7 @@ actor CodexLogUsageScanner {
         ) -> Set<FileIdentity>? {
             let now = ProcessInfo.processInfo.systemUptime
             lock.lock()
+            entries = entries.filter { now - $0.value.storedAt < Self.maxAge }
             if let entry = entries[key],
                entry.signature == signature,
                now - entry.storedAt < Self.maxAge {
@@ -1490,13 +1514,27 @@ actor CodexLogUsageScanner {
             // An incomplete or cancelled traversal never becomes an authoritative cache entry.
             guard shouldCache() else { return inodes }
             lock.lock()
-            guard shouldCache() else {
-                lock.unlock()
-                return inodes
+            defer { lock.unlock() }
+            entries = entries.filter { now - $0.value.storedAt < Self.maxAge }
+            guard shouldCache() else { return inodes }
+            while entries[key] == nil, entries.count >= Self.maxEntries,
+                  let oldest = entries.min(by: { $0.value.storedAt < $1.value.storedAt })?.key {
+                entries.removeValue(forKey: oldest)
             }
             entries[key] = (signature, now, inodes)
-            lock.unlock()
             return inodes
+        }
+
+        func entryCountForTesting() -> Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return entries.count
+        }
+
+        func seedForTesting(key: String, storedAt: TimeInterval) {
+            lock.lock()
+            entries[key] = ("seed", storedAt, [])
+            lock.unlock()
         }
 
         /// Test seam: drops every memoized set. Production has no reason to, since `maxAge` bounds
