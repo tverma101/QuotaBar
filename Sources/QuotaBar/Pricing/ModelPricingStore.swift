@@ -5,9 +5,10 @@ import Foundation
 /// and the QuotaBar pricing supplement on gh-pages). `current()` never blocks on the network — it serves
 /// the freshest data on hand and revalidates in the background (stale-while-revalidate).
 actor ModelPricingStore {
-    static let shared = ModelPricingStore(remoteRefresh: {
-        await ModelPricingStore.refreshViaRustEngine()
-    })
+    static let shared = ModelPricingStore(
+        remoteRefresh: { await ModelPricingStore.refreshViaRustEngine() },
+        remoteDiscover: { names in await ModelPricingStore.discoverViaRustEngine(names: names) }
+    )
 
     /// Refetch a source this long after its last success.
     private static let refreshInterval: TimeInterval = 60 * 60
@@ -25,7 +26,7 @@ actor ModelPricingStore {
         case supplement
     }
 
-    private struct SourceState: Codable {
+    struct SourceState: Codable {
         var etag: String?
         var fetchedAt: Date?
         var failedAt: Date?
@@ -36,6 +37,9 @@ actor ModelPricingStore {
     /// When set, due catalogue refreshes run through this owner (the Rust pricing store in the
     /// app) and the shared disk cache is reloaded afterwards instead of fetching every feed again.
     private let remoteRefresh: (@Sendable () async -> Bool)?
+    /// When set, unknown-model OpenRouter discovery runs through the same owner instead of a
+    /// second Swift network download and state-file write.
+    let remoteDiscover: (@Sendable (Set<String>) async -> Bool)?
     // `now`, `sourceURLs`, `loaded`, `pricing`, `refreshTask`, and the `loadIfNeeded`/`rebuildPricing`/
     // `fetch`/`cacheExists` helpers are internal rather than private because
     // `ModelPricingStore+Discovery.swift` is a separate file and Swift `private` is file-scoped.
@@ -45,7 +49,7 @@ actor ModelPricingStore {
 
     var loaded = false
     var pricing: ModelPricing = .empty
-    private var sourceStates: [SourceID: SourceState] = [:]
+    var sourceStates: [SourceID: SourceState] = [:]
     var refreshTask: Task<Void, Never>?
     /// OpenRouter route-check state. The behavior lives in `ModelPricingStore+Discovery.swift`; an
     /// extension cannot add stored properties, so the actor owns the fields.
@@ -71,11 +75,13 @@ actor ModelPricingStore {
         now: @escaping @Sendable () -> Date = Date.init,
         sourceURLs: [SourceID: URL] = ModelPricingStore.defaultSourceURLs,
         bundledData: @escaping @Sendable (String) -> Data? = ModelPricingStore.bundledResourceData,
-        remoteRefresh: (@Sendable () async -> Bool)? = nil
+        remoteRefresh: (@Sendable () async -> Bool)? = nil,
+        remoteDiscover: (@Sendable (Set<String>) async -> Bool)? = nil
     ) {
         self.http = http
         self.cacheDirectory = cacheDirectory ?? Self.defaultCacheDirectory
         self.remoteRefresh = remoteRefresh
+        self.remoteDiscover = remoteDiscover
         self.now = now
         self.sourceURLs = sourceURLs
         self.bundledData = bundledData
@@ -116,9 +122,26 @@ actor ModelPricingStore {
         }
     }
 
-    /// Test seam: confirms the production shared store is wired to the single Rust refresher.
+    private static func discoverViaRustEngine(names: Set<String>) async -> Bool {
+        do {
+            let status = try await RustEngine.pricingReportUnknown(
+                names: Array(names).sorted(),
+                maxSeconds: 30
+            )
+            return status["loaded"] as? Bool ?? false
+        } catch {
+            AppLog.warn("pricing", "Rust pricing discovery unavailable, keeping cached data: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    /// Test seams: confirm the production shared store is wired to the single Rust refresher.
     func usesRemoteRefreshForTesting() -> Bool {
         remoteRefresh != nil
+    }
+
+    func usesRemoteDiscoveryForTesting() -> Bool {
+        remoteDiscover != nil
     }
 
     /// The pricing snapshot to use for a scan/parse pass. Kicks a background refresh when any
@@ -548,7 +571,7 @@ actor ModelPricingStore {
         try data.write(to: cacheFile(source), options: .atomic)
     }
 
-    private func readSourceStates() -> [SourceID: SourceState] {
+    func readSourceStates() -> [SourceID: SourceState] {
         guard let data = try? Data(contentsOf: stateFile),
               let states = try? JSONDecoder().decode([SourceID: SourceState].self, from: data) else {
             return [:]

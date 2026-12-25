@@ -131,6 +131,23 @@ extension ModelPricingStore {
             backoff(names)
             return
         }
+        if let remoteDiscover {
+            // The Rust pricing store owns OpenRouter discovery too: it checks the shared floor and
+            // failure backoff, writes the catalogue and state files, and feeds both runtimes. The
+            // Swift store reloads that disk cache instead of making a second request or writing a
+            // stale in-memory state.json over newer Rust entries.
+            let refreshed = await remoteDiscover(names)
+            sourceStates = readSourceStates()
+            rebuildPricing()
+            lastOpenRouterAttemptAt = now()
+            let matched = names.filter { pricing.hasExactOpenRouterRate($0) }
+            if refreshed, !matched.isEmpty {
+                AppLog.info("pricing", "OpenRouter catalogue matched \(matched.count) of \(names.count) model name(s)")
+            }
+            backoff(names)
+            applyMissStreak(names)
+            return
+        }
         if await fetch(.openRouter) {
             rebuildPricing()
             let matched = names.filter { pricing.hasExactOpenRouterRate($0) }

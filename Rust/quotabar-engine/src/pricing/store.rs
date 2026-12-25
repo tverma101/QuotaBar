@@ -14,6 +14,7 @@ use crate::http::{self, HttpClient, Request};
 use crate::{paths, qlog, time};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::fs::OpenOptions;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
@@ -117,6 +118,11 @@ pub(super) struct StoreState {
     source_states: HashMap<SourceId, SourceState>,
     pub(super) refresh_running: bool,
     pub(super) discovery: DiscoveryState,
+}
+
+enum RefreshFileLockError {
+    Deadline,
+    Unavailable,
 }
 
 pub struct PricingStore {
@@ -484,13 +490,73 @@ impl PricingStore {
             })
     }
 
+    /// Take the shared cache-refresh lock so a second process (for example the main app and a
+    /// short-lived scan worker) waits, re-reads `state.json`, and skips the feeds the first process
+    /// just refreshed. A lock file is held until dropped at the end of the refresh.
+    fn acquire_refresh_lock(
+        &self,
+        deadline: Option<Instant>,
+    ) -> Result<std::fs::File, RefreshFileLockError> {
+        let dir = self.cache_dir();
+        if let Err(error) = std::fs::create_dir_all(&dir) {
+            qlog!(Warn, "pricing", "could not create pricing cache directory: {error}");
+            return Err(RefreshFileLockError::Unavailable);
+        }
+        let path = dir.join("refresh.lock");
+        let file = match OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .open(&path)
+        {
+            Ok(file) => file,
+            Err(error) => {
+                qlog!(Warn, "pricing", "could not open pricing refresh lock: {error}");
+                return Err(RefreshFileLockError::Unavailable);
+            }
+        };
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(file),
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                        return Err(RefreshFileLockError::Deadline);
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                Err(std::fs::TryLockError::Error(error)) => {
+                    qlog!(Warn, "pricing", "could not lock pricing refresh lock: {error}");
+                    return Err(RefreshFileLockError::Unavailable);
+                }
+            }
+        }
+    }
+
     /// Expects `refresh_running` already set by the caller; clears it when done.
     fn refresh_due_sources(self: &Arc<Self>, deadline: Option<Instant>) {
+        let _refresh_lock = match self.acquire_refresh_lock(deadline) {
+            Ok(file) => Some(file),
+            Err(RefreshFileLockError::Deadline) => {
+                let mut state = self.lock();
+                state.refresh_running = false;
+                drop(state);
+                self.refresh_condvar.notify_all();
+                return;
+            }
+            Err(RefreshFileLockError::Unavailable) => None,
+        };
         let due: Vec<SourceId> = {
-            let state = self.lock();
+            let mut guard = self.lock();
+            self.load_if_needed(&mut guard);
+            let disk_states = self.read_source_states();
+            if disk_states != guard.source_states {
+                guard.source_states = disk_states;
+                self.read_discovery_misses(&mut guard.discovery);
+                self.rebuild_pricing(&mut guard);
+            }
             SourceId::ALL
                 .into_iter()
-                .filter(|s| self.is_due(&state, *s))
+                .filter(|s| self.is_due(&guard, *s))
                 .collect()
         };
         let mut changed = false;

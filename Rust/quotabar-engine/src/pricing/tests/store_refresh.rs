@@ -240,3 +240,86 @@ fn discovery_limits_hold_across_short_lived_workers() {
         "three misses stop the name for later workers too"
     );
 }
+
+/// One shared cache directory used by two independent stores (the main app and a scan worker).
+struct GateHttp {
+    requests: Arc<std::sync::atomic::AtomicUsize>,
+    entered: Arc<AtomicBool>,
+    release: Arc<(Mutex<bool>, Condvar)>,
+}
+
+impl HttpClient for GateHttp {
+    fn send(&self, _request: &Request, _cancel: &CancelToken) -> Result<Response, HttpError> {
+        let index = self.requests.fetch_add(1, Ordering::SeqCst);
+        if index == 0 {
+            self.entered.store(true, Ordering::SeqCst);
+            let (lock, condvar) = &*self.release;
+            let mut released = lock.lock().unwrap();
+            while !*released {
+                released = condvar.wait(released).unwrap();
+            }
+        }
+        Ok(Response {
+            status: 200,
+            headers: vec![("etag".to_string(), "\"v1\"".to_string())],
+            body: br#"{"test-model":{"input_cost_per_token":0.000001,"output_cost_per_token":0.000002}}"#
+                .to_vec(),
+        })
+    }
+}
+
+#[test]
+fn second_store_over_shared_cache_reloads_state_instead_of_duplicating_fetch() {
+    let dir = TempDir::new().unwrap();
+    let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let entered = Arc::new(AtomicBool::new(false));
+    let release = Arc::new((Mutex::new(false), Condvar::new()));
+    let make_store = || {
+        PricingStore::new(StoreConfig {
+            http: Arc::new(GateHttp {
+                requests: Arc::clone(&requests),
+                entered: Arc::clone(&entered),
+                release: Arc::clone(&release),
+            }),
+            cache_dir: Some(dir.path().to_path_buf()),
+            now: Arc::new(crate::context::now_timestamp),
+            source_urls: HashMap::from([(
+                SourceId::Litellm,
+                "https://litellm.test/prices".to_string(),
+            )]),
+            bundled: Arc::new(|_| None),
+        })
+    };
+
+    let first = make_store();
+    let _ = first.current(false);
+    wait_for(&entered);
+
+    let second = make_store();
+    let joining = {
+        let second = Arc::clone(&second);
+        std::thread::spawn(move || {
+            second.refresh_now();
+        })
+    };
+    // While the first store holds the single fetch, the second store must be waiting on the shared
+    // lock rather than issuing a duplicate request.
+    std::thread::sleep(Duration::from_millis(150));
+
+    {
+        let (lock, condvar) = &*release;
+        *lock.lock().unwrap() = true;
+        condvar.notify_all();
+    }
+    joining.join().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while first.status()["refreshRunning"].as_bool().unwrap_or(false) {
+        assert!(Instant::now() < deadline, "first refresh did not finish");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        requests.load(Ordering::SeqCst),
+        1,
+        "second store must re-read state and skip duplicate pricing feeds"
+    );
+}
