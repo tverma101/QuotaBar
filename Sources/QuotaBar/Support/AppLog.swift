@@ -29,7 +29,7 @@ enum LogTag: String, Sendable {
 ///      even built (so the `@autoclosure` truly defers) and before any redaction runs,
 ///   2. otherwise runs the message through `LogRedaction.redactLogMessage` as a lightweight last line
 ///      of defense, then fans out to a per-category `os.Logger` and a grep-friendly `LogFile` line
-///      (`ISO8601 [LEVEL] [tag] msg`).
+///      (`ISO8601 [LEVEL] [tag] msg`). The shared file sink queues its write off the calling thread.
 ///
 /// `redactLogMessage` is URL/body-unaware (matching the Tauri `redact_log_message`): any call site that
 /// logs a URL or response body MUST pre-redact it via `LogRedaction.redactURL` / `bodyPreview`.
@@ -80,6 +80,12 @@ enum AppLog {
     /// The file sink. Injectable so tests can point it at a temp directory and assert what the level
     /// gate actually writes; production uses the shared `~/Library/Logs/QuotaBar/QuotaBar.log` appender.
     nonisolated(unsafe) static var sink: LogFile = .shared
+
+    /// Waits until queued file-sink writes reach disk. The shared sink writes asynchronously; call
+    /// this before a process exits so its last lines are not lost.
+    static func flush() {
+        sink.flush()
+    }
 
     // MARK: - Lifecycle
 
@@ -170,5 +176,13 @@ enum AppLog {
         let logger = Logger(subsystem: "QuotaBar", category: tag)
         loggers[tag] = logger
         return logger
+    }
+}
+
+/// Public entry points for executables that link the QuotaBar library and must drain the file log
+/// before they exit.
+public enum QuotaBarLogging {
+    public static func flush() {
+        AppLog.flush()
     }
 }
