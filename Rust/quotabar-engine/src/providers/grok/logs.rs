@@ -501,24 +501,47 @@ impl GrokLogUsageScanner {
         if let Some(scanner) = &self.incremental {
             return scanner.clone();
         }
-        let partition = format!("grok:{}", stable_fingerprint(identity));
-        let mut reg = registry().lock().unwrap_or_else(|e| e.into_inner());
-        reg.entry(partition.clone())
-            .or_insert_with(|| {
-                Arc::new(IncrementalScanner::new(
-                    GrokLineParser,
-                    partition,
-                    Some(ScanStore::shared()),
-                ))
-            })
-            .clone()
+        scanner_for_identity(identity)
     }
+}
+
+fn scanner_for_identity(identity: &str) -> Arc<IncrementalScanner<GrokLineParser>> {
+    let partition = format!("grok:{}", stable_fingerprint(identity));
+    let mut reg = registry().lock().unwrap_or_else(|e| e.into_inner());
+    crate::scan::make_room_for_registry(&mut reg, &partition);
+    reg.entry(partition.clone())
+        .or_insert_with(|| {
+            Arc::new(IncrementalScanner::new(
+                GrokLineParser,
+                partition,
+                Some(ScanStore::shared()),
+            ))
+        })
+        .clone()
 }
 
 fn registry() -> &'static Mutex<HashMap<String, Arc<IncrementalScanner<GrokLineParser>>>> {
     static REGISTRY: OnceLock<Mutex<HashMap<String, Arc<IncrementalScanner<GrokLineParser>>>>> =
         OnceLock::new();
     REGISTRY.get_or_init(Default::default)
+}
+
+#[cfg(test)]
+mod cache_bound_tests {
+    use super::*;
+
+    #[test]
+    fn scanner_registry_is_bounded() {
+        registry().lock().unwrap_or_else(|e| e.into_inner()).clear();
+        for index in 0..=crate::scan::MAX_SCANNER_REGISTRY_ENTRIES {
+            let _ = scanner_for_identity(&format!("bound-{index}"));
+        }
+        assert!(
+            registry().lock().unwrap_or_else(|e| e.into_inner()).len()
+                <= crate::scan::MAX_SCANNER_REGISTRY_ENTRIES
+        );
+        registry().lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
 }
 
 pub fn unload_global_caches() {

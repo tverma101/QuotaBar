@@ -41,6 +41,28 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub type ClaudeIncrementalScanner = IncrementalScanner<ClaudeLineParser>;
+
+fn shared_registry() -> &'static Mutex<HashMap<String, Arc<ClaudeIncrementalScanner>>> {
+    static REGISTRY: OnceLock<Mutex<HashMap<String, Arc<ClaudeIncrementalScanner>>>> =
+        OnceLock::new();
+    REGISTRY.get_or_init(Default::default)
+}
+
+fn incremental_for_identity(identity: &str) -> Arc<ClaudeIncrementalScanner> {
+    let partition = format!("claude:{}", stable_fingerprint(identity));
+    let mut registry = lock(shared_registry());
+    crate::scan::make_room_for_registry(&mut registry, &partition);
+    registry
+        .entry(partition.clone())
+        .or_insert_with(|| {
+            Arc::new(IncrementalScanner::new(
+                ClaudeLineParser::new(),
+                partition,
+                Some(ScanStore::shared()),
+            ))
+        })
+        .clone()
+}
 pub type EnvLookup = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 /// Injected session-ownership lookup (tests; Swift `ownershipLookup`).
 pub type OwnershipFn = Arc<dyn Fn(&DiscoveredFile) -> OwnershipLookup + Send + Sync>;
@@ -530,20 +552,7 @@ impl ClaudeLogScanner {
         if let Some(scanner) = &self.incremental {
             return scanner.clone();
         }
-        static REGISTRY: OnceLock<Mutex<HashMap<String, Arc<ClaudeIncrementalScanner>>>> =
-            OnceLock::new();
-        let partition = format!("claude:{}", stable_fingerprint(identity));
-        let mut registry = lock(REGISTRY.get_or_init(Default::default));
-        registry
-            .entry(partition.clone())
-            .or_insert_with(|| {
-                Arc::new(IncrementalScanner::new(
-                    ClaudeLineParser::new(),
-                    partition,
-                    Some(ScanStore::shared()),
-                ))
-            })
-            .clone()
+        incremental_for_identity(identity)
     }
 
     /// The stat-only warm-restart proof for the persisted aggregate fold. Returns the fold only
@@ -779,6 +788,23 @@ fn dedup_source(source: &Source) -> Vec<ClaudeEntry> {
 
 pub(super) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(test)]
+mod cache_bound_tests {
+    use super::*;
+
+    #[test]
+    fn scanner_registry_is_bounded() {
+        lock(shared_registry()).clear();
+        for index in 0..=crate::scan::MAX_SCANNER_REGISTRY_ENTRIES {
+            let _ = incremental_for_identity(&format!("bound-{index}"));
+        }
+        assert!(
+            lock(shared_registry()).len() <= crate::scan::MAX_SCANNER_REGISTRY_ENTRIES
+        );
+        lock(shared_registry()).clear();
+    }
 }
 
 #[cfg(test)]

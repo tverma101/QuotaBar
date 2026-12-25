@@ -26,6 +26,20 @@ pub use incremental::{
 };
 pub use store::ScanStore;
 
+/// Maximum entries retained by a provider's process-wide incremental-scanner registry.
+pub(crate) const MAX_SCANNER_REGISTRY_ENTRIES: usize = 32;
+
+/// Make room before inserting a new scanner identity. Scanners are rebuildable optimizations over
+/// the durable parse store, so clearing a full registry never drops committed usage data.
+pub(crate) fn make_room_for_registry<K: Eq + std::hash::Hash, V>(
+    registry: &mut std::collections::HashMap<K, V>,
+    key: &K,
+) {
+    if !registry.contains_key(key) && registry.len() >= MAX_SCANNER_REGISTRY_ENTRIES {
+        registry.clear();
+    }
+}
+
 /// A fingerprint of one scan's inputs: every file's path and revision plus caller context (pricing
 /// token, window start, account scope). Equal fingerprints mean a cached fold result is still exact.
 pub fn fingerprint<T>(files: &[FileItems<T>], context: &[&str]) -> [u8; 16] {

@@ -498,13 +498,17 @@ struct SharedScanner {
     fold_cache: Arc<Mutex<Option<CachedNativeFold>>>,
 }
 
-fn shared_scanner(partition: &str) -> SharedScanner {
+fn shared_registry() -> &'static Mutex<HashMap<String, SharedScanner>> {
     static REGISTRY: OnceLock<Mutex<HashMap<String, SharedScanner>>> = OnceLock::new();
+    REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn shared_scanner(partition: &str) -> SharedScanner {
     let key = format!("codex:{}", partition);
-    let mut registry = REGISTRY
-        .get_or_init(|| Mutex::new(HashMap::new()))
+    let mut registry = shared_registry()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
+    crate::scan::make_room_for_registry(&mut registry, &key);
     registry
         .entry(key.clone())
         .or_insert_with(|| SharedScanner {
@@ -890,6 +894,24 @@ fn strip_dated_suffix(model: &str, separated: bool) -> Option<String> {
 /// Convenience for the provider: fold pi's scan beside native events.
 pub fn merged_scan(native: Option<LogUsageScan>, pi: Option<LogUsageScan>) -> Option<LogUsageScan> {
     DailyUsageAccumulator::merged(&[native, pi], None)
+}
+
+#[cfg(test)]
+mod cache_bound_tests {
+    use super::*;
+
+    #[test]
+    fn scanner_registry_is_bounded() {
+        shared_registry().lock().unwrap_or_else(|e| e.into_inner()).clear();
+        for index in 0..=crate::scan::MAX_SCANNER_REGISTRY_ENTRIES {
+            let _ = shared_scanner(&format!("bound-{index}"));
+        }
+        assert!(
+            shared_registry().lock().unwrap_or_else(|e| e.into_inner()).len()
+                <= crate::scan::MAX_SCANNER_REGISTRY_ENTRIES
+        );
+        shared_registry().lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
 }
 
 #[cfg(test)]
