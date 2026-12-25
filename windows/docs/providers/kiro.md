@@ -99,7 +99,7 @@ Observed fields:
   "expiresAt": "2026-04-06T19:29:16.090Z",
   "authMethod": "social",
   "provider": "Google",
-  "profileArn": "arn:aws:codewhisperer:us-east-1:699475941385:profile/..."
+  "profileArn": "arn:aws:codewhisperer:us-east-1:000000000000:profile/..."
 }
 ```
 
@@ -109,7 +109,7 @@ If `profileArn` is not embedded in the token file, Kiro also persists the select
 
 ```json
 {
-  "arn": "arn:aws:codewhisperer:us-east-1:699475941385:profile/...",
+  "arn": "arn:aws:codewhisperer:us-east-1:000000000000:profile/...",
   "name": "Google"
 }
 ```
