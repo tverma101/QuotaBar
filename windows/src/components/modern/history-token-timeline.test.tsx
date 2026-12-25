@@ -228,8 +228,8 @@ it("floors share bar slivers and renormalizes shares to sum to one", () => {
   expect(shares[1]).toBeLessThan(0.02)
 })
 
-it("says there is no data when every recorded day is zero", () => {
-  render(<HistoryTokenTimeline rows={[row("codex", "2026-12-11", 0, { costUsd: 0 })]} day={day} />)
+it("says there is no data when no tokens or costs are known", () => {
+  render(<HistoryTokenTimeline rows={[row("codex", "2026-12-11", 0, { costUsd: null })]} day={day} />)
   expect(screen.getByText("No usage data for this period")).toBeInTheDocument()
 })
 
@@ -250,4 +250,26 @@ it("keeps a confirmed billing day distinct from event and legacy estimates", asy
   expect(companionText(container)).toBe("≈$2.00")
   await user.click(screen.getByRole("button", { name: "Dec 9: 300 tokens" }))
   expect(companionText(container)).toBe("≈$3.00")
+})
+
+it("keeps a recorded zero cost visible without inventing usage tokens", () => {
+  useAppPreferencesStore.setState({ totalSpendMetric: "cost" })
+  const { container } = render(<HistoryTokenTimeline rows={[
+    row("cursor", "2026-12-11", 0, { costUsd: 0, source: "cursor_billing_csv" }),
+  ]} day={day} />)
+  expect(figureText(container)).toBe("$0.00")
+  expect(screen.queryByText("No usage data for this period")).toBeNull()
+  expect(screen.getByRole("listitem")).toHaveTextContent("cursor")
+  expect(screen.getByRole("listitem")).toHaveTextContent("$0.00")
+  expect(screen.getByRole("button", { name: "Dec 11: $0.00" })).toBeInTheDocument()
+})
+
+it("scales the peak sub-dollar bar to full height and the other proportionally", () => {
+  useAppPreferencesStore.setState({ totalSpendMetric: "cost" })
+  render(<HistoryTokenTimeline rows={[
+    row("cursor", "2026-12-11", 0, { costUsd: 0.20, source: "cursor_billing_csv" }),
+    row("cursor", "2026-12-10", 0, { costUsd: 0.10, source: "cursor_billing_csv" }),
+  ]} day={day} />)
+  expect(screen.getByRole("button", { name: "Dec 11: $0.20" }).firstElementChild).toHaveStyle({ height: "100%" })
+  expect(screen.getByRole("button", { name: "Dec 10: $0.10" }).firstElementChild).toHaveStyle({ height: "50%" })
 })
