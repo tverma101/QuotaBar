@@ -24,9 +24,6 @@
     "No Antigravity usage found yet. QuotaBar counts tokens from Antigravity's local conversation history."
   var PUBLIC_ACCOUNT_MESSAGE =
     "Extra Antigravity accounts need Antigravity's Google sign-in, which Google's terms do not allow third-party apps to use."
-  var GOOGLE_OAUTH_URL = "https://oauth2.googleapis.com/token"
-  var GOOGLE_CLIENT_ID = "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com"
-  var GOOGLE_CLIENT_SECRET = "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"
   var OAUTH_TOKEN_KEY = "antigravityUnifiedStateSync.oauthToken"
   var OAUTH_TOKEN_SENTINEL = "oauthTokenInfoSentinelKey"
   var CC_MODEL_BLACKLIST = {
@@ -158,44 +155,6 @@
     return candidates
   }
 
-  // --- Google OAuth token refresh ---
-
-  function refreshAccessToken(ctx, refreshTokenValue) {
-    if (!refreshTokenValue) {
-      ctx.host.log.warn("refresh skipped: no refresh token")
-      return null
-    }
-    ctx.host.log.info("attempting Google OAuth token refresh")
-    try {
-      var resp = ctx.host.http.request({
-        method: "POST",
-        url: GOOGLE_OAUTH_URL,
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        bodyText:
-          "client_id=" + encodeURIComponent(GOOGLE_CLIENT_ID) +
-          "&client_secret=" + encodeURIComponent(GOOGLE_CLIENT_SECRET) +
-          "&refresh_token=" + encodeURIComponent(refreshTokenValue) +
-          "&grant_type=refresh_token",
-        timeoutMs: 15000,
-      })
-      if (resp.status < 200 || resp.status >= 300) {
-        ctx.host.log.warn("Google OAuth refresh returned status: " + resp.status)
-        return null
-      }
-      var body = ctx.util.tryParseJson(resp.bodyText)
-      if (!body || !body.access_token) {
-        ctx.host.log.warn("Google OAuth refresh response missing access_token")
-        return null
-      }
-      var expiresIn = (typeof body.expires_in === "number") ? body.expires_in : 3600
-      cacheToken(ctx, body.access_token, expiresIn, refreshTokenValue)
-      return body.access_token
-    } catch (e) {
-      ctx.host.log.warn("Google OAuth refresh failed: " + String(e))
-      return null
-    }
-  }
-
   // --- Token cache ---
 
   function credentialFingerprint(ctx, refreshTokenValue) {
@@ -248,21 +207,6 @@
     } catch (e) {
       ctx.host.log.warn("failed to read cached token: " + String(e))
       return null
-    }
-  }
-
-  function cacheToken(ctx, accessToken, expiresInSeconds, sourceRefreshToken) {
-    var fingerprint = credentialFingerprint(ctx, sourceRefreshToken)
-    if (!fingerprint || !trimString(accessToken)) return
-    var path = ctx.app.pluginDataDir + "/auth.json"
-    try {
-      ctx.host.fs.writeText(path, JSON.stringify({
-        accessToken: accessToken,
-        expiresAtMs: Date.now() + (expiresInSeconds || 3600) * 1000,
-        credentialFingerprint: fingerprint,
-      }))
-    } catch (e) {
-      ctx.host.log.warn("failed to cache refreshed token: " + String(e))
     }
   }
 
@@ -1085,22 +1029,9 @@
       if (nextData && nextData._authFailed) sawAuthFailure = true
     }
 
-    // Only refresh on evidence of an auth failure, or when there were no tokens to try.
-    // probeCloudCode returns null for transient failures (5xx/timeouts); without this
-    // guard a Cloud Code incident would trigger a Google OAuth refresh every probe cycle
-    // instead of ~once per token lifetime — risking refresh-token throttling or rotation.
-    if (!ccData && (sawAuthFailure || tokens.length === 0)) {
-      var refreshTokens = localRefreshTokens.slice()
-      for (var k = 0; k < refreshTokens.length; k++) {
-        var refreshed = refreshAccessToken(ctx, refreshTokens[k])
-        if (!refreshed) continue
-        var refreshedData = probeCloudCode(ctx, refreshed)
-        if (refreshedData && !refreshedData._authFailed) {
-          ccData = refreshedData
-          break
-        }
-        if (refreshedData && refreshedData._authFailed) ccData = refreshedData
-      }
+    // Legacy Google OAuth exchange has been removed.
+    if (!ccData && (sawAuthFailure || tokens.length === 0) && localRefreshTokens.length) {
+      ctx.host.log.warn("Antigravity OAuth refresh is unavailable in QuotaBar")
     }
 
     if (!isolated && (!ccData || ccData._authFailed)) {
@@ -1111,12 +1042,7 @@
         if (agyResult && agyResult._authFailed) {
           ccData = agyResult
           if (agyTokens.refreshToken) {
-            var refreshedAgyToken = refreshAccessToken(ctx, agyTokens.refreshToken)
-            if (refreshedAgyToken) {
-              var refreshedAgyResult = probeAgyCloudCode(ctx, refreshedAgyToken)
-              if (refreshedAgyResult && !refreshedAgyResult._authFailed) return refreshedAgyResult
-              if (refreshedAgyResult && refreshedAgyResult._authFailed) ccData = refreshedAgyResult
-            }
+            ctx.host.log.warn("Antigravity OAuth refresh is unavailable in QuotaBar")
           }
         }
       }

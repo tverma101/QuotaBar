@@ -171,7 +171,7 @@ fn cloud_code_summary_maps_meters_and_plan() {
 
 #[cfg(feature = "google-private-access")]
 #[test]
-fn cloud_code_auth_failure_and_refresh_are_typed() {
+fn cloud_code_auth_failure_never_exchanges_refresh_credentials() {
     let dir = tempfile::tempdir().unwrap();
     let token = base64::engine::general_purpose::STANDARD
         .encode(br#"{"token":{"access_token":"expired","refresh_token":"refresh"}}"#);
@@ -184,13 +184,11 @@ fn cloud_code_auth_failure_and_refresh_are_typed() {
         secrets: Mutex::new(secrets),
     });
     let http = Arc::new(FnClient::new(|request| {
-        if request.url == client::GOOGLE_OAUTH_URL {
-            return Ok(Response {
-                status: 400,
-                headers: Vec::new(),
-                body: br#"{"error":"invalid_grant"}"#.to_vec(),
-            });
-        }
+        assert_ne!(
+            request.url,
+            client::GOOGLE_OAUTH_URL,
+            "legacy token exchange must never send HTTP"
+        );
         Ok(Response {
             status: 401,
             headers: Vec::new(),
@@ -206,7 +204,7 @@ fn cloud_code_auth_failure_and_refresh_are_typed() {
         let mut ctx = RefreshContext::new(crate::context::Scope::Full);
         ctx.now = 1_800_000_000.0;
         let snapshot = provider.refresh(&ctx);
-        assert_eq!(snapshot.error_category, Some(ErrorCategory::AuthExpired));
+        assert_eq!(snapshot.error_category, Some(ErrorCategory::AuthInvalid));
         assert!(snapshot
             .lines
             .iter()

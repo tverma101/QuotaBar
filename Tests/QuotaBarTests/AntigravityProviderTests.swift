@@ -37,28 +37,6 @@ final class AntigravityProviderTests: XCTestCase {
         return resetsAt
     }
 
-    func testGoogleRefreshFormEncodesReservedCharactersInRequestBody() async throws {
-        let http = FakeHTTPClient(response: HTTPResponse(
-            statusCode: 200,
-            headers: [:],
-            body: Data(#"{"access_token":"new-token","expires_in":3600}"#.utf8)
-        ))
-        let client = AntigravityUsageClient(lsHTTP: http, http: http)
-
-        _ = try await client.refreshGoogleToken("refresh token&=+/?%")
-
-        let request = try XCTUnwrap(http.requests.first)
-        XCTAssertEqual(request.method, "POST")
-        XCTAssertEqual(request.headers["Content-Type"], "application/x-www-form-urlencoded")
-        XCTAssertEqual(
-            String(data: try XCTUnwrap(request.body), encoding: .utf8),
-            "client_id=\(AntigravityUsageClient.googleClientID)" +
-                "&client_secret=\(AntigravityUsageClient.googleClientSecret)" +
-                "&refresh_token=refresh%20token%26%3D%2B%2F%3F%25" +
-                "&grant_type=refresh_token"
-        )
-    }
-
     // MARK: - Mapper: pooling
 
     func testBuildLinesPoolsAndOrders() {
@@ -865,75 +843,21 @@ final class AntigravityProviderTests: XCTestCase {
     }
 
     @MainActor
-    func testOAuthRefreshCancellationDoesNotBecomeTransientFailureOrRetry() async {
+    func testRejectedAccessTokenDoesNotExchangeRefreshCredentialOrRetry() async {
         let routing = RoutingHTTPClient { request in
             if request.url.host == "oauth2.googleapis.com" {
-                throw URLError(.cancelled)
+                XCTFail("legacy OAuth exchange must never be sent")
             }
             return HTTPResponse(statusCode: 401, headers: [:], body: Data())
         }
         let provider = makeCloudCodeProvider(routing: routing)
-
         let snapshot = await provider.refresh()
-
-        XCTAssertEqual(snapshot.errorCategory, .cancelled)
-        // The plan lookup is launched alongside the first quota request, but the auth-failure branch
-        // can cancel it before the mock records its request. The OAuth exchange itself is required;
-        // after it is cancelled, quota/models fallback requests must not be retried.
+        XCTAssertEqual(snapshot.errorCategory, .authInvalid)
         let requests = routing.requests
-        XCTAssertEqual(requests.filter { $0.url.host == "oauth2.googleapis.com" }.count, 1)
+        XCTAssertFalse(requests.contains { $0.url.host == "oauth2.googleapis.com" })
         XCTAssertEqual(requests.filter { $0.url.path == AntigravityUsageClient.quotaSummaryPath }.count, 1)
         XCTAssertFalse(requests.contains { $0.url.path == AntigravityUsageClient.fetchModelsPath })
         XCTAssertFalse(requests.contains { $0.url.path == AntigravityUsageClient.retrieveQuotaPath })
-    }
-
-    @MainActor
-    func testLateOAuthRefreshDoesNotCacheAfterKeychainLogoutOrAccountSwitch() async {
-        let now = Date(timeIntervalSince1970: 1_800_000_000)
-        let keychainKey = KeychainItemKey(
-            service: AntigravityAuthStore.keychainService,
-            account: AntigravityAuthStore.keychainAccount
-        )
-        KeychainPermissionGate.shared.reset(keychainKey)
-        defer { KeychainPermissionGate.shared.reset(keychainKey) }
-
-        func wrappedToken(access: String, refresh: String, expiry: String) -> String {
-            let json = #"{"token":{"access_token":"\#(access)","refresh_token":"\#(refresh)","expiry":"\#(expiry)"}}"#
-            return "go-keyring-base64:" + Data(json.utf8).base64EncodedString()
-        }
-        for replacementRefreshToken in [Optional<String>.none, Optional("2//new")] {
-            let keychain = FakeKeychain(wrappedToken(access: "ya29.old", refresh: "1//old", expiry: "2000-01-01T00:00:00Z"))
-            let files = FakeFiles()
-            let gate = AntigravityOAuthResponseGate()
-            let routing = RoutingHTTPClient { request in
-                if request.url.host == "oauth2.googleapis.com" {
-                    await gate.pause()
-                    return HTTPResponse(statusCode: 200, headers: [:], body: Data(#"{"access_token":"late-access","expires_in":3600}"#.utf8))
-                }
-                return HTTPResponse(statusCode: 401, headers: [:], body: Data())
-            }
-            let authStore = AntigravityAuthStore(keychain: keychain, files: files, now: { now })
-            let provider = AntigravityProvider(
-                authStore: authStore,
-                usageClient: AntigravityUsageClient(lsHTTP: routing, http: routing),
-                discovery: LanguageServerDiscovery(processRunner: EmptyProcessRunner()),
-                dbUsageScanner: AntigravityDbUsageScanner(conversationsDirectory: { "/nonexistent-antigravity-tests" }),
-                now: { now },
-                quotaAccess: .ownerBuild
-            )
-            let refresh = Task { @MainActor in await provider.refresh() }
-
-            await gate.waitUntilPaused()
-            keychain.value = replacementRefreshToken.map {
-                wrappedToken(access: "ya29.new-account", refresh: $0, expiry: "2099-01-01T00:00:00Z")
-            }
-            await gate.open()
-
-            let snapshot = await refresh.value
-            XCTAssertEqual(snapshot.errorCategory, .authExpired)
-            XCTAssertNil(files.files[AntigravityAuthStore.cachePath], "the derived token cache must stay empty after logout/account switch")
-            XCTAssertEqual(routing.requests.last?.url.host, "oauth2.googleapis.com", "no request may use the late token after the source changes")
-        }
     }
 
     @MainActor
@@ -971,137 +895,22 @@ final class AntigravityProviderTests: XCTestCase {
     }
 
     @MainActor
-    func testDeadRefreshTokenReportsAuthExpired() async {
-        // Access token already expired (skipped); refresh returns 400 invalid_grant. A dead refresh
-        // token is expired auth (.authExpired), not a transient outage.
-        let routing = RoutingHTTPClient { request in
-            if request.url.host == "oauth2.googleapis.com" {
-                return HTTPResponse(statusCode: 400, headers: [:], body: Data(#"{"error":"invalid_grant"}"#.utf8))
-            }
-            return HTTPResponse(statusCode: 503, headers: [:], body: Data())
+    func testExpiredAccessTokenWithRefreshCredentialFailsClosed() async {
+        let routing = RoutingHTTPClient { _ in
+            XCTFail("expired access token and refresh credential must never be sent")
+            return HTTPResponse(statusCode: 200, headers: [:], body: Data())
         }
         let provider = makeCloudCodeProvider(routing: routing, keychainExpiry: "2000-01-01T00:00:00Z")
         let snapshot = await provider.refresh()
-        XCTAssertEqual(snapshot.errorCategory, .authExpired)
-    }
-
-    @MainActor
-    func testUnrecognizedOAuthClientErrorIsReportedAsExpiredAuth() async {
-        let routing = RoutingHTTPClient { request in
-            if request.url.host == "oauth2.googleapis.com" {
-                return HTTPResponse(statusCode: 400, headers: [:], body: Data("not JSON".utf8))
-            }
-            return HTTPResponse(statusCode: 503, headers: [:], body: Data())
-        }
-        let provider = makeCloudCodeProvider(routing: routing, keychainExpiry: "2000-01-01T00:00:00Z")
-
-        let snapshot = await provider.refresh()
-
-        XCTAssertEqual(snapshot.errorCategory, .authExpired)
-        XCTAssertFalse(routing.requests.contains { $0.url.path == AntigravityUsageClient.quotaSummaryPath })
-    }
-
-    @MainActor
-    func testInvalidOAuthClientIsConfigurationErrorNotExpiredSignIn() async {
-        let routing = RoutingHTTPClient { request in
-            if request.url.host == "oauth2.googleapis.com" {
-                return HTTPResponse(
-                    statusCode: 401,
-                    headers: [:],
-                    body: Data(#"{"error":"invalid_client"}"#.utf8)
-                )
-            }
-            return HTTPResponse(statusCode: 503, headers: [:], body: Data())
-        }
-        let provider = makeCloudCodeProvider(routing: routing, keychainExpiry: "2000-01-01T00:00:00Z")
-
-        let snapshot = await provider.refresh()
-
         XCTAssertEqual(snapshot.errorCategory, .authInvalid)
+        XCTAssertTrue(routing.requests.isEmpty)
         guard case .badge(_, let message, _, _) = snapshot.lines.first else {
-            return XCTFail("expected the OAuth client configuration error badge")
+            return XCTFail("expected unavailable OAuth refresh error")
         }
-        XCTAssertTrue(message.contains("OAuth client configuration"))
+        XCTAssertTrue(message.contains("OAuth refresh is unavailable"))
         XCTAssertFalse(message.contains("sign-in expired"))
     }
 
-    @MainActor
-    func testDeletedClientAndInvalidOAuthRequestAreNotExpiredSignIn() async {
-        for oauthError in ["deleted_client", "invalid_request"] {
-            let routing = RoutingHTTPClient { request in
-                if request.url.host == "oauth2.googleapis.com" {
-                    return HTTPResponse(
-                        statusCode: 400,
-                        headers: [:],
-                        body: Data("{\"error\":\"\(oauthError)\"}".utf8)
-                    )
-                }
-                return HTTPResponse(statusCode: 503, headers: [:], body: Data())
-            }
-            let provider = makeCloudCodeProvider(routing: routing, keychainExpiry: "2000-01-01T00:00:00Z")
-
-            let snapshot = await provider.refresh()
-
-            XCTAssertEqual(snapshot.errorCategory, .authInvalid, oauthError)
-            guard case .badge(_, let message, _, _) = snapshot.lines.first else {
-                XCTFail("expected an OAuth request configuration error for \(oauthError)")
-                continue
-            }
-            XCTAssertTrue(message.contains("OAuth client configuration"), oauthError)
-            XCTAssertFalse(message.contains("sign-in expired"), oauthError)
-        }
-    }
-
-    @MainActor
-    func testAuthFailureThenThrottledRefreshReportsUnavailable() async {
-        // A usable token 401s (sawAuthFailure), then the OAuth refresh hits 503. An expired access token
-        // is normal and the refresh token may be fine, so this is a transient outage (.network), not
-        // authExpired.
-        let routing = RoutingHTTPClient { request in
-            if request.url.host == "oauth2.googleapis.com" {
-                return HTTPResponse(statusCode: 503, headers: [:], body: Data())
-            }
-            return HTTPResponse(statusCode: 401, headers: [:], body: Data())
-        }
-        let provider = makeCloudCodeProvider(routing: routing)
-        let snapshot = await provider.refresh()
-        XCTAssertEqual(snapshot.errorCategory, .network)
-    }
-
-    @MainActor
-    func testRateLimitedRefreshReportsUnavailable() async {
-        // Access token expired; refresh hits 429 (rate limited). Transient, not a revoked token — so
-        // .network, not .authExpired.
-        let routing = RoutingHTTPClient { request in
-            if request.url.host == "oauth2.googleapis.com" {
-                return HTTPResponse(statusCode: 429, headers: [:], body: Data())
-            }
-            return HTTPResponse(statusCode: 503, headers: [:], body: Data())
-        }
-        let provider = makeCloudCodeProvider(routing: routing, keychainExpiry: "2000-01-01T00:00:00Z")
-        let snapshot = await provider.refresh()
-        XCTAssertEqual(snapshot.errorCategory, .network)
-    }
-
-    @MainActor
-    func testRefreshAfterSuccessfulRefreshTreatsOutageAsUnavailable() async {
-        // First fetch 401 -> OAuth refresh succeeds -> retry fetch 503. The refreshed token is valid, so
-        // this is a transient outage (.network), not authExpired.
-        let fetchCount = Counter()
-        let routing = RoutingHTTPClient { request in
-            if request.url.host == "oauth2.googleapis.com" {
-                return HTTPResponse(statusCode: 200, headers: [:],
-                                    body: Data(#"{"access_token":"ya29.new","expires_in":3600}"#.utf8))
-            }
-            if request.url.path.contains("fetchAvailableModels") {
-                return HTTPResponse(statusCode: fetchCount.next() == 0 ? 401 : 503, headers: [:], body: Data())
-            }
-            return HTTPResponse(statusCode: 503, headers: [:], body: Data())
-        }
-        let provider = makeCloudCodeProvider(routing: routing)
-        let snapshot = await provider.refresh()
-        XCTAssertEqual(snapshot.errorCategory, .network)
-    }
 }
 
 /// Returns empty output for every subprocess — makes language-server discovery find nothing, so a
@@ -1380,32 +1189,6 @@ private actor AntigravityPlanConcurrencyHTTPClient: HTTPClient {
 
 private func waitForAntigravityTestSignal(_ semaphore: DispatchSemaphore) -> DispatchTimeoutResult {
     semaphore.wait(timeout: .now() + TestLimit.hang)
-}
-
-private actor AntigravityOAuthResponseGate {
-    private var paused = false
-    private var released = false
-    private var pauseContinuation: CheckedContinuation<Void, Never>?
-    private var enteredContinuation: CheckedContinuation<Void, Never>?
-
-    func pause() async {
-        paused = true
-        enteredContinuation?.resume()
-        enteredContinuation = nil
-        guard !released else { return }
-        await withCheckedContinuation { pauseContinuation = $0 }
-    }
-
-    func waitUntilPaused() async {
-        guard !paused else { return }
-        await withCheckedContinuation { enteredContinuation = $0 }
-    }
-
-    func open() {
-        released = true
-        pauseContinuation?.resume()
-        pauseContinuation = nil
-    }
 }
 
 private func captureAntigravityAuthStoreLogs(

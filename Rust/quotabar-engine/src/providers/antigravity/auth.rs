@@ -2,14 +2,12 @@
 //! Antigravity credentials (`Providers/Antigravity/AntigravityAuthStore`).
 //!
 //! The app/`agy` CLI store a `go-keyring-base64:` JSON blob in the macOS Keychain (`gemini` /
-//! `antigravity`). QuotaBar never writes that item; refreshed access tokens live in a small
-//! app-owned cache bound to the refresh-token fingerprint. Public builds omit every
+//! `antigravity`). QuotaBar never writes that item; legacy cached access tokens are bound to
+//! the refresh-token fingerprint and no new OAuth cache is written. Public builds omit every
 //! credential-reading method here: see `google-private-access` in Cargo.toml.
 
 #[cfg(feature = "google-private-access")]
 use crate::host::{self, SecureAccount, SecureReadOutcome, SecureReadRequest};
-#[cfg(feature = "google-private-access")]
-use crate::qlog;
 use base64::Engine as _;
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
@@ -159,65 +157,6 @@ impl AntigravityAuth {
             return None;
         }
         Some(access.to_string())
-    }
-
-    #[cfg(feature = "google-private-access")]
-    /// Persist a refreshed access token only if the Keychain login still matches the one the OAuth
-    /// response came from. Returns false when the login changed during the request.
-    pub fn cache_token(
-        &self,
-        access_token: &str,
-        expires_in: f64,
-        source: &KeychainToken,
-        now: f64,
-        is_manual: bool,
-        request_id: Option<u64>,
-    ) -> Result<bool, AuthError> {
-        let Some(expected) = credential_fingerprint(source.refresh_token.as_deref()) else {
-            return Ok(false);
-        };
-        if access_token.trim().is_empty() {
-            return Ok(false);
-        }
-        let live = self.load_keychain_token(is_manual, request_id)?;
-        if credential_fingerprint(
-            live.as_ref()
-                .and_then(|token| token.refresh_token.as_deref()),
-        ) != Some(expected.clone())
-        {
-            qlog!(
-                Warn,
-                host::auth_tag("antigravity"),
-                "discarding refreshed token because the Keychain login changed during OAuth"
-            );
-            return Ok(false);
-        }
-        let body = serde_json::json!({
-            "accessToken": access_token,
-            "expiresAtMs": (now + expires_in) * 1000.0,
-            "credentialFingerprint": base64::engine::general_purpose::STANDARD.encode(&expected),
-        });
-        if let Some(parent) = self.cache_path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        match serde_json::to_vec(&body)
-            .map_err(|_| AuthError::CredentialStoreUnreadable)
-            .and_then(|data| {
-                std::fs::write(&self.cache_path, data)
-                    .map_err(|_| AuthError::CredentialStoreUnreadable)
-            }) {
-            Ok(()) => Ok(true),
-            Err(error) => {
-                // The refreshed token still works for this session; a failed cache only means the
-                // next cycle refreshes again, so log instead of failing the live fetch.
-                qlog!(
-                    Warn,
-                    host::auth_tag("antigravity"),
-                    "failed to cache refreshed token: {error:?}"
-                );
-                Ok(true)
-            }
-        }
     }
 
     #[cfg(feature = "google-private-access")]
