@@ -13,7 +13,7 @@ import Foundation
 /// Owner-build probe order, best source first:
 /// 1. Antigravity language server (running app) — richest, gives the authoritative plan.
 /// 2. `agy` language server (running CLI).
-/// 3. Keychain token → Google Cloud Code (works with the app closed); refreshes via Google OAuth.
+/// 3. Keychain token → Google Cloud Code (works with the app closed); does not refresh expired OAuth credentials.
 ///
 /// On each source, `RetrieveUserQuotaSummary` is tried first (the only endpoint reporting the merged
 /// pools and the weekly windows); builds without it fall back to the legacy per-model endpoints,
