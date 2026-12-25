@@ -22,10 +22,24 @@ public struct ProviderCardStore: Sendable {
     /// Validates the file and saves a copy. Adding the same ID again replaces the card.
     public func add(_ source: URL) throws -> String {
         let recipe = try ProviderCardRecipe.decode(Self.read(source))
+        try save(recipe)
+        return recipe.id
+    }
+
+    func save(_ recipe: ProviderCardRecipe) throws {
+        try recipe.validate()
+        try files.writeText(url(recipe.id).path, Self.json(recipe) + "\n")
+    }
+
+    func recipe(_ id: String) throws -> ProviderCardRecipe {
+        guard ids().contains(id) else { throw ProviderCardError.notFound(id) }
+        return try .decode(Self.read(url(id)))
+    }
+
+    static func json(_ recipe: ProviderCardRecipe) throws -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        try files.writeText(url(recipe.id).path, String(decoding: encoder.encode(recipe), as: UTF8.self) + "\n")
-        return recipe.id
+        return String(decoding: try encoder.encode(recipe), as: UTF8.self)
     }
 
     /// Removes the card and its saved API key.
@@ -87,7 +101,7 @@ public struct ProviderCardStore: Sendable {
 
     private func url(_ id: String) -> URL { directory.appendingPathComponent("\(id).json") }
 
-    private static func read(_ url: URL) throws -> Data {
+    static func read(_ url: URL) throws -> Data {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         let data = try handle.read(upToCount: maxRecipeBytes + 1) ?? Data()

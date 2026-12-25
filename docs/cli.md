@@ -239,6 +239,7 @@ Receipts carry neither prompts nor API credentials.
 Add a service QuotaBar doesn't support yet from a JSON file. See [Provider cards](provider-cards.md).
 
 ```sh
+quotabar provider card new https://api.example.com/v1/usage   # asks for the key, checks, and adds
 quotabar provider card add my-service.json
 quotabar provider card list
 quotabar provider card remove my-service
