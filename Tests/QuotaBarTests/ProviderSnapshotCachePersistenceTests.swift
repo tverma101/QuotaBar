@@ -317,54 +317,72 @@ final class ProviderSnapshotCachePersistenceTests: XCTestCase {
         XCTAssertGreaterThan(nextOrder, cliOrder)
     }
 
-    /// Main-actor reads overlap the app's background stores. They must hit the lock-backed mirror
-    /// instead of decoding the blob while a save is publishing, and both providers must survive.
+    /// Background preparation cannot write anything; two prepared snapshots are still merged
+    /// under the ordinary process fence and use the prepared bytes only on an exact match.
     @MainActor
-    func testConcurrentOffMainStoresKeepReadsAndAllProvidersConsistent() async throws {
+    func testPreparedSnapshotsHaveNoSideEffectsAndReuseMatchingFragments() async throws {
         let (defaults, suite) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
-        let now = Date()
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
         let metrics = ProviderSnapshotCacheMetrics()
         let cache = ProviderSnapshotCache(
-            userDefaults: defaults,
-            storageKey: "k",
-            ttl: 9_999,
-            now: { now },
-            metrics: metrics
+            userDefaults: defaults, storageKey: "k", ttl: 9_999, now: { now }, metrics: metrics
         )
         let alphaOrder = try XCTUnwrap(cache.beginRefreshOrder(providerID: "alpha"))
         let betaOrder = try XCTUnwrap(cache.beginRefreshOrder(providerID: "beta"))
         let alphaSnapshot = snapshot("alpha", used: 10, now: now)
         let betaSnapshot = snapshot("beta", used: 20, now: now)
-        async let alphaResult = cache.storeOffMain(
-            alphaSnapshot,
-            refreshOrder: alphaOrder,
-            scope: .full,
-            now: now
-        )
-        async let betaResult = cache.storeOffMain(
-            betaSnapshot,
-            refreshOrder: betaOrder,
-            scope: .full,
-            now: now
-        )
-        for _ in 0..<20 {
-            _ = cache.loadSnapshots(providerIDs: ["alpha", "beta"])
-            await Task.yield()
-        }
-        for result in await [alphaResult, betaResult] {
-            guard case .stored = result else {
-                return XCTFail("background store must be accepted")
-            }
-        }
-        let persisted = cache.loadSnapshots(providerIDs: ["alpha", "beta"])
-        XCTAssertEqual(progressUsed(persisted["alpha"]), 10)
-        XCTAssertEqual(progressUsed(persisted["beta"]), 20)
-        XCTAssertEqual(metrics.decodes, 0, "main reads must use the mirror while background stores publish")
+        async let alphaPrepared = cache.prepareSnapshotOffMain(alphaSnapshot)
+        async let betaPrepared = cache.prepareSnapshotOffMain(betaSnapshot)
+        let (alpha, beta) = await (alphaPrepared, betaPrepared)
+        XCTAssertNotNil(alpha)
+        XCTAssertNotNil(beta)
+        XCTAssertNil(defaults.data(forKey: "k"))
+        XCTAssertEqual(metrics.writes, 0)
+        XCTAssertNil(cache.snapshot(providerID: "alpha"))
+        cache.store(alphaSnapshot, refreshOrder: alphaOrder, scope: .full, now: now, prepared: alpha)
+        cache.store(betaSnapshot, refreshOrder: betaOrder, scope: .full, now: now, prepared: beta)
         let fresh = ProviderSnapshotCache(userDefaults: defaults, storageKey: "k", ttl: 9_999, now: { now })
         let reloaded = fresh.loadSnapshots(providerIDs: ["alpha", "beta"])
         XCTAssertEqual(progressUsed(reloaded["alpha"]), 10)
         XCTAssertEqual(progressUsed(reloaded["beta"]), 20)
+        XCTAssertEqual(metrics.decodes, 0)
+        XCTAssertEqual(metrics.preparedSnapshotReuses, 2)
+        XCTAssertEqual(metrics.snapshotEncodes, 0, "the final store must not encode matching fragments again")
+    }
+
+    /// A prepared fragment neither supersedes a newer fence nor bypasses the final value check.
+    /// The foreign writer and the prepared snapshot can race without resurrecting an older quota.
+    @MainActor
+    func testPreparedSnapshotRespectsNewerFenceAndMergedContent() async throws {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let metrics = ProviderSnapshotCacheMetrics()
+        let cache = ProviderSnapshotCache(
+            userDefaults: defaults, storageKey: "k", ttl: 9_999, now: { now }, metrics: metrics
+        )
+        let old = snapshot("alpha", used: 10, now: now)
+        let new = snapshot("alpha", used: 90, now: now)
+        let oldOrder = try XCTUnwrap(cache.beginRefreshOrder(providerID: "alpha"))
+        let prepared = await cache.prepareSnapshotOffMain(old)
+        XCTAssertNotNil(prepared)
+        let foreign = ProviderSnapshotCache(userDefaults: defaults, storageKey: "k", now: { now })
+        let newOrder = try XCTUnwrap(foreign.beginRefreshOrder(providerID: "alpha"))
+        foreign.store(new, refreshOrder: newOrder, scope: .full, now: now)
+        let rejected = cache.store(old, refreshOrder: oldOrder, scope: .full, now: now, prepared: prepared)
+        guard case .superseded(let newer) = rejected else { return XCTFail("old commit must be fenced") }
+        XCTAssertEqual(newer, new)
+        XCTAssertEqual(metrics.writes, 0)
+        XCTAssertEqual(metrics.preparedSnapshotReuses, 0)
+
+        // Even an accepted transaction must encode its true final content, not stale prepared bytes.
+        let next = try XCTUnwrap(cache.beginRefreshOrder(providerID: "alpha"))
+        cache.store(new, refreshOrder: next, now: now, prepared: prepared)
+        let fresh = ProviderSnapshotCache(userDefaults: defaults, storageKey: "k", now: { now })
+        XCTAssertEqual(fresh.loadSnapshots(providerIDs: ["alpha"])["alpha"], new)
+        XCTAssertEqual(metrics.preparedSnapshotReuses, 0)
+        XCTAssertEqual(metrics.snapshotEncodes, 1)
     }
 
     private func progressUsed(_ snapshot: ProviderSnapshot?) -> Double? {
