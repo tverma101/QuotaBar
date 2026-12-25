@@ -83,7 +83,9 @@ versions that do not record a first-token time are left out.
 
 Codex skips responses containing output items that lack matching spans, including tool calls whose
 argument-generation time is missing. Timing boundaries vary by source, so compare rates within one
-source. Transcripts are read in full, up to 1,024 recently changed files per CLI and the last
+source. Some services write for a while and then send the text all at once, which would look impossibly fast.
+For Codex, OpenCode, ZCode, and custom providers, a reply far faster than that model's own longer
+replies is left out, because its real writing time was never recorded. Transcripts are read in full, up to 1,024 recently changed files per CLI and the last
 512 MB of each. A card says some history couldn’t be read only when files are over those limits or
 unreadable. The latest seven calendar days include today. Changing a Speed period can widen the history it reads, so it may
 rescan instead of reusing the current snapshot.
