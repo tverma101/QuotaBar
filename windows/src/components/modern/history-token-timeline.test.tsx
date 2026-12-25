@@ -50,9 +50,9 @@ it("defaults to All Time tokens with the Since caption, ranked legend, share bar
   expect(figureText(container)).toBe("700")
   expect(screen.getAllByText("All Time")).toHaveLength(1)
   expect(screen.getByText("Since Dec 2026")).toBeInTheDocument()
-  expect(companionText(container)).toBe("≥$3.50")
+  expect(companionText(container)).toBe("≥≈$3.50")
   const legend = screen.getAllByRole("listitem").map((item) => item.textContent)
-  expect(legend).toEqual(["Codex400≥$2.00", "muse300$1.50"])
+  expect(legend).toEqual(["Codex400≥≈$2.00", "muse300≈$1.50"])
   const segments = container.querySelectorAll('[aria-hidden="true"] > div')
   expect(segments).toHaveLength(2)
   expect(screen.getByRole("group", { name: "Daily token activity" })).toBeInTheDocument()
@@ -70,7 +70,7 @@ it("hover only highlights a column and reads it out in the caption; click pins i
   await user.hover(dec11)
   // Pointing never moves the figure, share bar, or legend.
   expect(figureText(container)).toBe("700")
-  expect(legend()).toEqual(["Codex400≥$2.00", "muse300$1.50"])
+  expect(legend()).toEqual(["Codex400≥≈$2.00", "muse300≈$1.50"])
   expect(dec11.className).toContain("bg-foreground/[0.08]")
   expect(screen.getByText("Dec 11")).toBeInTheDocument()
   expect(screen.getByText("400 tokens · $3.00 Est.")).toBeInTheDocument()
@@ -81,9 +81,9 @@ it("hover only highlights a column and reads it out in the caption; click pins i
   await user.click(dec10)
   expect(dec10).toHaveAttribute("aria-pressed", "true")
   expect(figureText(container)).toBe("300")
-  expect(legend()).toEqual(["muse200$0.50", "Codex100—"])
+  expect(legend()).toEqual(["muse200≈$0.50", "Codex100—"])
   expect(screen.getByText("Dec 10")).toBeInTheDocument()
-  expect(companionText(container)).toBe("≥$0.50")
+  expect(companionText(container)).toBe("≥≈$0.50")
 
   // Pointing at another column while pinned leaves the pinned figure alone.
   await user.hover(dec11)
@@ -143,8 +143,8 @@ it("marks lower-bound figures, legend values, and column labels with ≥", () =>
   const { container } = render(<HistoryTokenTimeline rows={data} day={day} />)
   expect(figureText(container)).toBe("≥2.1B")
   expect(screen.getByRole("button", { name: "Dec 11: ≥2.1B tokens" })).toBeInTheDocument()
-  expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual(["muse≥2.1B—", "Codex100$1.00"])
-  expect(companionText(container)).toBe("≥$1.00")
+  expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual(["muse≥2.1B—", "Codex100≈$1.00"])
+  expect(companionText(container)).toBe("≥≈$1.00")
 })
 
 it("shows the empty message and no columns when the range has no token data", () => {
@@ -164,16 +164,16 @@ it("swaps focus to cost from the figures, everywhere, and remembers it", async (
 
   expect(saveTotalSpendMetric).toHaveBeenCalledWith("apiSpend")
   expect(screen.getByRole("heading", { name: "API Cost" })).toBeInTheDocument()
-  expect(figureText(container)).toBe("≥$3.50")
+  expect(figureText(container)).toBe("≥≈$3.50")
   expect(companionText(container)).toBe("700")
   expect(screen.getByText("Since Dec 2026")).toBeInTheDocument()
   expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
-    "Codex≥$2.00400",
-    "muse$1.50300",
+    "Codex≥≈$2.00400",
+    "muse≈$1.50300",
   ])
   expect(screen.getByRole("group", { name: "Daily cost activity" })).toBeInTheDocument()
-  expect(screen.getByRole("button", { name: "Dec 11: $3.00" })).toBeInTheDocument()
-  expect(screen.getByRole("button", { name: "Dec 10: ≥$0.50" })).toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "Dec 11: $3.00 estimated" })).toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "Dec 10: ≥$0.50 estimated" })).toBeInTheDocument()
 })
 
 it("clears the pin when the metric switches", async () => {
@@ -187,9 +187,9 @@ it("clears the pin when the metric switches", async () => {
 
   await user.click(swapButton())
 
-  expect(figureText(container)).toBe("≥$3.50")
+  expect(figureText(container)).toBe("≥≈$3.50")
   expect(screen.getByText("Since Dec 2026")).toBeInTheDocument()
-  expect(screen.getByRole("button", { name: "Dec 10: ≥$0.50" })).toHaveAttribute("aria-pressed", "false")
+  expect(screen.getByRole("button", { name: "Dec 10: ≥$0.50 estimated" })).toHaveAttribute("aria-pressed", "false")
 })
 
 it("keeps the tokens on screen with a dash when no row recorded a cost", async () => {
@@ -231,4 +231,23 @@ it("floors share bar slivers and renormalizes shares to sum to one", () => {
 it("says there is no data when every recorded day is zero", () => {
   render(<HistoryTokenTimeline rows={[row("codex", "2026-12-11", 0, { costUsd: 0 })]} day={day} />)
   expect(screen.getByText("No usage data for this period")).toBeInTheDocument()
+})
+
+it("keeps a confirmed billing day distinct from event and legacy estimates", async () => {
+  const user = userEvent.setup()
+  const { container } = render(<HistoryTokenTimeline rows={[
+    row("cursor", "2026-12-11", 100, { costUsd: 1.50, source: "cursor_billing_csv", tokenCountSaturated: true }),
+    row("cursor", "2026-12-10", 200, { costUsd: 2, source: "cursor_events" }),
+    row("cursor", "2026-12-09", 300, { costUsd: 3, source: "cursor_billing" }),
+  ]} day={day} />)
+  expect(companionText(container)).toBe("≈$6.50")
+  const billed = screen.getByRole("button", { name: "Dec 11: ≥100 tokens" })
+  await user.hover(billed)
+  expect(screen.getByText("≥100 tokens · $1.50")).toBeInTheDocument()
+  await user.click(billed)
+  expect(companionText(container)).toBe("$1.50")
+  await user.click(screen.getByRole("button", { name: "Dec 10: 200 tokens" }))
+  expect(companionText(container)).toBe("≈$2.00")
+  await user.click(screen.getByRole("button", { name: "Dec 9: 300 tokens" }))
+  expect(companionText(container)).toBe("≈$3.00")
 })

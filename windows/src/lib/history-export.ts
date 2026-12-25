@@ -1,5 +1,5 @@
 import { isTauri } from "@tauri-apps/api/core"
-import type { UsageDailyRow } from "@/lib/usage-daily"
+import { isEstimatedUsageCost, type UsageDailyRow } from "@/lib/usage-daily"
 
 export type UsageHistoryExportRow = {
   capturedAtMs: number
@@ -64,8 +64,14 @@ function dayRange(rows: UsageDailyRow[]): { from: string | null; to: string | nu
 }
 
 function sourceNote(source: string): string {
+  if (source === "cursor_billing_csv") {
+    return "Cursor dashboard billing CSV (recorded charge)"
+  }
+  if (source === "cursor_events") {
+    return "Cursor usage events priced locally (estimate, not billed)"
+  }
   if (source === "cursor_billing") {
-    return "Cursor dashboard billing CSV (includes cost USD)"
+    return "legacy Cursor usage export (cost provenance unverified)"
   }
   if (source === "cursor_transcripts") {
     return "local transcript token estimate only; refresh Cursor to pull billing rows"
@@ -121,13 +127,13 @@ export function buildDailyTokensCsv(rows: UsageDailyRow[]): string {
       `note,provider column matches Quota over time chart; account_key is the internal instance id`,
     ),
     commentLine(
-      `note,cost_usd is included where a provider records cost (for example, Cursor billing rows after a successful Cursor refresh)`,
+      `note,cost_usd includes recorded billing (cursor_billing_csv) and estimates or unverified amounts; see source and notes`,
     ),
     commentLine(`libreoffice_hint,Data → Text to Columns → Separated by → Comma`),
     "",
   ]
   const dataLines = rows.map((r) => {
-    const notes = r.costUsd == null ? sourceNote(r.source) : ""
+    const notes = sourceNote(r.source)
     return [
       csvEscape(r.dayKey),
       csvEscape(r.displayName),
@@ -141,16 +147,18 @@ export function buildDailyTokensCsv(rows: UsageDailyRow[]): string {
     ].join(",")
   })
 
-  const byInstance = new Map<string, { label: string; tokens: number; cost: number | null }>()
+  const byInstance = new Map<string, { label: string; tokens: number; cost: number | null; estimated: boolean }>()
   for (const row of rows) {
     const prev = byInstance.get(row.instanceId) ?? {
       label: row.displayName,
       tokens: 0,
       cost: null as number | null,
+      estimated: false,
     }
     prev.tokens += row.totalTokens ?? 0
     if (row.costUsd != null && Number.isFinite(row.costUsd)) {
       prev.cost = (prev.cost ?? 0) + row.costUsd
+      prev.estimated ||= isEstimatedUsageCost(row)
     }
     byInstance.set(row.instanceId, prev)
   }
@@ -163,7 +171,7 @@ export function buildDailyTokensCsv(rows: UsageDailyRow[]): string {
             .sort(([a], [b]) => a.localeCompare(b))
             .map(([id, v]) =>
               commentLine(
-                `${id},${v.label},tokens=${v.tokens},cost_usd=${v.cost != null ? v.cost.toFixed(4) : ""}`,
+                `${id},${v.label},tokens=${v.tokens},cost_usd=${v.cost != null ? v.cost.toFixed(4) : ""}${v.cost != null ? `,cost_provenance=${v.estimated ? "estimated_or_unverified" : "recorded_billing"}` : ""}`,
               ),
             ),
         ]
@@ -193,11 +201,12 @@ export function buildExportSummary(
   if (from && to) lines.push(`Daily date range: ${from} to ${to}`)
   lines.push(`Total tokens (daily file): ${totalTokens.toLocaleString("en-US")}`)
   if (totalCost != null) {
-    lines.push(`Total cost USD (daily file): $${totalCost.toFixed(2)}`)
+    const estimated = dailyRows.some((row) => row.costUsd != null && Number.isFinite(row.costUsd) && isEstimatedUsageCost(row))
+    lines.push(`Total cost USD (daily file): ${estimated ? "≈" : ""}$${totalCost.toFixed(2)} (${estimated ? "includes estimates or unverified costs" : "recorded billing"})`)
   } else if (dailyRows.some((r) => r.source === "cursor_transcripts")) {
     lines.push(
       "Total cost USD: missing — no recorded cost in the saved daily rows.",
-      "Refresh Cursor in QuotaBar, then export again (billing rows use source=cursor_billing).",
+      "Refresh Cursor in QuotaBar, then export again (recorded billing rows use source=cursor_billing_csv; locally estimated event rows use source=cursor_events).",
     )
   }
   lines.push("", `Quota snapshot rows: ${quotaRows.length}`)
