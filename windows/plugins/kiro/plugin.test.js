@@ -17,7 +17,7 @@ const makeToken = (overrides = {}) => ({
   expiresAt: "2026-02-02T01:00:00.000Z",
   authMethod: "social",
   provider: "Google",
-  profileArn: "arn:aws:codewhisperer:us-east-1:699475941385:profile/EHGA3GRVQMUK",
+  profileArn: "arn:aws:codewhisperer:us-east-1:000000000000:profile/FIXTURE12345",
   ...overrides,
 })
 
