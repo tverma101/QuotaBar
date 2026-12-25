@@ -177,28 +177,30 @@ struct ProviderSnapshotCache: @unchecked Sendable {
         case unavailable
     }
 
-    /// In-memory mirror of the persisted blob. Reads (`snapshot`, `loadSnapshots`) and *every write
-    /// path* (`store`, `beginRefreshOrder`, `isCurrentRefresh`, the compaction and removal helpers)
-    /// resolve the payload through it instead of re-decoding the whole all-providers JSON from
-    /// `UserDefaults` on every call — a refresh pass otherwise paid O(N) full decodes (plus O(N)
-    /// encodes) per pass on the MainActor. The mirror is rebuilt only when the blob's bytes change,
-    /// i.e. when another process wrote. Lock-backed so the value-type cache memoizes across calls
-    /// and stays safe to share.
-    private let memo = OSAllocatedUnfairLock<Payload?>(initialState: nil)
-
-    /// The raw persisted bytes the mirror in `memo` was built from, or the bytes last written.
+    /// In-memory mirror of the persisted blob and the exact raw bytes it was built from, behind one
+    /// lock. Reads (`snapshot`, `loadSnapshots`) and *every write path* (`store`, `beginRefreshOrder`,
+    /// `isCurrentRefresh`, the compaction and removal helpers) resolve the payload through it instead
+    /// of re-decoding the whole all-providers JSON from `UserDefaults` on every call — a refresh pass
+    /// otherwise paid O(N) full decodes (plus O(N) encodes) per pass on the MainActor. The mirror is
+    /// rebuilt only when the blob's bytes change, i.e. when another process wrote. Lock-backed so the
+    /// value-type cache memoizes across calls and stays safe to share.
     ///
-    /// The memo made this cache fast but made it *self-contained*, and the blob is shared: the app and
-    /// `quotabar-cli` are separate processes writing the same `UserDefaults` domain. `store` merged into
-    /// the memo, so a write rewrote the whole blob from a snapshot of state frozen at first read — and
-    /// silently destroyed every entry another process had added since. Reproduced: the CLI wrote
-    /// `claude = 95%`, the app's next pass stored `cursor` only, and the blob came back with `claude =
-    /// 80%`. The lost value carried a *recent* `refreshedAt`, so it was then served as TTL-fresh.
+    /// Keeping the payload and its bytes in one state matters now that main-actor reads overlap a
+    /// background `storeOffMain`: a reader always pairs the mirror with the bytes that produced it,
+    /// and `save` publishes the written bytes and mirror together under this lock instead of leaving a
+    /// window where a reader would see new bytes and decode the whole blob on the main actor.
     ///
-    /// Comparing raw bytes is the cheap half of the fix: reading the blob and memcmp-ing it costs a
-    /// buffer copy, not a full JSON decode of every provider's snapshot. A full re-decode on every
-    /// `store` — the obvious correct alternative — is the O(N) cost `memo` exists to avoid.
-    private let persistedBytes = OSAllocatedUnfairLock<Data?>(initialState: nil)
+    /// The bytes comparison also keeps this cache from silently destroying another process's write.
+    /// The blob is shared: the app and `quotabar-cli` are separate processes in the same `UserDefaults`
+    /// domain. Without comparing raw bytes, a write rewrote the whole blob from a mirror frozen at
+    /// first read — the CLI wrote `claude = 95%`, the app's next pass stored `cursor` only, and the
+    /// blob came back with `claude = 80%`. Comparing bytes costs a buffer compare, not a full JSON
+    /// decode of every provider's snapshot.
+    private struct MirrorState {
+        var payload: Payload?
+        var bytes: Data?
+    }
+    private let mirror = OSAllocatedUnfairLock(initialState: MirrorState())
 
     /// Provider IDs whose snapshot was written by `store` *during this cache instance's lifetime* (i.e.
     /// this running session). The freshness gate (`snapshot(providerID:)`) trusts a snapshot only when
@@ -1204,17 +1206,18 @@ struct ProviderSnapshotCache: @unchecked Sendable {
     /// other process is never overwritten by a stale mirror.
     private func loadPayload() -> Payload {
         metrics?.recordRead()
-        let currentBytes = userDefaults.data(forKey: storageKey)
-        let knownBytes = persistedBytes.withLock { $0 }
-        // Only trust the mirror if the blob on disk is byte-identical to what produced it. Any
-        // difference means another process wrote, so the mirror is stale and must be rebuilt.
-        if currentBytes == knownBytes, let mirror = memo.withLock({ $0 }) { return mirror }
-        // Decode the exact bytes observed above. Re-reading UserDefaults here could pair one writer's
-        // blob with another writer's byte stamp and bless a stale mirror as current.
-        let result = decodeStoredPayload(currentBytes)
-        memo.withLock { $0 = result }
-        persistedBytes.withLock { $0 = currentBytes }
-        return result
+        return mirror.withLock { state in
+            let currentBytes = userDefaults.data(forKey: storageKey)
+            // Only trust the mirror if the blob on disk is byte-identical to what produced it. Any
+            // difference means another process wrote, so the mirror is stale and must be rebuilt.
+            if currentBytes == state.bytes, let payload = state.payload { return payload }
+            // Decode the exact bytes observed above. Reading and replacing state under the same lock
+            // keeps a concurrent `save` from pairing one writer's blob with another's byte stamp.
+            let result = decodeStoredPayload(currentBytes)
+            state.payload = result
+            state.bytes = currentBytes
+            return result
+        }
     }
 
     private func decodeStoredPayload(_ data: Data?) -> Payload {
@@ -1309,9 +1312,11 @@ struct ProviderSnapshotCache: @unchecked Sendable {
                 metrics: metrics
             )
             metrics?.recordWrite()
-            userDefaults.set(data, forKey: storageKey)
-            memo.withLock { $0 = payload }
-            persistedBytes.withLock { $0 = data }
+            mirror.withLock { state in
+                userDefaults.set(data, forKey: storageKey)
+                state.payload = payload
+                state.bytes = data
+            }
             return true
         } catch {
             AppLog.warn(.cache, "encode failed, snapshot not persisted: \(error.localizedDescription)")

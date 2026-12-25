@@ -316,4 +316,61 @@ final class ProviderSnapshotCachePersistenceTests: XCTestCase {
         let nextOrder = try XCTUnwrap(app.beginRefreshOrder(providerID: "alpha"))
         XCTAssertGreaterThan(nextOrder, cliOrder)
     }
+
+    /// Main-actor reads overlap the app's background stores. They must hit the lock-backed mirror
+    /// instead of decoding the blob while a save is publishing, and both providers must survive.
+    @MainActor
+    func testConcurrentOffMainStoresKeepReadsAndAllProvidersConsistent() async throws {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let now = Date()
+        let metrics = ProviderSnapshotCacheMetrics()
+        let cache = ProviderSnapshotCache(
+            userDefaults: defaults,
+            storageKey: "k",
+            ttl: 9_999,
+            now: { now },
+            metrics: metrics
+        )
+        let alphaOrder = try XCTUnwrap(cache.beginRefreshOrder(providerID: "alpha"))
+        let betaOrder = try XCTUnwrap(cache.beginRefreshOrder(providerID: "beta"))
+        let alphaSnapshot = snapshot("alpha", used: 10, now: now)
+        let betaSnapshot = snapshot("beta", used: 20, now: now)
+        async let alphaResult = cache.storeOffMain(
+            alphaSnapshot,
+            refreshOrder: alphaOrder,
+            scope: .full,
+            now: now
+        )
+        async let betaResult = cache.storeOffMain(
+            betaSnapshot,
+            refreshOrder: betaOrder,
+            scope: .full,
+            now: now
+        )
+        for _ in 0..<20 {
+            _ = cache.loadSnapshots(providerIDs: ["alpha", "beta"])
+            await Task.yield()
+        }
+        for result in await [alphaResult, betaResult] {
+            guard case .stored = result else {
+                return XCTFail("background store must be accepted")
+            }
+        }
+        let persisted = cache.loadSnapshots(providerIDs: ["alpha", "beta"])
+        XCTAssertEqual(progressUsed(persisted["alpha"]), 10)
+        XCTAssertEqual(progressUsed(persisted["beta"]), 20)
+        XCTAssertEqual(metrics.decodes, 0, "main reads must use the mirror while background stores publish")
+        let fresh = ProviderSnapshotCache(userDefaults: defaults, storageKey: "k", ttl: 9_999, now: { now })
+        let reloaded = fresh.loadSnapshots(providerIDs: ["alpha", "beta"])
+        XCTAssertEqual(progressUsed(reloaded["alpha"]), 10)
+        XCTAssertEqual(progressUsed(reloaded["beta"]), 20)
+    }
+
+    private func progressUsed(_ snapshot: ProviderSnapshot?) -> Double? {
+        guard case .progress(_, let used, _, _, _, _, _, _)? = snapshot?.line(label: "Session") else {
+            return nil
+        }
+        return used
+    }
 }
