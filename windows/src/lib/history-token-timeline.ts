@@ -243,7 +243,7 @@ export function buildTokenTimeline(rows: UsageDailyRow[], today: Date, range: To
 /**
  * The figures to show for one bucket, or for the whole range when
  * `bucketIndex` is null. Entries rank by the selected metric within the span
- * and only include providers with a positive amount for that metric.
+ * and include providers with positive tokens or a recorded cost (including zero).
  */
 export function tokenTimelineSpan(
   timeline: TokenTimeline,
@@ -284,7 +284,7 @@ export function tokenTimelineSpan(
 
   if (bucketIndex == null) {
     const entries = timeline.providers
-      .filter((provider) => (metric === "cost" ? (provider.costUsd ?? 0) > 0 : provider.tokens > 0))
+      .filter((provider) => (metric === "cost" ? provider.costUsd != null : provider.tokens > 0))
       .map((provider) =>
         makeEntry(provider.id, provider.tokens, provider.saturated, provider.costUsd, provider.costIsLowerBound, provider.hasEstimatedCost, timeline.totalTokens, timeline.costUsd),
       )
@@ -307,7 +307,6 @@ export function tokenTimelineSpan(
   const entries =
     metric === "cost"
       ? [...bucket.costValues]
-          .filter(([, cost]) => cost > 0)
           .map(([id, cost]) =>
             makeEntry(id, bucket.values.get(id) ?? 0, bucket.saturated.has(id), cost, bucket.costIncomplete.has(id), bucket.estimatedCost.has(id), total, bucket.costUsd),
           )
@@ -329,7 +328,7 @@ export function tokenTimelineSpan(
           .sort(byTokens)
   return {
     totalTokens: total,
-    saturated: entries.some((entry) => entry.saturated) || isSaturatedTokenCount(total),
+    saturated: bucket.saturated.size > 0 || isSaturatedTokenCount(total),
     costUsd: bucket.costUsd,
     costIsLowerBound: bucket.costIsLowerBound,
     hasEstimatedCost: bucket.hasEstimatedCost,
