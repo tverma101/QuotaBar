@@ -109,6 +109,7 @@ struct HeaderView: View {
         ProviderUsageVisibility.dashboardGroups(
             layout.displayGroups,
             showsDisabledProviderUsage: layout.showsDisabledProviderUsage,
+            excludedSavedUsageIDs: dataStore.excludedRetainedHistoryIDs,
             isProviderEnabled: layout.isProviderEnabled,
             hasSnapshot: { dataStore.snapshots[$0] != nil }
         )

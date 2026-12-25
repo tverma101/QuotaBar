@@ -59,6 +59,7 @@ struct DashboardContentView: View {
         ProviderUsageVisibility.dashboardGroups(
             layout.displayGroups,
             showsDisabledProviderUsage: layout.showsDisabledProviderUsage,
+            excludedSavedUsageIDs: container.dataStore.excludedRetainedHistoryIDs,
             isProviderEnabled: layout.isProviderEnabled,
             hasSnapshot: { container.dataStore.snapshots[$0] != nil }
         )
@@ -73,6 +74,7 @@ struct DashboardContentView: View {
             turnedOff: layout.dormantSpendCapableProviders,
             retained: container.dataStore.includedRetainedHistory.map(\.provider),
             showsDisabledProviderUsage: layout.showsDisabledProviderUsage,
+            excludedSavedUsageIDs: container.dataStore.excludedRetainedHistoryIDs,
             hasSavedHistory: { ProviderUsageVisibility.hasSavedDailyUsage(container.dataStore.snapshots[$0]?.usageHistory) }
         ).isEmpty
     }
