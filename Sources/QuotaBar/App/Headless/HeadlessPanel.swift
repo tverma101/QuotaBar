@@ -28,7 +28,6 @@ final class HeadlessPanel {
     let screen = HeadlessScreen()
     private let window: NSPanel
     private let controller: NSHostingController<AnyView>
-    private var host: NSView { controller.view }
     /// Whether the last reading of the screen met a spinner.
     private var isBusy = false
     private let show: (PopoverScreen) -> Void
