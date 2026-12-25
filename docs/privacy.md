@@ -41,6 +41,11 @@ a token is configured at all.
 
 QuotaBar masks account names by default in the dashboard, history, Total Spend legend, shared screenshots, and popover menus. Click an interactive mask to reveal the name temporarily, and click again to hide it. **Hide Account Names** in Settings → Privacy & Sync controls the default across launches.
 
+The separately documented [local HTTP API](local-http-api.md#cors-and-privacy) is a native
+loopback interface with no bearer token. Local processes that can connect may read usage,
+account labels and errors regardless of the screen mask. Browser cross-origin access is
+blocked by the transport on macOS, Windows and Linux; it is not a per-process access control.
+
 ## Credentials stored on this Mac
 
 QuotaBar primarily reads credentials that provider tools already keep on your Mac. User-supplied API
