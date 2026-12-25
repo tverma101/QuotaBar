@@ -292,6 +292,29 @@ mod tests {
     }
 
     #[test]
+    fn history_reads_only_saved_daily_rows_and_leaves_external_files_untouched() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_settings(dir.path(), true);
+        let external = dir.path().join("external-usage.json");
+        let external_payload = r#"{ "displayName": "Other Device", "daily": [{ "date": "2026-05-01", "totalTokens": 9999 }] }"#;
+        std::fs::write(&external, external_payload).unwrap();
+        let local = r#"{ "displayName": "Claude", "source": "local_logs", "daily": [{ "date": "2026-05-01", "totalTokens": 100 }] }"#;
+        ingest_json(dir.path(), "claude", local).unwrap();
+
+        for rows in [
+            list_all(dir.path()).unwrap(),
+            list_recent_days(dir.path(), 10).unwrap(),
+            list_recent(dir.path(), 10, None).unwrap(),
+        ] {
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].instance_id, "claude");
+            assert_eq!(rows[0].total_tokens, Some(100));
+            assert_eq!(rows[0].source, "local_logs");
+        }
+        assert_eq!(std::fs::read_to_string(&external).unwrap(), external_payload);
+    }
+
+    #[test]
     fn dedicated_history_includes_rows_beyond_recent_limit() {
         let dir = tempfile::tempdir().expect("tempdir");
         let conn = Connection::open(usage_history_db_path(dir.path())).unwrap();

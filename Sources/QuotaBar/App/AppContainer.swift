@@ -176,9 +176,9 @@ final class AppContainer {
             hiddenMenuBarProviderIDs: { [layout] in layout.effectiveHiddenMenuBarProviderIDs },
             notificationSettings: { notificationSettings },
             providerIdentityKeys: providerIdentityKeys,
-            savedAccountRecords: ProviderAccountsStore().records,
-            vmBoxHistoryDirectory: VMBoxUsageHistory.defaultDirectory
+            savedAccountRecords: ProviderAccountsStore().records
         )
+        dataStore.startPeriodicRenderRefresh()
         let iCloudSync = ICloudUsageSyncStore(dataStore: dataStore)
         layout.onShowsDisabledProviderUsageChange = { [weak dataStore] in
             dataStore?.usageVisibilityDidChange()
