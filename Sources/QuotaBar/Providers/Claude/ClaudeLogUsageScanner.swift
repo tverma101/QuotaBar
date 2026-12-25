@@ -31,6 +31,7 @@ actor ClaudeSessionOwnershipIndex {
     }
 
     private var entries: [String: CachedIdentity] = [:]
+    private var oldestPath: String?
 
     func identity(for file: JSONLScanning.DiscoveredFile) -> ClaudeSessionOwnershipLookupResult {
         if let cached = entries[file.path], cached.size == file.size,
@@ -50,16 +51,11 @@ actor ClaudeSessionOwnershipIndex {
             return .unreadable
         }
         DiagnosticGate.clearFailures(prefix: Self.failureDiagnosticPrefix(for: file.path))
-        // Ownership metadata is re-read from the file on a miss, so dropping old entries never
-        // drops live attribution; it only bounds growth across a long-lived process.
-        if entries[file.path] == nil, entries.count >= Self.maxEntries {
-            entries.removeAll(keepingCapacity: true)
-        }
-        entries[file.path] = CachedIdentity(
+        remember(file: file, identity: CachedIdentity(
             size: file.size, mtime: file.mtime, attributeMtime: file.attributeMtime,
             organizationID: identity.organizationID, accountID: identity.accountID,
             isAmbiguous: identity.isAmbiguous
-        )
+        ))
         return .readable(
             organizationID: identity.organizationID,
             accountID: identity.accountID,
@@ -67,12 +63,37 @@ actor ClaudeSessionOwnershipIndex {
         )
     }
 
+    private func precedes(_ lhs: String, _ lhsDate: Date, _ rhs: String, _ rhsDate: Date) -> Bool {
+        lhsDate == rhsDate ? lhs < rhs : lhsDate < rhsDate
+    }
+
+    private func remember(file: JSONLScanning.DiscoveredFile, identity: CachedIdentity) {
+        let path = file.path
+        // Keep the newest revisions with a stable path tie-break. An overflow miss that cannot
+        // improve the retained set still returns its fresh ownership, without evicting hot entries.
+        if entries[path] == nil, entries.count >= Self.maxEntries,
+           let oldestPath, let oldest = entries[oldestPath] {
+            guard precedes(oldestPath, oldest.mtime, path, identity.mtime) else { return }
+            entries.removeValue(forKey: oldestPath)
+            self.oldestPath = nil
+        }
+        entries[path] = identity
+        if oldestPath == nil || oldestPath == path {
+            oldestPath = entries.min {
+                precedes($0.key, $0.value.mtime, $1.key, $1.value.mtime)
+            }?.key
+        } else if let oldestPath, let oldest = entries[oldestPath],
+                  precedes(path, identity.mtime, oldestPath, oldest.mtime) {
+            self.oldestPath = path
+        }
+    }
+
     func cachedEntryCountForTesting() -> Int {
         entries.count
     }
 
-    func resetForTesting() {
-        entries.removeAll(keepingCapacity: true)
+    func containsCachedEntryForTesting(_ path: String) -> Bool {
+        entries[path] != nil
     }
 
     private static func failureDiagnosticPrefix(for path: String) -> String {

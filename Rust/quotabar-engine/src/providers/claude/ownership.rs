@@ -11,7 +11,7 @@ use crate::qlog;
 use crate::scan::{file_label, DiscoveredFile, Revision};
 use memchr::{memchr, memmem};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -40,21 +40,60 @@ struct CachedIdentity {
     identity: OwnershipPrefix,
 }
 
-fn index() -> &'static Mutex<HashMap<PathBuf, CachedIdentity>> {
-    static INDEX: OnceLock<Mutex<HashMap<PathBuf, CachedIdentity>>> = OnceLock::new();
+#[derive(Default)]
+struct OwnershipIndex {
+    entries: HashMap<PathBuf, CachedIdentity>,
+    priority: BTreeSet<(i64, PathBuf)>,
+}
+
+impl OwnershipIndex {
+    fn insert(&mut self, path: PathBuf, entry: CachedIdentity) {
+        let priority = (entry.revision.mtime_ns, path.clone());
+        if let Some(previous) = self.entries.remove(&path) {
+            self.priority
+                .remove(&(previous.revision.mtime_ns, path.clone()));
+        }
+        // Retain the newest source revisions with a stable path tie-break, rather than clearing
+        // every entry (or cycling an entire fixed-order scan through an LRU of size N-1).
+        if self.entries.len() >= MAX_ENTRIES {
+            if let Some(oldest) = self.priority.first() {
+                if priority <= *oldest {
+                    return;
+                }
+            }
+            if let Some((_, oldest_path)) = self.priority.pop_first() {
+                self.entries.remove(&oldest_path);
+            }
+        }
+        self.priority.insert(priority);
+        self.entries.insert(path, entry);
+    }
+}
+
+fn index() -> &'static Mutex<OwnershipIndex> {
+    static INDEX: OnceLock<Mutex<OwnershipIndex>> = OnceLock::new();
     INDEX.get_or_init(Default::default)
 }
 
 /// The process-wide, revision-keyed lookup. A file whose size, mtimes or inode changed is re-read;
 /// unchanged files are answered from memory.
 pub fn shared_identity(file: &DiscoveredFile, cancel: &CancelToken) -> OwnershipLookup {
+    lookup_identity(index(), file, cancel)
+}
+
+fn lookup_identity(
+    index: &Mutex<OwnershipIndex>,
+    file: &DiscoveredFile,
+    cancel: &CancelToken,
+) -> OwnershipLookup {
     let failure_prefix = format!(
         "{READ_DIAGNOSTIC_BASE}{}.",
         stable_fingerprint(&file.path.to_string_lossy())
     );
-    let cached = index()
+    let cached = index
         .lock()
         .unwrap_or_else(|e| e.into_inner())
+        .entries
         .get(&file.path)
         .filter(|cached| cached.revision == file.revision)
         .map(|cached| cached.identity.clone());
@@ -68,12 +107,7 @@ pub fn shared_identity(file: &DiscoveredFile, cancel: &CancelToken) -> Ownership
     match read_ownership_prefix(&file.path, cancel) {
         Some(identity) => {
             diagnostic_gate::clear_prefix(&failure_prefix);
-            let mut entries = index().lock().unwrap_or_else(|e| e.into_inner());
-            // Ownership metadata is re-read from the file on a miss, so eviction never drops
-            // live attribution; it only bounds growth across a long-lived process.
-            if !entries.contains_key(&file.path) && entries.len() >= MAX_ENTRIES {
-                entries.clear();
-            }
+            let mut entries = index.lock().unwrap_or_else(|e| e.into_inner());
             entries.insert(
                 file.path.clone(),
                 CachedIdentity {
@@ -208,47 +242,45 @@ pub fn read_ownership_prefix(path: &Path, cancel: &CancelToken) -> Option<Owners
 }
 
 #[cfg(test)]
-pub(crate) fn cached_entry_count_for_test() -> usize {
-    index().lock().unwrap_or_else(|e| e.into_inner()).len()
-}
-
-#[cfg(test)]
-pub(crate) fn clear_for_test() {
-    index().lock().unwrap_or_else(|e| e.into_inner()).clear();
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scan::{DiscoveredFile, Revision};
 
     #[test]
-    fn ownership_index_is_bounded_and_rereads_evicted_files() {
-        clear_for_test();
+    fn ownership_index_preserves_warm_subset_above_capacity() {
+        let index = Mutex::new(OwnershipIndex::default());
         let dir = tempfile::tempdir().unwrap();
         let owner = "11111111-1111-1111-1111-111111111111";
         let line = format!("{{\"ownerOrganizationUuid\":\"{owner}\",\"usage\":{{}}}}\n");
-        let mut first = None;
+        let mut files = Vec::new();
         for n in 0..=MAX_ENTRIES {
-            let path = dir.path().join(format!("session-{n}.jsonl"));
+            let path = dir.path().join(format!("session-{n:04}.jsonl"));
             std::fs::write(&path, &line).unwrap();
-            let revision = Revision::read(&path).unwrap();
-            let file = DiscoveredFile { path, revision };
-            if n == 0 {
-                first = Some(file.clone());
+            let mut revision = Revision::read(&path).unwrap();
+            // Equal mtimes intentionally exercise the deterministic tie-break.
+            revision.mtime_ns = 0;
+            files.push(DiscoveredFile { path, revision });
+        }
+        let cancel = CancelToken::new();
+        for file in &files {
+            assert!(matches!(lookup_identity(&index, file, &cancel),
+                OwnershipLookup::Readable { organization_id, .. } if organization_id.as_deref() == Some(owner)));
+        }
+        assert_eq!(index.lock().unwrap().entries.len(), MAX_ENTRIES);
+        let mut hits = 0;
+        for file in &files {
+            if index.lock().unwrap().entries.contains_key(&file.path) {
+                hits += 1;
             }
-            assert!(matches!(
-                shared_identity(&file, &CancelToken::new()),
-                OwnershipLookup::Readable { .. }
-            ));
+            assert!(matches!(lookup_identity(&index, file, &cancel),
+                OwnershipLookup::Readable { organization_id, .. } if organization_id.as_deref() == Some(owner)));
         }
-        assert!(cached_entry_count_for_test() <= MAX_ENTRIES);
-        match shared_identity(first.as_ref().unwrap(), &CancelToken::new()) {
-            OwnershipLookup::Readable {
-                organization_id, ..
-            } => assert_eq!(organization_id.as_deref(), Some(owner)),
-            other => panic!("evicted entry must be re-read: {other:?}"),
-        }
-        clear_for_test();
+        assert_eq!(
+            hits, MAX_ENTRIES,
+            "a stable scan one over capacity should miss only once"
+        );
+        let index = index.lock().unwrap();
+        assert_eq!(index.entries.len(), MAX_ENTRIES);
+        assert_eq!(index.priority.len(), MAX_ENTRIES);
+        assert!(!index.entries.contains_key(&files[0].path));
     }
 }
