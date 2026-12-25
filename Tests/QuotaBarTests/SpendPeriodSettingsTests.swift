@@ -64,6 +64,12 @@ final class SpendPeriodSettingsTests: XCTestCase {
         )
         XCTAssertEqual(total.slices.first?.tokenCount, 60)
         XCTAssertEqual(total.slices.first?.amountUSD, 6)
+        // The exported title describes the exact window used by the displayed total, not its slot.
+        let weeklyShare = TotalSpendShareCardView(
+            total: total, metric: .cost, appearance: .dark, selection: store.spendPeriods.middle
+        )
+        XCTAssertEqual(weeklyShare.subtitle, "7 Days")
+        XCTAssertEqual(weeklyShare.title, "API Cost")
 
         store.spendPeriods.middle.preset = .yesterday
         XCTAssertEqual(store.data(for: middle).title, "Yesterday")
@@ -73,6 +79,31 @@ final class SpendPeriodSettingsTests: XCTestCase {
         XCTAssertEqual(store.data(for: first).title, "2 Days")
         XCTAssertEqual(tokenCount(store.data(for: first)), 30)
         XCTAssertEqual(tokenCount(store.data(for: last)), 100)
+        let customTotal = TotalSpendAggregator.total(
+            for: .today, providers: [provider], snapshots: store.snapshots, now: now,
+            selection: store.spendPeriods.first
+        )
+        XCTAssertEqual(customTotal.totalTokens, 30)
+        let customShare = TotalSpendShareCardView(
+            total: customTotal, metric: .tokens, appearance: .dark, selection: store.spendPeriods.first
+        )
+        XCTAssertEqual(customShare.subtitle, "2 Days")
+        XCTAssertEqual(customShare.title, "Tokens")
+        // Subsequent preference changes must not change the already-built share card.
+        var changedSelection = store.spendPeriods.first
+        changedSelection.preset = .month
+        XCTAssertEqual(customShare.subtitle, "2 Days")
+        let monthTotal = TotalSpendAggregator.total(
+            for: .today, providers: [provider], snapshots: store.snapshots, now: now,
+            selection: changedSelection
+        )
+        XCTAssertEqual(monthTotal.totalTokens, 100)
+        let monthShare = TotalSpendShareCardView(
+            total: monthTotal, metric: .tokens, appearance: .dark, selection: changedSelection
+        )
+        XCTAssertEqual(monthShare.subtitle, "30 Days")
+        XCTAssertEqual(TotalSpendShareCardView(total: customTotal, metric: .tokens,
+                                               appearance: .dark).subtitle, "Today")
 
         let relaunched = WidgetDataStore(registry: registry, providers: [], defaults: defaults, now: { now })
         XCTAssertEqual(relaunched.spendPeriods, store.spendPeriods)
@@ -118,11 +149,22 @@ final class SpendPeriodSettingsTests: XCTestCase {
         let today = try XCTUnwrap(registry.descriptor(id: "devin.today"))
         let yesterday = try XCTUnwrap(registry.descriptor(id: "devin.yesterday"))
         XCTAssertEqual(tokenCount(store.data(for: today)), 40)
+        let totals = TotalSpendAggregationCache()
+        XCTAssertEqual(totals.total(for: .today, providers: [provider], snapshots: store.snapshots,
+                                    dormantHistories: [:], now: now).totalTokens, 40)
 
         now = TestLocalInstant.date(2026, 11, 26, 0)
         XCTAssertEqual(tokenCount(store.data(for: today)) ?? 0, 0)
         XCTAssertEqual(tokenCount(store.data(for: yesterday)), 40)
-        XCTAssertEqual(store.snapshots[provider.id]?.refreshedAt, snapshot.refreshedAt)
+        XCTAssertEqual(store.snapshots[provider.id], snapshot)
+        XCTAssertEqual(totals.total(for: .today, providers: [provider], snapshots: store.snapshots,
+                                    dormantHistories: [:], now: now).totalTokens, 0)
+        let prior = totals.total(for: .yesterday, providers: [provider], snapshots: store.snapshots,
+                                 dormantHistories: [:], now: now)
+        XCTAssertEqual(prior.totalTokens, 40)
+        XCTAssertEqual(prior.totalUSD, 4)
+        XCTAssertEqual(TotalSpendAggregator.total(for: .today, providers: [provider],
+                                                  snapshots: store.snapshots, now: now).totalTokens, 0)
     }
 
     private func tokenCount(_ data: WidgetData) -> Double? {

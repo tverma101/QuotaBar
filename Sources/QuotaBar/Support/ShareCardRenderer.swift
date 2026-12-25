@@ -142,13 +142,16 @@ enum ShareCardRenderer {
         total: TotalSpend,
         metric: TotalSpendMetric,
         appearance: ColorScheme,
+        selection: SpendPeriodSettings.Selection? = nil,
         layout: LayoutStore
     ) -> Bool {
         guard !total.pair(focusing: metric).isEmpty else {
             signalFailure()
             return false
         }
-        let view = TotalSpendShareCardView(total: total, metric: metric, appearance: appearance)
+        let view = TotalSpendShareCardView(
+            total: total, metric: metric, appearance: appearance, selection: selection
+        )
         return renderAndCopy(view, label: metric.title.lowercased(), layout: layout)
     }
 
