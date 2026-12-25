@@ -46,6 +46,10 @@ dedicated serial queue, so JSON encoding and the shared blob write do not block 
 cache still takes its cross-process lock around load, merge, and save, so the app and `quotabar-cli`
 cannot overwrite each other, and reads still use the in-memory mirror.
 
+When a single provider refresh changes one snapshot on the same local day, `WidgetDataStore` patches
+only that provider's widget entries in the derived view state instead of resolving every provider's
+descriptors again. Headers, totals, layout changes, and day rollovers still rebuild the full state.
+
 ## The provider pipeline
 
 On macOS, Swift provider adapters conform to `ProviderRuntime` and route refreshes to the Rust engine

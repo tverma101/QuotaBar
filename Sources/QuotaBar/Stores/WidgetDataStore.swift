@@ -1599,7 +1599,7 @@ final class WidgetDataStore {
                         invalidateMergedHistoryCache()
                     }
                     localSnapshots[providerID] = cached
-                    rebuildRenderedSnapshots()
+                    rebuildRenderedSnapshots(changedProviderID: providerID)
                 }
                 return .cacheHit
             }
@@ -1964,7 +1964,7 @@ final class WidgetDataStore {
                 localHistoryRevision &+= 1
                 invalidateMergedHistoryCache()
             }
-            rebuildRenderedSnapshots()
+            rebuildRenderedSnapshots(changedProviderID: providerID)
             if notifyHistoryChange, historyChanged { onLocalHistoryChanged?() }
             return .skipped
         case .unavailable:
@@ -1987,7 +1987,7 @@ final class WidgetDataStore {
                 invalidateMergedHistoryCache()
             }
         }
-        rebuildRenderedSnapshots()
+        rebuildRenderedSnapshots(changedProviderID: providerID)
         if notifyHistoryChange, historyChanged { onLocalHistoryChanged?() }
         if !persistedToBlob {
             recordProviderFailure("Refreshed usage couldn't be saved. Previous values are still shown.",
@@ -2096,7 +2096,7 @@ final class WidgetDataStore {
                 localHistoryRevision &+= 1
                 invalidateMergedHistoryCache()
             }
-            rebuildRenderedSnapshots()
+            rebuildRenderedSnapshots(changedProviderID: providerID)
             if notifyHistoryChange, historyChanged { onLocalHistoryChanged?() }
             return false
         case .unavailable:
@@ -2116,7 +2116,7 @@ final class WidgetDataStore {
                 invalidateMergedHistoryCache()
             }
         }
-        rebuildRenderedSnapshots()
+        rebuildRenderedSnapshots(changedProviderID: providerID)
         if notifyHistoryChange, historyChanged { onLocalHistoryChanged?() }
         return true
     }
@@ -2444,7 +2444,7 @@ final class WidgetDataStore {
         return visible
     }
 
-    private func rebuildRenderedSnapshots() {
+    private func rebuildRenderedSnapshots(changedProviderID: String? = nil) {
         let renderDate = now()
         updateOtherGrokBuildHistory()
         let policySnapshots = addingOtherGrokBuildUsage(to: applyingBuildQuotaPolicy(to: localSnapshots))
@@ -2455,8 +2455,7 @@ final class WidgetDataStore {
                 from: applyingVMBoxWarnings(vmBox.warnings, to: applyingVMBoxZCodeTotal(vmBox.documents, to: policySnapshots)),
                 through: renderDate
             )
-            if snapshots != rendered { snapshots = rendered }
-            rebuildDerivedViewState(now: renderDate)
+            publishRenderedSnapshots(rendered, renderDate: renderDate, changedProviderID: changedProviderID)
             return
         }
         let renderDayKey = DailyUsageAccumulator.dayKey(from: renderDate)
@@ -2503,15 +2502,52 @@ final class WidgetDataStore {
         rendered = applyingVMBoxZCodeTotal(vmBox.documents, to: rendered)
         rendered = applyingVMBoxWarnings(vmBox.warnings, to: rendered)
         rendered = Self.removingExpiredZCodePromotions(from: rendered, through: renderDate)
-        if snapshots != rendered { snapshots = rendered }
-        rebuildDerivedViewState(now: renderDate)
+        publishRenderedSnapshots(rendered, renderDate: renderDate, changedProviderID: changedProviderID)
+    }
+
+    /// Publishes a rendered snapshot map and the derived view state. A provider-scoped refresh
+    /// that is the only snapshot change on the same local day patches only that provider's widget
+    /// entries instead of resolving every provider's descriptors again.
+    private func publishRenderedSnapshots(
+        _ rendered: [String: ProviderSnapshot],
+        renderDate: Date,
+        changedProviderID: String?
+    ) {
+        let changedIDs = Self.changedProviderIDs(from: renderedSnapshots, to: rendered)
+        if !changedIDs.isEmpty { snapshots = rendered }
+        let incrementalID: String?
+        if let changedProviderID,
+           changedIDs == [changedProviderID],
+           let renderedDayKey,
+           renderedDayKey == DailyUsageAccumulator.dayKey(from: renderDate)
+        {
+            incrementalID = changedProviderID
+        } else {
+            incrementalID = nil
+        }
+        rebuildDerivedViewState(now: renderDate, changedProviderID: incrementalID)
+    }
+
+    private static func changedProviderIDs(
+        from previous: [String: ProviderSnapshot],
+        to current: [String: ProviderSnapshot]
+    ) -> Set<String> {
+        var changed = Set<String>()
+        for (providerID, snapshot) in current where previous[providerID] != snapshot {
+            changed.insert(providerID)
+        }
+        for providerID in previous.keys where current[providerID] == nil {
+            changed.insert(providerID)
+        }
+        return changed
     }
 
     /// Rebuilds the published view-state maps (`providerHeaderInfo`, `widgetDataByDescriptorID`,
     /// `totalSpendByPeriod`) from the freshly rendered `snapshots`. Runs once per rebuild so views
     /// read memoized values instead of re-deriving them per render; each map is reassigned only when
-    /// it actually changed, matching the `snapshots` write policy above.
-    private func rebuildDerivedViewState(now renderDate: Date) {
+    /// it actually changed, matching the `snapshots` write policy above. When `changedProviderID` is
+    /// set, only that provider's widget entries need resolving; headers and totals still refresh.
+    private func rebuildDerivedViewState(now renderDate: Date, changedProviderID: String? = nil) {
         renderedStalenessThreshold = Self.stalenessThreshold
         renderedDayKey = DailyUsageAccumulator.dayKey(from: renderDate)
 
@@ -2527,11 +2563,15 @@ final class WidgetDataStore {
         // map must stay a superset in both setting states: consumers look rows up by descriptor id,
         // and toggling Show Turned-Off Providers must not leave a dormant card reading "No data"
         // until the next refresh. Extra dormant entries never leak into the menu bar or share cards.
-        var resolved: [String: WidgetData] = [:]
-        for descriptor in placedDescriptors() where snapshots[descriptor.providerID] != nil {
-            resolved[descriptor.id] = data(for: descriptor)
+        if let changedProviderID {
+            updateWidgetData(for: changedProviderID)
+        } else {
+            var resolved: [String: WidgetData] = [:]
+            for descriptor in placedDescriptors() where snapshots[descriptor.providerID] != nil {
+                resolved[descriptor.id] = data(for: descriptor)
+            }
+            if widgetDataByDescriptorID != resolved { widgetDataByDescriptorID = resolved }
         }
-        if widgetDataByDescriptorID != resolved { widgetDataByDescriptorID = resolved }
 
         let spendCapableIDs = Set(registry.descriptors.filter(\.isSpendTile).map(\.providerID))
         let spendProviders = registry.providers.filter {
@@ -2550,6 +2590,30 @@ final class WidgetDataStore {
             )
         }
         if totalSpendByPeriod != totals { totalSpendByPeriod = totals }
+    }
+
+    /// Patches the widget map for one provider whose rendered snapshot changed. Only placed
+    /// descriptors of that provider are resolved; other providers keep their existing entries.
+    private func updateWidgetData(for providerID: String) {
+        var placedIDs = Set<String>()
+        for descriptor in placedDescriptors() where descriptor.providerID == providerID {
+            placedIDs.insert(descriptor.id)
+        }
+        let hasSnapshot = snapshots[providerID] != nil
+        var resolved = widgetDataByDescriptorID
+        var changed = false
+        for descriptor in registry.descriptors where descriptor.providerID == providerID {
+            if hasSnapshot, placedIDs.contains(descriptor.id) {
+                let value = data(for: descriptor)
+                if resolved[descriptor.id] != value {
+                    resolved[descriptor.id] = value
+                    changed = true
+                }
+            } else if resolved.removeValue(forKey: descriptor.id) != nil {
+                changed = true
+            }
+        }
+        if changed { widgetDataByDescriptorID = resolved }
     }
 
     /// Drops a cached Z.ai promotional row once its expiry has passed — or when an older build
@@ -2706,12 +2770,12 @@ final class WidgetDataStore {
             if let persistedSnapshot { localSnapshots[providerID] = persistedSnapshot }
         case .superseded(let newerSnapshot):
             localSnapshots[providerID] = newerSnapshot
-            rebuildRenderedSnapshots()
+            rebuildRenderedSnapshots(changedProviderID: providerID)
             return false
         case .unavailable:
             break
         }
-        rebuildRenderedSnapshots()
+        rebuildRenderedSnapshots(changedProviderID: providerID)
         return true
     }
 
@@ -2756,7 +2820,7 @@ final class WidgetDataStore {
             invalidateMergedHistoryCache()
         }
         AppLog.info(.cache, "account identity changed during refresh; cleared prior snapshot for \(providerID)")
-        rebuildRenderedSnapshots()
+        rebuildRenderedSnapshots(changedProviderID: providerID)
         if notifyHistoryChange, historyChanged { onLocalHistoryChanged?() }
         return true
     }
