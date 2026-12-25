@@ -41,6 +41,11 @@ refresh path before reading. Providers annotate the scalar resources they export
 limits contract; the CLI and `/v1/limits` share one serializer over those same normalized snapshots.
 It never launches the GUI or duplicates provider, auth, pricing, or mapping logic.
 
+The app writes provider snapshots through `ProviderSnapshotCache`'s async store path, which runs on a
+dedicated serial queue, so JSON encoding and the shared blob write do not block the main actor. The
+cache still takes its cross-process lock around load, merge, and save, so the app and `quotabar-cli`
+cannot overwrite each other, and reads still use the in-memory mirror.
+
 ## The provider pipeline
 
 On macOS, Swift provider adapters conform to `ProviderRuntime` and route refreshes to the Rust engine

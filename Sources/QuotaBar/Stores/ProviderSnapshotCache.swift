@@ -28,8 +28,15 @@ final class ProviderSnapshotCacheMetrics: @unchecked Sendable {
     func recordSnapshotEncode() { state.withLock { $0.snapshotEncodes += 1 } }
 }
 
-struct ProviderSnapshotCache {
+struct ProviderSnapshotCache: @unchecked Sendable {
     private static let processStoreLock = NSLock()
+    /// Runs the app's snapshot cache checks and writes off the main actor, in call order. `store`
+    /// still takes the cross-process lock around its load, merge, and save, so CLI and app writes
+    /// stay fenced.
+    private static let storeQueue = DispatchQueue(
+        label: "com.quotabar.snapshot-cache-store",
+        qos: .userInitiated
+    )
 
     private struct Payload: Decodable {
         var snapshots: [String: ProviderSnapshot]
@@ -163,7 +170,7 @@ struct ProviderSnapshotCache {
         }
     }
 
-    enum StoreResult {
+    enum StoreResult: Sendable {
         case stored(ProviderSnapshot?)
         case superseded(ProviderSnapshot?)
         case unchanged(ProviderSnapshot?)
@@ -216,9 +223,7 @@ struct ProviderSnapshotCache {
     /// young. A one-shot reader has no meaningful session, so it opts into timestamp-only freshness.
     private let allowsPersistedFreshness: Bool
     private let now: () -> Date
-    private let encoder: JSONEncoder
     private let snapshotJSON = ProviderSnapshotJSON()
-    private let decoder: JSONDecoder
 
     init(
         userDefaults: UserDefaults = .standard,
@@ -257,12 +262,21 @@ struct ProviderSnapshotCache {
         self.ttl = ttl
         self.allowsPersistedFreshness = allowsPersistedFreshness
         self.now = now
+    }
+
+    /// Fresh encoders and decoders keep concurrent cache reads on the main actor safe while a
+    /// background `storeOffMain` write runs. Shared JSONEncoder/JSONDecoder instances are not
+    /// thread-safe.
+    private static func makeEncoder() -> JSONEncoder {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
-        self.encoder = encoder
+        return encoder
+    }
+
+    private static func makeDecoder() -> JSONDecoder {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        self.decoder = decoder
+        return decoder
     }
 
     /// Every stored snapshot for the given providers, including expired ones. Display uses this
@@ -413,6 +427,29 @@ struct ProviderSnapshotCache {
             current = quotaCurrent || historyCurrent
         }
         return locked ? current : true
+    }
+
+    /// Async version of `isCurrentRefresh` for UI callers. Runs on the same serial queue as
+    /// `storeOffMain`, so a provider completion does not block the main actor waiting for another
+    /// provider's in-flight write lock. The order of queued checks and writes is preserved.
+    func isCurrentRefreshOffMain(
+        providerID: String,
+        order: UInt64,
+        scope: ProviderRefreshContext.Scope,
+        hasHistoryDomain: Bool,
+        panelMetersIncludesHistory: Bool = false
+    ) async -> Bool {
+        await withCheckedContinuation { continuation in
+            Self.storeQueue.async { [self] in
+                continuation.resume(returning: isCurrentRefresh(
+                    providerID: providerID,
+                    order: order,
+                    scope: scope,
+                    hasHistoryDomain: hasHistoryDomain,
+                    panelMetersIncludesHistory: panelMetersIncludesHistory
+                ))
+            }
+        }
     }
 
     /// Compact the newest persisted history in place. This is maintenance, not a provider refresh,
@@ -694,6 +731,38 @@ struct ProviderSnapshotCache {
             return .superseded(historyOnly(snapshot))
         case .unavailable:
             return .unavailable
+        }
+    }
+
+    /// Async entry point for UI callers: runs the existing `store` body on a dedicated serial queue
+    /// so the JSON encode and shared blob write never block the main actor. The queue keeps write
+    /// order, and `store` still takes the cross-process lock around its load, merge, and save.
+    func storeOffMain(
+        _ snapshot: ProviderSnapshot,
+        producedByIdentityKey: String? = nil,
+        refreshOrder: UInt64? = nil,
+        scope: ProviderRefreshContext.Scope? = nil,
+        historyDescriptor: UsageHistoryDescriptor? = nil,
+        historySourceIDs: [String] = [],
+        panelMetersIncludesHistory: Bool = false,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) async -> StoreResult {
+        await withCheckedContinuation { continuation in
+            Self.storeQueue.async { [self] in
+                let result = store(
+                    snapshot,
+                    producedByIdentityKey: producedByIdentityKey,
+                    refreshOrder: refreshOrder,
+                    scope: scope,
+                    historyDescriptor: historyDescriptor,
+                    historySourceIDs: historySourceIDs,
+                    panelMetersIncludesHistory: panelMetersIncludesHistory,
+                    now: now,
+                    calendar: calendar
+                )
+                continuation.resume(returning: result)
+            }
         }
     }
 
@@ -1160,7 +1229,7 @@ struct ProviderSnapshotCache {
         }
         do {
             metrics?.recordDecode()
-            return try decoder.decode(Payload.self, from: data)
+            return try Self.makeDecoder().decode(Payload.self, from: data)
         } catch {
             AppLog.warn(.cache, "cache decode failed, salvaging readable entries: \(error.localizedDescription)")
             return salvagePayloadEntries(from: data)
@@ -1175,6 +1244,7 @@ struct ProviderSnapshotCache {
     /// the next successful save rewrites the blob without them. Runs only on the corrupt path
     /// (then memoized like the primary decode), so the hot read path is unchanged.
     private func salvagePayloadEntries(from data: Data) -> Payload {
+        let decoder = Self.makeDecoder()
         func fragment<T: Decodable>(_ value: Any?, as type: T.Type) -> T? {
             // Without `fragmentsAllowed`, a bare string or number raises instead of throwing.
             guard let value,
@@ -1230,6 +1300,7 @@ struct ProviderSnapshotCache {
     @discardableResult
     private func save(_ payload: Payload) -> Bool {
         do {
+            let encoder = Self.makeEncoder()
             let sidecars = try encoder.encode(payload.sidecars)
             let data = try snapshotJSON.encode(
                 snapshots: payload.snapshots,

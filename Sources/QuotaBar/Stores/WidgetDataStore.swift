@@ -1734,17 +1734,18 @@ final class WidgetDataStore {
             AppLog.debug(.refresh, "superseded provider request (\(providerID)); discarding stale result")
             return .skipped
         }
-        if let cacheRefreshOrder,
-           !cache.isCurrentRefresh(
-            providerID: providerID,
-            order: cacheRefreshOrder,
-            scope: scope,
-            hasHistoryDomain: registry.historyDescriptorsByProvider[providerID] != nil,
-            panelMetersIncludesHistory: providersByID[providerID]?.panelMetersRefreshIncludesHistory == true
-           )
-        {
-            AppLog.debug(.refresh, "superseded cross-process provider request (\(providerID))")
-            return .skipped
+        if let cacheRefreshOrder {
+            let isCurrent = await cache.isCurrentRefreshOffMain(
+                providerID: providerID,
+                order: cacheRefreshOrder,
+                scope: scope,
+                hasHistoryDomain: registry.historyDescriptorsByProvider[providerID] != nil,
+                panelMetersIncludesHistory: providersByID[providerID]?.panelMetersRefreshIncludesHistory == true
+            )
+            guard isCurrent else {
+                AppLog.debug(.refresh, "superseded cross-process provider request (\(providerID))")
+                return .skipped
+            }
         }
         // Antigravity's history is machine-local, so a fold-scope result can never prove which
         // Google account owns the cached quota. Ignore any identity it reports — including a key
@@ -1845,7 +1846,7 @@ final class WidgetDataStore {
                 // this clear while this full result still carries the newest valid history.
                 _ = clearPriorQuotaState(for: providerID, refreshOrder: cacheRefreshOrder)
             }
-            guard mergeHistoryFromFailedRefresh(
+            guard await mergeHistoryFromFailedRefresh(
                 snapshot,
                 providerID: providerID,
                 notifyHistoryChange: notifyHistoryChange,
@@ -1935,7 +1936,7 @@ final class WidgetDataStore {
             snapshotForCache = snapshot
             AppLog.debug(.refresh, "preserved last-good history for \(providerID) after scan miss")
         }
-        let cacheWrite = cache.store(
+        let cacheWrite = await cache.storeOffMain(
             snapshotForCache,
             producedByIdentityKey: providerIdentityKeys[providerID],
             refreshOrder: cacheRefreshOrder,
@@ -2027,7 +2028,7 @@ final class WidgetDataStore {
         providerID: String,
         notifyHistoryChange: Bool,
         refreshOrder: UInt64?
-    ) -> Bool {
+    ) async -> Bool {
         guard let incomingHistory = failedSnapshot.usageHistory,
               let descriptor = registry.historyDescriptorsByProvider[providerID]
         else { return true }
@@ -2072,7 +2073,7 @@ final class WidgetDataStore {
             combined: false
         )
         historyOnly.quotaRefreshedAt = .distantPast
-        let cacheResult = cache.store(
+        let cacheResult = await cache.storeOffMain(
             historyOnly,
             producedByIdentityKey: providerIdentityKeys[providerID],
             refreshOrder: refreshOrder,
