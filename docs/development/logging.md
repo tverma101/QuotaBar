@@ -68,7 +68,10 @@ never blocks the UI or a refresh. Lines keep their order. Lines queued in one bu
 together in one write when they fit under the size cap; a burst that crosses the cap falls back to
 one-line-at-a-time rotation, so rotation points do not change. The app flushes the queue when it
 quits, and the CLI flushes before it exits. Lines still in memory are lost if the process crashes
-or is killed.
+or is killed. If a disk stalls long enough to fill the pending buffer (1 MiB or 4,096 lines), new
+file-only lines are omitted rather than growing memory indefinitely. A warning records the number
+omitted in the file and unified log; individual messages still go to the unified log. Flush waits
+for previously accepted lines, even if producers keep logging.
 
 ## File size cap
 

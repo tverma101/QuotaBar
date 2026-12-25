@@ -1,4 +1,5 @@
 import XCTest
+import os
 @testable import QuotaBar
 
 /// Covers the resolved path suffix (mirrors the Tauri `builds_log_file_path_from_log_dir` test) and
@@ -110,6 +111,88 @@ final class LogFileTests: XCTestCase {
         let mainSize = (try FileManager.default.attributesOfItem(atPath: mainURL.path)[.size] as? Int) ?? -1
         XCTAssertEqual(archiveSize, 90, "archive holds the three pre-rotation lines")
         XCTAssertEqual(mainSize, 30, "fresh main file holds only the post-rotation line")
+    }
+
+    func testAsynchronousBufferBoundsBytesAndReportsOmissions() throws {
+        let queue = DispatchQueue(label: "test.logfile.bounded")
+        queue.suspend()
+        let log = LogFile(
+            directory: tempDir, fileName: "QuotaBar.log", asynchronous: true,
+            maxPendingBytes: 9, asynchronousQueue: queue
+        )
+        // No writer can drain yet. Two accepted lines consume exactly nine UTF-8 bytes.
+        log.append("abc")
+        log.append("defg")
+        for _ in 0..<200 { log.append("too large for the full pending buffer") }
+        queue.resume()
+        log.flush()
+        let file = tempDir.appendingPathComponent("QuotaBar.log")
+        let lines = try String(contentsOf: file, encoding: .utf8).split(separator: "\n")
+        XCTAssertEqual(lines.count, 3)
+        XCTAssertEqual(lines.prefix(2).map(String.init), ["abc", "defg"])
+        XCTAssertTrue(lines.last?.contains("[WARN] [logfile] File log buffer full: omitted log lines: 200") == true)
+
+        log.append("later")
+        log.flush()
+        XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).hasSuffix("later\n"))
+    }
+
+    func testAsynchronousBufferAlsoBoundsLineCount() throws {
+        let queue = DispatchQueue(label: "test.logfile.linecount")
+        queue.suspend()
+        let log = LogFile(
+            directory: tempDir, fileName: "QuotaBar.log", asynchronous: true,
+            asynchronousQueue: queue
+        )
+        for _ in 0..<4_097 { log.append("x") }
+        queue.resume()
+        log.flush()
+        let file = tempDir.appendingPathComponent("QuotaBar.log")
+        let lines = try String(contentsOf: file, encoding: .utf8).split(separator: "\n")
+        XCTAssertEqual(lines.count, 4_097)
+        XCTAssertTrue(lines.prefix(4_096).allSatisfy { $0 == "x" })
+        XCTAssertTrue(lines.last?.contains("omitted log lines: 1") == true)
+    }
+
+    /// A producer injects new work during every batch. The first drain must yield to a previously
+    /// queued marker, rather than wait for the producer to stop. A flush after stopping production
+    /// must then include every accepted line.
+    func testAsynchronousDrainYieldsBetweenBatchesAndFlushKeepsAcceptedLines() throws {
+        let queue = DispatchQueue(label: "test.logfile.yield")
+        let producer = OSAllocatedUnfairLock(initialState: (log: Optional<LogFile>.none, remaining: 3))
+        let observed = OSAllocatedUnfairLock<String?>(initialState: nil)
+        let marker = DispatchSemaphore(value: 0)
+        let file = tempDir.appendingPathComponent("QuotaBar.log")
+        queue.suspend()
+        let log = LogFile(
+            directory: tempDir, fileName: "QuotaBar.log", asynchronous: true,
+            asynchronousQueue: queue, didWriteBatch: {
+                producer.withLock { state in
+                    guard state.remaining > 0 else { return }
+                    state.log?.append("late-\(state.remaining)")
+                    state.remaining -= 1
+                }
+            }
+        )
+        producer.withLock { $0.log = log }
+        log.append("before")
+        queue.async {
+            observed.withLock { $0 = try? String(contentsOf: file, encoding: .utf8) }
+            marker.signal()
+        }
+        queue.resume()
+        XCTAssertEqual(marker.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(observed.withLock { $0 }, "before\n")
+        let accepted = producer.withLock { state in
+            let count = 3 - state.remaining
+            state.remaining = 0
+            state.log = nil
+            return count
+        }
+        log.flush()
+        let expected = ["before"] + (0..<accepted).map { "late-\(3 - $0)" }
+        let lines = try String(contentsOf: file, encoding: .utf8).split(separator: "\n").map(String.init)
+        XCTAssertEqual(lines, expected)
     }
 
     func testAsynchronousOpenCompletesOnFlush() throws {

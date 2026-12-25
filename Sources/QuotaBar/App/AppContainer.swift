@@ -604,6 +604,7 @@ final class AppContainer {
                 }
             }
             var automaticHistoryEnabled = await currentScanMode() == .automatic
+            if Task.isCancelled { return }
             dataStore.schedulesHistorySeparately = true
             dataStore.onDeferredRefreshReady = { [weak wakeSignal] request in
                 wakeSignal?.signalDeferredRefreshReady(request)
@@ -719,6 +720,7 @@ final class AppContainer {
                         }
                     }
                 }
+                if Task.isCancelled { break }
                 if accountingTask == nil, queuedScanCompletion == nil {
                     do {
                         let enabledHistoryIDs = dataStore.enabledHistoryScanProviderIDs
@@ -781,6 +783,7 @@ final class AppContainer {
                     group.bypassSnapshotCache = true
                     pendingNarrowResumes[.panelAccounting] = group
                 }
+                if Task.isCancelled { break }
                 if quotaRefreshDue, automaticHistoryEnabled, accountingTask == nil, !pendingHistoryAccountingPass {
                     let onBatteryOrLowPower = ProcessInfo.processInfo.isLowPowerModeEnabled || PowerSourceInfo.isOnBattery
                     let enabledHistoryIDs = dataStore.enabledHistoryScanProviderIDs
@@ -813,6 +816,7 @@ final class AppContainer {
                         pendingNarrowResumes[.panelAccounting] = group
                     }
                 }
+                if Task.isCancelled { break }
                 let ledgerDue = automaticHistoryEnabled && accountingTask == nil
                     && automaticAccounting.ledgerWait(at: nowUptime, iCloudSyncEnabled: syncEnabled) == 0
                 let pendingLocalAccountingPass = ledgerDue && ledgerUsageIsVisible()
@@ -919,6 +923,7 @@ final class AppContainer {
                         }
                     }
 
+                    if Task.isCancelled { break }
                     let hasNarrowAccountingResume = pendingNarrowResumes[.localAccounting] != nil
                         || pendingNarrowResumes[.panelAccounting] != nil
                     if accountingTask == nil,

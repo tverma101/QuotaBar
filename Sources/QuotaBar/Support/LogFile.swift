@@ -36,12 +36,15 @@ final class LogFile: @unchecked Sendable {
     private let archiveURL: URL
     private let directory: URL
     private let maxBytes: Int
+    private let maxPendingBytes: Int
+    private static let maxPendingLines = 4_096
     private let fallbackLogger = Logger(subsystem: "QuotaBar", category: "logfile")
 
     private let lock = NSLock()
     /// Serial queue for the production sink. `nil` keeps writes synchronous (tests and explicit
     /// one-shot sinks).
     private let writeQueue: DispatchQueue?
+    private let didWriteBatch: (@Sendable () -> Void)?
     private var handle: FileHandle?
     private var size = 0
     private var disabled = false
@@ -49,6 +52,8 @@ final class LogFile: @unchecked Sendable {
     /// Lines buffered by the asynchronous sink until its serial queue drains them. A burst that
     /// arrives while a drain is pending becomes one stat and one write instead of one per line.
     private var pendingLines: [String] = []
+    private var pendingBytes = 0
+    private var droppedLines = 0
     private var drainScheduled = false
 
     /// - Parameters:
@@ -57,21 +62,29 @@ final class LogFile: @unchecked Sendable {
     ///   - maxBytes: rotation cap; defaults to the 10 MB Tauri cap.
     ///   - asynchronous: queue writes and rotation on a serial utility queue so a slow disk never
     ///     blocks the caller. Call `flush()` before the process exits.
+    ///   - maxPendingBytes: maximum UTF-8 bytes buffered before a drain (including newlines).
+    ///   - asynchronousQueue: optional serial queue seam for deterministic tests.
+    ///   - didWriteBatch: optional writer-queue callback for deterministic test interleavings.
     init(
         directory: URL,
         fileName: String,
         maxBytes: Int = defaultMaxBytes,
-        asynchronous: Bool = false
+        asynchronous: Bool = false,
+        maxPendingBytes: Int = 1_048_576,
+        asynchronousQueue: DispatchQueue? = nil,
+        didWriteBatch: (@Sendable () -> Void)? = nil
     ) {
         self.directory = directory
         self.fileURL = directory.appendingPathComponent(fileName)
         self.maxBytes = maxBytes
+        self.maxPendingBytes = max(1, maxPendingBytes)
+        self.didWriteBatch = didWriteBatch
         let base = (fileName as NSString).deletingPathExtension
         let ext = (fileName as NSString).pathExtension
         let archiveName = ext.isEmpty ? "\(base).1" : "\(base).1.\(ext)"
         self.archiveURL = directory.appendingPathComponent(archiveName)
         self.writeQueue = asynchronous
-            ? DispatchQueue(label: "com.quotabar.logfile", qos: .utility)
+            ? (asynchronousQueue ?? DispatchQueue(label: "com.quotabar.logfile", qos: .utility))
             : nil
     }
 
@@ -162,8 +175,16 @@ final class LogFile: @unchecked Sendable {
             appendLocked(line)
             return
         }
+        let lineBytes = line.utf8.count
         lock.lock()
-        pendingLines.append(line)
+        // Keep the file log bounded even when a disk write stalls. AppLog already sends the
+        // same message to os.Logger; report any file-only omissions instead of blocking callers.
+        if pendingLines.count < Self.maxPendingLines, lineBytes < maxPendingBytes - pendingBytes {
+            pendingLines.append(line)
+            pendingBytes += lineBytes + 1
+        } else if droppedLines < Int.max {
+            droppedLines += 1
+        }
         let shouldSchedule = !drainScheduled
         if shouldSchedule {
             drainScheduled = true
@@ -173,28 +194,51 @@ final class LogFile: @unchecked Sendable {
         lock.unlock()
     }
 
-    /// Waits until every queued write has reached the file. No-op for a synchronous sink.
+    /// Waits for all accepted lines before this call (and possibly concurrent arrivals). Enqueue
+    /// a finite snapshot on the writer while holding the same lock used to admit appends. A busy
+    /// producer cannot keep a normal drain in front of this marker forever.
     func flush() {
-        writeQueue?.sync {}
+        guard let writeQueue else { return }
+        let done = DispatchSemaphore(value: 0)
+        lock.lock()
+        writeQueue.async { [self] in
+            writePendingSnapshot()
+            done.signal()
+        }
+        lock.unlock()
+        done.wait()
     }
 
-    /// Drains buffered lines on the serial queue. New lines that arrive during a write stay in the
-    /// buffer and are picked up by the next loop, so ordering matches call order.
+    /// One bounded batch per queue turn. If more lines arrive during a write, enqueue the next
+    /// batch at the tail so a waiting flush marker can run first.
     private func drainPending() {
-        while true {
-            lock.lock()
-            if pendingLines.isEmpty {
-                drainScheduled = false
-                lock.unlock()
-                return
-            }
-            let lines = pendingLines
-            pendingLines.removeAll(keepingCapacity: true)
-            lock.unlock()
-            // In asynchronous mode the serial queue owns the file state, so the buffer lock is
-            // never held across disk I/O. Callers keep appending while a write is in flight.
-            appendBatchLocked(lines)
+        writePendingSnapshot()
+        lock.lock()
+        if pendingLines.isEmpty && droppedLines == 0 {
+            drainScheduled = false
+        } else {
+            writeQueue?.async { [self] in drainPending() }
         }
+        lock.unlock()
+    }
+
+    /// Runs only on the writer queue. At most one detached batch and one pending batch coexist.
+    /// Keep the lock away from all disk writes; a flush marker also uses this one-shot operation.
+    private func writePendingSnapshot() {
+        lock.lock()
+        var lines = pendingLines
+        let dropped = droppedLines
+        pendingLines.removeAll(keepingCapacity: true)
+        pendingBytes = 0
+        droppedLines = 0
+        lock.unlock()
+        if dropped > 0 {
+            let message = "File log buffer full: omitted log lines: \(dropped); see the unified log."
+            fallbackLogger.warning("\(message, privacy: .public)")
+            lines.append("\(OpenUsageISO8601.string(from: Date())) [WARN] [logfile] \(message)")
+        }
+        appendBatchLocked(lines)
+        if !lines.isEmpty { didWriteBatch?() }
     }
 
     private func appendLocked(_ line: String) {
