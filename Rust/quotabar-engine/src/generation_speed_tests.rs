@@ -316,6 +316,48 @@ fn codex_pairs_every_output_item_with_the_same_turn_and_counts_overlaps_once() {
 }
 
 #[test]
+fn codex_leaves_out_a_reply_whose_tool_finished_before_it_did() {
+    let home = TempDir::new().unwrap();
+    let base = NOW - 60_000;
+    let reasoning = |id, start, end| {
+        [
+            json!({"type": "event_msg", "payload": {
+                "type": "item_completed", "thread_id": "thread", "turn_id": "turn",
+                "started_at_ms": base + start, "completed_at_ms": base + end,
+                "item": {"type": "Reasoning", "id": id}
+            }}),
+            json!({"type": "response_item", "payload": {"type": "reasoning", "id": id}}),
+        ]
+    };
+    let usage = |id, age, tokens| {
+        json!({"type": "token_usage_record", "timestamp": timestamp(base + age), "payload": {
+            "thread_id": "thread", "turn_id": "turn", "response_id": id, "usage": {"output_tokens": tokens}
+        }})
+    };
+    let item = |kind| json!({"type": "response_item", "payload": {"type": kind}});
+    let mut events = vec![json!({"type": "event_msg", "payload": {"type": "task_started"}})];
+    events.extend(reasoning("before", 0, 8_000));
+    events.extend([item("function_call"), item("function_call_output")]);
+    events.extend(reasoning("after", 9_000, 10_000));
+    // 1,000 tokens took 10 s; only the last second follows the tool's output.
+    events.push(usage("interrupted", 10_000, 1_000));
+    events.extend(reasoning("next", 20_000, 22_000));
+    events.push(usage("next", 22_000, 100));
+    write_events(&home.path().join(".codex/sessions/s.jsonl"), &events);
+    let codex = scan_report(&request(&home), &CancelToken::new())
+        .unwrap()
+        .codex;
+    assert_eq!(
+        codex.today,
+        Totals {
+            tokens: 100.0,
+            seconds: 2.0,
+            samples: 1
+        }
+    );
+}
+
+#[test]
 fn codex_append_keeps_samples_that_sit_before_the_resumed_tail() {
     use std::io::Write;
 

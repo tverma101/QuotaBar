@@ -614,6 +614,15 @@ impl Codex {
             }
             ("response_item", Some(kind))
                 if kind.ends_with("_output")
+                    && (self.saw_tool_call || !self.output_ids.is_empty()) =>
+            {
+                // The tool finished before the reply's usage record, so the reply is still being
+                // written. Timing what follows alone would pair all its tokens with part of its time.
+                self.reset(false);
+                None
+            }
+            ("response_item", Some(kind))
+                if kind.ends_with("_output")
                     || (kind == "message" && payload.role != Some("assistant")) =>
             {
                 // A prompt/tool result is a hard boundary. It cannot supply a denominator.
