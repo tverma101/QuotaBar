@@ -118,8 +118,11 @@ final class ScanCPUGovernor {
     private func pause(_ tree: [pid_t]) {
         // Parents first, so nothing new is started while its children are being paused. A helper
         // started just before is caught by the second look.
-        for pid in tree + ProcessTree.pids(root: rootPID) where !paused.contains(pid) {
-            if kill(pid, SIGSTOP) == 0 { paused.append(pid) }
+        // Repeated on every sample, even for processes already paused: macOS drops a SIGSTOP that
+        // lands while a process is replacing itself (`/bin/sh` becoming `bash`), and one that slipped
+        // through would otherwise run without a limit. Stopping a stopped process does nothing.
+        for pid in tree + ProcessTree.pids(root: rootPID) {
+            if kill(pid, SIGSTOP) == 0, !paused.contains(pid) { paused.append(pid) }
         }
     }
 

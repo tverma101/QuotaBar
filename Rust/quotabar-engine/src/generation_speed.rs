@@ -3,6 +3,8 @@
 #[path = "generation_speed_transcripts.rs"]
 mod transcripts;
 
+#[path = "generation_speed_burst.rs"]
+mod burst;
 #[path = "generation_speed_custom.rs"]
 mod custom;
 
@@ -427,6 +429,12 @@ pub fn scan_report(
             (Vec::new(), true)
         }
     };
+
+    let (mut codex, mut opencode, mut zcode) = (codex, opencode, zcode);
+    for reading in [&mut codex, &mut opencode, &mut zcode] {
+        let limits = burst::limits(reading);
+        burst::leave_out(reading, &limits, window);
+    }
 
     cancel.check()?;
     let mut report = GenerationSpeedReport {

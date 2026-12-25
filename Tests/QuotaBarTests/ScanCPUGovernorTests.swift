@@ -84,6 +84,34 @@ final class ScanCPUGovernorTests: XCTestCase {
         XCTAssertGreaterThan(used, budget.burst, "too little work to show the limit")
     }
 
+    /// macOS drops a pause that lands while a process is replacing itself, which `/bin/sh` does as it
+    /// starts. Continuing the child behind the limiter's back leaves it in the same state every time.
+    func testAChildThatSlippedOutOfItsPauseIsPausedAgain() throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", "while :; do :; done"]
+        try process.run()
+        let child = process.processIdentifier
+        defer {
+            kill(child, SIGKILL)
+            process.waitUntilExit()
+        }
+        // Too small a burst to resume from, so the limiter wants the child paused from then on.
+        let governor = ScanCPUGovernor(rootPID: child, budget: ScanCPUBudget(coreFraction: 0.1, burst: 0.001))
+        func tickUntilStopped() -> Bool {
+            let deadline = ContinuousClock.now + .seconds(TestLimit.hang)
+            while ContinuousClock.now < deadline {
+                Thread.sleep(forTimeInterval: governor.tick())
+                if Self.isStopped(child) { return true }
+            }
+            return false
+        }
+        XCTAssertTrue(tickUntilStopped(), "the child was never paused")
+        kill(child, SIGCONT)
+        XCTAssertFalse(Self.isStopped(child))
+        XCTAssertTrue(tickUntilStopped(), "a child that slipped out of its pause ran without a limit")
+    }
+
     func testALimitedChildStillFinishesAndReturnsItsOutput() throws {
         let result = try SystemProcessRunner()
             .limited(to: ScanCPUBudget(coreFraction: 0.5, burst: 0.02))

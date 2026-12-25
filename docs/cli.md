@@ -102,15 +102,17 @@ Settings. The global shortcut, iCloud Sync, and Codex auto reset can only be cha
 quotabar customize history
 quotabar customize history codex exclude
 quotabar customize history codex include
+quotabar customize history "grok build" exclude
 quotabar customize menu-bar all hide
 quotabar customize menu-bar all show
 quotabar customize menu-bar codex-family hide
 quotabar customize menu-bar codex-family show
 ```
 
-`customize history` lists saved usage for providers and accounts whose sources are unavailable.
-It shows the provider ID, day count, token count, and whether the usage counts toward totals.
-Use that ID with `include` or `exclude` while QuotaBar is running. Excluding it preserves the saved data.
+`customize history` lists saved usage for providers and accounts whose sources are unavailable,
+including the Grok Build accounts you have switched away from. Their usage is part of the one Grok Build card.
+It shows the name, ID, first and last day, day count, token count, and whether the usage counts toward totals.
+Use the name or ID with `include` or `exclude` while QuotaBar is running. Excluding it preserves the saved data.
 Use the bundled helper at `/Applications/QuotaBar.app/Contents/Helpers/quotabar` if `quotabar` is outside your PATH.
 
 ## History scan mode and queue
@@ -139,7 +141,8 @@ the app is closed. For an immediate one-shot refresh, use `quotabar <provider> -
 A provider or account ID that isn't available yet stays queued until QuotaBar knows and enables it.
 One damaged or newer-format request file does not prevent the rest of the queue from running.
 `scan status` reports those files and QuotaBar leaves their contents intact. An interrupted claim
-becomes eligible five minutes after it started. If a request only partially succeeds, subsequent
+becomes eligible five minutes after it started. If cancellation stops a claimed scan before any
+work starts, it is eligible again immediately. If a request only partially succeeds, subsequent
 attempts only scan the remaining providers. Failures retry after 15 minutes and then after one hour.
 After three failures the job stays queued for an explicit retry. A successful request leaves the
 queue. Worker errors preserve each affected provider's last good history.
@@ -237,6 +240,7 @@ Receipts carry neither prompts nor API credentials.
 Add a service QuotaBar doesn't support yet from a JSON file. See [Provider cards](provider-cards.md).
 
 ```sh
+quotabar provider card new https://api.example.com/v1/usage   # asks for the key, checks, and adds
 quotabar provider card add my-service.json
 quotabar provider card list
 quotabar provider card remove my-service

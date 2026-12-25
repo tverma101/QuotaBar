@@ -58,7 +58,12 @@ require_contract(job["if"] == "${{ !cancelled() && (needs.route.result != 'succe
                  "check job must fall back to macOS unless routing explicitly selects false")
 steps = job["steps"]
 require_contract(steps.is_a?(Array) && !steps.empty?, "check job steps")
-{ "route" => workflow.dig("jobs", "route", "steps"), "check" => steps }.each do |name, job_steps|
+rust_job = workflow.dig("jobs", "rust")
+require_contract(rust_job.is_a?(Hash) && rust_job["needs"] == "route" && rust_job["if"] == job["if"] &&
+                 rust_job["runs-on"] == "macos-26" && rust_job["timeout-minutes"] == 30,
+                 "Rust port job must run beside the check job on the same routing")
+rust_steps = rust_job["steps"]
+{ "route" => workflow.dig("jobs", "route", "steps"), "check" => steps, "rust" => rust_steps }.each do |name, job_steps|
   require_contract(job_steps.is_a?(Array) && !job_steps.empty?, "#{name} job steps")
   checkout = job_steps.find { |step| step.is_a?(Hash) && step["uses"].to_s.start_with?("actions/checkout@") }
   require_contract(checkout && checkout.dig("with", "persist-credentials") == false,
@@ -71,9 +76,11 @@ commands = steps.flat_map { |step| step.is_a?(Hash) ? step["run"].to_s.lines : [
 require_contract(commands.include?("bash script/test_suites.sh --build"),
                  "Swift package build and full test-suite driver")
 suite = steps.index { |step| step["run"] == "bash script/test_suites.sh --build" }
-ladder = steps.index { |step| step["run"] == "bash script/verify_rust_port.sh --after-public-suite" }
-require_contract(suite && ladder && suite < ladder,
-                 "Rust port ladder must reuse the public suite build without running it again")
+artifacts = steps.index { |step| step["run"] == "bash script/verify_rust_port.sh --public-artifacts" }
+require_contract(suite && artifacts && suite < artifacts,
+                 "check job must scan the public artifacts the suite built")
+require_contract(rust_steps.any? { |step| step["run"] == "bash script/verify_rust_port.sh --without-public-suite" },
+                 "Rust port job must run every other check without running the public suite again")
 benchmark_condition = "inputs.performance || github.ref == 'refs/heads/codex/token-accounting-cpu-benchmark'"
 %w[CARGO_PROFILE_RELEASE_LTO CARGO_PROFILE_RELEASE_CODEGEN_UNITS].zip(%w[true 1], %w[off 16]).each do |variable, release, ci|
   require_contract(job.dig("env", variable) == "${{ (#{benchmark_condition}) && '#{release}' || '#{ci}' }}",
@@ -84,7 +91,7 @@ end
   require_contract(benchmark && benchmark["if"] == benchmark_condition,
                    "#{driver} must run only when benchmarking is enabled")
 end
-require_contract(job.dig("env", "QUOTABAR_VERIFY_PARALLEL") == "1",
+require_contract(rust_job.dig("env", "QUOTABAR_VERIFY_PARALLEL") == "1",
                  "macOS CI must run independent Rust port stages in parallel")
 
 linux_desktop = YAML.load_file(ARGV.fetch(2))
@@ -123,6 +130,7 @@ windows_distribution = "github.ref_type == 'tag' || (github.event_name == 'workf
 windows_condition = "${{ !cancelled() && (!inputs.update_version || needs.route.outputs.update_version != '') && (needs.route.result != 'success' || needs.route.outputs.windows != 'false') }}"
 windows_route = windows_workflow.dig("jobs", "route")
 windows_frontend_job = windows_workflow.dig("jobs", "frontend")
+windows_native_job = windows_workflow.dig("jobs", "native")
 windows_job = windows_workflow.dig("jobs", "installer")
 upload_job = windows_workflow.dig("jobs", "upload")
 publisher = windows_workflow.dig("jobs", "publish-update")
@@ -148,14 +156,21 @@ require_contract(windows_job["needs"] == "route" && windows_job["if"] == windows
 require_contract(windows_job["timeout-minutes"] == "${{ (#{windows_distribution}) && 45 || 35 }}",
                  "Windows CI must bound branch and distribution jobs")
 %w[CARGO_PROFILE_RELEASE_LTO CARGO_PROFILE_RELEASE_CODEGEN_UNITS].zip(%w[thin 1], %w[off 16]).each do |variable, release, ci|
-  value = windows_job.dig("env", variable)
-  require_contract(value == "${{ (#{windows_distribution}) && '#{release}' || '#{ci}' }}",
+  expected = "${{ (#{windows_distribution}) && '#{release}' || '#{ci}' }}"
+  require_contract([windows_job, windows_native_job].all? { |native| native&.dig("env", variable) == expected },
                    "release tags and QA must use the distribution Rust profile and quick updates must use the faster CI profile")
 end
 windows_steps = windows_job["steps"]
 windows_runs = windows_steps.map { |step| step["run"].to_s.strip }
-require_contract(windows_runs.include?("cargo test --locked --release -p quotabar-core -p quotabar-cli"),
-                 "Windows installer job must run the native CLI and provider runtime tests")
+windows_native_runs = windows_native_job["steps"].map { |step| step["run"].to_s.strip }
+require_contract(windows_native_job["needs"] == "route" && windows_native_job["if"] == windows_condition &&
+                 windows_native_job["runs-on"] == "windows-2022" &&
+                 windows_native_job["timeout-minutes"] == windows_job["timeout-minutes"] &&
+                 windows_native_runs.include?("cargo test --locked --release -p quotabar-core -p quotabar-cli"),
+                 "Windows CLI and provider runtime tests must run beside the installer build")
+native_checkout = windows_native_job["steps"].find { |step| step["uses"].to_s.start_with?("actions/checkout@") }
+require_contract(native_checkout && native_checkout.dig("with", "persist-credentials") == false,
+                 "Windows native checkout must disable credential persistence")
 require_contract(!windows_runs.include?("bun run test"),
                  "Windows installer job must leave frontend tests to the parallel frontend job")
 build_index = windows_steps.index { |step| step["name"] == "Build x64 Installer" }
@@ -167,7 +182,8 @@ require_contract(staging_upload && staging_upload.dig("with", "name") == "quotab
                  "installer must upload only a bounded staging artifact for the gated QA upload")
 require_contract(upload_job.is_a?(Hash) &&
                  upload_job["name"] == "Upload Windows QA Installer" &&
-                 upload_job["needs"] == %w[route installer frontend] &&
+                 upload_job["needs"] == %w[route installer frontend native] &&
+                 upload_job["if"].to_s.include?("needs.native.result == 'success'") &&
                  upload_job["if"].to_s.include?("needs.frontend.result == 'success'") &&
                  upload_job["if"].to_s.include?("needs.installer.result == 'success'") &&
                  upload_job["if"].to_s.include?("needs.route.outputs.windows != 'false'") &&
@@ -180,12 +196,13 @@ require_contract(upload_download && upload_download.dig("with", "name") == "quot
                  upload_publish && upload_publish.dig("with", "name") == "quotabar-windows-x64-qa" &&
                  upload_publish.dig("with", "if-no-files-found") == "error",
                  "Windows QA upload job must publish the staging installer only after both test jobs pass")
-require_contract(publisher && publisher["needs"] == %w[route installer frontend upload] &&
+require_contract(publisher && publisher["needs"] == %w[route installer frontend native upload] &&
                  publisher["if"] == "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'tverma101/QuotaBar' && needs.route.outputs.update_version != ''",
                  "publisher must require successful frontend tests, a successful installer build, and a completed QA installer upload on QuotaBar main")
 require_contract(windows_workflow.dig("permissions", "contents") == "read" &&
                  publisher.dig("permissions", "contents") == "write" &&
                  windows_route["permissions"].nil? && windows_frontend_job["permissions"].nil? &&
+                 windows_native_job["permissions"].nil? &&
                  windows_job["permissions"].nil? && upload_job["permissions"].nil?,
                  "only the publisher may write the Windows update feed")
 require_contract(publisher["timeout-minutes"] == 10 && publisher.dig("concurrency", "group") == "update-feed" &&

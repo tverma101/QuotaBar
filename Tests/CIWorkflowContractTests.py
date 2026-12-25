@@ -61,12 +61,25 @@ class CIWorkflowContractTests(unittest.TestCase):
 
     def test_rejects_rebuilding_public_suite_in_rust_port_ladder(self):
         altered = self.substitute(
-            "run: bash script/verify_rust_port.sh --after-public-suite",
+            "run: bash script/verify_rust_port.sh --without-public-suite",
             "run: bash script/verify_rust_port.sh",
         )
         result = self.run_contract(altered)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("must reuse the public suite build", result.stderr)
+        self.assertIn("without running the public suite again", result.stderr)
+
+    def test_rejects_unscanned_public_artifacts(self):
+        altered = self.substitute("run: bash script/verify_rust_port.sh --public-artifacts", "run: echo skipped")
+        result = self.run_contract(altered)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("must scan the public artifacts", result.stderr)
+
+    def test_rejects_rust_port_job_with_other_routing(self):
+        altered = self.workflow.replace("  rust:\n", "  rust-legacy:\n", 1)
+        self.assertNotEqual(altered, self.workflow)
+        result = self.run_contract(altered)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Rust port job must run beside", result.stderr)
 
     def test_rejects_performance_dispatch_enabled_by_default(self):
         altered = self.substitute("        default: false", "        default: true")
@@ -108,17 +121,17 @@ class CIWorkflowContractTests(unittest.TestCase):
         )
         self.assertNotEqual(self.run_contract(altered).returncode, 0)
 
-    def test_rejects_credentials_persisted_in_route_or_check(self):
-        route_half, check_half = self.workflow.split("  check:\n", 1)
-        self.assertEqual(route_half.count("persist-credentials: false"), 1)
-        self.assertEqual(check_half.count("persist-credentials: false"), 1)
-        for name, altered_route, altered_check in (
-            ("route", route_half.replace("persist-credentials: false", "persist-credentials: true", 1), check_half),
-            ("check", route_half, check_half.replace("persist-credentials: false", "persist-credentials: true", 1)),
-        ):
+    def test_rejects_credentials_persisted_in_any_job(self):
+        for name in ("route", "check", "rust"):
             with self.subTest(job=name):
-                altered = altered_route + "  check:\n" + altered_check
-                self.assertNotEqual(self.run_contract(altered).returncode, 0)
+                before, job = self.workflow.split(f"  {name}:\n", 1)
+                self.assertIn("persist-credentials: false", job)
+                altered = before + f"  {name}:\n" + job.replace(
+                    "persist-credentials: false", "persist-credentials: true", 1
+                )
+                result = self.run_contract(altered)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"{name} checkout must disable", result.stderr)
 
     def test_rejects_always_skipped_check_condition(self):
         altered = self.substitute(
@@ -187,21 +200,29 @@ class CIWorkflowContractTests(unittest.TestCase):
 
     def test_rejects_publisher_without_windows_frontend_tests(self):
         windows_text = WINDOWS_WORKFLOW.read_text(encoding="utf-8")
-        needle = "    needs: [route, installer, frontend, upload]\n"
+        needle = "    needs: [route, installer, frontend, native, upload]\n"
         self.assertIn(needle, windows_text, "fixture no longer matches Windows CI; update this test")
-        altered = windows_text.replace(needle, "    needs: [route, installer, upload]\n", 1)
+        altered = windows_text.replace(needle, "    needs: [route, installer, native, upload]\n", 1)
         result = self.run_contract(self.workflow, altered)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("publisher must require successful frontend tests", result.stderr)
 
-    def test_rejects_windows_upload_without_frontend_gate(self):
+    def test_rejects_windows_upload_without_every_test_gate(self):
         windows_text = WINDOWS_WORKFLOW.read_text(encoding="utf-8")
-        needle = "needs.frontend.result == 'success' && "
+        for needle in ("needs.frontend.result == 'success' && ", "needs.native.result == 'success' && "):
+            with self.subTest(needle):
+                self.assertIn(needle, windows_text, "fixture no longer matches Windows CI; update this test")
+                result = self.run_contract(self.workflow, windows_text.replace(needle, "", 1))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Windows QA installer upload must wait for successful frontend tests", result.stderr)
+
+    def test_rejects_missing_windows_native_tests(self):
+        windows_text = WINDOWS_WORKFLOW.read_text(encoding="utf-8")
+        needle = "        run: cargo test --locked --release -p quotabar-core -p quotabar-cli\n"
         self.assertIn(needle, windows_text, "fixture no longer matches Windows CI; update this test")
-        altered = windows_text.replace(needle, "", 1)
-        result = self.run_contract(self.workflow, altered)
+        result = self.run_contract(self.workflow, windows_text.replace(needle, "        run: echo skipped\n", 1))
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Windows QA installer upload must wait for successful frontend tests and installer build", result.stderr)
+        self.assertIn("must run beside the installer build", result.stderr)
 
     def test_rejects_installer_uploading_qa_artifact_directly(self):
         windows_text = WINDOWS_WORKFLOW.read_text(encoding="utf-8")

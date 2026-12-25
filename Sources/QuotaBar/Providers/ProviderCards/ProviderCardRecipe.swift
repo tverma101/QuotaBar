@@ -31,6 +31,7 @@ struct ProviderCardRecipe: Codable, Equatable, Sendable {
     }
 
     /// One number in a row: the sum of `fields`, shown as dollars or as a count of `unit`.
+    /// The unit `cents` is divided by 100 and shown as dollars.
     struct Value: Codable, Equatable, Sendable {
         var fields: [String]
         var unit: String
@@ -42,6 +43,8 @@ struct ProviderCardRecipe: Codable, Equatable, Sendable {
         var limit: String?
         var unit: String?
         var resetsAt: String?
+        /// `used` names what is left rather than what was used.
+        var remaining: Bool?
     }
 
     struct Metric: Codable, Equatable, Sendable {
@@ -66,13 +69,15 @@ struct ProviderCardRecipe: Codable, Equatable, Sendable {
     /// Sends the key in this `X-` header instead of `Authorization: Bearer`.
     var apiKeyHeader: String?
     var links: [Link]?
+    /// An SF Symbol name, such as "bolt.fill".
+    var icon: String?
     var metrics: [Metric]
 
     /// Built-in providers and command-line words. `ProviderCardTests` keeps this in step with the catalog.
     static let reservedIDs: Set<String> = [
         "antigravity", "capy", "claude", "codex", "copilot", "cursor", "devin", "factory", "freebuff", "gemini",
         "grok", "hermes", "kimi", "muse", "opencode", "openrouter", "pi", "zai",
-        "accounts", "all", "claude-family", "codex-family", "custom", "customize", "headless-panel", "help",
+        "accounts", "all", "card", "claude-family", "codex-family", "custom", "customize", "headless-panel", "help",
         "provider", "scan", "settings"
     ]
 
@@ -93,7 +98,10 @@ struct ProviderCardRecipe: Codable, Equatable, Sendable {
         return recipe
     }
 
-    private func validate() throws {
+    /// A dotted path into the response. A number picks an item from a list, such as `data.0.cost`.
+    static func isField(_ text: String) -> Bool { text.wholeMatch(of: /[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*/) != nil }
+
+    func validate() throws {
         func require(_ condition: Bool, _ problem: String) throws {
             if !condition { throw ProviderCardError.invalidRecipe(problem) }
         }
@@ -102,7 +110,7 @@ struct ProviderCardRecipe: Codable, Equatable, Sendable {
             !text.trimmingCharacters(in: .whitespaces).isEmpty && text.count <= max
                 && !text.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
         }
-        func isField(_ text: String) -> Bool { text.wholeMatch(of: /[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*/) != nil }
+        let isField = Self.isField
 
         try require(version == 1, "\"version\" must be 1")
         try require(isSlug(id), "\"id\" must use lowercase letters, digits, and dashes")
@@ -115,6 +123,8 @@ struct ProviderCardRecipe: Codable, Equatable, Sendable {
             try require(apiKeyHeader.count <= 64 && apiKeyHeader.lowercased().wholeMatch(of: /x-[a-z0-9-]+/) != nil,
                         "\"apiKeyHeader\" must start with X-")
         }
+        try require(icon.map { $0.count <= 64 && $0.wholeMatch(of: /[a-z0-9]+(\.[a-z0-9]+)*/) != nil } ?? true,
+                    "\"icon\" must be an SF Symbol name such as bolt.fill")
         try require((links ?? []).count <= 2, "use at most two links")
         for link in links ?? [] {
             try require(isLabel(link.label) && link.url.hasPrefix("https://") && URL(string: link.url) != nil,
@@ -157,6 +167,7 @@ struct ProviderCardRecipe: Codable, Equatable, Sendable {
 
 enum ProviderCardError: LocalizedError, Equatable, CategorizedError {
     case invalidRecipe(String)
+    case usage(String)
     case notFound(String)
     case missingKey(String)
     case keyUnreadable(String)
@@ -171,6 +182,7 @@ enum ProviderCardError: LocalizedError, Equatable, CategorizedError {
     var errorDescription: String? {
         switch self {
         case .invalidRecipe(let problem): "Invalid provider card: \(problem)."
+        case .usage(let problem): problem.hasSuffix(".") || problem.contains("\n") ? problem : problem + "."
         case .notFound(let id): "No provider card named \"\(id)\"."
         case .missingKey(let name): "Add your \(name) API key in Customize."
         case .keyUnreadable(let name): "The saved \(name) API key could not be read. Save it again in Customize."
@@ -192,7 +204,7 @@ enum ProviderCardError: LocalizedError, Equatable, CategorizedError {
         case .requestFailed(let status): .http(status)
         case .connectionFailed: .network
         case .missingField, .invalidResponse: .decoding
-        case .invalidRecipe, .notFound, .keySaveFailed, .keyDeleteFailed: .other
+        case .invalidRecipe, .usage, .notFound, .keySaveFailed, .keyDeleteFailed: .other
         }
     }
 }

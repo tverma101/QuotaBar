@@ -93,6 +93,35 @@ jobs:
         timeout-minutes: 5
         run: bun run test
 
+  native:
+    name: Test Windows CLI and Provider Runtime
+    needs: route
+    if: ${{ !cancelled() && (!inputs.update_version || needs.route.outputs.update_version != '') && (needs.route.result != 'success' || needs.route.outputs.windows != 'false') }}
+    runs-on: windows-2022
+    timeout-minutes: ${{ (github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && !inputs.update_version)) && 45 || 35 }}
+    env:
+      # Test distribution builds with the profile they ship.
+      CARGO_PROFILE_RELEASE_LTO: ${{ (github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && !inputs.update_version)) && 'thin' || 'off' }}
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ (github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && !inputs.update_version)) && '1' || '16' }}
+    defaults:
+      run:
+        working-directory: windows
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: windows
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Test Native CLI and Provider Runtime
+        run: cargo test --locked --release -p quotabar-core -p quotabar-cli
+
   installer:
     name: Test and Build Windows Installer
     needs: route
@@ -121,6 +150,7 @@ jobs:
         with:
           workspaces: windows
           cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Refuse Private Google Builds
         shell: pwsh
@@ -132,9 +162,6 @@ jobs:
 
       - name: Install Frontend Dependencies
         run: bun install --frozen-lockfile
-
-      - name: Test Native CLI and Provider Runtime
-        run: cargo test --locked --release -p quotabar-core -p quotabar-cli
 
       - name: Build x64 Installer
         shell: pwsh
@@ -240,8 +267,8 @@ jobs:
 
   upload:
     name: Upload Windows QA Installer
-    needs: [route, installer, frontend]
-    if: ${{ !cancelled() && needs.frontend.result == 'success' && needs.installer.result == 'success' && (!inputs.update_version || needs.route.outputs.update_version != '') && (needs.route.result != 'success' || needs.route.outputs.windows != 'false') }}
+    needs: [route, installer, frontend, native]
+    if: ${{ !cancelled() && needs.frontend.result == 'success' && needs.native.result == 'success' && needs.installer.result == 'success' && (!inputs.update_version || needs.route.outputs.update_version != '') && (needs.route.result != 'success' || needs.route.outputs.windows != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -262,7 +289,7 @@ jobs:
 
   publish-update:
     name: Publish Windows Quick Update
-    needs: [route, installer, frontend, upload]
+    needs: [route, installer, frontend, native, upload]
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'tverma101/QuotaBar' && needs.route.outputs.update_version != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 10
