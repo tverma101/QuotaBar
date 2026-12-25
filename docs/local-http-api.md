@@ -4,7 +4,7 @@ QuotaBar exposes a read-only HTTP API on the loopback interface so other local a
 
 **Base URL:** `http://127.0.0.1:6736`
 
-The server starts automatically with the app. If the port is already in use, the feature is silently disabled for that session.
+The server starts automatically with the app. If the port stays in use for a few seconds, the feature is disabled for that session.
 
 ## Routes
 
@@ -185,13 +185,24 @@ When an unknown model makes a spend row's dollar amount partial, the legacy `tex
 { "error": "provider_not_found" }
 ```
 
-Codes: `provider_not_found`, `not_found`, `method_not_allowed`, `server_busy`.
+Codes: `provider_not_found`, `not_found`, `method_not_allowed`, `server_busy`, `browser_request_not_allowed`.
 
 ## CORS and privacy
 
-All responses include permissive CORS headers (`Access-Control-Allow-Origin: *`, methods `GET, OPTIONS`). `OPTIONS` requests return **204** for preflight.
+The API is for native local integrations (`curl`, scripts and desktop apps) and binds only
+to `127.0.0.1`. Both implementations validate a literal loopback HTTP `Host` against the
+listener port and reject foreign browser `Origin` and `Sec-Fetch-Site: cross-site` headers
+with **403** before returning data. Responses omit CORS headers. `OPTIONS` on an allowed
+request is **204** but does not grant browser cross-origin access.
 
-The server only listens on the loopback interface (`127.0.0.1`), so it is not reachable from other machines on your network. Because the CORS header is permissive, though, a web page open in your browser can read your usage snapshots from this API while the app is running. The data exposed is the same usage numbers shown in the menu bar — no credentials or tokens are ever served. This matches the original app's behavior so existing integrations keep working.
+This intentionally removes the previous wildcard CORS compatibility on macOS: browser
+integrations at a different origin cannot fetch the API directly. Native loopback clients
+keep their existing request and response formats without a bearer token.
+
+Treat the returned data as private: a local client that can connect to the server can read
+usage, spending, provider account labels (which may include account emails or organization
+names) and error messages. Dashboard account-name masking does not change this API. The
+server does not provide authentication or isolation from other local processes.
 
 ## Caching behavior
 

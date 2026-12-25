@@ -148,16 +148,19 @@ fn deadline_in(timeout: Duration) -> Instant {
 }
 
 /// Stop a query at `deadline` and charge its CPU time to the scan allowance. Time spent waiting for
-/// that allowance does not count against the query.
-fn bound_query(conn: &Connection, mut deadline: Instant) -> rusqlite::Result<()> {
+/// that allowance does not count against the query, whether the wait came inside a statement or
+/// between two rows, when the caller asked its cancel token.
+fn bound_query(conn: &Connection, deadline: Instant) -> rusqlite::Result<()> {
     conn.busy_timeout(
         Duration::from_secs(1).min(deadline.saturating_duration_since(Instant::now())),
     )?;
+    let already_waited = crate::cpu_budget::thread_waited();
     conn.progress_handler(
         1000,
         Some(move || {
-            deadline += crate::cpu_budget::checkpoint_inherited();
-            Instant::now() >= deadline
+            crate::cpu_budget::checkpoint_inherited();
+            let waited = crate::cpu_budget::thread_waited().saturating_sub(already_waited);
+            Instant::now() >= deadline + waited
         }),
     );
     Ok(())
@@ -230,8 +233,18 @@ pub(crate) fn query_text_with_options(
         }
         output.push('\n');
     }
-    let trimmed = output.trim();
-    Ok((!trimmed.is_empty()).then(|| trimmed.to_owned()))
+    let start = output.len() - output.trim_start().len();
+    let end = output.trim_end().len();
+    if start >= end {
+        return Ok(None);
+    }
+    // Drop surrounding whitespace in place: only leading whitespace needs a new buffer.
+    if start == 0 {
+        output.truncate(end);
+        Ok(Some(output))
+    } else {
+        Ok(Some(output[start..end].to_owned()))
+    }
 }
 
 /// Visit each result row without materializing the query as one text blob. Usage scanners use
@@ -536,6 +549,31 @@ mod tests {
             .execute("INSERT INTO ItemTable VALUES ('x', 'y')", [])
             .unwrap();
         assert_ne!(before, source_signature(&path));
+    }
+
+    #[test]
+    fn a_pause_between_rows_does_not_use_up_the_query_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("paused.sqlite");
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("CREATE TABLE t (v INTEGER);")
+            .unwrap();
+        let limit = Duration::from_secs(1);
+        let rows_after_a_pause = |pause: fn(Duration)| -> rusqlite::Result<()> {
+            let conn = open_read_only_within(&path, limit).unwrap().unwrap();
+            let mut statement = conn
+                .prepare("WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM n LIMIT 5000) SELECT v FROM n")
+                .unwrap();
+            let mut rows = statement.query([]).unwrap();
+            rows.next().unwrap();
+            pause(limit + Duration::from_millis(100));
+            while rows.next()?.is_some() {}
+            Ok(())
+        };
+        assert!(rows_after_a_pause(crate::cpu_budget::pause_for_test).is_ok());
+        // Time the scan spent on anything else still counts.
+        assert!(rows_after_a_pause(std::thread::sleep).is_err());
     }
 
     #[test]

@@ -9,6 +9,7 @@ enum GenerationSpeedSource: String, CaseIterable, Identifiable, Sendable {
     case opencode = "OpenCode"
     case pi = "Pi"
     case zcode = "ZCode"
+    case capy = "Capy"
 
     var id: Self { self }
     /// What each tool's recorded interval covers. Only rates from the same tool compare directly.
@@ -22,6 +23,16 @@ enum GenerationSpeedSource: String, CaseIterable, Identifiable, Sendable {
         case .opencode: "Timed from first token to the end of the stream, counting reasoning tokens. Prompt reading and tool time are excluded."
         case .pi: "Timed from request start to the finished reply."
         case .zcode: "Timed from first token to completion, so waiting time is excluded."
+        case .capy: "Timed from request start to the finished reply, including reading its prompt."
+        }
+    }
+
+    /// Whether the recorded time also covers waiting for the first token, so a speed taken from it
+    /// reads low next to tools that time only the writing.
+    var timesWaiting: Bool {
+        switch self {
+        case .claude, .freebuff, .capy, .muse, .pi: true
+        case .codex, .antigravity, .opencode, .zcode: false
         }
     }
 
@@ -35,6 +46,7 @@ enum GenerationSpeedSource: String, CaseIterable, Identifiable, Sendable {
         case .muse: "muse"
         case .opencode: "opencode"
         case .zcode: "zai"
+        case .capy: "capy"
         case .pi: nil
         }
     }
@@ -50,6 +62,7 @@ enum GenerationSpeedSource: String, CaseIterable, Identifiable, Sendable {
         case .opencode: "opencode"
         case .pi: "pi"
         case .zcode: "zcode"
+        case .capy: "capy"
         }
     }
 
@@ -132,32 +145,29 @@ struct GenerationSpeedReading: Sendable, Decodable {
         var name: String { reportedName ?? "Unattributed" }
     }
 
-    /// Estimated writing speed with start-up and prompt reading separated out, for sources that
-    /// only time whole calls (Freebuff). See `generation_speed_streaming.rs`.
-    struct StreamingEstimate: Sendable, Codable, Equatable {
+    /// How one model's replies split into waiting and writing, for sources that only time whole
+    /// replies. See `generation_speed_streaming.rs`.
+    struct WritingEstimate: Sendable, Codable, Equatable {
         let tokensPerSecond: Double
         let startSeconds: Double
         let calls: Int
     }
 
-    struct StreamingPeriods: Sendable, Codable, Equatable {
-        var today: StreamingEstimate?
-        var yesterday: StreamingEstimate?
-        var week: StreamingEstimate?
-    }
-
-    /// One timed response, compactly encoded as [finish, duration, output tokens, model index].
+    /// One timed response, compactly encoded as [finish, duration, output tokens, model index, writing].
     struct Point: Sendable, Decodable, Equatable {
         let finishedMs: Int64
         let durationMs: Int64
         let outputTokens: Int64
         let model: Int
+        /// The part of the duration spent writing: all of it unless the wait was estimated.
+        let writingMs: Int64
 
-        init(finishedMs: Int64, durationMs: Int64, outputTokens: Int64, model: Int) {
+        init(finishedMs: Int64, durationMs: Int64, outputTokens: Int64, model: Int, writingMs: Int64? = nil) {
             self.finishedMs = finishedMs
             self.durationMs = durationMs
             self.outputTokens = outputTokens
             self.model = model
+            self.writingMs = writingMs ?? durationMs
         }
 
         init(from decoder: any Decoder) throws {
@@ -166,11 +176,16 @@ struct GenerationSpeedReading: Sendable, Decodable {
             durationMs = try fields.decode(Int64.self)
             outputTokens = try fields.decode(Int64.self)
             model = try fields.decode(Int.self)
+            writingMs = try fields.decode(Int64.self)
         }
 
         var finishedAt: Date { Date(timeIntervalSince1970: Double(finishedMs) / 1000) }
         var totals: GenerationSpeedTotals {
             .init(tokens: Double(outputTokens), seconds: Double(durationMs) / 1000, samples: 1)
+        }
+        /// The same reply timed over its writing alone.
+        var writing: GenerationSpeedTotals {
+            .init(tokens: Double(outputTokens), seconds: Double(writingMs) / 1000, samples: 1)
         }
     }
 
@@ -187,18 +202,11 @@ struct GenerationSpeedReading: Sendable, Decodable {
     var files: TranscriptFiles?
     var databases: DatabaseFiles?
     var models = ModelPeriods()
-    var streaming: StreamingPeriods?
+    /// Models whose wait was estimated and left out of their points' writing time.
+    var writing: [String: WritingEstimate]?
     var points: [Point]?
     var pointModels: [String]?
     var modelDisplayNames: [String: String]?
-
-    func streaming(for period: GenerationSpeedPeriod) -> StreamingEstimate? {
-        switch period {
-        case .today: streaming?.today
-        case .yesterday: streaming?.yesterday
-        case .week: streaming?.week
-        }
-    }
 
     func totals(for period: GenerationSpeedPeriod) -> GenerationSpeedTotals {
         switch period {
@@ -206,6 +214,12 @@ struct GenerationSpeedReading: Sendable, Decodable {
         case .yesterday: yesterday
         case .week: week
         }
+    }
+
+    /// Drop the bulky per-response chart data while keeping the small totals and model rows.
+    mutating func removeChartPoints() {
+        points = nil
+        pointModels = nil
     }
 
     private func modelTotals(for period: GenerationSpeedPeriod) -> [String: GenerationSpeedTotals] {
@@ -265,8 +279,15 @@ struct GenerationSpeedReport: Sendable, Decodable {
         }
 
         let provider: Registration
-        let reading: GenerationSpeedReading
-        let subscriptionReadings: [String: GenerationSpeedReading]
+        var reading: GenerationSpeedReading
+        var subscriptionReadings: [String: GenerationSpeedReading]
+
+        mutating func removeChartPoints() {
+            reading.removeChartPoints()
+            for key in subscriptionReadings.keys {
+                subscriptionReadings[key]?.removeChartPoints()
+            }
+        }
     }
 
     struct Section: Identifiable {
@@ -281,7 +302,7 @@ struct GenerationSpeedReport: Sendable, Decodable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case customProviders, customUnavailable, claude, codex, antigravity, freebuff, muse, opencode, pi, zcode
+        case customProviders, customUnavailable, claude, codex, antigravity, freebuff, muse, opencode, pi, zcode, capy
     }
 
     var customProviders: [CustomProvider] = []
@@ -295,6 +316,7 @@ struct GenerationSpeedReport: Sendable, Decodable {
     var opencode = GenerationSpeedReading()
     var pi = GenerationSpeedReading()
     var zcode = GenerationSpeedReading()
+    var capy = GenerationSpeedReading()
     /// When the scan ran, so a reopened screen can tell whether the kept report is still fresh.
     var scannedAt = Date()
 
@@ -372,6 +394,31 @@ struct GenerationSpeedReport: Sendable, Decodable {
         case .opencode: opencode
         case .pi: pi
         case .zcode: zcode
+        case .capy: capy
+        }
+    }
+
+    var hasChartPoints: Bool {
+        GenerationSpeedSource.allCases.contains { self[$0].points != nil }
+            || customProviders.contains { entry in
+                entry.reading.points != nil || entry.subscriptionReadings.values.contains { $0.points != nil }
+            }
+    }
+
+    /// Drop per-response chart data from every reading, standard and custom, while keeping totals
+    /// and model rows so the screen can still show its summary at once.
+    mutating func removeChartPoints() {
+        claude.removeChartPoints()
+        codex.removeChartPoints()
+        antigravity.removeChartPoints()
+        freebuff.removeChartPoints()
+        muse.removeChartPoints()
+        opencode.removeChartPoints()
+        pi.removeChartPoints()
+        zcode.removeChartPoints()
+        capy.removeChartPoints()
+        for index in customProviders.indices {
+            customProviders[index].removeChartPoints()
         }
     }
 }

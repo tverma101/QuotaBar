@@ -5,14 +5,15 @@ repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 workflow_path="${1:-$repo_root/.github/workflows/ci.yml}"
 windows_workflow_path="${2:-$repo_root/.github/workflows/windows-ci.yml}"
 linux_desktop_workflow_path="${3:-$repo_root/.github/workflows/linux-desktop-ci.yml}"
-if [[ $# -gt 3 || ! -f "$workflow_path" || ! -f "$windows_workflow_path" || ! -f "$linux_desktop_workflow_path" ]]; then
+linux_workflow_path="${4:-$repo_root/.github/workflows/linux-ci.yml}"
+if [[ $# -gt 4 || ! -f "$workflow_path" || ! -f "$windows_workflow_path" || ! -f "$linux_workflow_path" || ! -f "$linux_desktop_workflow_path" ]]; then
     printf 'QuotaBar CI workflow not found (or too many arguments): %s\n' "$workflow_path" >&2
     exit 1
 fi
 
 # Parse YAML rather than grepping comments or retired OpenUsage paths. Ruby and
 # its bundled YAML parser are present on the supported macOS CI runner.
-ruby - "$workflow_path" "$windows_workflow_path" "$linux_desktop_workflow_path" <<'RUBY'
+ruby - "$workflow_path" "$windows_workflow_path" "$linux_desktop_workflow_path" "$linux_workflow_path" <<'RUBY'
 require "yaml"
 
 path = ARGV.fetch(0)
@@ -57,7 +58,12 @@ require_contract(job["if"] == "${{ !cancelled() && (needs.route.result != 'succe
                  "check job must fall back to macOS unless routing explicitly selects false")
 steps = job["steps"]
 require_contract(steps.is_a?(Array) && !steps.empty?, "check job steps")
-{ "route" => workflow.dig("jobs", "route", "steps"), "check" => steps }.each do |name, job_steps|
+rust_job = workflow.dig("jobs", "rust")
+require_contract(rust_job.is_a?(Hash) && rust_job["needs"] == "route" && rust_job["if"] == job["if"] &&
+                 rust_job["runs-on"] == "macos-26" && rust_job["timeout-minutes"] == 30,
+                 "Rust port job must run beside the check job on the same routing")
+rust_steps = rust_job["steps"]
+{ "route" => workflow.dig("jobs", "route", "steps"), "check" => steps, "rust" => rust_steps }.each do |name, job_steps|
   require_contract(job_steps.is_a?(Array) && !job_steps.empty?, "#{name} job steps")
   checkout = job_steps.find { |step| step.is_a?(Hash) && step["uses"].to_s.start_with?("actions/checkout@") }
   require_contract(checkout && checkout.dig("with", "persist-credentials") == false,
@@ -70,9 +76,11 @@ commands = steps.flat_map { |step| step.is_a?(Hash) ? step["run"].to_s.lines : [
 require_contract(commands.include?("bash script/test_suites.sh --build"),
                  "Swift package build and full test-suite driver")
 suite = steps.index { |step| step["run"] == "bash script/test_suites.sh --build" }
-ladder = steps.index { |step| step["run"] == "bash script/verify_rust_port.sh --after-public-suite" }
-require_contract(suite && ladder && suite < ladder,
-                 "Rust port ladder must reuse the public suite build without running it again")
+artifacts = steps.index { |step| step["run"] == "bash script/verify_rust_port.sh --public-artifacts" }
+require_contract(suite && artifacts && suite < artifacts,
+                 "check job must scan the public artifacts the suite built")
+require_contract(rust_steps.any? { |step| step["run"] == "bash script/verify_rust_port.sh --without-public-suite" },
+                 "Rust port job must run every other check without running the public suite again")
 benchmark_condition = "inputs.performance || github.ref == 'refs/heads/codex/token-accounting-cpu-benchmark'"
 %w[CARGO_PROFILE_RELEASE_LTO CARGO_PROFILE_RELEASE_CODEGEN_UNITS].zip(%w[true 1], %w[off 16]).each do |variable, release, ci|
   require_contract(job.dig("env", variable) == "${{ (#{benchmark_condition}) && '#{release}' || '#{ci}' }}",
@@ -83,7 +91,7 @@ end
   require_contract(benchmark && benchmark["if"] == benchmark_condition,
                    "#{driver} must run only when benchmarking is enabled")
 end
-require_contract(job.dig("env", "QUOTABAR_VERIFY_PARALLEL") == "1",
+require_contract(rust_job.dig("env", "QUOTABAR_VERIFY_PARALLEL") == "1",
                  "macOS CI must run independent Rust port stages in parallel")
 
 linux_desktop = YAML.load_file(ARGV.fetch(2))
@@ -122,6 +130,7 @@ windows_distribution = "github.ref_type == 'tag' || (github.event_name == 'workf
 windows_condition = "${{ !cancelled() && (!inputs.update_version || needs.route.outputs.update_version != '') && (needs.route.result != 'success' || needs.route.outputs.windows != 'false') }}"
 windows_route = windows_workflow.dig("jobs", "route")
 windows_frontend_job = windows_workflow.dig("jobs", "frontend")
+windows_native_job = windows_workflow.dig("jobs", "native")
 windows_job = windows_workflow.dig("jobs", "installer")
 upload_job = windows_workflow.dig("jobs", "upload")
 publisher = windows_workflow.dig("jobs", "publish-update")
@@ -147,14 +156,21 @@ require_contract(windows_job["needs"] == "route" && windows_job["if"] == windows
 require_contract(windows_job["timeout-minutes"] == "${{ (#{windows_distribution}) && 45 || 35 }}",
                  "Windows CI must bound branch and distribution jobs")
 %w[CARGO_PROFILE_RELEASE_LTO CARGO_PROFILE_RELEASE_CODEGEN_UNITS].zip(%w[thin 1], %w[off 16]).each do |variable, release, ci|
-  value = windows_job.dig("env", variable)
-  require_contract(value == "${{ (#{windows_distribution}) && '#{release}' || '#{ci}' }}",
+  expected = "${{ (#{windows_distribution}) && '#{release}' || '#{ci}' }}"
+  require_contract([windows_job, windows_native_job].all? { |native| native&.dig("env", variable) == expected },
                    "release tags and QA must use the distribution Rust profile and quick updates must use the faster CI profile")
 end
 windows_steps = windows_job["steps"]
 windows_runs = windows_steps.map { |step| step["run"].to_s.strip }
-require_contract(windows_runs.include?("cargo test --locked --release -p quotabar-core -p quotabar-cli"),
-                 "Windows installer job must run the native CLI and provider runtime tests")
+windows_native_runs = windows_native_job["steps"].map { |step| step["run"].to_s.strip }
+require_contract(windows_native_job["needs"] == "route" && windows_native_job["if"] == windows_condition &&
+                 windows_native_job["runs-on"] == "windows-2022" &&
+                 windows_native_job["timeout-minutes"] == windows_job["timeout-minutes"] &&
+                 windows_native_runs.include?("cargo test --locked --release -p quotabar-core -p quotabar-cli"),
+                 "Windows CLI and provider runtime tests must run beside the installer build")
+native_checkout = windows_native_job["steps"].find { |step| step["uses"].to_s.start_with?("actions/checkout@") }
+require_contract(native_checkout && native_checkout.dig("with", "persist-credentials") == false,
+                 "Windows native checkout must disable credential persistence")
 require_contract(!windows_runs.include?("bun run test"),
                  "Windows installer job must leave frontend tests to the parallel frontend job")
 build_index = windows_steps.index { |step| step["name"] == "Build x64 Installer" }
@@ -166,7 +182,8 @@ require_contract(staging_upload && staging_upload.dig("with", "name") == "quotab
                  "installer must upload only a bounded staging artifact for the gated QA upload")
 require_contract(upload_job.is_a?(Hash) &&
                  upload_job["name"] == "Upload Windows QA Installer" &&
-                 upload_job["needs"] == %w[route installer frontend] &&
+                 upload_job["needs"] == %w[route installer frontend native] &&
+                 upload_job["if"].to_s.include?("needs.native.result == 'success'") &&
                  upload_job["if"].to_s.include?("needs.frontend.result == 'success'") &&
                  upload_job["if"].to_s.include?("needs.installer.result == 'success'") &&
                  upload_job["if"].to_s.include?("needs.route.outputs.windows != 'false'") &&
@@ -179,12 +196,13 @@ require_contract(upload_download && upload_download.dig("with", "name") == "quot
                  upload_publish && upload_publish.dig("with", "name") == "quotabar-windows-x64-qa" &&
                  upload_publish.dig("with", "if-no-files-found") == "error",
                  "Windows QA upload job must publish the staging installer only after both test jobs pass")
-require_contract(publisher && publisher["needs"] == %w[route installer frontend upload] &&
+require_contract(publisher && publisher["needs"] == %w[route installer frontend native upload] &&
                  publisher["if"] == "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'tverma101/QuotaBar' && needs.route.outputs.update_version != ''",
                  "publisher must require successful frontend tests, a successful installer build, and a completed QA installer upload on QuotaBar main")
 require_contract(windows_workflow.dig("permissions", "contents") == "read" &&
                  publisher.dig("permissions", "contents") == "write" &&
                  windows_route["permissions"].nil? && windows_frontend_job["permissions"].nil? &&
+                 windows_native_job["permissions"].nil? &&
                  windows_job["permissions"].nil? && upload_job["permissions"].nil?,
                  "only the publisher may write the Windows update feed")
 require_contract(publisher["timeout-minutes"] == 10 && publisher.dig("concurrency", "group") == "update-feed" &&
@@ -198,6 +216,42 @@ require_contract(download && download["with"] == {
   require_contract(windows_events.dig(event, "branches")&.include?("main"), "Windows #{event} must check main")
   %w[paths paths-ignore].each do |filter|
     require_contract(!windows_events.fetch(event).key?(filter), "Windows #{event} must classify the complete diff")
+  end
+end
+
+linux_workflow = YAML.load_file(ARGV.fetch(3))
+linux_events = linux_workflow["on"] || linux_workflow[true]
+require_contract(linux_events.key?("workflow_dispatch"), "Linux CI must support manual dispatch")
+linux_route = linux_workflow.dig("jobs", "route")
+linux_job = linux_workflow.dig("jobs", "check")
+require_contract(linux_route.dig("outputs", "linux") == "${{ steps.changes.outputs.linux }}",
+                 "Linux route job must classify Linux changes")
+require_contract(linux_route["steps"].any? { |step| step.is_a?(Hash) && step["run"].to_s.include?('bash script/ci_needs_linux.sh "$base"') },
+                 "Linux route job must run the Linux change classifier")
+route_checkout = linux_route["steps"].find { |step| step["uses"].to_s.start_with?("actions/checkout@") }
+require_contract(route_checkout && route_checkout.dig("with", "fetch-depth") == 2 &&
+                 route_checkout.dig("with", "persist-credentials") == false,
+                 "Linux route checkout must fetch the PR base and disable credential persistence")
+linux_condition = "${{ !cancelled() && (needs.route.result != 'success' || needs.route.outputs.linux != 'false') }}"
+require_contract(linux_job.is_a?(Hash) && linux_job["needs"] == "route" && linux_job["if"] == linux_condition &&
+                 linux_job["runs-on"] == "ubuntu-24.04" && linux_job["timeout-minutes"] == 30,
+                 "Linux CLI job must run on ubuntu-24.04 with change routing and a time bound")
+linux_steps = linux_job["steps"]
+linux_checkout = linux_steps.find { |step| step["uses"].to_s.start_with?("actions/checkout@") }
+require_contract(linux_checkout && linux_checkout.dig("with", "persist-credentials") == false,
+                 "Linux checkout must disable credential persistence")
+linux_runs = linux_steps.map { |step| step["run"].to_s }
+require_contract(linux_runs.any? { |run| run.include?("libdbus-1-dev") && run.include?("cmake") },
+                 "Linux CLI job must install the native build dependencies")
+cli_test = linux_steps.find { |step| step["run"].to_s.strip == "cargo test --locked --release -p quotabar-core -p quotabar-cli" }
+require_contract(cli_test && cli_test["working-directory"] == "windows",
+                 "Linux CLI job must run the same native CLI and provider runtime tests as Windows CI in windows")
+require_contract(linux_runs.any? { |run| run.strip == "cargo test --locked --release --workspace --manifest-path Rust/Cargo.toml" },
+                 "Linux CLI job must run the full Rust workspace suite")
+%w[push pull_request].each do |event|
+  require_contract(linux_events.dig(event, "branches")&.include?("main"), "Linux #{event} must check main")
+  %w[paths paths-ignore].each do |filter|
+    require_contract(!linux_events.fetch(event).key?(filter), "Linux #{event} must classify the complete diff")
   end
 end
 puts "QuotaBar CI routing and test-suite contracts passed"

@@ -31,7 +31,7 @@ final class CodexRouterLedgerWatcherTests: XCTestCase {
         defer { center.removeObserver(observer) }
 
         try append(line: #"{"at":"2026-09-24T12:00:01Z"}"#, to: ledger)
-        await fulfillment(of: [woke], timeout: 5)
+        await fulfillment(of: [woke], timeout: TestLimit.hang)
     }
 
     func testLedgerAppendBurstCoalescesAndTrailingWakeArrivesWithoutAnotherAppend() async throws {
@@ -60,7 +60,7 @@ final class CodexRouterLedgerWatcherTests: XCTestCase {
             }
             defer { center.removeObserver(observer) }
             try append(line: #"{"at":"2026-09-24T12:00:00Z"}"#, to: ledger)
-            await fulfillment(of: [first], timeout: 5)
+            await fulfillment(of: [first], timeout: TestLimit.hang)
         }
 
         let trailing = expectation(description: "one trailing wake arrives after the gate")
@@ -80,7 +80,7 @@ final class CodexRouterLedgerWatcherTests: XCTestCase {
         await fulfillment(of: [suppressed], timeout: 0.25)
         center.removeObserver(suppressionObserver)
 
-        await fulfillment(of: [trailing], timeout: 5)
+        await fulfillment(of: [trailing], timeout: TestLimit.hang)
     }
 
     private func makeLedger() throws -> (directory: URL, ledger: URL) {

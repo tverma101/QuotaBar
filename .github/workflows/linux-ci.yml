@@ -1,0 +1,95 @@
+name: Linux CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  route:
+    name: Classify Linux Changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      linux: ${{ steps.changes.outputs.linux }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Select Linux CI
+        id: changes
+        env:
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            linux=true
+          else
+            # Compare the actual PR merge result with its base, not the contributor's checkout.
+            base="$PUSH_BEFORE"
+            if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+              base=HEAD^1
+            fi
+            linux="$(bash script/ci_needs_linux.sh "$base")"
+          fi
+          printf 'linux=%s\n' "$linux" >> "$GITHUB_OUTPUT"
+
+  check:
+    name: Test Linux CLI and Provider Runtime
+    needs: route
+    # A skipped job still reports a check; a path-filtered workflow would leave it pending.
+    if: ${{ !cancelled() && (needs.route.result != 'success' || needs.route.outputs.linux != 'false') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # Test the same optimized code without paying for whole-program Rust LTO on every run.
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install Linux Build Dependencies
+        # aws-lc-sys (rustls) builds with cmake, keyring's Secret Service backend
+        # needs libdbus-1 headers through pkg-config, and bundled SQLite/QuickJS
+        # compile with the system C toolchain.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config libdbus-1-dev
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          # Cache both workspaces this job builds.
+          workspaces: |
+            windows -> target
+            Rust -> target
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # Mirrors the native CLI/runtime step Windows CI runs.
+      - name: Test Linux CLI and Provider Runtime
+        working-directory: windows
+        run: cargo test --locked --release -p quotabar-core -p quotabar-cli
+
+      # The shared engine and the macOS C ABI crate also compile on Linux; keep them green there.
+      - name: Test Rust Workspace on Linux
+        run: cargo test --locked --release --workspace --manifest-path Rust/Cargo.toml
+
+      - name: Smoke-test Linux CLI
+        working-directory: windows
+        run: |
+          cargo build --locked --release -p quotabar-cli
+          ./target/release/quotabar-cli --help > /dev/null

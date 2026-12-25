@@ -46,7 +46,44 @@
     "settingsTabTray": "Zasobnik",
     "settingsTabLook": "Wygląd",
     "settingsTabProviders": "Dostawcy",
-    "settingsTabAdvanced": "Zaawansowane"
+    "settingsTabAdvanced": "Zaawansowane",
+    "settingsPages": {
+      "general": {
+        "title": "Ogólne",
+        "subtitle": "Uruchamianie, aktualizacje i skrót"
+      },
+      "appearance": {
+        "title": "Wygląd",
+        "subtitle": "Motyw, gęstość i animacje"
+      },
+      "tray": {
+        "title": "Zasobnik systemowy",
+        "subtitle": "Styl ikony i jej zawartość"
+      },
+      "usage": {
+        "title": "Użycie i wydatki",
+        "subtitle": "Wskaźniki, odświeżanie i waluta"
+      },
+      "notifications": {
+        "title": "Powiadomienia",
+        "subtitle": "Alerty limitów i dźwięk"
+      },
+      "accounts": {
+        "title": "Konta",
+        "subtitle": "Logowanie, zmiana nazwy i usuwanie"
+      },
+      "privacy": {
+        "title": "Prywatność i historia",
+        "subtitle": "Widoczność i zapisane użycie"
+      },
+      "tools": {
+        "title": "Narzędzia i pomoc",
+        "subtitle": "Lokalne API, dzienniki i reset"
+      },
+      "history": {
+        "title": "Zapisana historia"
+      }
+    }
   },
   "footer": {
     "downloadingUpdate": "Pobieranie aktualizacji {{progress}}%",
@@ -126,7 +163,7 @@
     },
     "trayIcon": {
       "title": "Ikona zasobnika / paska menu",
-      "descriptionModern": "Wybierz styl ikony poniżej. Metryki zasobnika używają głównych linii zużycia każdego dostawcy (tak jak Classic). Skonfiguruj linie zasobnika per dostawca w sekcji Dostawcy, gdy potrzeba.",
+      "configureReadout": "Skonfiguruj wskaźnik zużycia",
       "descriptionClassic": "Co wyświetla się obok zegara (Linux/Windows) lub w pasku menu (macOS). Nowe instalacje domyślnie używają Plugin (logo dostawcy + zużycie). Gdy Cursor jest włączony i wybierzesz Plugin, Logo fill, Logo grid lub Pie, możesz wybrać, która metryka Cursor steruje odczytem (Credits wyświetlane są w dolarach w zasobniku).",
       "aria": "Styl ikony paska menu"
     },
@@ -230,6 +267,20 @@
         "365": "1 rok",
         "0": "Na zawsze"
       }
+    },
+    "rows": {
+      "showUsageAs": "Pokazuj użycie jako",
+      "refreshEvery": "Odświeżaj co",
+      "resetTimes": "Czas resetu",
+      "countdown": "Odliczanie",
+      "exactTime": "Dokładna godzina",
+      "theme": "Motyw",
+      "layout": "Układ",
+      "density": "Gęstość",
+      "currency": "Waluta",
+      "resetAll": "Zresetuj wszystkie ustawienia…",
+      "reduceAnimations": "Ogranicz animacje",
+      "interfaceScale": "Skala interfejsu"
     }
   }
 }

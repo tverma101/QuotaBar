@@ -31,6 +31,7 @@ impl Record for Completion {
                 duration_ms: reader.i64()?,
                 output_tokens: reader.i64()?,
                 model: reader.opt_str()?.map(|value| value.to_string()),
+                prompt: None,
             },
         ))
     }
@@ -126,6 +127,7 @@ fn completion(line: &[u8]) -> Option<Completion> {
         duration_ms: event.duration_ms?,
         output_tokens: event.usage?.output_tokens?,
         model,
+        prompt: None,
     };
     (sample.output_tokens > 0 && (200..=300_000).contains(&sample.duration_ms))
         .then(|| Completion(id.to_owned(), sample))

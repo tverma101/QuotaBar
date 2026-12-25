@@ -1,5 +1,5 @@
 import { act, fireEvent, render, renderHook, screen } from "@testing-library/react"
-import { createRef } from "react"
+import { createRef, useRef } from "react"
 import { beforeEach, expect, it, vi } from "vitest"
 import { useModernPanel } from "@/hooks/app/use-modern-panel"
 
@@ -44,6 +44,30 @@ it("provides Customize and undo shortcuts without overriding input or dialog con
 
   fireEvent.keyDown(document.body, { key: "Escape" })
   expect(onBack).toHaveBeenCalledTimes(1)
+})
+
+it("focuses the incoming heading and restores the opener when navigating back", () => {
+  function Panel({ screenKey, depth }: { screenKey: string; depth: number }) {
+    const panelRef = useRef<HTMLDivElement>(null)
+    const contentRef = useRef<HTMLDivElement>(null)
+    useModernPanel({
+      panelRef, contentRef, screenKey, navigationDepth: depth,
+      canGoBack: depth > 0, showAbout: false, onBack: vi.fn(), onHome: vi.fn(),
+      onOpenSettings: vi.fn(), onShowAbout: vi.fn(), onUndo: vi.fn(), onCustomizeShortcut: vi.fn(),
+    })
+    return <div ref={panelRef}>
+      {depth ? <h2 data-panel-screen-title tabIndex={-1}>Customize</h2> : null}
+      <div><div key={screenKey} ref={contentRef} tabIndex={-1}>
+        {!depth ? <button data-panel-focus-key="options">Options</button> : null}
+      </div></div>
+    </div>
+  }
+  const view = render(<Panel screenKey="dashboard" depth={0} />)
+  screen.getByRole("button", { name: "Options" }).focus()
+  view.rerender(<Panel screenKey="customize" depth={1} />)
+  expect(screen.getByRole("heading", { name: "Customize" })).toHaveFocus()
+  view.rerender(<Panel screenKey="dashboard" depth={0} />)
+  expect(screen.getByRole("button", { name: "Options" })).toHaveFocus()
 })
 
 // The jsdom ResizeObserver in test/setup.ts never calls back, which hides the

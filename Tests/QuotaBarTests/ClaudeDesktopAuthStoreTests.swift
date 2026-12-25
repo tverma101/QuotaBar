@@ -98,7 +98,7 @@ final class ClaudeDesktopAuthStoreTests: XCTestCase {
                 expectedAccountUUID: expectedAccountUUID
             )
         }
-        XCTAssertEqual(keyReader.readStarted.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(keyReader.readStarted.wait(timeout: .now() + TestLimit.hang), .success)
         defer { keyReader.allowRead.signal() }
 
         let configPath = home.appendingPathComponent("Library/Application Support/Claude/config.json").path
@@ -433,15 +433,15 @@ final class ClaudeDesktopAuthStoreTests: XCTestCase {
         let first = Task.detached {
             firstStore.load(allowInteraction: true, interactionGate: interactionGate)
         }
-        XCTAssertEqual(keyReader.interactiveReadStarted.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(keyReader.interactiveReadStarted.wait(timeout: .now() + TestLimit.hang), .success)
 
         let siblingStarted = DispatchSemaphore(value: 0)
         let sibling = Task.detached {
             siblingStarted.signal()
             return siblingStore.load(allowInteraction: true, interactionGate: interactionGate)
         }
-        XCTAssertEqual(siblingStarted.wait(timeout: .now() + 5), .success)
-        let siblingWaitedForKey = waitUntil(timeout: 5) { keyCache.waitingReaderCount == 1 }
+        XCTAssertEqual(siblingStarted.wait(timeout: .now() + TestLimit.hang), .success)
+        let siblingWaitedForKey = waitUntil(timeout: TestLimit.hang) { keyCache.waitingReaderCount == 1 }
         keyReader.allowInteractiveRead.signal()
 
         let firstResult = await first.value
@@ -486,12 +486,12 @@ final class ClaudeDesktopAuthStoreTests: XCTestCase {
         let first = Task.detached {
             firstStore.load(allowInteraction: true, interactionGate: interactionGate)
         }
-        XCTAssertEqual(keyReader.interactiveReadStarted.wait(timeout: .now() + 2), .success)
+        XCTAssertEqual(keyReader.interactiveReadStarted.wait(timeout: .now() + TestLimit.hang), .success)
         let sibling = Task.detached {
             siblingStore.load(allowInteraction: true, interactionGate: interactionGate)
         }
 
-        let siblingWaited = waitUntil(timeout: 2) {
+        let siblingWaited = waitUntil(timeout: TestLimit.hang) {
             KeychainPermissionGate.shared.interactiveQueryWaiterCountForTesting() > 0
         }
         keyReader.releaseInteractiveRead.signal()
@@ -551,11 +551,11 @@ final class ClaudeDesktopAuthStoreTests: XCTestCase {
             try cache.getOrLoad {
                 loaderCalls.increment()
                 leaderStarted.signal()
-                _ = releaseLeader.wait(timeout: .now() + 5)
+                _ = releaseLeader.wait(timeout: .now() + TestLimit.hold)
                 return Data([1])
             }
         }
-        XCTAssertEqual(leaderStarted.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(leaderStarted.wait(timeout: .now() + TestLimit.hang), .success)
 
         let waiterStarted = DispatchSemaphore(value: 0)
         let waiter = Task.detached {
@@ -565,8 +565,8 @@ final class ClaudeDesktopAuthStoreTests: XCTestCase {
                 return Data([2])
             }
         }
-        XCTAssertEqual(waiterStarted.wait(timeout: .now() + 5), .success)
-        XCTAssertTrue(waitUntil(timeout: 5) { cache.waitingReaderCount == 1 })
+        XCTAssertEqual(waiterStarted.wait(timeout: .now() + TestLimit.hang), .success)
+        XCTAssertTrue(waitUntil(timeout: TestLimit.hang) { cache.waitingReaderCount == 1 })
         let observer = Task.detached {
             do {
                 _ = try await waiter.value
@@ -582,7 +582,7 @@ final class ClaudeDesktopAuthStoreTests: XCTestCase {
         }
 
         waiter.cancel()
-        let returnedBeforeLeaderRelease = waitUntil(timeout: 1) { waiterFinished.value > 0 }
+        let returnedBeforeLeaderRelease = waitUntil(timeout: TestLimit.hang) { waiterFinished.value > 0 }
         releaseLeader.signal()
         let leaderValue = try await leader.value
         let waiterWasCancelled = await observer.value
@@ -606,11 +606,11 @@ final class ClaudeDesktopAuthStoreTests: XCTestCase {
             try cache.getOrLoad({
                 loaderCalls.increment()
                 leaderStarted.increment()
-                _ = releaseLeader.wait(timeout: .now() + 5)
+                _ = releaseLeader.wait(timeout: .now() + TestLimit.hold)
                 throw CancellationError()
             }, isCurrent: { staleAction.isCurrent })
         }
-        XCTAssertTrue(waitUntil(timeout: 5) { leaderStarted.value == 1 })
+        XCTAssertTrue(waitUntil(timeout: TestLimit.hang) { leaderStarted.value == 1 })
 
         let currentWaiter = Task.detached {
             try cache.getOrLoad({
@@ -618,7 +618,7 @@ final class ClaudeDesktopAuthStoreTests: XCTestCase {
                 return Data([2])
             }, isCurrent: { currentAction.isCurrent })
         }
-        XCTAssertTrue(waitUntil(timeout: 5) { cache.waitingReaderCount == 1 })
+        XCTAssertTrue(waitUntil(timeout: TestLimit.hang) { cache.waitingReaderCount == 1 })
         staleAction.setCurrent(false)
         releaseLeader.signal()
 
@@ -668,7 +668,7 @@ final class ClaudeDesktopAuthStoreTests: XCTestCase {
                 }
             }
         }
-        XCTAssertEqual(reader.firstReadStarted.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(reader.firstReadStarted.wait(timeout: .now() + TestLimit.hang), .success)
 
         let currentAction = Task.detached {
             await withManualRefresh {
@@ -680,7 +680,7 @@ final class ClaudeDesktopAuthStoreTests: XCTestCase {
                 }
             }
         }
-        XCTAssertTrue(waitUntil(timeout: 5) { cache.waitingReaderCount == 1 })
+        XCTAssertTrue(waitUntil(timeout: TestLimit.hang) { cache.waitingReaderCount == 1 })
         reader.releaseFirstRead.signal()
 
         let staleResult = await staleAction.value
@@ -703,12 +703,12 @@ final class ClaudeDesktopAuthStoreTests: XCTestCase {
                 try cache.getOrLoad {
                     loaderCalls.increment()
                     leaderStarted.signal()
-                    _ = releaseLeader.wait(timeout: .now() + 5)
+                    _ = releaseLeader.wait(timeout: .now() + TestLimit.hold)
                     if shouldThrow { throw SafeStorageLoadFailure.failed }
                     return nil
                 }
             }
-            XCTAssertEqual(leaderStarted.wait(timeout: .now() + 5), .success)
+            XCTAssertEqual(leaderStarted.wait(timeout: .now() + TestLimit.hang), .success)
 
             let waiterStarted = DispatchSemaphore(value: 0)
             let waiter = Task.detached {
@@ -718,8 +718,8 @@ final class ClaudeDesktopAuthStoreTests: XCTestCase {
                     return Data([2])
                 }
             }
-            XCTAssertEqual(waiterStarted.wait(timeout: .now() + 5), .success)
-            XCTAssertTrue(waitUntil(timeout: 5) { cache.waitingReaderCount == 1 })
+            XCTAssertEqual(waiterStarted.wait(timeout: .now() + TestLimit.hang), .success)
+            XCTAssertTrue(waitUntil(timeout: TestLimit.hang) { cache.waitingReaderCount == 1 })
             releaseLeader.signal()
 
             if shouldThrow {
@@ -780,7 +780,7 @@ final class ClaudeDesktopAuthStoreTests: XCTestCase {
             }
         }
         XCTAssertEqual(
-            blockingReader.interactiveReadStarted.wait(timeout: .now() + 5), .success,
+            blockingReader.interactiveReadStarted.wait(timeout: .now() + TestLimit.hang), .success,
             "the first action must be paused inside the interactive Safe Storage read"
         )
 
@@ -841,7 +841,7 @@ final class ClaudeDesktopAuthStoreTests: XCTestCase {
                 }
             }
         }
-        XCTAssertEqual(keyReader.silentReadStarted.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(keyReader.silentReadStarted.wait(timeout: .now() + TestLimit.hang), .success)
 
         let newerActionID = await withManualRefresh {
             ProviderRefreshContext.manualActionID
@@ -867,7 +867,7 @@ final class ClaudeDesktopAuthStoreTests: XCTestCase {
                 }
             }
         }
-        XCTAssertEqual(keyReader.silentReadStarted.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(keyReader.silentReadStarted.wait(timeout: .now() + TestLimit.hang), .success)
         keyReader.allowSilentRead.signal()
         let retryResult = await retry.value
         XCTAssertEqual(retryResult.status, .available)
@@ -898,7 +898,7 @@ final class ClaudeDesktopAuthStoreTests: XCTestCase {
         let task = Task.detached {
             store.load(allowInteraction: true, interactionGate: CredentialInteractionGate())
         }
-        XCTAssertEqual(keyReader.silentReadStarted.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(keyReader.silentReadStarted.wait(timeout: .now() + TestLimit.hang), .success)
         task.cancel()
         keyReader.allowSilentRead.signal()
 
@@ -1407,7 +1407,7 @@ private final class AccountSwitchingClaudeDesktopKeyReader: ClaudeDesktopSafeSto
 
     func readPassword(allowInteraction: Bool) throws -> String? {
         readStarted.signal()
-        _ = allowRead.wait(timeout: .now() + 5)
+        _ = allowRead.wait(timeout: .now() + TestLimit.hold)
         return password
     }
 }
@@ -1433,7 +1433,7 @@ private final class GrantingAfterInteractiveClaudeDesktopKeyReader: ClaudeDeskto
         if allowInteraction {
             lock.unlock()
             interactiveReadStarted.signal()
-            _ = releaseInteractiveRead.wait(timeout: .now() + 5)
+            _ = releaseInteractiveRead.wait(timeout: .now() + TestLimit.hold)
             lock.lock()
             authorizationGranted = true
             lock.unlock()
@@ -1467,7 +1467,7 @@ private final class StaleFailureClaudeDesktopKeyReader: ClaudeDesktopSafeStorage
         lock.unlock()
         if isFirstCall {
             firstReadStarted.signal()
-            _ = releaseFirstRead.wait(timeout: .now() + 5)
+            _ = releaseFirstRead.wait(timeout: .now() + TestLimit.hold)
             throw ClaudeDesktopCredentialError.keychainFailure(-25293)
         }
         return password

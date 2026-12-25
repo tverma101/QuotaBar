@@ -8,7 +8,7 @@ credential cache across its organizations rather than rereading it for each card
 ## When data updates
 
 - QuotaBar checks every enabled provider at launch. Routine live-quota checks run every minute on AC or every two minutes on battery or in Low Power Mode, whether the panel is open or closed. Most routine ticks cover pinned and notification-relevant meters; every five minutes, the next regular check also covers all other enabled providers. Opening the panel shows cached values and never advances these deadlines or schedules provider work. Antigravity's limits come from `agy usage --json`. QuotaBar launches it only when local Antigravity history changed (at most every 2 minutes), a limit window reset, 30 minutes passed, or you pressed Refresh (at most once a minute) — never on every quota tick. Time asleep counts toward the quota deadline, measured on a sleep-aware monotonic clock: when the Mac wakes, QuotaBar re-checks immediately, so meters refresh promptly if the interval passed during sleep (the footer no longer sits at 0s over stale meters), while a short sleep does not refresh early. Waking does not by itself start a history scan — accounting keeps its own schedule.
-- By default, QuotaBar runs a full usage-history sweep every four hours. Between sweeps, lightweight file checks watch active local history sources (OpenCode, Claude including nested subagent logs and Cowork sandboxes, Codex including archived rollouts, router homes and FCC's proxy database, Antigravity, Grok, Hermes, pi, and Z.ai) and Cursor meter changes. When a provider's local usage actually moves, QuotaBar queues a provider-only fold (at most once per minute while the panel is visible, every five minutes on AC while hidden, or every ten minutes on battery / Low Power Mode) and skips unchanged providers. Changes to Claude, Codex, Hermes, pi or the OpenCode Muse bridge also queue enabled OpenCode cards because OpenCode folds those local sources; Cursor waits for its five-minute remote export cache. A visible manual retry or visible narrow fold uses the interactive CPU budget, while scheduled full-history sweeps stay paced. Routine scans and CodexRouter ledger changes share a five-minute worker cooldown, even after quitting and reopening QuotaBar. A warm launch can show local cached history without starting a scan. When iCloud Sync is enabled, its five-minute history schedule still applies. History folds run independently of quota checks. The panel countdown tracks the same power-aware quota deadline in every view.
+- By default, QuotaBar runs a full usage-history sweep every four hours. Between sweeps, lightweight file checks watch active local history sources (OpenCode, Claude including nested subagent logs and Cowork sandboxes, Codex including archived rollouts, router homes and FCC's proxy database, Antigravity, Grok, Hermes, pi, Z.ai, and Capy) and Cursor meter changes. When a provider's local usage actually moves, QuotaBar queues a provider-only fold (at most once per minute while the panel is visible, every five minutes on AC while hidden, or every ten minutes on battery / Low Power Mode) and skips unchanged providers. Changes to Claude, Codex, Hermes, pi or the OpenCode Muse bridge also queue enabled OpenCode cards because OpenCode folds those local sources; Cursor waits for its five-minute remote export cache. A visible manual retry or visible narrow fold uses the interactive CPU budget, while scheduled full-history sweeps stay paced. Routine scans and CodexRouter ledger changes share a five-minute worker cooldown, even after quitting and reopening QuotaBar. A warm launch can show local cached history without starting a scan. When iCloud Sync is enabled, its five-minute history schedule still applies. History folds run independently of quota checks. The panel countdown tracks the same power-aware quota deadline in every view.
 - The provider header displays Outdated when a quota check or a usage history update is overdue. Each uses its own freshness window, so a healthy background history cycle does not show a stale badge.
 - Refresh requests that need all providers run in two phases: fetch every enabled provider's live quota meters, then recompute local accounting (spend tiles and history) and merge it with those meters. Accepted explicit background triggers follow the same ordering. A due history scan runs even if the previous snapshot is still fresh, preserving the recovered meters and normal failure backoff. A visible CodexRouter usage change queues a narrow Codex/OpenCode fold without quota API rereads. Freebuff cloud activity and changes to Devin's local session database or session logs each queue a provider-only fold at most once every 15 minutes while automatic history is enabled. Refresh Now, the one-shot CLI, and the local API can refresh directly.
 - While a pass is running, repeated wakes of the same kind coalesce, while distinct causes (ledger changes, provider toggles, and refresh requests) are all retained for the next pass.
@@ -49,7 +49,7 @@ A short burst above the limit is allowed after a quiet spell, so a small refresh
 - **The app enforces the limit.** History scans run in a separate process. QuotaBar measures that
   process and everything it starts, and pauses them when they overspend. A scanner does not have to
   cooperate, so a new or misbehaving one is limited too. If QuotaBar quits, the scan ends with it.
-- **Scans inside the app share one limit.** Token Speed, including its custom providers, and
+- **Scans inside the app share one limit.** Capy history, Token Speed (including its custom providers) and
   refreshes you start by hand run in the app. All their threads share the same allowance.
 - **An interrupted scan continues.** Parsed log files are saved as the scan goes, and a large log
   keeps the lines already read. A scan that is cancelled, times out or is cut short by a restart picks up
@@ -147,7 +147,8 @@ unchanged. Refresh Now always downloads a fresh export.
 Claude and Codex cache entries also remember which account produced them. If you swap the account
 signed in at the provider's default home between launches, the previous account's cached values are
 discarded at the next launch (the card starts empty and fills on its first fetch) instead of briefly
-showing the old account's limits and plan under the new login. OpenCode fingerprints its complete Go
+showing the old account's limits and plan under the new login. Grok Build also sets the previous
+account's history aside but keeps counting it on the one Grok Build card. OpenCode fingerprints its complete Go
 key inventory, including a single key or an empty inventory. At launch, a changed or unreadable
 inventory clears cached quota meters while retaining machine-local spend history. During a refresh,
 an unreadable credential source withholds new Go quota requests and clears caps whose account owner
@@ -250,8 +251,15 @@ contribution from an iCloud-combined spend total. When a provider publishes the 
 partly unreadable source together with its history warning, the cache fences that subset against the
 retained history: days it reports lower (or not at all) keep their retained values, while days it
 covers at higher tokens still update. At equal tokens, missing cost, cost completeness, model rows,
-unknown models, API estimates, or provenance are kept from the last good history. A complete scan
-without the warning replaces history wholesale, so genuine deletions and corrections still apply.
+unknown models, API estimates, or provenance are kept from the last good history.
+
+A recorded day keeps its total when its source later forgets it, for example after a chat or log
+cleanup, or when an export only covers the last 30 days. Every completed scan is compared with the
+saved history one day at a time: a higher or equal total takes the new scan, including corrected
+prices, and a lower or missing one keeps the saved day with its models and cost. If this Mac's time
+zone or the set of accounts sharing a source changes, usage can move between days or cards, so only
+saved days older than everything the new scan covers are kept. Switching to a different account still
+starts that card over, except for OpenCode and Antigravity, whose history belongs to this Mac.
 
 Rows that have never had data show "No data" rather than made-up numbers.
 

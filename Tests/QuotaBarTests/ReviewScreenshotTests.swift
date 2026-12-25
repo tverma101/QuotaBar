@@ -57,6 +57,31 @@ final class ReviewScreenshotTests: XCTestCase {
         }
     }
 
+    func testGrokBuildKeychainRequestRendersForReview() throws {
+        let provider = Provider(id: "cursor", displayName: "Grok Build", icon: .providerMark("cursor"))
+        let view = VStack(alignment: .leading, spacing: 14) {
+            SettingsSection("Provider Health") {
+                ProviderHealthSection.row(
+                    provider: provider, message: CursorAuthError.credentialPermissionRequired.localizedDescription,
+                    canRetry: true, refreshing: false, density: .regular,
+                    retryTitle: "Request Keychain Access", retry: {}
+                )
+            }
+            DashboardMetricCard {
+                AccountNameText(text: provider.displayName).padding(WidgetRowView.horizontalInset)
+            } rows: {
+                GrokBuildKeychainAccessRow(refreshing: false) {}
+            }
+        }
+        .frame(width: 292)
+        .padding(14)
+        .background(PanelStyleSetting.fallback.trayColor)
+        .environment(\.colorScheme, .dark)
+        let host = NSHostingView(rootView: view)
+        host.appearance = NSAppearance(named: .darkAqua)
+        try capture(host, named: "grok-build-keychain.png", minimumHeight: 160)
+    }
+
     func testMenuBarMetricsControlsRenderAtPopoverWidth() throws {
         let suite = "quotabar.review.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -379,7 +404,8 @@ extension ReviewScreenshotTests {
                 let duration = total.durationMs / total.count + (index < total.durationMs % total.count ? 1 : 0)
                 let tokens = total.tokens / total.count + (index < total.tokens % total.count ? 1 : 0)
                 let finish = start + 18_000_000 + Int64(index) * 275_000
-                freebuffPoints.append(.init(finishedMs: finish, durationMs: Int64(duration), outputTokens: Int64(tokens), model: model))
+                freebuffPoints.append(.init(finishedMs: finish, durationMs: Int64(duration), outputTokens: Int64(tokens), model: model,
+                                            writingMs: model == 0 ? Int64(duration) * 7 / 10 : nil))
             }
         }
         let report = GenerationSpeedReport(
@@ -402,7 +428,7 @@ extension ReviewScreenshotTests {
                     "DeepSeek V4.1 Flash Fast": .init(tokens: 4_590, seconds: 54, samples: 78),
                     "DeepSeek V4 Flash": .init(tokens: 3_000, seconds: 46, samples: 50),
                 ], yesterday: ["DeepSeek V4.1 Flash Fast": .init(tokens: 2_400, seconds: 40, samples: 38)]),
-                streaming: .init(today: .init(tokensPerSecond: 93.7, startSeconds: 1.4, calls: 128)),
+                writing: ["DeepSeek V4.1 Flash Fast": .init(tokensPerSecond: 121, startSeconds: 0.2, calls: 120)],
                 points: freebuffPoints, pointModels: ["DeepSeek V4.1 Flash Fast", "DeepSeek V4 Flash"]
             ),
             opencode: GenerationSpeedReading(today: .init(tokens: 5_700, seconds: 100, samples: 42)),

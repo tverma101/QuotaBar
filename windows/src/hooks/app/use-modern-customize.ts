@@ -119,7 +119,9 @@ export function useModernCustomize(applyPluginCustomization: ApplyPluginCustomiz
   function resetProvider(providerId: string) {
     const { pluginSettings, pluginsMeta } = pluginState()
     if (!pluginSettings) return
-    undoHistory.current = []
+    const beforeLayout = layoutState()
+    const previousTrayLines = pluginSettings.trayLines?.[providerId]
+    const prefix = metricIdPrefix(providerId)
     const trayLines = { ...pluginSettings.trayLines }
     delete trayLines[providerId]
     const defaults = buildMetricDescriptors(pluginsMeta, { ...pluginSettings, disabled: [] })
@@ -127,6 +129,32 @@ export function useModernCustomize(applyPluginCustomization: ApplyPluginCustomiz
       .filter((id) => parseMetricId(id)?.pluginId === providerId)
     layoutState().resetProviderLayout(providerId, pins)
     apply.current({ trayLines })
+    record(() => {
+      const currentSettings = pluginState().pluginSettings
+      if (!currentSettings?.order.includes(providerId)) return
+      const current = layoutState()
+      const metricOrderByProvider = { ...current.metricOrderByProvider }
+      if (beforeLayout.metricOrderByProvider[providerId]) {
+        metricOrderByProvider[providerId] = beforeLayout.metricOrderByProvider[providerId]
+      } else {
+        delete metricOrderByProvider[providerId]
+      }
+      const onDemandOverrides = {
+        ...Object.fromEntries(Object.entries(current.onDemandOverrides).filter(([id]) => !id.startsWith(prefix))),
+        ...Object.fromEntries(Object.entries(beforeLayout.onDemandOverrides).filter(([id]) => id.startsWith(prefix))),
+      }
+      const otherPins = current.pinnedMetricIds.filter((id) => !id.startsWith(prefix))
+      const existingPins = new Set(otherPins)
+      const previousPinOrder = beforeLayout.pinnedMetricIds.filter((id) => id.startsWith(prefix) || existingPins.has(id))
+      const pinnedMetricIds = [...new Set([...previousPinOrder, ...otherPins])]
+      useModernLayoutStore.setState({ metricOrderByProvider, onDemandOverrides, pinnedMetricIds, pinLimitNotice: null })
+      void current.persist()
+
+      const restoredTrayLines = { ...currentSettings.trayLines }
+      if (previousTrayLines) restoredTrayLines[providerId] = previousTrayLines
+      else delete restoredTrayLines[providerId]
+      apply.current({ trayLines: restoredTrayLines })
+    })
   }
 
   function resetAll() {

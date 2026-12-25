@@ -205,6 +205,37 @@ final class GenerationSpeedTests: XCTestCase {
         XCTAssertEqual(analytics.models.first?.curve.samples.first?.speed, 60)
     }
 
+    func testEstimatedWritingSpeedLeadsAndCountsRepliesByTheirOutput() throws {
+        let today = Int64(calendar.startOfDay(for: now).timeIntervalSince1970 * 1000)
+        // Three short replies that were mostly waiting, one long one, and yesterday's three.
+        let points: [GenerationSpeedReading.Point] = (1...3).map {
+            .init(finishedMs: today + Int64($0), durationMs: 2_500, outputTokens: 20, model: 0, writingMs: 400)
+        } + [
+            .init(finishedMs: today + 4, durationMs: 7_000, outputTokens: 1_000, model: 0, writingMs: 5_000),
+            .init(finishedMs: today + 5, durationMs: 2_000, outputTokens: 100, model: 1)
+        ] + (1...3).map {
+            .init(finishedMs: today - Int64($0), durationMs: 4_000, outputTokens: 200, model: 0, writingMs: 2_000)
+        }
+        let reading = GenerationSpeedReading(
+            today: .init(tokens: 1_160, seconds: 16.5, samples: 5),
+            yesterday: .init(tokens: 600, seconds: 12, samples: 3),
+            models: .init(today: ["m": .init(tokens: 1_060, seconds: 14.5, samples: 4),
+                                  "few": .init(tokens: 100, seconds: 2, samples: 1)],
+                          yesterday: ["m": .init(tokens: 600, seconds: 12, samples: 3)]),
+            writing: ["m": .init(tokensPerSecond: 200, startSeconds: 2, calls: 90)],
+            points: points, pointModels: ["m", "few"]
+        )
+        let models = GenerationSpeedAnalytics(reading: reading, period: .today, now: now, calendar: calendar).models
+        let model = try XCTUnwrap(models.first)
+        XCTAssertTrue(model.isEstimated)
+        XCTAssertEqual(model.value(.speed), 200)
+        XCTAssertEqual(model.value(.responseTime), 3.625, "the whole reply, waiting included")
+        XCTAssertEqual(model.curve.samples.first?.speed, 200, "the line shares the headline's measure")
+        XCTAssertEqual(try XCTUnwrap(model.change), 1_060 / 6.2 / 100 - 1, accuracy: 0.0001)
+        XCTAssertEqual(models.last?.isEstimated, false)
+        XCTAssertEqual(models.last?.value(.speed), 50)
+    }
+
     func testCardShowsOneModelAtATimeStartingWithTheMostUsedNamedOne() {
         let today = Int64(calendar.startOfDay(for: now).timeIntervalSince1970 * 1000)
         // Six unnamed replies at 10 tokens/s, five "main" at 60, four "side" at 20.
@@ -365,13 +396,22 @@ final class GenerationSpeedTests: XCTestCase {
             INSERT INTO model_usage VALUES ('completed', \(finish - 86_400_000), \(start - 86_400_000), 'yesterday-only', 180);
             """)
 
+        let capy = CapyLocalHistory.inside(home: home)
+        try FileManager.default.createDirectory(at: capy.ledger.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let sent = Double(start) / 1000 - Date.timeIntervalBetween1970AndReferenceDate
+        try Data("""
+            {"version":2,"receipts":[
+             {"id":"timed","date":\(sent),"model":"\(model)-ads","input":5,"cacheRead":90,"cacheWrite":5,"output":\(120 * (finish - start) / 1000),"durationMs":\(finish - start)},
+             {"id":"untimed","date":\(sent),"model":"other","input":5,"cacheRead":0,"cacheWrite":0,"output":7}]}
+            """.utf8).write(to: capy.ledger)
+
         let scanner = GenerationSpeedScanner(zcodePath: zcode, home: home, freebuffCatalogURL: nil)
         let report = try await scanner.scan(now: now, calendar: calendar)
         let warm = try await scanner.scan(now: now, calendar: calendar)
         XCTAssertEqual(warm.antigravity.databases?.cacheHits, 1)
         let expected: [GenerationSpeedSource: Double] = [
             .claude: 30, .codex: 40, .antigravity: 50, .freebuff: 80, .muse: 110,
-            .opencode: 90, .pi: 70, .zcode: 60,
+            .opencode: 90, .pi: 70, .zcode: 60, .capy: 120,
         ]
         for source in GenerationSpeedSource.allCases {
             let reading = report[source]

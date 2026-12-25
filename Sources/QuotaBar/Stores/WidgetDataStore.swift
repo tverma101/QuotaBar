@@ -66,6 +66,9 @@ final class WidgetDataStore {
     /// Whether a provider is currently enabled. Injected so the store consults the single
     /// `ProviderEnablementStore` without owning it; defaults to "all enabled" for tests and previews.
     private let isProviderEnabled: @MainActor (String) -> Bool
+    /// Whether a provider's local source feeds this process's scans. The CLI can limit which cards it
+    /// refreshes without changing what those scans read; everywhere else this is `isProviderEnabled`.
+    private let isHistorySourceEnabled: @MainActor (String) -> Bool
     /// Overridable for tests: the batched fold delegation point for accounting passes. Production
     /// always uses `EngineFoldBatchClient.shared`.
     var foldBatch: EngineFoldBatchClient
@@ -165,11 +168,15 @@ final class WidgetDataStore {
     private(set) var historyPresentationRevision: UInt64 = 0
 
     static let excludedRetainedHistoryKey = "quotabar.excludedRetainedUsage.v1"
-    let retainedHistory: [RetainedProviderHistory]
+    private let retiredSourceHistory: [RetainedProviderHistory]
+    /// Usage saved for Grok Build accounts other than the one on the card. It changes on a sign-in switch.
+    private var otherGrokBuildHistory: [RetainedProviderHistory] = []
+    var retainedHistory: [RetainedProviderHistory] { retiredSourceHistory + otherGrokBuildHistory }
     private(set) var excludedRetainedHistoryIDs: Set<String>
 
+    /// Counted usage that has no card of its own. Earlier Grok Build accounts are part of the Grok Build card.
     var includedRetainedHistory: [RetainedProviderHistory] {
-        retainedHistory.filter { !excludedRetainedHistoryIDs.contains($0.id) }
+        retiredSourceHistory.filter { !excludedRetainedHistoryIDs.contains($0.id) }
     }
 
     func setRetainedHistoryIncluded(_ included: Bool, for providerID: String) {
@@ -182,7 +189,43 @@ final class WidgetDataStore {
         }
         defaults.set(excludedRetainedHistoryIDs.sorted(), forKey: Self.excludedRetainedHistoryKey)
         historyPresentationRevision &+= 1
-        rebuildDerivedViewState(now: now())
+        rebuildRenderedSnapshots()
+    }
+
+    /// Grok Build is one card whichever account is signed in: limits come from the current account,
+    /// and usage covers every account. The stored snapshots stay separate per account.
+    private func addingOtherGrokBuildUsage(to values: [String: ProviderSnapshot]) -> [String: ProviderSnapshot] {
+        let id = GrokBuildAccountHistory.providerID
+        let others = otherGrokBuildHistory.filter { !excludedRetainedHistoryIDs.contains($0.id) }
+        guard let latest = others.map(\.refreshedAt).max(), let provider = registry.provider(id: id) else { return values }
+        let card = values[id] ?? ProviderSnapshot(
+            providerID: id, displayName: provider.displayName, lines: [], refreshedAt: latest
+        )
+        let renderDate = now()
+        let usage = UsageHistoryAggregator.combinedCardHistory(
+            [card.usageHistory].compactMap { $0 } + others.map(\.usage), now: renderDate
+        )
+        var result = values
+        if let descriptor = registry.historyDescriptorsByProvider[id] {
+            result[id] = UsageHistorySnapshotRenderer.render(
+                local: card, history: usage, descriptor: descriptor, now: renderDate, combined: false
+            )
+        } else {
+            result[id] = card
+            result[id]?.usageHistory = usage
+        }
+        return result
+    }
+
+    /// Switching accounts replaces the Grok Build card, but the earlier account's tokens still count.
+    private func updateOtherGrokBuildHistory() {
+        let id = GrokBuildAccountHistory.providerID
+        guard registry.provider(id: id) != nil else { return }
+        let shownIdentity = localSnapshots[id]?.usageHistory == nil ? nil : providerIdentityKeys[id]
+        let histories = cache.otherGrokBuildHistories(shownIdentityKey: shownIdentity)
+        guard histories != otherGrokBuildHistory else { return }
+        otherGrokBuildHistory = histories
+        historyPresentationRevision &+= 1
     }
 
     func historyAccountIdentity(for providerID: String) -> String? {
@@ -468,13 +511,16 @@ final class WidgetDataStore {
         rebuildDerivedViewState(now: now())
     }
 
-    func unloadProviderCachesForMemoryPressure() async {
+    /// `keepingTiming` spares Token Speed's small timing caches. Routine cycles go over the app's own
+    /// soft limit often, and dropping those caches frees little while forcing every timing file to be
+    /// read again; only a request from macOS clears them.
+    func unloadProviderCachesForMemoryPressure(keepingTiming: Bool = false) async {
         // The combined Claude dashboard snapshot is recomputable from the live snapshots.
         claudeCombinedHistoryCache = nil
         // Providers served by the Rust engine keep their recomputable local-accounting caches there.
         // Unload them as one engine pass so account-scoped Claude/Codex cards share the same pressure
         // response without depending on which Swift wrapper the catalog constructed.
-        await RustEngine.unloadCaches()
+        await RustEngine.unloadCaches(keepingTiming: keepingTiming)
         // Callers relieve the malloc zone at the end of the chain so one free-list walk covers
         // every unload in the cycle.
     }
@@ -485,6 +531,7 @@ final class WidgetDataStore {
         cache: ProviderSnapshotCache = ProviderSnapshotCache(),
         defaults: UserDefaults = .standard,
         isProviderEnabled: @escaping @MainActor (String) -> Bool = { _ in true },
+        isHistorySourceEnabled: (@MainActor (String) -> Bool)? = nil,
         orderedDescriptors: (@MainActor () -> [WidgetDescriptor])? = nil,
         placedDescriptors: (@MainActor () -> [WidgetDescriptor])? = nil,
         showsDisabledProviderUsage: (@MainActor () -> Bool)? = nil,
@@ -509,6 +556,7 @@ final class WidgetDataStore {
         self.cache = cache
         self.defaults = defaults
         self.isProviderEnabled = isProviderEnabled
+        self.isHistorySourceEnabled = isHistorySourceEnabled ?? isProviderEnabled
         self.orderedDescriptors = orderedDescriptors ?? { registry.descriptors }
         self.placedDescriptors = placedDescriptors ?? orderedDescriptors
             ?? { registry.descriptors.filter { isProviderEnabled($0.providerID) } }
@@ -546,7 +594,7 @@ final class WidgetDataStore {
         let lifetimeDayKeys = UsageHistoryWindow.lifetimeDayKeys(through: retentionDate)
         cache.compactHistories(lifetimeDayKeys: lifetimeDayKeys)
         let registeredIDs = registry.providers.map(\.id)
-        self.retainedHistory = cache.retainedHistories(
+        self.retiredSourceHistory = cache.retainedHistories(
             registeredIDs: Set(registeredIDs), accountRecords: savedAccountRecords,
             liveIdentityKeys: providerIdentityKeys
         )
@@ -565,7 +613,10 @@ final class WidgetDataStore {
         }
         loaded = applyingBuildQuotaPolicy(to: loaded)
         self.localSnapshots = loaded
-        self.snapshots = Self.removingExpiredZCodePromotions(from: loaded, through: retentionDate)
+        updateOtherGrokBuildHistory()
+        self.snapshots = Self.removingExpiredZCodePromotions(
+            from: addingOtherGrokBuildUsage(to: loaded), through: retentionDate
+        )
         if vmBoxHistory != nil {
             _ = refreshVMBoxIfChanged(now: now())
             rebuildRenderedSnapshots()
@@ -630,9 +681,10 @@ final class WidgetDataStore {
         )
     }
 
-    /// Whether the closed menu bar shows a number that comes from Muse's local history.
-    func closedPanelMuseHistoryIsVisible() -> Bool {
-        MenuBarRefreshFilter.closedPanelMuseHistoryIsVisible(
+    /// Whether the closed menu bar shows a number that comes from this provider's local history.
+    func closedPanelHistoryIsVisible(family: String) -> Bool {
+        MenuBarRefreshFilter.closedPanelHistoryIsVisible(
+            family: family,
             pinnedMetricIDs: pinnedMetricIDs(),
             descriptorForMetric: { [registry] id in registry.descriptor(id: id) }
         )
@@ -1839,11 +1891,9 @@ final class WidgetDataStore {
         var snapshotForCache = snapshot
         // A provider can refresh its live limits successfully while its optional local log/CSV scan
         // produces no result. Keep only the last-good normalized history in that case; the new plan,
-        // limits, warnings, and timestamp still win. A non-nil empty history remains authoritative and
-        // clears the old rows, because it proves the scan completed and found no usage. The exception
-        // is a fold that carries `historyWarning`: its source was only partly readable, so the cache
-        // fences its lower/missing days against the retained history instead of letting the subset
-        // shrink the saved totals (see `ProviderSnapshotCache.retainingPriorDaysIfIncomplete`).
+        // limits, warnings, and timestamp still win. A completed scan, even an empty one, is
+        // reconciled with the saved daily totals inside the cache, so a source that deleted old data
+        // cannot shrink them (see `ProviderUsageHistory.preservingRecordedUsage`).
         // Full-scope refreshes replace the snapshot. Menu-bar, panel-meter, and fold-only scopes
         // merge their partial result even when forced: `force` bypasses cache/in-flight policy, while
         // the scope still controls which parts of this snapshot were actually recomputed.
@@ -1891,6 +1941,7 @@ final class WidgetDataStore {
             refreshOrder: cacheRefreshOrder,
             scope: scope,
             historyDescriptor: registry.historyDescriptorsByProvider[providerID],
+            historySourceIDs: historySourceIDs(for: providerID),
             panelMetersIncludesHistory: providersByID[providerID]?.panelMetersRefreshIncludesHistory == true,
             now: now()
         )
@@ -1948,6 +1999,23 @@ final class WidgetDataStore {
         AppLog.info(.refresh, "\(providerID) ok (\(durationMs)ms)")
         onRefreshOutcome?(providerID, .refreshed, nil, force)
         return .refreshed
+    }
+
+    /// The inputs that decide which card a token lands on: sibling accounts for Claude and Codex, and
+    /// the enabled gateway providers whose usage OpenCode would otherwise claim.
+    private func historySourceIDs(for providerID: String) -> [String] {
+        let family = ProviderAccountID.family(of: providerID)
+        switch family {
+        case "claude", "codex":
+            return providersByID.keys.filter { ProviderAccountID.family(of: $0) == family }.sorted()
+        case "opencode":
+            let gatewayFamilies: Set<String> = ["claude", "codex", "hermes", "muse"]
+            return providersByID.keys.filter {
+                gatewayFamilies.contains(ProviderAccountID.family(of: $0)) && isHistorySourceEnabled($0)
+            }.sorted()
+        default:
+            return []
+        }
     }
 
     /// A provider can still produce useful local usage history while its quota API is unavailable.
@@ -2010,6 +2078,7 @@ final class WidgetDataStore {
             refreshOrder: refreshOrder,
             scope: .panelAccounting,
             historyDescriptor: descriptor,
+            historySourceIDs: historySourceIDs(for: providerID),
             now: now()
         )
         var persistedToBlob = true
@@ -2376,7 +2445,8 @@ final class WidgetDataStore {
 
     private func rebuildRenderedSnapshots() {
         let renderDate = now()
-        let policySnapshots = applyingBuildQuotaPolicy(to: localSnapshots)
+        updateOtherGrokBuildHistory()
+        let policySnapshots = addingOtherGrokBuildUsage(to: applyingBuildQuotaPolicy(to: localSnapshots))
         let vmBox = lastVMBoxHistory
         let peerDocuments = UsageHistoryDocument.newestByDevice(peerHistoryDocuments + vmBox.documents)
         guard !peerDocuments.isEmpty else {
@@ -2550,6 +2620,12 @@ final class WidgetDataStore {
         providerErrors[providerID]
     }
 
+    /// macOS blocked the Grok Build sign-in, so a manual retry can show the permission dialog.
+    /// The error category alone also covers unreadable credentials, which a permission cannot fix.
+    var grokBuildNeedsKeychainAccess: Bool {
+        errorMessage(for: "cursor") == CursorAuthError.credentialPermissionRequired.errorDescription
+    }
+
     /// The category attached to the latest rendered provider failure. Views use this only for
     /// provider-specific empty-state presentation; the localized message remains the user-facing copy.
     func errorCategory(for providerID: String) -> ErrorCategory? {
@@ -2659,10 +2735,11 @@ final class WidgetDataStore {
             return true
         }
 
-        if providerID == "antigravity" {
+        // Both read usage from this Mac's own databases, so an account change only affects quota.
+        if providerID == "antigravity" || providerID == "opencode" {
             guard clearPriorQuotaState(for: providerID, refreshOrder: refreshOrder) else { return false }
             providerIdentityKeys[providerID] = currentIdentityKey
-            AppLog.info(.cache, "account identity changed during refresh; cleared prior quota state for antigravity")
+            AppLog.info(.cache, "account identity changed during refresh; cleared prior quota state for \(providerID)")
             return true
         }
 

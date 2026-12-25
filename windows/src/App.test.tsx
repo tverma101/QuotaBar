@@ -615,8 +615,8 @@ describe("App", () => {
         logError.mockRestore()
       }
     } finally {
-      userAgent.mockRestore()
       vi.useRealTimers()
+      userAgent.mockRestore()
     }
   })
 
@@ -1801,6 +1801,7 @@ describe("App", () => {
   })
 
   it("clears global shortcut via clear button and invokes update_global_shortcut with null", async () => {
+    state.isTauriMock.mockReturnValue(true)
     // Start with shortcut enabled
     state.loadGlobalShortcutMock.mockResolvedValueOnce("CommandOrControl+Shift+U")
 
@@ -1859,8 +1860,8 @@ describe("App", () => {
     errorSpy.mockRestore()
   })
 
-  it("logs error when saving global shortcut fails", async () => {
-    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => { })
+  it("shows the save error and keeps the prior global shortcut", async () => {
+    state.isTauriMock.mockReturnValue(true)
     // Start with a shortcut so we can clear it
     state.loadGlobalShortcutMock.mockResolvedValueOnce("CommandOrControl+Shift+U")
     state.saveGlobalShortcutMock.mockRejectedValueOnce(new Error("save shortcut failed"))
@@ -1873,15 +1874,12 @@ describe("App", () => {
     const clearButton = await screen.findByRole("button", { name: /clear shortcut/i })
     await userEvent.click(clearButton)
 
-    await waitFor(() =>
-      expect(errorSpy).toHaveBeenCalledWith("Failed to save global shortcut:", expect.any(Error))
-    )
-
-    errorSpy.mockRestore()
+    expect(await screen.findByRole("alert")).toHaveTextContent("save shortcut failed")
+    expect(await screen.findByText(/Cmd \+ Shift \+ U/i)).toBeVisible()
   })
 
-  it("logs error when update_global_shortcut invoke fails", async () => {
-    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => { })
+  it("shows the registration error without saving a rejected shortcut", async () => {
+    state.isTauriMock.mockReturnValue(true)
     // Start with a shortcut so we can clear it
     state.loadGlobalShortcutMock.mockResolvedValueOnce("CommandOrControl+Shift+U")
     state.invokeMock.mockImplementation(async (cmd: string) => {
@@ -1905,11 +1903,8 @@ describe("App", () => {
     const clearButton = await screen.findByRole("button", { name: /clear shortcut/i })
     await userEvent.click(clearButton)
 
-    await waitFor(() =>
-      expect(errorSpy).toHaveBeenCalledWith("Failed to update global shortcut:", expect.any(Error))
-    )
-
-    errorSpy.mockRestore()
+    expect(await screen.findByRole("alert")).toHaveTextContent("shortcut registration failed")
+    expect(state.saveGlobalShortcutMock).not.toHaveBeenCalled()
   })
 
   it("queues a follow-up tray update when render is in-flight", async () => {

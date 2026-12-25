@@ -90,6 +90,12 @@ runs in the scan worker.
 - Only explicit Refresh actions run inside `withManualRefresh`. `loadOffMainActor` carries that context through its detached task, including the shared one-dialog budget. Background, panel-open, and startup passes stay silent.
 - A cancelled prompt is suppressed for the rest of that action; a later user-requested Refresh clears the previous decline and allows one new prompt for the whole provider batch.
 
+## When JSON is enough
+
+A service with a key-authenticated HTTPS API that returns usage as JSON may need no Swift: write a
+[provider card](../provider-cards.md) instead. `Providers/ProviderCards/` turns each saved recipe into an
+ordinary `ProviderRuntime`. New built-in provider IDs must be added to `ProviderCardRecipe.reservedIDs`.
+
 ## User-supplied API keys
 
 Most providers read credentials already on the machine (a companion CLI/app's session, the keychain).

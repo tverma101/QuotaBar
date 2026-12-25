@@ -107,7 +107,7 @@ describe("GlobalShortcutSection", () => {
     expect(screen.getByRole("textbox", { name: /Press keys/i })).toBeInTheDocument()
   })
 
-  it("clears and exits recording on Escape", async () => {
+  it("cancels recording on Escape without discarding the saved key", async () => {
     const { onGlobalShortcutChange } = renderSection("CommandOrControl+Shift+U")
     const trigger = screen.getByRole("button", { name: /Cmd \+ Shift \+ U/i })
     await userEvent.click(trigger)
@@ -115,8 +115,9 @@ describe("GlobalShortcutSection", () => {
     const textbox = screen.getByRole("textbox", { name: /Press keys/i })
     fireEvent.keyDown(textbox, { key: "Escape", code: "Escape" })
 
-    expect(onGlobalShortcutChange).toHaveBeenCalledWith(null)
+    expect(onGlobalShortcutChange).not.toHaveBeenCalled()
     expect(screen.queryByRole("textbox", { name: /Press keys/i })).toBeNull()
+    expect(screen.getByRole("button", { name: /Cmd \+ Shift \+ U/i })).toHaveFocus()
   })
 
   it("clears existing shortcut from clear button without starting recording", async () => {
@@ -127,18 +128,27 @@ describe("GlobalShortcutSection", () => {
     expect(screen.queryByRole("textbox", { name: /Press keys/i })).toBeNull()
   })
 
-  it("starts recording from keyboard activation keys", () => {
+  it("starts recording from native Enter and Space activation", async () => {
+    const user = userEvent.setup()
     renderSection()
-    const trigger = screen.getByRole("button", { name: /Click to set/i })
 
-    fireEvent.keyDown(trigger, { key: "Enter" })
-    expect(screen.getByRole("textbox", { name: /Press keys/i })).toBeInTheDocument()
+    for (const key of ["{Enter}", " "]) {
+      const trigger = screen.getByRole("button", { name: /Click to set/i })
+      trigger.focus()
+      await user.keyboard(key)
+      const textbox = screen.getByRole("textbox", { name: /Press keys/i })
+      fireEvent.blur(textbox)
+      expect(screen.queryByRole("textbox", { name: /Press keys/i })).toBeNull()
+    }
+  })
 
-    fireEvent.blur(screen.getByRole("textbox", { name: /Press keys/i }))
-    expect(screen.queryByRole("textbox", { name: /Press keys/i })).toBeNull()
-
-    fireEvent.keyDown(trigger, { key: " " })
-    expect(screen.getByRole("textbox", { name: /Press keys/i })).toBeInTheDocument()
+  it.each(["{Enter}", " "])("clears with %s without triggering the recorder", async (key) => {
+    const user = userEvent.setup()
+    const { onGlobalShortcutChange } = renderSection("CommandOrControl+Shift+U")
+    screen.getByRole("button", { name: /Clear shortcut/i }).focus()
+    await user.keyboard(key)
+    expect(onGlobalShortcutChange).toHaveBeenCalledExactlyOnceWith(null)
+    expect(screen.queryByRole("textbox")).toBeNull()
   })
 
   it("focuses the recording textbox after starting", async () => {

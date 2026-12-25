@@ -122,7 +122,7 @@ final class MenuBarRefreshFilterTests: XCTestCase {
             "hermes.today": hermesToday
         ]
         func shows(_ pinned: Set<String>) -> Bool {
-            MenuBarRefreshFilter.closedPanelMuseHistoryIsVisible(pinnedMetricIDs: pinned, descriptorForMetric: { map[$0] })
+            MenuBarRefreshFilter.closedPanelHistoryIsVisible(family: "muse", pinnedMetricIDs: pinned, descriptorForMetric: { map[$0] })
         }
         XCTAssertFalse(shows([]))
         XCTAssertFalse(shows(["muse.session", "hermes.today", "muse.removed"]))
@@ -499,7 +499,7 @@ final class MenuBarRefreshFilterTests: XCTestCase {
                 await store.refreshAll(force: true)
             }
         }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(TestLimit.hang))
         while !runtime.isWaiting, ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(1))
         }
@@ -530,9 +530,9 @@ final class MenuBarRefreshFilterTests: XCTestCase {
             MetricValue(number: 77, kind: .count, label: "tokens"),
         ]))
         XCTAssertEqual(
-            snap?.usageHistory,
-            history,
-            "force must not leave the panel on menuBar-merged stale history"
+            snap?.usageHistory?.series.daily,
+            history.series.daily + (seeded.usageHistory?.series.daily ?? []),
+            "force must publish the fresh day alongside earlier recorded usage"
         )
         XCTAssertEqual(runtime.refreshCount, 3, "seed + menuBar + force")
     }

@@ -48,28 +48,44 @@ custom number of days (Token Speed keeps up to 90). The same gesture works on th
 spend periods, where the setting also applies to the corresponding period on provider spend
 rows.
 
-Rates divide recorded output tokens by the sum of their measured response time. A dash means
+### What the Speed Covers
+
+Some tools record when writing began, and some only record how long the whole reply took. For Claude,
+Freebuff, and Capy, QuotaBar estimates the wait before writing (start-up and prompt reading) from each
+model's own replies and leaves it out, so their speeds compare with tools that time only the writing.
+
+- **tok/s est.** is that estimated writing speed. It is the typical speed across the text written, so
+  many short replies don't outweigh long ones.
+- **tok/s incl. wait** counts the waiting too, so it reads lower than the real writing speed. A model
+  shows it until it has 80 timed replies of varied length. Muse Code and Pi always do.
+- Plain **tok/s** was measured by the tool.
+
+Response time always covers the whole reply, waiting included.
+
+Speeds divide output tokens by the time covered above. A dash means
 there is no usable measurement for that period. **Partial** means some local timing history
 could not be read.
 
 | Source | Recorded interval | Model label |
 | --- | --- | --- |
-| Claude | API request marker through the last response block, including time to first token | The response’s model |
+| Claude | API request marker through the last response block, including time to first token and any tools that finish while it is still writing | The response’s model |
 | Codex | Reasoning and message timestamps paired with the same response’s token record | The usage record or the matching turn’s requested model, labeled separately |
 | Antigravity | Planner-response creation through end of generation | The response model linked to that planner step |
 | Freebuff | Start through finish of each auto-run manager call, including reading its prompt | The call’s model, named from the saved Freebuff model list |
 | Muse Code | Recorded model-call duration | The model named in the native completion |
 | OpenCode | First token through end of the stream, counting reasoning tokens | The call’s model ID |
 | ZCode | First token through completion | The usage row’s model ID |
+| Capy | Request start through the finished reply, including reading its prompt | The reply’s model |
 
 Freebuff Desktop records timing for auto-run manager calls. Chat turns supply token counts without timing. Because each manager call’s time includes reading its
-prompt, Freebuff also shows an estimated writing speed once it has enough calls. The estimate
-separates start-up and prompt reading from writing time across many calls. OpenCode calls from
+prompt, its speed is estimated as described above. OpenCode calls from
 versions that do not record a first-token time are left out.
 
 Codex skips responses containing output items that lack matching spans, including tool calls whose
 argument-generation time is missing. Timing boundaries vary by source, so compare rates within one
-source. Transcripts are read in full, up to 1,024 recently changed files per CLI and the last
+source. Some services write for a while and then send the text all at once, which would look impossibly fast.
+For Codex, OpenCode, ZCode, and custom providers, a reply far faster than that model's own longer
+replies is left out, because its real writing time was never recorded. Transcripts are read in full, up to 1,024 recently changed files per CLI and the last
 512 MB of each. A card says some history couldn’t be read only when files are over those limits or
 unreadable. The latest seven calendar days include today. Changing a Speed period can widen the history it reads, so it may
 rescan instead of reusing the current snapshot.
@@ -77,7 +93,9 @@ rescan instead of reusing the current snapshot.
 Opening Token Speed or clicking its refresh button reads local files. A result from the last 20
 seconds is shown again without rereading, unless the day has changed: the Today and Yesterday
 buckets move at midnight, so a result from before it is rescanned. After you first use Token Speed, opening the popover also
-reads it in the background so the screen is ready when you switch to it. Token Speed makes no
+reads it slowly in the background, on a small share of the CPU, so the screen opens faster. If you switch to it
+first, it finishes at full speed. Files that haven’t changed since they were last read are not read
+again, even after you restart QuotaBar. Token Speed makes no
 provider requests.
 
 ## Rows
@@ -183,6 +201,6 @@ In **Customize**, switch a provider on or off, or open its details to choose whi
 
 The spend card shows **API Cost** and **Tokens** together. Click the two amounts to swap which one is in focus; QuotaBar remembers it, and Usage History follows. Each provider’s line shows both amounts, with a dash for one it doesn’t have. Several Claude or Codex accounts share one line; click it to see each account.
 
-**Usage History** shows estimated spend and token counts from the daily data retained on this PC. Its first card shows both totals the same way. Use the range control to switch between the last 30 days, the last 90 days, and all recorded history (the default, captioned from the first month with usage). Point at a chart column to read its totals under the chart; click it to show that day's or week's provider breakdown, and click again to go back. Cost totals are estimates where a provider records no cost, shown as known subtotals when cost data is incomplete. The screen also shows today, the last 7 and 30 days, and totals by provider. Several Claude or Codex accounts share one card; click its name to see each account’s total. Enable local history in **Settings → Advanced** to collect data.
+**Usage History** shows estimated spend and token counts from the daily data retained on this PC. Its first card shows both totals the same way. Use the range control to switch between the last 30 days, the last 90 days, and all recorded history (the default, captioned from the first month with usage). Point at a chart column to read its totals under the chart; click it to show that day's or week's provider breakdown, and click again to go back. Cost totals are estimates where a provider records no cost, shown as known subtotals when cost data is incomplete. The screen also shows today, the last 7 and 30 days, and totals by provider. Several Claude or Codex accounts share one card; click its name to see each account’s total. A recorded day keeps its total when its log files are later deleted or rotated. Turn on **Save History** in **Settings → Privacy & History** to collect data.
 
 **Token Speed** shows how fast each model replies, using timing your tools already saved on this PC. It makes no network requests. Each card shows one model at a time, starting with the most used; click another model to switch the figures and the line to it. Click the two figures to swap **Speed** and **Response Time**. Choose Today, 7 Days, or 30 Days; QuotaBar remembers the period and the focus. Point at the line to read any moment. It covers enabled Claude, Codex, Antigravity, Freebuff, Muse Code, OpenCode, and Z.ai (ZCode) providers, timed as described under [Token Speed](#token-speed). Custom periods and custom providers are macOS only. It’s part of the Modern layout; if you use Classic, choose **Modern** in **Settings** first.

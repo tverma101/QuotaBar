@@ -33,11 +33,17 @@ Hermes's state database, pi sessions, the OpenCode Muse bridge, Z.ai's SQLite/Le
 Cursor meters. Recursive probes cache directory mtimes plus the newest active file per directory
 and a small global active set, so new files, nested subdirectories, and appends to concurrently
 active files are detected without reading logs. Changes to Claude, Codex, Hermes, pi, or the OpenCode
-Muse bridge also queue enabled OpenCode cards because OpenCode folds those sources.
+Muse bridge also queue enabled OpenCode cards because OpenCode folds those sources. The probes, the scan-queue file work, and Devin's session checks run on background actors, not the
+main thread, so a large history tree does not block the main thread. The refresh loop awaits a
+probe result before it starts a due pass.
 
 Warm folds reuse persisted compact results or incremental state. Claude gateway folds, Muse,
 Antigravity, Codex sessions/router scans, and Devin's session database (binary cache with automatic
 legacy-JSON migration) all avoid full decoding while their source revisions and fold inputs match.
+The shared Rust scan cache caps its SQLite WAL at 4 MiB after checkpoints, prunes entries unused for
+35 days once per day, and streams partition rows during a warm load instead of materializing all
+encoded blobs first. The [memory and SSD audit](memory-ssd-audit.md) records the measured cache
+sizes and the remaining opportunities.
 OpenCode v2 SQLite sessions keep a frozen prefix plus a bounded tail, verified by row counts, rowids,
 file identity, and `time_updated`/`time_created` aggregates; only changed tail rows are decoded.
 Cursor's usage CSV parser streams records instead of materializing the whole file. Local non-release

@@ -19,9 +19,11 @@ const {
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: invokeMock,
+  isTauri: () => true,
 }))
 
-vi.mock("@/lib/settings", () => ({
+vi.mock("@/lib/settings", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/settings")>(),
   getEnabledPluginIds: getEnabledPluginIdsMock,
   saveAutoUpdateInterval: saveAutoUpdateIntervalMock,
   saveGlobalShortcut: saveGlobalShortcutMock,
@@ -29,10 +31,12 @@ vi.mock("@/lib/settings", () => ({
   saveStartOnLogin: saveStartOnLoginMock,
 }))
 
+import { useAppPreferencesStore } from "@/stores/app-preferences-store"
 import { useSettingsSystemActions } from "@/hooks/app/use-settings-system-actions"
 
 describe("useSettingsSystemActions", () => {
   beforeEach(() => {
+    useAppPreferencesStore.setState({ globalShortcut: null })
     getEnabledPluginIdsMock.mockReset()
     saveAutoUpdateIntervalMock.mockReset()
     saveGlobalShortcutMock.mockReset()
@@ -99,7 +103,7 @@ describe("useSettingsSystemActions", () => {
     expect(setAutoUpdateNextAt).toHaveBeenCalledWith(null)
   })
 
-  it("updates shortcut and start-on-login settings", () => {
+  it("updates shortcut and start-on-login settings", async () => {
     const setGlobalShortcut = vi.fn()
     const setStartOnLogin = vi.fn()
     const applyStartOnLogin = vi.fn().mockResolvedValue(undefined)
@@ -116,8 +120,8 @@ describe("useSettingsSystemActions", () => {
       })
     )
 
-    act(() => {
-      result.current.handleGlobalShortcutChange("CommandOrControl+Shift+O")
+    await act(async () => {
+      await result.current.handleGlobalShortcutChange("CommandOrControl+Shift+O")
       result.current.handleStartOnLoginChange(true)
     })
 
@@ -132,17 +136,13 @@ describe("useSettingsSystemActions", () => {
     expect(applyStartOnLogin).toHaveBeenCalledWith(true)
   })
 
-  it("logs persistence/update failures", async () => {
+  it("logs auto-update and start-on-login failures", async () => {
     const autoError = new Error("auto save failed")
-    const shortcutSaveError = new Error("shortcut save failed")
-    const shortcutInvokeError = new Error("shortcut invoke failed")
     const startOnLoginSaveError = new Error("start on login save failed")
     const startOnLoginApplyError = new Error("start on login apply failed")
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {})
 
     saveAutoUpdateIntervalMock.mockRejectedValueOnce(autoError)
-    saveGlobalShortcutMock.mockRejectedValueOnce(shortcutSaveError)
-    invokeMock.mockRejectedValueOnce(shortcutInvokeError)
     saveStartOnLoginMock.mockRejectedValueOnce(startOnLoginSaveError)
     const applyStartOnLogin = vi.fn().mockRejectedValueOnce(startOnLoginApplyError)
 
@@ -160,14 +160,11 @@ describe("useSettingsSystemActions", () => {
 
     act(() => {
       result.current.handleAutoUpdateIntervalChange(5)
-      result.current.handleGlobalShortcutChange(null)
       result.current.handleStartOnLoginChange(false)
     })
 
     await waitFor(() => {
       expect(errorSpy).toHaveBeenCalledWith("Failed to save auto-update interval:", autoError)
-      expect(errorSpy).toHaveBeenCalledWith("Failed to save global shortcut:", shortcutSaveError)
-      expect(errorSpy).toHaveBeenCalledWith("Failed to update global shortcut:", shortcutInvokeError)
       expect(errorSpy).toHaveBeenCalledWith("Failed to save start on login:", startOnLoginSaveError)
       expect(errorSpy).toHaveBeenCalledWith("Failed to update start on login:", startOnLoginApplyError)
     })

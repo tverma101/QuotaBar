@@ -2,7 +2,9 @@
 //! Field semantics were cross-checked with Agent Speed's public measurement specification.
 //! <https://github.com/zoefix/agent-speed/blob/main/spec/METRICS.md>
 
-use super::{model_name, ReadIssue, Reading, Sample, ScanWindow, TranscriptFiles};
+use super::{
+    model_name, store, streaming, Prompt, ReadIssue, Reading, Sample, ScanWindow, TranscriptFiles,
+};
 use crate::context::{CancelToken, Cancelled};
 use crate::scan::{discover, Extensions, Revision};
 use crate::time::parse_iso8601;
@@ -53,11 +55,22 @@ pub(super) enum Source {
     Pi,
 }
 
+impl Source {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::Pi => "pi",
+        }
+    }
+}
+
 pub(super) fn scan(
     roots: &[PathBuf],
     source: Source,
     window: ScanWindow,
     cancel: &CancelToken,
+    saved: store::SavedTiming,
 ) -> Result<Reading, Cancelled> {
     let mut reading = Reading::default();
     let mut files = Vec::new();
@@ -91,7 +104,8 @@ pub(super) fn scan(
         if file.revision.size > MAX_READ_BYTES {
             reading.issue = Some(ReadIssue::Unavailable);
         }
-        let Some((samples, cache_hit)) = samples_for_file(&file.path, source, cancel)? else {
+        let Some((samples, cache_hit)) = samples_for_file(&file.path, source, cancel, saved)?
+        else {
             reading.issue = Some(ReadIssue::Unavailable);
             stats.unreadable += 1;
             continue;
@@ -110,6 +124,11 @@ pub(super) fn scan(
         }
     }
     reading.files = Some(stats);
+    // Claude times a request from when it was sent; Codex times only the writing. Pi's replies
+    // keep their whole time: the estimate has not been checked against its history.
+    if source == Source::Claude {
+        streaming::separate_waiting(&mut reading);
+    }
     Ok(reading)
 }
 
@@ -119,10 +138,12 @@ fn samples_for_file(
     path: &Path,
     source: Source,
     cancel: &CancelToken,
+    saved: store::SavedTiming,
 ) -> Result<Option<FileSamples>, Cancelled> {
     let Ok(revision) = Revision::read(path) else {
         return Ok(None);
     };
+    restore_saved_entry(path, source, saved);
     let mut resume: Option<(u64, Arc<Vec<TimedResponse>>)> = None;
     {
         let mut cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
@@ -154,10 +175,16 @@ fn samples_for_file(
         return Ok(None);
     };
     let before = Revision::of(&metadata);
-    let start = resume.as_ref().map_or_else(
-        || before.size.saturating_sub(MAX_READ_BYTES),
-        |(cached_size, _)| cached_size.saturating_sub(RESUME_OVERLAP),
-    );
+    let start = match &resume {
+        None => before.size.saturating_sub(MAX_READ_BYTES),
+        Some((cached_size, _)) => {
+            let Ok(start) = line_start(&mut file, cached_size.saturating_sub(RESUME_OVERLAP))
+            else {
+                return Ok(None);
+            };
+            start
+        }
+    };
     let Ok(mut samples) = parse_range(&mut file, start, before.size, source, cancel)? else {
         return Ok(None);
     };
@@ -177,6 +204,7 @@ fn samples_for_file(
 
     // A session that grew while it was read is stored at the size read, so the next scan resumes there.
     if samples.len() <= MAX_CACHE_RESPONSES_PER_FILE {
+        store::save(saved, source.name(), path, &before, &samples);
         let entry = CacheEntry {
             path: path.to_path_buf(),
             source,
@@ -192,6 +220,37 @@ fn samples_for_file(
         );
     }
     Ok(Some((samples, false)))
+}
+
+/// Bring back what an earlier run of the app parsed from this file, as if it had just been read. The
+/// caller still compares revisions, so a changed file is read again and a grown one is resumed.
+fn restore_saved_entry(path: &Path, source: Source, saved: store::SavedTiming) {
+    let is_cached = |cache: &VecDeque<CacheEntry>| {
+        cache
+            .iter()
+            .any(|entry| entry.path == path && entry.source == source)
+    };
+    if is_cached(&CACHE.lock().unwrap_or_else(|error| error.into_inner())) {
+        return;
+    }
+    let Some(saved) = store::load::<Revision, TimedResponse>(saved, source.name(), path) else {
+        return;
+    };
+    let mut cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
+    if is_cached(&cache) {
+        return;
+    }
+    insert_cache_entry(
+        &mut cache,
+        CacheEntry {
+            path: path.to_path_buf(),
+            source,
+            revision: saved.stamp,
+            samples: Arc::new(saved.rows),
+        },
+        MAX_CACHE_FILES_PER_SOURCE,
+        MAX_CACHE_RESPONSES,
+    );
 }
 
 /// Least-recently-used insertion. A source only evicts its own oldest file when it reaches its file
@@ -250,6 +309,24 @@ fn merge_samples(
         .chain(second)
         .filter(|(id, _)| seen.insert(id.clone()))
         .collect()
+}
+
+/// Where the line containing `offset` begins. A tool result can be longer than the overlap and also
+/// mark where the next response starts, so a resumed read must not begin partway through one.
+fn line_start(file: &mut File, offset: u64) -> io::Result<u64> {
+    let mut end = offset;
+    let mut buffer = vec![0; READ_BUFFER_BYTES];
+    while end > 0 {
+        let start = end.saturating_sub(READ_BUFFER_BYTES as u64);
+        let block = &mut buffer[..(end - start) as usize];
+        file.seek(SeekFrom::Start(start))?;
+        file.read_exact(block)?;
+        if let Some(newline) = block.iter().rposition(|&byte| byte == b'\n') {
+            return Ok(start + newline as u64 + 1);
+        }
+        end = start;
+    }
+    Ok(0)
 }
 
 /// Parse complete lines from `start` to the metadata snapshot, one line in memory at a time. A line
@@ -367,6 +444,7 @@ struct ClaudeResponse {
     tokens: i64,
     completed: bool,
     model: Option<String>,
+    prompt: Option<Prompt>,
 }
 
 impl Claude {
@@ -378,8 +456,10 @@ impl Claude {
                 previous
             }
             "user" => {
+                // A tool can finish while the reply that called it is still being written, so its
+                // result does not end the reply. The next request or the end of the file does.
                 self.pending_start = None;
-                self.finish()
+                None
             }
             "system" if event.subtype == Some("api_error") => {
                 self.pending_start = None;
@@ -419,11 +499,18 @@ impl Claude {
                     | "model_context_window_exceeded"
             )
         );
-        let tokens = message
-            .as_ref()
-            .and_then(|message| message.usage.as_ref())
-            .and_then(|usage| usage.output_tokens)
-            .unwrap_or(0);
+        let usage = message.as_ref().and_then(|message| message.usage.as_ref());
+        let tokens = usage.and_then(|usage| usage.output_tokens).unwrap_or(0);
+        // Writing the cache still means reading those tokens for the first time.
+        let prompt = usage.and_then(|usage| {
+            Some(Prompt {
+                uncached: usage
+                    .input_tokens?
+                    .max(0)
+                    .saturating_add(usage.cache_creation_input_tokens.unwrap_or(0).max(0)),
+                cached: usage.cache_read_input_tokens.unwrap_or(0).max(0),
+            })
+        });
         let model = message
             .and_then(|message| message.model)
             .as_deref()
@@ -434,6 +521,7 @@ impl Claude {
                 if tokens > 0 {
                     active.tokens = tokens;
                 }
+                active.prompt = prompt.or(active.prompt);
                 active.completed |= completed;
                 if model.is_some() {
                     active.model = model;
@@ -454,6 +542,7 @@ impl Claude {
                 tokens,
                 completed,
                 model,
+                prompt,
             });
         }
         previous
@@ -468,6 +557,7 @@ impl Claude {
                 duration_ms: response.end.checked_sub(response.start)?,
                 output_tokens: response.tokens,
                 model: response.model,
+                prompt: response.prompt,
             },
         ))
     }
@@ -520,6 +610,15 @@ impl Codex {
             }
             ("event_msg", Some("task_started" | "task_complete" | "turn_aborted")) => {
                 self.reset(payload.kind == Some("task_started"));
+                None
+            }
+            ("response_item", Some(kind))
+                if kind.ends_with("_output")
+                    && (self.saw_tool_call || !self.output_ids.is_empty()) =>
+            {
+                // The tool finished before the reply's usage record, so the reply is still being
+                // written. Timing what follows alone would pair all its tokens with part of its time.
+                self.reset(false);
                 None
             }
             ("response_item", Some(kind))
@@ -653,6 +752,7 @@ impl Codex {
                 duration_ms: duration,
                 output_tokens: tokens,
                 model,
+                prompt: None,
             },
         ))
     }
@@ -688,6 +788,7 @@ fn pi_response(event: &Event<'_>) -> Option<TimedResponse> {
             duration_ms,
             output_tokens: tokens,
             model: message.model.as_deref().and_then(model_name),
+            prompt: None,
         },
     ))
 }
@@ -702,6 +803,7 @@ mod cache_tests {
             duration_ms: 1,
             output_tokens: 1,
             model: None,
+            prompt: None,
         };
         CacheEntry {
             path: PathBuf::from(name),

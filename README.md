@@ -1,8 +1,8 @@
 # QuotaBar
 
-Track your AI coding subscriptions from the macOS menu bar or Windows system tray.
+Track your AI coding subscriptions from the macOS menu bar or the Windows and Linux system tray.
 
-QuotaBar is a cross-platform desktop app for macOS and Windows. It shows how much of your AI coding plans you've used — session and weekly limits, credits, and spend — all in one popover. On macOS, pin your most important metrics straight into the menu bar; on Windows, the dashboard lives in the system tray.
+QuotaBar is a cross-platform desktop app for macOS, Windows, and Linux. It shows how much of your AI coding plans you've used — session and weekly limits, credits, and spend — all in one popover. On macOS, pin your most important metrics straight into the menu bar; on Windows, the dashboard lives in the system tray.
 
 > **This is an independent fork, not the official OpenUsage.**
 > QuotaBar is derived from [OpenUsage](https://github.com/robinebers/openusage) by Robin Ebers, which is
@@ -17,6 +17,7 @@ QuotaBar ships as two native desktop implementations:
 
 - **macOS** — a Swift/SwiftUI menu-bar app backed by the shared Swift provider pipeline and Rust parsing core.
 - **Windows** — a Tauri system-tray app with a React interface, Rust backend, and QuickJS provider runtime. See [QuotaBar for Windows](windows/README.md).
+- **Linux** — the same Tauri app, built from source. See [Linux support](docs/development/linux.md).
 
 Both platforms track the same core usage concepts, but provider support and platform-specific shell features can differ.
 
@@ -33,6 +34,8 @@ Both platforms track the same core usage concepts, but provider support and plat
 
 **macOS 15 or later.** There is no macOS download yet. Build QuotaBar from the same release tag. After launching, click the gauge in the menu bar. [macOS source build instructions](#build-from-source)
 
+**Linux.** Build the Debian package on Ubuntu 24.04 or a compatible system, then open **QuotaBar** from the app menu. [Linux build instructions](docs/development/linux.md#install-the-desktop-app)
+
 Claude, Codex, Grok Build, and Freebuff are enabled on a fresh install. Sign in through the corresponding provider tool, then refresh QuotaBar. Open **Options → Customize** to manage additional providers in the macOS or Windows Modern dashboard. Provider and metric availability varies by platform.
 
 On Windows, updater-enabled installs check QuotaBar's update feed, download signed updates in the background, and show **Ready to update** when one is ready. Versions before the first updater release need one manual update. Open **About QuotaBar → Downloads and Updates**, quit QuotaBar, and run the newer installer under the same Windows account. On macOS, check out the newer tag and rebuild. [All releases](https://github.com/tverma101/QuotaBar/releases)
@@ -48,11 +51,12 @@ CODESIGN_IDENTITY=- ALLOW_ADHOC_SIGNING=1 ./script/build_and_run.sh verify
 
 The development build runs from `dist/`. Use an Apple Development signing identity if you need macOS permissions to persist across builds. See [Testing](docs/development/testing.md) for the test suites.
 
-On Windows, follow the [Windows build and setup guide](windows/README.md).
+On Windows, follow the [Windows build and setup guide](windows/README.md). On Linux, follow [Linux support](docs/development/linux.md).
 
 ## Providers
 
 - **[Antigravity](docs/providers/antigravity.md)** — shared Gemini and Claude pool quotas, 5-hour and weekly windows
+- **[Capy](docs/providers/capy.md)** — local token history and estimated spend on macOS, optional billing and balance (API key)
 - **[Claude](docs/providers/claude.md)** — session, weekly, model-specific limits, extra usage, local daily spend
 - **[Codex](docs/providers/codex.md)** — session, weekly, credits, local daily spend
 - **[Copilot](docs/providers/copilot.md)** — AI credits, extra usage, organization billing, chat and completions

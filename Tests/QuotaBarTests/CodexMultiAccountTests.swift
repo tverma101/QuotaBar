@@ -388,10 +388,7 @@ final class CodexMultiAccountTests: XCTestCase {
         service.onAccountRegistered = { reloadCount += 1 }
 
         try service.beginLogin()
-        for _ in 0..<50 where !service.canRetryCredentialCheck {
-            try await Task.sleep(nanoseconds: 20_000_000)
-        }
-        XCTAssertTrue(service.canRetryCredentialCheck)
+        await waitUntil({ service.canRetryCredentialCheck }, "the credential check can be retried")
         XCTAssertTrue(accounts.registeredHomes.isEmpty)
 
         await service.retryCredentialCheck()

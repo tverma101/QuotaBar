@@ -3,8 +3,11 @@
 set -uo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
-if [[ $# -gt 1 || ( $# -eq 1 && "$1" != --after-public-suite ) ]]; then
-    printf 'Usage: %s [--after-public-suite]\n' "${0##*/}" >&2
+# CI splits the work across two runners. The one that ran the public suite checks its own artifacts with
+# --public-artifacts; the other runs everything else with --without-public-suite.
+mode="${1:-all}"
+if [[ $# -gt 1 || ! "$mode" =~ ^(all|--without-public-suite|--public-artifacts)$ ]]; then
+    printf 'Usage: %s [--without-public-suite | --public-artifacts]\n' "${0##*/}" >&2
     exit 2
 fi
 engine="Rust/quotabar-engine/Cargo.toml"
@@ -117,19 +120,41 @@ reject_release_with_private_access() {
     done
 }
 
+google_urls() {
+    # Compiled output is not text: in a UTF-8 locale macOS awk stops at the first stray byte, so match
+    # bytes instead.
+    strings "$1" | LC_ALL=C awk '/https:\/\/(oauth2\.googleapis\.com|[^ \/]*cloudcode-pa\.googleapis\.com)/ {print}'
+}
+
+# Proves that google_urls finds the private transport where it exists, so finding none in the public
+# archive means something.
+check_private_archive() {
+    local output
+    output="$(google_urls "$private_archive")" || return 1
+    [[ -n "$output" ]]
+}
+
 check_public_artifacts() {
     local output public_bin product
-    # The private archive is a positive control for the same marker used to check the public one.
-    output="$(strings "$private_archive" | awk '/https:\/\/(oauth2\.googleapis\.com|[^ \/]*cloudcode-pa\.googleapis\.com)/ {print}')" || return 1
-    [[ -n "$output" ]] || return 1
-    output="$(strings "$public_archive" | awk '/https:\/\/(oauth2\.googleapis\.com|[^ \/]*cloudcode-pa\.googleapis\.com)/ {print}')" || return 1
+    output="$(google_urls "$public_archive")" || return 1
     [[ -z "$output" ]] || return 1
     public_bin="$(swift build --show-bin-path)" || return 1
     for product in QuotaBar quotabar-cli; do
-        output="$(strings "$public_bin/$product" | awk '/\/api\/v1\/(freebuff\/(session|models)|cloud\/history)/ {print}')" || return 1
+        output="$(strings "$public_bin/$product" | LC_ALL=C awk '/\/api\/v1\/(freebuff\/(session|models)|cloud\/history)/ {print}')" || return 1
         [[ -z "$output" ]] || return 1
     done
 }
+
+finish() {
+    printf '\n%d passed, %d failed\n' "$passed" "$failed"
+    [[ "$failed" -eq 0 ]]
+    exit
+}
+
+if [[ "$mode" == --public-artifacts ]]; then
+    stage "Public archives and executables exclude private transport" check_public_artifacts
+    finish
+fi
 
 stage "Engine formatting" cargo fmt --manifest-path "$engine" -- --check
 stage "Core formatting" cargo fmt --manifest-path Rust/quotabar-core/Cargo.toml -- --check
@@ -151,11 +176,12 @@ if [[ "$parallel_verify" == 1 ]]; then
     finish_background_stage
 fi
 
-if [[ $# -eq 0 ]]; then
+if [[ "$mode" == all ]]; then
     stage "Public archive, C ABI, Swift products and test suites" bash script/test_suites.sh --build
 fi
 stage "Release rejects private access" reject_release_with_private_access
-stage "Public archives and executables exclude private transport" check_public_artifacts
-
-printf '\n%d passed, %d failed\n' "$passed" "$failed"
-[[ "$failed" -eq 0 ]]
+stage "Private archive contains the private transport" check_private_archive
+if [[ "$mode" == all ]]; then
+    stage "Public archives and executables exclude private transport" check_public_artifacts
+fi
+finish

@@ -47,6 +47,10 @@ struct ProviderSnapshotCache {
         /// can overlap without fencing the other domain's still-running result.
         var storedQuotaOrders: [String: UInt64]
         var storedHistoryOrders: [String: UInt64]
+        /// How each stored history was split into days and cards. Missing for older payloads.
+        var historyGroupings: [String: UsageHistoryGrouping]
+        /// Account identity key → usage saved for Grok Build accounts other than the active one.
+        var grokBuildHistories: [String: GrokBuildAccountHistory]
         /// Written `true` by native-source builds. A blob recorded before the native switch (or by
         /// a build without the marker) still holds T3/agy-sourced Antigravity rows, so decoding it
         /// drops that provider's snapshot and stamp rather than rendering foreign-source data.
@@ -58,6 +62,8 @@ struct ProviderSnapshotCache {
             let storedRefreshOrders: [String: UInt64]
             let storedQuotaOrders: [String: UInt64]
             let storedHistoryOrders: [String: UInt64]
+            let historyGroupings: [String: UsageHistoryGrouping]
+            let grokBuildHistories: [String: GrokBuildAccountHistory]
             let antigravityUsesNativeSources: Bool
         }
 
@@ -68,6 +74,8 @@ struct ProviderSnapshotCache {
                 storedRefreshOrders: storedRefreshOrders,
                 storedQuotaOrders: storedQuotaOrders,
                 storedHistoryOrders: storedHistoryOrders,
+                historyGroupings: historyGroupings,
+                grokBuildHistories: grokBuildHistories,
                 antigravityUsesNativeSources: antigravityUsesNativeSources
             )
         }
@@ -79,6 +87,8 @@ struct ProviderSnapshotCache {
             case storedRefreshOrders
             case storedQuotaOrders
             case storedHistoryOrders
+            case historyGroupings
+            case grokBuildHistories
             case antigravityUsesNativeSources
         }
 
@@ -88,7 +98,9 @@ struct ProviderSnapshotCache {
             issuedRefreshOrders: [String: UInt64] = [:],
             storedRefreshOrders: [String: UInt64] = [:],
             storedQuotaOrders: [String: UInt64] = [:],
-            storedHistoryOrders: [String: UInt64] = [:]
+            storedHistoryOrders: [String: UInt64] = [:],
+            historyGroupings: [String: UsageHistoryGrouping] = [:],
+            grokBuildHistories: [String: GrokBuildAccountHistory] = [:]
         ) {
             self.snapshots = snapshots
             self.producedByIdentityKeys = producedByIdentityKeys
@@ -96,6 +108,8 @@ struct ProviderSnapshotCache {
             self.storedRefreshOrders = storedRefreshOrders
             self.storedQuotaOrders = storedQuotaOrders
             self.storedHistoryOrders = storedHistoryOrders
+            self.historyGroupings = historyGroupings
+            self.grokBuildHistories = grokBuildHistories
         }
 
         init(from decoder: Decoder) throws {
@@ -121,6 +135,14 @@ struct ProviderSnapshotCache {
                 [String: UInt64].self,
                 forKey: .storedHistoryOrders
             ) ?? [:]
+            historyGroupings = try values.decodeIfPresent(
+                [String: UsageHistoryGrouping].self,
+                forKey: .historyGroupings
+            ) ?? [:]
+            grokBuildHistories = try values.decodeIfPresent(
+                [String: GrokBuildAccountHistory].self,
+                forKey: .grokBuildHistories
+            ) ?? [:]
             // Pre-native-source payloads carried T3/agy-derived Antigravity rows; drop that provider's
             // snapshot and identity stamp before any read or merge sees them. Other providers are
             // untouched — only Antigravity's source changed.
@@ -128,6 +150,16 @@ struct ProviderSnapshotCache {
                 snapshots.removeValue(forKey: "antigravity")
                 producedByIdentityKeys.removeValue(forKey: "antigravity")
             }
+        }
+
+        /// Set the active Grok Build account's usage aside before another account replaces it.
+        mutating func setAsideGrokBuildHistory() {
+            let id = GrokBuildAccountHistory.providerID
+            guard let identityKey = producedByIdentityKeys[id],
+                  let saved = GrokBuildAccountHistory(
+                    snapshot: snapshots[id], identityKey: identityKey, grouping: historyGroupings[id]
+                  ) else { return }
+            grokBuildHistories[identityKey] = saved
         }
     }
 
@@ -269,8 +301,33 @@ struct ProviderSnapshotCache {
                       liveAccounts[family]?.contains(record.identityKey) != true else { return nil }
             }
             let provider = Provider(id: id, displayName: snapshot.displayName, icon: .providerMark(family))
-            return RetainedProviderHistory(provider: provider, identityKey: identity, usage: usage)
+            return RetainedProviderHistory(provider: provider, identityKey: identity, usage: usage,
+                                           refreshedAt: snapshot.historyRefreshedAt ?? snapshot.refreshedAt)
         }
+    }
+
+    /// Usage of every verified Grok Build account except the one whose history the card shows now.
+    /// This includes a saved card that is withheld because its account isn't verified yet.
+    func otherGrokBuildHistories(shownIdentityKey: String?) -> [RetainedProviderHistory] {
+        var payload = loadPayload()
+        payload.setAsideGrokBuildHistory()
+        return payload.grokBuildHistories
+            .filter { identityKey, saved in
+                // A credential key changes when the login is renewed, so it can be the shown account again.
+                identityKey != shownIdentityKey && !saved.usage.series.daily.isEmpty
+                    && !identityKey.hasPrefix(CursorAuthStore.credentialCacheIdentityPrefix)
+            }
+            .sorted { $0.key < $1.key }
+            .map { identityKey, saved in
+                let family = GrokBuildAccountHistory.providerID
+                return RetainedProviderHistory(
+                    provider: Provider(
+                        id: ProviderAccountID.make(family: family, identityKey: identityKey),
+                        displayName: "Grok Build", icon: .providerMark(family)
+                    ),
+                    identityKey: identityKey, usage: saved.usage, refreshedAt: saved.refreshedAt
+                )
+            }
     }
 
     /// Trim persisted usage history without treating the old provider values as freshly fetched.
@@ -290,6 +347,13 @@ struct ProviderSnapshotCache {
                 guard compacted != history else { continue }
                 snapshot.usageHistory = compacted
                 payload.snapshots[providerID] = snapshot
+                changed = true
+            }
+            for (identityKey, var saved) in payload.grokBuildHistories {
+                let compacted = saved.usage.retainingHistory(lifetimeDayKeys: lifetimeDayKeys)
+                guard compacted != saved.usage else { continue }
+                saved.usage = compacted
+                payload.grokBuildHistories[identityKey] = compacted.series.daily.isEmpty ? nil : saved
                 changed = true
             }
             if changed {
@@ -429,8 +493,10 @@ struct ProviderSnapshotCache {
         refreshOrder: UInt64? = nil,
         scope: ProviderRefreshContext.Scope? = nil,
         historyDescriptor: UsageHistoryDescriptor? = nil,
+        historySourceIDs: [String] = [],
         panelMetersIncludesHistory: Bool = false,
-        now: Date = Date()
+        now: Date = Date(),
+        calendar: Calendar = .current
     ) -> StoreResult {
         guard !snapshot.lines.contains(where: \.isError) else {
             AppLog.debug(.cache, "skip write \(snapshot.providerID) (error snapshot)")
@@ -518,11 +584,50 @@ struct ProviderSnapshotCache {
                 return
             }
 
-            var storedSnapshot = snapshot
-            let identityMatches = existingIdentityKey == storedIdentityKey
+            var identityMatches = existingIdentityKey == storedIdentityKey
+            if providerID == GrokBuildAccountHistory.providerID, !identityMatches {
+                payload.setAsideGrokBuildHistory()
+                if scope != nil, let storedIdentityKey,
+                   let saved = payload.grokBuildHistories.removeValue(forKey: storedIdentityKey) {
+                    payload.snapshots[providerID] = saved.snapshot(displayName: snapshot.displayName)
+                    payload.historyGroupings[providerID] = saved.grouping
+                    identityMatches = true
+                }
+            }
+            // These two read this Mac's conversation databases; their account identity covers quota only.
+            let historyBelongsToThisMac = providerID == "antigravity" || providerID == "opencode"
+            var incoming = snapshot
+            if scope != nil, historyAccepted, let history = snapshot.usageHistory, let historyDescriptor {
+                let grouping = UsageHistoryGrouping(
+                    timeZone: calendar.timeZone.identifier, sourceIDs: historySourceIDs
+                )
+                let savedGrouping = payload.historyGroupings.updateValue(grouping, forKey: providerID)
+                // `merge` fences a partial read (one with a warning) itself, along with its freshness.
+                if snapshot.historyWarning == nil || !identityMatches,
+                   identityMatches || historyBelongsToThisMac,
+                   let saved = payload.snapshots[providerID]?.usageHistory,
+                   let kept = history.preservingRecordedUsage(
+                    from: saved,
+                    within: UsageHistoryWindow.lifetimeDayKeys(through: now, calendar: calendar),
+                    savedGrouping: savedGrouping,
+                    grouping: grouping,
+                    legacyCostsAreEstimated: historyDescriptor.estimatedCost || providerID == "opencode"
+                   )
+                {
+                    incoming.usageHistory = kept.history
+                    AppLog.debug(
+                        .cache,
+                        "\(providerID) scan covered less than recorded; kept \(kept.retainedDays.count) saved days"
+                    )
+                }
+            } else if !identityMatches && !historyBelongsToThisMac {
+                payload.historyGroupings.removeValue(forKey: providerID)
+            }
+
+            var storedSnapshot = incoming
             if let scope, identityMatches {
                 storedSnapshot = Self.merge(
-                    snapshot,
+                    incoming,
                     over: payload.snapshots[providerID],
                     scope: scope,
                     updateQuota: quotaAccepted,
@@ -536,7 +641,7 @@ struct ProviderSnapshotCache {
                 // machine-local. An account switch clears plan/meters and can safely carry the local
                 // history into the newly attributed snapshot.
                 storedSnapshot = Self.merge(
-                    snapshot,
+                    incoming,
                     over: Self.clearingQuotaState(previous),
                     scope: scope,
                     updateQuota: quotaAccepted,
@@ -732,11 +837,11 @@ struct ProviderSnapshotCache {
     /// all — intact, fenced together with its model/pricing provenance. At equal tokens it also
     /// keeps missing cost, cost-completeness, model rows, unknown models, API estimates, and
     /// provenance rather than letting a less detailed fold drop them; higher-token days still
-    /// take the fresh values. A warning-free fold is a complete scan and replaces retained
-    /// history wholesale, so legitimate retractions and corrections keep flowing. Account
-    /// identity is the caller's fence: this only runs inside `merge`,
-    /// which the account-switch verbatim path bypasses; Antigravity's machine-local fold merge
-    /// carries the same local history by design.
+    /// take the fresh values. Complete scans go through
+    /// `ProviderUsageHistory.preservingRecordedUsage`; this also keeps detail a partial read drops
+    /// at equal tokens, which a complete scan may correct, and the older freshness stamp. Account identity is the caller's
+    /// fence: this only runs inside `merge`, which the account-switch verbatim path bypasses;
+    /// Antigravity's machine-local fold merge carries the same local history by design.
     private static func retainingPriorDaysIfIncomplete(
         _ incomingHistory: ProviderUsageHistory,
         incoming: ProviderSnapshot,
@@ -881,6 +986,7 @@ struct ProviderSnapshotCache {
 
     /// Remove a provider snapshot and its account stamp after the provider proves a different account
     /// is active. Keeping the old row on disk would let a later unresolved startup repaint it.
+    /// Grok Build usage is set aside by account, so it returns when that account is verified again.
     @discardableResult
     func removeSnapshot(providerID: String, refreshOrder: UInt64? = nil) -> Bool {
         var didStore = false
@@ -898,8 +1004,10 @@ struct ProviderSnapshotCache {
             )
             if let refreshOrder, refreshOrder < newestCommittedDomainOrder { return }
             let order = refreshOrder ?? Self.nextOrder(after: newestOrder)
+            if providerID == GrokBuildAccountHistory.providerID { payload.setAsideGrokBuildHistory() }
             payload.snapshots.removeValue(forKey: providerID)
             payload.producedByIdentityKeys.removeValue(forKey: providerID)
+            payload.historyGroupings.removeValue(forKey: providerID)
             payload.issuedRefreshOrders[providerID] = max(
                 payload.issuedRefreshOrders[providerID, default: 0], order
             )
@@ -1062,13 +1170,15 @@ struct ProviderSnapshotCache {
     /// Fallback for a blob the whole-payload decode rejected: decode each snapshot (and each
     /// sidecar) independently so one provider's undecodable entry — post-upgrade schema drift
     /// in a single `MetricLine`, a hand-edited defaults domain — no longer discards every other
-    /// provider's cached snapshot and history with it. Undecodable entries are dropped loudly;
+    /// provider's cached snapshot and history with it. A snapshot whose only fault is an unreadable
+    /// metric keeps its other metrics and history. Other undecodable entries are dropped loudly;
     /// the next successful save rewrites the blob without them. Runs only on the corrupt path
     /// (then memoized like the primary decode), so the hot read path is unchanged.
     private func salvagePayloadEntries(from data: Data) -> Payload {
         func fragment<T: Decodable>(_ value: Any?, as type: T.Type) -> T? {
+            // Without `fragmentsAllowed`, a bare string or number raises instead of throwing.
             guard let value,
-                  let fragment = try? JSONSerialization.data(withJSONObject: value)
+                  let fragment = try? JSONSerialization.data(withJSONObject: value, options: .fragmentsAllowed)
             else { return nil }
             return try? decoder.decode(type, from: fragment)
         }
@@ -1080,6 +1190,17 @@ struct ProviderSnapshotCache {
         for (id, value) in (object["snapshots"] as? [String: Any]) ?? [:] {
             if let snapshot = fragment(value, as: ProviderSnapshot.self) {
                 snapshots[id] = snapshot
+            } else if var fields = value as? [String: Any], let lines = fields["lines"] as? [Any] {
+                let readable = lines.filter { fragment($0, as: MetricLine.self) != nil }
+                fields["lines"] = readable
+                if var snapshot = fragment(fields, as: ProviderSnapshot.self) {
+                    // The dropped metric may have been a limit, so the next pass must fetch them again.
+                    snapshot.quotaRefreshedAt = .distantPast
+                    snapshots[id] = snapshot
+                    AppLog.warn(.cache, "dropped \(lines.count - readable.count) unreadable cached metrics for \(id)")
+                } else {
+                    AppLog.warn(.cache, "dropping undecodable cached snapshot for \(id)")
+                }
             } else {
                 AppLog.warn(.cache, "dropping undecodable cached snapshot for \(id)")
             }
@@ -1090,7 +1211,13 @@ struct ProviderSnapshotCache {
             issuedRefreshOrders: fragment(object["issuedRefreshOrders"], as: [String: UInt64].self) ?? [:],
             storedRefreshOrders: fragment(object["storedRefreshOrders"], as: [String: UInt64].self) ?? [:],
             storedQuotaOrders: fragment(object["storedQuotaOrders"], as: [String: UInt64].self) ?? [:],
-            storedHistoryOrders: fragment(object["storedHistoryOrders"], as: [String: UInt64].self) ?? [:]
+            storedHistoryOrders: fragment(object["storedHistoryOrders"], as: [String: UInt64].self) ?? [:],
+            historyGroupings: fragment(
+                object["historyGroupings"], as: [String: UsageHistoryGrouping].self
+            ) ?? [:],
+            grokBuildHistories: ((object["grokBuildHistories"] as? [String: Any]) ?? [:]).compactMapValues {
+                fragment($0, as: GrokBuildAccountHistory.self)
+            }
         )
         // Mirror the primary decoder's pre-native-source Antigravity drop.
         if (object["antigravityUsesNativeSources"] as? Bool) != true {

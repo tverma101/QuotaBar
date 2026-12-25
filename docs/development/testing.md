@@ -12,7 +12,9 @@ bash script/test_suites.sh --build
 
 `test_suites.sh` builds and tests the Rust core, checks the CI workflow, exercises the shell measurement driver using a fake `swift` executable, runs every `*Tests.py` unittest file, then runs the complete SwiftPM test set. Use `--build` to check that the SwiftPM test build produced both the app and CLI. The Rust library and its tests use the same Cargo build directory. All tests run without provider credentials unless they are explicitly opted into live validation.
 
-The default is two Swift build/test jobs, with indexing disabled to lower peak memory use on smaller Macs. Override concurrency with `QUOTABAR_TEST_JOBS=1 bash script/test_suites.sh` if needed. Lower concurrency reduces memory pressure; it does not fix a real compiler or assertion failure. Hosted macOS CI keeps that default for its 7 GB arm64 runner.
+The default is two Swift build/test jobs, with indexing disabled to lower peak memory use on smaller Macs. Override concurrency with `QUOTABAR_TEST_JOBS=1 bash script/test_suites.sh` if needed. Lower concurrency reduces memory pressure; it does not fix a real compiler or assertion failure. Hosted macOS CI uses three, one per core.
+
+Set `QUOTABAR_SPLIT_TESTS=1`, as CI does, to run the Swift tests as two halves at the same time. The second half runs everything the first leaves out, and a failure in either fails the run.
 
 `verify_rust_port.sh` runs its stages in order unless `QUOTABAR_VERIFY_PARALLEL=1` is set. Hosted macOS CI sets it so the independent public engine tests run while the private engine, archive, and Swift product checks run. The script still waits for every stage and reports each result. Local runs keep the sequential default; set `QUOTABAR_VERIFY_PARALLEL=0` to force it.
 
@@ -20,11 +22,17 @@ The default is two Swift build/test jobs, with indexing disabled to lower peak m
 
 Pull requests whose entire diff is documentation, Markdown, Windows code, or the Windows CI workflow skip the macOS build and test job. Changes to macOS or shared inputs still run the full macOS suite. Manual macOS dispatch and the dedicated benchmark branch remain available. Windows CI inspects the full Git diff for changes to Windows, the shared Rust engine, bundled pricing catalogs, or updater workflows. An unavailable comparison baseline runs the affected platform's suite. Windows release tags and manual runs always build the installer.
 
+macOS CI uses two jobs that run at the same time: **Build and Test** runs the public suite, and **Verify Rust Engine and Private Build** runs the [Rust port checks](rust-port-verification.md).
+
 macOS CI reuses compiled Rust dependencies from successful `main` runs. The Rust core and engine share one workspace lockfile, and CI builds each public and private configuration in its own directory. Standard CI keeps Rust optimization enabled with a faster link profile and generates Swift line tables for crash locations. Select **performance** on a manual CI run to measure synthetic accounting with the production Rust profile. The existing benchmark branch uses the same profile.
 
 Linux Desktop CI runs when the Windows and Linux app or its shared inputs change. It builds and installs the Debian package, runs the native Tauri app tests, then checks the tray with `windows/scripts/linux-tray-smoke.py`. That script stands in for the desktop panel and confirms that a hidden start stays hidden, and that middle-click, Show Stats, and Quit work after the app replaces its tray menu. Run it on a Linux machine with `xvfb-run -a dbus-run-session -- python3 windows/scripts/linux-tray-smoke.py <path to quotabar>`.
 
-`bun run test` in `windows/` runs both test projects. App tests use jsdom, and provider and script tests use Node without browser setup. Both projects contribute to `bun run test:coverage`. Windows CI runs the frontend/provider suite in a parallel job while the installer job runs the native CLI/runtime tests, then builds the installer, checks runtime dependencies, runs the native Tauri app tests, and smoke-tests the installed app. A lightweight upload job publishes the QA installer artifact only after both test jobs pass, and quick update publishing waits for that job. Branch jobs and quick update builds use the faster optimized Rust profile and a 35-minute job limit. Release tags and manual QA runs use the distribution profile and a 45-minute limit.
+`bun run test` in `windows/` runs both test projects. App tests use jsdom, and provider and script tests use Node without browser setup. Both projects contribute to `bun run test:coverage`. Windows CI runs three jobs at the same time: the frontend/provider suite, the native CLI/runtime tests, and the installer. The installer job builds the installer, checks runtime dependencies, runs the native Tauri app tests, and smoke-tests the installed app. A lightweight upload job publishes the QA installer artifact only after all three pass, and quick update publishing waits for that job. Branch jobs and quick update builds use the faster optimized Rust profile and a 35-minute job limit. Release tags and manual QA runs use the distribution profile and a 45-minute limit.
+
+## Linux CI
+
+Linux CI runs the native CLI and provider-runtime tests from `windows/` plus the full Rust workspace suite on `ubuntu-24.04`. `script/ci_needs_linux.sh` routes it: changes to the CLI crates, either Rust workspace, bundled pricing catalogs, or the Linux workflow start the job, and an unavailable comparison baseline runs it too. `script/test_ci_workflow.sh` checks the Linux workflow alongside the macOS and Windows ones. See [Linux support](linux.md).
 
 ## Headless panel tests
 
@@ -52,6 +60,17 @@ The Rust-core benchmarks are opt-in and print a comparison of the Rust FFI parse
 QUOTABAR_CLAUDE_PARSE_BENCH=1 swift test --filter testClaudeParseBenchmarkRustVsSwift
 QUOTABAR_CODEX_PARSE_BENCH=1 swift test --filter testCodexParseBenchmarkRustVsSwift
 ```
+
+## Writing tests that do not flake
+
+Hosted macOS runners have few cores and are often busy, so anything can take many seconds there.
+
+- **Wait for the event, not for time.** Use `waitUntil` or an expectation. A fixed sleep followed by a check that something *did* happen fails on a slow machine.
+- **Use `TestLimit.hang` for every wait.** It only ends a stuck test. A passing test returns as soon as the event happens, so a long limit costs nothing. A fake that holds work back uses the longer `TestLimit.hold`.
+- **Do not check that something was fast.** Check what it did. To show that cancelling or a deadline ended some work, make that work last far longer than the limit.
+- **For CPU or pacing limits, check a rule that extra delay cannot break,** as `ScanCPUGovernorTests` does.
+- **Short waits are fine to show that something did *not* happen.** A slow machine cannot make those fail.
+- **Await blocking work from the test.** Polling for a detached task to start can wait a long time on a busy machine. `result(of:cancellingWhen:)` cancels work safely once it is running.
 
 ## Interpreting skips
 

@@ -11,6 +11,8 @@ struct UsageHistoryDescriptor: Hashable, Sendable {
     let scope: Scope
     let estimatedCost: Bool
     let sourceNote: String
+    /// Also rebuild a "This Month" row from the daily history.
+    var includesThisMonth = false
 }
 
 extension WidgetDescriptor {
@@ -18,13 +20,15 @@ extension WidgetDescriptor {
     func exportingHistory(
         scope: UsageHistoryDescriptor.Scope,
         estimatedCost: Bool,
-        sourceNote: String
+        sourceNote: String,
+        includesThisMonth: Bool = false
     ) -> WidgetDescriptor {
         var copy = self
         copy.historyResource = UsageHistoryDescriptor(
             scope: scope,
             estimatedCost: estimatedCost,
-            sourceNote: sourceNote
+            sourceNote: sourceNote,
+            includesThisMonth: includesThisMonth
         )
         return copy
     }

@@ -8,6 +8,10 @@ struct IconSource: Hashable {
     static func providerMark(_ providerID: String) -> IconSource {
         IconSource(providerID: providerID)
     }
+
+    /// An SF Symbol chosen in a provider card.
+    static func symbol(_ name: String) -> IconSource { IconSource(providerID: symbolPrefix + name) }
+    fileprivate static let symbolPrefix = "symbol:"
 }
 
 /// Renders an `IconSource` in monochrome (`Theme.iconGray`): on the glass popover, icon color
@@ -94,8 +98,10 @@ enum ProviderMarks {
     }
 
     static func symbolFallback(for id: String) -> String {
+        if id.hasPrefix(IconSource.symbolPrefix) { return String(id.dropFirst(IconSource.symbolPrefix.count)) }
         switch id {
         case "antigravity": return "paperplane"
+        case "capy": return "pawprint.fill"
         case "claude": return "sparkle"
         case "codex": return "circle.hexagongrid"
         case "cursor": return "cube"

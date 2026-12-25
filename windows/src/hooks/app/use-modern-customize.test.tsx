@@ -65,17 +65,21 @@ describe("modern customization", () => {
     expect(useAppPluginStore.getState().pluginSettings?.trayLines).toEqual({ codex: ["__NONE__"] })
   })
 
-  it("restores only the selected provider and clears undo after reset", () => {
+  it("can undo a provider reset without losing earlier undo steps", () => {
     const { result } = renderHook(() => useModernCustomize(apply))
     act(() => result.current.arrange("codex", [session], { [session]: true }))
     act(() => result.current.togglePin(session))
     act(() => result.current.togglePin(weekly))
     act(() => result.current.resetProvider("codex"))
-    act(() => result.current.undo())
-
     expect(useModernLayoutStore.getState().pinnedMetricIds).toEqual([weekly, session])
     expect(useModernLayoutStore.getState().onDemandOverrides).toEqual({})
     expect(useAppPluginStore.getState().pluginSettings?.trayLines).toEqual({})
+    act(() => result.current.undo())
+    expect(useModernLayoutStore.getState().pinnedMetricIds).toEqual([weekly])
+    expect(useModernLayoutStore.getState().onDemandOverrides).toEqual({ [session]: true })
+    expect(useAppPluginStore.getState().pluginSettings?.trayLines).toEqual({ codex: ["__NONE__"] })
+    act(() => result.current.undo())
+    expect(useModernLayoutStore.getState().pinnedMetricIds).toEqual([])
     expect(useAppPluginStore.getState().pluginSettings?.disabled).toEqual(["codex-work"])
   })
 

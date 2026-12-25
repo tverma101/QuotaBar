@@ -78,6 +78,7 @@ struct Meter {
 
 thread_local! {
     static METER: Cell<Meter> = const { Cell::new(Meter { background: false, reading: None }) };
+    static WAITED: Cell<Duration> = const { Cell::new(Duration::ZERO) };
 }
 
 /// Charge this thread for its work since the last checkpoint and wait out any overdraft. Returns
@@ -96,8 +97,8 @@ pub(crate) fn checkpoint(background: bool, stopped: impl Fn() -> bool) -> Durati
 }
 
 /// [`checkpoint`] for code without a cancel token. The thread keeps the priority it last scanned at.
-pub(crate) fn checkpoint_inherited() -> Duration {
-    settle(|| false)
+pub(crate) fn checkpoint_inherited() {
+    settle(|| false);
 }
 
 fn settle(stopped: impl Fn() -> bool) -> Duration {
@@ -140,8 +141,22 @@ fn settle(stopped: impl Fn() -> bool) -> Duration {
             }
             std::thread::sleep(left.min(MAX_NAP));
         }
-        now.elapsed()
+        let waited = now.elapsed();
+        WAITED.set(WAITED.get() + waited);
+        waited
     })
+}
+
+/// How long this thread has been held to its allowance so far, wherever that happened.
+pub(crate) fn thread_waited() -> Duration {
+    WAITED.get()
+}
+
+/// Stands in for a pause, without the CPU work that would earn one.
+#[cfg(test)]
+pub(crate) fn pause_for_test(duration: Duration) {
+    std::thread::sleep(duration);
+    WAITED.set(WAITED.get() + duration);
 }
 
 /// A wall-clock limit that allows for the time an outside governor keeps this process paused.
@@ -226,7 +241,32 @@ mod clock {
     }
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(target_os = "linux")]
+mod clock {
+    use std::{mem::MaybeUninit, time::Duration};
+
+    /// Every thread is charged, including the main one: the Linux CLI's probes run on worker
+    /// threads, so there is no UI thread to exempt. A GUI shell that scans on its GTK main
+    /// thread would need the macOS-style exemption.
+    pub fn thread_cpu_time() -> Option<Duration> {
+        // libc supplies the target's time_t/timespec ABI, including 32-bit time64 targets.
+        let mut timespec = MaybeUninit::<libc::timespec>::zeroed();
+        // SAFETY: clock_gettime writes one libc::timespec through a valid local pointer.
+        let ok =
+            unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, timespec.as_mut_ptr()) };
+        if ok != 0 {
+            return None;
+        }
+        // SAFETY: a successful clock_gettime initialized the timespec.
+        let timespec = unsafe { timespec.assume_init() };
+        // Reject invalid times rather than normalizing or fabricating a duration.
+        let seconds = u64::try_from(timespec.tv_sec).ok()?;
+        let nanos = u32::try_from(timespec.tv_nsec).ok()?;
+        (nanos < 1_000_000_000).then(|| Duration::new(seconds, nanos))
+    }
+}
+
+#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
 mod clock {
     /// No shipped app runs here.
     pub fn thread_cpu_time() -> Option<std::time::Duration> {
@@ -273,7 +313,7 @@ mod tests {
 
     /// The contract scanners rely on: a loop that only checks for cancellation is limited, however
     /// many threads run it.
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
     #[test]
     fn a_loop_that_only_checks_cancellation_stays_inside_the_shared_allowance() {
         let mut cancel = CancelToken::new();
@@ -299,7 +339,7 @@ mod tests {
         assert!(share < 0.6, "four background threads used {share:.2} cores");
     }
 
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
     #[test]
     fn cancelling_ends_a_long_wait() {
         let mut cancel = CancelToken::new();

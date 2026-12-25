@@ -32,7 +32,7 @@ enum CursorAuthError: Error, LocalizedError, Equatable {
         case .notLoggedIn:
             return "Not logged in. Sign in via Cursor app or run `agent login`."
         case .credentialPermissionRequired:
-            return "macOS needs permission to read your Cursor Keychain item. Refresh to be asked once, then choose Always Allow."
+            return "macOS needs permission to read the Grok Build sign-in. Select Request Keychain Access, then choose Always Allow."
         case .credentialsUnreadable:
             return "QuotaBar couldn't read Cursor's local credential data. Check access to Cursor's state database and login Keychain, then refresh again."
         case .sessionExpired:
@@ -45,6 +45,7 @@ enum CursorAuthError: Error, LocalizedError, Equatable {
 
 struct CursorAuthStore: Sendable {
     static let unresolvedCacheIdentityPrefix = "cursor-unresolved-"
+    static let credentialCacheIdentityPrefix = "cursor-credential-"
     static let stateDBPath = "~/Library/Application Support/Cursor/User/globalStorage/state.vscdb"
     static let accessTokenKey = "cursorAuth/accessToken"
     static let refreshTokenKey = "cursorAuth/refreshToken"
@@ -410,7 +411,7 @@ struct CursorAuthStore: Sendable {
 
     private static func cacheIdentityKey(credential: String) -> String {
         let digest = SHA256.hash(data: Data(credential.utf8))
-        return "cursor-credential-\(digest.map { String(format: "%02x", $0) }.joined())"
+        return "\(credentialCacheIdentityPrefix)\(digest.map { String(format: "%02x", $0) }.joined())"
     }
 
     private static func sqlEscaped(_ value: String) -> String {

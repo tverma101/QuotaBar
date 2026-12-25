@@ -417,7 +417,7 @@ final class NativeSubscriptionProviderTests: XCTestCase {
         let root = URL(fileURLWithPath: "/fixture/muse/sessions")
         let settings = URL(fileURLWithPath: "/fixture/.quotabar/muse-history.json")
         let t3Cache = URL(fileURLWithPath: "/fixture/.t3/userdata/usage-muse-home-cache-v1.json")
-        let sources = MuseHistoryWatcher.Sources(roots: [root], configurationFiles: [settings, t3Cache],
+        let sources = LocalHistoryWatcher.Sources(roots: [root], configurationFiles: [settings, t3Cache],
                                                  excludedRoot: root.appendingPathComponent("bridge"))
         XCTAssertTrue(sources.containsSession(at: root.path + "/project/turn/session.jsonl", directoryChanged: false))
         XCTAssertTrue(sources.containsSession(at: root.path + "/project/turn", directoryChanged: true))
@@ -586,17 +586,17 @@ final class NativeSubscriptionProviderTests: XCTestCase {
         let center = NotificationCenter()
         var visible = false
         var folds = 0
-        let token = center.addObserver(forName: MuseHistoryWatcher.didChangeNotification, object: nil, queue: nil) { _ in
+        let token = center.addObserver(forName: LocalHistoryWatcher.museDidChange, object: nil, queue: nil) { _ in
             MainActor.assumeIsolated { folds += 1 }
         }
         defer { center.removeObserver(token) }
-        let watcher = MuseHistoryWatcher(
+        let watcher = LocalHistoryWatcher(
             sources: { .init(roots: [session.deletingLastPathComponent()], configurationFiles: [], excludedRoot: nil) },
             center: center, isVisible: { visible }, minimumInterval: .milliseconds(100),
             hiddenInterval: .seconds(600), eventLatency: 0.02
         )
         watcher.setEnabled(true)
-        func waitUntil(_ condition: @escaping () -> Bool, timeout: Duration = .seconds(5)) async throws {
+        func waitUntil(_ condition: @escaping () -> Bool, timeout: Duration = .seconds(TestLimit.hang)) async throws {
             let deadline = ContinuousClock.now + timeout
             while !condition(), ContinuousClock.now < deadline {
                 try await Task.sleep(for: .milliseconds(10))

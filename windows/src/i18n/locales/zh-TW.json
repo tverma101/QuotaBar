@@ -46,7 +46,44 @@
     "settingsTabTray": "系統匣",
     "settingsTabLook": "外觀",
     "settingsTabProviders": "提供者",
-    "settingsTabAdvanced": "進階"
+    "settingsTabAdvanced": "進階",
+    "settingsPages": {
+      "general": {
+        "title": "一般",
+        "subtitle": "啟動、更新和快速鍵"
+      },
+      "appearance": {
+        "title": "外觀",
+        "subtitle": "主題、密度和動態效果"
+      },
+      "tray": {
+        "title": "系統匣",
+        "subtitle": "圖示樣式和顯示內容"
+      },
+      "usage": {
+        "title": "用量與支出",
+        "subtitle": "用量條、重新整理和貨幣"
+      },
+      "notifications": {
+        "title": "通知",
+        "subtitle": "配額提醒和音效"
+      },
+      "accounts": {
+        "title": "帳號",
+        "subtitle": "登入、重新命名和移除"
+      },
+      "privacy": {
+        "title": "隱私與歷史記錄",
+        "subtitle": "可見性和已儲存的用量"
+      },
+      "tools": {
+        "title": "工具與支援",
+        "subtitle": "本機 API、記錄檔和重設"
+      },
+      "history": {
+        "title": "已儲存的歷史記錄"
+      }
+    }
   },
   "footer": {
     "downloadingUpdate": "正在下載更新 {{progress}}%",
@@ -126,7 +163,7 @@
     },
     "trayIcon": {
       "title": "系統匣 / 選單列圖示",
-      "descriptionModern": "在下方選擇圖示樣式。系統匣指標使用各提供者的主要使用量列（與 Classic 相同）。如需設定，請在提供者下設定各提供者的系統匣列。",
+      "configureReadout": "設定系統匣用量顯示",
       "descriptionClassic": "顯示在時鐘旁（Linux/Windows）或選單列中（macOS）。新安裝預設為 Plugin（提供者標誌 + 使用量）。啟用 Cursor 並選擇 Plugin、Logo fill、Logo grid 或 Pie 時，可選擇哪個 Cursor 指標驅動系統匣讀數（Credits 在系統匣中以美元顯示）。",
       "aria": "選單列圖示樣式"
     },
@@ -230,6 +267,20 @@
         "365": "1 年",
         "0": "永久"
       }
+    },
+    "rows": {
+      "showUsageAs": "用量顯示方式",
+      "refreshEvery": "重新整理間隔",
+      "resetTimes": "重設時間",
+      "countdown": "倒數計時",
+      "exactTime": "確切時間",
+      "theme": "主題",
+      "layout": "版面配置",
+      "density": "密度",
+      "currency": "貨幣",
+      "resetAll": "重設所有設定…",
+      "reduceAnimations": "減少動畫",
+      "interfaceScale": "介面縮放"
     }
   }
 }

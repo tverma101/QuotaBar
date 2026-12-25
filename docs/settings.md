@@ -130,19 +130,31 @@ Optional providers now require a manual toggle in Customize; updates never turn 
 
 ## Windows
 
-Open Settings from **Options** or press **Ctrl+,** in the Modern dashboard. Settings are grouped into
-**General**, **Tray**, **Look**, **Providers**, and **Advanced**. The groups are not identical to macOS:
-Windows includes language/currency, auto-refresh cadence, start-on-login/start-hidden, usage alerts and
-sounds, provider-account management, usage-history retention/export, support-bundle/log actions, and
-troubleshooting diagnostics. **Look** contains theme, Classic/Modern layout, density, UI scale, and time
-format. In Modern, **Panel Style** offers Offset, Outlined, Ruled, Flat, and Soft. **Shadow Color** controls
-the Offset style. Glass takes precedence when selected. **Tray** contains tray-icon style and pinned readout
-behavior. New profiles start in Modern and saved layout choices carry forward. Usage alerts use the
-selected metric and label for each configured provider account.
+These settings also apply to the Linux app. Open Settings from **Options** or press **Ctrl+,** in the
+Modern dashboard, then choose a page. **Esc** or the back button returns to the list.
+
+| Page | What it holds |
+|---|---|
+| **General** | Start on login, start hidden, keyboard shortcut, updates |
+| **Appearance** | Theme (including Glass), panel style, shadow color, layout, density, interface scale, time format, language, animations |
+| **System Tray** | Icon style, which reading the tray follows, Codex tray visibility |
+| **Usage & Spend** | Used or left, refresh interval, reset times, currency, spend card |
+| **Notifications** | Usage alerts, threshold, sound, pace and spike alerts |
+| **Accounts** | Add, rename, reorder, turn off, or remove accounts; Codex automatic resets |
+| **Privacy & History** | Account names, screen sharing, saved usage history, export and clear |
+| **Tools & Support** | Local API, logs, issue reports, reset all settings |
+
+The names and order follow macOS where both apps have the setting. In **Appearance**, **Panel Style**
+offers Offset, Outlined, Ruled, Flat, and Soft. **Shadow Color** controls the Offset style. Glass takes
+precedence when selected. New profiles start in Modern and saved layout choices carry forward. Usage
+alerts use the selected metric and label for each configured provider account.
+
+The Classic layout keeps its own Settings screen, with **General**, **Tray**, **Look**, **Providers**, and
+**Advanced** tabs on Windows and a single list on Linux.
 
 In Modern, open **Options → Customize** and choose a provider. Select the star next to a quota
 meter to pin it to the tray. You can pin up to two meters per provider. With no pins, QuotaBar
-chooses tray readings automatically. **Show in System Tray** hides an individual provider’s tray readings while keeping its dashboard card and pins. **Hide Codex from System Tray** applies to every Codex account, including accounts you add later. The Mac equivalent is **Customize → Codex → Menu Bar → Hide All Codex Accounts**.
+chooses tray readings automatically. **Show in System Tray** hides an individual provider’s tray readings while keeping its dashboard card and pins. **Settings → System Tray → Hide All Codex Accounts** applies to every Codex account, including accounts you add later.
 
 Windows has no iCloud Sync equivalent. Its screen-share control uses the Windows capture-exclusion API:
 the QuotaBar window is blank in supported shares/recordings/screenshots, while the OS-owned tray icon

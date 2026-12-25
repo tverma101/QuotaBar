@@ -1,6 +1,6 @@
 //! A local, credential-free receipt store for custom providers and subscriptions.
 
-use super::{model_name, Reading, Sample, ScanWindow};
+use super::{burst, model_name, Reading, Sample, ScanWindow};
 use crate::{
     context::{CancelToken, Cancelled},
     paths, sqlite,
@@ -369,6 +369,7 @@ pub(super) fn scan(
                 duration_ms: finished_ms.saturating_sub(first_ms),
                 output_tokens: row.get(5).map_err(database_error)?,
                 model: raw_model.as_deref().and_then(model_name),
+                prompt: None,
             };
             bundle.reading.add(&sample, window);
             bundle
@@ -376,6 +377,15 @@ pub(super) fn scan(
                 .entry(subscription)
                 .or_default()
                 .add(&sample, window);
+        }
+        for bundle in providers.values_mut() {
+            // One limit per provider, so a subscription agrees with the combined reading.
+            let limits = burst::limits(&bundle.reading);
+            for reading in std::iter::once(&mut bundle.reading)
+                .chain(bundle.subscription_readings.values_mut())
+            {
+                burst::leave_out(reading, &limits, window);
+            }
         }
         Ok(providers.into_values().collect())
     })();

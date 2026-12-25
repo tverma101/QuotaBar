@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react"
-import { createPortal } from "react-dom"
+import { Dialog } from "@base-ui/react/dialog"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import {
@@ -38,25 +38,17 @@ export function TrayReadoutDialog({ dialog, plugins, onClose, onApply }: TrayRea
   const selected = enabled.find((p) => p.id === pluginId) ?? enabled[0]
   const lines = selected?.trayReadoutLabels ?? []
 
-  return createPortal(
-    <div
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 p-4"
-      role="presentation"
-      onClick={onClose}
-    >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="tray-readout-dialog-title"
-        className="max-w-md w-full max-h-[90vh] overflow-y-auto rounded-lg border border-border bg-card p-4 pt-5 shadow-lg"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <h3 id="tray-readout-dialog-title" className="text-base font-semibold text-foreground leading-normal">
-          Tray readout
-        </h3>
-        <p className="text-sm text-muted-foreground mt-1 mb-3">
-          Pick which provider the tray icon follows, then which meter from that provider’s plugin.json.
-        </p>
+  return (
+    <Dialog.Root open onOpenChange={(open) => { if (!open) onClose() }}>
+      <Dialog.Portal>
+        <Dialog.Backdrop className="fixed inset-0 z-[100] bg-black/50" />
+        <Dialog.Popup
+          className="fixed left-1/2 top-1/2 z-[100] max-h-[90vh] w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border border-border bg-card p-4 pt-5 shadow-lg"
+        >
+          <Dialog.Title className="text-base font-semibold leading-normal text-foreground">Tray readout</Dialog.Title>
+          <Dialog.Description className="mb-3 mt-1 text-sm text-muted-foreground">
+            Choose the provider and metric for your tray icon.
+          </Dialog.Description>
         {enabled.length > 1 ? (
           <div className="mb-3">
             <p className="text-xs font-medium text-muted-foreground mb-1">Provider</p>
@@ -66,24 +58,25 @@ export function TrayReadoutDialog({ dialog, plugins, onClose, onApply }: TrayRea
               aria-label="Tray provider"
             >
               {enabled.map((plugin) => (
-                <button
+                <label
                   key={plugin.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={plugin.id === selected?.id}
                   className={cn(
-                    "text-left text-sm rounded-md border px-2 py-1.5",
-                    plugin.id === selected?.id
-                      ? "border-primary bg-primary/10"
-                      : "border-border hover:bg-muted/50",
+                    "flex items-center gap-2 rounded-md border px-2 py-1.5 text-left text-sm",
+                    plugin.id === selected?.id ? "border-primary bg-primary/10" : "border-border hover:bg-muted/50",
                   )}
-                  onClick={() => {
-                    setPluginId(plugin.id)
-                    setLineLabel(defaultTrayReadoutLine(plugin))
-                  }}
                 >
+                  <input
+                    type="radio"
+                    name="tray-readout-provider"
+                    className="accent-primary"
+                    checked={plugin.id === selected?.id}
+                    onChange={() => {
+                      setPluginId(plugin.id)
+                      setLineLabel(defaultTrayReadoutLine(plugin))
+                    }}
+                  />
                   {plugin.name}
-                </button>
+                </label>
               ))}
             </div>
           </div>
@@ -103,23 +96,23 @@ export function TrayReadoutDialog({ dialog, plugins, onClose, onApply }: TrayRea
           ))}
         </div>
         <div className="flex justify-end gap-2 mt-4">
-          <Button type="button" variant="outline" size="sm" onClick={onClose}>
+          <Dialog.Close render={<Button type="button" variant="outline" size="sm" />}>
             Cancel
-          </Button>
+          </Dialog.Close>
           <Button
             type="button"
             size="sm"
-            disabled={!selected || !lineLabel}
+            disabled={!selected || !lines.includes(lineLabel)}
             onClick={() => {
-              if (!selected || !lineLabel) return
+              if (!selected || !lines.includes(lineLabel)) return
               onApply(selected.id, lineLabel, dialog.nextStyle)
             }}
           >
             Apply
           </Button>
         </div>
-      </div>
-    </div>,
-    document.body,
+        </Dialog.Popup>
+      </Dialog.Portal>
+    </Dialog.Root>
   )
 }

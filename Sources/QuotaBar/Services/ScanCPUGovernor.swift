@@ -88,6 +88,7 @@ final class ScanCPUGovernor {
     private let rootPID: pid_t
     private var meter: ScanCPUMeter
     private var paused: [pid_t] = []
+    var isPaused: Bool { meter.isPaused }
 
     init(rootPID: pid_t, budget: ScanCPUBudget) {
         self.rootPID = rootPID
@@ -117,8 +118,11 @@ final class ScanCPUGovernor {
     private func pause(_ tree: [pid_t]) {
         // Parents first, so nothing new is started while its children are being paused. A helper
         // started just before is caught by the second look.
-        for pid in tree + ProcessTree.pids(root: rootPID) where !paused.contains(pid) {
-            if kill(pid, SIGSTOP) == 0 { paused.append(pid) }
+        // Repeated on every sample, even for processes already paused: macOS drops a SIGSTOP that
+        // lands while a process is replacing itself (`/bin/sh` becoming `bash`), and one that slipped
+        // through would otherwise run without a limit. Stopping a stopped process does nothing.
+        for pid in tree + ProcessTree.pids(root: rootPID) {
+            if kill(pid, SIGSTOP) == 0, !paused.contains(pid) { paused.append(pid) }
         }
     }
 
@@ -133,12 +137,18 @@ enum ScanWorkerOrphanGuard {
     static func install() {
         guard ScanCPUBudget.enforcedFraction != nil, source == nil else { return }
         let parent = getppid()
-        let watch = DispatchSource.makeProcessSource(identifier: parent, eventMask: .exit, queue: .global())
-        watch.setEventHandler { _exit(1) }
-        watch.resume()
-        source = watch
+        source = watch(parent) { _exit(1) }
         // The app may have quit before the watch was in place.
         if getppid() != parent || parent == 1 { _exit(1) }
+    }
+
+    /// `onExit` runs on a background queue. It must stay `@Sendable`: a plain closure written in
+    /// main-actor code belongs to the main actor, and Swift traps when Dispatch runs it elsewhere.
+    static func watch(_ pid: pid_t, onExit: @escaping @Sendable () -> Void) -> any DispatchSourceProcess {
+        let watch = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .global())
+        watch.setEventHandler(handler: onExit)
+        watch.resume()
+        return watch
     }
 }
 

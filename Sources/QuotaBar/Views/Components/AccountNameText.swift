@@ -40,13 +40,15 @@ struct AccountNameText: View {
     var body: some View {
         if let split {
             HStack(alignment: .firstTextBaseline, spacing: 0) {
+                // The provider name gets its width first; a long account name gives way instead.
                 Text("\(split.family) — ")
                     .font(font)
                     .foregroundStyle(foregroundStyle)
                     .lineLimit(lineLimit)
-                    .layoutPriority(layoutPriority)
+                    .layoutPriority(1)
                 suffixText(split.account)
             }
+            .layoutPriority(layoutPriority)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(revealed ? text : "\(split.family), account name hidden")
             .accessibilityAddTraits(interactiveReveal ? .isButton : [])

@@ -61,17 +61,37 @@ final class GenerationSpeedStoreTests: XCTestCase {
 
         defaults.set(true, forKey: GenerationSpeedStore.visitedKey)
         let stale = GenerationSpeedStore()
+        let read = expectation(description: "read ahead")
         stale.readAhead(defaults: defaults, now: now) {
-            scans += 1
+            read.fulfill()
             return self.report(scannedAt: now)
         }
-        // The screen's load waits for the read already running instead of starting a second one.
-        await stale.load(force: false, now: now) {
-            scans += 10
+        await fulfillment(of: [read], timeout: TestLimit.hang)
+    }
+
+    func testOpeningTheScreenReplacesASlowReadAhead() async {
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        defaults.set(true, forKey: GenerationSpeedStore.visitedKey)
+        let store = GenerationSpeedStore()
+        let now = Self.fixedNoon()
+        let started = expectation(description: "read ahead started")
+        let stopped = expectation(description: "read ahead cancelled")
+        store.readAhead(defaults: defaults, now: now) {
+            started.fulfill()
+            do {
+                try await Task.sleep(for: .seconds(60))
+            } catch {
+                stopped.fulfill()
+                throw error
+            }
             return self.report(scannedAt: now)
         }
-        XCTAssertEqual(scans, 1)
-        XCTAssertNotNil(stale.report)
+        await fulfillment(of: [started], timeout: TestLimit.hang)
+        await store.load(force: false, now: now) { self.report(scannedAt: now) }
+        XCTAssertEqual(store.report?.scannedAt, now)
+        await fulfillment(of: [stopped], timeout: TestLimit.hang)
+        XCTAssertFalse(store.isLoading)
+        XCTAssertFalse(store.didFail)
     }
 
     func testReopeningThePopoverKeepsARecentReportWithoutRescanning() async {
@@ -90,7 +110,7 @@ final class GenerationSpeedStoreTests: XCTestCase {
             read.fulfill()
             return self.report(scannedAt: now)
         }
-        await fulfillment(of: [read], timeout: 5)
+        await fulfillment(of: [read], timeout: TestLimit.hang)
     }
 
     func testFreebuffModelDisplayNamesPreserveDistinctKeys() {
@@ -199,6 +219,51 @@ final class GenerationSpeedStoreTests: XCTestCase {
         XCTAssertEqual(scans, 1)
         // Ten seconds later the age check alone would reuse it, but the day buckets moved.
         await store.load(force: false, now: after, scan: scan)
+        XCTAssertEqual(scans, 2)
+    }
+
+    func testClosedPanelCleanupDropsOnlyChartPointsThatWouldBeReadAgain() async {
+        let store = GenerationSpeedStore()
+        let now = Self.fixedNoon()
+        var scans = 0
+        let scan: @MainActor () async throws -> GenerationSpeedReport = {
+            scans += 1
+            var report = self.report(scannedAt: now, tokens: Double(scans) * 100)
+            report.opencode.points = [.init(finishedMs: 1, durationMs: 1_000, outputTokens: 10, model: 0)]
+            report.opencode.pointModels = ["m"]
+            var custom = GenerationSpeedReading()
+            custom.points = report.opencode.points
+            report.customProviders = [.init(
+                provider: .init(id: "custom", name: "Custom", subscriptions: ["sub"]),
+                reading: custom,
+                subscriptionReadings: ["sub": custom]
+            )]
+            return report
+        }
+
+        await store.load(force: false, now: now, scan: scan)
+        XCTAssertEqual(store.report?.opencode.points?.count, 1)
+
+        store.releaseStaleChartPoints(now: now.addingTimeInterval(GenerationSpeedStore.readAheadFreshness - 1))
+        XCTAssertEqual(store.report?.opencode.points?.count, 1, "a reusable report keeps its chart")
+
+        let later = now.addingTimeInterval(GenerationSpeedStore.readAheadFreshness)
+        store.releaseStaleChartPoints(now: later)
+        XCTAssertNil(store.report?.opencode.points)
+        XCTAssertNil(store.report?.opencode.pointModels)
+        XCTAssertNil(store.report?.customProviders.first?.reading.points)
+        XCTAssertNil(store.report?.customProviders.first?.subscriptionReadings["sub"]?.points)
+        XCTAssertEqual(store.report?.opencode.today.tokens, 100, "totals stay for the next first paint")
+
+        // The next popover open reads ahead as usual, which brings the chart back.
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        defaults.set(true, forKey: GenerationSpeedStore.visitedKey)
+        let read = expectation(description: "read ahead")
+        store.readAhead(defaults: defaults, now: later) {
+            read.fulfill()
+            return try await scan()
+        }
+        await fulfillment(of: [read], timeout: TestLimit.hang)
         XCTAssertEqual(scans, 2)
     }
 

@@ -1,6 +1,12 @@
 import type { SpeedFocus } from "@/lib/generation-speed"
 
-export type SpeedReply = { finishedMs: number; speed: number; seconds: number }
+export type SpeedReply = {
+  finishedMs: number
+  speed: number
+  seconds: number
+  /** How much the reply counts towards a typical speed. */
+  weight: number
+}
 
 export type SpeedSample = {
   ms: number
@@ -18,11 +24,17 @@ const BUSY_REPLY_COUNT = 30
 const BUSY_MINIMUM = 3
 const DAY_MS = 86_400_000
 
-export function median(values: number[]): number | null {
-  if (values.length === 0) return null
-  const sorted = [...values].sort((a, b) => a - b)
-  const middle = Math.floor(sorted.length / 2)
-  return sorted.length % 2 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2
+/** The median speed: half of the replies' weight is at or below it, halfway between two that split it evenly. */
+export function typicalSpeed(replies: SpeedReply[]): number | null {
+  const sorted = [...replies].sort((a, b) => a.speed - b.speed)
+  const half = sorted.reduce((sum, reply) => sum + reply.weight, 0) / 2
+  let covered = 0
+  for (const [index, { speed, weight }] of sorted.entries()) {
+    covered += weight
+    if (covered > half) return speed
+    if (covered === half) return (speed + (sorted[index + 1]?.speed ?? speed)) / 2
+  }
+  return null
 }
 
 /**
@@ -55,7 +67,7 @@ export class SpeedCurve {
       if (near.length < minimum) return { ms, speed: null, responseTime: null }
       return {
         ms,
-        speed: median(near.map((reply) => reply.speed)),
+        speed: typicalSpeed(near),
         responseTime: near.reduce((sum, reply) => sum + reply.seconds, 0) / near.length,
       }
     })

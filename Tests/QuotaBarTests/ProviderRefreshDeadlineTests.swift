@@ -28,7 +28,7 @@ final class ProviderRefreshDeadlineTests: XCTestCase {
         let snapshot = await ProviderRefreshDeadline.snapshot(from: runtime, timeout: 0.05)
         XCTAssertNil(snapshot)
 
-        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(TestLimit.hang))
         while liveRefreshGraceTaskCount.withLock({ $0 }) > liveBefore, ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(10))
         }

@@ -4,7 +4,7 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { loadHideFromScreenShare, saveHideFromScreenShare } from "@/lib/settings"
 
 /** Windows only: keep QuotaBar's own windows out of screen capture (WDA_EXCLUDEFROMCAPTURE). */
-export function ScreenShareSection() {
+export function useScreenShareSetting() {
   const [platform, setPlatform] = useState<string | null>(null)
   const [enabled, setEnabled] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -16,8 +16,6 @@ export function ScreenShareSection() {
       .catch(() => setPlatform(null))
     void loadHideFromScreenShare().then(setEnabled).catch(console.error)
   }, [])
-
-  if (platform !== "windows") return null
 
   const onChange = async (value: boolean) => {
     setError(null)
@@ -31,6 +29,12 @@ export function ScreenShareSection() {
     }
   }
 
+  return { available: platform === "windows", enabled, error, onChange }
+}
+
+export function ScreenShareSection() {
+  const { available, enabled, error, onChange } = useScreenShareSetting()
+  if (!available) return null
   return (
     <section>
       <h3 className="text-lg font-semibold mb-0">Hide From Screen Share</h3>

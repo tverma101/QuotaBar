@@ -67,7 +67,7 @@ final class GenerationSpeedStore {
     }
 
     /// Starts a background scan when the report is stale and none is already running. The screen's
-    /// next `load` waits for it rather than starting a second scan.
+    /// next `load` replaces it.
     func prefetch(
         now: Date = Date(),
         requiredSources: Set<String>? = nil,
@@ -84,11 +84,21 @@ final class GenerationSpeedStore {
         }
     }
 
-    /// Stops a background read the popover no longer needs (it closed before the scan finished).
+    /// Stops a background read that is no longer needed: the popover closed, or the screen reads itself.
     func cancelPrefetch() {
         prefetchTask?.cancel()
         prefetchTask = nil
         prefetchID += 1
+    }
+
+    /// Drops the bulky per-response chart points once the report is old enough that the next popover
+    /// open reads it again anyway, so freeing them never causes an extra scan. Totals and model rows
+    /// stay, so the screen still shows a summary at once. Call only while the panel is closed.
+    func releaseStaleChartPoints(now: Date = Date()) {
+        guard var report, now.timeIntervalSince(report.scannedAt) >= Self.readAheadFreshness,
+              report.hasChartPoints else { return }
+        report.removeChartPoints()
+        self.report = report
     }
 
     func load(
@@ -98,10 +108,9 @@ final class GenerationSpeedStore {
         requiredDays: Int = 7,
         scan: @MainActor () async throws -> GenerationSpeedReport
     ) async {
-        if !force, let prefetchTask {
-            await prefetchTask.value
-            if isFresh(now, covering: requiredSources, days: requiredDays) || Task.isCancelled { return }
-        }
+        // A read-ahead is deliberately slow. Files it finished stay cached, so starting over at full
+        // speed is quicker than waiting for it.
+        cancelPrefetch()
         if !force, isFresh(now, covering: requiredSources, days: requiredDays) { return }
         await run(sources: requiredSources, days: requiredDays, scan: scan)
     }

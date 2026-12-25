@@ -133,17 +133,20 @@ struct ProviderSectionView: View {
             in: projection, isPoolingCodex: !pooledCodex.isEmpty,
             pooledMeterLabels: Set(accountWindows.map(\.meterLabel)), history: combinedHistory
         )
+        let requestsKeychainAccess = isProviderOn && providerID == "cursor" && dataStore.grokBuildNeedsKeychainAccess
         let showSection = ProviderSectionVisibility.shouldRender(
             hasVisibleMetric: resolved.hasVisibleRow || !pooledCodex.isEmpty || needsCodexSignIn || !accountQuotas.isEmpty,
             hasPlan: snapshot?.plan != nil,
             isRefreshing: refreshing,
-            hasStaleness: staleness != nil
+            hasStaleness: staleness != nil,
+            hasRecoveryAction: requestsKeychainAccess
         )
         if showSection {
             // A pooled card covers several accounts, so one account's plan would mislabel it.
             sectionBody(resolved, plan: codexPoolIDs.isEmpty ? snapshot?.plan : nil, refreshing: refreshing, staleness: staleness,
                         pooledCodex: pooledCodex, needsCodexSignIn: needsCodexSignIn, codexRequiresBrowser: codexRequiresBrowser, codexNotice: codexNotice,
-                        accountQuotas: accountQuotas, accountWindows: accountWindows)
+                        accountQuotas: accountQuotas, accountWindows: accountWindows,
+                        requestsKeychainAccess: requestsKeychainAccess)
         }
     }
 
@@ -157,7 +160,8 @@ struct ProviderSectionView: View {
         codexRequiresBrowser: Bool,
         codexNotice: String,
         accountQuotas: [ProviderAccountQuota],
-        accountWindows: [ProviderAccountQuotaWindow]
+        accountWindows: [ProviderAccountQuotaWindow],
+        requestsKeychainAccess: Bool
     ) -> some View {
         // The header sits inside the card, so the card renders even when only the header shows.
         ProviderSectionSurface(providerID: group.provider.id) {
@@ -171,7 +175,9 @@ struct ProviderSectionView: View {
                 codexRequiresBrowser: codexRequiresBrowser,
                 codexNotice: codexNotice,
                 accountQuotas: accountQuotas,
-                accountWindows: accountWindows
+                accountWindows: accountWindows,
+                requestsKeychainAccess: requestsKeychainAccess,
+                refreshing: refreshing
             ) {
                 ProviderSectionHoverReader { hovered in
                     header(plan: plan, refreshing: refreshing, staleness: staleness, cardIsHovered: hovered)
@@ -380,12 +386,19 @@ struct ProviderSectionView: View {
         codexNotice: String,
         accountQuotas: [ProviderAccountQuota],
         accountWindows: [ProviderAccountQuotaWindow],
+        requestsKeychainAccess: Bool,
+        refreshing: Bool,
         @ViewBuilder header: () -> Header
     ) -> some View {
         // Same card builder the lifted preview uses, so the floating chip can't drift from the live card.
         DashboardMetricCard {
             header()
         } rows: {
+            if requestsKeychainAccess {
+                GrokBuildKeychainAccessRow(refreshing: refreshing) {
+                    Task { await dataStore.retryLiveStatus(for: providerID) }
+                }
+            }
             if needsCodexSignIn {
                 CodexSignInRow(providerID: providerID, accountName: group.provider.displayName,
                                notice: codexNotice, requiresBrowser: codexRequiresBrowser)

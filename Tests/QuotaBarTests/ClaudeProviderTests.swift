@@ -908,7 +908,7 @@ final class ClaudeProviderTests: XCTestCase {
         let firstReadStarted = await withCheckedContinuation {
             (continuation: CheckedContinuation<DispatchTimeoutResult, Never>) in
             DispatchQueue.global(qos: .userInitiated).async {
-                continuation.resume(returning: keychain.firstReadStarted.wait(timeout: .now() + 5))
+                continuation.resume(returning: keychain.firstReadStarted.wait(timeout: .now() + TestLimit.hang))
             }
         }
         XCTAssertEqual(firstReadStarted, .success)
@@ -1601,7 +1601,7 @@ private final class BlockingClaudeCodeKeychain: KeychainAccessing, @unchecked Se
 
         if shouldBlock {
             firstReadStarted.signal()
-            guard releaseFirstRead.wait(timeout: .now() + 5) == .success else {
+            guard releaseFirstRead.wait(timeout: .now() + TestLimit.hold) == .success else {
                 throw KeychainError.readFailed("Timed out waiting for the test to release the Keychain read.")
             }
         }

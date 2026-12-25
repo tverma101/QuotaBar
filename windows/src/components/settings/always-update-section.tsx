@@ -4,7 +4,7 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { useAlwaysUpdateStore } from "@/stores/always-update-store"
 
 /** Windows only: other platforms have no in-app updates yet. */
-export function AlwaysUpdateSection() {
+export function useAlwaysUpdateSetting() {
   const [platform, setPlatform] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const alwaysUpdate = useAlwaysUpdateStore((state) => state.alwaysUpdate)
@@ -14,8 +14,6 @@ export function AlwaysUpdateSection() {
     if (!isTauri()) return
     void invoke<string>("get_platform").then(setPlatform).catch(() => setPlatform(null))
   }, [])
-
-  if (platform !== "windows") return null
 
   const onChange = async (value: boolean) => {
     setError(null)
@@ -27,6 +25,12 @@ export function AlwaysUpdateSection() {
     }
   }
 
+  return { available: platform === "windows", alwaysUpdate, error, onChange }
+}
+
+export function AlwaysUpdateSection() {
+  const { available, alwaysUpdate, error, onChange } = useAlwaysUpdateSetting()
+  if (!available) return null
   return (
     <section>
       <h3 className="text-lg font-semibold mb-0">Always Update</h3>

@@ -3,6 +3,8 @@
 #[path = "generation_speed_transcripts.rs"]
 mod transcripts;
 
+#[path = "generation_speed_burst.rs"]
+mod burst;
 #[path = "generation_speed_custom.rs"]
 mod custom;
 
@@ -17,6 +19,9 @@ mod opencode;
 
 #[path = "generation_speed_muse.rs"]
 mod muse;
+
+#[path = "generation_speed_store.rs"]
+pub(crate) mod store;
 
 pub(crate) fn custom_usage(params: serde_json::Value) -> Result<serde_json::Value, String> {
     let command = serde_json::from_value(params)
@@ -54,6 +59,23 @@ pub struct ScanRequest {
     /// When omitted (`None`), every source is scanned.
     #[serde(default)]
     pub enabled_sources: Option<Vec<String>>,
+    /// Capy replies the macOS app already read; the engine has no reader for Capy's storage.
+    #[serde(default)]
+    pub capy_calls: Vec<TimedCall>,
+    /// Nobody is waiting for this read, so it keeps to the background CPU allowance.
+    #[serde(default)]
+    pub background: bool,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimedCall {
+    finished_ms: i64,
+    duration_ms: i64,
+    uncached_input: i64,
+    cached_input: i64,
+    output: i64,
+    model: String,
 }
 
 impl ScanRequest {
@@ -93,6 +115,15 @@ struct Sample {
     duration_ms: i64,
     output_tokens: i64,
     model: Option<String>,
+    /// Set by sources whose recorded time includes waiting for the first token.
+    prompt: Option<Prompt>,
+}
+
+/// What a reply had to read before it could start writing.
+#[derive(Clone, Copy, Debug)]
+struct Prompt {
+    uncached: i64,
+    cached: i64,
 }
 
 fn model_name(value: &str) -> Option<String> {
@@ -143,16 +174,18 @@ struct Reading {
     databases: Option<DatabaseFiles>,
     models: ModelPeriods,
     /// Every timed response in the retained history window as `[finished_ms, duration_ms,
-    /// output_tokens, model index]`, so the panel can draw trends and rate spreads without a
-    /// second scan.
-    points: Vec<[i64; 4]>,
+    /// output_tokens, model index, writing_ms]`, so the panel can draw trends and rate spreads
+    /// without a second scan. Writing time is the whole duration unless `writing` names the model.
+    points: Vec<[i64; 5]>,
+    /// The prompt behind each of `points`.
+    #[serde(skip)]
+    prompts: Vec<Option<Prompt>>,
     /// Model names indexed by `points`; empty is unattributed timing, as in `models`.
     point_models: Vec<String>,
     #[serde(skip)]
     point_model_index: HashMap<String, usize>,
-    /// Estimated writing speed per period, for sources whose timing includes prompt reading.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    streaming: Option<streaming::Periods>,
+    /// Models whose waiting time was estimated and left out of their points' writing time.
+    writing: BTreeMap<String, streaming::Estimate>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -199,7 +232,9 @@ impl Reading {
             sample.duration_ms,
             sample.output_tokens,
             index as i64,
+            sample.duration_ms,
         ]);
+        self.prompts.push(sample.prompt);
         // The named week bucket keeps its seven-day meaning even when the screen retains more.
         if sample.finished_ms >= window.week_ms {
             self.week.add(sample);
@@ -238,6 +273,7 @@ pub struct GenerationSpeedReport {
     opencode: Reading,
     pi: Reading,
     zcode: Reading,
+    capy: Reading,
     custom_providers: Vec<custom::ProviderReading>,
     custom_unavailable: bool,
 }
@@ -259,6 +295,10 @@ pub fn scan_report(
             .then(|| crate::host::env_var(name))
             .flatten()
     };
+
+    // Unit tests always use another home, and their shared store is already a temporary one.
+    let saved: store::SavedTiming =
+        (request.home.is_none() || cfg!(test)).then(crate::scan::ScanStore::shared);
 
     let claude_roots = configured_roots(environment("CLAUDE_CONFIG_DIR"));
     let claude_roots = if claude_roots.is_empty() {
@@ -313,16 +353,28 @@ pub fn scan_report(
         std::thread::scope(|scope| {
             let claude = want_claude.then(|| {
                 scope.spawn(|| {
-                    transcripts::scan(&claude_roots, transcripts::Source::Claude, window, cancel)
+                    transcripts::scan(
+                        &claude_roots,
+                        transcripts::Source::Claude,
+                        window,
+                        cancel,
+                        saved,
+                    )
                 })
             });
             let codex = want_codex.then(|| {
                 scope.spawn(|| {
-                    transcripts::scan(&codex_roots, transcripts::Source::Codex, window, cancel)
+                    transcripts::scan(
+                        &codex_roots,
+                        transcripts::Source::Codex,
+                        window,
+                        cancel,
+                        saved,
+                    )
                 })
             });
-            let antigravity =
-                want_antigravity.then(|| scope.spawn(|| scan_antigravity(&home, window, cancel)));
+            let antigravity = want_antigravity
+                .then(|| scope.spawn(|| scan_antigravity(&home, window, cancel, saved)));
             let freebuff = want_freebuff
                 .then(|| scope.spawn(|| freebuff::scan(&freebuff_roots, window, cancel)));
             let muse = want_muse.then(|| {
@@ -330,11 +382,12 @@ pub fn scan_report(
                     muse::scan(&home, &environment, window, cancel, request.home.is_none())
                 })
             });
-            let opencode = want_opencode
-                .then(|| scope.spawn(|| opencode::scan(&opencode_databases, window, cancel)));
+            let opencode = want_opencode.then(|| {
+                scope.spawn(|| opencode::scan(&opencode_databases, window, cancel, saved))
+            });
             let pi = want_pi.then(|| {
                 scope.spawn(|| {
-                    transcripts::scan(&[pi_root], transcripts::Source::Pi, window, cancel)
+                    transcripts::scan(&[pi_root], transcripts::Source::Pi, window, cancel, saved)
                 })
             });
             let zcode = want_zcode.then(|| {
@@ -377,6 +430,12 @@ pub fn scan_report(
         }
     };
 
+    let (mut codex, mut opencode, mut zcode) = (codex, opencode, zcode);
+    for reading in [&mut codex, &mut opencode, &mut zcode] {
+        let limits = burst::limits(reading);
+        burst::leave_out(reading, &limits, window);
+    }
+
     cancel.check()?;
     let mut report = GenerationSpeedReport {
         claude,
@@ -387,6 +446,7 @@ pub fn scan_report(
         opencode,
         pi,
         zcode,
+        capy: read_calls(&request.capy_calls, window),
         custom_providers,
         custom_unavailable,
     };
@@ -406,6 +466,7 @@ impl Reading {
 
     fn drop_points(&mut self) {
         self.points = Vec::new();
+        self.prompts = Vec::new();
         self.point_models = Vec::new();
     }
 }
@@ -421,6 +482,7 @@ impl GenerationSpeedReport {
             &mut self.opencode,
             &mut self.pi,
             &mut self.zcode,
+            &mut self.capy,
         ] {
             reading.drop_points();
         }
@@ -430,16 +492,40 @@ impl GenerationSpeedReport {
     }
 }
 
+/// Whole-call timing, so the wait is estimated as it is for Freebuff and Claude.
+fn read_calls(timed: &[TimedCall], window: ScanWindow) -> Reading {
+    let mut reading = Reading::default();
+    for call in timed {
+        reading.add(
+            &Sample {
+                finished_ms: call.finished_ms,
+                duration_ms: call.duration_ms,
+                output_tokens: call.output,
+                model: model_name(&call.model),
+                prompt: Some(Prompt {
+                    uncached: call.uncached_input,
+                    cached: call.cached_input,
+                }),
+            },
+            window,
+        );
+    }
+    streaming::separate_waiting(&mut reading);
+    reading
+}
+
 fn scan_antigravity(
     home: &Path,
     window: ScanWindow,
     cancel: &CancelToken,
+    saved: store::SavedTiming,
 ) -> Result<Reading, Cancelled> {
     let responses = crate::providers::antigravity::timing::scan_responses(
         home,
         window.history_start_ms(),
         window.now_ms,
         cancel,
+        saved,
     )?;
     let mut antigravity = Reading {
         issue: responses
@@ -458,6 +544,7 @@ fn scan_antigravity(
                 duration_ms: row.end_ms.saturating_sub(row.start_ms),
                 output_tokens: row.output_tokens,
                 model: row.model.as_deref().and_then(model_name),
+                prompt: None,
             },
             window,
         );
@@ -520,6 +607,7 @@ fn scan_zcode(path: &Path, window: ScanWindow, cancel: &CancelToken) -> Result<R
                         .get::<_, Option<String>>(3)?
                         .as_deref()
                         .and_then(model_name),
+                    prompt: None,
                 },
                 window,
             );

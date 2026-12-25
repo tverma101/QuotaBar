@@ -26,7 +26,7 @@ export function NavBar({
       <RoundButton className="absolute left-3" label="Back" onClick={onBack}>
         <ChevronLeft className="size-[18px]" strokeWidth={2.25} />
       </RoundButton>
-      <h2 className="max-w-[200px] truncate text-[15px] font-bold tracking-[-0.01em]">{title}</h2>
+      <h2 data-panel-screen-title tabIndex={-1} className="max-w-[200px] truncate text-[15px] font-bold tracking-[-0.01em]">{title}</h2>
       {onReset ? (
         <RoundButton className="absolute right-3" label={resetLabel} onClick={onReset}>
           <RotateCcw className="size-[15px]" strokeWidth={2.25} />
@@ -54,7 +54,7 @@ export function RoundButton({
       aria-label={label}
       onClick={onClick}
       className={cn(
-        "flex size-7 items-center justify-center rounded-full bg-control text-foreground/90 outline-none transition-colors hover:bg-control-hover focus-visible:ring-2 focus-visible:ring-ring",
+        "modern-control flex size-7 items-center justify-center text-foreground/90",
         className,
       )}
     >

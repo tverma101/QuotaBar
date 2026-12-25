@@ -104,62 +104,61 @@ pub fn ingest_json(app_data_dir: &Path, instance_id: &str, payload_json: &str) -
         .map(|d| d.as_millis().min(i64::MAX as u128) as i64)
         .unwrap_or(0);
 
+    // Merge contract: a projection measuring fewer token fields only fills gaps; it cannot
+    // shrink or erase measured values. NULL means "not measured here", never a retraction,
+    // so it never overwrites a stored value.
+    //
+    // A local log scan that counts fewer tokens for a day also only fills gaps: the logs were
+    // rotated or deleted, and the usage still happened. An equal or larger count replaces the
+    // row, so repricing may move cost down. Cursor billing is re-read from the server, so an
+    // equally complete billing row is a correction and may move a day down.
+    //
+    // Cursor emits transcript estimates before it tries the billing export.
+    // A billed day always stays intact when only an estimate arrives.
+    let replaces = "((excluded.total_tokens IS NOT NULL) + (excluded.input_tokens IS NOT NULL) + (excluded.output_tokens IS NOT NULL)
+            >= (usage_daily.total_tokens IS NOT NULL) + (usage_daily.input_tokens IS NOT NULL) + (usage_daily.output_tokens IS NOT NULL)
+        AND (excluded.source = 'cursor_billing'
+            OR COALESCE(excluded.total_tokens, 0) >= COALESCE(usage_daily.total_tokens, 0)))";
+    let value = |column: &str| {
+        format!(
+            "{column} = CASE WHEN {replaces}
+                THEN COALESCE(excluded.{column}, usage_daily.{column})
+                ELSE COALESCE(usage_daily.{column}, excluded.{column}) END"
+        )
+    };
+    let label = |column: &str| {
+        format!(
+            "{column} = CASE WHEN {replaces}
+                AND (excluded.cost_usd IS NOT NULL) >= (usage_daily.cost_usd IS NOT NULL)
+                THEN excluded.{column} ELSE usage_daily.{column} END"
+        )
+    };
+    let upsert = format!(
+        "INSERT INTO usage_daily (
+            instance_id, day_key, display_name, total_tokens, input_tokens,
+            output_tokens, cost_usd, source, ingested_at_ms
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+        ON CONFLICT(instance_id, day_key) DO UPDATE SET {}
+        WHERE usage_daily.source != 'cursor_billing'
+           OR excluded.source != 'cursor_transcripts'",
+        [
+            label("display_name"),
+            value("total_tokens"),
+            value("input_tokens"),
+            value("output_tokens"),
+            value("cost_usd"),
+            label("source"),
+            label("ingested_at_ms"),
+        ]
+        .join(", ")
+    );
+
     for entry in &payload.daily {
         let Some(day_key) = normalize_day_key(&entry.date) else {
             continue;
         };
-        // Merge contract: a projection measuring fewer token fields (or no
-        // cost where one is stored) only fills gaps; it cannot shrink or
-        // erase measured values. An equally complete projection replaces
-        // present values, so corrections and repricing may move down. NULL
-        // means "not measured here", never a retraction, so it never
-        // overwrites a stored value.
-        //
-        // Cursor emits transcript estimates before it tries the billing export.
-        // A billed day always stays intact when only an estimate arrives.
         conn.execute(
-            r"INSERT INTO usage_daily (
-                instance_id, day_key, display_name, total_tokens, input_tokens,
-                output_tokens, cost_usd, source, ingested_at_ms
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-            ON CONFLICT(instance_id, day_key) DO UPDATE SET
-                display_name = CASE
-                    WHEN ((excluded.total_tokens IS NOT NULL) + (excluded.input_tokens IS NOT NULL) + (excluded.output_tokens IS NOT NULL)
-                        >= (usage_daily.total_tokens IS NOT NULL) + (usage_daily.input_tokens IS NOT NULL) + (usage_daily.output_tokens IS NOT NULL))
-                    AND ((excluded.cost_usd IS NOT NULL) >= (usage_daily.cost_usd IS NOT NULL))
-                    THEN excluded.display_name ELSE usage_daily.display_name END,
-                total_tokens = CASE
-                    WHEN ((excluded.total_tokens IS NOT NULL) + (excluded.input_tokens IS NOT NULL) + (excluded.output_tokens IS NOT NULL)
-                        >= (usage_daily.total_tokens IS NOT NULL) + (usage_daily.input_tokens IS NOT NULL) + (usage_daily.output_tokens IS NOT NULL))
-                    THEN COALESCE(excluded.total_tokens, usage_daily.total_tokens)
-                    ELSE COALESCE(usage_daily.total_tokens, excluded.total_tokens) END,
-                input_tokens = CASE
-                    WHEN ((excluded.total_tokens IS NOT NULL) + (excluded.input_tokens IS NOT NULL) + (excluded.output_tokens IS NOT NULL)
-                        >= (usage_daily.total_tokens IS NOT NULL) + (usage_daily.input_tokens IS NOT NULL) + (usage_daily.output_tokens IS NOT NULL))
-                    THEN COALESCE(excluded.input_tokens, usage_daily.input_tokens)
-                    ELSE COALESCE(usage_daily.input_tokens, excluded.input_tokens) END,
-                output_tokens = CASE
-                    WHEN ((excluded.total_tokens IS NOT NULL) + (excluded.input_tokens IS NOT NULL) + (excluded.output_tokens IS NOT NULL)
-                        >= (usage_daily.total_tokens IS NOT NULL) + (usage_daily.input_tokens IS NOT NULL) + (usage_daily.output_tokens IS NOT NULL))
-                    THEN COALESCE(excluded.output_tokens, usage_daily.output_tokens)
-                    ELSE COALESCE(usage_daily.output_tokens, excluded.output_tokens) END,
-                cost_usd = CASE
-                    WHEN ((excluded.total_tokens IS NOT NULL) + (excluded.input_tokens IS NOT NULL) + (excluded.output_tokens IS NOT NULL)
-                        >= (usage_daily.total_tokens IS NOT NULL) + (usage_daily.input_tokens IS NOT NULL) + (usage_daily.output_tokens IS NOT NULL))
-                    THEN COALESCE(excluded.cost_usd, usage_daily.cost_usd)
-                    ELSE COALESCE(usage_daily.cost_usd, excluded.cost_usd) END,
-                source = CASE
-                    WHEN ((excluded.total_tokens IS NOT NULL) + (excluded.input_tokens IS NOT NULL) + (excluded.output_tokens IS NOT NULL)
-                        >= (usage_daily.total_tokens IS NOT NULL) + (usage_daily.input_tokens IS NOT NULL) + (usage_daily.output_tokens IS NOT NULL))
-                    AND ((excluded.cost_usd IS NOT NULL) >= (usage_daily.cost_usd IS NOT NULL))
-                    THEN excluded.source ELSE usage_daily.source END,
-                ingested_at_ms = CASE
-                    WHEN ((excluded.total_tokens IS NOT NULL) + (excluded.input_tokens IS NOT NULL) + (excluded.output_tokens IS NOT NULL)
-                        >= (usage_daily.total_tokens IS NOT NULL) + (usage_daily.input_tokens IS NOT NULL) + (usage_daily.output_tokens IS NOT NULL))
-                    AND ((excluded.cost_usd IS NOT NULL) >= (usage_daily.cost_usd IS NOT NULL))
-                    THEN excluded.ingested_at_ms ELSE usage_daily.ingested_at_ms END
-            WHERE usage_daily.source != 'cursor_billing'
-               OR excluded.source != 'cursor_transcripts'",
+            &upsert,
             params![
                 instance_id,
                 day_key,
@@ -183,6 +182,27 @@ pub fn list_recent(
     instance_id: Option<&str>,
 ) -> rusqlite::Result<Vec<UsageDailyRow>> {
     list_rows(app_data_dir, i64::from(limit.clamp(1, 500)), instance_id)
+}
+
+/// Read every provider's rows from the newest `days` recorded days, so many providers
+/// cannot push whole days out of a summary the way a row limit can.
+pub fn list_recent_days(app_data_dir: &Path, days: u32) -> rusqlite::Result<Vec<UsageDailyRow>> {
+    let path = usage_history_db_path(app_data_dir);
+    if !path.exists() {
+        return Ok(vec![]);
+    }
+    let conn = Connection::open(&path)?;
+    init_schema(&conn)?;
+    let mut stmt = conn.prepare_cached(
+        "SELECT instance_id, day_key, display_name, total_tokens, input_tokens,
+                output_tokens, cost_usd, source, ingested_at_ms
+         FROM usage_daily WHERE day_key IN (
+             SELECT DISTINCT day_key FROM usage_daily ORDER BY day_key DESC LIMIT ?1
+         )
+         ORDER BY day_key DESC, instance_id ASC",
+    )?;
+    let rows = stmt.query_map([days], map_daily_row)?;
+    rows.collect()
 }
 
 /// Read retained daily totals for the dedicated History screen.
@@ -372,21 +392,65 @@ mod tests {
     }
 
     #[test]
-    fn complete_projection_can_correct_totals_and_cost_downward() {
-        // An equally complete rescan is a re-measurement: corrections and
-        // repricing may lower the row (no blanket max).
+    fn shorter_log_scan_keeps_the_saved_day() {
+        // Rotated or deleted logs make an equally complete rescan count less.
         let dir = tempfile::tempdir().expect("tempdir");
         write_settings(dir.path(), true);
         let first = r#"{"daily":[{"date":"2026-05-01","totalTokens":100,"inputTokens":40,"outputTokens":60,"totalCost":1.5}]}"#;
         ingest_json(dir.path(), "claude", first).unwrap();
-        let corrected = r#"{"daily":[{"date":"2026-05-01","totalTokens":80,"inputTokens":30,"outputTokens":50,"totalCost":1.0}]}"#;
-        ingest_json(dir.path(), "claude", corrected).unwrap();
+        let shorter = r#"{"daily":[{"date":"2026-05-01","totalTokens":80,"inputTokens":30,"outputTokens":50,"totalCost":1.0}]}"#;
+        ingest_json(dir.path(), "claude", shorter).unwrap();
 
         let rows = list_recent(dir.path(), 10, Some("claude")).unwrap();
-        assert_eq!(rows[0].total_tokens, Some(80));
-        assert_eq!(rows[0].input_tokens, Some(30));
-        assert_eq!(rows[0].output_tokens, Some(50));
-        assert!((rows[0].cost_usd.unwrap() - 1.0).abs() < f64::EPSILON);
+        assert_eq!(rows[0].total_tokens, Some(100));
+        assert_eq!(rows[0].input_tokens, Some(40));
+        assert_eq!(rows[0].output_tokens, Some(60));
+        assert_eq!(rows[0].cost_usd, Some(1.5));
+    }
+
+    #[test]
+    fn repricing_the_same_tokens_can_lower_cost() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_settings(dir.path(), true);
+        let first = r#"{"daily":[{"date":"2026-05-01","totalTokens":100,"inputTokens":40,"outputTokens":60,"totalCost":1.5}]}"#;
+        ingest_json(dir.path(), "claude", first).unwrap();
+        let repriced = r#"{"daily":[{"date":"2026-05-01","totalTokens":100,"inputTokens":40,"outputTokens":60,"totalCost":1.0}]}"#;
+        ingest_json(dir.path(), "claude", repriced).unwrap();
+
+        let rows = list_recent(dir.path(), 10, Some("claude")).unwrap();
+        assert_eq!(rows[0].cost_usd, Some(1.0));
+    }
+
+    #[test]
+    fn billing_replaces_a_larger_transcript_estimate() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_settings(dir.path(), true);
+        let estimate = r#"{"source":"cursor_transcripts","daily":[{"date":"2026-05-01","totalTokens":3000}]}"#;
+        ingest_json(dir.path(), "cursor", estimate).unwrap();
+        let billing = r#"{"source":"cursor_billing","daily":[{"date":"2026-05-01","totalTokens":1000,"inputTokens":600,"outputTokens":400,"costUsd":2.5}]}"#;
+        ingest_json(dir.path(), "cursor", billing).unwrap();
+
+        let rows = list_recent(dir.path(), 10, Some("cursor")).unwrap();
+        assert_eq!(rows[0].total_tokens, Some(1000));
+        assert_eq!(rows[0].source, "cursor_billing");
+    }
+
+    #[test]
+    fn recent_days_keep_every_provider() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_settings(dir.path(), true);
+        let daily: Vec<_> = (1..=20)
+            .map(|day| format!(r#"{{"date":"2026-05-{day:02}","totalTokens":1}}"#))
+            .collect();
+        let payload = format!(r#"{{"daily":[{}]}}"#, daily.join(","));
+        for provider in 0..10 {
+            ingest_json(dir.path(), &format!("p{provider}"), &payload).unwrap();
+        }
+
+        assert_eq!(list_recent(dir.path(), 120, None).unwrap().len(), 120);
+        let rows = list_recent_days(dir.path(), 14).unwrap();
+        assert_eq!(rows.len(), 140);
+        assert_eq!(rows.last().unwrap().day_key, "2026-05-07");
     }
 
     #[test]

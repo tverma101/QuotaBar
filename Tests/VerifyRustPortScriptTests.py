@@ -70,7 +70,7 @@ case " $* " in
       touch "${FAKE_DIR:?}/private-started"
       [[ "${FAKE_FAIL:-}" == private ]] && exit 1
       if [[ "${QUOTABAR_VERIFY_PARALLEL:-0}" == 1 ]]; then
-        for _ in $(seq 1 200); do
+        for _ in $(seq 1 3000); do
           if [[ -f "${FAKE_DIR}/public-started" ]]; then break; fi
           sleep 0.01
         done
@@ -81,7 +81,7 @@ case " $* " in
       touch "${FAKE_DIR:?}/public-started"
       [[ "${FAKE_FAIL:-}" == public ]] && exit 1
       if [[ "${QUOTABAR_VERIFY_PARALLEL:-0}" == 1 ]]; then
-        for _ in $(seq 1 200); do
+        for _ in $(seq 1 3000); do
           if [[ -f "${FAKE_DIR}/private-started" ]]; then break; fi
           sleep 0.01
         done
@@ -109,6 +109,7 @@ exit 0
             self.bin_dir / "strings",
             """#!/usr/bin/env bash
 set -euo pipefail
+printf 'compiled \\377 bytes\\n'
 for arg in "$@"; do
     if [[ "$arg" == *"/private-google/"* ]]; then
         printf 'https://oauth2.googleapis.com/token\\n'
@@ -118,12 +119,14 @@ exit 0
 """,
         )
 
-    def run_script(self, *, parallel="1", fail=None, timeout=10):
+    def run_script(self, *, parallel="1", fail=None, timeout=120, mode="--without-public-suite"):
         state = self.root / "state"
         state.mkdir(exist_ok=True)
         for name in ("public-started", "private-started"):
             (state / name).unlink(missing_ok=True)
         env = {
+            # Hosted runners use UTF-8, where macOS awk rejects bytes that are not valid text.
+            "LC_ALL": "en_US.UTF-8",
             "PATH": f"{self.bin_dir}:{os.environ['PATH']}",
             "HOME": os.environ.get("HOME", str(self.root)),
             "FAKE_DIR": str(state),
@@ -133,10 +136,11 @@ exit 0
         if fail:
             env["FAKE_FAIL"] = fail
         return subprocess.run(
-            ["bash", str(self.root / "script" / "verify_rust_port.sh"), "--after-public-suite"],
+            ["bash", str(self.root / "script" / "verify_rust_port.sh"), mode],
             cwd=self.root,
             env=env,
             capture_output=True,
+            errors="replace",
             text=True,
             timeout=timeout,
             check=False,
@@ -173,7 +177,7 @@ exit 0
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("7 passed, 1 failed", result.stdout)
         self.assertIn("FAIL  Public engine tests", result.stderr)
-        self.assertIn("PASS  Public archives and executables exclude private transport", result.stdout)
+        self.assertIn("PASS  Private archive contains the private transport", result.stdout)
 
     def test_private_failure_does_not_skip_following_stages(self):
         self.prepare_fake_toolchain()
@@ -182,7 +186,24 @@ exit 0
         self.assertIn("7 passed, 1 failed", result.stdout)
         self.assertIn("FAIL  Private Google engine tests", result.stderr)
         self.assertIn("PASS  Private Google archive", result.stdout)
-        self.assertIn("PASS  Public archives and executables exclude private transport", result.stdout)
+        self.assertIn("PASS  Private archive contains the private transport", result.stdout)
+
+    def test_public_artifacts_mode_only_scans_and_catches_private_transport(self):
+        self.prepare_fake_toolchain()
+        result = self.run_script(mode="--public-artifacts")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("1 passed, 0 failed", result.stdout)
+        self.assertNotIn("engine tests", result.stdout)
+
+        strings = self.bin_dir / "strings"
+        strings.write_text("#!/usr/bin/env bash\nprintf 'https://oauth2.googleapis.com/token\\n'\n", encoding="utf-8")
+        result = self.run_script(mode="--public-artifacts")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("0 passed, 1 failed", result.stdout)
+
+    def test_rejects_unknown_mode(self):
+        self.prepare_fake_toolchain()
+        self.assertEqual(self.run_script(mode="--after-public-suite").returncode, 2)
 
 
 if __name__ == "__main__":

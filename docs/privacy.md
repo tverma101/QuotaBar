@@ -41,6 +41,11 @@ a token is configured at all.
 
 QuotaBar masks account names by default in the dashboard, history, Total Spend legend, shared screenshots, and popover menus. Click an interactive mask to reveal the name temporarily, and click again to hide it. **Hide Account Names** in Settings → Privacy & Sync controls the default across launches.
 
+The separately documented [local HTTP API](local-http-api.md#cors-and-privacy) is a native
+loopback interface with no bearer token. Local processes that can connect may read usage,
+account labels and errors regardless of the screen mask. Browser cross-origin access is
+blocked by the transport on macOS, Windows and Linux; it is not a per-process access control.
+
 ## Credentials stored on this Mac
 
 QuotaBar primarily reads credentials that provider tools already keep on your Mac. User-supplied API
@@ -61,9 +66,14 @@ Google's Antigravity and Gemini terms do not allow third-party apps to use their
 internal quota endpoints, or browser sessions. Public QuotaBar builds — on macOS and Windows — follow
 that: they never read Antigravity's or Gemini's Keychain login, never refresh Google tokens, never probe
 Antigravity's local language server, never read Google browser cookies, and never contact Google's
-Antigravity or Gemini services. Antigravity usage comes only from the conversation history it already
-stores on your computer, and that history never leaves it. On Windows the plugin host refuses these
-operations itself, so a plugin cannot reach them by mistake.
+Antigravity or Gemini services directly. Antigravity token usage comes from conversation history it
+already stores on your computer, and that history never leaves it. On macOS, if you have the official
+Antigravity CLI (1.5.22 or newer), QuotaBar runs your installed `agy usage --json` to read quota limits.
+The CLI handles its own sign-in and any network requests to Google; QuotaBar does not read or copy
+that sign-in. Without the CLI, the card shows local history only. See the
+[Antigravity provider details](providers/antigravity.md#public-builds-and-googles-terms) for when
+QuotaBar runs the command. On Windows, public builds show local history only and the plugin host
+refuses private Google access operations itself, so a plugin cannot reach them by mistake.
 
 Only a private build that its owner compiles with `QUOTABAR_GOOGLE_PRIVATE_ACCESS=1` reads Antigravity's
 login for live limits. In those builds the short-lived refreshed-token cache is tied to the current
@@ -87,6 +97,18 @@ Opening **Customize** runs local-only setup checks for supported providers so ma
 network requests, show no Keychain prompts, and their results remain in memory for the current app
 session. Discovery does not enable a provider or send setup results anywhere. A match indicates that a
 local setup source was found, not that a later provider refresh is guaranteed to succeed.
+
+## Capy chats
+
+QuotaBar reads the chats the Capy app saved on this Mac only to find token counts. It keeps each reply's
+ID, start time, duration, model, and counts in `~/Library/Application Support/QuotaBar/capy-usage.json`, never the text.
+Nothing is sent to Capy unless you add an API key.
+
+## Provider cards you add
+
+A [provider card](provider-cards.md) sends its API key only to the host named in its file, over HTTPS, and
+refuses redirects. The key is saved on this Mac in `~/.quotabar/provider-cards/keys/`. Card names and
+results are left out of analytics.
 
 ## Other network requests
 

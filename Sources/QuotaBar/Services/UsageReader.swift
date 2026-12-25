@@ -127,6 +127,9 @@ public struct UsageReader {
             cache: cache,
             defaults: defaults,
             isProviderEnabled: includesProvider,
+            isHistorySourceEnabled: { id in
+                enablement.isEnabled(id) || ProviderAccountID.family(of: id) == requestedFamily
+            },
             providerIdentityKeys: providerIdentityKeys,
             vmBoxHistoryDirectory: providersOverride == nil ? VMBoxUsageHistory.defaultDirectory : nil
         )

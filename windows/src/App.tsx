@@ -1,3 +1,4 @@
+import { runPluginSettingsOperation } from "@/lib/plugin-settings-operation"
 import { useCallback, useEffect, useMemo, useRef } from "react"
 import { getVersion } from "@tauri-apps/api/app"
 import { invoke } from "@tauri-apps/api/core"
@@ -183,8 +184,6 @@ function App() {
     onProbeResult: handleProbeResult,
   })
 
-  const pluginSettingsRef = useRef(pluginSettings)
-  pluginSettingsRef.current = pluginSettings
 
   const { updateStatus, triggerInstall, checkForUpdates } = useAppUpdate()
   useAlwaysUpdate(updateStatus, triggerInstall)
@@ -349,22 +348,24 @@ function App() {
 
   useEffect(() => {
     if (cursorRequestsLineAvailable !== false) return
-    const current = pluginSettingsRef.current
-    if (!current?.trayLines?.cursor) return
-    const cur = current.trayLines.cursor
-    if (cur[0] === "__NONE__") return
-    if (!cur.includes("Requests")) return
-    const next = cur.filter((l) => l !== "Requests")
-    const nextTrayLines = {
-      ...current.trayLines,
-      cursor: next.length === 0 ? ["__NONE__"] : next,
-    }
-    const nextSettings = { ...current, trayLines: nextTrayLines }
-    setPluginSettings(nextSettings)
-    void savePluginSettings(nextSettings).catch((e) => {
-      console.error("Failed to prune Requests from tray lines:", e)
+    void runPluginSettingsOperation(async () => {
+      const current = useAppPluginStore.getState().pluginSettings
+      if (!current?.trayLines?.cursor) return
+      const cur = current.trayLines.cursor
+      if (cur[0] === "__NONE__") return
+      if (!cur.includes("Requests")) return
+      const next = cur.filter((l) => l !== "Requests")
+      const nextTrayLines = {
+        ...current.trayLines,
+        cursor: next.length === 0 ? ["__NONE__"] : next,
+      }
+      const nextSettings = { ...current, trayLines: nextTrayLines }
+      setPluginSettings(nextSettings)
+      await savePluginSettings(nextSettings).catch((e) => {
+        console.error("Failed to prune Requests from tray lines:", e)
+      })
+      scheduleTrayIconUpdate("settings", TRAY_SETTINGS_DEBOUNCE_MS)
     })
-    scheduleTrayIconUpdate("settings", TRAY_SETTINGS_DEBOUNCE_MS)
   }, [
     cursorRequestsLineAvailable,
     cursorTrayLinesKey,
@@ -424,26 +425,28 @@ function App() {
         return
       }
 
-      const currentSettings = pluginSettingsRef.current
-      if (!currentSettings) return
-      const alreadyDisabled = currentSettings.disabled.includes(pluginId)
-      if (alreadyDisabled) return
+      void runPluginSettingsOperation(async () => {
+        const currentSettings = useAppPluginStore.getState().pluginSettings
+        if (!currentSettings?.order.includes(pluginId)) return
+        const alreadyDisabled = currentSettings.disabled.includes(pluginId)
+        if (alreadyDisabled) return
 
-      const nextSettings = {
-        ...currentSettings,
-        disabled: [...currentSettings.disabled, pluginId],
-      }
-      setPluginSettings(nextSettings)
-      scheduleTrayIconUpdate("settings", TRAY_SETTINGS_DEBOUNCE_MS)
-      void savePluginSettings(nextSettings).catch((error) => {
-        console.error("Failed to save plugin toggle:", error)
+        const nextSettings = {
+          ...currentSettings,
+          disabled: [...currentSettings.disabled, pluginId],
+        }
+        setPluginSettings(nextSettings)
+        scheduleTrayIconUpdate("settings", TRAY_SETTINGS_DEBOUNCE_MS)
+        await savePluginSettings(nextSettings).catch((error) => {
+          console.error("Failed to save plugin toggle:", error)
+        })
+
+        if (useAppUiStore.getState().activeView === pluginId) {
+          setActiveView("home")
+        }
       })
-
-      if (activeView === pluginId) {
-        setActiveView("home")
-      }
     },
-    [activeView, handleRetryPlugin, scheduleTrayIconUpdate, setActiveView, setPluginSettings]
+    [handleRetryPlugin, scheduleTrayIconUpdate, setActiveView, setPluginSettings]
   )
 
   const isPluginRefreshAvailable = useCallback(
@@ -482,20 +485,32 @@ function App() {
   )
 
   const handleAddProviderAccount = useCallback(
-    (baseProviderId: string, input: ProviderAccountCredentialInput) => {
-      if (!pluginSettings) return
+    (baseProviderId: string, input: ProviderAccountCredentialInput) => runPluginSettingsOperation(async () => {
+      const initial = useAppPluginStore.getState().pluginSettings
+      if (!initial) throw new Error("Account settings are not available")
       const base = pluginsMeta.find((plugin) => plugin.id === baseProviderId)
-      if (!base) return
+      if (!base) throw new Error("This provider is no longer available")
       const label = input.label?.trim() || "Account"
       let instanceId = input.registeredInstanceId ?? buildProviderInstanceId(baseProviderId, label)
       let counter = 2
       while (!input.registeredInstanceId && (
-        pluginSettings.order.includes(instanceId) ||
-        pluginSettings.providerInstances?.[instanceId]
+        initial.order.includes(instanceId) ||
+        initial.providerInstances?.[instanceId]
       )) {
         instanceId = `${buildProviderInstanceId(baseProviderId, label)}-${counter}`
         counter += 1
       }
+      if (!input.registeredInstanceId) {
+        await saveProviderAccountCredentials({
+          instanceId,
+          baseProviderId,
+          label,
+          accessToken: input.accessToken,
+          refreshToken: input.refreshToken,
+          sessionKey: input.sessionKey,
+        })
+      }
+      const pluginSettings = useAppPluginStore.getState().pluginSettings ?? initial
       const nextTrayLines = { ...(pluginSettings.trayLines ?? {}) }
       const baseTrayLines = pluginSettings.trayLines?.[baseProviderId]
       if (baseTrayLines) {
@@ -518,31 +533,27 @@ function App() {
         },
         pluginsMeta,
       )
+      try {
+        await savePluginSettings(nextSettings)
+      } catch (error) {
+        // Don't leave a credential record that bootstrap will recover as a ghost account.
+        // Externally registered Codex homes are owned by their registration flow.
+        if (!input.registeredInstanceId) {
+          await invoke("delete_provider_account", { instanceId }).catch((rollbackError) => {
+            console.error("Failed to roll back provider account:", rollbackError)
+          })
+        }
+        throw error
+      }
       setPluginSettings(nextSettings)
-      void savePluginSettings(nextSettings).catch((error) => {
-        console.error("Failed to save plugin settings for provider account:", error)
+      setLoadingForPlugins([instanceId])
+      void startBatch([instanceId]).catch((error) => {
+        console.error("Failed to refresh added provider account:", error)
+        setErrorForPlugins([instanceId], "Account saved, but refresh failed")
       })
-      const saved = input.registeredInstanceId ? Promise.resolve() : saveProviderAccountCredentials({
-        instanceId,
-        baseProviderId,
-        label,
-        accessToken: input.accessToken,
-        refreshToken: input.refreshToken,
-        sessionKey: input.sessionKey,
-      })
-      void saved
-        .then(() => {
-          setLoadingForPlugins([instanceId])
-          return startBatch([instanceId])
-        })
-        .catch((error) => {
-          console.error("Failed to add provider account:", error)
-          setErrorForPlugins([instanceId], "Failed to save account")
-        })
       scheduleTrayIconUpdate("settings", TRAY_SETTINGS_DEBOUNCE_MS)
-    },
+    }),
     [
-      pluginSettings,
       pluginsMeta,
       saveProviderAccountCredentials,
       scheduleTrayIconUpdate,
@@ -554,7 +565,8 @@ function App() {
   )
 
   const handleUpdateProviderAccountCredentials = useCallback(
-    (id: string, input: ProviderAccountCredentialInput) => {
+    (id: string, input: ProviderAccountCredentialInput) => void runPluginSettingsOperation(async () => {
+      const pluginSettings = useAppPluginStore.getState().pluginSettings
       if (!pluginSettings) return
       const baseProviderId = getBaseProviderId(id, pluginSettings)
       const base = pluginsMeta.find((plugin) => plugin.id === baseProviderId)
@@ -564,7 +576,7 @@ function App() {
       const label = isBase
         ? storedLabel || base.name
         : input.label?.trim() || storedLabel || base.name
-      void saveProviderAccountCredentials({
+      await saveProviderAccountCredentials({
         instanceId: id,
         baseProviderId,
         label,
@@ -580,7 +592,7 @@ function App() {
           console.error("Failed to update provider account credentials:", error)
           setErrorForPlugins([id], "Failed to save account")
         })
-    },
+    }),
     [
       pluginSettings,
       pluginsMeta,
@@ -592,7 +604,8 @@ function App() {
   )
 
   const handleRenameProviderAccount = useCallback(
-    (id: string, label: string) => {
+    (id: string, label: string) => void runPluginSettingsOperation(async () => {
+      const pluginSettings = useAppPluginStore.getState().pluginSettings
       if (!pluginSettings) return
       const trimmedLabel = label.trim()
       const baseProviderId = getBaseProviderId(id, pluginSettings)
@@ -602,7 +615,7 @@ function App() {
         else delete nextLabels[id]
         const nextSettings = { ...pluginSettings, providerLabels: nextLabels }
         setPluginSettings(nextSettings)
-        void savePluginSettings(nextSettings).catch((error) => {
+        await savePluginSettings(nextSettings).catch((error) => {
           console.error("Failed to save plugin settings for base account label:", error)
         })
         scheduleTrayIconUpdate("settings", TRAY_SETTINGS_DEBOUNCE_MS)
@@ -619,10 +632,10 @@ function App() {
         },
       }
       setPluginSettings(nextSettings)
-      void savePluginSettings(nextSettings).catch((error) => {
+      await savePluginSettings(nextSettings).catch((error) => {
         console.error("Failed to save plugin settings for provider account rename:", error)
       })
-      void invoke("save_provider_account", {
+      await invoke("save_provider_account", {
         account: {
           instanceId: id,
           baseProviderId: instance.baseProviderId,
@@ -636,14 +649,14 @@ function App() {
         console.error("Failed to rename provider account:", error)
       })
       scheduleTrayIconUpdate("settings", TRAY_SETTINGS_DEBOUNCE_MS)
-    },
+    }),
     [pluginSettings, scheduleTrayIconUpdate, setPluginSettings]
   )
 
   const handleRemoveProviderAccount = useCallback(
-    (id: string) => {
-      if (!pluginSettings) return
-      if (!pluginSettings.providerInstances?.[id]) return
+    (id: string) => runPluginSettingsOperation(async () => {
+      const pluginSettings = useAppPluginStore.getState().pluginSettings
+      if (!pluginSettings?.providerInstances?.[id]) return
       const nextTrayLines = { ...(pluginSettings.trayLines ?? {}) }
       delete nextTrayLines[id]
       const nextInstances = { ...(pluginSettings.providerInstances ?? {}) }
@@ -655,17 +668,25 @@ function App() {
         trayLines: nextTrayLines,
         providerInstances: nextInstances,
       }
+      // Save without hiding the row yet. When the preferences write fails there
+      // must still be a working account; do not start deleting its credentials.
+      await savePluginSettings(nextSettings)
+      try {
+        await invoke("delete_provider_account", { instanceId: id })
+      } catch {
+        // Other provider mutations are queued until these settings are restored.
+        try {
+          await savePluginSettings(pluginSettings)
+        } catch {
+          throw new Error("Saved credentials could not be removed and settings could not be restored. The account is still shown; try removing it again.")
+        }
+        throw new Error("Saved credentials could not be removed. The account was kept; try again.")
+      }
       setPluginSettings(nextSettings)
-      if (activeView === id) setActiveView("home")
-      void savePluginSettings(nextSettings).catch((error) => {
-        console.error("Failed to save plugin settings after removing provider account:", error)
-      })
-      void invoke("delete_provider_account", { instanceId: id }).catch((error) => {
-        console.error("Failed to remove provider account:", error)
-      })
+      if (useAppUiStore.getState().activeView === id) setActiveView("home")
       scheduleTrayIconUpdate("settings", TRAY_SETTINGS_DEBOUNCE_MS)
-    },
-    [activeView, pluginSettings, scheduleTrayIconUpdate, setActiveView, setPluginSettings]
+    }),
+    [scheduleTrayIconUpdate, setActiveView, setPluginSettings]
   )
 
   const shellProps = {

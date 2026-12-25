@@ -24,6 +24,8 @@ fn request(codex_homes: Vec<String>, window: ScanWindow, sources: Vec<String>) -
         request_id: None,
         include_points: true,
         enabled_sources: Some(sources),
+        capy_calls: Vec::new(),
+        background: false,
     }
 }
 

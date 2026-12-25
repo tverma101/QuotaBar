@@ -4,7 +4,7 @@ import { SpeedCurve, SpeedPlot, smoothPath, speedAxisTicks } from "@/lib/generat
 const DAY = 86_400_000
 const start = new Date(2026, 6, 6).getTime()
 const week = (replies: [number, number][]) =>
-  new SpeedCurve(replies.map(([day, speed]) => ({ finishedMs: start + day * DAY, speed, seconds: 100 / speed })), start, start + 7 * DAY)
+  new SpeedCurve(replies.map(([day, speed]) => ({ finishedMs: start + day * DAY, speed, seconds: 100 / speed, weight: 1 })), start, start + 7 * DAY)
 
 it("reads each moment from nearby replies and leaves quiet stretches empty", () => {
   const curve = week([[0.5, 10], [0.5, 30], [5, 80]])

@@ -1,15 +1,17 @@
 import CoreServices
 import Foundation
 
-/// Watches the session trees recursively without walking them on every quota tick.
+/// Watches a provider's saved history recursively without walking it on every quota tick.
 @MainActor
-final class MuseHistoryWatcher {
-    static let didChangeNotification = Notification.Name("QuotaBar.MuseHistoryDidChange")
+final class LocalHistoryWatcher {
+    static let museDidChange = Notification.Name("QuotaBar.MuseHistoryDidChange")
+    static let capyDidChange = Notification.Name("QuotaBar.CapyHistoryDidChange")
 
     struct Sources {
         let roots: [URL]
         let configurationFiles: [URL]
         let excludedRoot: URL?
+        var isHistoryFile: @Sendable (String) -> Bool = { $0.hasSuffix("/session.jsonl") }
 
         func containsConfiguration(at path: String, directoryChanged: Bool) -> Bool {
             configurationFiles.contains { file in
@@ -19,7 +21,7 @@ final class MuseHistoryWatcher {
 
         func containsSession(at path: String, directoryChanged: Bool) -> Bool {
             guard excludedRoot.map({ !Self.contains($0.path, path) }) ?? true,
-                  directoryChanged || path.hasSuffix("/session.jsonl") else { return false }
+                  directoryChanged || isHistoryFile(path) else { return false }
             return roots.contains { root in
                 guard Self.contains(root.path, path) else { return false }
                 let relativePath = path.dropFirst(root.path.count)
@@ -32,6 +34,7 @@ final class MuseHistoryWatcher {
         }
     }
 
+    private let notification: Notification.Name
     private let sources: () -> Sources
     private let center: NotificationCenter
     private let isVisible: () -> Bool
@@ -47,6 +50,7 @@ final class MuseHistoryWatcher {
     private(set) var observedChangeBatchCountForTesting = 0
 
     init(
+        notification: Notification.Name = museDidChange,
         sources: @escaping () -> Sources = { MuseLocalHistory().watchSources },
         center: NotificationCenter = .default,
         isVisible: @escaping () -> Bool = { true },
@@ -54,6 +58,7 @@ final class MuseHistoryWatcher {
         hiddenInterval: Duration = .seconds(15 * 60),
         eventLatency: TimeInterval = 0.5
     ) {
+        self.notification = notification
         self.sources = sources
         self.center = center
         self.isVisible = isVisible
@@ -94,7 +99,7 @@ final class MuseHistoryWatcher {
         guard let stream = FSEventStreamCreate(
             nil, { _, context, count, paths, flags, _ in
                 guard let context else { return }
-                let watcher = Unmanaged<MuseHistoryWatcher>.fromOpaque(context).takeUnretainedValue()
+                let watcher = Unmanaged<LocalHistoryWatcher>.fromOpaque(context).takeUnretainedValue()
                 let items = Unmanaged<CFArray>.fromOpaque(paths).takeUnretainedValue() as NSArray
                 guard let paths = items as? [String] else { return }
                 let masks = Array(UnsafeBufferPointer(start: flags, count: count))
@@ -104,13 +109,13 @@ final class MuseHistoryWatcher {
                 kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagWatchRoot
             )
         ) else {
-            AppLog.warn(.refresh, "Could not create the Muse history watcher")
+            AppLog.warn(.refresh, "Could not create a history watcher")
             return
         }
         self.stream = stream
         FSEventStreamSetDispatchQueue(stream, .main)
         if !FSEventStreamStart(stream) {
-            AppLog.warn(.refresh, "Could not start the Muse history watcher")
+            AppLog.warn(.refresh, "Could not start a history watcher")
             stopStream()
         }
     }
@@ -153,8 +158,8 @@ final class MuseHistoryWatcher {
     }
 
     /// A running agent writes its session file every second, so each wake is a full history fold.
-    /// Fold once a minute only while the result is on screen. A fold waiting behind a closed panel
-    /// checks for visibility once a minute, so an opened panel catches up without waiting it out.
+    /// Fold at the short interval only while the result is on screen. A fold waiting behind a closed
+    /// panel checks for visibility that often, so an opened panel catches up without waiting it out.
     private func scheduleWake() {
         guard wake == nil else { return }
         wake = Task { @MainActor [weak self] in
@@ -165,7 +170,7 @@ final class MuseHistoryWatcher {
             guard !Task.isCancelled, let self, self.enabled else { return }
             self.wake = nil
             self.lastWake = .now
-            self.center.post(name: Self.didChangeNotification, object: nil)
+            self.center.post(name: notification, object: nil)
         }
     }
 

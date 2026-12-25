@@ -146,7 +146,7 @@ final class JSONLScannerCancellationTests: XCTestCase {
     private func waitUntil(
         _ condition: @escaping @Sendable () async -> Bool
     ) async -> Bool {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(TestLimit.hang))
         while ContinuousClock.now < deadline {
             if await condition() { return true }
             try? await Task.sleep(for: .milliseconds(1))

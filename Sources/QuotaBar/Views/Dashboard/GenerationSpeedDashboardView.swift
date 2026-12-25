@@ -146,7 +146,8 @@ struct GenerationSpeedDashboardView: View {
                 codexHomes: codexHomes,
                 enabledSources: sources,
                 historyDays: historyDays,
-                includePoints: true
+                includePoints: true,
+                inBackground: true
             ).scan()
         }
     }
@@ -281,7 +282,7 @@ struct GenerationSpeedResults: View {
                 quietSources(quiet)
             }
             if !active.isEmpty {
-                Text("Rates use timed output tokens. Compare models that use the same timing source.")
+                Text("Rates use timed output tokens. Speeds marked incl. wait count waiting too, so they read lower.")
                     .font(.system(size: density.supportingPointSize - 1))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

@@ -39,7 +39,26 @@ fn request(home: &TempDir) -> ScanRequest {
         request_id: None,
         include_points: true,
         enabled_sources: None,
+        capy_calls: Vec::new(),
+        background: false,
     }
+}
+
+#[test]
+fn supplied_capy_calls_are_timed_by_model_and_period() {
+    let home = TempDir::new().unwrap();
+    let mut request = request(&home);
+    request.capy_calls = serde_json::from_value(json!([
+        {"finishedMs": NOW - 1_000, "durationMs": 2_000, "uncachedInput": 10, "cachedInput": 90, "output": 100, "model": "a"},
+        {"finishedMs": NOW - DAY, "durationMs": 1_000, "uncachedInput": 10, "cachedInput": 90, "output": 80, "model": "b"},
+        {"finishedMs": NOW - 1_000, "durationMs": 400_000, "uncachedInput": 1, "cachedInput": 0, "output": 9, "model": "too-long"},
+    ]))
+    .unwrap();
+    let capy = scan_report(&request, &CancelToken::new()).unwrap().capy;
+    assert_eq!((capy.today.tokens, capy.today.seconds), (100.0, 2.0));
+    assert_eq!(capy.yesterday.tokens, 80.0);
+    assert_eq!(capy.point_models, ["a", "b"]);
+    assert!(capy.writing.is_empty(), "too few calls to estimate");
 }
 
 #[test]
@@ -63,6 +82,7 @@ fn periods_aggregate_only_valid_completed_samples_with_their_own_duration() {
                 duration_ms,
                 output_tokens,
                 model: (output_tokens == 120).then(|| "fast".to_owned()),
+                prompt: None,
             },
             window,
         );
@@ -110,6 +130,7 @@ fn history_window_keeps_older_points_without_widening_the_week_bucket() {
                 duration_ms: 1_000,
                 output_tokens,
                 model: None,
+                prompt: None,
             },
             window,
         );
@@ -130,6 +151,7 @@ fn history_window_keeps_older_points_without_widening_the_week_bucket() {
             duration_ms: 1_000,
             output_tokens: 30,
             model: None,
+            prompt: None,
         },
         window,
     );
@@ -145,6 +167,7 @@ fn history_window_keeps_older_points_without_widening_the_week_bucket() {
             duration_ms: 1_000,
             output_tokens: 40,
             model: None,
+            prompt: None,
         },
         window,
     );
@@ -293,6 +316,48 @@ fn codex_pairs_every_output_item_with_the_same_turn_and_counts_overlaps_once() {
 }
 
 #[test]
+fn codex_leaves_out_a_reply_whose_tool_finished_before_it_did() {
+    let home = TempDir::new().unwrap();
+    let base = NOW - 60_000;
+    let reasoning = |id, start, end| {
+        [
+            json!({"type": "event_msg", "payload": {
+                "type": "item_completed", "thread_id": "thread", "turn_id": "turn",
+                "started_at_ms": base + start, "completed_at_ms": base + end,
+                "item": {"type": "Reasoning", "id": id}
+            }}),
+            json!({"type": "response_item", "payload": {"type": "reasoning", "id": id}}),
+        ]
+    };
+    let usage = |id, age, tokens| {
+        json!({"type": "token_usage_record", "timestamp": timestamp(base + age), "payload": {
+            "thread_id": "thread", "turn_id": "turn", "response_id": id, "usage": {"output_tokens": tokens}
+        }})
+    };
+    let item = |kind| json!({"type": "response_item", "payload": {"type": kind}});
+    let mut events = vec![json!({"type": "event_msg", "payload": {"type": "task_started"}})];
+    events.extend(reasoning("before", 0, 8_000));
+    events.extend([item("function_call"), item("function_call_output")]);
+    events.extend(reasoning("after", 9_000, 10_000));
+    // 1,000 tokens took 10 s; only the last second follows the tool's output.
+    events.push(usage("interrupted", 10_000, 1_000));
+    events.extend(reasoning("next", 20_000, 22_000));
+    events.push(usage("next", 22_000, 100));
+    write_events(&home.path().join(".codex/sessions/s.jsonl"), &events);
+    let codex = scan_report(&request(&home), &CancelToken::new())
+        .unwrap()
+        .codex;
+    assert_eq!(
+        codex.today,
+        Totals {
+            tokens: 100.0,
+            seconds: 2.0,
+            samples: 1
+        }
+    );
+}
+
+#[test]
 fn codex_append_keeps_samples_that_sit_before_the_resumed_tail() {
     use std::io::Write;
 
@@ -354,6 +419,39 @@ fn codex_append_keeps_samples_that_sit_before_the_resumed_tail() {
     );
     assert_eq!(scan().files.unwrap().cache_hits, 1);
     assert_eq!(scan().today.tokens, 140.0);
+}
+
+/// The long tool result marks where the next response starts, so resuming partway through it lost
+/// that response, and the saved timing then kept it lost.
+#[test]
+fn codex_append_after_a_line_longer_than_the_overlap_is_counted() {
+    let home = TempDir::new().unwrap();
+    let path = home.path().join(".codex/sessions/rollout.jsonl");
+    let base = NOW - 60_000;
+    let mut events = vec![
+        json!({"type":"session_meta","payload":{}}),
+        json!({"type":"response_item","payload":{
+            "type":"function_call_output","output":"x".repeat(1_200_000)}}),
+    ];
+    write_events(&path, &events);
+    let scan = || {
+        scan_report(&request(&home), &CancelToken::new())
+            .unwrap()
+            .codex
+    };
+    assert_eq!(scan().today.tokens, 0.0);
+
+    events.extend([
+        json!({"type":"event_msg","payload":{
+            "type":"item_completed","thread_id":"thread","turn_id":"turn",
+            "started_at_ms":base,"completed_at_ms":base + 2_000,
+            "item":{"type":"Reasoning","id":"r"}}}),
+        json!({"type":"response_item","payload":{"type":"reasoning","id":"r"}}),
+        json!({"type":"token_usage_record","timestamp":timestamp(base + 2_000),"payload":{
+            "thread_id":"thread","turn_id":"turn","response_id":"r","usage":{"output_tokens":100}}}),
+    ]);
+    write_events(&path, &events);
+    assert_eq!(scan().today.tokens, 100.0);
 }
 
 #[test]
@@ -467,6 +565,7 @@ fn readings_keep_each_timed_response_as_a_point_with_its_model() {
                 duration_ms: 2_000,
                 output_tokens: 100,
                 model: model.map(str::to_owned),
+                prompt: None,
             },
             window,
         );
@@ -475,9 +574,9 @@ fn readings_keep_each_timed_response_as_a_point_with_its_model() {
     assert_eq!(
         reading.points,
         vec![
-            [window.today_ms + 10, 2_000, 100, 0],
-            [window.yesterday_ms + 10, 2_000, 100, 1],
-            [window.today_ms + 20, 2_000, 100, 0],
+            [window.today_ms + 10, 2_000, 100, 0, 2_000],
+            [window.yesterday_ms + 10, 2_000, 100, 1, 2_000],
+            [window.today_ms + 20, 2_000, 100, 0, 2_000],
         ]
     );
     let encoded = serde_json::to_value(&reading).unwrap();
@@ -521,7 +620,7 @@ fn pi_uses_recorded_durations_and_skips_failed_attempts() {
             samples: 2
         }
     );
-    assert_eq!(report.pi.points[0], [start + 4_000, 4_000, 200, 0]);
+    assert_eq!(report.pi.points[0], [start + 4_000, 4_000, 200, 0, 4_000]);
     assert_eq!(report.pi.point_models, vec!["glm-5".to_owned()]);
 }
 
@@ -679,6 +778,48 @@ fn opencode_times_first_token_to_stream_end_for_output_and_reasoning() {
         }
     );
     assert_eq!(report.opencode.models.today["fast-model"].samples, 1);
+
+    // An unchanged database is answered from the saved timing: a marked copy of it shows up.
+    let path = data.join("opencode.db");
+    let shared = Some(crate::scan::ScanStore::shared());
+    let saved = store::load::<store::DatabaseRead, Sample>(shared, "opencode", &path).unwrap();
+    let mut marked = saved.rows.clone();
+    marked[0].output_tokens = 77;
+    store::save(shared, "opencode", &path, &saved.stamp, &marked);
+    let tokens = |request: &ScanRequest| {
+        let report = scan_report(request, &CancelToken::new()).unwrap();
+        assert_eq!(report.opencode.issue, None);
+        report.opencode.today.tokens
+    };
+    assert_eq!(tokens(&request(&home)), 77.0);
+
+    // A longer history than the saved one needs a fresh read, and so does any write.
+    let mut longer = request(&home);
+    longer.window.history_ms = Some(window().week_ms - DAY);
+    assert_eq!(tokens(&longer), 400.0);
+    let connection = Connection::open(&path).unwrap();
+    connection
+        .execute(
+            "INSERT INTO session_message SELECT 'f', session_id, type, 1, time_created, \
+             time_updated, data FROM session_message WHERE id = 'a'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(tokens(&request(&home)), 800.0);
+
+    // A row that cannot be read keeps the calls before it, with a notice, and is not saved.
+    connection
+        .execute(
+            "INSERT INTO session_message SELECT 'g', session_id, type, 2, time_created, time_updated, \
+             json_set(data, '$.tokens.output', 'many') FROM session_message WHERE id = 'a'",
+            [],
+        )
+        .unwrap();
+    for _ in 0..2 {
+        let report = scan_report(&request(&home), &CancelToken::new()).unwrap();
+        assert_eq!(report.opencode.issue, Some(ReadIssue::Unavailable));
+        assert_eq!(report.opencode.today.tokens, 800.0);
+    }
 }
 
 #[test]
@@ -759,6 +900,45 @@ fn claude_counts_responses_that_sit_before_megabytes_of_tool_output() {
 }
 
 #[test]
+fn claude_times_a_reply_to_its_last_block_when_tools_finish_first() {
+    // Tools run while the reply is still being written. Stopping at the first result divided all
+    // 1,250 tokens by 2 s instead of 10 s.
+    let home = TempDir::new().unwrap();
+    let base = NOW - 60_000;
+    let at = |age, kind| json!({"type": kind, "timestamp": timestamp(base + age)});
+    let block = |age, id, tokens| {
+        json!({
+            "type": "assistant", "timestamp": timestamp(base + age), "requestId": id,
+            "message": {"model": "opus", "stop_reason": "tool_use", "usage": {"output_tokens": tokens}}
+        })
+    };
+    let events = [
+        at(0, "api-request"),
+        block(2_000, "tools", 1_250),
+        at(2_200, "user"),
+        block(6_000, "tools", 1_250),
+        at(6_200, "user"),
+        block(10_000, "tools", 1_250),
+        at(15_000, "user"),
+        at(15_100, "api-request"),
+        block(16_100, "next", 100),
+        at(30_000, "user"),
+    ];
+    write_events(&home.path().join(".claude/projects/p/s.jsonl"), &events);
+    let claude = scan_report(&request(&home), &CancelToken::new())
+        .unwrap()
+        .claude;
+    assert_eq!(
+        claude.today,
+        Totals {
+            tokens: 1_350.0,
+            seconds: 11.0,
+            samples: 2
+        }
+    );
+}
+
+#[test]
 fn claude_append_keeps_early_responses_and_finishes_the_one_being_written() {
     use std::io::Write;
 
@@ -801,4 +981,95 @@ fn more_than_a_hundred_recent_transcripts_are_all_read_without_a_warning() {
         .claude;
     assert_eq!(claude.today.samples, 150);
     assert_eq!(claude.issue, None);
+}
+
+#[test]
+fn claude_leaves_out_the_wait_for_new_and_cached_input() {
+    let home = TempDir::new().unwrap();
+    let start = window().today_ms + 60_000;
+    let events: Vec<Value> = (0..120_i64)
+        .flat_map(|index| {
+            let output = 100 + index * 37 % 1_900;
+            let fresh = index * 911 % 20_000;
+            let cached = index * 7_919 % 150_000;
+            // 100 tok/s after 2 s, reading 20 tokens/ms fresh (half of it cache writes), 200 cached.
+            let duration = 2_000 + fresh / 20 + cached / 200 + output * 10;
+            let sent = start + index * 60_000;
+            [
+                json!({"type": "api-request", "timestamp": timestamp(sent)}),
+                json!({"type": "assistant", "timestamp": timestamp(sent + duration), "requestId": format!("r{index}"),
+                    "message": {"model": "opus", "stop_reason": "end_turn", "usage": {
+                        "output_tokens": output, "input_tokens": fresh - fresh / 2,
+                        "cache_creation_input_tokens": fresh / 2, "cache_read_input_tokens": cached
+                    }}}),
+            ]
+        })
+        .collect();
+    write_events(&home.path().join(".claude/projects/p/s.jsonl"), &events);
+    let claude = scan_report(&request(&home), &CancelToken::new())
+        .unwrap()
+        .claude;
+    let estimate = claude.writing["opus"];
+    assert_eq!(estimate.calls, 120);
+    assert!(
+        (estimate.tokens_per_second - 100.0).abs() < 2.0,
+        "{estimate:?}"
+    );
+    assert!((estimate.start_seconds - 2.0).abs() < 0.1, "{estimate:?}");
+    assert!(claude.today.tokens / claude.today.seconds < 80.0);
+}
+
+#[test]
+fn transcripts_read_before_a_restart_are_reused_and_resumed() {
+    let home = TempDir::new().unwrap();
+    let path = home.path().join(".claude/projects/p/session.jsonl");
+    let mut events = claude_response("one", "m", NOW - 60_000, 100);
+    write_events(&path, &events);
+    let scan = || {
+        // A restart keeps the files on disk and loses everything in memory.
+        clear_cache();
+        let claude = scan_report(&request(&home), &CancelToken::new())
+            .unwrap()
+            .claude;
+        let files = claude.files.unwrap();
+        (files.parsed, files.cache_hits, claude.today.tokens)
+    };
+    assert_eq!(scan(), (1, 0, 100.0));
+    assert_eq!(scan(), (0, 1, 100.0));
+
+    events.extend(claude_response("two", "m", NOW - 30_000, 50));
+    write_events(&path, &events);
+    assert_eq!(scan(), (1, 0, 150.0));
+    assert_eq!(scan(), (0, 1, 150.0));
+
+    // A replacement under the same name shares nothing with the saved timing.
+    fs::remove_file(&path).unwrap();
+    write_events(&path, &claude_response("three", "m", NOW - 20_000, 7));
+    assert_eq!(scan(), (1, 0, 7.0));
+}
+
+#[test]
+fn routine_cleanup_keeps_timing_files_from_being_read_again() {
+    let home = TempDir::new().unwrap();
+    write_events(
+        &home.path().join(".pi/agent/sessions/p/s.jsonl"),
+        &[json!({"type": "message", "message": {"role": "user"}})],
+    );
+    let engine = crate::engine::Engine::new(Vec::new());
+    let scan = || {
+        let window = window();
+        let reply = engine.call(
+            &json!({"method": "generationSpeedScan", "params": {
+                "zcodePath": "", "home": home.path(), "enabledSources": ["pi"], "background": true,
+                "window": {"nowMs": window.now_ms, "todayMs": window.today_ms,
+                    "yesterdayMs": window.yesterday_ms, "weekMs": 0}
+            }})
+            .to_string(),
+        );
+        let reply: Value = serde_json::from_str(&reply).unwrap();
+        reply["ok"]["pi"]["files"].clone()
+    };
+    assert_eq!(scan()["parsed"], 1);
+    engine.call(&json!({"method": "unloadCaches", "params": {"keepTiming": true}}).to_string());
+    assert_eq!(scan()["cacheHits"], 1);
 }

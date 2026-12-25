@@ -8,8 +8,9 @@ extension ProviderCustomizationCLI.Response {
                 + settings.map { [$0.name, $0.value, $0.options.joined(separator: " | ")] })
         }
         if let retainedHistory {
-            return Self.columns([["PROVIDER", "INCLUDED", "DAYS", "TOKENS"]]
-                + retainedHistory.map { [$0.id, Self.yes($0.included), "\($0.days)", "\($0.totalTokens)"] })
+            return Self.columns([["PROVIDER", "INCLUDED", "DAYS", "FIRST DAY", "LAST DAY", "TOKENS", "ID"]]
+                + retainedHistory.map { [$0.name ?? $0.id, Self.yes($0.included), "\($0.days)", $0.firstDay ?? "",
+                                          $0.lastDay ?? "", "\($0.totalTokens)", $0.id] })
         }
         let details = providers.compactMap { provider in
             provider.metrics.map { metrics in

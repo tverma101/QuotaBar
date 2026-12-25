@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useRef, useState } from "react"
 import { invoke, isTauri } from "@tauri-apps/api/core"
+import { useTranslation } from "react-i18next"
 import { useShallow } from "zustand/react/shallow"
 import { LiquidGlassFilter } from "@/components/liquid-glass-filter"
 import { CustomizeAccountControls, CustomizeProviderDetail, CustomizeProviderList, type CustomizeMetric } from "@/components/modern/customize-view"
@@ -27,6 +28,7 @@ import { providerFamily } from "@/lib/provider-family"
 import { isBoundedManifestLine } from "@/lib/metric-registry"
 import { getProviderInstanceMeta, type UILayout } from "@/lib/settings"
 import { customizeFamily, groupCustomizeProviders } from "@/lib/customization"
+import type { SettingsPageId } from "@/lib/settings-pages"
 import { cn } from "@/lib/utils"
 import { useAppPreferencesStore } from "@/stores/app-preferences-store"
 import { useAppUiStore } from "@/stores/app-ui-store"
@@ -36,11 +38,17 @@ type ModernScreen =
   | { id: "dashboard" }
   | { id: "customize" }
   | { id: "provider"; pluginId: string }
-  | { id: "settings" }
+  | { id: "settings"; page?: SettingsPageId }
   | { id: "history" }
   | { id: "speed" }
 
 const DASHBOARD: ModernScreen = { id: "dashboard" }
+
+function screenKeyOf(screen: ModernScreen): string {
+  if (screen.id === "provider") return `provider:${screen.pluginId}`
+  if (screen.id === "settings" && screen.page) return `settings:${screen.page}`
+  return screen.id
+}
 
 type ModernShellProps = {
   applyPluginCustomization: (changes: PluginCustomization) => void
@@ -73,6 +81,7 @@ export function ModernShell({
     useAppUiStore.getState().activeView === "settings" ? [{ id: "settings" }] : [],
   )
   const screen = stack[stack.length - 1] ?? DASHBOARD
+  const { t } = useTranslation()
   const appVersion = useAppVersion()
   useTrayRestartBridge(updateStatus, onUpdateInstall)
   const panelRef = useRef<HTMLDivElement>(null)
@@ -142,8 +151,9 @@ export function ModernShell({
   useModernPanel({
     panelRef,
     contentRef,
-    screenKey: screen.id === "provider" ? `provider:${screen.pluginId}` : screen.id,
+    screenKey: screenKeyOf(screen),
     canGoBack: stack.length > 0,
+    navigationDepth: stack.length,
     showAbout,
     onBack: back,
     onHome: home,
@@ -207,7 +217,7 @@ export function ModernShell({
   const enabledNames = displayPlugins.map((p) => p.meta.name)
 
   let title = ""
-  let onReset: (() => void) | undefined
+  let resetControl: React.ReactNode
   let content: React.ReactNode = null
   switch (screen.id) {
     case "dashboard":
@@ -266,7 +276,8 @@ export function ModernShell({
       const group = customizeGroups.find((item) => item.accounts.some((account) => account.id === pluginId))
       const trayVisible = !(layoutActions.hiddenTrayProviderIds ?? []).includes(pluginId)
       title = group?.family ?? group?.name ?? "Provider"
-      onReset = () => customize.resetProvider(pluginId)
+      const accountName = showAccountIdentity ? group?.accounts.find((account) => account.id === pluginId)?.name ?? title : title
+      resetControl = <ResetCustomizationButton providerName={accountName} onReset={() => customize.resetProvider(pluginId)} />
       content = (
         <div className="space-y-[14px]">
           {group?.family ? (
@@ -283,7 +294,7 @@ export function ModernShell({
                 onCheckedChange={(visible) => customize.setTrayVisible(pluginId, visible)} />
             </GroupCard>
             {group?.family === "Codex" && layoutActions.suppressCodexTray ? (
-              <p className="px-2 pt-2 text-[11px] text-muted-foreground">All Codex accounts are hidden in Settings. This account’s preference is saved.</p>
+              <p className="px-2 pt-2 text-[11px] text-muted-foreground">All Codex accounts are hidden in Settings → System Tray. This account’s preference is saved.</p>
             ) : null}
           </div>
           <CustomizeProviderDetail
@@ -303,17 +314,17 @@ export function ModernShell({
       break
     }
     case "settings":
-      title = "Settings"
+      title = screen.page ? t(`modern.settingsPages.${screen.page}.title`) : t("modern.settings")
       content = (
-        <div className="mac-settings">
-          <AppContent
-            {...appContentProps}
-            displayPlugins={displayPlugins}
-            settingsPlugins={settingsPlugins}
-            selectedPlugin={null}
-            viewOverride="settings"
-          />
-        </div>
+        <AppContent
+          {...appContentProps}
+          displayPlugins={displayPlugins}
+          settingsPlugins={settingsPlugins}
+          selectedPlugin={null}
+          viewOverride="settings"
+          settingsPage={screen.page}
+          onOpenSettingsPage={(page) => push({ id: "settings", page })}
+        />
       )
       break
     case "history":
@@ -340,13 +351,14 @@ export function ModernShell({
         data-shadow-color={modernAppearance.shadowColor}
       >
         {screen.id !== "dashboard" ? (
-          <NavBar title={title} onBack={back} onReset={onReset}
-            resetControl={screen.id === "customize" ? <ResetCustomizationButton onReset={customize.resetAll} /> : undefined} />
+          <NavBar title={title} onBack={back}
+            resetControl={screen.id === "customize" ? <ResetCustomizationButton onReset={customize.resetAll} /> : resetControl} />
         ) : null}
         <div data-panel-scroll className="min-h-0 flex-1 overflow-y-auto scrollbar-none">
           <div
             ref={contentRef}
-            key={screen.id === "provider" ? `provider:${screen.pluginId}` : screen.id}
+            key={screenKeyOf(screen)}
+            tabIndex={-1}
             className={cn("motion-view px-[14px] pb-[14px]", compact ? "pt-[10px]" : "pt-[14px]")}
           >
             {content}

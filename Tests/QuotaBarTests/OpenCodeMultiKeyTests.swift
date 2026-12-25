@@ -268,7 +268,8 @@ final class OpenCodeMultiKeyTests: XCTestCase {
         XCTAssertTrue(http.requests.isEmpty, "a partial credential inventory must not publish its surviving key")
         XCTAssertNil(dataStore.localSnapshots["opencode"]?.plan)
         XCTAssertNil(dataStore.localSnapshots["opencode"]?.line(label: "Session"))
-        XCTAssertEqual(dataStore.localSnapshots["opencode"]?.usageHistory?.series.daily.first?.totalTokens, 40)
+        XCTAssertEqual(dataStore.localSnapshots["opencode"]?.usageHistory?.series.daily.first?.totalTokens, 100,
+                       "a shorter local scan must keep the recorded day")
         let today = try! XCTUnwrap(registry.descriptors(for: "opencode").first { $0.metricLabel == "Today" })
         XCTAssertTrue(dataStore.data(for: today).hasData, "local spend remains available while the Go-key inventory is incomplete")
     }

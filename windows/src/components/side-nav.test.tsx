@@ -81,6 +81,12 @@ describe("SideNav", () => {
     expect(p2Style).toContain("rgb(255, 255, 255)")
   })
 
+  it("exposes the current sidebar page without marking inactive links", () => {
+    render(<SideNav activeView="settings" onViewChange={vi.fn()} plugins={[]} />)
+    expect(screen.getByRole("button", { name: "Settings" })).toHaveAttribute("aria-current", "page")
+    expect(screen.getByRole("button", { name: "Home" })).not.toHaveAttribute("aria-current")
+  })
+
   it("opens the issues page and hides the panel from Help", async () => {
     const onViewChange = vi.fn()
     render(<SideNav activeView="home" onViewChange={onViewChange} plugins={[]} />)

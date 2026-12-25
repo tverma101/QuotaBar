@@ -30,6 +30,13 @@ final class CustomProviderCommandTests: XCTestCase {
                        .removeQuota(provider: "freebuff"))
     }
 
+    func testCardBuilderCommandsKeepTheirArguments() throws {
+        XCTAssertEqual(try CustomProviderCommand.parse(["card", "new", "https://api.example.com/v1", "--name", "My Lab"]),
+                       .card(["new", "https://api.example.com/v1", "--name", "My Lab"]))
+        XCTAssertEqual(try CustomProviderCommand.parse(["card", "add", "card.json"]), .addCard(file: "card.json"))
+        XCTAssertThrowsError(try CustomProviderCommand.parse(["card", "nope"]))
+    }
+
     func testMissingQuotaConfigurationNamesTheFile() async throws {
         let command = try CustomProviderCommand.parse(["quota", "set", "freebuff", "/nonexistent/quota.json"])
         do {

@@ -108,7 +108,7 @@ final class CodexReloginRunnerTests: XCTestCase {
         }
         XCTAssertTrue(runner.runningHomes.contains(selectedHome.path))
 
-        await fulfillment(of: [completed], timeout: 5)
+        await fulfillment(of: [completed], timeout: TestLimit.hang)
         XCTAssertTrue(FileManager.default.fileExists(atPath: selectedHome.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: untouchedHome.path))
         XCTAssertFalse(runner.runningHomes.contains(selectedHome.path))
@@ -192,7 +192,7 @@ final class CodexReloginRunnerTests: XCTestCase {
                 defer { completed.fulfill() }
                 return CodexReloginRunner.verificationProblem(for: credential)
             }
-            await fulfillment(of: [completed], timeout: 5)
+            await fulfillment(of: [completed], timeout: TestLimit.hang)
             XCTAssertEqual(
                 runner.credentialProblems[home],
                 CodexReloginRunner.verificationProblem(for: credential)
