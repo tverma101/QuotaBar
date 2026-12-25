@@ -36,7 +36,7 @@ Note the daily numbers can be nonzero on days you never opened Antigravity: the 
 generation the IDE recorded locally — including autonomous/background agent turns. QuotaBar cannot
 distinguish an agent turn from one you typed, and it will not silently drop either, so the history
 is simply what Antigravity's stores hold. If you don't want these rows counted, disable the provider;
-the meters keep their last-good values while it is off.
+the provider stops refreshing; retained local history is not erased.
 
 QuotaBar reads generation token counts, including the fixed system prompt, from every local
 conversation store:
@@ -62,10 +62,8 @@ Durable checkpoints also record whether the source was classified as T3 ACP, so 
 reuse ACP rows and an ACP store cannot reuse generation-only rows.
 
 Today, Yesterday, Last 30 Days, and Usage Trend combine recent local usage. Usage History retains up
-to ten years. Quota meters come from Google's API, so they can show activity even when this Mac has
-no matching local records. A quota request failure still allows local history to update and shows
-the error alongside it. Meter-only refreshes keep history's separate freshness stamp and warning;
-opening the panel or Usage History recomputes carried or stale history.
+to ten years. Public builds display local history, not quota meters. Local accounting has its own
+freshness stamp and warning; opening the panel or Usage History recomputes carried or stale history.
 
 The Rust history scanner keeps a bounded in-memory cache of parsed accounting events and durable
 per-database checkpoints in `usage-accounting/antigravity.sqlite3` inside QuotaBar's Application
