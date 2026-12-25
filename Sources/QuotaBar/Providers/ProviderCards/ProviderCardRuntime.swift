@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 /// Runs one `ProviderCardRecipe` as an ordinary provider: read the saved key, make the recipe's GET
@@ -27,9 +28,16 @@ final class ProviderCardRuntime: ProviderRuntime {
         self.now = now
         self.calendar = calendar
         provider = Provider(
-            id: recipe.id, displayName: recipe.name, icon: .providerMark(recipe.id),
+            id: recipe.id, displayName: recipe.name, icon: Self.icon(for: recipe),
             links: (recipe.links ?? []).map { ProviderLink(label: $0.label, url: $0.url) }
         )
+    }
+
+    private static func icon(for recipe: ProviderCardRecipe) -> IconSource {
+        guard let symbol = recipe.icon, NSImage(systemSymbolName: symbol, accessibilityDescription: nil) != nil else {
+            return .providerMark(recipe.id)
+        }
+        return .symbol(symbol)
     }
 
     var widgetDescriptors: [WidgetDescriptor] {
@@ -41,7 +49,7 @@ final class ProviderCardRuntime: ProviderRuntime {
                 case nil:
                     descriptor = .percent(id: id, provider: provider, title: metric.title)
                         .exportingLimit(metric.id, unit: "percent")
-                case "dollars":
+                case "dollars", "cents":
                     descriptor = .boundedDollars(id: id, provider: provider, title: metric.title, limit: 100)
                         .exportingLimit(metric.id, unit: "usd")
                 case let unit?:
@@ -84,7 +92,11 @@ final class ProviderCardRuntime: ProviderRuntime {
         } catch {
             return .error(provider: provider, error: ProviderCardError.keyUnreadable(recipe.name))
         }
+        return await read(key: key)
+    }
 
+    /// One pass with the given key, so the command line can check a card before saving anything.
+    func read(key: String) async -> ProviderSnapshot {
         let date = now()
         var urls: [URL] = []
         do {
@@ -119,7 +131,7 @@ final class ProviderCardRuntime: ProviderRuntime {
         )
     }
 
-    private func responses(for urls: Set<URL>, key: String) async -> [URL: Result<[String: Any], ProviderCardError>] {
+    func responses(for urls: Set<URL>, key: String) async -> [URL: Result<[String: Any], ProviderCardError>] {
         let http = http
         let header = recipe.apiKeyHeader ?? "Authorization"
         let value = recipe.apiKeyHeader == nil ? "Bearer \(key)" : key
@@ -180,7 +192,10 @@ final class ProviderCardRuntime: ProviderRuntime {
         for metric: ProviderCardRecipe.Metric, in response: [String: Any]
     ) throws -> MetricLine {
         func field(_ path: String) -> Any? {
-            path.split(separator: ".").reduce(response as Any?) { ($0 as? [String: Any])?[String($1)] }
+            path.split(separator: ".").reduce(response as Any?) { value, part in
+                if let list = value as? [Any] { return Int(part).flatMap { list.indices.contains($0) ? list[$0] : nil } }
+                return (value as? [String: Any])?[String(part)]
+            }
         }
         func number(_ path: String) throws -> Double {
             guard let number = ProviderParse.number(field(path)) else { throw ProviderCardError.missingField(path) }
@@ -189,19 +204,24 @@ final class ProviderCardRuntime: ProviderRuntime {
         if let meter = metric.meter {
             let format: ProgressFormat = switch meter.unit {
             case nil: .percent
-            case "dollars": .dollars
+            case "dollars", "cents": .dollars
             case let unit?: .count(suffix: unit)
             }
+            let scale = meter.unit == "cents" ? 0.01 : 1
+            let limit = try meter.limit.map(number).map { $0 * scale } ?? 100
+            let amount = try number(meter.used) * scale
             return .progress(
-                label: metric.title, used: try number(meter.used), limit: try meter.limit.map(number) ?? 100,
+                label: metric.title, used: meter.remaining == true ? max(0, limit - amount) : amount, limit: limit,
                 format: format, resetsAt: meter.resetsAt.flatMap { date(field($0)) }
             )
         }
         return .values(label: metric.title, values: try (metric.values ?? []).map { value in
             let total = try value.fields.reduce(0) { try $0 + number($1) }
-            return value.unit == "dollars"
-                ? MetricValue(number: total, kind: .dollars)
-                : MetricValue(number: total, kind: .count, label: value.unit)
+            return switch value.unit {
+            case "dollars": MetricValue(number: total, kind: .dollars)
+            case "cents": MetricValue(number: total / 100, kind: .dollars)
+            default: MetricValue(number: total, kind: .count, label: value.unit)
+            }
         })
     }
 
