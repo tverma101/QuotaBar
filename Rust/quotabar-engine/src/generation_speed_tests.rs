@@ -858,6 +858,45 @@ fn claude_counts_responses_that_sit_before_megabytes_of_tool_output() {
 }
 
 #[test]
+fn claude_times_a_reply_to_its_last_block_when_tools_finish_first() {
+    // Tools run while the reply is still being written. Stopping at the first result divided all
+    // 1,250 tokens by 2 s instead of 10 s.
+    let home = TempDir::new().unwrap();
+    let base = NOW - 60_000;
+    let at = |age, kind| json!({"type": kind, "timestamp": timestamp(base + age)});
+    let block = |age, id, tokens| {
+        json!({
+            "type": "assistant", "timestamp": timestamp(base + age), "requestId": id,
+            "message": {"model": "opus", "stop_reason": "tool_use", "usage": {"output_tokens": tokens}}
+        })
+    };
+    let events = [
+        at(0, "api-request"),
+        block(2_000, "tools", 1_250),
+        at(2_200, "user"),
+        block(6_000, "tools", 1_250),
+        at(6_200, "user"),
+        block(10_000, "tools", 1_250),
+        at(15_000, "user"),
+        at(15_100, "api-request"),
+        block(16_100, "next", 100),
+        at(30_000, "user"),
+    ];
+    write_events(&home.path().join(".claude/projects/p/s.jsonl"), &events);
+    let claude = scan_report(&request(&home), &CancelToken::new())
+        .unwrap()
+        .claude;
+    assert_eq!(
+        claude.today,
+        Totals {
+            tokens: 1_350.0,
+            seconds: 11.0,
+            samples: 2
+        }
+    );
+}
+
+#[test]
 fn claude_append_keeps_early_responses_and_finishes_the_one_being_written() {
     use std::io::Write;
 

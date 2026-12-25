@@ -9,7 +9,7 @@ use std::io;
 use std::path::Path;
 
 /// Raise this whenever any source's parsing changes: entries read under other rules are ignored.
-const RULES: &[u8] = b"2";
+const RULES: &[u8] = b"3";
 
 /// Where timing is saved. `None` when the scan was pointed at another home folder, such as a test's
 /// temporary one: its files must not leave entries in the app's cache.
