@@ -174,6 +174,67 @@ final class GenerationSpeedStoreTests: XCTestCase {
         XCTAssertFalse(store.didFail)
     }
 
+    func testCancelledQueuedReadAheadDoesNotMarkTimingCachesUsed() async throws {
+        let store = GenerationSpeedStore()
+        let now = Self.fixedNoon()
+        let queued = try XCTUnwrap(store.prefetch(now: now) {
+            XCTFail("cancelled read-ahead must not begin reading")
+            return self.report(scannedAt: now)
+        })
+        store.releaseStaleChartPoints(now: now)
+        await queued.value
+
+        let released = await store.maintainIdleTimingCaches(
+            panelIsClosed: true, now: now.addingTimeInterval(GenerationSpeedStore.readAheadFreshness)
+        ) {
+            XCTFail("a cancelled queued read cannot establish a timing-cache use")
+            return true
+        }
+        XCTAssertFalse(released)
+        XCTAssertFalse(store.isLoading)
+    }
+
+    func testIdleMaintenanceWaitsForCancelledReadAheadAfterQuickReopen() async throws {
+        let store = GenerationSpeedStore()
+        let now = Self.fixedNoon()
+        let reopened = now.addingTimeInterval(1)
+        let idle = reopened.addingTimeInterval(GenerationSpeedStore.readAheadFreshness)
+        let started = expectation(description: "old read ahead started")
+        var oldReply: CheckedContinuation<GenerationSpeedReport, Never>?
+        // Model a blocking underlying read that does not complete upon Task cancellation.
+        defer { oldReply?.resume(returning: report(scannedAt: now, tokens: 1)) }
+        let old = try XCTUnwrap(store.prefetch(now: now) {
+            await withCheckedContinuation { continuation in
+                oldReply = continuation
+                started.fulfill()
+            }
+        })
+        await fulfillment(of: [started], timeout: TestLimit.hang)
+        store.releaseStaleChartPoints(now: now)
+        XCTAssertFalse(store.isLoading)
+
+        let fresh = try XCTUnwrap(store.prefetch(now: reopened) {
+            self.report(scannedAt: reopened, tokens: 200)
+        })
+        await fresh.value
+        XCTAssertEqual(store.report?.opencode.today.tokens, 200)
+        XCTAssertFalse(store.isLoading)
+
+        let busy = await store.maintainIdleTimingCaches(panelIsClosed: true, now: idle) {
+            XCTFail("the cancelled read-ahead still has a physical scan in progress")
+            return true
+        }
+        XCTAssertFalse(busy)
+
+        let reply = try XCTUnwrap(oldReply)
+        oldReply = nil
+        reply.resume(returning: report(scannedAt: now, tokens: 1))
+        await old.value
+        XCTAssertEqual(store.report?.opencode.today.tokens, 200)
+        let released = await store.maintainIdleTimingCaches(panelIsClosed: true, now: idle) { true }
+        XCTAssertTrue(released)
+    }
+
     func testReadAheadCloseHookDoesNotClearForegroundLoadingOwner() async throws {
         let store = GenerationSpeedStore()
         let now = Self.fixedNoon()
@@ -434,6 +495,105 @@ final class GenerationSpeedStoreTests: XCTestCase {
         }
         await fulfillment(of: [read], timeout: TestLimit.hang)
         XCTAssertEqual(scans, 2)
+    }
+
+    func testClosedPanelMaintenanceRetriesFailedUnloadWithoutAccounting() async {
+        let store = GenerationSpeedStore()
+        let now = Self.fixedNoon()
+        let idle = now.addingTimeInterval(GenerationSpeedStore.readAheadFreshness)
+        var attempts = 0
+        var succeeded = false
+        let unload: @MainActor () async -> Bool = {
+            attempts += 1
+            return succeeded
+        }
+        // The closed-panel maintenance call is independent of any accounting request.
+        await store.maintainIdleTimingCaches(panelIsClosed: true, now: idle, unload: unload)
+        XCTAssertEqual(attempts, 0, "nothing was read")
+
+        // A failed read may still have filled part of the engine's caches.
+        await store.load(force: false, now: now) { throw CocoaError(.fileReadUnknown) }
+        await store.maintainIdleTimingCaches(
+            panelIsClosed: true, now: idle.addingTimeInterval(-1), unload: unload
+        )
+        await store.maintainIdleTimingCaches(panelIsClosed: false, now: idle, unload: unload)
+        XCTAssertEqual(attempts, 0, "not idle, or the panel is open")
+
+        await store.maintainIdleTimingCaches(panelIsClosed: true, now: idle, unload: unload)
+        XCTAssertEqual(attempts, 1)
+        succeeded = true
+        await store.maintainIdleTimingCaches(
+            panelIsClosed: true, now: idle.addingTimeInterval(1), unload: unload
+        )
+        XCTAssertEqual(attempts, 1, "busy or failed attempts do not spin on coalesced wakes")
+        let retried = await store.maintainIdleTimingCaches(
+            panelIsClosed: true, now: idle.addingTimeInterval(30), unload: unload
+        )
+        XCTAssertTrue(retried)
+        XCTAssertEqual(attempts, 2)
+        await store.maintainIdleTimingCaches(
+            panelIsClosed: true, now: idle.addingTimeInterval(60), unload: unload
+        )
+        XCTAssertEqual(attempts, 2, "only acknowledged release consumes the use")
+    }
+
+    func testIdleAcknowledgementCannotConsumeAScanStartedDuringUnload() async {
+        let store = GenerationSpeedStore()
+        let now = Self.fixedNoon()
+        let idle = now.addingTimeInterval(GenerationSpeedStore.readAheadFreshness)
+        await store.load(force: true, now: now) { self.report(scannedAt: now) }
+
+        var attempts = 0
+        let stale = await store.maintainIdleTimingCaches(panelIsClosed: true, now: idle) {
+            attempts += 1
+            // Represents reopening and scanning while the engine acknowledgement suspends.
+            await store.load(force: true, now: idle) { self.report(scannedAt: idle) }
+            return true
+        }
+        XCTAssertFalse(stale, "the acknowledgement belongs to the previous use")
+        let fresh = await store.maintainIdleTimingCaches(
+            panelIsClosed: true, now: idle.addingTimeInterval(GenerationSpeedStore.readAheadFreshness)
+        ) {
+            attempts += 1
+            return true
+        }
+        XCTAssertTrue(fresh)
+        XCTAssertEqual(attempts, 2)
+    }
+
+    func testIdleMaintenanceWaitsForSupersededPhysicalScanToFinish() async {
+        let store = GenerationSpeedStore()
+        let now = Self.fixedNoon()
+        let idle = now.addingTimeInterval(GenerationSpeedStore.readAheadFreshness)
+        var continuation: CheckedContinuation<Void, Never>?
+        let started = expectation(description: "initial scan owns a physical read")
+        let old = Task { @MainActor in
+            await store.load(force: true, now: now) {
+                await withCheckedContinuation {
+                    continuation = $0
+                    started.fulfill()
+                }
+                return self.report(scannedAt: now)
+            }
+        }
+        await fulfillment(of: [started], timeout: TestLimit.hang)
+        guard let continuation else {
+            old.cancel()
+            XCTFail("the original scan did not start")
+            return
+        }
+        await store.load(force: true, now: now) { self.report(scannedAt: now) }
+        XCTAssertFalse(store.isLoading, "the newest visible scan finished")
+        old.cancel()
+        let busy = await store.maintainIdleTimingCaches(panelIsClosed: true, now: idle) {
+            XCTFail("the older physical scan still has live rows")
+            return true
+        }
+        XCTAssertFalse(busy)
+        continuation.resume()
+        await old.value
+        let released = await store.maintainIdleTimingCaches(panelIsClosed: true, now: idle) { true }
+        XCTAssertTrue(released)
     }
 
     func testStoreRescansWhenNewSourceIsEnabledButNotWhenSourceIsRemoved() async {

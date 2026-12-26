@@ -427,3 +427,36 @@ fn a_partly_read_file_that_is_rewritten_is_read_again_from_the_start() {
     let result = scanner.scan(&files, None, &CancelToken::new()).unwrap();
     assert_eq!(values(&result), [(7, 1), (8, 2), (9, 3), (10, 4)]);
 }
+
+#[test]
+fn released_rows_come_back_from_the_store_without_parsing_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("logs");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("a.jsonl"), "n=1\nn=2\n").unwrap();
+    let store: &'static ScanStore = Box::leak(Box::new(ScanStore::at(dir.path().join("s.db"))));
+    let files = discover(&root, Extensions::Jsonl).unwrap();
+    let cancel = CancelToken::new();
+
+    let stored = IncrementalScanner::new(CountingParser, "p", Some(store));
+    let before = values(&stored.scan(&files, None, &cancel).unwrap());
+    {
+        let state = stored.state.lock().unwrap();
+        assert!(!stored.release_memory(), "busy release must be reported for retry");
+        assert!(!state.files.is_empty());
+    }
+    assert!(stored.release_memory());
+    assert!(stored.state.lock().unwrap().files.is_empty());
+    assert_eq!(values(&stored.scan(&files, None, &cancel).unwrap()), before);
+    assert_eq!(
+        (stored.last_stats().reused, stored.last_stats().bytes_read),
+        (1, 0)
+    );
+
+    // Rows without a store exist only in memory, so releasing them would force a full read.
+    let unstored = IncrementalScanner::new(CountingParser, "p", None);
+    unstored.scan(&files, None, &cancel).unwrap();
+    assert!(unstored.release_memory());
+    unstored.scan(&files, None, &cancel).unwrap();
+    assert_eq!(unstored.last_stats().reused, 1);
+}

@@ -8,6 +8,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 fn main() {
+    println!("cargo:rerun-if-env-changed=QUOTABAR_ONEFILE");
     let out_dir = env::var_os("OUT_DIR").expect("OUT_DIR");
     let out_dir = Path::new(&out_dir);
     let dll_dst = out_dir.join("webview2loader.dll");
@@ -92,6 +93,29 @@ fn write_payload(
     );
 
     let resources = root.join("src-tauri/resources");
+    let validator = root.join("scripts/check-public-plugin-bundle.cjs");
+    let bundle = resources.join("bundled_plugins");
+    // Direct Cargo onefile builds must enforce the same policy as the packaging script.
+    // Track the directory itself so additions cannot reuse an earlier cached payload.
+    println!("cargo:rerun-if-changed={}", bundle.display());
+    println!("cargo:rerun-if-changed={}", validator.display());
+    // The expected source can change while the staged bundle stays unchanged.
+    for id in ["antigravity", "antigravity-cli"] {
+        println!(
+            "cargo:rerun-if-changed={}",
+            root.join("plugins").join(id).display()
+        );
+    }
+    let status = std::process::Command::new("node")
+        .arg(&validator)
+        .arg(&bundle)
+        .status()?;
+    if !status.success() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "public plugin bundle check failed",
+        ));
+    }
     add_dir(&resources, Path::new("resources"), &mut files)?;
 
     // Tauri resolves configured resources from the resource root, so this must be `icons/...`

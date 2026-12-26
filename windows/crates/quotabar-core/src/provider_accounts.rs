@@ -28,7 +28,7 @@ static HISTORY_IDENTITIES: LazyLock<Mutex<HistoryIdentities>> = LazyLock::new(Mu
 static HISTORY_IDENTITY_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 /// Read this process's latest verified Claude and Codex identities for an application data directory.
-/// Keys are Windows provider instance IDs; values use the macOS VM Box receipt identity format.
+/// Keys are Windows provider instance IDs; values are canonical provider account identities.
 /// Missing, failed, in-flight, or replaced logins have no entry. No names or credentials are exported.
 pub fn verified_history_identities(app_data_dir: &Path) -> io::Result<BTreeMap<String, String>> {
     let identities = HISTORY_IDENTITIES

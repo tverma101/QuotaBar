@@ -176,9 +176,9 @@ final class AppContainer {
             hiddenMenuBarProviderIDs: { [layout] in layout.effectiveHiddenMenuBarProviderIDs },
             notificationSettings: { notificationSettings },
             providerIdentityKeys: providerIdentityKeys,
-            savedAccountRecords: ProviderAccountsStore().records,
-            vmBoxHistoryDirectory: VMBoxUsageHistory.defaultDirectory
+            savedAccountRecords: ProviderAccountsStore().records
         )
+        dataStore.startPeriodicRenderRefresh()
         let iCloudSync = ICloudUsageSyncStore(dataStore: dataStore)
         layout.onShowsDisabledProviderUsageChange = { [weak dataStore] in
             dataStore?.usageVisibilityDidChange()
@@ -681,6 +681,16 @@ final class AppContainer {
                 dataStore.cancelProviderRefreshes(scopes: [.localAccounting, .panelAccounting])
             }
             while !Task.isCancelled {
+                // This is independent of the history-accounting pass: even on-demand history
+                // users retain Token Speed reports and engine rows. Run on regular quota wakes
+                // (one/two minutes), including no-accounting wakes, while the panel is closed.
+                if await GenerationSpeedStore.shared.maintainIdleTimingCaches(
+                    panelIsClosed: !transparency.popoverShown,
+                    unload: { await RustEngine.unloadTimingCaches() }
+                ) {
+                    ProcessMemoryBudget.releaseAllocatorFreePages()
+                }
+                if Task.isCancelled { break }
                 if triggerGate.takeReadyRequest(at: Date()) {
                     pendingFullScopePass = true
                     explicitHistoryRequested = true
@@ -1029,9 +1039,6 @@ final class AppContainer {
                             if shouldUnloadCaches {
                                 await dataStore.unloadProviderCachesForMemoryPressure(keepingTiming: true)
                                 await ModelPricingStore.shared.clearCaches()
-                            }
-                            if !transparency.popoverShown {
-                                GenerationSpeedStore.shared.releaseStaleChartPoints()
                             }
                             ProcessMemoryBudget.releaseAllocatorFreePages()
                             accountingTask = nil

@@ -35,10 +35,97 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, TryLockError};
+use std::time::{Duration, Instant};
 
-pub(crate) fn clear_cache() {
+const TIMING_IDLE_AGE: Duration = Duration::from_secs(10 * 60);
+
+struct TimingActivity {
+    active: usize,
+    last_started: Option<Instant>,
+}
+
+impl TimingActivity {
+    fn is_idle(&self, now: Instant) -> bool {
+        self.active == 0
+            && self
+                .last_started
+                .is_none_or(|started| now.saturating_duration_since(started) >= TIMING_IDLE_AGE)
+    }
+}
+
+static TIMING_ACTIVITY: Mutex<TimingActivity> = Mutex::new(TimingActivity {
+    active: 0,
+    last_started: None,
+});
+
+/// Counts physical scanner lifetimes, not Swift's latest visible loading generation. The same gate
+/// also fences a new scan's start against cache eviction, including a scan queued across the ABI.
+struct ActiveTimingScan<'a>(&'a Mutex<TimingActivity>);
+
+impl<'a> ActiveTimingScan<'a> {
+    fn start(activity: &'a Mutex<TimingActivity>, now: Instant) -> Self {
+        let mut state = activity.lock().unwrap_or_else(|error| error.into_inner());
+        state.active += 1;
+        state.last_started = Some(state.last_started.map_or(now, |previous| previous.max(now)));
+        Self(activity)
+    }
+}
+
+impl Drop for ActiveTimingScan<'_> {
+    fn drop(&mut self) {
+        let mut state = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        state.active -= 1;
+    }
+}
+
+fn drop_cache_rows() -> bool {
     transcripts::clear_cache();
+    let released = muse::clear_cache();
     crate::providers::antigravity::timing::clear_cache();
+    released
+}
+
+/// The existing explicit memory-pressure path can request immediate, best-effort release.
+pub(crate) fn clear_cache() {
+    drop_cache_rows();
+}
+
+/// Returns false if the engine is busy, was used recently, or a scanner could not release its rows.
+/// Rechecking age here protects a fresh scan that raced the asynchronously queued Swift request.
+pub(crate) fn clear_idle_cache() -> bool {
+    let state = match TIMING_ACTIVITY.try_lock() {
+        Ok(state) => state,
+        Err(TryLockError::Poisoned(error)) => error.into_inner(),
+        Err(TryLockError::WouldBlock) => return false,
+    };
+    state.is_idle(Instant::now()) && drop_cache_rows()
+}
+
+#[cfg(test)]
+mod idle_activity_tests {
+    use super::*;
+
+    #[test]
+    fn active_or_recent_scans_prevent_idle_release() {
+        let activity = Mutex::new(TimingActivity {
+            active: 0,
+            last_started: None,
+        });
+        let now = Instant::now();
+        let later = now + TIMING_IDLE_AGE;
+        assert!(activity.lock().unwrap().is_idle(now));
+        let first = ActiveTimingScan::start(&activity, now);
+        let second = ActiveTimingScan::start(&activity, later);
+        assert!(!activity.lock().unwrap().is_idle(later + TIMING_IDLE_AGE));
+        drop(second);
+        // A superseded scan can still be reading after the newer one has finished.
+        assert!(!activity.lock().unwrap().is_idle(later + TIMING_IDLE_AGE));
+        drop(first);
+        // A queued eviction cannot drop rows belonging to a freshly completed scan.
+        assert!(!activity.lock().unwrap().is_idle(later));
+        assert!(activity.lock().unwrap().is_idle(later + TIMING_IDLE_AGE));
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -55,6 +142,11 @@ pub struct ScanRequest {
     /// Without it they serialize as empty arrays, so the reply keeps one shape.
     #[serde(default)]
     pub include_points: bool,
+    /// Send points as one packed string per source (see [`Reading::pack_points`]) instead of nested
+    /// arrays. Building, sending and decoding a JSON value for every number took hundreds of
+    /// megabytes for a month of replies.
+    #[serde(default)]
+    pub packed_points: bool,
     /// Optional allowlist of standard source keys to scan (e.g. `["claude", "codex"]`).
     /// When omitted (`None`), every source is scanned.
     #[serde(default)]
@@ -177,6 +269,9 @@ struct Reading {
     /// output_tokens, model index, writing_ms]`, so the panel can draw trends and rate spreads
     /// without a second scan. Writing time is the whole duration unless `writing` names the model.
     points: Vec<[i64; 5]>,
+    /// `points` as base64, when the caller asked for the packed form. `points` is then empty.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    packed_points: Option<String>,
     /// The prompt behind each of `points`.
     #[serde(skip)]
     prompts: Vec<Option<Prompt>>,
@@ -282,6 +377,7 @@ pub fn scan_report(
     request: &ScanRequest,
     cancel: &CancelToken,
 ) -> Result<GenerationSpeedReport, Cancelled> {
+    let _active = ActiveTimingScan::start(&TIMING_ACTIVITY, Instant::now());
     let window = request.window;
     let home = request
         .home
@@ -451,7 +547,9 @@ pub fn scan_report(
         custom_unavailable,
     };
     if !request.include_points {
-        report.drop_points();
+        report.for_each_reading(Reading::drop_points);
+    } else if request.packed_points {
+        report.for_each_reading(Reading::pack_points);
     }
     Ok(report)
 }
@@ -469,10 +567,29 @@ impl Reading {
         self.prompts = Vec::new();
         self.point_models = Vec::new();
     }
+
+    /// Moves `points` into 28 little-endian bytes each, in array order: finish (i64),
+    /// duration (u32), output tokens (i64), model index (u32), writing time (u32).
+    /// Durations are at most five minutes. Keep the entire signed token count so the
+    /// custom-period point fold agrees with the fixed-period totals.
+    fn pack_points(&mut self) {
+        use base64::Engine as _;
+        let mut bytes = Vec::with_capacity(self.points.len() * 28);
+        let narrow = |value: i64| u32::try_from(value.max(0)).unwrap_or(u32::MAX);
+        for point in std::mem::take(&mut self.points) {
+            bytes.extend_from_slice(&point[0].to_le_bytes());
+            bytes.extend_from_slice(&narrow(point[1]).to_le_bytes());
+            bytes.extend_from_slice(&point[2].to_le_bytes());
+            bytes.extend_from_slice(&narrow(point[3]).to_le_bytes());
+            bytes.extend_from_slice(&narrow(point[4]).to_le_bytes());
+        }
+        self.prompts = Vec::new();
+        self.packed_points = Some(base64::engine::general_purpose::STANDARD.encode(bytes));
+    }
 }
 
 impl GenerationSpeedReport {
-    fn drop_points(&mut self) {
+    fn for_each_reading(&mut self, change: fn(&mut Reading)) {
         for reading in [
             &mut self.claude,
             &mut self.codex,
@@ -484,10 +601,10 @@ impl GenerationSpeedReport {
             &mut self.zcode,
             &mut self.capy,
         ] {
-            reading.drop_points();
+            change(reading);
         }
         for provider in &mut self.custom_providers {
-            provider.drop_points();
+            provider.for_each_reading(change);
         }
     }
 }
