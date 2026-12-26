@@ -143,9 +143,15 @@ The API binds to **127.0.0.1 only** (not reachable from other machines). No bear
 curl -sS http://127.0.0.1:6736/v1/usage
 ```
 
-**Malicious websites** cannot read your usage data: responses omit CORS headers, and requests with browser `Sec-Fetch-Site: cross-site` or a foreign `Origin` header are rejected with **403**. Browsers cannot spoof those headers from JavaScript; `curl`, PowerShell, Python, etc. do not send them.
+Cross-origin browser access is blocked: responses omit CORS headers, and requests with a
+foreign `Origin`, `Sec-Fetch-Site: cross-site`, or a non-loopback HTTP `Host` are rejected
+with **403** before data is returned. The literal Host check also defends against DNS
+rebinding. Missing or duplicate security-relevant headers are rejected where applicable;
+the server reads the complete bounded request head before checking it.
 
-`OPTIONS` preflight from a random website therefore fails before any data is returned.
+`OPTIONS` requests from a foreign origin fail too. Local native clients can still read
+usage, account labels and history without authentication. Treat the response as private;
+this API does not isolate other local processes.
 
 ## Error Responses
 

@@ -143,18 +143,9 @@ final class AntigravityCredentialCacheIntegrityTests: XCTestCase {
             files: files,
             keychain: FakeKeychain(keychainToken(access: "expired", refresh: "old-refresh"))
         ).cacheToken("old-access", expiresIn: 7_200, matching: oldSource))
-        let http = RoutingHTTPClient { request in
-            if request.url.host == "oauth2.googleapis.com" {
-                return HTTPResponse(
-                    statusCode: 200,
-                    headers: [:],
-                    body: Data(#"{"access_token":"new-access","expires_in":3600}"#.utf8)
-                )
-            }
-            if request.url.path.contains("retrieveUserQuotaSummary") {
-                return HTTPResponse(statusCode: 200, headers: [:], body: Data(#"{"groups":[]}"#.utf8))
-            }
-            return HTTPResponse(statusCode: 503, headers: [:], body: Data())
+        let http = RoutingHTTPClient { _ in
+            XCTFail("account switch with expired token must not send any credential")
+            return HTTPResponse(statusCode: 500, headers: [:], body: Data())
         }
         let provider = makeProvider(
             keychain: FakeKeychain(keychainToken(access: "expired-access", refresh: "new-refresh")),
@@ -164,10 +155,8 @@ final class AntigravityCredentialCacheIntegrityTests: XCTestCase {
 
         let snapshot = await provider.refresh()
 
-        XCTAssertNil(snapshot.errorCategory)
-        let authorizations = http.requests.compactMap { $0.headers["Authorization"] }
-        XCTAssertTrue(authorizations.contains("Bearer new-access"))
-        XCTAssertFalse(authorizations.contains("Bearer old-access"))
+        XCTAssertEqual(snapshot.errorCategory, .authInvalid)
+        XCTAssertTrue(http.requests.isEmpty)
     }
 
     func testMatchingCacheAvoidsAnotherOAuthRefresh() async throws {

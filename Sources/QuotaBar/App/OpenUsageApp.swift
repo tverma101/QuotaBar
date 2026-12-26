@@ -360,5 +360,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     public func applicationWillTerminate(_ notification: Notification) {
         container?.codexAccountRegistration.cancelLogin()
         container?.telemetry.flush()
+        AppLog.flush()
     }
 }

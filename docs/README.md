@@ -50,6 +50,7 @@ pull-request workflow.
 - [Logging](development/logging.md) — the file log, log levels, subsystem tags, and what is never logged
 - [Rust core](development/rust-core.md) — the macOS provider engine, C ABI, and platform services
 - [Memory and SSD audit](development/memory-ssd-audit.md) — measured RAM/disk use on macOS, cache bounds, and remaining opportunities
+- [Performance audit](development/performance-audit.md) — T3 Code lessons applied to local-history probes and the log sink
 - [Linux support](development/linux.md) — what runs on Linux, how to build and test it
 - [Verify the Rust port](development/rust-port-verification.md) — one script that checks formatting, tests both feature sets, and links the app
 - [Cross-platform consolidation](development/cross-platform-consolidation.md) — proposed macOS/Windows compatibility architecture

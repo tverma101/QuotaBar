@@ -61,6 +61,18 @@ bodies are never logged in full; on an HTTP error the app may record a redacted,
 preview at Debug to aid diagnosis — run through the same redaction first. The redaction rules match the
 original app's, and a test suite guards them.
 
+## Write path
+
+The shared file sink queues open, appends, and rotation on a serial background queue, so a slow disk
+never blocks the UI or a refresh. Lines keep their order. Lines queued in one burst are written
+together in one write when they fit under the size cap; a burst that crosses the cap falls back to
+one-line-at-a-time rotation, so rotation points do not change. The app flushes the queue when it
+quits, and the CLI flushes before it exits. Lines still in memory are lost if the process crashes
+or is killed. If a disk stalls long enough to fill the pending buffer (1 MiB or 4,096 lines), new
+file-only lines are omitted rather than growing memory indefinitely. A warning records the number
+omitted in the file and unified log; individual messages still go to the unified log. Flush waits
+for previously accepted lines, even if producers keep logging.
+
 ## File size cap
 
 The log is capped at ~10 MB. When it fills up, the current file is rotated to `QuotaBar.1.log` and a

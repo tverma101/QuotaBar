@@ -176,9 +176,9 @@ final class AppContainer {
             hiddenMenuBarProviderIDs: { [layout] in layout.effectiveHiddenMenuBarProviderIDs },
             notificationSettings: { notificationSettings },
             providerIdentityKeys: providerIdentityKeys,
-            savedAccountRecords: ProviderAccountsStore().records,
-            vmBoxHistoryDirectory: VMBoxUsageHistory.defaultDirectory
+            savedAccountRecords: ProviderAccountsStore().records
         )
+        dataStore.startPeriodicRenderRefresh()
         let iCloudSync = ICloudUsageSyncStore(dataStore: dataStore)
         layout.onShowsDisabledProviderUsageChange = { [weak dataStore] in
             dataStore?.usageVisibilityDidChange()
@@ -575,7 +575,8 @@ final class AppContainer {
                     (NSWorkspace.shared.notificationCenter, NSWorkspace.didWakeNotification)
                 ]
             )
-            let scanQueue = HistoryScanQueue()
+            // Queue mode/claim/finish file work runs off the main actor.
+            let scanQueue = HistoryScanQueueWorker()
             let museWatcher = LocalHistoryWatcher(isVisible: {
                 transparency.popoverShown || dataStore.closedPanelHistoryIsVisible(family: "muse")
             })
@@ -588,11 +589,11 @@ final class AppContainer {
             )
             let queueObserver = HistoryScanQueue.observeChanges()
             defer { DistributedNotificationCenter.default().removeObserver(queueObserver) }
-            do { try scanQueue.recoverInterrupted() }
+            do { try await scanQueue.recoverInterrupted() }
             catch { AppLog.error(.refresh, "Could not recover the history scan queue: \(error.localizedDescription)") }
-            func currentScanMode() -> HistoryScanQueue.Mode {
+            func currentScanMode() async -> HistoryScanQueue.Mode {
                 do {
-                    let mode = try scanQueue.mode()
+                    let mode = try await scanQueue.mode()
                     DiagnosticGate.clearFailure("automatic-history.mode")
                     return mode
                 } catch {
@@ -602,7 +603,8 @@ final class AppContainer {
                     return .onDemand
                 }
             }
-            var automaticHistoryEnabled = currentScanMode() == .automatic
+            var automaticHistoryEnabled = await currentScanMode() == .automatic
+            if Task.isCancelled { return }
             dataStore.schedulesHistorySeparately = true
             dataStore.onDeferredRefreshReady = { [weak wakeSignal] request in
                 wakeSignal?.signalDeferredRefreshReady(request)
@@ -643,8 +645,10 @@ final class AppContainer {
                 now: Date(),
                 uptime: ProcessInfo.processInfo.systemUptime
             )
-            var devinHistoryRefresh = DevinHistoryRefreshSchedule()
-            var localHistoryChanges = LocalHistoryChangeSchedule()
+            // Devin's session database and log checks also run off the main actor.
+            let devinHistoryProbe = DevinHistoryRefreshProbe()
+            // Stat-only history probes walk local trees; keep that file-system work off the main actor.
+            let localHistoryProbe = LocalHistoryChangeProbe()
             @MainActor func ledgerUsageIsVisible() -> Bool {
                 automaticHistoryEnabled && dataStore.hasEnabledProviderFamily("codex")
                     && (transparency.popoverShown || dataStore.closedPanelLedgerWakeAffectsVisibleMetrics())
@@ -677,6 +681,16 @@ final class AppContainer {
                 dataStore.cancelProviderRefreshes(scopes: [.localAccounting, .panelAccounting])
             }
             while !Task.isCancelled {
+                // This is independent of the history-accounting pass: even on-demand history
+                // users retain Token Speed reports and engine rows. Run on regular quota wakes
+                // (one/two minutes), including no-accounting wakes, while the panel is closed.
+                if await GenerationSpeedStore.shared.maintainIdleTimingCaches(
+                    panelIsClosed: !transparency.popoverShown,
+                    unload: { await RustEngine.unloadTimingCaches() }
+                ) {
+                    ProcessMemoryBudget.releaseAllocatorFreePages()
+                }
+                if Task.isCancelled { break }
                 if triggerGate.takeReadyRequest(at: Date()) {
                     pendingFullScopePass = true
                     explicitHistoryRequested = true
@@ -687,7 +701,8 @@ final class AppContainer {
                 let syncEnabled = isICloudSyncEnabled()
                 let nowUptime = ProcessInfo.processInfo.systemUptime
                 let nowContinuousTime = SleepAwareMonotonicClock.now()
-                let scanMode = currentScanMode()
+                let scanMode = await currentScanMode()
+                if Task.isCancelled { break }
                 let nextModeIsAutomatic = scanMode == .automatic
                 if nextModeIsAutomatic != automaticHistoryEnabled {
                     automaticHistoryEnabled = nextModeIsAutomatic
@@ -705,7 +720,7 @@ final class AppContainer {
                 }
                 if let completion = queuedScanCompletion, nowUptime >= retryQueueWriteAfter {
                     do {
-                        try scanQueue.finish(completion.claim, successfulIDs: completion.providerIDs, now: completion.date)
+                        try await scanQueue.finish(completion.claim, successfulIDs: completion.providerIDs, now: completion.date)
                         queuedScanCompletion = nil
                         DiagnosticGate.clearFailure("history-scan-queue.finish")
                     } catch {
@@ -715,13 +730,21 @@ final class AppContainer {
                         }
                     }
                 }
+                if Task.isCancelled { break }
                 if accountingTask == nil, queuedScanCompletion == nil {
                     do {
                         let enabledHistoryIDs = dataStore.enabledHistoryScanProviderIDs
-                        try scanQueue.enqueueRouterArchiveBackfill(enabledHistoryIDs: enabledHistoryIDs, mode: scanMode)
-                        let claim = try scanQueue.claim(
+                        try await scanQueue.enqueueRouterArchiveBackfill(enabledHistoryIDs: enabledHistoryIDs, mode: scanMode)
+                        if Task.isCancelled { break }
+                        let claim = try await scanQueue.claim(
                             availableIDs: enabledHistoryIDs, now: Date(), mode: scanMode
                         )
+                        if Task.isCancelled {
+                            // Cancellation can arrive after the worker returns the persisted attempt,
+                            // but before this scheduler starts its scan.
+                            if let claim { try await scanQueue.releaseUnstartedClaim(claim) }
+                            break
+                        }
                         DiagnosticGate.clearFailure("history-scan-queue.claim")
                         if let claim {
                             accountingTaskIsAutomatic = false
@@ -753,6 +776,7 @@ final class AppContainer {
                         }
                     }
                 }
+                if Task.isCancelled { break }
                 let quotaRefreshDue = Self.quotaRefreshIsDue(
                     lastQuotaRefreshContinuousTime: lastQuotaRefreshContinuousTime,
                     nowContinuousTime: nowContinuousTime,
@@ -765,27 +789,38 @@ final class AppContainer {
                 }
                 if quotaRefreshDue, automaticHistoryEnabled, accountingTask == nil, !pendingHistoryAccountingPass,
                    dataStore.hasEnabledProviderFamily("devin"),
-                   devinHistoryRefresh.requestIfChanged(
+                   await devinHistoryProbe.requestIfChanged(
                        historyRefreshedAt: dataStore.localHistoryRefreshAt(for: "devin"),
                        now: Date(), uptime: nowUptime
-                   ) {
+                   ), !Task.isCancelled {
                     var group = pendingNarrowResumes[.panelAccounting]
                         ?? (providerIDs: [], bypassSnapshotCache: false, bypassFailureBackoff: false, skipModelCatalogRefresh: true)
                     group.providerIDs.insert("devin")
                     group.bypassSnapshotCache = true
                     pendingNarrowResumes[.panelAccounting] = group
                 }
+                if Task.isCancelled { break }
                 if quotaRefreshDue, automaticHistoryEnabled, accountingTask == nil, !pendingHistoryAccountingPass {
                     let onBatteryOrLowPower = ProcessInfo.processInfo.isLowPowerModeEnabled || PowerSourceInfo.isOnBattery
-                    let changedIDs = localHistoryChanges.requestChangedProviderIDs(
-                        enabledProviderIDs: dataStore.enabledHistoryScanProviderIDs,
-                        historyRefreshedAt: { dataStore.localHistoryRefreshAt(for: $0) },
-                        isVisible: transparency.popoverShown,
-                        onBatteryOrLowPower: onBatteryOrLowPower,
-                        now: Date(),
-                        uptime: nowUptime
+                    let enabledHistoryIDs = dataStore.enabledHistoryScanProviderIDs
+                    var historyRefreshedAt: [String: Date] = [:]
+                    historyRefreshedAt.reserveCapacity(enabledHistoryIDs.count)
+                    for id in enabledHistoryIDs {
+                        if let refreshedAt = dataStore.localHistoryRefreshAt(for: id) {
+                            historyRefreshedAt[id] = refreshedAt
+                        }
+                    }
+                    let changedIDs = await localHistoryProbe.requestChangedProviderIDs(
+                        .init(
+                            enabledProviderIDs: enabledHistoryIDs,
+                            historyRefreshedAt: historyRefreshedAt,
+                            isVisible: transparency.popoverShown,
+                            onBatteryOrLowPower: onBatteryOrLowPower,
+                            now: Date(),
+                            uptime: nowUptime
+                        )
                     )
-                    if !changedIDs.isEmpty {
+                    if !Task.isCancelled, !changedIDs.isEmpty {
                         var group = pendingNarrowResumes[.panelAccounting]
                             ?? (providerIDs: [], bypassSnapshotCache: false, bypassFailureBackoff: false, skipModelCatalogRefresh: true)
                         group.providerIDs.formUnion(changedIDs)
@@ -797,6 +832,7 @@ final class AppContainer {
                         pendingNarrowResumes[.panelAccounting] = group
                     }
                 }
+                if Task.isCancelled { break }
                 let ledgerDue = automaticHistoryEnabled && accountingTask == nil
                     && automaticAccounting.ledgerWait(at: nowUptime, iCloudSyncEnabled: syncEnabled) == 0
                 let pendingLocalAccountingPass = ledgerDue && ledgerUsageIsVisible()
@@ -899,10 +935,11 @@ final class AppContainer {
                             }
                         }
                         if dataStore.hasEnabledProviderFamily("cursor") {
-                            localHistoryChanges.observeCursorSnapshot(dataStore.snapshots["cursor"])
+                            await localHistoryProbe.observeCursorSnapshot(dataStore.snapshots["cursor"])
                         }
                     }
 
+                    if Task.isCancelled { break }
                     let hasNarrowAccountingResume = pendingNarrowResumes[.localAccounting] != nil
                         || pendingNarrowResumes[.panelAccounting] != nil
                     if accountingTask == nil,
@@ -1002,9 +1039,6 @@ final class AppContainer {
                             if shouldUnloadCaches {
                                 await dataStore.unloadProviderCachesForMemoryPressure(keepingTiming: true)
                                 await ModelPricingStore.shared.clearCaches()
-                            }
-                            if !transparency.popoverShown {
-                                GenerationSpeedStore.shared.releaseStaleChartPoints()
                             }
                             ProcessMemoryBudget.releaseAllocatorFreePages()
                             accountingTask = nil
@@ -1138,9 +1172,11 @@ final class AppContainer {
     /// warm (only memory pressure releases them), so closing the panel never forces the next ledger
     /// wake to re-decode unchanged history.
     func purgeClosedPanelCaches() {
+        // Cancel the read-ahead in hidePanel's synchronous close turn; SwiftUI may unmount
+        // DashboardView without delivering its `.onChange(false)`.
+        GenerationSpeedStore.shared.releaseStaleChartPoints()
         Task { @MainActor in
             URLCache.shared.removeAllCachedResponses()
-            GenerationSpeedStore.shared.releaseStaleChartPoints()
             ProcessMemoryBudget.releaseAllocatorFreePages()
         }
     }

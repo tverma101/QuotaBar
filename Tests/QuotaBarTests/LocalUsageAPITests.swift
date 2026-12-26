@@ -313,6 +313,40 @@ final class LocalUsageServerLifecycleTests: XCTestCase {
     }
 
     @MainActor
+    func testServerDeniesForeignOriginWithoutCORSAndServesNativeClient() async throws {
+        let testPort: UInt16 = 19858
+        var routed = 0
+        let server = LocalUsageServer(port: testPort, state: {
+            routed += 1
+            return LocalUsageAPI.State(enabledOrderedIDs: [], knownIDs: [], snapshots: [:])
+        })
+        server.start()
+        defer { server.stop() }
+        let listening = try await waitUntil { Self.accepts(port: testPort) }
+        XCTAssertTrue(listening)
+
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(testPort)/v1/usage"))
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.finishTasksAndInvalidate() }
+        var foreignRequest = URLRequest(url: url, timeoutInterval: 5)
+        foreignRequest.setValue("https://example.invalid", forHTTPHeaderField: "Origin")
+        let (rejected, foreignResponse) = try await session.data(for: foreignRequest)
+        let foreignHTTP = try XCTUnwrap(foreignResponse as? HTTPURLResponse)
+        XCTAssertEqual(foreignHTTP.statusCode, 403)
+        XCTAssertNil(foreignHTTP.value(forHTTPHeaderField: "Access-Control-Allow-Origin"))
+        XCTAssertEqual(routed, 0)
+        XCTAssertEqual((try JSONSerialization.jsonObject(with: rejected) as? [String: String])?["error"],
+                       "browser_request_not_allowed")
+
+        let (data, response) = try await session.data(for: URLRequest(url: url, timeoutInterval: 5))
+        let http = try XCTUnwrap(response as? HTTPURLResponse)
+        XCTAssertEqual(http.statusCode, 200)
+        XCTAssertNil(http.value(forHTTPHeaderField: "Access-Control-Allow-Origin"))
+        XCTAssertEqual(routed, 1)
+        XCTAssertEqual(String(data: data, encoding: .utf8), "[]")
+    }
+
+    @MainActor
     private func waitUntil(_ condition: () -> Bool) async throws -> Bool {
         let deadline = ContinuousClock.now + .seconds(TestLimit.hang)
         while ContinuousClock.now < deadline {

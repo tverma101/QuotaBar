@@ -47,9 +47,6 @@ fi
 if [ "${QUOTABAR_LOCAL_FREEBUFF:-0}" = "1" ]; then
     swift_flags+=(-Xswiftc -DQUOTABAR_LOCAL_FREEBUFF -Xswiftc -DQUOTABAR_LOCAL_OPENCODE)
 fi
-if [ "${QUOTABAR_LOCAL_FREEBUFF:-0}" = "1" ] || [ "${QUOTABAR_GOOGLE_PRIVATE_ACCESS:-0}" = "1" ]; then
-    swift_flags+=(-Xswiftc -DQUOTABAR_GOOGLE_PRIVATE_ACCESS)
-fi
 if [[ "$split_tests" == 1 ]]; then
     swift build --build-tests -j "$jobs" --disable-index-store ${swift_flags[@]+"${swift_flags[@]}"}
     # Most tests wait more than they compute, so two halves share the machine well. The second half is

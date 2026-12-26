@@ -29,6 +29,8 @@ if ! command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
   exit 1
 fi
 
+node "$ROOT/scripts/check-public-plugin-bundle.cjs" "$ROOT/src-tauri/resources/bundled_plugins"
+
 echo "==> Building quotabar-cli (release) for ${TARGET}"
 cargo build --release -p quotabar-cli --target "${TARGET}"
 
@@ -43,6 +45,8 @@ trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "${STAGE}/root/resources"
 cp -f "$EXE" "${STAGE}/root/quotabar-cli.exe"
 cp -a "${ROOT}/src-tauri/resources/bundled_plugins" "${STAGE}/root/resources/"
+
+node "$ROOT/scripts/check-public-plugin-bundle.cjs" "$STAGE/root/resources/bundled_plugins"
 
 OUT="${ROOT}/quotabar-cli_${VERSION}_windows_amd64.zip"
 rm -f "$OUT"

@@ -25,17 +25,8 @@ enum CloudCodeBatchOutcome: Sendable {
     case unavailable
 }
 
-/// Result of a Google OAuth token refresh, split so a dead refresh token reads as expired auth while a
-/// 5xx/network failure reads as a transient outage.
-enum TokenRefreshOutcome: Sendable {
-    case refreshed(accessToken: String, expiresIn: Double)
-    case clientConfigurationInvalid
-    case authFailed
-    case unavailable
-}
-
 /// All network I/O for Antigravity: the local language-server RPC (loopback HTTPS, self-signed), the
-/// Google Cloud Code endpoints, and the Google OAuth token refresh.
+/// Google Cloud Code endpoints.
 struct AntigravityUsageClient: Sendable {
     static let lsService = "exa.language_server_pb.LanguageServerService"
     static let cloudCodeURLs = [
@@ -46,14 +37,6 @@ struct AntigravityUsageClient: Sendable {
     static let loadCodeAssistPath = "/v1internal:loadCodeAssist"
     static let retrieveQuotaPath = "/v1internal:retrieveUserQuota"
     static let quotaSummaryPath = "/v1internal:retrieveUserQuotaSummary"
-    static let googleOAuthURL = "https://oauth2.googleapis.com/token"
-    // Google OAuth "installed application" client credentials, extracted verbatim from the Antigravity
-    // app bundle — the same pair the shipped app and the legacy Tauri plugin use. For installed-app OAuth
-    // clients Google does not treat the "secret" as confidential (it ships in every copy of the client),
-    // so committing it here is an intentional, accepted trade-off, not a leaked private key. It's required
-    // for the refresh-token grant — without it we can't refresh the keychain token when the app is closed.
-    static let googleClientID = "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com"
-    static let googleClientSecret = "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"
     static let lsMetadata = ["ideName": "antigravity", "extensionName": "antigravity", "ideVersion": "unknown", "locale": "en"]
 
     /// Loopback session that trusts the LS's self-signed cert; remote calls use full validation.
@@ -174,85 +157,5 @@ struct AntigravityUsageClient: Sendable {
             return .ok(bodies, allHostsAnswered: !sawNotFound && !sawOtherFailure)
         }
         return sawNotFound && !sawOtherFailure ? .notFound : .unavailable
-    }
-
-    /// Exchange a Google refresh token for a fresh access token. Distinguishes a rejected OAuth client
-    /// (`invalid_client`) from a dead refresh token (`invalid_grant`) and transient failures so the
-    /// caller does not report expired sign-in when QuotaBar's client configuration was rejected.
-    func refreshGoogleToken(
-        _ refreshToken: String,
-        clientID: String = AntigravityUsageClient.googleClientID,
-        clientSecret: String = AntigravityUsageClient.googleClientSecret
-    ) async throws -> TokenRefreshOutcome {
-        try Task.checkCancellation()
-        guard let url = URL(string: Self.googleOAuthURL) else { return .unavailable }
-        let form = [
-            "client_id=\(clientID.urlFormEncoded)",
-            "client_secret=\(clientSecret.urlFormEncoded)",
-            "refresh_token=\(refreshToken.urlFormEncoded)",
-            "grant_type=refresh_token"
-        ].joined(separator: "&")
-        let request = HTTPRequest(
-            method: "POST",
-            url: url,
-            headers: ["Content-Type": "application/x-www-form-urlencoded"],
-            body: Data(form.utf8),
-            timeout: 15
-        )
-        let response: HTTPResponse
-        do {
-            response = try await http.send(request)
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            try ProviderCancellation.rethrowIfCancellation(error)
-            try Task.checkCancellation()
-            return .unavailable
-        }
-        try Task.checkCancellation()
-        switch response.statusCode {
-        case 200..<300:
-            guard let decoded = try? JSONDecoder().decode(GoogleTokenResponse.self, from: response.body),
-                  let access = decoded.accessToken?.nilIfEmpty
-            else {
-                return .unavailable // 2xx but undecodable / empty — treat as transient
-            }
-            return .refreshed(accessToken: access, expiresIn: decoded.expiresIn ?? 3600)
-        case 408, 429:
-            return .unavailable // request timeout / rate limited — transient, not a revoked token
-        case 400..<500:
-            switch Self.oauthError(response.body) {
-            case "invalid_client", "deleted_client", "invalid_request", "unauthorized_client", "unsupported_grant_type", "invalid_scope":
-                return .clientConfigurationInvalid
-            case "invalid_grant":
-                return .authFailed
-            default:
-                // A non-transient OAuth 4xx means this authorization was rejected, even when Google
-                // returned an unknown code or a non-JSON body. Keep 408/429 and 5xx in the branches
-                // above/below as transient failures.
-                return .authFailed
-            }
-        default:
-            return .unavailable // 5xx and anything else — transient
-        }
-    }
-
-    private static func oauthError(_ body: Data) -> String? {
-        guard let value = try? JSONSerialization.jsonObject(with: body),
-              let object = value as? [String: Any]
-        else {
-            return nil
-        }
-        return object["error"] as? String
-    }
-}
-
-struct GoogleTokenResponse: Decodable {
-    let accessToken: String?
-    let expiresIn: Double?
-
-    enum CodingKeys: String, CodingKey {
-        case accessToken = "access_token"
-        case expiresIn = "expires_in"
     }
 }

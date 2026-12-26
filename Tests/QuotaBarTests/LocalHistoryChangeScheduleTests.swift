@@ -1,4 +1,5 @@
 import Foundation
+import os
 import XCTest
 @testable import QuotaBar
 
@@ -457,6 +458,42 @@ final class LocalHistoryChangeScheduleTests: XCTestCase {
             ),
             ["claude"]
         )
+    }
+
+    func testProbeActorRunsFileChecksOffTheMainThreadAndKeepsCaches() async throws {
+        let root = try makeTempDir()
+        let db = root.appendingPathComponent("opencode.db")
+        try writeFile(db, modifiedAt: start)
+        let observedMainThread = OSAllocatedUnfairLock<Bool?>(initialState: nil)
+        let rootPath = root.path
+        var sources = emptySources()
+        sources.openCodeDirectories = {
+            observedMainThread.withLock { $0 = Thread.isMainThread }
+            return [rootPath]
+        }
+        let probe = LocalHistoryChangeProbe(schedule: LocalHistoryChangeSchedule(sources: sources))
+
+        let changed = await probe.requestChangedProviderIDs(.init(
+            enabledProviderIDs: ["opencode"],
+            historyRefreshedAt: [:],
+            isVisible: true,
+            onBatteryOrLowPower: false,
+            now: start.addingTimeInterval(60),
+            uptime: 60
+        ))
+        XCTAssertEqual(changed, ["opencode"])
+        XCTAssertEqual(observedMainThread.withLock { $0 }, false, "stat probes must run off the main thread")
+
+        // The actor keeps the schedule's per-provider interval cache across calls.
+        let unchanged = await probe.requestChangedProviderIDs(.init(
+            enabledProviderIDs: ["opencode"],
+            historyRefreshedAt: ["opencode": start.addingTimeInterval(60)],
+            isVisible: true,
+            onBatteryOrLowPower: false,
+            now: start.addingTimeInterval(120),
+            uptime: 120
+        ))
+        XCTAssertEqual(unchanged, [])
     }
 
     private func emptySources(openCodeDirs: [String] = []) -> LocalHistoryChangeSchedule.Sources {

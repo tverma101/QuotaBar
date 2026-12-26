@@ -33,6 +33,5 @@ pub mod model_pricing;
 pub mod usage_daily;
 pub mod usage_history;
 pub mod usage_snapshot;
-pub mod vmbox_usage;
 
 pub mod provider_customization;

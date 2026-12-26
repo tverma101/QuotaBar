@@ -84,6 +84,27 @@ final class DevinHistoryRefreshScheduleTests: XCTestCase {
         ))
     }
 
+    func testProbeActorKeepsScheduleStateAcrossCalls() async throws {
+        let database = try makeDatabasePath()
+        let wal = URL(fileURLWithPath: database.path + "-wal")
+        try writeFile(database, modifiedAt: start)
+        try writeFile(wal, modifiedAt: start.addingTimeInterval(60))
+        let probe = DevinHistoryRefreshProbe(schedule: DevinHistoryRefreshSchedule(database: database))
+
+        let early = await probe.requestIfChanged(
+            historyRefreshedAt: start, now: start.addingTimeInterval(899), uptime: 899
+        )
+        XCTAssertFalse(early)
+        let due = await probe.requestIfChanged(
+            historyRefreshedAt: start, now: start.addingTimeInterval(900), uptime: 900
+        )
+        XCTAssertTrue(due)
+        let cooling = await probe.requestIfChanged(
+            historyRefreshedAt: start.addingTimeInterval(900), now: start.addingTimeInterval(1_799), uptime: 1_799
+        )
+        XCTAssertFalse(cooling, "the actor must keep the schedule's last-request uptime")
+    }
+
     private func makeDatabasePath() throws -> URL {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

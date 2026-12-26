@@ -5,6 +5,7 @@ import QuotaBar
 @main
 struct QuotaBarCLI {
     static func main() async {
+        defer { QuotaBarLogging.flush() }
         do {
             let commandLine = Array(CommandLine.arguments.dropFirst())
             if let command = commandLine.first, ["customize", "settings"].contains(command) {
@@ -29,6 +30,7 @@ struct QuotaBarCLI {
                 }
                 try await HeadlessPanelCommand.run(arguments, settingsDomain: AppBundleLocator.locate().bundleIdentifier)
                 // Views still hold timers and observers; nothing is left to save.
+                QuotaBarLogging.flush()
                 exit(0)
             }
             if commandLine.first == "scan" {
@@ -82,6 +84,7 @@ struct QuotaBarCLI {
             FileHandle.standardOutput.write(Data("\n".utf8))
             if !result.warnings.isEmpty {
                 result.warnings.forEach { writeError("warning: \($0)") }
+                QuotaBarLogging.flush()
                 exit(4)
             }
         } catch CLIError.usage(let message) {
@@ -101,6 +104,7 @@ struct QuotaBarCLI {
 
     private static func fail(_ message: String, code: Int32) -> Never {
         writeError(message)
+        QuotaBarLogging.flush()
         exit(code)
     }
 
