@@ -48,6 +48,11 @@ still takes its cross-process lock around load, merge, and save, so the app and 
 overwrite each other. A prepared fragment is reused only if it exactly matches the final snapshot;
 otherwise the normal encoder runs. This offloads candidate encoding, not the shared blob write.
 
+When a single provider refresh changes one snapshot on the same local day, `WidgetDataStore` patches
+that provider's widget entries in the derived view state plus session countdowns, which depend on
+the current clock. Headers and totals still rebuild fully, and day rollovers, calendar/time-zone
+changes, or any layout or display-setting change force all widgets to rebuild.
+
 ## The provider pipeline
 
 On macOS, Swift provider adapters conform to `ProviderRuntime` and route refreshes to the Rust engine
