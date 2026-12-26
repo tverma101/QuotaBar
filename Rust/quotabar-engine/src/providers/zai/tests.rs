@@ -328,42 +328,35 @@ fn provider_refresh_plan_cache_failures_and_scopes() {
         assert_eq!(cancel_snap.error_category, Some(ErrorCategory::Cancelled));
         assert_eq!(*cancel_urls.lock().unwrap(), vec![QUOTA_URL.to_string()]);
 
-        let http_401 = MockClient::new(vec![
-            Ok(Response {
-                status: 401,
-                headers: Vec::new(),
-                body: b"{}".to_vec(),
-            }),
-            Ok(ok_json(SUBSCRIPTION)),
-        ]);
-        let snap_401 =
-            ZAIProvider::new(spec.clone(), http_401, empty_scanner(&dir)).refresh(&ctx(NOW));
+        let http_401 = MockClient::new(vec![Ok(Response {
+            status: 401,
+            headers: Vec::new(),
+            body: b"{}".to_vec(),
+        })]);
+        let snap_401 = ZAIProvider::new(spec.clone(), http_401.clone(), empty_scanner(&dir))
+            .refresh(&ctx(NOW));
         assert_eq!(snap_401.error_category, Some(ErrorCategory::AuthInvalid));
         assert_eq!(
             error_badge(&snap_401).as_deref(),
             Some("Z.ai API key invalid. Check your key at z.ai/manage-apikey/apikey-list.")
         );
+        assert_eq!(http_401.requests.lock().unwrap().len(), 1);
 
-        let http_500 = MockClient::new(vec![
-            Ok(Response {
-                status: 500,
-                headers: Vec::new(),
-                body: b"{}".to_vec(),
-            }),
-            Ok(ok_json(SUBSCRIPTION)),
-        ]);
-        let snap_500 =
-            ZAIProvider::new(spec.clone(), http_500, empty_scanner(&dir)).refresh(&ctx(NOW));
+        let http_500 = MockClient::new(vec![Ok(Response {
+            status: 500,
+            headers: Vec::new(),
+            body: b"{}".to_vec(),
+        })]);
+        let snap_500 = ZAIProvider::new(spec.clone(), http_500.clone(), empty_scanner(&dir))
+            .refresh(&ctx(NOW));
         assert_eq!(snap_500.error_category, Some(ErrorCategory::Http5xx));
         assert_eq!(
             error_badge(&snap_500).as_deref(),
             Some("Usage request failed (HTTP 500). Try again later.")
         );
+        assert_eq!(http_500.requests.lock().unwrap().len(), 1);
 
-        let http_net = MockClient::new(vec![
-            Err(HttpError::Transport("down".into())),
-            Ok(ok_json(SUBSCRIPTION)),
-        ]);
+        let http_net = MockClient::new(vec![Err(HttpError::Transport("down".into()))]);
         let net_snap = ZAIProvider::new(spec.clone(), http_net.clone(), empty_scanner(&dir))
             .refresh(&ctx(NOW));
         assert_eq!(net_snap.error_category, Some(ErrorCategory::Network));
@@ -374,26 +367,24 @@ fn provider_refresh_plan_cache_failures_and_scopes() {
         {
             let requests = http_net.requests.lock().unwrap();
             let urls: Vec<&str> = requests.iter().map(|r| r.url.as_str()).collect();
-            assert_eq!(urls, vec![QUOTA_URL, SUBSCRIPTION_URL]);
+            assert_eq!(urls, vec![QUOTA_URL]);
             assert!(requests
                 .iter()
                 .all(|r| r.timeout == Duration::from_secs(15)));
         }
 
-        let http_ncp = MockClient::new(vec![
-            Ok(ok_json(
-                r#"{"code":500,"msg":"当前用户不存在coding plan","success":false}"#,
-            )),
-            Ok(ok_json(SUBSCRIPTION)),
-        ]);
-        let ncp_snap =
-            ZAIProvider::new(spec.clone(), http_ncp, empty_scanner(&dir)).refresh(&ctx(NOW));
+        let http_ncp = MockClient::new(vec![Ok(ok_json(
+            r#"{"code":500,"msg":"当前用户不存在coding plan","success":false}"#,
+        ))]);
+        let ncp_snap = ZAIProvider::new(spec.clone(), http_ncp.clone(), empty_scanner(&dir))
+            .refresh(&ctx(NOW));
         assert_eq!(ncp_snap.error_category, Some(ErrorCategory::NotAvailable));
         assert_eq!(
             error_badge(&ncp_snap).as_deref(),
             Some("No active GLM Coding Plan. Subscribe at z.ai/subscribe to see usage.")
         );
         assert_eq!(ncp_snap.clears_prior_menu_bar_quota_state, Some(true));
+        assert_eq!(http_ncp.requests.lock().unwrap().len(), 1);
 
         let http_bad_limit = MockClient::new(vec![
             Ok(ok_json(

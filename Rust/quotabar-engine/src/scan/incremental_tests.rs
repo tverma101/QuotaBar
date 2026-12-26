@@ -442,7 +442,10 @@ fn released_rows_come_back_from_the_store_without_parsing_again() {
     let before = values(&stored.scan(&files, None, &cancel).unwrap());
     {
         let state = stored.state.lock().unwrap();
-        assert!(!stored.release_memory(), "busy release must be reported for retry");
+        assert!(
+            !stored.release_memory(),
+            "busy release must be reported for retry"
+        );
         assert!(!state.files.is_empty());
     }
     assert!(stored.release_memory());
