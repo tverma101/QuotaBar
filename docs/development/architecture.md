@@ -48,6 +48,11 @@ still takes its cross-process lock around load, merge, and save, so the app and 
 overwrite each other. A prepared fragment is reused only if it exactly matches the final snapshot;
 otherwise the normal encoder runs. This offloads candidate encoding, not the shared blob write.
 
+When a single provider refresh changes one snapshot on the same local day, `WidgetDataStore` patches
+that provider's widget entries in the derived view state plus session countdowns, which depend on
+the current clock. Headers and totals still rebuild fully, and day rollovers, calendar/time-zone
+changes, or any layout or display-setting change force all widgets to rebuild.
+
 ## The provider pipeline
 
 On macOS, Swift provider adapters conform to `ProviderRuntime` and route refreshes to the Rust engine
@@ -98,6 +103,10 @@ only while `PopoverTransparencyStore.popoverShown` is true. Continuous easter-eg
 visibility gate. This keeps the panel responsive when opened without leaving display links or periodic
 timers consuming idle CPU while it is hidden. The menu-bar image observer separately coalesces rapid
 observable writes into one delayed render and skips reapplying the same memoized image.
+
+Figures that change use `figureTransition()`, a crossfade. Do not use SwiftUI's rolling-digit `numericText`
+transition, which can retain font-size-specific drawing caches during repeated updates. The crossfade
+avoids that transition path; actual memory behavior depends on the platform and workload.
 
 Providers with spend tiles carry an explicit history scope beside their export descriptors. Machine-local
 sources can be summed across device files; account-wide sources such as Cursor cannot. `WidgetDataStore`

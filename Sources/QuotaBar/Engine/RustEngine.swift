@@ -339,6 +339,7 @@ enum RustEngine {
             "codexHomes": codexHomes,
             "window": try jsonObject(window),
             "includePoints": includePoints,
+            "packedPoints": includePoints,
             "background": inBackground,
             "requestId": requestID,
         ]
@@ -387,6 +388,19 @@ enum RustEngine {
         prepare()
         if case .failure(let error) = await call(["method": "unloadCaches", "params": ["keepTiming": keepingTiming]]) {
             AppLog.warn(LogTag.refresh, "engine unloadCaches failed: \(error.localizedDescription)")
+        }
+    }
+
+    /// Drops Token Speed's in-memory rows. The scan store keeps them on disk, so the next scan reads
+    /// them back without parsing unchanged files again.
+    /// False means a scan is active/recent or unloading failed; the scheduler retries later.
+    static func unloadTimingCaches() async -> Bool {
+        prepare()
+        do {
+            return try await call(["method": "unloadTimingCaches", "params": [:]], as: Bool.self)
+        } catch {
+            AppLog.warn(LogTag.refresh, "engine unloadTimingCaches failed: \(error.localizedDescription)")
+            return false
         }
     }
 

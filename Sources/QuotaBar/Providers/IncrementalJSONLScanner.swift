@@ -1342,29 +1342,6 @@ actor IncrementalJSONLScanner<Item: Codable & Sendable> {
         }
     }
 
-    /// Reload one persisted record whose resident items were unloaded (or never loaded).
-    private func hydrateResidentItems(
-        identity: String,
-        path: String,
-        expected: CachedFile
-    ) async -> CachedFile? {
-        guard let persistence,
-              let metadata = hydrationMetadata(identity: identity, path: path, expected: expected)
-        else { return nil }
-
-        do {
-            return try JSONLScanCacheWriter.shared.loadRecord(
-                persistence: persistence,
-                identity: identity,
-                path: path,
-                metadata: metadata,
-                itemType: Item.self
-            )
-        } catch {
-            return nil
-        }
-    }
-
     private func metadata(for files: [String: CachedFile]) -> [String: JSONLScanCacheFileMetadata] {
         var result: [String: JSONLScanCacheFileMetadata] = [:]
         result.reserveCapacity(files.count)
