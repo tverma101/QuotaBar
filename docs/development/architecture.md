@@ -105,8 +105,8 @@ timers consuming idle CPU while it is hidden. The menu-bar image observer separa
 observable writes into one delayed render and skips reapplying the same memoized image.
 
 Figures that change use `figureTransition()`, a crossfade. Do not use SwiftUI's rolling-digit `numericText`
-transition: macOS keeps a font cache entry for every size it draws until the app quits, so each value change
-grows the app for good.
+transition, which can retain font-size-specific drawing caches during repeated updates. The crossfade
+avoids that transition path; actual memory behavior depends on the platform and workload.
 
 Providers with spend tiles carry an explicit history scope beside their export descriptors. Machine-local
 sources can be summed across device files; account-wide sources such as Cursor cannot. `WidgetDataStore`
