@@ -69,6 +69,236 @@ final class GenerationSpeedStoreTests: XCTestCase {
         await fulfillment(of: [read], timeout: TestLimit.hang)
     }
 
+    /// `StatusItemController.hidePanel` flips `popoverShown` and replaces the hosting root with
+    /// `EmptyView` in the same runloop, so SwiftUI never delivers DashboardView's `.onChange(false)`.
+    /// The close hook must cancel a read-ahead started when the popover opened.
+    func testPanelCloseHookCancelsAnInFlightReadAhead() async {
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        defaults.set(true, forKey: GenerationSpeedStore.visitedKey)
+        let store = GenerationSpeedStore()
+        let now = Self.fixedNoon()
+        let started = expectation(description: "read ahead started")
+        let stopped = expectation(description: "read ahead cancelled on panel close")
+        store.readAhead(defaults: defaults, now: now) {
+            started.fulfill()
+            do {
+                try await Task.sleep(for: .seconds(60))
+            } catch {
+                stopped.fulfill()
+                throw error
+            }
+            return self.report(scannedAt: now)
+        }
+        await fulfillment(of: [started], timeout: TestLimit.hang)
+
+        // The same generation-speed call the panel-close hook makes.
+        store.releaseStaleChartPoints(now: now)
+
+        await fulfillment(of: [stopped], timeout: TestLimit.hang)
+        XCTAssertFalse(store.isLoading)
+        XCTAssertFalse(store.didFail)
+    }
+
+    func testClosingQueuedReadAheadCannotStartOrDisplaceForegroundScan() async throws {
+        let store = GenerationSpeedStore()
+        let now = Self.fixedNoon()
+        var queuedReads = 0
+        let queued = try XCTUnwrap(store.prefetch(now: now) {
+            queuedReads += 1
+            return self.report(scannedAt: now, tokens: 1)
+        })
+
+        // No actor suspension between scheduling and closing: this task is still queued.
+        store.releaseStaleChartPoints(now: now)
+        await store.load(force: true, now: now) {
+            // Wait for the cancelled task to finish while the foreground owns the generation.
+            // If it incorrectly claims ownership, this foreground result is discarded.
+            await queued.value
+            return self.report(scannedAt: now, tokens: 200)
+        }
+        XCTAssertEqual(queuedReads, 0)
+        XCTAssertEqual(store.report?.opencode.today.tokens, 200)
+        XCTAssertFalse(store.isLoading)
+        XCTAssertFalse(store.didFail)
+    }
+
+    func testQuickReopenStartsReadAheadWhileCancelledReadFinishes() async throws {
+        let store = GenerationSpeedStore()
+        let now = Self.fixedNoon()
+        let oldStarted = expectation(description: "old read ahead started")
+        let newStarted = expectation(description: "new read ahead started")
+        var oldReply: CheckedContinuation<GenerationSpeedReport, Never>?
+        var newReply: CheckedContinuation<GenerationSpeedReport, Never>?
+        // Release any suspended fixture even if an assertion or unwrap fails.
+        defer {
+            oldReply?.resume(returning: report(scannedAt: now, tokens: 1))
+            newReply?.resume(returning: report(scannedAt: now, tokens: 200))
+        }
+        let old = try XCTUnwrap(store.prefetch(now: now) {
+            await withCheckedContinuation { continuation in
+                oldReply = continuation
+                oldStarted.fulfill()
+            }
+        })
+        await fulfillment(of: [oldStarted], timeout: TestLimit.hang)
+
+        store.releaseStaleChartPoints(now: now)
+        XCTAssertFalse(store.isLoading, "closing releases cancelled read-ahead loading ownership")
+        // Simulate reopening before the old blocking read observes cancellation.
+        let new = try XCTUnwrap(store.prefetch(now: now) {
+            await withCheckedContinuation { continuation in
+                newReply = continuation
+                newStarted.fulfill()
+            }
+        })
+        await fulfillment(of: [newStarted], timeout: TestLimit.hang)
+        XCTAssertTrue(store.isLoading)
+
+        let cancelledReply = try XCTUnwrap(oldReply)
+        oldReply = nil
+        cancelledReply.resume(returning: report(scannedAt: now, tokens: 1))
+        await old.value
+        XCTAssertTrue(store.isLoading, "old completion must not clear the new loading owner")
+        XCTAssertNil(store.report, "a cancelled report must not be published")
+        XCTAssertNil(store.prefetch(now: now) {
+            XCTFail("the old completion cleared the new read-ahead task")
+            return self.report(scannedAt: now)
+        })
+
+        let resumedReply = try XCTUnwrap(newReply)
+        newReply = nil
+        resumedReply.resume(returning: report(scannedAt: now, tokens: 200))
+        await new.value
+        XCTAssertEqual(store.report?.opencode.today.tokens, 200)
+        XCTAssertFalse(store.isLoading)
+        XCTAssertFalse(store.didFail)
+    }
+
+    func testCancelledQueuedReadAheadDoesNotMarkTimingCachesUsed() async throws {
+        let store = GenerationSpeedStore()
+        let now = Self.fixedNoon()
+        let queued = try XCTUnwrap(store.prefetch(now: now) {
+            XCTFail("cancelled read-ahead must not begin reading")
+            return self.report(scannedAt: now)
+        })
+        store.releaseStaleChartPoints(now: now)
+        await queued.value
+
+        let released = await store.maintainIdleTimingCaches(
+            panelIsClosed: true, now: now.addingTimeInterval(GenerationSpeedStore.readAheadFreshness)
+        ) {
+            XCTFail("a cancelled queued read cannot establish a timing-cache use")
+            return true
+        }
+        XCTAssertFalse(released)
+        XCTAssertFalse(store.isLoading)
+    }
+
+    func testIdleMaintenanceWaitsForCancelledReadAheadAfterQuickReopen() async throws {
+        let store = GenerationSpeedStore()
+        let now = Self.fixedNoon()
+        let reopened = now.addingTimeInterval(1)
+        let idle = reopened.addingTimeInterval(GenerationSpeedStore.readAheadFreshness)
+        let started = expectation(description: "old read ahead started")
+        var oldReply: CheckedContinuation<GenerationSpeedReport, Never>?
+        // Model a blocking underlying read that does not complete upon Task cancellation.
+        defer { oldReply?.resume(returning: report(scannedAt: now, tokens: 1)) }
+        let old = try XCTUnwrap(store.prefetch(now: now) {
+            await withCheckedContinuation { continuation in
+                oldReply = continuation
+                started.fulfill()
+            }
+        })
+        await fulfillment(of: [started], timeout: TestLimit.hang)
+        store.releaseStaleChartPoints(now: now)
+        XCTAssertFalse(store.isLoading)
+
+        let fresh = try XCTUnwrap(store.prefetch(now: reopened) {
+            self.report(scannedAt: reopened, tokens: 200)
+        })
+        await fresh.value
+        XCTAssertEqual(store.report?.opencode.today.tokens, 200)
+        XCTAssertFalse(store.isLoading)
+
+        let busy = await store.maintainIdleTimingCaches(panelIsClosed: true, now: idle) {
+            XCTFail("the cancelled read-ahead still has a physical scan in progress")
+            return true
+        }
+        XCTAssertFalse(busy)
+
+        let reply = try XCTUnwrap(oldReply)
+        oldReply = nil
+        reply.resume(returning: report(scannedAt: now, tokens: 1))
+        await old.value
+        XCTAssertEqual(store.report?.opencode.today.tokens, 200)
+        let released = await store.maintainIdleTimingCaches(panelIsClosed: true, now: idle) { true }
+        XCTAssertTrue(released)
+    }
+
+    func testReadAheadCloseHookDoesNotClearForegroundLoadingOwner() async throws {
+        let store = GenerationSpeedStore()
+        let now = Self.fixedNoon()
+        let started = expectation(description: "foreground read started")
+        var reply: CheckedContinuation<GenerationSpeedReport, Never>?
+        defer { reply?.resume(returning: report(scannedAt: now, tokens: 200)) }
+        let foreground = Task { @MainActor in
+            await store.load(force: true, now: now) {
+                await withCheckedContinuation { continuation in
+                    reply = continuation
+                    started.fulfill()
+                }
+            }
+        }
+        await fulfillment(of: [started], timeout: TestLimit.hang)
+        store.releaseStaleChartPoints(now: now)
+        XCTAssertTrue(store.isLoading, "only the read-ahead has its ownership released")
+
+        let result = try XCTUnwrap(reply)
+        reply = nil
+        result.resume(returning: report(scannedAt: now, tokens: 200))
+        await foreground.value
+        XCTAssertEqual(store.report?.opencode.today.tokens, 200)
+        XCTAssertFalse(store.isLoading)
+    }
+
+    func testCancelledQueuedForegroundCannotCancelNewReadAhead() async throws {
+        let store = GenerationSpeedStore()
+        let now = Self.fixedNoon()
+        let started = expectation(description: "new read ahead started")
+        var reply: CheckedContinuation<GenerationSpeedReport, Never>?
+        defer { reply?.resume(returning: report(scannedAt: now, tokens: 200)) }
+
+        // Queue the old foreground and cancel it before yielding the MainActor.
+        let oldForeground = Task { @MainActor in
+            await store.load(force: true, now: now) {
+                XCTFail("cancelled foreground must not begin reading")
+                return self.report(scannedAt: now, tokens: 1)
+            }
+        }
+        oldForeground.cancel()
+        let new = try XCTUnwrap(store.prefetch(now: now) {
+            // Keep the new task alive until the old foreground has finished, regardless of
+            // which one the MainActor schedules first.
+            await withCheckedContinuation { continuation in
+                reply = continuation
+                started.fulfill()
+            }
+        })
+        await oldForeground.value
+        XCTAssertFalse(new.isCancelled, "old foreground must not cancel a newly reopened read-ahead")
+        guard !new.isCancelled else { return }
+
+        await fulfillment(of: [started], timeout: TestLimit.hang)
+        XCTAssertTrue(store.isLoading)
+        let result = try XCTUnwrap(reply)
+        reply = nil
+        result.resume(returning: report(scannedAt: now, tokens: 200))
+        await new.value
+        XCTAssertEqual(store.report?.opencode.today.tokens, 200)
+        XCTAssertFalse(store.isLoading)
+        XCTAssertFalse(store.didFail)
+    }
+
     func testOpeningTheScreenReplacesASlowReadAhead() async {
         let defaults = UserDefaults(suiteName: UUID().uuidString)!
         defaults.set(true, forKey: GenerationSpeedStore.visitedKey)
