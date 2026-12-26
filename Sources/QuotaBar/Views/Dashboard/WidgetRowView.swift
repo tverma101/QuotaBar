@@ -380,7 +380,7 @@ struct WidgetRowView: View {
                 .monospacedDigit()
                 .foregroundStyle(state.severity == .critical
                     ? Theme.meterFill(.critical) : AnyShapeStyle(.primary))
-                .contentTransition(.numericText())
+                .figureTransition()
             if let word = parts.word {
                 Text(word)
                     .font(.system(size: density.supportingPointSize))
@@ -482,7 +482,7 @@ struct WidgetRowView: View {
                             .font(.system(size: density.supportingPointSize + 0.5))
                             .monospacedDigit()
                             .foregroundStyle(.primary) // the value is the row's payload — match the bounded headline
-                            .contentTransition(.numericText())
+                            .figureTransition()
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
                             // Hover target is the value text itself, not the whole row — the same
@@ -604,7 +604,7 @@ struct WidgetRowView: View {
                         .font(.system(size: density.supportingPointSize + 3, weight: .medium))
                         .monospacedDigit()
                         .foregroundStyle(data.hasData ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
-                        .contentTransition(.numericText())
+                        .figureTransition()
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
                         .hoverTooltip { hasHoverPopover ? nil : data.unboundedValueTooltip }
