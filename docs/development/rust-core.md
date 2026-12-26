@@ -85,6 +85,12 @@ Engine-backed providers — credentials, API calls, mapping, and their local his
   read. Its timing and model records are read in one SQLite transaction. Custom provider receipts
   share a local SQLite store across app and CLI. Receipts are unique within a provider
   subscription, and indexed by completion time for the Token Speed scan.
+- The macOS app asks for Token Speed points in a packed form (`packedPoints`): one base64 string per
+  source instead of a JSON array per reply. Each 28-byte little-endian point carries finish (i64),
+  duration (u32), output tokens (i64), model index (u32), and writing time (u32), in that order.
+  Swift also accepts legacy arrays; Windows keeps the arrays. Every Token Speed cache,
+  including Muse's scanners, is dropped by `unloadTimingCaches` once the screen has been idle for ten
+  minutes, and by `unloadCaches` when macOS reports memory pressure. The rows stay in the scan store.
 
 Shared engine infrastructure:
 

@@ -33,6 +33,15 @@ final class GenerationSpeedStore {
     private var prefetchID = 0
     /// Which source keys were included in the cached `report`. `nil` means all sources were scanned.
     private(set) var scannedSources: Set<String>?
+    /// When the last scan began. A cancelled or failed scan fills the engine's timing caches too, so
+    /// this is kept apart from `report`. Nil once those caches were released.
+    private var timingCachesUsedAt: Date?
+    // Loading ownership can move to a newer scan while a cancelled one is still unwinding.
+    private var activeTimingScans = 0
+    private var timingCacheUseID = 0
+    private var releasingTimingCaches = false
+    private var timingCacheRetryAt: Date?
+    private static let timingCacheRetryDelay: TimeInterval = 30
     /// How many trailing days of timing the cached `report` retained.
     private(set) var scannedHistoryDays = 7
 
@@ -78,7 +87,7 @@ final class GenerationSpeedStore {
         prefetchID += 1
         let id = prefetchID
         prefetchTask = Task { [weak self] in
-            await self?.run(sources: requiredSources, days: requiredDays, scan: scan)
+            await self?.run(sources: requiredSources, days: requiredDays, now: now, scan: scan)
             // A cancelled read must not clear a newer one started after it.
             if self?.prefetchID == id { self?.prefetchTask = nil }
         }
@@ -112,14 +121,52 @@ final class GenerationSpeedStore {
         // speed is quicker than waiting for it.
         cancelPrefetch()
         if !force, isFresh(now, covering: requiredSources, days: requiredDays) { return }
-        await run(sources: requiredSources, days: requiredDays, scan: scan)
+        await run(sources: requiredSources, days: requiredDays, now: now, scan: scan)
+    }
+
+    /// Called on the regular refresh loop, not the history-accounting worker. A manual-history
+    /// user can read Token Speed too. No extra provider work or timer is needed.
+    @discardableResult
+    func maintainIdleTimingCaches(
+        panelIsClosed: Bool,
+        now: Date = Date(),
+        unload: @MainActor () async -> Bool
+    ) async -> Bool {
+        guard panelIsClosed else { return false }
+        releaseStaleChartPoints(now: now)
+        guard activeTimingScans == 0, !releasingTimingCaches, let usedAt = timingCachesUsedAt,
+              now.timeIntervalSince(usedAt) >= Self.readAheadFreshness,
+              timingCacheRetryAt.map({ now >= $0 }) ?? true else { return false }
+        let use = timingCacheUseID
+        releasingTimingCaches = true
+        defer { releasingTimingCaches = false }
+        let released = await unload()
+        // A scan started during the asynchronous engine call belongs to a newer use. Never let
+        // an acknowledgement for the old cache consume that scan's eventual cleanup.
+        guard timingCacheUseID == use else { return false }
+        if released {
+            timingCachesUsedAt = nil
+            timingCacheRetryAt = nil
+        } else {
+            // Busy scanners or a failed call can be retried on a later regular refresh. Avoid
+            // repeated requests when several wakes coalesce.
+            timingCacheRetryAt = now.addingTimeInterval(Self.timingCacheRetryDelay)
+        }
+        return released
     }
 
     private func run(
         sources: Set<String>?,
         days: Int,
+        now: Date,
         scan: @MainActor () async throws -> GenerationSpeedReport
     ) async {
+        guard !Task.isCancelled else { return }
+        timingCachesUsedAt = now
+        timingCacheUseID &+= 1
+        timingCacheRetryAt = nil
+        activeTimingScans += 1
+        defer { activeTimingScans -= 1 }
         generation += 1
         let current = generation
         isLoading = true
