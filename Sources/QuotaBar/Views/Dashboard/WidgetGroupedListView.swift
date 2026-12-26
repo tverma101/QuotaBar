@@ -298,7 +298,7 @@ struct ProviderSectionView: View {
         case metric(ResolvedRow)
         /// A run of two or more consecutive spend tiles (Today / Yesterday / Last 30 Days), laid out
         /// side by side as one stat strip instead of a stack of one-line rows.
-        case spendStrip([ResolvedRow])
+        case spendStrip([ResolvedRow], followsDisclosure: Bool)
         case divider
 
         var id: String {
@@ -308,7 +308,7 @@ struct ProviderSectionView: View {
                 // real "provider.metric" ids — so no "metric:" prefix (or its per-render
                 // interpolation) is needed.
                 row.descriptor.id
-            case .spendStrip(let rows):
+            case .spendStrip(let rows, _):
                 "spend-strip:" + rows.map(\.descriptor.id).joined(separator: ",")
             case .divider:
                 "expanded-divider"
@@ -431,8 +431,8 @@ struct ProviderSectionView: View {
                     case .metric(let entry):
                         row(entry.descriptor, data: entry.data, in: providerID,
                             condensedTop: condensedIDs.contains(entry.descriptor.id))
-                    case .spendStrip(let entries):
-                        spendStrip(entries, in: providerID)
+                    case .spendStrip(let entries, let followsDisclosure):
+                        spendStrip(entries, in: providerID, followsDisclosure: followsDisclosure)
                     case .divider:
                         expandToggle(providerID: providerID, isExpanded: isExpanded)
                     }
@@ -475,17 +475,20 @@ struct ProviderSectionView: View {
     ) -> [DashboardMetricCardRow] {
         return Self.groupingSpendStrips(alwaysRows)
             + (hasExpandedMetrics ? [.divider] : [])
-            + (isExpanded && !expandedRows.isEmpty ? Self.groupingSpendStrips(expandedRows) : [])
+            + (isExpanded && !expandedRows.isEmpty
+                ? Self.groupingSpendStrips(expandedRows, followsDisclosure: hasExpandedMetrics) : [])
     }
 
     /// Card rows for one side of the caret, with each run of two or more consecutive spend tiles folded
     /// into a single strip. A lone spend tile stays a plain row.
-    private static func groupingSpendStrips(_ rows: [ResolvedRow]) -> [DashboardMetricCardRow] {
+    private static func groupingSpendStrips(
+        _ rows: [ResolvedRow], followsDisclosure: Bool = false
+    ) -> [DashboardMetricCardRow] {
         var result: [DashboardMetricCardRow] = []
         var run: [ResolvedRow] = []
         func flush() {
             if run.count >= 2 {
-                result.append(.spendStrip(run))
+                result.append(.spendStrip(run, followsDisclosure: followsDisclosure && result.isEmpty))
             } else {
                 result.append(contentsOf: run.map(DashboardMetricCardRow.metric))
             }
@@ -503,18 +506,10 @@ struct ProviderSectionView: View {
         return result
     }
 
-    /// Spend tiles side by side, three to a line, between hairlines. Each cell keeps its right-click
-    /// menu and value popover. Cells are not drag-reorder targets — reordering hit-tests vertically,
-    /// and cells in one line share a band — so spend-tile order is set in Customize.
-    private func spendStrip(_ entries: [ResolvedRow], in providerID: String) -> some View {
-        LazyVGrid(
-            columns: Array(
-                repeating: GridItem(.flexible(), spacing: 10, alignment: .topLeading),
-                count: min(entries.count, 3)
-            ),
-            alignment: .leading,
-            spacing: 12
-        ) {
+    /// Spend tiles side by side when the figures fit; cells keep their context menu and
+    /// value popover. They aren't drag-reorder targets because a line's cells share a band.
+    private func spendStrip(_ entries: [ResolvedRow], in providerID: String, followsDisclosure: Bool) -> some View {
+        DashboardSpendStrip(count: entries.count, density: density, followsDisclosure: followsDisclosure) {
             ForEach(entries) { entry in
                 WidgetRowView(
                     data: entry.data,
@@ -528,44 +523,15 @@ struct ProviderSectionView: View {
                 .contextMenu { rowMenu(entry.descriptor, providerID: providerID) }
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .overlay(alignment: .top) { stripRule }
-        .padding(.vertical, 4)
-    }
-
-    private var stripRule: some View {
-        Rectangle()
-            .fill(Theme.hairline)
-            .frame(height: 1)
-            .padding(.horizontal, 16)
     }
 
     /// The centered caret at the bottom of a provider card that reveals or hides its On Demand metrics.
     private func expandToggle(providerID: String, isExpanded: Bool) -> some View {
-        Button {
+        DashboardProviderDisclosure(isExpanded: isExpanded, density: density) {
             withAnimation(Motion.spring) {
                 _ = layout.setProviderExpanded(!isExpanded, for: providerID)
             }
-        } label: {
-            HStack(spacing: 4) {
-                Text(isExpanded ? "Less" : "More")
-                    .microLabel(size: 9)
-                Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                    .font(.system(size: 8, weight: .bold))
-                    .foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 7)
-            .overlay(alignment: .top) {
-                Rectangle()
-                    .fill(Theme.hairline)
-                    .frame(height: 1)
-                    .padding(.horizontal, 16)
-            }
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
         .reorderFrame(id: expandedDividerID(for: providerID), in: frameStore)
         // Every card carries one of these, so a bare "Show more" never says whose metrics
         // it reveals once the labels are listed out of context.

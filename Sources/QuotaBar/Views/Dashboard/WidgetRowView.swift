@@ -595,7 +595,7 @@ struct WidgetRowView: View {
             HStack(spacing: 3) {
                 Text(data.title)
                     .microLabel(size: 9)
-                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
                 unknownModelWarningIcon
             }
             interactiveValue(
@@ -605,15 +605,14 @@ struct WidgetRowView: View {
                         .monospacedDigit()
                         .foregroundStyle(data.hasData ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
                         .contentTransition(.numericText())
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
+                        .fixedSize(horizontal: false, vertical: true)
                         .hoverTooltip { hasHoverPopover ? nil : data.unboundedValueTooltip }
                     if let secondary = parts.secondary {
                         Text(secondary)
                             .font(.system(size: density.supportingPointSize - 1.5))
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             )
