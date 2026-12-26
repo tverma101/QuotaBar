@@ -10,10 +10,11 @@ use super::discovery::{DiscoveryState, UnresolvedSink};
 use super::resolve::{ModelPricing, RecheckHook};
 use super::supplement::PricingSupplement;
 use crate::context::CancelToken;
-use crate::http::{self, HttpClient, Request};
+use crate::http::{self, HttpClient, HttpError, Request, Response};
 use crate::{paths, qlog, time};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::fs::OpenOptions;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
@@ -117,6 +118,24 @@ pub(super) struct StoreState {
     source_states: HashMap<SourceId, SourceState>,
     pub(super) refresh_running: bool,
     pub(super) discovery: DiscoveryState,
+}
+
+#[derive(Debug)]
+pub(super) enum RefreshFileLockError {
+    Deadline,
+    Unavailable,
+}
+
+/// Local interruption is not evidence that a source failed or a catalogue lacks a model.
+enum FetchError {
+    Aborted,
+    Failed(String),
+}
+
+impl From<String> for FetchError {
+    fn from(error: String) -> Self {
+        Self::Failed(error)
+    }
 }
 
 pub struct PricingStore {
@@ -484,24 +503,89 @@ impl PricingStore {
             })
     }
 
+    /// Take the shared cache-refresh lock so a second process (for example the main app and a
+    /// short-lived scan worker) waits, re-reads `state.json`, and skips the feeds the first process
+    /// just refreshed. A lock file is held until dropped at the end of the refresh.
+    pub(super) fn acquire_refresh_lock(
+        &self,
+        deadline: Option<Instant>,
+    ) -> Result<std::fs::File, RefreshFileLockError> {
+        let dir = self.cache_dir();
+        if let Err(error) = std::fs::create_dir_all(&dir) {
+            qlog!(
+                Warn,
+                "pricing",
+                "could not create pricing cache directory: {error}"
+            );
+            return Err(RefreshFileLockError::Unavailable);
+        }
+        let path = dir.join("refresh.lock");
+        let file = match OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .open(&path)
+        {
+            Ok(file) => file,
+            Err(error) => {
+                qlog!(
+                    Warn,
+                    "pricing",
+                    "could not open pricing refresh lock: {error}"
+                );
+                return Err(RefreshFileLockError::Unavailable);
+            }
+        };
+        loop {
+            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                return Err(RefreshFileLockError::Deadline);
+            }
+            match file.try_lock() {
+                Ok(()) => return Ok(file),
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    let delay = Duration::from_millis(25);
+                    std::thread::sleep(deadline.map_or(delay, |d| {
+                        d.saturating_duration_since(Instant::now()).min(delay)
+                    }));
+                }
+                Err(std::fs::TryLockError::Error(error)) => {
+                    qlog!(
+                        Warn,
+                        "pricing",
+                        "could not lock pricing refresh lock: {error}"
+                    );
+                    return Err(RefreshFileLockError::Unavailable);
+                }
+            }
+        }
+    }
+
     /// Expects `refresh_running` already set by the caller; clears it when done.
     fn refresh_due_sources(self: &Arc<Self>, deadline: Option<Instant>) {
+        let _refresh_lock = match self.acquire_refresh_lock(deadline) {
+            Ok(file) => file,
+            Err(_) => {
+                self.finish_aborted_refresh();
+                return;
+            }
+        };
         let due: Vec<SourceId> = {
-            let state = self.lock();
+            let mut guard = self.lock();
+            self.reload_shared_state(&mut guard);
             SourceId::ALL
                 .into_iter()
-                .filter(|s| self.is_due(&state, *s))
+                .filter(|s| self.is_due(&guard, *s))
                 .collect()
         };
         let mut changed = false;
-        let mut attempted_open_router = false;
+        let mut completed_open_router = false;
         for source in due {
             if deadline.is_some_and(|d| Instant::now() >= d) {
                 break;
             }
-            attempted_open_router |=
-                source == SourceId::OpenRouter && self.config.source_urls.contains_key(&source);
-            changed |= self.fetch_within(source, deadline);
+            let result = self.fetch_within(source, deadline);
+            completed_open_router |= source == SourceId::OpenRouter && result.is_some();
+            changed |= result == Some(true);
         }
         let mut guard = self.lock();
         let state = &mut *guard;
@@ -519,7 +603,7 @@ impl PricingStore {
             );
         }
         self.write_source_states(state);
-        if attempted_open_router {
+        if completed_open_router {
             // This fetch already revalidated OpenRouter for every queued name; count it as their
             // attempt instead of repeating the same GET from discovery seconds later.
             let now = self.now();
@@ -531,20 +615,29 @@ impl PricingStore {
         self.refresh_condvar.notify_all();
     }
 
-    /// Fetch one source and update its cache file. Returns true when new data was stored.
-    pub(super) fn fetch(&self, source: SourceId) -> bool {
-        self.fetch_within(source, None)
+    /// Under refresh.lock, re-read shared state before deciding whether to fetch or write.
+    pub(super) fn reload_shared_state(&self, state: &mut StoreState) {
+        self.load_if_needed(state);
+        let disk_states = self.read_source_states();
+        if disk_states != state.source_states {
+            state.source_states = disk_states;
+            self.rebuild_pricing(state);
+        }
+        // Misses can change independently of state.json.
+        self.read_discovery_misses(&mut state.discovery);
     }
 
     /// `fetch` bounded by an optional deadline: requests still in flight when it passes finish
     /// (a single bounded request each), but no new page or retry starts past it, and the
     /// per-request timeout shrinks to the remaining budget so the total stays near the deadline.
-    fn fetch_within(&self, source: SourceId, deadline: Option<Instant>) -> bool {
-        let Some(url) = self.config.source_urls.get(&source).cloned() else {
-            return false;
-        };
+    /// Some(true) = new data, Some(false) = validated unchanged, None = no completed catalogue.
+    pub(super) fn fetch_within(&self, source: SourceId, deadline: Option<Instant>) -> Option<bool> {
+        let cancel = deadline.map_or_else(CancelToken::new, CancelToken::with_deadline);
+        if cancel.is_cancelled() {
+            return None;
+        }
+        let url = self.config.source_urls.get(&source).cloned()?;
         if source == SourceId::OpenRouter {
-            self.lock().discovery.note_open_router_attempt(self.now());
             return self.fetch_open_router_within(&url, deadline);
         }
         let etag = self
@@ -560,46 +653,70 @@ impl PricingStore {
         if let Some(etag) = etag {
             request = request.header("If-None-Match", etag);
         }
-        let outcome = match self.config.http.send(&request, &CancelToken::new()) {
+        let outcome = match self.send_with_budget(&request, &cancel, deadline) {
             Ok(response) if response.status == 200 => {
                 let fetched_at = self.now();
                 self.validated_cache_data(source, &response.body, fetched_at)
                     .and_then(|data| self.write_cache(source, &data))
                     .map(|()| Some((response.header("etag").map(str::to_string), fetched_at)))
+                    .map_err(FetchError::from)
             }
             Ok(response) if response.status == 304 => Ok(None),
-            Ok(response) => Err(format!("HTTP {}", response.status)),
-            Err(error) => Err(error.to_string()),
+            Ok(response) => Err(FetchError::Failed(format!("HTTP {}", response.status))),
+            Err(error) => Err(error),
         };
         self.record_outcome(source, outcome)
     }
 
+    fn send_with_budget(
+        &self,
+        request: &Request,
+        cancel: &CancelToken,
+        deadline: Option<Instant>,
+    ) -> Result<Response, FetchError> {
+        if cancel.is_cancelled() {
+            return Err(FetchError::Aborted);
+        }
+        let started = Instant::now();
+        self.config.http.send(request, cancel).map_err(|error| {
+            // A shortened request timeout may elapse just before the caller's monotonic deadline.
+            // Distinguish that from an earlier independent connect/transport timeout.
+            let budget_timeout = deadline.is_some()
+                && request.timeout < FETCH_TIMEOUT
+                && started.elapsed().saturating_add(Duration::from_millis(10)) >= request.timeout
+                && matches!(&error, HttpError::Transport(message) if message == "The request timed out.");
+            if cancel.is_cancelled() || error == HttpError::Cancelled || budget_timeout {
+                FetchError::Aborted
+            } else {
+                FetchError::Failed(error.to_string())
+            }
+        })
+    }
+
     /// Every page is fetched before a new snapshot is written; a partial sequence never replaces a
     /// complete catalogue. OpenRouter sends no ETag, so requests are unconditional.
-    fn fetch_open_router_within(&self, base_url: &str, deadline: Option<Instant>) -> bool {
-        let outcome = (|| -> Result<Option<(Option<String>, f64)>, String> {
+    fn fetch_open_router_within(&self, base_url: &str, deadline: Option<Instant>) -> Option<bool> {
+        let cancel = deadline.map_or_else(CancelToken::new, CancelToken::with_deadline);
+        let outcome = (|| -> Result<Option<(Option<String>, f64)>, FetchError> {
             let mut all: Vec<Value> = Vec::new();
             let mut expected: Option<i64> = None;
             let mut offset = 0i64;
             for page_index in 0..OPEN_ROUTER_MAX_PAGES {
                 if deadline.is_some_and(|d| Instant::now() >= d) {
-                    return Err("deadline reached during pagination".to_string());
+                    return Err(FetchError::Aborted);
                 }
                 let timeout = deadline.map_or(FETCH_TIMEOUT, |d| {
                     d.saturating_duration_since(Instant::now())
                         .min(FETCH_TIMEOUT)
                 });
                 let url = open_router_page_url(base_url, offset);
-                let response = self
-                    .config
-                    .http
-                    .send(&Request::get(url).timeout(timeout), &CancelToken::new())
-                    .map_err(|e| e.to_string())?;
+                let response =
+                    self.send_with_budget(&Request::get(url).timeout(timeout), &cancel, deadline)?;
                 if response.status == 304 && page_index == 0 {
                     return Ok(None);
                 }
                 if response.status != 200 {
-                    return Err(format!("HTTP {}", response.status));
+                    return Err(FetchError::Failed(format!("HTTP {}", response.status)));
                 }
                 let page = codecs::open_router_page(&response.body).map_err(|e| e.to_string())?;
                 let incomplete = CodecError::IncompleteModelList.to_string();
@@ -607,14 +724,14 @@ impl PricingStore {
                     || page.total_count < all.len() as i64 + page.models.len() as i64
                     || expected.is_some_and(|e| e != page.total_count)
                 {
-                    return Err(incomplete);
+                    return Err(incomplete.into());
                 }
                 expected = Some(page.total_count);
                 let page_len = page.models.len() as i64;
                 all.extend(page.models);
                 if all.len() as i64 == page.total_count {
                     if page.next_offset.is_some() {
-                        return Err(incomplete);
+                        return Err(incomplete.into());
                     }
                     let body = serde_json::to_vec(&json!({ "data": all, "total_count": page.total_count, "links": { "next": null } }))
                         .map_err(|e| e.to_string())?;
@@ -632,10 +749,10 @@ impl PricingStore {
                     {
                         offset = next
                     }
-                    _ => return Err(incomplete),
+                    _ => return Err(incomplete.into()),
                 }
             }
-            Err(CodecError::IncompleteModelList.to_string())
+            Err(CodecError::IncompleteModelList.to_string().into())
         })();
         self.record_outcome(SourceId::OpenRouter, outcome)
     }
@@ -645,24 +762,30 @@ impl PricingStore {
     fn record_outcome(
         &self,
         source: SourceId,
-        outcome: Result<Option<(Option<String>, f64)>, String>,
-    ) -> bool {
+        outcome: Result<Option<(Option<String>, f64)>, FetchError>,
+    ) -> Option<bool> {
+        if matches!(outcome, Err(FetchError::Aborted)) {
+            return None;
+        }
         let now = self.now();
         let mut state = self.lock();
+        if source == SourceId::OpenRouter && outcome.is_ok() {
+            state.discovery.note_open_router_attempt(now);
+        }
         let entry = state.source_states.entry(source).or_default();
         match outcome {
             Ok(Some((etag, fetched_at))) => {
                 entry.etag = etag;
                 entry.fetched_at = Some(fetched_at);
                 entry.failed_at = None;
-                true
+                Some(true)
             }
             Ok(None) => {
                 entry.fetched_at = Some(now);
                 entry.failed_at = None;
-                false
+                Some(false)
             }
-            Err(error) => {
+            Err(FetchError::Failed(error)) => {
                 entry.failed_at = Some(now);
                 let fallback = if source == SourceId::OpenRouter {
                     "openrouter"
@@ -674,8 +797,9 @@ impl PricingStore {
                     "pricing",
                     "{fallback} refresh failed, keeping cached data: {error}"
                 );
-                false
+                None
             }
+            Err(FetchError::Aborted) => unreachable!(),
         }
     }
 
