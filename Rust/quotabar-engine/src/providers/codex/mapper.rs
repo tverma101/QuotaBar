@@ -50,6 +50,13 @@ struct WindowCandidate {
     fallback_kind: WindowKind,
 }
 
+/// A failed usage response already decides the snapshot. For successful usage responses the
+/// dedicated endpoint remains authoritative for both count and expiry, even when embedded count
+/// is zero.
+pub(crate) fn should_fetch_reset_credits(response: &Response) -> bool {
+    response.is_success()
+}
+
 pub fn map_usage_response(
     response: &Response,
     reset_credits: Option<&Response>,
