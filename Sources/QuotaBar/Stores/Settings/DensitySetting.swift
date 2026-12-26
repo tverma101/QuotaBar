@@ -73,6 +73,20 @@ enum DensitySetting: String, Hashable, Sendable, CaseIterable {
     /// Spacing inside a bounded row between the label, the meter, and the reading line.
     var rowInnerSpacing: CGFloat { self == .compact ? 3 : 4 }
 
+    /// Spend strips leave more space for the figures than for their surrounding chrome.
+    var spendStripPadding: CGFloat { self == .compact ? 4 : 6 }
+
+    /// The disclosure is a full-width control; its compact label must not shrink the hit area.
+    /// Keep the minimum accessible target the same at both densities.
+    var providerDisclosureMinHeight: CGFloat { 24 }
+
+    /// Two spend tiles can use wider cells; a run of three fits the ordinary panel, and
+    /// the adaptive grid wraps before squeezing its cells below this width.
+    func spendTileMinimumWidth(count: Int) -> CGFloat {
+        if count == 2 { return self == .compact ? 96 : 108 }
+        return self == .compact ? 76 : 80
+    }
+
     /// Spacing between provider sections (dashboard and Customize alike). Compact halves the gap
     /// but stays clearly wider than the in-card rhythm, so groups still read as groups.
     var sectionSpacing: CGFloat { self == .compact ? 14 : 22 }
