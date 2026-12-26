@@ -480,6 +480,42 @@ final class ClaudeLogUsageScannerTests: XCTestCase {
         XCTAssertNil(scan)
     }
 
+    func testOwnershipIndexPreservesWarmSubsetAboveCapacity() async throws {
+        let ownership = ClaudeSessionOwnershipIndex()
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("claude-ownership-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let owner = "11111111-1111-1111-1111-111111111111"
+        let data = Data("{\"ownerOrganizationUuid\":\"\(owner)\",\"usage\":{}}\n".utf8)
+        var files: [JSONLScanning.DiscoveredFile] = []
+        for index in 0...ClaudeSessionOwnershipIndex.maxEntries {
+            let url = directory.appendingPathComponent("session-\(index).jsonl")
+            try data.write(to: url)
+            let file = JSONLScanning.DiscoveredFile(
+                path: url.path, size: data.count, mtime: Date(timeIntervalSince1970: 0), attributeMtime: nil
+            )
+            files.append(file)
+            guard case .readable(let organizationID, _, _) = await ownership.identity(for: file) else {
+                return XCTFail("ownership lookup failed for session-\(index)")
+            }
+            XCTAssertEqual(organizationID, owner)
+        }
+        let count = await ownership.cachedEntryCountForTesting()
+        XCTAssertLessThanOrEqual(count, ClaudeSessionOwnershipIndex.maxEntries, "ownership cache must stay bounded")
+        var hits = 0
+        for file in files {
+            if await ownership.containsCachedEntryForTesting(file.path) { hits += 1 }
+            guard case .readable(let organizationID, _, _) = await ownership.identity(for: file) else {
+                return XCTFail("overflow ownership must still be read")
+            }
+            XCTAssertEqual(organizationID, owner)
+        }
+        XCTAssertEqual(hits, ClaudeSessionOwnershipIndex.maxEntries)
+        let finalCount = await ownership.cachedEntryCountForTesting()
+        XCTAssertEqual(finalCount, ClaudeSessionOwnershipIndex.maxEntries)
+    }
+
     func testOrganizationScanSeparatesTerminalSessionsAndTheirSubagents() async throws {
         let now = Date()
         let timestamp = OpenUsageISO8601.string(from: now)
