@@ -522,29 +522,6 @@ export function listNewlyBundledPluginIds(
   return plugins.map((p) => p.id).filter((id) => id && !seen.has(id));
 }
 
-/** On first-run onboarding, enable starter trio + any provider that already probed successfully. */
-export function enableDetectedProvidersOnOnboarding(
-  settings: PluginSettings,
-  pluginStates: Record<string, { data?: unknown; error?: string | null } | undefined>,
-): PluginSettings {
-  const toEnable = new Set<string>()
-  for (const id of settings.order) {
-    const baseId = getBaseProviderId(id, settings)
-    if (DEFAULT_ENABLED_PLUGINS.has(baseId)) {
-      toEnable.add(id)
-      continue
-    }
-    const state = pluginStates[id]
-    if (state?.data && !state?.error) {
-      toEnable.add(id)
-    }
-  }
-  return {
-    ...settings,
-    disabled: settings.disabled.filter((id) => !toEnable.has(id)),
-  }
-}
-
 export function arePluginSettingsEqual(
   a: PluginSettings,
   b: PluginSettings

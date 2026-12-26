@@ -55,7 +55,7 @@ On Windows, follow the [Windows build and setup guide](windows/README.md). On Li
 
 ## Providers
 
-- **[Antigravity](docs/providers/antigravity.md)** — shared Gemini and Claude pool quotas, 5-hour and weekly windows
+- **[Antigravity](docs/providers/antigravity.md)** — local conversation token history and estimated spend
 - **[Capy](docs/providers/capy.md)** — local token history and estimated spend on macOS, optional billing and balance (API key)
 - **[Claude](docs/providers/claude.md)** — session, weekly, model-specific limits, extra usage, local daily spend
 - **[Codex](docs/providers/codex.md)** — session, weekly, credits, local daily spend
