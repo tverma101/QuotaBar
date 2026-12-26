@@ -16,7 +16,7 @@ The default is two Swift build/test jobs, with indexing disabled to lower peak m
 
 Set `QUOTABAR_SPLIT_TESTS=1`, as CI does, to run the Swift tests as two halves at the same time. The second half runs everything the first leaves out, and a failure in either fails the run.
 
-`verify_rust_port.sh` runs its stages in order unless `QUOTABAR_VERIFY_PARALLEL=1` is set. Hosted macOS CI sets it so the independent public engine tests run while the private engine, archive, and Swift product checks run. The script still waits for every stage and reports each result. Local runs keep the sequential default; set `QUOTABAR_VERIFY_PARALLEL=0` to force it.
+`verify_rust_port.sh` runs its stages in order unless `QUOTABAR_VERIFY_PARALLEL=1` is set. Hosted macOS CI sets it so the independent public engine tests run while the shell and Swift build-policy checks run. The script still waits for every stage and reports each result. Local runs keep the sequential default; set `QUOTABAR_VERIFY_PARALLEL=0` to force it.
 
 ## macOS CI routing
 

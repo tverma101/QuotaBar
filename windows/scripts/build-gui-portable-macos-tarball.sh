@@ -33,6 +33,8 @@ if [[ ${#apps[@]} -eq 0 ]]; then
 fi
 
 APP="${apps[0]}"
+node "$ROOT/scripts/check-public-plugin-bundle.cjs" --app "$APP"
+echo "Prebuilt app binary provenance is not verified; rebuild from this public checkout before distribution." >&2
 APP_NAME="$(basename "$APP")"
 PARENT="$(dirname "$APP")"
 
