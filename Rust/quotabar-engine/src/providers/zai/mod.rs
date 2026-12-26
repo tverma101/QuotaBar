@@ -117,11 +117,6 @@ impl ZAIProvider {
             return cancelled_snapshot(&self.info, ctx);
         }
 
-        let sub_body = match self.subscription_body(&api_key, ctx) {
-            Ok(body) => body,
-            Err(()) => return cancelled_snapshot(&self.info, ctx),
-        };
-
         let quota_resp = match quota_result {
             Ok(response) => response,
             Err(_) => {
@@ -159,6 +154,13 @@ impl ZAIProvider {
             snap.clears_prior_menu_bar_quota_state = Some(true);
             return snap;
         }
+        // Only ask for the plan once the quota request succeeded with a usable plan. Failed,
+        // unauthorized, rate-limited, and no-plan responses already decide the snapshot, so a
+        // second request would only add latency and load.
+        let sub_body = match self.subscription_body(&api_key, ctx) {
+            Ok(body) => body,
+            Err(()) => return cancelled_snapshot(&self.info, ctx),
+        };
         match map(&quota_resp.body, sub_body.as_deref(), ctx.now) {
             Ok(mapped) => ProviderSnapshot::new(&self.info, mapped.plan, mapped.lines, ctx.now),
             Err(_) => ProviderSnapshot::error(

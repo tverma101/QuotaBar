@@ -57,6 +57,7 @@ struct GenerationSpeedScanner: Sendable {
         .appendingPathComponent("Library/Application Support/QuotaBar/freebuff-model-identities.json")
 
     func scan(now: Date = Date(), calendar: Calendar = .current) async throws -> GenerationSpeedReport {
+        try Task.checkCancellation()
         var capyCalls: [GenerationSpeedCall] = []
         var capyIsIncomplete = false
         if enabledSources == nil || enabledSources?.contains("capy") == true {
@@ -67,6 +68,9 @@ struct GenerationSpeedScanner: Sendable {
                 capyIsIncomplete = isIncomplete
             }
         }
+        // Capy's blocking file read may already be running when the task is cancelled.
+        // Do not start the engine scan after it returns to a cancelled caller.
+        try Task.checkCancellation()
         var report = try await RustEngine.generationSpeedScan(
             zcodePath: zcodePath,
             home: home,
@@ -77,6 +81,7 @@ struct GenerationSpeedScanner: Sendable {
             includePoints: includePoints,
             inBackground: inBackground
         )
+        try Task.checkCancellation()
         report.scannedAt = now
         if capyIsIncomplete { report.capy.issue = .unavailable }
         if enabledSources == nil || enabledSources?.contains("freebuff") == true {
@@ -84,6 +89,7 @@ struct GenerationSpeedScanner: Sendable {
             let names = await FreebuffModelCatalog(cacheURL: freebuffCatalogURL).current()
             report.freebuff = report.freebuff.withModelDisplayNames { names[$0]?.displayName }
         }
+        try Task.checkCancellation()
         return report
     }
 }
