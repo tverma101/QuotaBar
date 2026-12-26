@@ -888,15 +888,22 @@ fn packed_points_carry_the_same_values_as_the_arrays() {
         .decode(packed["packedPoints"].as_str().unwrap())
         .unwrap();
     let mut expected = Vec::new();
-    for (offset, tokens) in [(10, 200), (20, u32::MAX)] {
+    for (offset, tokens) in [(10, 200), (20, i64::from(u32::MAX) + 5)] {
         expected.extend((window.today_ms + offset).to_le_bytes());
-        expected.extend(
-            [2_000, tokens, 0, 2_000]
-                .iter()
-                .flat_map(|v: &u32| v.to_le_bytes()),
-        );
+        expected.extend(2_000u32.to_le_bytes());
+        expected.extend(tokens.to_le_bytes());
+        expected.extend(0u32.to_le_bytes());
+        expected.extend(2_000u32.to_le_bytes());
     }
     assert_eq!(bytes, expected);
+    assert_eq!(bytes.len(), 2 * 28);
+    assert_eq!(plain["points"][1][2], json!(i64::from(u32::MAX) + 5));
+    assert_eq!(plain["today"], packed["today"]);
+    assert_eq!(plain["week"], packed["week"]);
+    assert_eq!(
+        plain["today"]["tokens"].as_f64(),
+        Some((i64::from(u32::MAX) + 205) as f64)
+    );
 }
 
 #[test]

@@ -153,32 +153,45 @@ struct GenerationSpeedReading: Sendable {
         let calls: Int
     }
 
-    /// One timed response. A month holds six figures of them, so each one is kept in 24 bytes.
-    struct Point: Sendable, Equatable {
+    /// One timed response. A month holds six figures of them, so each one has a 32-byte stride.
+    struct Point: Sendable, Equatable, Decodable {
         let finishedMs: Int64
+        let outputTokens: Int64
         private let duration: UInt32
-        private let tokens: UInt32
         private let modelIndex: UInt32
         private let writingDuration: UInt32
 
         var durationMs: Int64 { Int64(duration) }
-        var outputTokens: Int64 { Int64(tokens) }
         var model: Int { Int(modelIndex) }
         /// The part of the duration spent writing: all of it unless the wait was estimated.
         var writingMs: Int64 { Int64(writingDuration) }
 
         init(finishedMs: Int64, durationMs: Int64, outputTokens: Int64, model: Int, writingMs: Int64? = nil) {
             self.finishedMs = finishedMs
+            self.outputTokens = outputTokens
             duration = UInt32(clamping: durationMs)
-            tokens = UInt32(clamping: outputTokens)
             modelIndex = UInt32(clamping: model)
             writingDuration = UInt32(clamping: writingMs ?? durationMs)
         }
 
-        /// Reads the engine's packed form: per point, little-endian finish (i64) then duration, output
-        /// tokens, model index and writing time (u32). Nil when the bytes are not whole points.
+        /// Legacy array form, retained for engine replies without packedPoints.
+        init(from decoder: any Decoder) throws {
+            var fields = try decoder.unkeyedContainer()
+            finishedMs = try fields.decode(Int64.self)
+            duration = try fields.decode(UInt32.self)
+            outputTokens = try fields.decode(Int64.self)
+            modelIndex = try fields.decode(UInt32.self)
+            writingDuration = try fields.decode(UInt32.self)
+            guard fields.isAtEnd else {
+                throw DecodingError.dataCorruptedError(in: fields, debugDescription: "Expected five point fields")
+            }
+        }
+
+        /// Reads the engine's packed form: 28 little-endian bytes per point, in array order:
+        /// finish (i64), duration (u32), output tokens (i64), model index (u32), writing time (u32).
+        /// Nil when the bytes are not whole points.
         static func unpack(_ data: Data) -> [Point]? {
-            let size = 24
+            let size = 28
             guard data.count.isMultiple(of: size) else { return nil }
             return data.withUnsafeBytes { bytes in
                 func field(_ offset: Int) -> Int64 {
@@ -190,9 +203,11 @@ struct GenerationSpeedReading: Sendable {
                     return Point(
                         finishedMs: Int64(littleEndian: bytes.loadUnaligned(fromByteOffset: start, as: Int64.self)),
                         durationMs: field(start + 8),
-                        outputTokens: field(start + 12),
-                        model: Int(field(start + 16)),
-                        writingMs: field(start + 20)
+                        outputTokens: Int64(littleEndian: bytes.loadUnaligned(
+                            fromByteOffset: start + 12, as: Int64.self
+                        )),
+                        model: Int(field(start + 20)),
+                        writingMs: field(start + 24)
                     )
                 }
             }
@@ -291,7 +306,7 @@ struct GenerationSpeedReading: Sendable {
 
 extension GenerationSpeedReading: Decodable {
     private enum CodingKeys: String, CodingKey {
-        case today, yesterday, week, issue, files, databases, models, writing, packedPoints, pointModels, modelDisplayNames
+        case today, yesterday, week, issue, files, databases, models, writing, points, packedPoints, pointModels, modelDisplayNames
     }
 
     init(from decoder: any Decoder) throws {
@@ -306,14 +321,27 @@ extension GenerationSpeedReading: Decodable {
         writing = try fields.decodeIfPresent([String: WritingEstimate].self, forKey: .writing)
         pointModels = try fields.decodeIfPresent([String].self, forKey: .pointModels)
         modelDisplayNames = try fields.decodeIfPresent([String: String].self, forKey: .modelDisplayNames)
-        // Absent when the scan was asked for totals only.
-        let packed = try fields.decodeIfPresent(Data.self, forKey: .packedPoints) ?? Data()
-        guard let unpacked = Point.unpack(packed) else {
-            throw DecodingError.dataCorruptedError(
-                forKey: .packedPoints, in: fields, debugDescription: "Packed points are cut short"
-            )
+        if let packed = try fields.decodeIfPresent(Data.self, forKey: .packedPoints) {
+            // A packed reply must not also carry nonempty legacy points. Check the container without
+            // building another large decoded array.
+            if fields.contains(.points), try fields.decodeNil(forKey: .points) == false {
+                let legacy = try fields.nestedUnkeyedContainer(forKey: .points)
+                guard legacy.isAtEnd else {
+                    throw DecodingError.dataCorruptedError(
+                        forKey: .points, in: fields, debugDescription: "Reply mixes packed and legacy points"
+                    )
+                }
+            }
+            guard let unpacked = Point.unpack(packed) else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .packedPoints, in: fields, debugDescription: "Packed points are cut short"
+                )
+            }
+            points = unpacked
+        } else {
+            // Totals-only replies carry an empty array; older engines may carry full legacy arrays.
+            points = try fields.decodeIfPresent([Point].self, forKey: .points)
         }
-        points = unpacked
     }
 }
 

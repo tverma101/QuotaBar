@@ -568,18 +568,20 @@ impl Reading {
         self.point_models = Vec::new();
     }
 
-    /// Moves `points` into 24 little-endian bytes each: finished as i64, then duration, output
-    /// tokens, model index and writing time as u32. Valid durations are at most five minutes, and
-    /// a larger token count than u32 holds is saturated rather than wrapped.
+    /// Moves `points` into 28 little-endian bytes each, in array order: finish (i64),
+    /// duration (u32), output tokens (i64), model index (u32), writing time (u32).
+    /// Durations are at most five minutes. Keep the entire signed token count so the
+    /// custom-period point fold agrees with the fixed-period totals.
     fn pack_points(&mut self) {
         use base64::Engine as _;
-        let mut bytes = Vec::with_capacity(self.points.len() * 24);
+        let mut bytes = Vec::with_capacity(self.points.len() * 28);
+        let narrow = |value: i64| u32::try_from(value.max(0)).unwrap_or(u32::MAX);
         for point in std::mem::take(&mut self.points) {
             bytes.extend_from_slice(&point[0].to_le_bytes());
-            for value in &point[1..] {
-                let value = u32::try_from((*value).max(0)).unwrap_or(u32::MAX);
-                bytes.extend_from_slice(&value.to_le_bytes());
-            }
+            bytes.extend_from_slice(&narrow(point[1]).to_le_bytes());
+            bytes.extend_from_slice(&point[2].to_le_bytes());
+            bytes.extend_from_slice(&narrow(point[3]).to_le_bytes());
+            bytes.extend_from_slice(&narrow(point[4]).to_le_bytes());
         }
         self.prompts = Vec::new();
         self.packed_points = Some(base64::engine::general_purpose::STANDARD.encode(bytes));

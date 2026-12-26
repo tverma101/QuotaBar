@@ -3,25 +3,64 @@ import XCTest
 @testable import QuotaBar
 
 final class GenerationSpeedTests: XCTestCase {
-    func testPackedPointsUnpackToTheSameRepliesInExactRoom() throws {
-        XCTAssertEqual(MemoryLayout<GenerationSpeedReading.Point>.stride, 24)
+    private func packedPointBytes(_ points: [GenerationSpeedReading.Point]) -> Data {
         var packed = Data()
         func put<Value: FixedWidthInteger>(_ value: Value) {
             withUnsafeBytes(of: value.littleEndian) { packed.append(contentsOf: $0) }
         }
-        for index in 0..<3 {
-            put(Int64(1_800_000_000_000 + index))
-            for value in [2_000, 100 + index, index, 1_500] { put(UInt32(value)) }
+        for point in points {
+            put(point.finishedMs)
+            put(UInt32(point.durationMs))
+            put(point.outputTokens)
+            put(UInt32(point.model))
+            put(UInt32(point.writingMs))
         }
-        let points = try XCTUnwrap(GenerationSpeedReading.Point.unpack(packed))
-        XCTAssertEqual(points, (0..<3).map {
-            .init(finishedMs: 1_800_000_000_000 + Int64($0), durationMs: 2_000,
-                  outputTokens: 100 + Int64($0), model: $0, writingMs: 1_500)
-        })
+        return packed
+    }
+
+    func testPackedPointsUnpackToTheSameRepliesInExactRoom() throws {
+        XCTAssertEqual(MemoryLayout<GenerationSpeedReading.Point>.stride, 32)
+        let tokens: [Int64] = [100, Int64(UInt32.max) + 5, Int64.max, Int64.min]
+        let points: [GenerationSpeedReading.Point] = tokens.enumerated().map { index, output in
+            .init(finishedMs: 1_800_000_000_000 + Int64(index), durationMs: 2_000,
+                  outputTokens: output, model: index, writingMs: 1_500)
+        }
+        let packed = packedPointBytes(points)
+        XCTAssertEqual(packed.count, 28 * points.count)
+        XCTAssertEqual(GenerationSpeedReading.Point.unpack(packed), points)
         // A slice starts at an offset that is not aligned for these integers.
         XCTAssertEqual(GenerationSpeedReading.Point.unpack((Data([0]) + packed).dropFirst()), points)
         XCTAssertEqual(GenerationSpeedReading.Point.unpack(Data()), [])
         XCTAssertNil(GenerationSpeedReading.Point.unpack(packed.dropLast()))
+    }
+
+    private func decodePointReading(_ additions: [String: Any]) throws -> GenerationSpeedReading {
+        let totals = ["tokens": 0, "seconds": 0, "samples": 0]
+        let periods = ["today": [String: Any](), "yesterday": [String: Any](), "week": [String: Any]()]
+        var wire: [String: Any] = ["today": totals, "yesterday": totals, "week": totals, "models": periods]
+        wire.merge(additions) { _, incoming in incoming }
+        return try JSONDecoder().decode(GenerationSpeedReading.self, from: JSONSerialization.data(withJSONObject: wire))
+    }
+
+    func testPointReadingDecodesPackedLegacyAndTotalsOnlyReplies() throws {
+        let output = Int64(UInt32.max) + 5
+        let point = GenerationSpeedReading.Point(
+            finishedMs: 1_800_000_000_000, durationMs: 2_000, outputTokens: output, model: 0, writingMs: 1_500
+        )
+        let legacy = [[point.finishedMs, point.durationMs, output, Int64(point.model), point.writingMs]]
+        let packed = packedPointBytes([point]).base64EncodedString()
+        XCTAssertEqual(try decodePointReading(["points": legacy]).points, [point])
+        XCTAssertEqual(try decodePointReading(["points": [Any](), "packedPoints": packed]).points, [point])
+        XCTAssertEqual(try decodePointReading(["packedPoints": packed]).points, [point])
+        XCTAssertEqual(try decodePointReading(["points": [Any]()]).points, [], "totals-only reply")
+        XCTAssertNil(try decodePointReading([:]).points, "legacy omitted points")
+        XCTAssertEqual(try decodePointReading(["points": [Any](), "packedPoints": ""]).points, [])
+        XCTAssertThrowsError(try decodePointReading(["points": legacy, "packedPoints": packed]))
+        XCTAssertThrowsError(try decodePointReading(["packedPoints": "not base64!"]))
+        XCTAssertThrowsError(try decodePointReading(["packedPoints": Data([0]).base64EncodedString()]))
+        XCTAssertThrowsError(try decodePointReading(["points": [[1, 2, 3, 4]]]))
+        XCTAssertThrowsError(try decodePointReading(["points": [[1, 2, 3, 4, 5, 6]]]))
+        XCTAssertThrowsError(try decodePointReading(["points": [[1, 2, 3, -1, 5]]]))
     }
 
     private let calendar: Calendar = {
@@ -200,6 +239,34 @@ final class GenerationSpeedTests: XCTestCase {
         XCTAssertEqual(scan.zcode.pointModels, ["m|name"])
         XCTAssertNil(scan.zcode.yesterday.rate)
         XCTAssertNil(scan.antigravity.week.rate)
+    }
+
+    func testPackedLargeTokenCountsAgreeAcrossFixedAndCustomPeriods() async throws {
+        let home = FileManager.default.temporaryDirectory
+            .appendingPathComponent("genspeed-wide-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let path = home.appendingPathComponent("db.sqlite").path
+        let end = Int64(now.timeIntervalSince1970 * 1000)
+        let output = Int64(UInt32.max) + 5
+        try SQLiteCLIAccessor().execute(path: path, sql: """
+        CREATE TABLE model_usage(status TEXT, completed_at, first_token_at, model_id, output_tokens);
+        INSERT INTO model_usage VALUES('completed', \(end), \(end - 2000), 'model', \(output));
+        """)
+        let report = try await GenerationSpeedScanner(
+            zcodePath: path, home: home, enabledSources: ["zcode"], includePoints: true
+        ).scan(now: now, calendar: calendar)
+        let reading = report.zcode
+        XCTAssertEqual(reading.points?.first?.outputTokens, output)
+        let fixed = GenerationSpeedAnalytics(reading: reading, period: .today, now: now, calendar: calendar)
+        let custom = GenerationSpeedAnalytics(
+            reading: reading, selection: .init(preset: .custom, customDays: 2), now: now, calendar: calendar
+        )
+        XCTAssertEqual(fixed.totals.tokens, Double(output))
+        XCTAssertEqual(fixed.totals, custom.totals)
+        XCTAssertEqual(fixed.models.first?.totals, custom.models.first?.totals)
+        XCTAssertEqual(fixed.models.first?.typicalRate, Double(output) / 2)
+        XCTAssertEqual(custom.models.first?.typicalRate, fixed.models.first?.typicalRate)
     }
 
     func testSpeedDetailsCalculateMedianCurveAndPreviousPeriod() throws {
