@@ -1172,9 +1172,11 @@ final class AppContainer {
     /// warm (only memory pressure releases them), so closing the panel never forces the next ledger
     /// wake to re-decode unchanged history.
     func purgeClosedPanelCaches() {
+        // Cancel the read-ahead in hidePanel's synchronous close turn; SwiftUI may unmount
+        // DashboardView without delivering its `.onChange(false)`.
+        GenerationSpeedStore.shared.releaseStaleChartPoints()
         Task { @MainActor in
             URLCache.shared.removeAllCachedResponses()
-            GenerationSpeedStore.shared.releaseStaleChartPoints()
             ProcessMemoryBudget.releaseAllocatorFreePages()
         }
     }
