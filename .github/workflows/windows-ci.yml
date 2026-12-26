@@ -52,6 +52,9 @@ jobs:
             windows="$(bash script/ci_needs_windows.sh "$base")"
           fi
           printf 'windows=%s\n' "$windows" >> "$GITHUB_OUTPUT"
+      - name: Test Quick Update Preflight
+        if: steps.changes.outputs.windows == 'true'
+        run: bash windows/scripts/check-quick-update.test.sh
       - name: Validate Quick Update
         id: update
         if: github.event_name == 'workflow_dispatch' && inputs.update_version != ''
@@ -65,7 +68,7 @@ jobs:
           fi
           git fetch --depth=1 origin refs/heads/update-feed
           git show FETCH_HEAD:windows/latest.json > "$RUNNER_TEMP/current-feed.json"
-          node windows/scripts/update-feed.mjs --check-update-version "$UPDATE_VERSION" --current "$RUNNER_TEMP/current-feed.json"
+          bash windows/scripts/check-quick-update.sh "$UPDATE_VERSION" "$RUNNER_TEMP/current-feed.json"
           printf 'version=%s\n' "$UPDATE_VERSION" >> "$GITHUB_OUTPUT"
 
   frontend:
