@@ -26,6 +26,57 @@ import { cn } from "@/lib/utils"
 const MIN_COLUMN_WIDTH = 6
 const COLUMN_GAP = 2
 
+type ScrollAnchor = { key: string; offset: number }
+type ChartGeometry = { viewportWidth: number; scrollWidth: number }
+
+function viewportEdge(chart: HTMLElement): number {
+  return chart.getBoundingClientRect().left + chart.clientLeft
+}
+
+function bucketAt(content: HTMLElement, index: number): HTMLElement {
+  return content.children[index] as HTMLElement
+}
+
+// Locate the first visible bucket in chronological order (binary search, not a layout read of
+// every historical button on each scroll event). Record its date, not a raw scroll pixel.
+function visibleAnchor(chart: HTMLElement, content: HTMLElement): ScrollAnchor | null {
+  const edge = viewportEdge(chart)
+  let low = 0
+  let high = content.children.length
+  while (low < high) {
+    const mid = (low + high) >>> 1
+    if (bucketAt(content, mid).getBoundingClientRect().right <= edge) low = mid + 1
+    else high = mid
+  }
+  if (low === content.children.length) return null
+  const bucket = bucketAt(content, low)
+  return { key: bucket.dataset.bucketKey!, offset: edge - bucket.getBoundingClientRect().left }
+}
+
+function anchorPosition(chart: HTMLElement, content: HTMLElement, anchor: ScrollAnchor): number | null {
+  const count = content.children.length
+  if (count === 0) return null
+  let low = 0
+  let high = count
+  while (low < high) {
+    const mid = (low + high) >>> 1
+    if (bucketAt(content, mid).dataset.bucketKey! < anchor.key) low = mid + 1
+    else high = mid
+  }
+  // The date may disappear or weekly boundaries move after a refresh. Use the nearest
+  // remaining bucket instead of abruptly jumping back to the newest one.
+  let index = Math.min(low, count - 1)
+  if (low > 0 && low < count) {
+    const target = Date.parse(anchor.key)
+    const before = Date.parse(bucketAt(content, low - 1).dataset.bucketKey!)
+    const after = Date.parse(bucketAt(content, low).dataset.bucketKey!)
+    if (target - before <= after - target) index = low - 1
+  }
+  const rect = bucketAt(content, index).getBoundingClientRect()
+  const offset = Math.max(-COLUMN_GAP, Math.min(anchor.offset, Math.max(0, rect.width - 1)))
+  return chart.scrollLeft + rect.left - viewportEdge(chart) + offset
+}
+
 const dateLabel = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" })
 const monthYearLabel = new Intl.DateTimeFormat(undefined, { month: "short", year: "numeric" })
 
@@ -73,6 +124,8 @@ export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day
   const scrollHintID = useId()
   const [chartOverflows, setChartOverflows] = useState(false)
   const followLatest = useRef(true)
+  const anchorRef = useRef<ScrollAnchor | null>(null)
+  const geometryRef = useRef<ChartGeometry | null>(null)
 
   const clearSelection = () => {
     setPinnedKey(null)
@@ -138,27 +191,45 @@ export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day
     if (!chart || !content) {
       // Empty ranges have no scroll viewport. When data returns, start at the newest period.
       followLatest.current = true
+      anchorRef.current = null
+      geometryRef.current = null
       setChartOverflows(false)
       return
     }
 
+    let active = true
     const updateViewport = () => {
-      const end = Math.max(0, chart.scrollWidth - chart.clientWidth)
+      if (!active) return
+      const geometry = { viewportWidth: chart.clientWidth, scrollWidth: chart.scrollWidth }
+      geometryRef.current = geometry
+      const end = Math.max(0, geometry.scrollWidth - geometry.viewportWidth)
       setChartOverflows(end > 0)
       // A first render, range change, or resize while at the end follows the newest bucket.
-      // A refresh or resize must not jump away from an older period the user is inspecting.
-      if (followLatest.current) chart.scrollLeft = end
+      // When browsing older history, restore the actual date at the left edge even if a
+      // backfill prepended buckets or the panel changed the width of every column.
+      const position = followLatest.current
+        ? end
+        : anchorRef.current ? anchorPosition(chart, content, anchorRef.current) : null
+      if (position != null) chart.scrollLeft = Math.max(0, Math.min(end, position))
+      if (end === 0) followLatest.current = true
+      anchorRef.current = visibleAnchor(chart, content)
     }
 
     updateViewport()
     const observer = new ResizeObserver(updateViewport)
     observer.observe(chart)
     observer.observe(content)
-    return () => observer.disconnect()
-  }, [empty, range, chartMinWidth])
+    return () => {
+      active = false
+      observer.disconnect()
+    }
+  }, [empty, range, timeline])
 
   const changeRange = (next: TokenTimelineRange) => {
-    if (next !== range) followLatest.current = true
+    if (next !== range) {
+      followLatest.current = true
+      anchorRef.current = null
+    }
     setRange(next)
     clearSelection()
   }
@@ -237,7 +308,13 @@ export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day
                 className="min-w-0 max-w-full overflow-x-auto"
                 onScroll={(event) => {
                   const chart = event.currentTarget
+                  const geometry = geometryRef.current
+                  // A browser-induced scroll clamp during resize may arrive before the
+                  // observer. Do not overwrite the old anchor with the new geometry.
+                  if (!geometry || geometry.viewportWidth !== chart.clientWidth
+                    || geometry.scrollWidth !== chart.scrollWidth) return
                   followLatest.current = chart.scrollWidth - chart.clientWidth - chart.scrollLeft <= 1
+                  if (chartContentRef.current) anchorRef.current = visibleAnchor(chart, chartContentRef.current)
                 }}
               >
                 <div
@@ -261,6 +338,7 @@ export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day
                       <button
                         key={bucketKey}
                         type="button"
+                        data-bucket-key={bucketKey}
                         ref={(el) => {
                           columnRefs.current[index] = el
                         }}

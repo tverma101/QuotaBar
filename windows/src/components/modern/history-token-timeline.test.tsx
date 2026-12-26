@@ -233,11 +233,39 @@ it("says there is no data when every recorded day is zero", () => {
   expect(screen.getByText("No usage data for this period")).toBeInTheDocument()
 })
 
+// jsdom does not lay out CSS. Model uniformly sized chart buttons using the mocked
+// viewport/scroll dimensions and actual column order, including the current scroll offset.
+function mockChartGeometry() {
+  const original = HTMLElement.prototype.getBoundingClientRect
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function(this: HTMLElement) {
+    if (this.getAttribute("role") === "group" && this.getAttribute("aria-label")?.endsWith("activity")) {
+      return new DOMRect(0, 0, this.clientWidth, 96)
+    }
+    const content = this.parentElement
+    const chart = content?.parentElement
+    if (this.dataset.bucketKey && content && chart) {
+      const count = content.children.length
+      const width = (chart.scrollWidth - (count - 1) * 2) / count
+      const index = Array.from(content.children).indexOf(this)
+      return new DOMRect(index * (width + 2) - chart.scrollLeft, 0, width, 96)
+    }
+    return original.call(this)
+  })
+}
+
+function visibleChartBucket(chart: HTMLElement) {
+  const bucket = [...chart.querySelectorAll<HTMLButtonElement>("button")].find(
+    (button) => button.getBoundingClientRect().right > 0,
+  )!
+  return { key: bucket.dataset.bucketKey, offset: -bucket.getBoundingClientRect().left }
+}
+
 it("keeps every long-history column wide enough to reach and starts at the latest period", async () => {
   // jsdom has no layout; simulate actual scroll viewport dimensions while asserting the
   // rendered content's explicit sizing contract and the chronological keyboard stops.
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(240)
   vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockReturnValue(1400)
+  mockChartGeometry()
   const user = userEvent.setup()
   render(<HistoryTokenTimeline rows={[
     row("muse", "2023-12-11", 100),
@@ -263,14 +291,19 @@ it("keeps every long-history column wide enough to reach and starts at the lates
 it("does not jump back to the latest period while browsing older buckets after a refresh", () => {
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(240)
   const scrollWidth = vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockReturnValue(1400)
+  mockChartGeometry()
   const data = [row("muse", "2023-12-11", 100), row("muse", "2026-12-11", 200)]
   const { rerender } = render(<HistoryTokenTimeline rows={data} day={day} />)
   const chart = screen.getByRole("group", { name: "Weekly token activity" })
   chart.scrollLeft = 120
   fireEvent.scroll(chart)
+  const anchor = visibleChartBucket(chart)
   scrollWidth.mockReturnValue(1500)
   rerender(<HistoryTokenTimeline rows={[row("muse", "2023-11-11", 100), ...data]} day={day} />)
-  expect(chart.scrollLeft).toBe(120)
+  const after = visibleChartBucket(chart)
+  expect(after.key).toBe(anchor.key)
+  expect(after.offset).toBeCloseTo(anchor.offset)
+  expect(chart.scrollLeft).not.toBe(120)
 
   // Selecting another period deliberately resets to that period's newest bucket.
   fireEvent.click(screen.getByRole("button", { name: "90 Days" }))
@@ -280,6 +313,7 @@ it("does not jump back to the latest period while browsing older buckets after a
 it("follows newly added history while at the latest period but hides the hint when the chart fits", () => {
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(240)
   const scrollWidth = vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockReturnValue(1400)
+  mockChartGeometry()
   const data = [row("muse", "2023-12-11", 100), row("muse", "2026-12-11", 200)]
   const { rerender } = render(<HistoryTokenTimeline rows={data} day={day} />)
   const chart = screen.getByRole("group", { name: "Weekly token activity" })
@@ -296,7 +330,8 @@ it("follows newly added history while at the latest period but hides the hint wh
 
 it("updates overflow on panel resize without moving an older scroll position", () => {
   const clientWidth = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(240)
-  vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockReturnValue(1400)
+  const scrollWidth = vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockReturnValue(1400)
+  mockChartGeometry()
   let resize = () => {}
   const disconnect = vi.fn()
   const observe = vi.fn()
@@ -316,15 +351,22 @@ it("updates overflow on panel resize without moving an older scroll position", (
     expect(observe).toHaveBeenCalledWith(chart.firstElementChild)
     chart.scrollLeft = 120
     fireEvent.scroll(chart)
+    const anchor = visibleChartBucket(chart)
     clientWidth.mockReturnValue(400)
+    scrollWidth.mockReturnValue(1500)
+    // Scroll clamping events can arrive before the observer; retain the old geometry.
+    fireEvent.scroll(chart)
     act(() => resize())
-    expect(chart.scrollLeft).toBe(120)
-    chart.scrollLeft = 1000
+    const after = visibleChartBucket(chart)
+    expect(after.key).toBe(anchor.key)
+    expect(after.offset).toBeCloseTo(anchor.offset)
+    expect(chart.scrollLeft).not.toBe(120)
+    chart.scrollLeft = 1100
     fireEvent.scroll(chart)
     clientWidth.mockReturnValue(450)
     act(() => resize())
-    expect(chart.scrollLeft).toBe(950)
-    clientWidth.mockReturnValue(1400)
+    expect(chart.scrollLeft).toBe(1050)
+    clientWidth.mockReturnValue(1500)
     act(() => resize())
     expect(chart.scrollLeft).toBe(0)
     expect(chart).not.toHaveAccessibleDescription()
