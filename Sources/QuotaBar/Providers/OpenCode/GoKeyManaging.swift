@@ -22,6 +22,11 @@ struct OpenCodeGoKeyEntry: Sendable, Equatable, Identifiable {
     static func hasMultipleAccounts(_ entries: [OpenCodeGoKeyEntry]) -> Bool {
         Set(entries.map(\.accountID)).count > 1
     }
+
+    /// The effective pin, not a stored ID that might refer to a key no longer in inventory.
+    static func selectedID(in entries: [OpenCodeGoKeyEntry]) -> String? {
+        entries.first(where: \.isActive)?.id
+    }
 }
 
 /// A `ProviderRuntime` whose account meters are keyed to one of several OpenCode Go API keys.
