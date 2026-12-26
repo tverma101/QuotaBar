@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { Info } from "lucide-react"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { GroupCard } from "@/components/modern/mac-ui"
@@ -20,6 +20,11 @@ import {
 } from "@/lib/history-token-timeline"
 import { TOTAL_SPEND_METRIC_TITLE, adaptiveTotalSpendColor } from "@/lib/total-spend"
 import { cn } from "@/lib/utils"
+
+// Keep even a long, dense chart's narrowest columns individually visible. The outer
+// viewport scrolls rather than squeezing columns down to a handful of subpixels.
+const MIN_COLUMN_WIDTH = 6
+const COLUMN_GAP = 2
 
 const dateLabel = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" })
 const monthYearLabel = new Intl.DateTimeFormat(undefined, { month: "short", year: "numeric" })
@@ -63,6 +68,11 @@ export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day
   const [hoverKey, setHoverKey] = useState<string | null>(null)
   const [focusKey, setFocusKey] = useState<string | null>(null)
   const columnRefs = useRef<(HTMLButtonElement | null)[]>([])
+  const chartRef = useRef<HTMLDivElement>(null)
+  const chartContentRef = useRef<HTMLDivElement>(null)
+  const scrollHintID = useId()
+  const [chartOverflows, setChartOverflows] = useState(false)
+  const followLatest = useRef(true)
 
   const clearSelection = () => {
     setPinnedKey(null)
@@ -119,7 +129,36 @@ export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day
   const tabStop = hoverIndex ?? pinnedIndex ?? focusIndex ?? last
   const empty = !timeline.providers.some((provider) => provider.tokens > 0 || (provider.costUsd ?? 0) > 0)
 
+  const chartMinWidth = timeline.buckets.length * MIN_COLUMN_WIDTH
+    + Math.max(0, timeline.buckets.length - 1) * COLUMN_GAP
+
+  useLayoutEffect(() => {
+    const chart = chartRef.current
+    const content = chartContentRef.current
+    if (!chart || !content) {
+      // Empty ranges have no scroll viewport. When data returns, start at the newest period.
+      followLatest.current = true
+      setChartOverflows(false)
+      return
+    }
+
+    const updateViewport = () => {
+      const end = Math.max(0, chart.scrollWidth - chart.clientWidth)
+      setChartOverflows(end > 0)
+      // A first render, range change, or resize while at the end follows the newest bucket.
+      // A refresh or resize must not jump away from an older period the user is inspecting.
+      if (followLatest.current) chart.scrollLeft = end
+    }
+
+    updateViewport()
+    const observer = new ResizeObserver(updateViewport)
+    observer.observe(chart)
+    observer.observe(content)
+    return () => observer.disconnect()
+  }, [empty, range, chartMinWidth])
+
   const changeRange = (next: TokenTimelineRange) => {
+    if (next !== range) followLatest.current = true
     setRange(next)
     clearSelection()
   }
@@ -183,78 +222,98 @@ export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day
         ) : (
           <SpendHero focus={metric} totals={totals} rows={legend} exact={exact} onSwap={swapFocus}>
             {periodPicker}
-            <div
-              role="group"
-              aria-label={metric === "tokens" ? (timeline.weekly ? "Weekly token activity" : "Daily token activity") : timeline.weekly ? "Weekly cost activity" : "Daily cost activity"}
-              className="flex h-[96px] gap-[2px]"
-            >
-              {timeline.buckets.map((bucket, index) => {
-                const total = bucketMetricTotal(bucket)
-                const label = bucketLabel(bucket)
-                const bucketKey = timelineDayKey(bucket.date)
-                const tokensTotal = [...bucket.values.values()].reduce((a, b) => a + b, 0)
-                const bucketSaturated = bucket.saturated.size > 0 || isSaturatedTokenCount(tokensTotal)
-                const columnLabel =
-                  metric === "tokens"
-                    ? `${label}: ${bucketSaturated ? "≥" : ""}${formatCompactTokens(total)} tokens`
-                    : bucket.costUsd == null
-                      ? `${label}: No cost data`
-                      : `${label}: ${bucket.costIsLowerBound ? "≥" : ""}${formatCompactMoney(total)}`
-                return (
-                  <button
-                    key={bucketKey}
-                    type="button"
-                    ref={(el) => {
-                      columnRefs.current[index] = el
-                    }}
-                    tabIndex={index === tabStop ? 0 : -1}
-                    aria-pressed={pinnedIndex === index}
-                    aria-label={columnLabel}
-                    className={cn(
-                      "flex h-full min-w-0 flex-1 items-end rounded-[3px] outline-none transition-opacity focus-visible:ring-2 focus-visible:ring-ring",
-                      hoverIndex === index && "bg-foreground/[0.08]",
-                    )}
-                    style={{ opacity: active == null || active === index ? 1 : 0.35 }}
-                    onMouseEnter={() => setHoverKey(bucketKey)}
-                    onMouseLeave={() => setHoverKey((current) => (current === bucketKey ? null : current))}
-                    onFocus={() => {
-                      setHoverKey(bucketKey)
-                      setFocusKey(bucketKey)
-                    }}
-                    onBlur={() => setHoverKey((current) => (current === bucketKey ? null : current))}
-                    onClick={() => setPinnedKey((current) => (current === bucketKey ? null : bucketKey))}
-                    onKeyDown={(event) => {
-                      const delta =
-                        event.key === "ArrowLeft" || event.key === "ArrowDown"
-                          ? -1
-                          : event.key === "ArrowRight" || event.key === "ArrowUp"
-                            ? 1
-                            : 0
-                      if (!delta && event.key !== "Home" && event.key !== "End") return
-                      event.preventDefault()
-                      stepFocus(event.key === "Home" ? 0 : event.key === "End" ? last : index + delta)
-                    }}
-                  >
-                    {total > 0 ? (
-                      <span className="flex w-full flex-col-reverse overflow-hidden rounded-[2px]" style={{ height: `${(total / max) * 100}%` }}>
-                        {orderedProviders.map((provider) => {
-                          const value = metric === "tokens" ? (bucket.values.get(provider.id) ?? 0) : (bucket.costValues.get(provider.id) ?? 0)
-                          if (value <= 0) return null
-                          return (
-                            <span
-                              key={provider.id}
-                              className="block w-full"
-                              style={{ height: `${(value / total) * 100}%`, minHeight: 2, backgroundColor: colors.get(provider.id) }}
-                            />
-                          )
-                        })}
-                      </span>
-                    ) : (
-                      <span className="block h-[2px] w-full rounded-full bg-track" />
-                    )}
-                  </button>
-                )
-              })}
+            <div>
+              {chartOverflows ? (
+                <p id={scrollHintID} className="mb-1 text-[11px] text-muted-foreground">
+                  Scroll horizontally to see older periods.
+                </p>
+              ) : null}
+              <div
+                ref={chartRef}
+                dir="ltr"
+                role="group"
+                aria-describedby={chartOverflows ? scrollHintID : undefined}
+                aria-label={metric === "tokens" ? (timeline.weekly ? "Weekly token activity" : "Daily token activity") : timeline.weekly ? "Weekly cost activity" : "Daily cost activity"}
+                className="min-w-0 max-w-full overflow-x-auto"
+                onScroll={(event) => {
+                  const chart = event.currentTarget
+                  followLatest.current = chart.scrollWidth - chart.clientWidth - chart.scrollLeft <= 1
+                }}
+              >
+                <div
+                  ref={chartContentRef}
+                  className="flex h-[96px] gap-[2px]"
+                  style={{ minWidth: `max(100%, ${chartMinWidth}px)` }}
+                >
+                  {timeline.buckets.map((bucket, index) => {
+                    const total = bucketMetricTotal(bucket)
+                    const label = bucketLabel(bucket)
+                    const bucketKey = timelineDayKey(bucket.date)
+                    const tokensTotal = [...bucket.values.values()].reduce((a, b) => a + b, 0)
+                    const bucketSaturated = bucket.saturated.size > 0 || isSaturatedTokenCount(tokensTotal)
+                    const columnLabel =
+                      metric === "tokens"
+                        ? `${label}: ${bucketSaturated ? "≥" : ""}${formatCompactTokens(total)} tokens`
+                        : bucket.costUsd == null
+                          ? `${label}: No cost data`
+                          : `${label}: ${bucket.costIsLowerBound ? "≥" : ""}${formatCompactMoney(total)}`
+                    return (
+                      <button
+                        key={bucketKey}
+                        type="button"
+                        ref={(el) => {
+                          columnRefs.current[index] = el
+                        }}
+                        tabIndex={index === tabStop ? 0 : -1}
+                        aria-pressed={pinnedIndex === index}
+                        aria-label={columnLabel}
+                        className={cn(
+                          "flex h-full min-w-0 flex-1 items-end rounded-[3px] outline-none transition-opacity focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                          hoverIndex === index && "bg-foreground/[0.08]",
+                        )}
+                        style={{ opacity: active == null || active === index ? 1 : 0.35 }}
+                        onMouseEnter={() => setHoverKey(bucketKey)}
+                        onMouseLeave={() => setHoverKey((current) => (current === bucketKey ? null : current))}
+                        onFocus={() => {
+                          setHoverKey(bucketKey)
+                          setFocusKey(bucketKey)
+                        }}
+                        onBlur={() => setHoverKey((current) => (current === bucketKey ? null : current))}
+                        onClick={() => setPinnedKey((current) => (current === bucketKey ? null : bucketKey))}
+                        onKeyDown={(event) => {
+                          const delta =
+                            event.key === "ArrowLeft" || event.key === "ArrowDown"
+                              ? -1
+                              : event.key === "ArrowRight" || event.key === "ArrowUp"
+                                ? 1
+                                : 0
+                          if (!delta && event.key !== "Home" && event.key !== "End") return
+                          event.preventDefault()
+                          stepFocus(event.key === "Home" ? 0 : event.key === "End" ? last : index + delta)
+                        }}
+                      >
+                        {total > 0 ? (
+                          <span className="flex w-full flex-col-reverse overflow-hidden rounded-[2px]" style={{ height: `${(total / max) * 100}%` }}>
+                            {orderedProviders.map((provider) => {
+                              const value = metric === "tokens" ? (bucket.values.get(provider.id) ?? 0) : (bucket.costValues.get(provider.id) ?? 0)
+                              if (value <= 0) return null
+                              return (
+                                <span
+                                  key={provider.id}
+                                  className="block w-full"
+                                  style={{ height: `${(value / total) * 100}%`, minHeight: 2, backgroundColor: colors.get(provider.id) }}
+                                />
+                              )
+                            })}
+                          </span>
+                        ) : (
+                          <span className="block h-[2px] w-full rounded-full bg-track" />
+                        )}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
             </div>
             <div className="flex items-baseline justify-between gap-2 whitespace-nowrap text-[12px]">
               <span className="font-semibold">

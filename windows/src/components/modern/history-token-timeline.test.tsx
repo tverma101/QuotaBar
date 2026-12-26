@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, expect, it, vi } from "vitest"
 import { HistoryTokenTimeline } from "./history-token-timeline"
@@ -231,4 +231,106 @@ it("floors share bar slivers and renormalizes shares to sum to one", () => {
 it("says there is no data when every recorded day is zero", () => {
   render(<HistoryTokenTimeline rows={[row("codex", "2026-12-11", 0, { costUsd: 0 })]} day={day} />)
   expect(screen.getByText("No usage data for this period")).toBeInTheDocument()
+})
+
+it("keeps every long-history column wide enough to reach and starts at the latest period", async () => {
+  // jsdom has no layout; simulate actual scroll viewport dimensions while asserting the
+  // rendered content's explicit sizing contract and the chronological keyboard stops.
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(240)
+  vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockReturnValue(1400)
+  const user = userEvent.setup()
+  render(<HistoryTokenTimeline rows={[
+    row("muse", "2023-12-11", 100),
+    row("muse", "2026-12-11", 200),
+  ]} day={day} />)
+  const chart = screen.getByRole("group", { name: "Weekly token activity" })
+  const columns = chart.querySelectorAll<HTMLButtonElement>("button")
+  expect(columns.length).toBeGreaterThan(150)
+  expect(chart).toHaveClass("overflow-x-auto", "max-w-full")
+  expect(chart).toHaveAccessibleDescription("Scroll horizontally to see older periods.")
+  expect(chart.firstElementChild).toHaveStyle({
+    minWidth: `max(100%, ${columns.length * 6 + (columns.length - 1) * 2}px)`,
+  })
+  expect(chart.scrollLeft).toBe(1160)
+  expect(columns[columns.length - 1]).toHaveAttribute("tabindex", "0")
+  columns[columns.length - 1].focus()
+  await user.keyboard("{Home}")
+  expect(columns[0]).toHaveFocus()
+  await user.keyboard("{End}")
+  expect(columns[columns.length - 1]).toHaveFocus()
+})
+
+it("does not jump back to the latest period while browsing older buckets after a refresh", () => {
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(240)
+  const scrollWidth = vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockReturnValue(1400)
+  const data = [row("muse", "2023-12-11", 100), row("muse", "2026-12-11", 200)]
+  const { rerender } = render(<HistoryTokenTimeline rows={data} day={day} />)
+  const chart = screen.getByRole("group", { name: "Weekly token activity" })
+  chart.scrollLeft = 120
+  fireEvent.scroll(chart)
+  scrollWidth.mockReturnValue(1500)
+  rerender(<HistoryTokenTimeline rows={[row("muse", "2023-11-11", 100), ...data]} day={day} />)
+  expect(chart.scrollLeft).toBe(120)
+
+  // Selecting another period deliberately resets to that period's newest bucket.
+  fireEvent.click(screen.getByRole("button", { name: "90 Days" }))
+  expect(screen.getByRole("group", { name: "Daily token activity" }).scrollLeft).toBe(1260)
+})
+
+it("follows newly added history while at the latest period but hides the hint when the chart fits", () => {
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(240)
+  const scrollWidth = vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockReturnValue(1400)
+  const data = [row("muse", "2023-12-11", 100), row("muse", "2026-12-11", 200)]
+  const { rerender } = render(<HistoryTokenTimeline rows={data} day={day} />)
+  const chart = screen.getByRole("group", { name: "Weekly token activity" })
+  expect(chart.scrollLeft).toBe(1160)
+  fireEvent.scroll(chart)
+  scrollWidth.mockReturnValue(1500)
+  rerender(<HistoryTokenTimeline rows={[row("muse", "2023-11-11", 100), ...data]} day={day} />)
+  expect(chart.scrollLeft).toBe(1260)
+  scrollWidth.mockReturnValue(240)
+  fireEvent.click(screen.getByRole("button", { name: "30 Days" }))
+  expect(screen.getByRole("group", { name: "Daily token activity" })).not.toHaveAccessibleDescription()
+  expect(screen.queryByText("Scroll horizontally to see older periods.")).toBeNull()
+})
+
+it("updates overflow on panel resize without moving an older scroll position", () => {
+  const clientWidth = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(240)
+  vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockReturnValue(1400)
+  let resize = () => {}
+  const disconnect = vi.fn()
+  const observe = vi.fn()
+  class ResizeObserverFixture {
+    constructor(callback: () => void) { resize = callback }
+    observe = observe
+    disconnect = disconnect
+  }
+  vi.stubGlobal("ResizeObserver", ResizeObserverFixture)
+  try {
+    const { unmount } = render(<HistoryTokenTimeline rows={[
+      row("muse", "2023-12-11", 100),
+      row("muse", "2026-12-11", 200),
+    ]} day={day} />)
+    const chart = screen.getByRole("group", { name: "Weekly token activity" })
+    expect(observe).toHaveBeenCalledWith(chart)
+    expect(observe).toHaveBeenCalledWith(chart.firstElementChild)
+    chart.scrollLeft = 120
+    fireEvent.scroll(chart)
+    clientWidth.mockReturnValue(400)
+    act(() => resize())
+    expect(chart.scrollLeft).toBe(120)
+    chart.scrollLeft = 1000
+    fireEvent.scroll(chart)
+    clientWidth.mockReturnValue(450)
+    act(() => resize())
+    expect(chart.scrollLeft).toBe(950)
+    clientWidth.mockReturnValue(1400)
+    act(() => resize())
+    expect(chart.scrollLeft).toBe(0)
+    expect(chart).not.toHaveAccessibleDescription()
+    unmount()
+    expect(disconnect).toHaveBeenCalled()
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })
