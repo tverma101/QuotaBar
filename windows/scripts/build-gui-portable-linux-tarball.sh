@@ -41,12 +41,17 @@ if [[ ! -d "$RES/bundled_plugins" ]]; then
   exit 1
 fi
 
+node "$ROOT/scripts/check-public-plugin-bundle.cjs" "$RES/bundled_plugins"
+echo "Prebuilt GUI/CLI binary provenance is not verified; rebuild both from this public checkout before distribution." >&2
+
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$STAGE/root"
 cp -f "$BIN" "$CLI" "$STAGE/root/"
 cp -a "$RES" "$STAGE/root/resources"
 rm -f "$STAGE/root/resources/WebView2Loader.dll" "$STAGE/root/resources/WINDOWS-PORTABLE.txt"
+
+node "$ROOT/scripts/check-public-plugin-bundle.cjs" "$STAGE/root/resources/bundled_plugins"
 
 OUT="$ROOT/quotabar_${VERSION}_linux_${TAG}.tar.gz"
 rm -f "$OUT"

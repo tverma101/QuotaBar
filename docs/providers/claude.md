@@ -112,8 +112,7 @@ locations, including the packaged app. A Claude Code home override selects the C
 without disabling Cowork history. Reading these logs does not connect a Desktop login.
 
 On Windows, an additional account uses its own login and does not inherit the default Claude
-account's local spend. VM Box history matches an account using its verified Claude profile IDs,
-not its card label.
+account's local spend.
 
 Growing session files keep a small, bounded append cache so the next refresh reads their new bytes.
 Detected replacements, truncations, and rewrites are parsed again. Incomplete final lines are retried
