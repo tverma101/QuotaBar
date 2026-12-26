@@ -104,6 +104,10 @@ visibility gate. This keeps the panel responsive when opened without leaving dis
 timers consuming idle CPU while it is hidden. The menu-bar image observer separately coalesces rapid
 observable writes into one delayed render and skips reapplying the same memoized image.
 
+Figures that change use `figureTransition()`, a crossfade. Do not use SwiftUI's rolling-digit `numericText`
+transition: macOS keeps a font cache entry for every size it draws until the app quits, so each value change
+grows the app for good.
+
 Providers with spend tiles carry an explicit history scope beside their export descriptors. Machine-local
 sources can be summed across device files; account-wide sources such as Cursor cannot. `WidgetDataStore`
 re-renders only the spend rows from the union, leaving quota and error state local.
