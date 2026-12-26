@@ -38,6 +38,7 @@ fn request(home: &TempDir) -> ScanRequest {
         window: window(),
         request_id: None,
         include_points: true,
+        packed_points: false,
         enabled_sources: None,
         capy_calls: Vec::new(),
         background: false,
@@ -854,6 +855,55 @@ fn points_are_left_out_unless_requested() {
     let value = serde_json::to_value(&report).unwrap();
     assert_eq!(value["pi"]["points"], json!([]));
     assert_eq!(value["pi"]["pointModels"], json!([]));
+}
+
+#[test]
+fn packed_points_carry_the_same_values_as_the_arrays() {
+    use base64::Engine as _;
+    let window = window();
+    let mut reading = Reading::default();
+    for (offset, output_tokens) in [(10, 200), (20, i64::from(u32::MAX) + 5)] {
+        reading.add(
+            &Sample {
+                finished_ms: window.today_ms + offset,
+                duration_ms: 2_000,
+                output_tokens,
+                model: Some("a".into()),
+                prompt: None,
+            },
+            window,
+        );
+    }
+    let plain = serde_json::to_value(&reading).unwrap();
+    assert!(
+        plain.get("packedPoints").is_none(),
+        "arrays stay the default"
+    );
+
+    reading.pack_points();
+    let packed = serde_json::to_value(&reading).unwrap();
+    assert_eq!(packed["points"], json!([]));
+    assert_eq!(packed["pointModels"], json!(["a"]));
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(packed["packedPoints"].as_str().unwrap())
+        .unwrap();
+    let mut expected = Vec::new();
+    for (offset, tokens) in [(10, 200), (20, i64::from(u32::MAX) + 5)] {
+        expected.extend((window.today_ms + offset).to_le_bytes());
+        expected.extend(2_000u32.to_le_bytes());
+        expected.extend(tokens.to_le_bytes());
+        expected.extend(0u32.to_le_bytes());
+        expected.extend(2_000u32.to_le_bytes());
+    }
+    assert_eq!(bytes, expected);
+    assert_eq!(bytes.len(), 2 * 28);
+    assert_eq!(plain["points"][1][2], json!(i64::from(u32::MAX) + 5));
+    assert_eq!(plain["today"], packed["today"]);
+    assert_eq!(plain["week"], packed["week"]);
+    assert_eq!(
+        plain["today"]["tokens"].as_f64(),
+        Some((i64::from(u32::MAX) + 205) as f64)
+    );
 }
 
 #[test]

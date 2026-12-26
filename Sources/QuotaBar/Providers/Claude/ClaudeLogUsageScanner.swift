@@ -16,8 +16,9 @@ enum ClaudeLogUsageScanResult: Sendable {
 
 /// Account-scoped Claude cards share physical logs. Cache ownership metadata across those cards so
 /// each candidate session is classified once; nonmatching usage rows never enter the parse/fold cache.
-private actor ClaudeSessionOwnershipIndex {
+actor ClaudeSessionOwnershipIndex {
     static let shared = ClaudeSessionOwnershipIndex()
+    static let maxEntries = 1024
     private static let ownershipReadDiagnosticBase = "claude.session.ownership-read."
 
     private struct CachedIdentity {
@@ -30,6 +31,7 @@ private actor ClaudeSessionOwnershipIndex {
     }
 
     private var entries: [String: CachedIdentity] = [:]
+    private var oldestPath: String?
 
     func identity(for file: JSONLScanning.DiscoveredFile) -> ClaudeSessionOwnershipLookupResult {
         if let cached = entries[file.path], cached.size == file.size,
@@ -49,16 +51,49 @@ private actor ClaudeSessionOwnershipIndex {
             return .unreadable
         }
         DiagnosticGate.clearFailures(prefix: Self.failureDiagnosticPrefix(for: file.path))
-        entries[file.path] = CachedIdentity(
+        remember(file: file, identity: CachedIdentity(
             size: file.size, mtime: file.mtime, attributeMtime: file.attributeMtime,
             organizationID: identity.organizationID, accountID: identity.accountID,
             isAmbiguous: identity.isAmbiguous
-        )
+        ))
         return .readable(
             organizationID: identity.organizationID,
             accountID: identity.accountID,
             isAmbiguous: identity.isAmbiguous
         )
+    }
+
+    private func precedes(_ lhs: String, _ lhsDate: Date, _ rhs: String, _ rhsDate: Date) -> Bool {
+        lhsDate == rhsDate ? lhs < rhs : lhsDate < rhsDate
+    }
+
+    private func remember(file: JSONLScanning.DiscoveredFile, identity: CachedIdentity) {
+        let path = file.path
+        // Keep the newest revisions with a stable path tie-break. An overflow miss that cannot
+        // improve the retained set still returns its fresh ownership, without evicting hot entries.
+        if entries[path] == nil, entries.count >= Self.maxEntries,
+           let oldestPath, let oldest = entries[oldestPath] {
+            guard precedes(oldestPath, oldest.mtime, path, identity.mtime) else { return }
+            entries.removeValue(forKey: oldestPath)
+            self.oldestPath = nil
+        }
+        entries[path] = identity
+        if oldestPath == nil || oldestPath == path {
+            oldestPath = entries.min {
+                precedes($0.key, $0.value.mtime, $1.key, $1.value.mtime)
+            }?.key
+        } else if let oldestPath, let oldest = entries[oldestPath],
+                  precedes(path, identity.mtime, oldestPath, oldest.mtime) {
+            self.oldestPath = path
+        }
+    }
+
+    func cachedEntryCountForTesting() -> Int {
+        entries.count
+    }
+
+    func containsCachedEntryForTesting(_ path: String) -> Bool {
+        entries[path] != nil
     }
 
     private static func failureDiagnosticPrefix(for path: String) -> String {
@@ -271,19 +306,23 @@ actor ClaudeLogUsageScanner {
         }
 
         guard var files = Self.usageFilesIfComplete(under: roots) else { return .incomplete }
+        // Ownership reads are unnecessary for old files, but their metadata still fences the fold:
+        // an append can bring one into the requested window while another file is being read.
+        let skippedFiles = organizationID == nil ? [] : files.filter { $0.mtime < since }
         if let organizationID {
-            guard let owned = await ownedUsageFiles(files, organizationID: organizationID) else {
+            guard let owned = await ownedUsageFiles(files, organizationID: organizationID, since: since) else {
                 return .incomplete
             }
             files = owned
         }
-        guard !Task.isCancelled else { return .incomplete }
+        guard !Task.isCancelled, JSONLScanning.filesStillMatch(skippedFiles) else { return .incomplete }
         guard !files.isEmpty else {
             aggregateCache = nil
             FutureTimestampRevisionGate.retain(identity: futureIdentity, paths: [])
             _ = await scanner.items(
                 from: [], since: since, cacheIdentity: cacheIdentity, parseFile: { url in Self.parseFile(at: url) }
             )
+            guard !Task.isCancelled, JSONLScanning.filesStillMatch(skippedFiles) else { return .incomplete }
             DiagnosticGate.clearFailure(Self.futureTimestampDiagnosticGateKey(for: futureIdentity))
             return .complete(nil)
         }
@@ -301,6 +340,7 @@ actor ClaudeLogUsageScanner {
             pricingToken: pricing.aggregateCacheToken
         )
         if let cached = aggregateCache?.lookup(aggregateKey, now: now) {
+            guard JSONLScanning.filesStillMatch(skippedFiles), !Task.isCancelled else { return .incomplete }
             DiagnosticGate.clearFailure(Self.futureTimestampDiagnosticGateKey(for: futureIdentity))
             return .complete(cached)
         }
@@ -318,7 +358,7 @@ actor ClaudeLogUsageScanner {
             fileStarted: { bucket.begin($0) },
             fileCompleted: { path, _ in bucket.finish(path) }
         )
-        guard complete, !Task.isCancelled else { return .incomplete }
+        guard complete, !Task.isCancelled, JSONLScanning.filesStillMatch(skippedFiles) else { return .incomplete }
         // Index once: a linear lookup per future-timestamp file made this O(files × future entries)
         // on a scan that already walks every session file.
         let filesByPath = Dictionary(files.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
@@ -335,7 +375,7 @@ actor ClaudeLogUsageScanner {
         let deduped = Self.dedup(bucket.items)
         guard !Task.isCancelled else { return .incomplete }
         let result = Self.aggregate(entries: deduped, since: since, pricing: pricing)
-        guard !Task.isCancelled else { return .incomplete }
+        guard !Task.isCancelled, JSONLScanning.filesStillMatch(skippedFiles) else { return .incomplete }
         aggregateCache = ClaudeUsageFoldCache(key: aggregateKey, observedAt: now, value: result)
         return .complete(result)
     }
@@ -412,11 +452,14 @@ actor ClaudeLogUsageScanner {
         let cacheIdentity = cacheIdentityOverride
             ?? (identityPaths.isEmpty ? "no-claude-root" : identityPaths.joined(separator: "\n"))
         guard var files = Self.usageFilesIfComplete(under: roots) else { return false }
+        // Ownership reads are unnecessary for old files, but their metadata still fences the fold:
+        // an append can bring one into the requested window while another file is being read.
+        let skippedFiles = organizationID == nil ? [] : files.filter { $0.mtime < since }
         if let organizationID {
-            guard let owned = await ownedUsageFiles(files, organizationID: organizationID) else { return false }
+            guard let owned = await ownedUsageFiles(files, organizationID: organizationID, since: since) else { return false }
             files = owned
         }
-        guard !Task.isCancelled else { return false }
+        guard !Task.isCancelled, JSONLScanning.filesStillMatch(skippedFiles) else { return false }
         let futureIdentity = futureGateIdentity(kind: "gateway", cacheIdentity: cacheIdentity)
         guard !files.isEmpty else {
             gatewayCache = nil
@@ -436,12 +479,13 @@ actor ClaudeLogUsageScanner {
             files: files, identity: cacheIdentity, since: since
         )
         if hostedGatewayOnly, let cached = gatewayCache?.lookup(gatewayKey, now: now) {
+            guard JSONLScanning.filesStillMatch(skippedFiles), !Task.isCancelled else { return false }
             DiagnosticGate.clearFailure(Self.futureTimestampDiagnosticGateKey(for: futureIdentity))
             for entry in cached {
                 guard !Task.isCancelled else { return false }
                 visit(entry)
             }
-            return !Task.isCancelled
+            return !Task.isCancelled && JSONLScanning.filesStillMatch(skippedFiles)
         }
         if hostedGatewayOnly { gatewayCache = nil }
         let deduplication = ClaudeEntryDeduplication()
@@ -458,7 +502,7 @@ actor ClaudeLogUsageScanner {
             fileCompleted: { path, _ in bucket.finish(path) },
             toleratesGatewayAppends: hostedGatewayOnly
         )
-        guard complete, !Task.isCancelled else { return false }
+        guard complete, !Task.isCancelled, JSONLScanning.filesStillMatch(skippedFiles) else { return false }
         let filesByPath = Dictionary(files.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
         for (path, timestamp) in bucket.futureTimestamps {
             guard let file = filesByPath[path],
@@ -479,7 +523,8 @@ actor ClaudeLogUsageScanner {
             guard !Task.isCancelled else { return false }
             visit(entry)
         }
-        if hostedGatewayOnly, !Task.isCancelled, entries.count <= Self.maximumCachedGatewayEntries {
+        guard !Task.isCancelled, JSONLScanning.filesStillMatch(skippedFiles) else { return false }
+        if hostedGatewayOnly, entries.count <= Self.maximumCachedGatewayEntries {
             gatewayCache = ClaudeUsageFoldCache(key: gatewayKey, observedAt: now, value: entries)
         }
         return !Task.isCancelled
@@ -672,7 +717,8 @@ actor ClaudeLogUsageScanner {
     /// inherit their parent session's ownership. Keep this outside the shared parsed-entry cache.
     private func ownedUsageFiles(
         _ files: [JSONLScanning.DiscoveredFile],
-        organizationID: String
+        organizationID: String,
+        since: Date
     ) async -> [JSONLScanning.DiscoveredFile]? {
         let coworkPrefix = homeDirectory()
             .appendingPathComponent("Library/Application Support/Claude/local-agent-mode-sessions")
@@ -684,6 +730,10 @@ actor ClaudeLogUsageScanner {
 
         for file in files {
             guard !Task.isCancelled else { return nil }
+            // The scanner skips files whose content mtime predates the window, so never spend an
+            // ownership-prefix read (or retain an index entry) for them. Keep `filesByPath` complete
+            // above so a recent subagent can still inherit its older parent session's ownership.
+            guard file.mtime >= since else { continue }
             guard seenPaths.insert(file.path).inserted else { continue }
             let canonicalPath = URL(fileURLWithPath: file.path).resolvingSymlinksInPath().path
             if canonicalPath.hasPrefix(coworkPrefix) {

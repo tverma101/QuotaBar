@@ -1,4 +1,5 @@
 import XCTest
+import os
 @testable import QuotaBar
 
 @MainActor
@@ -143,6 +144,143 @@ final class WidgetDataStoreTests: XCTestCase {
         XCTAssertNil(reloaded?.line(label: "Session"))
         XCTAssertNotNil(reloaded?.line(label: "Today"))
         XCTAssertEqual(reloaded?.usageHistory?.series.daily.first?.totalTokens, 500)
+    }
+
+    /// Reproduce invalidation at the new asynchronous boundary, not merely while the provider
+    /// fetches. A completed encode must not write or publish when the original request lost ownership.
+    func testSuspendedSnapshotPreparationCannotPublishAfterAccountChangeOrDisable() async throws {
+        for disableAndReenable in [false, true] {
+            let provider = Provider(id: "opencode", displayName: "OpenCode", icon: .providerMark("opencode"))
+            let meter = WidgetDescriptor.percent(id: "opencode.session", provider: provider, title: "Session")
+            let historyDescriptor = WidgetDescriptor.usageTrend(provider: provider).exportingHistory(
+                scope: .machineLocal, estimatedCost: true, sourceNote: "local"
+            )
+            let descriptors = [meter, historyDescriptor]
+            let now = Date(timeIntervalSince1970: 1_800_000_000)
+            let history = ProviderUsageHistory(series: DailyUsageSeries(daily: [
+                DailyUsageEntry(date: "2026-10-14", totalTokens: 500, costUSD: 5)
+            ]))
+            let previous = ProviderSnapshot(
+                providerID: provider.id, displayName: provider.displayName, plan: "Go",
+                lines: [.progress(label: "Session", used: 10, limit: 100, format: .percent)],
+                refreshedAt: now, usageHistory: history
+            )
+            var fetched = previous
+            fetched.lines = [.progress(label: "Session", used: 80, limit: 100, format: .percent)]
+            let defaults = makeUserDefaults("prepare-ownership")
+            let prepared = OSAllocatedUnfairLock(initialState: false)
+            let release = DispatchSemaphore(value: 0)
+            defer { release.signal() }
+            let cache = ProviderSnapshotCache(
+                userDefaults: defaults, storageKey: "snapshots", ttl: 600, now: { now },
+                didPrepareSnapshot: {
+                    prepared.withLock { $0 = true }
+                    // Bounded so an assertion failure cannot leave the serial queue suspended.
+                    _ = release.wait(timeout: .now() + TestLimit.hold)
+                }
+            )
+            cache.store(previous)
+            let runtime = SequenceProviderRuntime(provider: provider, descriptors: descriptors, snapshots: [fetched])
+            var enabled = true
+            let store = WidgetDataStore(
+                registry: WidgetRegistry(providers: [provider], descriptors: descriptors),
+                providers: [runtime], cache: cache, defaults: defaults,
+                isProviderEnabled: { _ in enabled }, now: { now }
+            )
+            let refresh = Task {
+                await ProviderRefreshContext.$scope.withValue(.full) {
+                    await store.refresh(providerID: provider.id, force: true)
+                }
+            }
+            await waitUntil({ prepared.withLock { $0 } }, "the fetched snapshot is encoded but not committed")
+            if disableAndReenable {
+                enabled = false
+                store.providerEnablementDidChange(changedProviderIDs: [provider.id])
+                enabled = true
+                store.providerEnablementDidChange(changedProviderIDs: [provider.id])
+            } else {
+                store.invalidateQuotaStateForAccountSelectionChange(providerID: provider.id)
+            }
+            let expected = store.localSnapshots[provider.id]
+            let persistedExpected = defaults.data(forKey: "snapshots")
+            XCTAssertNil(cache.snapshot(providerID: provider.id), "invalidation drops freshness")
+            release.signal()
+            let outcome = await refresh.value
+            XCTAssertEqual(outcome, .skipped)
+            XCTAssertEqual(defaults.data(forKey: "snapshots"), persistedExpected, "canceled preparation must not write")
+            XCTAssertEqual(store.localSnapshots[provider.id], expected, "stale result cannot repaint the card")
+            XCTAssertNil(cache.snapshot(providerID: provider.id), "stale result cannot restore freshness")
+            if disableAndReenable {
+                XCTAssertEqual(expected?.line(label: "Session"), previous.line(label: "Session"))
+            } else {
+                XCTAssertNil(expected?.line(label: "Session"), "selection cleared the old account")
+            }
+        }
+    }
+
+    /// The fold's provider result can arrive first, while its immutable encoding is in flight.
+    /// A meter-only refresh can publish during that time. The later fold must merge from the newest
+    /// stored meter result, not publish the pre-encoded history-only snapshot.
+    func testSnapshotPreparationOverlapKeepsNewMeterAndFoldHistory() async throws {
+        let provider = Provider(id: "antigravity", displayName: "Antigravity", icon: .providerMark("antigravity"))
+        let meter = WidgetDescriptor.percent(id: "antigravity.session", provider: provider, title: "Session")
+        let historyDescriptor = WidgetDescriptor.usageTrend(provider: provider).exportingHistory(
+            scope: .machineLocal, estimatedCost: true, sourceNote: "local"
+        )
+        let descriptors = [meter, historyDescriptor]
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let history = ProviderUsageHistory(series: DailyUsageSeries(daily: [
+            DailyUsageEntry(date: "2026-10-14", totalTokens: 500, costUSD: 5)
+        ]))
+        let meters = ProviderSnapshot(
+            providerID: provider.id, displayName: provider.displayName, plan: "Fresh plan",
+            lines: [.progress(label: "Session", used: 44, limit: 100, format: .percent)],
+            refreshedAt: now
+        )
+        let fold = ProviderSnapshot(
+            providerID: provider.id, displayName: provider.displayName, lines: [],
+            refreshedAt: now.addingTimeInterval(-60), usageHistory: history
+        )
+        let defaults = makeUserDefaults("prepare-overlap")
+        let prepared = OSAllocatedUnfairLock(initialState: false)
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let cache = ProviderSnapshotCache(
+            userDefaults: defaults, storageKey: "snapshots", ttl: 600, now: { now },
+            didPrepareSnapshot: {
+                prepared.withLock { $0 = true }
+                _ = release.wait(timeout: .now() + TestLimit.hold)
+            }
+        )
+        let runtime = PanelMeterOverlapProviderRuntime(
+            provider: provider, descriptors: descriptors, freshMeters: meters, staleFold: fold
+        )
+        let store = WidgetDataStore(
+            registry: WidgetRegistry(providers: [provider], descriptors: descriptors),
+            providers: [runtime], cache: cache, defaults: defaults, now: { now }
+        )
+        let foldTask = Task {
+            await ProviderRefreshContext.$scope.withValue(.panelAccounting) {
+                await store.refresh(providerID: provider.id, force: true, bypassSnapshotCache: true)
+            }
+        }
+        await waitUntil({ runtime.didStartFold }, "fold started")
+        runtime.resumeFold()
+        await waitUntil({ prepared.withLock { $0 } }, "fold is encoded, but not committed")
+        let meterOutcome = await ProviderRefreshContext.$scope.withValue(.panelMeters) {
+            await store.refresh(providerID: provider.id, force: true, bypassSnapshotCache: true)
+        }
+        XCTAssertEqual(meterOutcome, .refreshed)
+        XCTAssertEqual(store.localSnapshots[provider.id]?.line(label: "Session"), meters.line(label: "Session"))
+        release.signal()
+        let foldOutcome = await foldTask.value
+        XCTAssertEqual(foldOutcome, .refreshed)
+        let final = try XCTUnwrap(store.localSnapshots[provider.id])
+        XCTAssertEqual(final.plan, meters.plan)
+        XCTAssertEqual(final.line(label: "Session"), meters.line(label: "Session"))
+        XCTAssertEqual(final.quotaRefreshedAt, meters.refreshedAt)
+        XCTAssertEqual(final.usageHistory, history)
+        XCTAssertEqual(cache.loadSnapshots(providerIDs: [provider.id])[provider.id], final)
     }
 
     func testInFlightProviderRefreshIsDeferredAndSignaledWhenConflictCompletes() async {

@@ -7,17 +7,9 @@
 //!
 //! Public QuotaBar builds therefore read only the Antigravity token history already on local disk.
 //! The plugin host enforces that here, below the plugins, so a plugin bug cannot reach Google.
-//! A private owner build opts back in by compiling with `QUOTABAR_GOOGLE_PRIVATE_ACCESS=1`.
+//! The public repository never enables access through build-time environment variables.
 
-/// Whether this binary may read Google credentials or query Antigravity's live quota sources.
-pub const PRIVATE_GOOGLE_ACCESS: bool = is_one(option_env!("QUOTABAR_GOOGLE_PRIVATE_ACCESS"));
-
-const fn is_one(value: Option<&str>) -> bool {
-    match value {
-        Some(value) => matches!(value.as_bytes(), [b'1']),
-        None => false,
-    }
-}
+pub const PRIVATE_GOOGLE_ACCESS: bool = false;
 
 /// Error text a plugin sees when the host refuses a Google-restricted operation.
 pub const BLOCKED_MESSAGE: &str =
@@ -48,7 +40,7 @@ pub fn is_google_cookie_host(host: &str) -> bool {
     host == "google.com" || host.ends_with(".google.com")
 }
 
-/// Public builds block the operation; owner builds allow it.
+/// Block restricted operations in every public-repository build.
 pub fn blocks(restricted: bool) -> bool {
     restricted && !PRIVATE_GOOGLE_ACCESS
 }
@@ -71,7 +63,7 @@ mod tests {
 
     #[test]
     fn public_build_is_the_default() {
-        // Tests are compiled without QUOTABAR_GOOGLE_PRIVATE_ACCESS, like every public build.
+        // Even a legacy owner build environment cannot enable this flag.
         assert!(!PRIVATE_GOOGLE_ACCESS);
         assert!(blocks(true));
         assert!(!blocks(false));

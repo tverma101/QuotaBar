@@ -10,16 +10,11 @@ import Foundation
 /// the user's own `agy usage --json` (Antigravity CLI 1.5.22+), the read-only limits report Google
 /// ships for this purpose. QuotaBar launches it as-is and never reads, copies, or refreshes its login.
 ///
-/// A private owner build can opt back into the live-limit sources by compiling with
-/// `-DQUOTABAR_GOOGLE_PRIVATE_ACCESS` (`QUOTABAR_GOOGLE_PRIVATE_ACCESS=1 ./script/build_and_run.sh`).
-/// Release builds refuse that flag, so a distributed binary cannot carry it.
+/// Private Google access is unavailable in the public repository.
+#if QUOTABAR_GOOGLE_PRIVATE_ACCESS
+#error("Private Google access is unavailable in this public repository.")
+#endif
+
 enum GoogleTermsPolicy {
-    /// Whether this binary may read Google credentials or query Antigravity's live quota sources.
-    static let allowsPrivateGoogleAccess: Bool = {
-        #if QUOTABAR_GOOGLE_PRIVATE_ACCESS
-        return true
-        #else
-        return false
-        #endif
-    }()
+    static let allowsPrivateGoogleAccess = false
 }
