@@ -51,7 +51,8 @@ example a second account's key from another machine) with a label, remove them, 
 the card shows. Saved keys are stored in QuotaBar's Application Support folder; the `auth.json` keys
 themselves are listed read-only. The list reloads when the section opens and after an edit. Tapping a
 key row pins the card to that key's account — the meters swap to its numbers — and tapping **Show All
-Accounts** unpins back to one row per distinct account. Adding or removing a key rebuilds those account
+Accounts** unpins back to one row per distinct account. The checkmark follows the effective selection,
+including Show All Accounts when a previously pinned key is no longer available. Adding or removing a key rebuilds those account
 rows and refreshes OpenCode without repeating the startup account scan. Removing the pinned key clears
 the selection automatically. The spend tiles are local to this Mac, so they do not change when you swap
 accounts.

@@ -556,6 +556,35 @@ final class OpenCodeMultiKeyTests: XCTestCase {
         XCTAssertTrue(OpenCodeGoKeyEntry.hasMultipleAccounts(multiEntries))
     }
 
+    func testGoKeySettingsSelectAllAccountsWithoutAnEffectivePin() async {
+        let work = OpenCodeGoKey(id: UUID(), label: "Work", key: "sk-work")
+
+        // No pin and a stale pin both show every distinct account in the provider's card.
+        for storedID in [nil, "opencode-go-removed"] as [String?] {
+            let runtime = provider(
+                authJSON: authJSON,
+                http: SequenceHTTPClient([]),
+                storedKeys: [work],
+                activeKeyID: { storedID }
+            )
+            let entries = await runtime.goKeyEntries()
+            XCTAssertEqual(runtime.activeGoKeyID(), storedID)
+            XCTAssertTrue(OpenCodeGoKeyEntry.hasMultipleAccounts(entries))
+            XCTAssertNil(OpenCodeGoKeyEntry.selectedID(in: entries))
+            XCTAssertFalse(entries.contains(where: \.isActive))
+        }
+
+        let pinned = provider(
+            authJSON: authJSON,
+            http: SequenceHTTPClient([]),
+            storedKeys: [work],
+            activeKeyID: { work.id.uuidString }
+        )
+        let pinnedEntries = await pinned.goKeyEntries()
+        XCTAssertEqual(OpenCodeGoKeyEntry.selectedID(in: pinnedEntries), work.id.uuidString)
+        XCTAssertEqual(pinnedEntries.filter(\.isActive).count, 1)
+    }
+
     func testPreloadedDescriptorInventoryDoesNotReadCredentialFilesOnMainActor() {
         let runtime = OpenCodeProvider(
             authStore: OpenCodeAuthStore(
