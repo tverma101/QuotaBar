@@ -80,12 +80,10 @@ Local changes that matter when syncing shared code:
    from doing that, so public QuotaBar builds read local conversation history without using those
    credentials or endpoints. On macOS, the public engine may run the user's installed official
    `agy usage --json`, which owns its own sign-in and network access. The public presentation policy
-   currently hides quota meters; Windows public builds likewise omit live limit meters. Direct private quota access compiles in only with
-   `QUOTABAR_GOOGLE_PRIVATE_ACCESS` (Swift flag / Rust `option_env!`), which `build_and_run.sh`
-   refuses for releases. On Windows the plugin host also
+   currently hides quota meters; Windows public builds likewise omit live limit meters. Direct private quota access is unavailable in this repository. On Windows the plugin host also
    blocks Google OAuth, Cloud Code and gemini.google.com requests, Antigravity Keychain and language
    server access, and Google cookies, and skips the `antigravity-ide` and `gemini-apps` plugins. When
-   syncing upstream Antigravity or Gemini changes, keep new Google access behind this gate
+   syncing upstream Antigravity or Gemini changes, preserve the fail-closed gate
    (`GoogleTermsPolicy`, `AntigravityQuotaAccess`, `google_terms.rs`).
 
 ## Selective sync — 2026-10-21

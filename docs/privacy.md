@@ -75,8 +75,8 @@ that sign-in. The public presentation policy currently hides quota meters, so th
 QuotaBar runs the command. On Windows, public builds show local history only and the plugin host
 refuses private Google access operations itself, so a plugin cannot reach them by mistake.
 
-Legacy private OAuth refresh has been removed. Existing legacy cached access tokens are read-only
-and QuotaBar never exchanges or writes refreshed Google credentials.
+Private Google access is unavailable in this repository. QuotaBar never exchanges or writes
+refreshed Google credentials.
 
 Freebuff's optional [custom quota configuration](cli.md#custom-provider-quotas-on-macos) is stored
 on this Mac. QuotaBar sends the existing Freebuff login only to Freebuff's HTTPS origin with

@@ -38,9 +38,9 @@ AGENTS.md is the source of truth for agent instructions in this repository. CLAU
   Antigravity activity, a passed reset, or a 30-minute idle ceiling says limits could have moved). The
   public presentation policy currently hides quota meters. Never add any other public-build path that reads Antigravity/Gemini/`agy` logins,
   refreshes Google tokens, probes Antigravity's language server, wraps other `agy` commands, reads
-  Google browser cookies, or calls Cloud Code, Google OAuth, or gemini.google.com. Such access belongs only behind
-  `QUOTABAR_GOOGLE_PRIVATE_ACCESS` (`GoogleTermsPolicy` / `AntigravityQuotaAccess` on macOS,
-  `google_terms.rs` on Windows), which release builds refuse. See `docs/providers/antigravity.md`.
+  Google browser cookies, or calls Cloud Code, Google OAuth, or gemini.google.com. Private Google
+  access is unavailable in this repository; build and plugin host gates must stay fail-closed.
+  See `docs/providers/antigravity.md`.
 
 ## Architecture
 
