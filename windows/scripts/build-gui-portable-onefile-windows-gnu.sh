@@ -61,6 +61,8 @@ if [[ ! -d "${ROOT}/src-tauri/resources/bundled_plugins" ]]; then
   exit 1
 fi
 
+node "$ROOT/scripts/check-public-plugin-bundle.cjs" "$ROOT/src-tauri/resources/bundled_plugins"
+
 QUOTABAR_ONEFILE=1 cargo build --release -p quotabar-win-launcher --target "${TARGET}"
 cp -f "${ROOT}/target/${TARGET}/release/quotabar-win-launcher.exe" "$OUT"
 

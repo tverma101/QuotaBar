@@ -34,6 +34,8 @@ case "$HOST" in
     ;;
 esac
 
+node "$ROOT/scripts/check-public-plugin-bundle.cjs" "$ROOT/src-tauri/resources/bundled_plugins"
+
 echo "==> Building quotabar-cli (release) for $HOST"
 cargo build --release -p quotabar-cli
 
@@ -43,6 +45,8 @@ trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$STAGE/root/resources"
 cp "$ROOT/target/release/quotabar-cli" "$STAGE/root/"
 cp -a "$ROOT/src-tauri/resources/bundled_plugins" "$STAGE/root/resources/"
+
+node "$ROOT/scripts/check-public-plugin-bundle.cjs" "$STAGE/root/resources/bundled_plugins"
 
 OUT="$ROOT/quotabar-cli_${VERSION}_${OS}_${TAG}.tar.gz"
 rm -f "$OUT"
