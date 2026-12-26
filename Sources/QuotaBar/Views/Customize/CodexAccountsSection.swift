@@ -8,17 +8,18 @@ struct CodexAccountsSection: View {
     let autoReset: CodexAutoResetCoordinator
 
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
+    @AppStorage(AccountNamePrivacySetting.key) private var maskAccountNames = AccountNamePrivacySetting.defaultValue
     @AppStorage(CodexAccountPool.settingKey) private var combinesAccounts = true
     @AppStorage(CodexAutoResetCoordinator.enabledKey) private var autoRedeemResets = false
     @State private var managesAccounts = false
     @State private var actionError: String?
-    @State private var actionNotice: String?
+    @State private var actionNotice: CodexAccountManagementText.Notice?
 
     var body: some View {
         SettingsSection("Codex Accounts") {
             DisclosureGroup(isExpanded: $managesAccounts) {
-                ForEach(accounts.registeredHomes, id: \.self) { home in
-                    registeredHomeRow(home)
+                ForEach(Array(accounts.registeredHomes.enumerated()), id: \.element) { index, home in
+                    registeredHomeRow(home, ordinal: index + 1)
                 }
 
                 if registration.state.isSigningIn {
@@ -52,7 +53,7 @@ struct CodexAccountsSection: View {
                 SettingsCaption("Sign in through Codex. Removing a registration keeps its Codex sign-in and history.")
 
                 if let actionNotice {
-                    SettingsCaption(actionNotice)
+                    SettingsCaption(actionNotice.message(masked: maskAccountNames))
                 }
                 if let actionError {
                     SettingsNotice(actionError)
@@ -85,8 +86,7 @@ struct CodexAccountsSection: View {
             switch state {
             case .signedIn(let label):
                 actionError = nil
-                actionNotice = label.map { "Signed in as \($0). QuotaBar is loading this account's usage card." }
-                    ?? "Codex sign-in complete. QuotaBar is loading this account's usage card."
+                actionNotice = .signedIn(label)
             case .failed(let message):
                 actionNotice = nil
                 actionError = message
@@ -141,13 +141,14 @@ struct CodexAccountsSection: View {
         .accessibilityLabel("Codex sign-in in progress")
     }
 
-    private func registeredHomeRow(_ home: String) -> some View {
-        HStack(spacing: 10) {
+    private func registeredHomeRow(_ home: String, ordinal: Int) -> some View {
+        let text = CodexAccountManagementText.homeRow(home: home, ordinal: ordinal, masked: maskAccountNames)
+        return HStack(spacing: 10) {
             Image(systemName: "person.crop.circle")
                 .foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Additional Codex account")
-                Text((home as NSString).abbreviatingWithTildeInPath)
+                Text(text.detail)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -156,13 +157,13 @@ struct CodexAccountsSection: View {
             Button {
                 accounts.remove(home: home)
                 actionError = nil
-                actionNotice = "Registration removed. Codex files were left untouched."
+                actionNotice = .removed
             } label: {
                 Image(systemName: "minus.circle")
             }
             .buttonStyle(.borderless)
             .foregroundStyle(.secondary)
-            .accessibilityLabel("Remove Codex home registration for \((home as NSString).abbreviatingWithTildeInPath)")
+            .accessibilityLabel(text.removeLabel)
             .hoverTooltip("Stop tracking this home")
         }
         .padding(.horizontal, 12)
@@ -173,7 +174,7 @@ struct CodexAccountsSection: View {
         do {
             try registration.beginLogin()
             actionError = nil
-            actionNotice = "Codex opened your browser for sign-in. Finish there; QuotaBar will load the account automatically when Codex completes."
+            actionNotice = .signInStarted
         } catch {
             actionNotice = nil
             actionError = error.localizedDescription
@@ -187,11 +188,58 @@ struct CodexAccountsSection: View {
             do {
                 let label = try await registration.registerExistingHome(at: home)
                 actionError = nil
-                actionNotice = label.map { "Registered Codex account \($0). QuotaBar is loading its usage card." }
-                    ?? "Codex home registered. QuotaBar is loading its account card."
+                actionNotice = .registered(label)
             } catch {
                 actionNotice = nil
                 actionError = error.localizedDescription
+            }
+        }
+    }
+}
+
+/// Presentation only: keep the real home ID for registration/removal, never for a masked row's
+/// visible or accessibility text. Numbered rows remain distinguishable without exposing paths.
+enum CodexAccountManagementText {
+    struct HomeRow: Equatable {
+        let detail: String
+        let removeLabel: String
+    }
+
+    static func homeRow(home: String, ordinal: Int, masked: Bool) -> HomeRow {
+        if masked {
+            return HomeRow(
+                detail: "Account \(ordinal) — home path hidden",
+                removeLabel: "Remove Codex home registration for account \(ordinal)"
+            )
+        }
+        let path = (home as NSString).abbreviatingWithTildeInPath
+        return HomeRow(detail: path, removeLabel: "Remove Codex home registration for \(path)")
+    }
+
+    /// Keep semantic success state, not a preformatted potentially identifying string. Rendering
+    /// against the current preference also protects notices already displayed when masking changes.
+    enum Notice {
+        case signedIn(String?)
+        case registered(String?)
+        case removed
+        case signInStarted
+
+        func message(masked: Bool) -> String {
+            switch self {
+            case .signedIn(let label):
+                if !masked, let label {
+                    return "Signed in as \(label). QuotaBar is loading this account's usage card."
+                }
+                return "Codex sign-in complete. QuotaBar is loading this account's usage card."
+            case .registered(let label):
+                if !masked, let label {
+                    return "Registered Codex account \(label). QuotaBar is loading its usage card."
+                }
+                return "Codex home registered. QuotaBar is loading its account card."
+            case .removed:
+                return "Registration removed. Codex files were left untouched."
+            case .signInStarted:
+                return "Codex opened your browser for sign-in. Finish there; QuotaBar will load the account automatically when Codex completes."
             }
         }
     }
