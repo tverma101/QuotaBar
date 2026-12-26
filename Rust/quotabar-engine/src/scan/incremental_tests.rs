@@ -440,7 +440,12 @@ fn released_rows_come_back_from_the_store_without_parsing_again() {
 
     let stored = IncrementalScanner::new(CountingParser, "p", Some(store));
     let before = values(&stored.scan(&files, None, &cancel).unwrap());
-    stored.release_memory();
+    {
+        let state = stored.state.lock().unwrap();
+        assert!(!stored.release_memory(), "busy release must be reported for retry");
+        assert!(!state.files.is_empty());
+    }
+    assert!(stored.release_memory());
     assert!(stored.state.lock().unwrap().files.is_empty());
     assert_eq!(values(&stored.scan(&files, None, &cancel).unwrap()), before);
     assert_eq!(
@@ -451,7 +456,7 @@ fn released_rows_come_back_from_the_store_without_parsing_again() {
     // Rows without a store exist only in memory, so releasing them would force a full read.
     let unstored = IncrementalScanner::new(CountingParser, "p", None);
     unstored.scan(&files, None, &cancel).unwrap();
-    unstored.release_memory();
+    assert!(unstored.release_memory());
     unstored.scan(&files, None, &cancel).unwrap();
     assert_eq!(unstored.last_stats().reused, 1);
 }

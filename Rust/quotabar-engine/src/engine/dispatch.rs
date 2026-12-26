@@ -165,10 +165,7 @@ pub(super) fn dispatch(engine: &Engine, method: &str, params: Value) -> Result<V
             Ok(Value::Null)
         }
         // Token Speed has been closed for a while. Every row it kept is also on disk.
-        "unloadTimingCaches" => {
-            crate::generation_speed::clear_cache();
-            Ok(Value::Null)
-        }
+        "unloadTimingCaches" => Ok(Value::Bool(crate::generation_speed::clear_idle_cache())),
         "unloadProviderCaches" => {
             let p: ProviderIdParams = from_params(params)?;
             let provider = engine

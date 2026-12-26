@@ -393,10 +393,14 @@ enum RustEngine {
 
     /// Drops Token Speed's in-memory rows. The scan store keeps them on disk, so the next scan reads
     /// them back without parsing unchanged files again.
-    static func unloadTimingCaches() async {
+    /// False means a scan is active/recent or unloading failed; the scheduler retries later.
+    static func unloadTimingCaches() async -> Bool {
         prepare()
-        if case .failure(let error) = await call(["method": "unloadTimingCaches", "params": [:]]) {
+        do {
+            return try await call(["method": "unloadTimingCaches", "params": [:]], as: Bool.self)
+        } catch {
             AppLog.warn(LogTag.refresh, "engine unloadTimingCaches failed: \(error.localizedDescription)")
+            return false
         }
     }
 

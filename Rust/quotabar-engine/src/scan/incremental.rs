@@ -251,18 +251,20 @@ impl<P: LineParser> IncrementalScanner<P> {
     /// Drop the decoded rows held in memory. A stored partition is read back from disk by the next
     /// scan, so unchanged files are not parsed again. A memory-only scanner keeps its rows, because
     /// they exist nowhere else. A scanner that is mid-scan is left alone: its rows are in use, and a
-    /// background scan can hold them for a long time.
-    pub fn release_memory(&self) {
+    /// background scan can hold them for a long time. Returns false if busy so idle eviction can
+    /// retry. A scanner that needs no release (memory-only) counts as complete.
+    pub fn release_memory(&self) -> bool {
         if self.store.is_none() {
-            return;
+            return true;
         }
         let mut partition = match self.state.try_lock() {
             Ok(partition) => partition,
             Err(TryLockError::Poisoned(error)) => error.into_inner(),
-            Err(TryLockError::WouldBlock) => return,
+            Err(TryLockError::WouldBlock) => return false,
         };
         partition.files = HashMap::new();
         partition.loaded = false;
+        true
     }
 
     #[cfg(test)]

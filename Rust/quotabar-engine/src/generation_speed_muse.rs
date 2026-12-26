@@ -138,12 +138,14 @@ static FALLBACK: OnceLock<IncrementalScanner<TimingParser>> = OnceLock::new();
 static CONFIGURED: OnceLock<IncrementalScanner<TimingParser>> = OnceLock::new();
 
 /// Release every shared scanner's rows. The scan store keeps them on disk for the next read.
-pub(super) fn clear_cache() {
+pub(super) fn clear_cache() -> bool {
+    let mut released = true;
     for scanner in [&NATIVE, &FALLBACK, &CONFIGURED] {
         if let Some(scanner) = scanner.get() {
-            scanner.release_memory();
+            released &= scanner.release_memory();
         }
     }
+    released
 }
 
 pub(super) fn scan(

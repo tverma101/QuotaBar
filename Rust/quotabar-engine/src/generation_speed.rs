@@ -35,11 +35,97 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, TryLockError};
+use std::time::{Duration, Instant};
 
-pub(crate) fn clear_cache() {
+const TIMING_IDLE_AGE: Duration = Duration::from_secs(10 * 60);
+
+struct TimingActivity {
+    active: usize,
+    last_started: Option<Instant>,
+}
+
+impl TimingActivity {
+    fn is_idle(&self, now: Instant) -> bool {
+        self.active == 0
+            && self
+                .last_started
+                .is_none_or(|started| now.saturating_duration_since(started) >= TIMING_IDLE_AGE)
+    }
+}
+
+static TIMING_ACTIVITY: Mutex<TimingActivity> = Mutex::new(TimingActivity {
+    active: 0,
+    last_started: None,
+});
+
+/// Counts physical scanner lifetimes, not Swift's latest visible loading generation. The same gate
+/// also fences a new scan's start against cache eviction, including a scan queued across the ABI.
+struct ActiveTimingScan<'a>(&'a Mutex<TimingActivity>);
+
+impl<'a> ActiveTimingScan<'a> {
+    fn start(activity: &'a Mutex<TimingActivity>, now: Instant) -> Self {
+        let mut state = activity.lock().unwrap_or_else(|error| error.into_inner());
+        state.active += 1;
+        state.last_started = Some(state.last_started.map_or(now, |previous| previous.max(now)));
+        Self(activity)
+    }
+}
+
+impl Drop for ActiveTimingScan<'_> {
+    fn drop(&mut self) {
+        let mut state = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        state.active -= 1;
+    }
+}
+
+fn drop_cache_rows() -> bool {
     transcripts::clear_cache();
-    muse::clear_cache();
+    let released = muse::clear_cache();
     crate::providers::antigravity::timing::clear_cache();
+    released
+}
+
+/// The existing explicit memory-pressure path can request immediate, best-effort release.
+pub(crate) fn clear_cache() {
+    drop_cache_rows();
+}
+
+/// Returns false if the engine is busy, was used recently, or a scanner could not release its rows.
+/// Rechecking age here protects a fresh scan that raced the asynchronously queued Swift request.
+pub(crate) fn clear_idle_cache() -> bool {
+    let state = match TIMING_ACTIVITY.try_lock() {
+        Ok(state) => state,
+        Err(TryLockError::Poisoned(error)) => error.into_inner(),
+        Err(TryLockError::WouldBlock) => return false,
+    };
+    state.is_idle(Instant::now()) && drop_cache_rows()
+}
+
+#[cfg(test)]
+mod idle_activity_tests {
+    use super::*;
+
+    #[test]
+    fn active_or_recent_scans_prevent_idle_release() {
+        let activity = Mutex::new(TimingActivity {
+            active: 0,
+            last_started: None,
+        });
+        let now = Instant::now();
+        let later = now + TIMING_IDLE_AGE;
+        assert!(activity.lock().unwrap().is_idle(now));
+        let first = ActiveTimingScan::start(&activity, now);
+        let second = ActiveTimingScan::start(&activity, later);
+        assert!(!activity.lock().unwrap().is_idle(later + TIMING_IDLE_AGE));
+        drop(second);
+        // A superseded scan can still be reading after the newer one has finished.
+        assert!(!activity.lock().unwrap().is_idle(later + TIMING_IDLE_AGE));
+        drop(first);
+        // A queued eviction cannot drop rows belonging to a freshly completed scan.
+        assert!(!activity.lock().unwrap().is_idle(later));
+        assert!(activity.lock().unwrap().is_idle(later + TIMING_IDLE_AGE));
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -291,6 +377,7 @@ pub fn scan_report(
     request: &ScanRequest,
     cancel: &CancelToken,
 ) -> Result<GenerationSpeedReport, Cancelled> {
+    let _active = ActiveTimingScan::start(&TIMING_ACTIVITY, Instant::now());
     let window = request.window;
     let home = request
         .home
