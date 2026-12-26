@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Verify both Cargo feature sets and the linked public macOS products from one checkout.
+# Verify public engine tests, rejection of private access, and linked public macOS products.
 set -uo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
@@ -12,9 +12,7 @@ if [[ $# -gt 1 || ! "$mode" =~ ^(all|--without-public-suite|--public-artifacts)$
 fi
 engine="Rust/quotabar-engine/Cargo.toml"
 public_target="Rust/quotabar-core/target"
-private_target="$public_target/private-google"
 public_archive="$public_target/release/libquotabar_core.a"
-private_archive="$private_target/release/libquotabar_core.a"
 jobs="${QUOTABAR_TEST_JOBS:-2}"
 parallel_verify="${QUOTABAR_VERIFY_PARALLEL:-0}"
 if [[ "$parallel_verify" != 0 && "$parallel_verify" != 1 ]]; then
@@ -35,11 +33,6 @@ trap cleanup EXIT
 unset QUOTABAR_GOOGLE_PRIVATE_ACCESS RELEASE QUOTABAR_RUST_UNIVERSAL QUOTABAR_RUST_TARGET
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
 host_triple="$(rustc -vV | awk '/^host:/ {print $2}')" || exit 1
-swift_flags=(-Xswiftc -DQUOTABAR_GOOGLE_PRIVATE_ACCESS)
-if [[ ${QUOTABAR_CI_SWIFT_LINE_TABLES:-0} == 1 ]]; then
-    swift_flags+=(-Xswiftc -gline-tables-only)
-fi
-
 record_stage_result() {
     local label="$1" ok="$2"
     if [[ "$ok" == 1 ]]; then
@@ -72,20 +65,12 @@ run_public_engine_tests() {
     fi
 }
 
-run_private_engine_tests() {
-    if [[ "$parallel_verify" == 1 ]]; then
-        cargo test -j 2 --release --locked --manifest-path "$engine" --target-dir "$private_target" --target "$host_triple" --features google-private-access
-    else
-        cargo test --release --locked --manifest-path "$engine" --target-dir "$private_target" --target "$host_triple" --features google-private-access
-    fi
-}
-
 start_background_stage() {
     local label="$1" tag="$2"
     shift 2
     async_label="$label"
     async_result="$work_dir/$tag.result"
-    printf '\n==> %s (running alongside the private verification ladder)\n' "$label"
+    printf '\n==> %s (running alongside the public policy checks)\n' "$label"
     (
         if "$@" 2>&1 | awk -v tag="[$tag] " '{ print tag $0; fflush() }' | tee "$work_dir/$tag.log"; then
             printf 'pass\n' > "$async_result"
@@ -109,15 +94,40 @@ finish_background_stage() {
     fi
 }
 
-reject_release_with_private_access() {
-    local entry output
-    for entry in script/build_and_run.sh script/build_rust_core.sh; do
-        if output="$(RELEASE=1 QUOTABAR_GOOGLE_PRIVATE_ACCESS=1 bash "$entry" build 2>&1)"; then
-            return 1
-        fi
-        printf '%s\n' "$output"
-        [[ "$output" == *"cannot be combined with RELEASE=1"* ]] || return 1
+reject_private_build_flags() {
+    local entry release output
+    for release in 0 1; do
+        for entry in script/build_and_run.sh script/build_rust_core.sh; do
+            if output="$(RELEASE="$release" QUOTABAR_GOOGLE_PRIVATE_ACCESS=1 bash "$entry" build 2>&1)"; then
+                return 1
+            fi
+            [[ "$output" == *"Private Google access is unavailable in this public repository."* ]] || return 1
+        done
     done
+}
+
+reject_private_manifest_flag() {
+    local output
+    if output="$(QUOTABAR_GOOGLE_PRIVATE_ACCESS=1 swift package dump-package 2>&1)"; then
+        return 1
+    fi
+    [[ "$output" == *"Private Google access is unavailable in this public repository."* ]]
+}
+
+reject_private_swift_define() {
+    local output
+    if output="$(swiftc -typecheck -DQUOTABAR_GOOGLE_PRIVATE_ACCESS Sources/QuotaBar/Support/GoogleTermsPolicy.swift 2>&1)"; then
+        return 1
+    fi
+    [[ "$output" == *"Private Google access is unavailable in this public repository."* ]]
+}
+
+reject_private_rust_feature() {
+    local output
+    if output="$(cargo check --release --locked --manifest-path "$engine" --target-dir "$public_target" --target "$host_triple" --features google-private-access 2>&1)"; then
+        return 1
+    fi
+    [[ "$output" == *"Private Google access is unavailable in this public repository."* ]]
 }
 
 google_urls() {
@@ -126,12 +136,15 @@ google_urls() {
     strings "$1" | LC_ALL=C awk '/https:\/\/(oauth2\.googleapis\.com|[^ \/]*cloudcode-pa\.googleapis\.com)/ {print}'
 }
 
-# Proves that google_urls finds the private transport where it exists, so finding none in the public
-# archive means something.
-check_private_archive() {
-    local output
-    output="$(google_urls "$private_archive")" || return 1
-    [[ -n "$output" ]]
+# Positive control for the artifact scanner, without compiling a private transport.
+check_scanner_fixture() {
+    local fixture output
+    fixture="$(mktemp)" || return 1
+    printf 'compiled \377 bytes\nhttps://oauth2.googleapis.com/token\n' > "$fixture"
+    output="$(google_urls "$fixture")"
+    local result=$?
+    rm -f "$fixture"
+    [[ "$result" == 0 && "$output" == *"https://oauth2.googleapis.com/token"* ]]
 }
 
 check_public_artifacts() {
@@ -160,27 +173,26 @@ stage "Engine formatting" cargo fmt --manifest-path "$engine" -- --check
 stage "Core formatting" cargo fmt --manifest-path Rust/quotabar-core/Cargo.toml -- --check
 
 if [[ "$parallel_verify" == 1 ]]; then
-    # The public engine tests use their own target directory and do not depend on the private
-    # ladder, so stream their output while the private stages run.
+    # Stream public engine tests while the independent shell and Swift policy checks run.
     work_dir="$(mktemp -d)" || exit 1
     start_background_stage "Public engine tests" public-engine run_public_engine_tests
 else
     stage "Public engine tests" run_public_engine_tests
 fi
 
-stage "Private Google engine tests" run_private_engine_tests
-stage "Private Google archive" env QUOTABAR_GOOGLE_PRIVATE_ACCESS=1 bash script/build_rust_core.sh
-stage "Private Google Swift products" env QUOTABAR_GOOGLE_PRIVATE_ACCESS=1 swift build -j "$jobs" --disable-index-store --scratch-path .build/private-google "${swift_flags[@]}"
+stage "Public build scripts reject private access" reject_private_build_flags
+stage "SwiftPM manifest rejects private access" reject_private_manifest_flag
+stage "Swift rejects private access" reject_private_swift_define
+stage "Artifact scanner detects forbidden transport fixture" check_scanner_fixture
 
 if [[ "$parallel_verify" == 1 ]]; then
     finish_background_stage
 fi
 
+stage "Rust rejects private access" reject_private_rust_feature
 if [[ "$mode" == all ]]; then
     stage "Public archive, C ABI, Swift products and test suites" bash script/test_suites.sh --build
 fi
-stage "Release rejects private access" reject_release_with_private_access
-stage "Private archive contains the private transport" check_private_archive
 if [[ "$mode" == all ]]; then
     stage "Public archives and executables exclude private transport" check_public_artifacts
 fi
