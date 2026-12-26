@@ -21,4 +21,4 @@ This is the catalog at the [reference revision](FEATURES.md); source names in th
 | **Pi** | Pi session JSONL with directory overrides. Claude and Codex consume mapped usage, preserving recorded prices and attribution. | `PI_CODING_AGENT_SESSION_DIR` or `PI_CODING_AGENT_DIR` | `Pi/{PiPaths,PiProviderMapping,PiUsageScanner}.swift` |
 | **Muse Code** | Native completion, reminder, and compaction token history. OpenCode counts sessions from the explicit bridge separately. | `quotabar-cli.exe scan muse-folders` manages additional local session folders. | [Muse Code](../providers/muse.md) |
 
-The worker/CLI/account-discovery and GUI must share these adapters; path presence alone is not a valid identity or authorization check. See [feature inventory](FEATURES.md#background-and-persistence) for VM Box/imported receipts, independent of provider paths.
+The worker/CLI/account-discovery and GUI must share these adapters; path presence alone is not a valid identity or authorization check. See [feature inventory](FEATURES.md#background-and-persistence) for refresh, caching and persistence contracts.
