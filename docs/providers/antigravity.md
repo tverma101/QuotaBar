@@ -26,8 +26,7 @@ Public builds never read Antigravity's Keychain login, never refresh Google toke
 Antigravity's local language server, and never wrap any other `agy` command. Setup detection only
 checks whether a conversation database or an `agy` executable exists; it never launches `agy`.
 
-The legacy private OAuth exchange has been removed. Legacy cached access tokens are read-only and
-cannot be renewed or written by QuotaBar. To sign in again, use Antigravity or its official CLI
+Private Google access is unavailable in this repository. To sign in again, use Antigravity or its official CLI
 directly; do not supply OAuth tokens to QuotaBar.
 
 ## Spend and usage history
