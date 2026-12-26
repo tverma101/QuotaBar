@@ -131,6 +131,24 @@ extension ModelPricingStore {
             backoff(names)
             return
         }
+        if let remoteDiscover {
+            // The Rust pricing store owns OpenRouter discovery too: it checks the shared floor and
+            // failure backoff, writes the catalogue and state files, and feeds both runtimes. The
+            // Swift store reloads that disk cache instead of making a second request or writing a
+            // stale in-memory state.json over newer Rust entries.
+            let refreshed = await remoteDiscover(names)
+            sourceStates = readSourceStates()
+            unresolvedMissStreaks = readRemoteDiscoveryMisses()
+            rebuildPricing()
+            lastOpenRouterAttemptAt = now()
+            let matched = names.filter { pricing.hasExactOpenRouterRate($0) }
+            if refreshed, !matched.isEmpty {
+                AppLog.info("pricing", "Shared OpenRouter cache matched \(matched.count) of \(names.count) model name(s)")
+            }
+            backoff(names)
+            pruneCompletedOpenRouterChecks()
+            return
+        }
         if await fetch(.openRouter) {
             rebuildPricing()
             let matched = names.filter { pricing.hasExactOpenRouterRate($0) }
@@ -217,7 +235,9 @@ extension ModelPricingStore {
     private func trimBackoff() {
         let cutoff = now().addingTimeInterval(-Self.unknownModelRetryInterval)
         unresolvedBackoff = unresolvedBackoff.filter { $0.value >= cutoff }
-        unresolvedMissStreaks = unresolvedMissStreaks.filter { pendingUnknownModels.contains($0.key) }
+        if remoteDiscover == nil {
+            unresolvedMissStreaks = unresolvedMissStreaks.filter { pendingUnknownModels.contains($0.key) }
+        }
         guard unresolvedBackoff.count > Self.maxTrackedUnknownModels * 2 else { return }
         let newest = unresolvedBackoff.sorted { $0.value > $1.value }
             .prefix(Self.maxTrackedUnknownModels * 2)

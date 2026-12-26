@@ -427,6 +427,19 @@ enum RustEngine {
         return ok
     }
 
+    static func pricingReportUnknown(names: [String], maxSeconds: Double = 30) async throws -> [String: Any] {
+        prepare()
+        let data = try await call([
+            "method": "pricingReportUnknown",
+            "params": ["names": names, "maxSeconds": maxSeconds]
+        ]).get()
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let ok = root["ok"] as? [String: Any] else {
+            throw EngineError.failed("pricingReportUnknown reply could not be decoded")
+        }
+        return ok
+    }
+
     static func pricingClearCaches() async {
         prepare()
         _ = await call(["method": "pricingClearCaches", "params": [:]])
