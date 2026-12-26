@@ -10,7 +10,7 @@ This reference explains selected remote endpoints in the Windows plugins and Rus
 ./scripts/list-api-urls.sh --context    # same + 2 lines of context
 ```
 
-The Antigravity language server uses a loopback port assigned by the IDE. See [Antigravity](providers/antigravity.md) for setup and discovery.
+[Antigravity](providers/antigravity.md) and [Antigravity CLI](providers/antigravity-cli.md) read local history only; neither plugin contacts a quota endpoint.
 
 The `jetbrains-ai-assistant` and `mock` plugins use local data.
 
@@ -24,25 +24,6 @@ The `jetbrains-ai-assistant` and `mock` plugins use local data.
 |---------------|------|-----|---------|
 | `API_URL` | `plugins/amp/plugin.js` | `https://ampcode.com/api/internal` | Amp usage / account API |
 | (key suffix) | `plugins/amp/plugin.js` | `https://ampcode.com/` | Part of VS Code secrets key `apiKey@https://ampcode.com/` |
-
-### antigravity
-
-| Symbol / role | File | URL | Purpose |
-|---------------|------|-----|---------|
-| `CLOUD_CODE_URLS[]` | `plugins/antigravity/plugin.js` | `https://daily-cloudcode-pa.googleapis.com` | Cloud Code API base (try first) |
-| `CLOUD_CODE_URLS[]` | `plugins/antigravity/plugin.js` | `https://cloudcode-pa.googleapis.com` | Cloud Code API base |
-| `RETRIEVE_QUOTA_SUMMARY_PATH` | `plugins/antigravity/plugin.js` | *(base)* + `/v1internal:retrieveUserQuotaSummary` | Authoritative quota summary. Daily host first, Cloud Code host second. |
-| `FETCH_MODELS_PATH`, `LOAD_CODE_ASSIST_PATH`, `RETRIEVE_QUOTA_PATH` | `plugins/antigravity/plugin.js` | *(base)* + legacy endpoints | Compatibility fallback only when quota summary is unavailable. |
-| Local LS | `plugins/antigravity/plugin.js` | `http(s)://127.0.0.1:<port>/.../GetUserStatus` etc. | Primary quota source via language server |
-
-### antigravity-cli
-
-| Symbol / role | File | URL | Purpose |
-|---------------|------|-----|---------|
-| `CLOUD_CODE_BASES[]` | `plugins/antigravity-cli/plugin.js` | `https://daily-cloudcode-pa.googleapis.com` | Cloud Code API base (try first) |
-| `CLOUD_CODE_BASES[]` | `plugins/antigravity-cli/plugin.js` | `https://cloudcode-pa.googleapis.com` | Cloud Code API base |
-| `RETRIEVE_QUOTA_SUMMARY_PATH` | `plugins/antigravity-cli/plugin.js` | *(base)* + `/v1internal:retrieveUserQuotaSummary` | Authoritative quota summary. Daily host first, Cloud Code host second. |
-| `FETCH_MODELS_PATH`, `LOAD_CODE_ASSIST_PATH`, `RETRIEVE_QUOTA_PATH` | `plugins/antigravity-cli/plugin.js` | *(base)* + legacy endpoints | Compatibility fallback only when quota summary is unavailable. |
 
 ### claude
 
@@ -94,15 +75,6 @@ Quick copy-paste list: `./scripts/print-cursor-endpoints.sh`
 | `WORKOS_AUTH_URL` | `plugins/factory/plugin.js` | `https://api.workos.com/user_management/authenticate` | WorkOS |
 | `LIMITS_URL` | `plugins/factory/plugin.js` | `https://api.factory.ai/api/billing/limits` | Session, weekly, and monthly limits |
 | `USAGE_URL` | `plugins/factory/plugin.js` | `https://api.factory.ai/api/organization/subscription/usage` | Token allowance on older plans |
-
-### gemini-apps
-
-| Symbol / role | File | URL | Purpose |
-|---------------|------|-----|---------|
-| `APP_URL` | `plugins/gemini-apps/plugin.js` | `https://gemini.google.com/app` | HTML for `SNlM0e` / `cfb2h` / `FdrFJe` |
-| `USAGE_URL` | `plugins/gemini-apps/plugin.js` | `https://gemini.google.com/usage` | Fallback token page |
-| `BATCH_URL` | `plugins/gemini-apps/plugin.js` | `https://gemini.google.com/_/BardChatUi/data/batchexecute` | Usage RPC `jSf9Qc` + optional plan `sJBwce` |
-| `ORIGIN` | `plugins/gemini-apps/plugin.js` | `https://gemini.google.com` | Origin / SAPISIDHASH |
 
 ### kimi
 
