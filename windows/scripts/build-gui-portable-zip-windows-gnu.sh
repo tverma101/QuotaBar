@@ -46,6 +46,9 @@ WV2="${ROOT}/target/${TARGET}/release/WebView2Loader.dll"
 RES="${ROOT}/src-tauri/resources"
 ICONS="${ROOT}/src-tauri/icons"
 
+node "$ROOT/scripts/check-public-plugin-bundle.cjs" "$RES/bundled_plugins"
+echo "Prebuilt GUI/CLI binary provenance is not verified; rebuild both from this public checkout before distribution." >&2
+
 if [[ ! -f "$TAURI_GUI" ]]; then
   echo "Missing $TAURI_GUI" >&2
   echo "Build the Windows GUI first, e.g.: bun run tauri build --target ${TARGET}" >&2
@@ -86,6 +89,8 @@ cp -f "$WV2" "${STAGE}/root/"
 cp -a "$RES" "${STAGE}/root/resources"
 cp -a "$ICONS" "${STAGE}/root/icons"
 cp -f "${ROOT}/src-tauri/resources/WINDOWS-PORTABLE.txt" "${STAGE}/root/README-Windows.txt"
+
+node "$ROOT/scripts/check-public-plugin-bundle.cjs" "$STAGE/root/resources/bundled_plugins"
 
 OUT="${ROOT}/quotabar_${VERSION}_windows_${TAG}.zip"
 rm -f "$OUT"

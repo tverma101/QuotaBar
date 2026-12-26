@@ -13,7 +13,7 @@ import Foundation
 /// Owner-build probe order, best source first:
 /// 1. Antigravity language server (running app) — richest, gives the authoritative plan.
 /// 2. `agy` language server (running CLI).
-/// 3. Keychain token → Google Cloud Code (works with the app closed); refreshes via Google OAuth.
+/// 3. Keychain token → Google Cloud Code (works with the app closed); does not refresh expired OAuth credentials.
 ///
 /// On each source, `RetrieveUserQuotaSummary` is tried first (the only endpoint reporting the merged
 /// pools and the weekly windows); builds without it fall back to the legacy per-model endpoints,
@@ -487,40 +487,13 @@ final class AntigravityProvider: ProviderRuntime {
             }
         }
 
-        // Only refresh on evidence of an auth failure (or no token to try) — a transient Cloud Code
-        // outage must not trigger a Google OAuth refresh every cycle.
-        if sawAuthFailure || tokens.isEmpty, let refreshToken = keychainToken.refreshToken {
-            switch try await usageClient.refreshGoogleToken(refreshToken) {
-            case .refreshed(let accessToken, let expiresIn):
-                try Task.checkCancellation()
-                let cached = try await loadOffMainActor {
-                    try authStore.cacheToken(
-                        accessToken,
-                        expiresIn: expiresIn,
-                        matching: keychainToken
-                    )
-                }
-                guard cached else { throw AntigravityError.authExpired }
-                try Task.checkCancellation()
-                switch try await fetchCloudCode(token: accessToken) {
-                case .success(let result): return result
-                case .authFailed: throw AntigravityError.authExpired
-                case .forbidden: throw AntigravityError.accessDenied
-                case .notFound: throw AntigravityError.quotaEndpointUnavailable
-                // The refreshed token is valid, so a non-2xx here is a transient outage, not bad auth.
-                case .unavailable: throw AntigravityError.unavailable
-                }
-            // The refresh token itself is dead (revoked / expired) — that's expired auth, not an outage.
-            case .authFailed: throw AntigravityError.authExpired
-            case .clientConfigurationInvalid: throw AntigravityError.oauthClientConfigurationInvalid
-            // Refresh was only transiently unavailable (throttled / 5xx / network). The refresh token may
-            // still be valid, so report a transient outage — even if a token 401'd, an expired access
-            // token is normal and isn't evidence the sign-in is dead.
-            case .unavailable: throw AntigravityError.unavailable
-            }
+        // Legacy OAuth exchange no longer exists. Never send a refresh credential.
+        if (sawAuthFailure || tokens.isEmpty), keychainToken.refreshToken != nil {
+            try Task.checkCancellation()
+            throw AntigravityError.oauthClientConfigurationInvalid
         }
 
-        // Reached only when no refresh was attempted (no refresh token): a rejected token with no way to
+        // With no refresh credential available, a rejected token with no way to
         // refresh is genuinely expired auth.
         if sawAuthFailure || hasKnownExpiredAccessToken { throw AntigravityError.authExpired }
         if sawForbidden { throw AntigravityError.accessDenied }

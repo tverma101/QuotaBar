@@ -16,7 +16,7 @@ enum AntigravityError: Error, LocalizedError, Equatable {
     case credentialPermissionRequired
     /// The Keychain item was present but did not contain usable Antigravity credential data.
     case invalidCredentialData
-    /// Google rejected QuotaBar's OAuth client configuration; this does not mean the user's sign-in expired.
+    /// Legacy OAuth exchange is unavailable; this does not mean the user's sign-in expired.
     case oauthClientConfigurationInvalid
     /// A token was found but rejected as expired or invalid, and a refresh could not recover it.
     case authExpired
@@ -41,7 +41,7 @@ enum AntigravityError: Error, LocalizedError, Equatable {
         case .invalidCredentialData:
             return "Antigravity credentials are invalid. Open Antigravity or run `agy` to sign in again."
         case .oauthClientConfigurationInvalid:
-            return "Google rejected QuotaBar's Antigravity OAuth client configuration. Update QuotaBar and try again."
+            return "Antigravity OAuth refresh is unavailable in QuotaBar."
         case .authExpired:
             return "Antigravity sign-in expired. Open Antigravity or run `agy` to refresh."
         case .accessDenied:

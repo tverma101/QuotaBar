@@ -1310,6 +1310,24 @@ final class CodexLogUsageScannerTests: XCTestCase {
                       "unexpected discovery result: \(files?.first?.path ?? "nil")")
     }
 
+    func testSessionInodeSetCachePrunesExpiredEntriesAndCapsSize() {
+        let now = ProcessInfo.processInfo.systemUptime
+        CodexLogUsageScanner.resetSessionInodeSetCacheForTesting()
+        CodexLogUsageScanner.seedSessionInodeSetCacheForTesting(key: "expired-a", storedAt: now - 120)
+        CodexLogUsageScanner.seedSessionInodeSetCacheForTesting(key: "expired-b", storedAt: now - 90)
+        CodexLogUsageScanner.seedSessionInodeSetCacheForTesting(key: "fresh", storedAt: now - 1)
+        let afterExpiry = CodexLogUsageScanner.lookupSessionInodeSetCacheForTesting(key: "new")
+        XCTAssertEqual(afterExpiry, 2, "expired inode sets must be dropped; fresh and new remain")
+
+        CodexLogUsageScanner.resetSessionInodeSetCacheForTesting()
+        for index in 0..<40 {
+            CodexLogUsageScanner.seedSessionInodeSetCacheForTesting(key: "home-\(index)", storedAt: now - 10)
+        }
+        let afterCap = CodexLogUsageScanner.lookupSessionInodeSetCacheForTesting(key: "trigger")
+        XCTAssertLessThanOrEqual(afterCap, 32, "inode-set cache must stay bounded")
+        CodexLogUsageScanner.resetSessionInodeSetCacheForTesting()
+    }
+
 }
 
 private final class PeerInodeDiscoveryAttempts: @unchecked Sendable {

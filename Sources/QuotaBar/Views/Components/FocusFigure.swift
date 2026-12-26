@@ -17,7 +17,7 @@ struct FocusFigure: View {
                 .tracking(isFocused ? -1.2 : 0)
                 .monospacedDigit()
                 .foregroundStyle(isFocused ? .primary : .secondary)
-                .contentTransition(.numericText())
+                .figureTransition()
             if let minor {
                 Text(minor)
                     .font(.system(size: minorSize, weight: .regular))
