@@ -1242,12 +1242,16 @@ fn ledger_scan_is_stable(
     })
 }
 
+fn shared_registry() -> &'static Mutex<HashMap<String, Arc<IncrementalScanner<RouterParser>>>> {
+    static REGISTRY: OnceLock<Mutex<HashMap<String, Arc<IncrementalScanner<RouterParser>>>>> =
+        OnceLock::new();
+    REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 fn shared_scanner(
     paths: &[PathBuf],
     retention_days: usize,
 ) -> Arc<IncrementalScanner<RouterParser>> {
-    static REGISTRY: OnceLock<Mutex<HashMap<String, Arc<IncrementalScanner<RouterParser>>>>> =
-        OnceLock::new();
     let mut hasher = Sha256::new();
     for path in paths {
         hasher.update(path.display().to_string().as_bytes());
@@ -1262,10 +1266,10 @@ fn shared_scanner(
             .collect::<String>(),
         retention_days
     );
-    let mut registry = REGISTRY
-        .get_or_init(|| Mutex::new(HashMap::new()))
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let mut registry = shared_registry().lock().unwrap_or_else(|e| e.into_inner());
+    crate::scan::make_room_for_registry(&mut registry, &key, |scanner| {
+        Arc::strong_count(scanner) == 1
+    });
     registry
         .entry(key.clone())
         .or_insert_with(|| {
@@ -1380,6 +1384,22 @@ fn load_pool_aliases(paths: &[PathBuf]) -> HashMap<String, String> {
         }
     }
     aliases
+}
+
+#[cfg(test)]
+mod cache_bound_tests {
+    use super::*;
+
+    #[test]
+    fn active_scanner_retains_identity_under_registry_pressure() {
+        let path = PathBuf::from("/tmp/codex-router-bound-held.jsonl");
+        let held = shared_scanner(&[path.clone()], 35);
+        for index in 0..=crate::scan::MAX_SCANNER_REGISTRY_ENTRIES {
+            let path = PathBuf::from(format!("/tmp/codex-router-bound-{index}.jsonl"));
+            let _ = shared_scanner(&[path], 35);
+        }
+        assert!(Arc::ptr_eq(&held, &shared_scanner(&[path], 35)));
+    }
 }
 
 #[cfg(test)]
