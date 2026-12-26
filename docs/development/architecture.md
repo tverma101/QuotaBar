@@ -41,6 +41,18 @@ refresh path before reading. Providers annotate the scalar resources they export
 limits contract; the CLI and `/v1/limits` share one serializer over those same normalized snapshots.
 It never launches the GUI or duplicates provider, auth, pricing, or mapping logic.
 
+The app can prepare large, immutable provider snapshot JSON fragments on a dedicated serial queue.
+The final cache merge and write remains synchronous with in-memory publication on the app's actor:
+a canceled, disabled, or superseded request cannot write after its ownership is lost. The cache
+still takes its cross-process lock around load, merge, and save, so the app and `quotabar-cli` cannot
+overwrite each other. A prepared fragment is reused only if it exactly matches the final snapshot;
+otherwise the normal encoder runs. This offloads candidate encoding, not the shared blob write.
+
+When a single provider refresh changes one snapshot on the same local day, `WidgetDataStore` patches
+that provider's widget entries in the derived view state plus session countdowns, which depend on
+the current clock. Headers and totals still rebuild fully, and day rollovers, calendar/time-zone
+changes, or any layout or display-setting change force all widgets to rebuild.
+
 ## The provider pipeline
 
 On macOS, Swift provider adapters conform to `ProviderRuntime` and route refreshes to the Rust engine

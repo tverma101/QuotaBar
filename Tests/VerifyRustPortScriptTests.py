@@ -35,8 +35,8 @@ class VerifyRustPortScriptTests(unittest.TestCase):
             self.root / "script" / "build_rust_core.sh",
             """#!/usr/bin/env bash
 set -euo pipefail
-if [[ "${RELEASE:-0}" == 1 && "${QUOTABAR_GOOGLE_PRIVATE_ACCESS:-0}" == 1 ]]; then
-    printf 'cannot be combined with RELEASE=1\\n' >&2
+if [[ "${QUOTABAR_GOOGLE_PRIVATE_ACCESS:-0}" == 1 ]]; then
+    printf 'Private Google access is unavailable in this public repository.\\n' >&2
     exit 1
 fi
 exit 0
@@ -45,8 +45,8 @@ exit 0
         self.write_executable(
             self.root / "script" / "build_and_run.sh",
             """#!/usr/bin/env bash
-if [[ "${RELEASE:-0}" == 1 && "${QUOTABAR_GOOGLE_PRIVATE_ACCESS:-0}" == 1 ]]; then
-    printf 'cannot be combined with RELEASE=1\\n' >&2
+if [[ "${QUOTABAR_GOOGLE_PRIVATE_ACCESS:-0}" == 1 ]]; then
+    printf 'Private Google access is unavailable in this public repository.\\n' >&2
     exit 1
 fi
 exit 0
@@ -65,29 +65,15 @@ set -euo pipefail
 case " $* " in
   *" fmt "*) exit 0 ;;
   *" test "*)
-    if [[ " $* " == *" google-private-access "* ]]; then
-      printf 'fake private engine tests output\n'
-      touch "${FAKE_DIR:?}/private-started"
-      [[ "${FAKE_FAIL:-}" == private ]] && exit 1
-      if [[ "${QUOTABAR_VERIFY_PARALLEL:-0}" == 1 ]]; then
-        for _ in $(seq 1 3000); do
-          if [[ -f "${FAKE_DIR}/public-started" ]]; then break; fi
-          sleep 0.01
-        done
-        [[ -f "${FAKE_DIR}/public-started" ]] || exit 3
-      fi
-    else
-      printf 'fake public engine tests output\n'
-      touch "${FAKE_DIR:?}/public-started"
-      [[ "${FAKE_FAIL:-}" == public ]] && exit 1
-      if [[ "${QUOTABAR_VERIFY_PARALLEL:-0}" == 1 ]]; then
-        for _ in $(seq 1 3000); do
-          if [[ -f "${FAKE_DIR}/private-started" ]]; then break; fi
-          sleep 0.01
-        done
-        [[ -f "${FAKE_DIR}/private-started" ]] || exit 3
-      fi
-    fi
+    printf 'fake public engine tests output\n'
+    touch "${FAKE_DIR:?}/public-started"
+    [[ "${FAKE_FAIL:-}" == public ]] && exit 1
+    ;;
+  *" check "*)
+    touch "${FAKE_DIR:?}/negative-feature-check"
+    [[ "${FAKE_FAIL:-}" == rust-gate ]] && exit 0
+    printf 'error: Private Google access is unavailable in this public repository.\n' >&2
+    exit 1
     ;;
 esac
 exit 0
@@ -97,6 +83,11 @@ exit 0
             self.bin_dir / "swift",
             """#!/usr/bin/env bash
 set -euo pipefail
+if [[ "${1:-}" == package && "${QUOTABAR_GOOGLE_PRIVATE_ACCESS:-0}" == 1 ]]; then
+    [[ "${FAKE_FAIL:-}" == manifest-gate ]] && exit 0
+    printf 'error: Private Google access is unavailable in this public repository.\\n' >&2
+    exit 1
+fi
 if [[ "${1:-}" == build && " $* " == *" --show-bin-path "* ]]; then
     printf '%s\\n' "${FAKE_BIN_PATH:?}"
     exit 0
@@ -106,14 +97,19 @@ exit 0
 """,
         )
         self.write_executable(
+            self.bin_dir / "swiftc",
+            """#!/usr/bin/env bash
+[[ "${FAKE_FAIL:-}" == swift-gate ]] && exit 0
+printf 'error: Private Google access is unavailable in this public repository.\\n' >&2
+exit 1
+""",
+        )
+        self.write_executable(
             self.bin_dir / "strings",
             """#!/usr/bin/env bash
-set -euo pipefail
 printf 'compiled \\377 bytes\\n'
 for arg in "$@"; do
-    if [[ "$arg" == *"/private-google/"* ]]; then
-        printf 'https://oauth2.googleapis.com/token\\n'
-    fi
+    if [[ -f "$arg" ]]; then cat "$arg"; fi
 done
 exit 0
 """,
@@ -122,7 +118,7 @@ exit 0
     def run_script(self, *, parallel="1", fail=None, timeout=120, mode="--without-public-suite"):
         state = self.root / "state"
         state.mkdir(exist_ok=True)
-        for name in ("public-started", "private-started"):
+        for name in ("public-started", "negative-feature-check"):
             (state / name).unlink(missing_ok=True)
         env = {
             # Hosted runners use UTF-8, where macOS awk rejects bytes that are not valid text.
@@ -146,22 +142,24 @@ exit 0
             check=False,
         )
 
-    def test_parallel_mode_overlaps_public_and_private_engine_tests(self):
+    def test_parallel_mode_runs_public_engine_and_negative_policy_checks(self):
         self.prepare_fake_toolchain()
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("8 passed, 0 failed", result.stdout)
         self.assertIn("PASS  Public engine tests", result.stdout)
-        self.assertIn("PASS  Private Google Swift products", result.stdout)
+        self.assertIn("PASS  Swift rejects private access", result.stdout)
+        self.assertIn("PASS  Rust rejects private access", result.stdout)
         self.assertIn("[public-engine] fake public engine tests output", result.stdout)
+        self.assertNotIn("Private Google archive", result.stdout)
 
-    def test_sequential_mode_prints_public_tests_before_private_stages(self):
+    def test_sequential_mode_prints_public_tests_before_policy_stages(self):
         self.prepare_fake_toolchain()
         result = self.run_script(parallel="0")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("8 passed, 0 failed", result.stdout)
         public_output = result.stdout.index("fake public engine tests output")
-        private_header = result.stdout.index("==> Private Google engine tests")
+        private_header = result.stdout.index("==> Public build scripts reject private access")
         self.assertLess(public_output, private_header)
         self.assertNotIn("[public-engine]", result.stdout)
 
@@ -177,16 +175,16 @@ exit 0
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("7 passed, 1 failed", result.stdout)
         self.assertIn("FAIL  Public engine tests", result.stderr)
-        self.assertIn("PASS  Private archive contains the private transport", result.stdout)
+        self.assertIn("PASS  Rust rejects private access", result.stdout)
 
-    def test_private_failure_does_not_skip_following_stages(self):
+    def test_accepting_legacy_flags_fails_policy_check(self):
         self.prepare_fake_toolchain()
-        result = self.run_script(fail="private")
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("7 passed, 1 failed", result.stdout)
-        self.assertIn("FAIL  Private Google engine tests", result.stderr)
-        self.assertIn("PASS  Private Google archive", result.stdout)
-        self.assertIn("PASS  Private archive contains the private transport", result.stdout)
+        for fail, stage in [("rust-gate", "Rust"), ("swift-gate", "Swift"), ("manifest-gate", "SwiftPM manifest")]:
+            result = self.run_script(fail=fail)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("7 passed, 1 failed", result.stdout)
+            self.assertIn(f"FAIL  {stage} rejects private access", result.stderr)
+            self.assertIn("PASS  Artifact scanner detects forbidden transport fixture", result.stdout)
 
     def test_public_artifacts_mode_only_scans_and_catches_private_transport(self):
         self.prepare_fake_toolchain()

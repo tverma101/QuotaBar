@@ -9,6 +9,7 @@ final class ProviderSnapshotCacheMetrics: @unchecked Sendable {
         var decodes = 0
         var writes = 0
         var snapshotEncodes = 0
+        var preparedSnapshotReuses = 0
     }
 
     private let state = OSAllocatedUnfairLock(initialState: Counters())
@@ -19,17 +20,26 @@ final class ProviderSnapshotCacheMetrics: @unchecked Sendable {
     var decodes: Int { state.withLock { $0.decodes } }
     /// Whole-payload writes performed.
     var writes: Int { state.withLock { $0.writes } }
-    /// Provider entries JSON-encoded across those writes.
+    /// Provider entries encoded synchronously across those writes.
     var snapshotEncodes: Int { state.withLock { $0.snapshotEncodes } }
+    /// Prepared provider fragments accepted by the final synchronous commit.
+    var preparedSnapshotReuses: Int { state.withLock { $0.preparedSnapshotReuses } }
 
     func recordRead() { state.withLock { $0.reads += 1 } }
     func recordDecode() { state.withLock { $0.decodes += 1 } }
     func recordWrite() { state.withLock { $0.writes += 1 } }
     func recordSnapshotEncode() { state.withLock { $0.snapshotEncodes += 1 } }
+    func recordPreparedSnapshotReuse() { state.withLock { $0.preparedSnapshotReuses += 1 } }
 }
 
-struct ProviderSnapshotCache {
+struct ProviderSnapshotCache: @unchecked Sendable {
     private static let processStoreLock = NSLock()
+    /// Only immutable snapshot encoding is offloaded. The app still commits and publishes on
+    /// its actor with no suspension between validating a request and publishing the saved result.
+    private static let preparationQueue = DispatchQueue(
+        label: "com.quotabar.snapshot-cache-prepare",
+        qos: .userInitiated
+    )
 
     private struct Payload: Decodable {
         var snapshots: [String: ProviderSnapshot]
@@ -163,35 +173,35 @@ struct ProviderSnapshotCache {
         }
     }
 
-    enum StoreResult {
+    enum StoreResult: Sendable {
         case stored(ProviderSnapshot?)
         case superseded(ProviderSnapshot?)
         case unchanged(ProviderSnapshot?)
         case unavailable
     }
 
-    /// In-memory mirror of the persisted blob. Reads (`snapshot`, `loadSnapshots`) and *every write
-    /// path* (`store`, `beginRefreshOrder`, `isCurrentRefresh`, the compaction and removal helpers)
-    /// resolve the payload through it instead of re-decoding the whole all-providers JSON from
-    /// `UserDefaults` on every call — a refresh pass otherwise paid O(N) full decodes (plus O(N)
-    /// encodes) per pass on the MainActor. The mirror is rebuilt only when the blob's bytes change,
-    /// i.e. when another process wrote. Lock-backed so the value-type cache memoizes across calls
-    /// and stays safe to share.
-    private let memo = OSAllocatedUnfairLock<Payload?>(initialState: nil)
-
-    /// The raw persisted bytes the mirror in `memo` was built from, or the bytes last written.
+    /// In-memory mirror of the persisted blob and the exact raw bytes it was built from, behind one
+    /// lock. Reads (`snapshot`, `loadSnapshots`) and *every write path* (`store`, `beginRefreshOrder`,
+    /// `isCurrentRefresh`, the compaction and removal helpers) resolve the payload through it instead
+    /// of re-decoding the whole all-providers JSON from `UserDefaults` on every call — a refresh pass
+    /// otherwise paid O(N) full decodes (plus O(N) encodes) per pass on the MainActor. The mirror is
+    /// rebuilt only when the blob's bytes change, i.e. when another process wrote. Lock-backed so the
+    /// value-type cache memoizes across calls and stays safe to share.
     ///
-    /// The memo made this cache fast but made it *self-contained*, and the blob is shared: the app and
-    /// `quotabar-cli` are separate processes writing the same `UserDefaults` domain. `store` merged into
-    /// the memo, so a write rewrote the whole blob from a snapshot of state frozen at first read — and
-    /// silently destroyed every entry another process had added since. Reproduced: the CLI wrote
-    /// `claude = 95%`, the app's next pass stored `cursor` only, and the blob came back with `claude =
-    /// 80%`. The lost value carried a *recent* `refreshedAt`, so it was then served as TTL-fresh.
+    /// A reader always pairs the mirror with the bytes that produced it, and `save` publishes
+    /// the written bytes and mirror together under this lock.
     ///
-    /// Comparing raw bytes is the cheap half of the fix: reading the blob and memcmp-ing it costs a
-    /// buffer copy, not a full JSON decode of every provider's snapshot. A full re-decode on every
-    /// `store` — the obvious correct alternative — is the O(N) cost `memo` exists to avoid.
-    private let persistedBytes = OSAllocatedUnfairLock<Data?>(initialState: nil)
+    /// The bytes comparison also keeps this cache from silently destroying another process's write.
+    /// The blob is shared: the app and `quotabar-cli` are separate processes in the same `UserDefaults`
+    /// domain. Without comparing raw bytes, a write rewrote the whole blob from a mirror frozen at
+    /// first read — the CLI wrote `claude = 95%`, the app's next pass stored `cursor` only, and the
+    /// blob came back with `claude = 80%`. Comparing bytes costs a buffer compare, not a full JSON
+    /// decode of every provider's snapshot.
+    private struct MirrorState {
+        var payload: Payload?
+        var bytes: Data?
+    }
+    private let mirror = OSAllocatedUnfairLock(initialState: MirrorState())
 
     /// Provider IDs whose snapshot was written by `store` *during this cache instance's lifetime* (i.e.
     /// this running session). The freshness gate (`snapshot(providerID:)`) trusts a snapshot only when
@@ -216,9 +226,9 @@ struct ProviderSnapshotCache {
     /// young. A one-shot reader has no meaningful session, so it opts into timestamp-only freshness.
     private let allowsPersistedFreshness: Bool
     private let now: () -> Date
-    private let encoder: JSONEncoder
     private let snapshotJSON = ProviderSnapshotJSON()
-    private let decoder: JSONDecoder
+    /// Optional test seam called after immutable encoding, before the caller resumes.
+    private let didPrepareSnapshot: (@Sendable () -> Void)?
 
     init(
         userDefaults: UserDefaults = .standard,
@@ -245,7 +255,8 @@ struct ProviderSnapshotCache {
         ttl: TimeInterval = RefreshSetting.interval,
         allowsPersistedFreshness: Bool = false,
         now: @escaping () -> Date = Date.init,
-        metrics: ProviderSnapshotCacheMetrics? = nil
+        metrics: ProviderSnapshotCacheMetrics? = nil,
+        didPrepareSnapshot: (@Sendable () -> Void)? = nil
     ) {
         self.userDefaults = userDefaults
         self.storageKey = storageKey
@@ -254,15 +265,24 @@ struct ProviderSnapshotCache {
             key: "\(storageKey).issuedRefreshOrders"
         )
         self.metrics = metrics
+        self.didPrepareSnapshot = didPrepareSnapshot
         self.ttl = ttl
         self.allowsPersistedFreshness = allowsPersistedFreshness
         self.now = now
+    }
+
+    /// A fresh encoder for immutable background preparation never shares an encoder with a
+    /// synchronous store. Each decode likewise owns its decoder.
+    private static func makeEncoder() -> JSONEncoder {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
-        self.encoder = encoder
+        return encoder
+    }
+
+    private static func makeDecoder() -> JSONDecoder {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        self.decoder = decoder
+        return decoder
     }
 
     /// Every stored snapshot for the given providers, including expired ones. Display uses this
@@ -496,7 +516,8 @@ struct ProviderSnapshotCache {
         historySourceIDs: [String] = [],
         panelMetersIncludesHistory: Bool = false,
         now: Date = Date(),
-        calendar: Calendar = .current
+        calendar: Calendar = .current,
+        prepared: ProviderSnapshotJSON.PreparedFragment? = nil
     ) -> StoreResult {
         guard !snapshot.lines.contains(where: \.isError) else {
             AppLog.debug(.cache, "skip write \(snapshot.providerID) (error snapshot)")
@@ -575,7 +596,7 @@ struct ProviderSnapshotCache {
                         payload.producedByIdentityKeys[providerID] = storedIdentityKey
                     }
                     payload.snapshots[providerID] = warningSnapshot
-                    result = save(payload) ? .stored(warningSnapshot) : .unavailable
+                    result = save(payload, prepared: prepared) ? .stored(warningSnapshot) : .unavailable
                 } else {
                     // A completed fold with no history is not authoritative. Preserve the previous
                     // snapshot without making it fresh or fencing an older successful history scan.
@@ -667,7 +688,7 @@ struct ProviderSnapshotCache {
                 if quotaAccepted { payload.storedQuotaOrders[providerID] = refreshOrder }
                 if historyAccepted { payload.storedHistoryOrders[providerID] = refreshOrder }
             }
-            result = save(payload) ? .stored(storedSnapshot) : .unavailable
+            result = save(payload, prepared: prepared) ? .stored(storedSnapshot) : .unavailable
         }
         guard locked else { return .unavailable }
         // Mark this provider as written this session only after the shared payload write completed.
@@ -694,6 +715,28 @@ struct ProviderSnapshotCache {
             return .superseded(historyOnly(snapshot))
         case .unavailable:
             return .unavailable
+        }
+    }
+
+    /// Encode a candidate snapshot without touching persisted state, the mirror, the freshness
+    /// marker, or refresh ordering. The caller may abandon it after cancellation/account change.
+    /// The eventual synchronous store repeats every cross-process check and uses the fragment
+    /// only when its chosen snapshot matches exactly.
+    func prepareSnapshotOffMain(
+        _ snapshot: ProviderSnapshot,
+        retainingHistoryThrough date: Date? = nil
+    ) async -> ProviderSnapshotJSON.PreparedFragment? {
+        let didPrepare = didPrepareSnapshot
+        return await withCheckedContinuation { continuation in
+            Self.preparationQueue.async {
+                var candidate = snapshot
+                if let date, let history = snapshot.usageHistory {
+                    candidate.usageHistory = history.retainingHistory(through: date)
+                }
+                let prepared = try? ProviderSnapshotJSON.prepare(candidate, using: Self.makeEncoder())
+                didPrepare?()
+                continuation.resume(returning: prepared)
+            }
         }
     }
 
@@ -1135,17 +1178,18 @@ struct ProviderSnapshotCache {
     /// other process is never overwritten by a stale mirror.
     private func loadPayload() -> Payload {
         metrics?.recordRead()
-        let currentBytes = userDefaults.data(forKey: storageKey)
-        let knownBytes = persistedBytes.withLock { $0 }
-        // Only trust the mirror if the blob on disk is byte-identical to what produced it. Any
-        // difference means another process wrote, so the mirror is stale and must be rebuilt.
-        if currentBytes == knownBytes, let mirror = memo.withLock({ $0 }) { return mirror }
-        // Decode the exact bytes observed above. Re-reading UserDefaults here could pair one writer's
-        // blob with another writer's byte stamp and bless a stale mirror as current.
-        let result = decodeStoredPayload(currentBytes)
-        memo.withLock { $0 = result }
-        persistedBytes.withLock { $0 = currentBytes }
-        return result
+        return mirror.withLock { state in
+            let currentBytes = userDefaults.data(forKey: storageKey)
+            // Only trust the mirror if the blob on disk is byte-identical to what produced it. Any
+            // difference means another process wrote, so the mirror is stale and must be rebuilt.
+            if currentBytes == state.bytes, let payload = state.payload { return payload }
+            // Decode the exact bytes observed above. Reading and replacing state under the same lock
+            // keeps a concurrent `save` from pairing one writer's blob with another's byte stamp.
+            let result = decodeStoredPayload(currentBytes)
+            state.payload = result
+            state.bytes = currentBytes
+            return result
+        }
     }
 
     private func decodeStoredPayload(_ data: Data?) -> Payload {
@@ -1160,7 +1204,7 @@ struct ProviderSnapshotCache {
         }
         do {
             metrics?.recordDecode()
-            return try decoder.decode(Payload.self, from: data)
+            return try Self.makeDecoder().decode(Payload.self, from: data)
         } catch {
             AppLog.warn(.cache, "cache decode failed, salvaging readable entries: \(error.localizedDescription)")
             return salvagePayloadEntries(from: data)
@@ -1175,6 +1219,7 @@ struct ProviderSnapshotCache {
     /// the next successful save rewrites the blob without them. Runs only on the corrupt path
     /// (then memoized like the primary decode), so the hot read path is unchanged.
     private func salvagePayloadEntries(from data: Data) -> Payload {
+        let decoder = Self.makeDecoder()
         func fragment<T: Decodable>(_ value: Any?, as type: T.Type) -> T? {
             // Without `fragmentsAllowed`, a bare string or number raises instead of throwing.
             guard let value,
@@ -1228,19 +1273,26 @@ struct ProviderSnapshotCache {
     }
 
     @discardableResult
-    private func save(_ payload: Payload) -> Bool {
+    private func save(
+        _ payload: Payload,
+        prepared: ProviderSnapshotJSON.PreparedFragment? = nil
+    ) -> Bool {
         do {
+            let encoder = Self.makeEncoder()
             let sidecars = try encoder.encode(payload.sidecars)
             let data = try snapshotJSON.encode(
                 snapshots: payload.snapshots,
                 sidecars: sidecars,
                 using: encoder,
-                metrics: metrics
+                metrics: metrics,
+                prepared: prepared
             )
             metrics?.recordWrite()
-            userDefaults.set(data, forKey: storageKey)
-            memo.withLock { $0 = payload }
-            persistedBytes.withLock { $0 = data }
+            mirror.withLock { state in
+                userDefaults.set(data, forKey: storageKey)
+                state.payload = payload
+                state.bytes = data
+            }
             return true
         } catch {
             AppLog.warn(.cache, "encode failed, snapshot not persisted: \(error.localizedDescription)")
