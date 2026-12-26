@@ -41,6 +41,9 @@ sha1 = "0.10"
 ruzstd = "0.9.1"
 # Codex Router rotates usage into concatenated gzip JSONL members.
 flate2 = "1"
+# Runtime for the async reqwest client, so an in-flight request future can be dropped when its
+# cancel token fires. The blocking reqwest client cannot abort a request before its timeout.
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 
 # macOS uses the system TLS stack (Security.framework) so the static library does not carry a second
 # certificate store; other platforms use rustls, matching the Windows app's existing reqwest build.
@@ -60,10 +63,5 @@ same-file = "1.0.6"
 [features]
 # Exposes `http::mock` to downstream crates' tests (the Windows app, the C ABI).
 test-support = []
-# Google-backed Antigravity live-quota sources: the language-server probe, the Keychain login,
-# Google OAuth refresh, and Cloud Code. OFF by default — public builds must follow Google's
-# Antigravity terms and read only local conversation history. Only the owner's private build
-# enables this (`QUOTABAR_GOOGLE_PRIVATE_ACCESS=1 ./script/build_and_run.sh`); release builds refuse
-# it. The gate is at the call sites in `providers/antigravity/`, not a runtime setting, so a build
-# without this feature has no code path that can reach those sources.
+# Legacy feature name: enabling it intentionally fails compilation.
 google-private-access = []

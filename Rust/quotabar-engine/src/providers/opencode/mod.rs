@@ -34,9 +34,11 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 pub const ID: &str = "opencode";
+const GO_FETCH_CONCURRENCY: usize = 3;
 const SOURCE_NOTE: &str = "From your OpenCode logs";
 
 #[derive(Clone, Default)]
@@ -271,13 +273,64 @@ impl OpenCodeProvider {
         let mut usages: Vec<(String, String, AccountUsage)> = Vec::new();
         let mut errors: Vec<(String, String, String, ClientError)> = Vec::new();
         let mut cancelled = false;
-        if !ctx.scope.suppresses_live_quota() {
-            for key in unique {
-                if ctx.is_cancelled() {
-                    cancelled = true;
-                    break;
-                }
-                match client.fetch_usage(&key.key, &ctx.cancel) {
+        if !ctx.scope.suppresses_live_quota() && !unique.is_empty() {
+            // Fetch keys concurrently, but never more than GO_FETCH_CONCURRENCY at once. Results
+            // are processed in the original key order below so logs, labels, and the selected-key
+            // error stay deterministic.
+            let next = AtomicUsize::new(0);
+            let workers = GO_FETCH_CONCURRENCY.min(unique.len());
+            let mut fetched: Vec<(usize, Result<AccountUsage, ClientError>)> =
+                std::thread::scope(|scope| {
+                    let handles: Vec<_> = (0..workers)
+                        .map(|_| {
+                            scope.spawn(|| {
+                                let mut local = Vec::new();
+                                loop {
+                                    let index = next.fetch_add(1, Ordering::SeqCst);
+                                    if index >= unique.len() {
+                                        break;
+                                    }
+                                    if ctx.is_cancelled() {
+                                        local.push((index, Err(ClientError::Cancelled)));
+                                        break;
+                                    }
+                                    // A panic in one transport must not discard earlier results
+                                    // from this worker or leave this key silently absent.
+                                    let result = std::panic::catch_unwind(
+                                        std::panic::AssertUnwindSafe(|| {
+                                            client.fetch_usage(&unique[index].key, &ctx.cancel)
+                                        }),
+                                    )
+                                    .unwrap_or_else(|_| {
+                                        Err(ClientError::Unavailable(
+                                            "account usage worker panicked".into(),
+                                        ))
+                                    });
+                                    let stop = matches!(result, Err(ClientError::Cancelled));
+                                    local.push((index, result));
+                                    if stop {
+                                        break;
+                                    }
+                                }
+                                local
+                            })
+                        })
+                        .collect();
+                    let mut combined = Vec::new();
+                    for handle in handles {
+                        match handle.join() {
+                            Ok(local) => combined.extend(local),
+                            Err(_) => {
+                                qlog!(Error, host::plugin_tag(ID), "account usage worker panicked")
+                            }
+                        }
+                    }
+                    combined
+                });
+            fetched.sort_by_key(|(index, _)| *index);
+            for (index, result) in fetched {
+                let key = unique[index];
+                match result {
                     Ok(usage) => usages.push((key.name.clone(), credential_id(&key.key), usage)),
                     Err(ClientError::Cancelled) => {
                         cancelled = true;

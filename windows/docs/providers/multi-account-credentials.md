@@ -65,22 +65,12 @@ If multiple accounts refresh in the app at the same time, their rotated credenti
 2. **Add account** → paste key in **Access token**.
 3. Env fallback: none (file or pasted key only). See [amp.md](./amp.md).
 
-### Antigravity
+### Antigravity, Antigravity CLI and Antigravity IDE
 
-1. Sign in to the **Antigravity** app/IDE on the machine that holds the account (SQLite + keychain — see [antigravity.md](./antigravity.md)).
-2. For a **second account**, use another OS user, VM, or machine; export OAuth tokens from that profile's Antigravity storage.
-3. **Add account** → **Access token** = OAuth access token, **Refresh token** if available.
-4. Antigravity must be running (or `agy` signed in) for local RPC discovery unless tokens alone suffice for your setup.
-
-### Antigravity CLI
-
-1. Run Antigravity CLI login for the target account on a machine/profile.
-2. Copy access (and refresh) token from CLI auth storage — see [antigravity-cli.md](./antigravity-cli.md).
-3. **Add account** → paste tokens.
-
-### Antigravity IDE
-
-Settings UI only — **credential injection not wired yet**. Use the **Antigravity** provider row for pasted tokens from the same Google account.
+Public builds do not support Google account credential injection or live quota access. Do not export,
+copy, or paste Antigravity OAuth credentials into QuotaBar. Use Antigravity or its official CLI to
+sign in directly. Public QuotaBar reads local conversation history only on Windows; the legacy
+OAuth exchange has been removed.
 
 ### Claude (Claude Code)
 
@@ -250,9 +240,9 @@ No credentials — dev/testing only.
 | Provider | Paste in **Access token** | **Refresh token** | Env / file fallback |
 | -------- | ------------------------- | ----------------- | ------------------- |
 | Amp | API key | — | `~/.local/share/amp/secrets.json` |
-| Antigravity | OAuth access | OAuth refresh | Local app SQLite / keychain |
-| Antigravity CLI | OAuth access | OAuth refresh | CLI auth store |
-| Antigravity IDE | — (not wired) | — | Use Antigravity row |
+| Antigravity | — (unsupported) | — | Local conversation history only |
+| Antigravity CLI | — (unsupported) | — | Local conversation history only |
+| Antigravity IDE | — (not bundled) | — | Use local Antigravity history |
 | Claude | OAuth access | OAuth refresh | `~/.claude/.credentials.json` |
 | Codex | OAuth access | OAuth refresh | `~/.codex/auth.json`, etc. |
 | Command Code | API key | — | `COMMAND_CODE_API_KEY` |

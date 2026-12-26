@@ -74,7 +74,7 @@ impl CancelToken {
         !waited.is_zero() && self.is_stopped()
     }
 
-    fn is_stopped(&self) -> bool {
+    pub(crate) fn is_stopped(&self) -> bool {
         self.cancelled.load(Ordering::Relaxed)
             || self
                 .deadline

@@ -1,7 +1,8 @@
 use super::*;
 use crate::context::{CancelToken, RefreshContext, Scope};
 use crate::http::{HttpClient, HttpError, Request, Response};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 struct FakeHttp {
     status: u16,
@@ -303,4 +304,227 @@ fn panel_meters_succeeds_for_local_only_database_and_fetches_go_when_logged_in()
     assert_eq!(go_meters.plan.as_deref(), Some("Go"));
     assert!(go_meters.lines.iter().any(|line| line.label() == "Session"));
     assert!(go_meters.usage_history.is_none());
+}
+
+struct ConcurrencyHTTP {
+    state: Mutex<ConcurrencyState>,
+    changed: Condvar,
+    target: usize,
+}
+
+struct ConcurrencyState {
+    active: usize,
+    max_active: usize,
+    released: bool,
+    authorizations: Vec<String>,
+}
+
+impl HttpClient for ConcurrencyHTTP {
+    fn send(&self, request: &Request, _: &CancelToken) -> Result<Response, HttpError> {
+        let authorization = request
+            .headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("Authorization"))
+            .map(|(_, value)| value.clone());
+        let Some(authorization) = authorization else {
+            return Ok(Response {
+                status: 200,
+                headers: vec![],
+                body: b"{}".to_vec(),
+            });
+        };
+        let mut state = self.state.lock().unwrap();
+        let index = authorization
+            .rsplit('-')
+            .next()
+            .and_then(|value| value.parse::<i64>().ok())
+            .unwrap_or(0);
+        state.active += 1;
+        state.max_active = state.max_active.max(state.active);
+        state.authorizations.push(authorization);
+        let deadline = Instant::now() + Duration::from_millis(1000);
+        while !state.released && state.active < self.target && Instant::now() < deadline {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let (next, timeout) = self.changed.wait_timeout(state, remaining).unwrap();
+            state = next;
+            if timeout.timed_out() {
+                break;
+            }
+        }
+        if state.active >= self.target {
+            state.released = true;
+        }
+        state.active -= 1;
+        self.changed.notify_all();
+        drop(state);
+        let rolling = 10 + index * 10;
+        let weekly = 20 + index * 10;
+        let monthly = 30 + index * 10;
+        let body = format!(
+            r#"{{"usage":{{"rolling":{{"status":"ok","percent":{rolling}}},"weekly":{{"status":"ok","percent":{weekly}}},"monthly":{{"status":"ok","percent":{monthly}}}}}}}"#
+        );
+        Ok(Response {
+            status: 200,
+            headers: vec![],
+            body: body.into_bytes(),
+        })
+    }
+}
+
+#[test]
+fn go_account_fetches_are_parallel_and_bounded() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let saved: Vec<String> = (0..5)
+        .map(|index| {
+            format!(r#"{{"id":"key-{index}","label":"Account {index}","key":"sk-go-{index}"}}"#)
+        })
+        .collect();
+    std::fs::write(
+        auth::saved_keys_path(dir.path()),
+        format!("[{}]", saved.join(",")),
+    )
+    .unwrap();
+    let http = Arc::new(ConcurrencyHTTP {
+        state: Mutex::new(ConcurrencyState {
+            active: 0,
+            max_active: 0,
+            released: false,
+            authorizations: Vec::new(),
+        }),
+        changed: Condvar::new(),
+        target: super::GO_FETCH_CONCURRENCY,
+    });
+    let provider = OpenCodeProvider::with_parts(
+        dir.path().to_path_buf(),
+        dir.path().to_path_buf(),
+        http.clone(),
+    );
+    let mut ctx = context(&data);
+    ctx.scope = Scope::PanelMeters;
+    let snapshot = provider.refresh(&ctx);
+    assert_eq!(snapshot.error_category, None);
+    let state = http.state.lock().unwrap();
+    assert_eq!(state.authorizations.len(), 5, "one request per saved key");
+    assert_eq!(
+        state.max_active,
+        super::GO_FETCH_CONCURRENCY,
+        "keys must overlap up to the concurrency limit, never above it"
+    );
+    drop(state);
+    let session_rows: Vec<(String, String)> = snapshot
+        .lines
+        .iter()
+        .filter_map(|line| match line {
+            crate::model::MetricLine::Progress { label, detail, .. }
+                if label.starts_with("Session (") =>
+            {
+                Some((label.clone(), detail.clone().unwrap_or_default()))
+            }
+            _ => None,
+        })
+        .collect();
+    let expected_labels: Vec<String> = (0..5).map(|i| format!("Session (Account {i})")).collect();
+    let labels: Vec<String> = session_rows
+        .iter()
+        .map(|(label, _)| label.clone())
+        .collect();
+    assert_eq!(
+        labels, expected_labels,
+        "results must be rendered in saved-key order regardless of completion order"
+    );
+    let expected_details = [
+        "$10.80 of $12.00",
+        "$9.60 of $12.00",
+        "$8.40 of $12.00",
+        "$7.20 of $12.00",
+        "$6.00 of $12.00",
+    ];
+    let details: Vec<String> = session_rows.into_iter().map(|(_, detail)| detail).collect();
+    assert_eq!(
+        details, expected_details,
+        "each key's response must stay mapped to that key's account label"
+    );
+}
+
+struct PanickingGoHttp {
+    attempts: AtomicUsize,
+}
+
+impl HttpClient for PanickingGoHttp {
+    fn send(&self, request: &Request, _: &CancelToken) -> Result<Response, HttpError> {
+        self.attempts.fetch_add(1, Ordering::SeqCst);
+        if request.headers.iter().any(|(name, value)| {
+            name.eq_ignore_ascii_case("Authorization") && value == "Bearer sk-go-1"
+        }) {
+            panic!("synthetic Go transport panic");
+        }
+        Ok(Response {
+            status: 200,
+            headers: vec![],
+            body: br#"{"usage":{"rolling":{"status":"ok","percent":20},"weekly":{"status":"ok","percent":30},"monthly":{"status":"ok","percent":40}}}"#.to_vec(),
+        })
+    }
+}
+
+#[test]
+fn panicking_go_account_reports_failure_without_losing_other_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let saved: Vec<String> = (0..5)
+        .map(|index| {
+            format!(r#"{{"id":"key-{index}","label":"Account {index}","key":"sk-go-{index}"}}"#)
+        })
+        .collect();
+    std::fs::write(
+        auth::saved_keys_path(dir.path()),
+        format!("[{}]", saved.join(",")),
+    )
+    .unwrap();
+    let http = Arc::new(PanickingGoHttp {
+        attempts: AtomicUsize::new(0),
+    });
+    let provider = OpenCodeProvider::with_parts(
+        dir.path().to_path_buf(),
+        dir.path().to_path_buf(),
+        http.clone(),
+    );
+    let mut ctx = context(&data);
+    ctx.scope = Scope::PanelMeters;
+    let all = provider.refresh(&ctx);
+    let labels: Vec<_> = all
+        .lines
+        .iter()
+        .map(|line| line.label())
+        .filter(|label| label.starts_with("Session ("))
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "Session (Account 0)",
+            "Session (Account 2)",
+            "Session (Account 3)",
+            "Session (Account 4)"
+        ]
+    );
+    assert_eq!(
+        all.warning.as_deref(),
+        Some(ClientError::Unavailable(String::new()).message())
+    );
+    assert_eq!(all.clears_prior_menu_bar_quota_state, Some(true));
+    assert_eq!(http.attempts.load(Ordering::SeqCst), 5);
+
+    ctx.config.as_mut().unwrap()["activeKeyID"] = serde_json::json!("key-1");
+    let selected = provider.refresh(&ctx);
+    assert!(!selected
+        .lines
+        .iter()
+        .any(|line| line.label().starts_with("Session")));
+    assert_eq!(
+        selected.warning.as_deref(),
+        Some(ClientError::Unavailable(String::new()).message())
+    );
+    assert_eq!(selected.clears_prior_menu_bar_quota_state, Some(true));
 }

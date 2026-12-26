@@ -25,10 +25,10 @@ struct AntigravityQuotaAccess: Sendable, Equatable {
     /// Public builds: local history plus limits from the official `agy usage --json` command.
     static let publicBuild = AntigravityQuotaAccess(
         readsLocalLanguageServer: false, usesGoogleCloudCode: false, runsOfficialUsageCommand: true)
-    /// Private owner builds compiled with `QUOTABAR_GOOGLE_PRIVATE_ACCESS`.
+    /// Legacy transport shape retained for synthetic fixtures only.
     static let ownerBuild = AntigravityQuotaAccess(readsLocalLanguageServer: true, usesGoogleCloudCode: true)
 
     static var current: AntigravityQuotaAccess {
-        GoogleTermsPolicy.allowsPrivateGoogleAccess ? .ownerBuild : .publicBuild
+        .publicBuild
     }
 }
