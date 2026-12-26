@@ -221,7 +221,7 @@ its own row instead of being listed twice, once as Other and again under it.
 
 QuotaBar reads both the legacy `message` table and the newer `session_message` table. During
 migration it combines them by message ID, preferring the newer copy so a turn counts once. The
-usage probe and Go cycle anchor use the same schema detection. Provider-reported zero cost stays
+usage probe and Go cycle anchor use the same schema detection; that detection memo keeps at most 64 database-path entries per process, and an evicted path is re-probed on its next scan. Provider-reported zero cost stays
 zero, including free models; missing costs keep measured tokens with incomplete cost. For large
 `session_message` databases, QuotaBar keeps a persisted frozen-prefix fold and bounded recent tail
 in its local scan cache: when the database grows, a metadata aggregate verifies the unchanged prefix
