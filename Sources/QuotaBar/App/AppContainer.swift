@@ -1032,6 +1032,9 @@ final class AppContainer {
                             }
                             if !transparency.popoverShown {
                                 GenerationSpeedStore.shared.releaseStaleChartPoints()
+                                if GenerationSpeedStore.shared.takeIdleTimingCaches() {
+                                    await RustEngine.unloadTimingCaches()
+                                }
                             }
                             ProcessMemoryBudget.releaseAllocatorFreePages()
                             accountingTask = nil

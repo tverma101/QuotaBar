@@ -103,7 +103,7 @@ struct GenerationSpeedTotals: Equatable, Sendable, Decodable {
     }
 }
 
-struct GenerationSpeedReading: Sendable, Decodable {
+struct GenerationSpeedReading: Sendable {
     enum Issue: String, Sendable, Codable {
         case unavailable
         case unsupported
@@ -153,30 +153,49 @@ struct GenerationSpeedReading: Sendable, Decodable {
         let calls: Int
     }
 
-    /// One timed response, compactly encoded as [finish, duration, output tokens, model index, writing].
-    struct Point: Sendable, Decodable, Equatable {
+    /// One timed response. A month holds six figures of them, so each one is kept in 24 bytes.
+    struct Point: Sendable, Equatable {
         let finishedMs: Int64
-        let durationMs: Int64
-        let outputTokens: Int64
-        let model: Int
+        private let duration: UInt32
+        private let tokens: UInt32
+        private let modelIndex: UInt32
+        private let writingDuration: UInt32
+
+        var durationMs: Int64 { Int64(duration) }
+        var outputTokens: Int64 { Int64(tokens) }
+        var model: Int { Int(modelIndex) }
         /// The part of the duration spent writing: all of it unless the wait was estimated.
-        let writingMs: Int64
+        var writingMs: Int64 { Int64(writingDuration) }
 
         init(finishedMs: Int64, durationMs: Int64, outputTokens: Int64, model: Int, writingMs: Int64? = nil) {
             self.finishedMs = finishedMs
-            self.durationMs = durationMs
-            self.outputTokens = outputTokens
-            self.model = model
-            self.writingMs = writingMs ?? durationMs
+            duration = UInt32(clamping: durationMs)
+            tokens = UInt32(clamping: outputTokens)
+            modelIndex = UInt32(clamping: model)
+            writingDuration = UInt32(clamping: writingMs ?? durationMs)
         }
 
-        init(from decoder: any Decoder) throws {
-            var fields = try decoder.unkeyedContainer()
-            finishedMs = try fields.decode(Int64.self)
-            durationMs = try fields.decode(Int64.self)
-            outputTokens = try fields.decode(Int64.self)
-            model = try fields.decode(Int.self)
-            writingMs = try fields.decode(Int64.self)
+        /// Reads the engine's packed form: per point, little-endian finish (i64) then duration, output
+        /// tokens, model index and writing time (u32). Nil when the bytes are not whole points.
+        static func unpack(_ data: Data) -> [Point]? {
+            let size = 24
+            guard data.count.isMultiple(of: size) else { return nil }
+            return data.withUnsafeBytes { bytes in
+                func field(_ offset: Int) -> Int64 {
+                    Int64(UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: offset, as: UInt32.self)))
+                }
+                // `map` over a range reserves exactly the needed room, unlike growing by appending.
+                return (0..<data.count / size).map { index in
+                    let start = index * size
+                    return Point(
+                        finishedMs: Int64(littleEndian: bytes.loadUnaligned(fromByteOffset: start, as: Int64.self)),
+                        durationMs: field(start + 8),
+                        outputTokens: field(start + 12),
+                        model: Int(field(start + 16)),
+                        writingMs: field(start + 20)
+                    )
+                }
+            }
         }
 
         var finishedAt: Date { Date(timeIntervalSince1970: Double(finishedMs) / 1000) }
@@ -267,6 +286,34 @@ struct GenerationSpeedReading: Sendable, Decodable {
     /// history. Distinguishes a quiet period from a tool that has never produced timing at all.
     var hasAnySamples: Bool {
         today.samples > 0 || yesterday.samples > 0 || week.samples > 0 || points?.isEmpty == false
+    }
+}
+
+extension GenerationSpeedReading: Decodable {
+    private enum CodingKeys: String, CodingKey {
+        case today, yesterday, week, issue, files, databases, models, writing, packedPoints, pointModels, modelDisplayNames
+    }
+
+    init(from decoder: any Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        today = try fields.decode(GenerationSpeedTotals.self, forKey: .today)
+        yesterday = try fields.decode(GenerationSpeedTotals.self, forKey: .yesterday)
+        week = try fields.decode(GenerationSpeedTotals.self, forKey: .week)
+        issue = try fields.decodeIfPresent(Issue.self, forKey: .issue)
+        files = try fields.decodeIfPresent(TranscriptFiles.self, forKey: .files)
+        databases = try fields.decodeIfPresent(DatabaseFiles.self, forKey: .databases)
+        models = try fields.decode(ModelPeriods.self, forKey: .models)
+        writing = try fields.decodeIfPresent([String: WritingEstimate].self, forKey: .writing)
+        pointModels = try fields.decodeIfPresent([String].self, forKey: .pointModels)
+        modelDisplayNames = try fields.decodeIfPresent([String: String].self, forKey: .modelDisplayNames)
+        // Absent when the scan was asked for totals only.
+        let packed = try fields.decodeIfPresent(Data.self, forKey: .packedPoints) ?? Data()
+        guard let unpacked = Point.unpack(packed) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .packedPoints, in: fields, debugDescription: "Packed points are cut short"
+            )
+        }
+        points = unpacked
     }
 }
 

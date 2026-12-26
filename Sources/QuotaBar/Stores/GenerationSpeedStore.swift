@@ -33,6 +33,9 @@ final class GenerationSpeedStore {
     private var prefetchID = 0
     /// Which source keys were included in the cached `report`. `nil` means all sources were scanned.
     private(set) var scannedSources: Set<String>?
+    /// When the last scan began. A cancelled or failed scan fills the engine's timing caches too, so
+    /// this is kept apart from `report`. Nil once those caches were released.
+    private var timingCachesUsedAt: Date?
     /// How many trailing days of timing the cached `report` retained.
     private(set) var scannedHistoryDays = 7
 
@@ -78,7 +81,7 @@ final class GenerationSpeedStore {
         prefetchID += 1
         let id = prefetchID
         prefetchTask = Task { [weak self] in
-            await self?.run(sources: requiredSources, days: requiredDays, scan: scan)
+            await self?.run(sources: requiredSources, days: requiredDays, now: now, scan: scan)
             // A cancelled read must not clear a newer one started after it.
             if self?.prefetchID == id { self?.prefetchTask = nil }
         }
@@ -112,14 +115,26 @@ final class GenerationSpeedStore {
         // speed is quicker than waiting for it.
         cancelPrefetch()
         if !force, isFresh(now, covering: requiredSources, days: requiredDays) { return }
-        await run(sources: requiredSources, days: requiredDays, scan: scan)
+        await run(sources: requiredSources, days: requiredDays, now: now, scan: scan)
+    }
+
+    /// Whether the engine's timing rows can leave memory: Token Speed was read, and long enough ago
+    /// that the next popover open reads it again. Answers yes once per use. Call only while the panel
+    /// is closed.
+    func takeIdleTimingCaches(now: Date = Date()) -> Bool {
+        guard !isLoading, let usedAt = timingCachesUsedAt,
+              now.timeIntervalSince(usedAt) >= Self.readAheadFreshness else { return false }
+        timingCachesUsedAt = nil
+        return true
     }
 
     private func run(
         sources: Set<String>?,
         days: Int,
+        now: Date,
         scan: @MainActor () async throws -> GenerationSpeedReport
     ) async {
+        timingCachesUsedAt = now
         generation += 1
         let current = generation
         isLoading = true

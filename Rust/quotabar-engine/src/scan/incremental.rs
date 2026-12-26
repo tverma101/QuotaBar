@@ -24,7 +24,7 @@ use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, TryLockError};
 
 /// A line the parser cannot accept. For most parsers this rejects the whole file (and so the scan):
 /// a record in an unknown shape must stay visible rather than silently undercount.
@@ -246,6 +246,23 @@ impl<P: LineParser> IncrementalScanner<P> {
                 .map(|(path, revision)| (PathBuf::from(path), revision))
                 .collect(),
         )
+    }
+
+    /// Drop the decoded rows held in memory. A stored partition is read back from disk by the next
+    /// scan, so unchanged files are not parsed again. A memory-only scanner keeps its rows, because
+    /// they exist nowhere else. A scanner that is mid-scan is left alone: its rows are in use, and a
+    /// background scan can hold them for a long time.
+    pub fn release_memory(&self) {
+        if self.store.is_none() {
+            return;
+        }
+        let mut partition = match self.state.try_lock() {
+            Ok(partition) => partition,
+            Err(TryLockError::Poisoned(error)) => error.into_inner(),
+            Err(TryLockError::WouldBlock) => return,
+        };
+        partition.files = HashMap::new();
+        partition.loaded = false;
     }
 
     #[cfg(test)]

@@ -3,6 +3,27 @@ import XCTest
 @testable import QuotaBar
 
 final class GenerationSpeedTests: XCTestCase {
+    func testPackedPointsUnpackToTheSameRepliesInExactRoom() throws {
+        XCTAssertEqual(MemoryLayout<GenerationSpeedReading.Point>.stride, 24)
+        var packed = Data()
+        func put<Value: FixedWidthInteger>(_ value: Value) {
+            withUnsafeBytes(of: value.littleEndian) { packed.append(contentsOf: $0) }
+        }
+        for index in 0..<3 {
+            put(Int64(1_800_000_000_000 + index))
+            for value in [2_000, 100 + index, index, 1_500] { put(UInt32(value)) }
+        }
+        let points = try XCTUnwrap(GenerationSpeedReading.Point.unpack(packed))
+        XCTAssertEqual(points, (0..<3).map {
+            .init(finishedMs: 1_800_000_000_000 + Int64($0), durationMs: 2_000,
+                  outputTokens: 100 + Int64($0), model: $0, writingMs: 1_500)
+        })
+        // A slice starts at an offset that is not aligned for these integers.
+        XCTAssertEqual(GenerationSpeedReading.Point.unpack((Data([0]) + packed).dropFirst()), points)
+        XCTAssertEqual(GenerationSpeedReading.Point.unpack(Data()), [])
+        XCTAssertNil(GenerationSpeedReading.Point.unpack(packed.dropLast()))
+    }
+
     private let calendar: Calendar = {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!

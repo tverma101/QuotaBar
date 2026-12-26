@@ -35,11 +35,9 @@ pub(super) struct ProviderReading {
 }
 
 impl ProviderReading {
-    pub(super) fn drop_points(&mut self) {
-        self.reading.drop_points();
-        self.subscription_readings
-            .values_mut()
-            .for_each(Reading::drop_points);
+    pub(super) fn for_each_reading(&mut self, change: fn(&mut Reading)) {
+        change(&mut self.reading);
+        self.subscription_readings.values_mut().for_each(change);
     }
 }
 

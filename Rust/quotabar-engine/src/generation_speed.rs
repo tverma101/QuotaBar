@@ -38,6 +38,7 @@ use std::path::{Path, PathBuf};
 
 pub(crate) fn clear_cache() {
     transcripts::clear_cache();
+    muse::clear_cache();
     crate::providers::antigravity::timing::clear_cache();
 }
 
@@ -55,6 +56,11 @@ pub struct ScanRequest {
     /// Without it they serialize as empty arrays, so the reply keeps one shape.
     #[serde(default)]
     pub include_points: bool,
+    /// Send points as one packed string per source (see [`Reading::pack_points`]) instead of nested
+    /// arrays. Building, sending and decoding a JSON value for every number took hundreds of
+    /// megabytes for a month of replies.
+    #[serde(default)]
+    pub packed_points: bool,
     /// Optional allowlist of standard source keys to scan (e.g. `["claude", "codex"]`).
     /// When omitted (`None`), every source is scanned.
     #[serde(default)]
@@ -177,6 +183,9 @@ struct Reading {
     /// output_tokens, model index, writing_ms]`, so the panel can draw trends and rate spreads
     /// without a second scan. Writing time is the whole duration unless `writing` names the model.
     points: Vec<[i64; 5]>,
+    /// `points` as base64, when the caller asked for the packed form. `points` is then empty.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    packed_points: Option<String>,
     /// The prompt behind each of `points`.
     #[serde(skip)]
     prompts: Vec<Option<Prompt>>,
@@ -451,7 +460,9 @@ pub fn scan_report(
         custom_unavailable,
     };
     if !request.include_points {
-        report.drop_points();
+        report.for_each_reading(Reading::drop_points);
+    } else if request.packed_points {
+        report.for_each_reading(Reading::pack_points);
     }
     Ok(report)
 }
@@ -469,10 +480,27 @@ impl Reading {
         self.prompts = Vec::new();
         self.point_models = Vec::new();
     }
+
+    /// Moves `points` into 24 little-endian bytes each: finished as i64, then duration, output
+    /// tokens, model index and writing time as u32. Valid durations are at most five minutes, and
+    /// a larger token count than u32 holds is saturated rather than wrapped.
+    fn pack_points(&mut self) {
+        use base64::Engine as _;
+        let mut bytes = Vec::with_capacity(self.points.len() * 24);
+        for point in std::mem::take(&mut self.points) {
+            bytes.extend_from_slice(&point[0].to_le_bytes());
+            for value in &point[1..] {
+                let value = u32::try_from((*value).max(0)).unwrap_or(u32::MAX);
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        self.prompts = Vec::new();
+        self.packed_points = Some(base64::engine::general_purpose::STANDARD.encode(bytes));
+    }
 }
 
 impl GenerationSpeedReport {
-    fn drop_points(&mut self) {
+    fn for_each_reading(&mut self, change: fn(&mut Reading)) {
         for reading in [
             &mut self.claude,
             &mut self.codex,
@@ -484,10 +512,10 @@ impl GenerationSpeedReport {
             &mut self.zcode,
             &mut self.capy,
         ] {
-            reading.drop_points();
+            change(reading);
         }
         for provider in &mut self.custom_providers {
-            provider.drop_points();
+            provider.for_each_reading(change);
         }
     }
 }

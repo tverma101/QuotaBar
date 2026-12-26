@@ -267,6 +267,23 @@ final class GenerationSpeedStoreTests: XCTestCase {
         XCTAssertEqual(scans, 2)
     }
 
+    func testTimingCachesAreReleasedOnceAfterTokenSpeedGoesIdle() async {
+        let store = GenerationSpeedStore()
+        let now = Self.fixedNoon()
+        let idle = now.addingTimeInterval(GenerationSpeedStore.readAheadFreshness)
+        XCTAssertFalse(store.takeIdleTimingCaches(now: idle), "nothing was read")
+
+        // A scan that failed still filled the engine's caches.
+        await store.load(force: false, now: now) { throw CocoaError(.fileReadUnknown) }
+        XCTAssertFalse(store.takeIdleTimingCaches(now: idle.addingTimeInterval(-1)))
+        XCTAssertTrue(store.takeIdleTimingCaches(now: idle))
+        XCTAssertFalse(store.takeIdleTimingCaches(now: idle), "released once per use")
+
+        await store.load(force: false, now: idle) { self.report(scannedAt: idle) }
+        XCTAssertFalse(store.takeIdleTimingCaches(now: idle))
+        XCTAssertTrue(store.takeIdleTimingCaches(now: idle.addingTimeInterval(GenerationSpeedStore.readAheadFreshness)))
+    }
+
     func testStoreRescansWhenNewSourceIsEnabledButNotWhenSourceIsRemoved() async {
         let store = GenerationSpeedStore()
         let now = Self.fixedNoon()
