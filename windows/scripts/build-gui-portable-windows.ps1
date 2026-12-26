@@ -6,6 +6,7 @@
 #   bun run tauri build --target x86_64-pc-windows-gnu
 # Run from repo root after a release GUI build, e.g.:
 #   bun run tauri build
+# Requires Node.js for plugin validation. Rebuild from this public checkout before distributing.
 # Output: quotabar_<version>_windows_<amd64|arm64>.zip (repo root)
 $ErrorActionPreference = "Stop"
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
@@ -36,6 +37,10 @@ if (-not (Test-Path -LiteralPath (Join-Path $res "bundled_plugins"))) {
   throw "Missing bundled_plugins — run: bun run bundle:plugins"
 }
 
+node (Join-Path $PSScriptRoot "check-public-plugin-bundle.cjs") (Join-Path $res "bundled_plugins")
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+Write-Warning "Prebuilt GUI/CLI binary provenance is not verified; rebuild both from this public checkout before distribution."
+
 $stage = Join-Path $env:TEMP ("quotabar-gui-portable-" + [guid]::NewGuid().ToString())
 $rootStage = Join-Path $stage "root"
 New-Item -ItemType Directory -Path $rootStage -Force | Out-Null
@@ -58,6 +63,13 @@ if (Test-Path -LiteralPath $wv2) {
 } else {
   Write-Warning "Missing $wv2 — shipping single quotabar.exe (MSVC layout; no embedded WebView2 loader stub)."
   Copy-Item -LiteralPath $gui -Destination (Join-Path $rootStage "quotabar.exe") -Force
+}
+
+node (Join-Path $PSScriptRoot "check-public-plugin-bundle.cjs") (Join-Path $rootStage "resources\bundled_plugins")
+if ($LASTEXITCODE -ne 0) {
+  $validationStatus = $LASTEXITCODE
+  Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
+  exit $validationStatus
 }
 
 $zipName = "quotabar_${Version}_windows_${Tag}.zip"

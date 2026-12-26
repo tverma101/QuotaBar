@@ -32,7 +32,7 @@ This beta ships the Windows x64 installer. Its download has been retired.
 - Windows x64 tray app with a per-user installer, provider settings, and a bundled CLI. [#50](https://github.com/tverma101/QuotaBar/pull/50) by @tverma101
 - Open GitHub Releases from About QuotaBar for downloads and manual updates. [#50](https://github.com/tverma101/QuotaBar/pull/50) by @tverma101
 - Group Codex accounts under one menu-bar icon. [#22](https://github.com/tverma101/QuotaBar/pull/22) by @tverma101
-- Show provider usage imported from VM Box on macOS. [#29](https://github.com/tverma101/QuotaBar/pull/29) by @tverma101
+- Added an external machine-local usage receipt importer on macOS (subsequently removed from the public app). [#29](https://github.com/tverma101/QuotaBar/pull/29) by @tverma101
 - Blur macOS account names by default and reveal them on click. [#38](https://github.com/tverma101/QuotaBar/pull/38) by @tverma101
 
 ### Bug Fixes
