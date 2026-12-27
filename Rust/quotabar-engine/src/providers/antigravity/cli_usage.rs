@@ -187,7 +187,7 @@ pub fn read(ctx: &RefreshContext, activity: impl FnOnce() -> Option<u64>) -> Cli
     usage
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub fn clear_cache() {
     if let Ok(mut guard) = cache().lock() {
         *guard = None;
@@ -476,7 +476,6 @@ mod tests {
         ));
     }
 
-    #[cfg(unix)]
     fn cached(usage: CliUsage, activity: Option<u64>) -> CachedRead {
         CachedRead {
             executable: PathBuf::from("/usr/local/bin/agy"),
@@ -572,6 +571,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn runs_the_cli_once_per_interval() {
         use std::os::unix::fs::PermissionsExt;
