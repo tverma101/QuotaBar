@@ -212,7 +212,7 @@ final class ProviderEnablementStoreTests: XCTestCase {
         let reloaded = ProviderEnablementStore(defaults: defaults)
 
         XCTAssertEqual(reloaded.enabledIDs, defaultsAfterReset)
-        XCTAssertTrue(reloaded.isEnabled("freebuff"))
+        XCTAssertFalse(reloaded.isEnabled("freebuff"))
         XCTAssertFalse(reloaded.isEnabled("grok"))
         XCTAssertFalse(reloaded.isEnabled("opencode"))
         XCTAssertFalse(reloaded.isEnabled("antigravity"))
@@ -236,7 +236,7 @@ final class ProviderEnablementStoreTests: XCTestCase {
 
         let reloaded = ProviderEnablementStore(defaults: defaults)
 
-        XCTAssertEqual(reloaded.enabledIDs, Set(["claude", "codex", "cursor", "freebuff", "codex@work"]))
+        XCTAssertEqual(reloaded.enabledIDs, Set(["claude", "codex", "cursor", "codex@work"]))
         XCTAssertTrue(reloaded.userChoiceProviderIDs.isEmpty)
         XCTAssertNil(defaults.object(forKey: ProviderEnablementPersistence.pendingResetIntentKey))
         XCTAssertNil(defaults.object(forKey: ProviderEnablementPersistence.pendingChoiceIntentKey))

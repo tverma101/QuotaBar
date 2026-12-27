@@ -508,7 +508,7 @@ final class SettingsMigratorTests: XCTestCase {
     }
 
     @MainActor
-    func testV4AddsFreebuffAndPreservesRegisteredCodexCardsFromLegacyDisabledList() throws {
+    func testV4KeepsFreebuffAndRegisteredCodexCardsFromLegacyDisabledList() throws {
         let (defaults, domain) = makeDefaults("legacy-codex-cards")
         defer { defaults.removePersistentDomain(forName: domain) }
         defaults.set(1, forKey: SettingsMigrator.schemaVersionKey)
@@ -541,7 +541,7 @@ final class SettingsMigratorTests: XCTestCase {
 
         SettingsMigrator.migrate(defaults: defaults, domainName: domain)
 
-        XCTAssertEqual(Set(defaults.stringArray(forKey: "openusage.enabledProviders.v1") ?? []), ["claude", "freebuff"])
+        XCTAssertEqual(Set(defaults.stringArray(forKey: "openusage.enabledProviders.v1") ?? []), ["claude"])
     }
 
     @MainActor
@@ -564,7 +564,7 @@ final class SettingsMigratorTests: XCTestCase {
 
         XCTAssertEqual(
             Set(defaults.stringArray(forKey: "openusage.enabledProviders.v1") ?? []),
-            ["claude", "codex", "cursor", "freebuff", "codex@lost-enabled"]
+            ["claude", "codex", "cursor", "codex@lost-enabled"]
         )
     }
 

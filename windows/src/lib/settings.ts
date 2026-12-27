@@ -267,8 +267,8 @@ export const TIME_FORMAT_OPTIONS: { value: TimeFormatMode; label: string }[] = [
 
 const store = new LazyStore(SETTINGS_STORE_PATH, { defaults: {}, autoSave: false });
 
-// QuotaBar's owner-selected defaults (AGENTS.md): Claude, Codex, Cursor, Freebuff.
-const DEFAULT_ENABLED_PLUGINS = new Set(["claude", "codex", "cursor", "freebuff"]);
+// QuotaBar's owner-selected defaults (AGENTS.md): Claude, Codex, Cursor.
+const DEFAULT_ENABLED_PLUGINS = new Set(["claude", "codex", "cursor"]);
 
 export { DEFAULT_ENABLED_PLUGINS };
 

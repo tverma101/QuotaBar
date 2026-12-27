@@ -520,6 +520,14 @@ describe("settings", () => {
     expect(result.disabled).toEqual(["copilot", "windsurf"])
   })
 
+  it("starts Freebuff off on a new install and keeps it on where it was already on", () => {
+    const plugins: PluginMeta[] = ["claude", "freebuff"].map((id) => (
+      { id, name: id, iconUrl: "", iconFilePath: "", lines: [], primaryCandidates: [] }
+    ))
+    expect(normalizePluginSettings({ order: ["claude"], disabled: [] }, plugins).disabled).toEqual(["freebuff"])
+    expect(normalizePluginSettings({ order: ["claude", "freebuff"], disabled: [] }, plugins).disabled).toEqual([])
+  })
+
   it("appends new bundled plugins after update and keeps them disabled", () => {
     const plugins: PluginMeta[] = [
       { id: "claude", name: "Claude", iconUrl: "", iconFilePath: "", lines: [], primaryCandidates: [] },

@@ -6,7 +6,7 @@ use std::io;
 use std::path::Path;
 
 pub const CACHE_FILE_NAME: &str = "usage-api-cache.json";
-const DEFAULT_ENABLED: &[&str] = &["claude", "codex", "cursor", "freebuff"];
+const DEFAULT_ENABLED: &[&str] = &["claude", "codex", "cursor"];
 const FRESHNESS: TimeDelta = TimeDelta::minutes(5);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -162,9 +162,12 @@ mod tests {
             "providerInstances": { "codex:work": { "baseProviderId": "codex", "label": "Work" } }
         })).unwrap();
         let known = ["codex", "freebuff", "cursor", "devin"].map(str::to_string);
-        assert_eq!(settings.matching_ids(&known, None), ["codex", "freebuff", "cursor"]);
+        assert_eq!(settings.matching_ids(&known, None), ["codex", "cursor"]);
         assert_eq!(settings.matching_ids(&known, Some("codex")), ["codex:work", "codex"]);
         assert_eq!(settings.matching_ids(&known, Some("codex:work")), ["codex:work"]);
         assert!(settings.matching_ids(&known, Some("unavailable")).is_empty());
+
+        let saved = PluginSelection { order: vec!["freebuff".into()], ..Default::default() };
+        assert_eq!(saved.matching_ids(&known, None), ["freebuff", "codex", "cursor"]);
     }
 }

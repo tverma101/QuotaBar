@@ -58,7 +58,7 @@ struct AdvancedSettingsSection: View {
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("Restores default settings and customization. Claude, Codex, Grok Build, Freebuff, and registered Codex accounts turn on. Other providers turn off. If iCloud Sync is on, it turns off and removes this Mac's synced history. Your analytics choice stays. This cannot be undone.")
+                Text("Restores default settings and customization. Claude, Codex, Grok Build, and registered Codex accounts turn on. Other providers turn off. If iCloud Sync is on, it turns off and removes this Mac's synced history. Your analytics choice stays. This cannot be undone.")
             }
         }
         .onChange(of: layout.screen) { _, screen in

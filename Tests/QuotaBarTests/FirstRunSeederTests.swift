@@ -25,7 +25,7 @@ final class FirstRunSeederTests: XCTestCase {
         )
 
         XCTAssertNil(task, "first-run defaults are committed synchronously")
-        XCTAssertEqual(enablement.enabledIDs, ["claude", "codex", "codex@account-a", "cursor", "freebuff"])
+        XCTAssertEqual(enablement.enabledIDs, ["claude", "codex", "codex@account-a", "cursor"])
         XCTAssertEqual(enablement.knownIDs, Set(providers.map(\.provider.id)))
         XCTAssertTrue(onboarding.isCustomizeHintPending)
         XCTAssertTrue(providers.allSatisfy { ($0 as? ProbeCountingProvider)?.probeCount == 0 })
@@ -46,6 +46,22 @@ final class FirstRunSeederTests: XCTestCase {
         XCTAssertTrue(enablement.isEnabled("grok"))
         XCTAssertFalse(onboarding.isCustomizeHintPending)
         XCTAssertEqual(grok.probeCount, 0)
+    }
+
+    func testUpdateKeepsFreebuffOnWhereItWasSeededByAnOlderDefault() {
+        let defaults = makeDefaults("update-keeps-freebuff")
+        defaults.set(["claude", "codex", "cursor", "freebuff"], forKey: "openusage.enabledProviders.v1")
+        defaults.set(["claude", "codex", "cursor", "freebuff"], forKey: "openusage.knownProviders.v1")
+        let enablement = ProviderEnablementStore(defaults: defaults)
+
+        FirstRunSeeder.seedIfNeeded(
+            isFreshInstall: false,
+            providers: [stub("claude", hasCredentials: false), stub("freebuff", hasCredentials: false)],
+            enablement: enablement,
+            onboarding: OnboardingStore(defaults: makeDefaults("update-keeps-freebuff-onboarding"))
+        )
+
+        XCTAssertEqual(enablement.enabledIDs, ["claude", "codex", "cursor", "freebuff"])
     }
 
     func testInterruptedFreshInstallSeedResumesOnNextLaunchAndKeepsOptionalProvidersOff() {
@@ -75,7 +91,7 @@ final class FirstRunSeederTests: XCTestCase {
             onboarding: onboarding
         )
 
-        XCTAssertEqual(enablement.enabledIDs, ["claude", "codex", "codex@account-a", "cursor", "freebuff"])
+        XCTAssertEqual(enablement.enabledIDs, ["claude", "codex", "codex@account-a", "cursor"])
         XCTAssertTrue(enablement.knownIDs.isSuperset(of: Set(providers.map(\.provider.id))))
         XCTAssertFalse(enablement.hasPendingFirstRunSeed)
         XCTAssertTrue(onboarding.isCustomizeHintPending)
@@ -115,7 +131,7 @@ final class FirstRunSeederTests: XCTestCase {
 
         await FirstRunSeeder.reseed(providers: providers, enablement: enablement).value
 
-        XCTAssertEqual(enablement.enabledIDs, ["claude", "codex", "codex@account-a", "cursor", "freebuff"])
+        XCTAssertEqual(enablement.enabledIDs, ["claude", "codex", "codex@account-a", "cursor"])
         XCTAssertEqual(enablement.knownIDs, Set(providers.map(\.provider.id)))
         XCTAssertTrue(providers.allSatisfy { ($0 as? ProbeCountingProvider)?.probeCount == 0 })
     }
