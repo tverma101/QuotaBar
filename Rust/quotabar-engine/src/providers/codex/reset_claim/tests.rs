@@ -483,7 +483,10 @@ fn matched_credits_cache_stays_bounded_and_keeps_recent_replay() {
         matched_credit_count() <= MAX_MATCHED_CREDITS,
         "process-lifetime replay matches must stay at or below the cap"
     );
-    let newest = matched_key("codex-test-bound", &format!("request-{}", MAX_MATCHED_CREDITS + 4));
+    let newest = matched_key(
+        "codex-test-bound",
+        &format!("request-{}", MAX_MATCHED_CREDITS + 4),
+    );
     assert!(
         cached_matched_credit(&newest).is_some(),
         "the newest replay match must remain available"
