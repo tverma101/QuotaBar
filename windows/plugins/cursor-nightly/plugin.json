@@ -4,7 +4,7 @@
   "name": "Grok Build Nightly",
   "version": "0.0.1",
   "entry": "plugin.js",
-  "icon": "icon.png",
+  "icon": "icon.svg",
   "brandColor": "#E85D3A",
   "links": [
     { "label": "Status", "url": "https://status.cursor.com/" },
