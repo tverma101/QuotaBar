@@ -563,6 +563,8 @@ When **Settings → Usage history → Save usage snapshots** is enabled, plugins
 Cursor labels recorded CSV costs as `cursor_billing_csv` and priced event estimates as
 `cursor_events`. Older `cursor_billing` rows may come from either source and display as unverified.
 All three export sources take precedence over transcript estimates for the same day.
+Once a day has a recorded CSV charge, later event estimates can update the tokens while the
+recorded charge stays in history. A newer recorded CSV charge can correct it.
 
 Re-ingesting a day merges by completeness. A row that measures fewer fields than the stored row (for example a total-only estimate after a complete billed row) only fills missing values; it cannot shrink or erase measured values. An equally complete row replaces the stored values, so corrected totals and repriced costs can move down. Missing fields never erase stored values.
 
