@@ -12,8 +12,13 @@ struct TotalSpendShareCardView: View {
     let subtitle: String
     let appearance: ColorScheme
 
-    init(total: TotalSpend, metric: TotalSpendMetric, appearance: ColorScheme) {
-        self.init(pair: total.pair(focusing: metric), subtitle: total.period.shortLabel, appearance: appearance)
+    init(
+        total: TotalSpend, metric: TotalSpendMetric, appearance: ColorScheme,
+        selection: SpendPeriodSettings.Selection? = nil
+    ) {
+        self.init(pair: total.pair(focusing: metric),
+                  subtitle: selection?.shortTitle ?? total.period.shortLabel,
+                  appearance: appearance)
     }
 
     /// Any already-projected total — Usage History's card shares through this with its own span.
