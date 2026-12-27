@@ -138,9 +138,11 @@
       .sort().map(name => root + "/" + name);
   }
 
-  function queryRows(ctx, sql, dbPath) {
+  function queryRows(ctx, sql, dbPath, history = false) {
     try {
-      const raw = ctx.host.sqlite.query(dbPath, sql);
+      const raw = history && ctx.host.opencodeHistory
+        ? ctx.host.opencodeHistory.query(dbPath, sql)
+        : ctx.host.sqlite.query(dbPath, sql);
       const rows = Array.isArray(raw) ? raw : ctx.util.tryParseJson(raw);
       if (!Array.isArray(rows)) {
         ctx.host.log.warn("sqlite query returned non-array result");
@@ -212,7 +214,7 @@
     const nestedProvider = "json_extract(data,'$.model.providerID')";
     const legacyProvider = "json_extract(data,'$.providerID')";
     for (const path of paths) {
-      const schema = queryRows(ctx, "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('message','session_message')", path);
+      const schema = queryRows(ctx, "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('message','session_message')", path, true);
       if (!schema.ok) return { ok: false, rows: [] };
       const tables = new Set(schema.rows.map(row => row.name));
       const queries = [];
@@ -231,7 +233,7 @@
             AND providerId IN ('opencode-go','opencode')`);
       }
       for (const sql of queries) {
-        const result = queryRows(ctx, sql, path);
+        const result = queryRows(ctx, sql, path, true);
         if (!result.ok) return { ok: false, rows: [] };
         for (const row of result.rows) {
           if (row.id && seen.has(row.id)) continue;

@@ -780,6 +780,7 @@ pub(crate) fn inject_host_api_with_deadline<'js>(
     inject_antigravity_logs(ctx, &host, deadline, plugin_data_dir.join("antigravity-history-v1.db"))?;
     inject_grok_logs(ctx, &host, deadline)?;
     if base_plugin_id == "opencode-go" && instance_id == base_plugin_id {
+        inject_opencode_history(ctx, &host, deadline)?;
         let gateway = Object::new(ctx.clone())?;
         let settings_path = app_data_dir.join("settings.json");
         gateway.set("scan", Function::new(ctx.clone(), move || {
@@ -3610,7 +3611,14 @@ fn sqlite_query_impl(expanded: &str, sql: &str) -> Result<String, String> {
                 .map_err(|e2| format!("sqlite open failed: {} (fallback: {})", e, e2))?
         }
     };
+    sqlite_query_rows(&conn, sql, false)
+}
+
+fn sqlite_query_rows(conn: &Connection, sql: &str, require_read_only: bool) -> Result<String, String> {
     let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+    if require_read_only && !stmt.readonly() {
+        return Err("Expected a read-only OpenCode history query".to_string());
+    }
     let col_names: Vec<String> = stmt.column_names().into_iter().map(String::from).collect();
     let rows = stmt
         .query_map([], |row| {
@@ -3625,6 +3633,30 @@ fn sqlite_query_impl(expanded: &str, sql: &str) -> Result<String, String> {
     let arr: Result<Vec<_>, _> = rows.collect();
     let arr = arr.map_err(|e| e.to_string())?;
     serde_json::to_string(&arr).map_err(|e| e.to_string())
+}
+
+fn inject_opencode_history<'js>(
+    ctx: &Ctx<'js>, host: &Object<'js>, deadline: ProbeDeadline,
+) -> rquickjs::Result<()> {
+    let history = Object::new(ctx.clone())?;
+    history.set("query", Function::new(ctx.clone(), move |ctx_inner: Ctx<'_>, db_path: String, sql: String| {
+        reject_path_traversal(&ctx_inner, &db_path)?;
+        let path = expand_path(&db_path);
+        let timeout = deadline.clamp_duration(Duration::from_secs(30)).ok_or_else(|| {
+            Exception::throw_message(&ctx_inner, "OpenCode history query timed out")
+        })?;
+        crate::opencode_history_cache::query(Path::new(&path), &sql, || {
+            let conn = quotabar_engine::sqlite::open_read_only_within(Path::new(&path), timeout)
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| "OpenCode history source disappeared".to_string())?;
+            let rows = sqlite_query_rows(&conn, &sql, true)?;
+            if deadline.has_elapsed() {
+                return Err("OpenCode history query timed out".to_string());
+            }
+            Ok(rows)
+        }).map_err(|error| Exception::throw_message(&ctx_inner, &error))
+    })?)?;
+    host.set("opencodeHistory", history)
 }
 
 fn sqlite_exec_impl(expanded: &str, sql: &str) -> Result<(), String> {

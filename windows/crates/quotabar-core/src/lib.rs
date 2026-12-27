@@ -25,6 +25,7 @@ pub mod pi_usage_scanner;
 mod muse_usage;
 pub use quotabar_engine::providers::muse_history;
 mod hermes_gateway;
+mod opencode_history_cache;
 mod zcode_usage;
 mod devin_history;
 pub mod cli_usage_scanners;

@@ -71,6 +71,23 @@ describe("opencode-go plugin", () => {
     vi.useRealTimers();
   });
 
+  it("uses the history cache only for local history queries", async () => {
+    const ctx = makeCtx();
+    setHistoryQuery(ctx, [{ createdMs: Date.now() - 10_000, cost: 0.25 }]);
+    const uncachedQuery = ctx.host.sqlite.query.getMockImplementation();
+    ctx.host.opencodeHistory = { query: vi.fn(uncachedQuery) };
+
+    const plugin = await loadPlugin();
+    plugin.probe(ctx);
+
+    expect(ctx.host.opencodeHistory.query).toHaveBeenCalledTimes(2);
+    expect(ctx.host.opencodeHistory.query).toHaveBeenCalledWith(expect.any(String), expect.stringContaining("FROM message"));
+    expect(ctx.host.sqlite.query.mock.calls.map(([, sql]) => sql)).toEqual([
+      expect.stringContaining("FROM migration"),
+      expect.stringContaining("FROM credential"),
+    ]);
+  });
+
   it("ships plugin metadata with links and expected line layout", () => {
     const manifest = JSON.parse(
       readFileSync("plugins/opencode-go/plugin.json", "utf8"),
