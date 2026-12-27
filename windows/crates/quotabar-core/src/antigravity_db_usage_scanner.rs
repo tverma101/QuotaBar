@@ -6,7 +6,7 @@ use crate::antigravity_proto::{self, GenerationEvent, StepIdentity};
 use quotabar_engine::providers::antigravity::{ProjectionError, read_projection};
 use crate::log_usage_types::{
     DailyUsageRow, LogScanStatus, ModelDayUsage, TokenBreakdown, expand_tilde, host_query_response,
-    local_day_key_from_offset, since_from_compact, warn_unreadable_usage_file,
+    since_from_compact, warn_unreadable_usage_file,
 };
 use crate::model_pricing::{ModelPricing, default_pricing};
 use chrono::{DateTime, Local, NaiveDate, Utc};
@@ -246,16 +246,15 @@ fn scan_since(
     if paths.is_empty() {
         return None;
     }
-    let mut folds = Vec::new();
     let mut identities = HashSet::new();
     let zone = iana_time_zone::get_timezone().ok();
     let checkpoint = checkpoint.and_then(checkpoint::open);
-    for path in &paths {
-        if let Some(events) = read_fold(path, &mut identities, zone.as_deref(), checkpoint.as_ref()) {
-            folds.push(events);
-        }
-    }
-    let rows = aggregate(folds.iter().flat_map(|fold| fold.iter()), since, pricing);
+    // Consume one source at a time. Outside the bounded cache only the active source needs to
+    // stay resident, even when there are many large conversation stores.
+    let folds = paths.iter().filter_map(|path| {
+        read_fold(path, &mut identities, zone.as_deref(), checkpoint.as_ref())
+    });
+    let rows = aggregate(folds, since, pricing);
     if rows.is_empty() { None } else { Some(rows) }
 }
 
@@ -515,18 +514,63 @@ fn i32_tokens(n: i64) -> Option<i32> {
     i32::try_from(n).ok().filter(|&v| v >= 0)
 }
 
-fn aggregate<'a>(
-    events: impl IntoIterator<Item = &'a GenerationEvent>,
+#[derive(Default)]
+struct DayUsage {
+    input: i32,
+    output: i32,
+    cache_read: i32,
+    total: i32,
+    cost: f64,
+    models: BTreeMap<String, (i32, f64)>,
+}
+
+fn aggregate(
+    folds: impl IntoIterator<Item = impl AsRef<[GenerationEvent]>>,
     since: DateTime<Utc>,
     pricing: &ModelPricing,
 ) -> Vec<DailyUsageRow> {
-    let mut tokens_by_day: BTreeMap<String, i32> = BTreeMap::new();
-    let mut cost_by_day: BTreeMap<String, f64> = BTreeMap::new();
-    let mut models_by_day: BTreeMap<String, BTreeMap<String, (i32, f64)>> = BTreeMap::new();
-    let mut input_by_day: BTreeMap<String, i32> = BTreeMap::new();
-    let mut output_by_day: BTreeMap<String, i32> = BTreeMap::new();
-    let mut cache_read_by_day: BTreeMap<String, i32> = BTreeMap::new();
+    let mut days = BTreeMap::new();
+    for fold in folds {
+        accumulate_fold(&mut days, fold.as_ref(), since, pricing);
+    }
+    days.into_iter()
+        .rev()
+        .map(|(date, day)| DailyUsageRow {
+            date: date.format("%Y-%m-%d").to_string(),
+            input_tokens: day.input,
+            output_tokens: day.output,
+            cache_creation_tokens: 0,
+            cache_read_tokens: day.cache_read,
+            total_tokens: day.total,
+            total_cost: Some(day.cost),
+            cost_usd: Some(day.cost),
+            models: day
+                .models
+                .into_iter()
+                .map(|(name, (tokens, cost))| {
+                    (
+                        name,
+                        ModelDayUsage {
+                            input_tokens: 0,
+                            output_tokens: tokens,
+                            cache_creation_tokens: 0,
+                            cache_read_tokens: 0,
+                            total_tokens: tokens,
+                            total_cost: Some(cost),
+                        },
+                    )
+                })
+                .collect(),
+        })
+        .collect()
+}
 
+fn accumulate_fold(
+    days: &mut BTreeMap<NaiveDate, DayUsage>,
+    events: &[GenerationEvent],
+    since: DateTime<Utc>,
+    pricing: &ModelPricing,
+) {
     for event in events {
         let Some(ts) = DateTime::<Utc>::from_timestamp(event.timestamp_seconds, 0) else {
             continue;
@@ -560,60 +604,24 @@ fn aggregate<'a>(
             output,
             is_fast: false,
         };
-        let Some(cost) = pricing.estimated_cost_dollars_at(&event.model, &tokens, ts.with_timezone(&Utc)) else {
+        let Some(cost) = pricing.estimated_cost_dollars_at(&event.model, &tokens, ts) else {
             continue;
         };
-        let day = local_day_key_from_offset(&ts);
-        *tokens_by_day.entry(day.clone()).or_default() += total;
-        *cost_by_day.entry(day.clone()).or_default() += cost;
-        *input_by_day.entry(day.clone()).or_default() += input;
-        *output_by_day.entry(day.clone()).or_default() += output;
-        *cache_read_by_day.entry(day.clone()).or_default() += cache_read;
-        let slot = models_by_day.entry(day).or_default();
-        let e = slot.entry(event.model.clone()).or_insert((0, 0.0));
-        e.0 += total;
-        e.1 += cost;
+        let day = days
+            .entry(ts.with_timezone(&Local).date_naive())
+            .or_default();
+        day.input = day.input.saturating_add(input);
+        day.output = day.output.saturating_add(output);
+        day.cache_read = day.cache_read.saturating_add(cache_read);
+        day.total = day.total.saturating_add(total);
+        day.cost += cost;
+        if let Some((model_total, model_cost)) = day.models.get_mut(event.model.as_str()) {
+            *model_total = model_total.saturating_add(total);
+            *model_cost += cost;
+        } else {
+            day.models.insert(event.model.clone(), (total, cost));
+        }
     }
-
-    tokens_by_day
-        .keys()
-        .rev()
-        .cloned()
-        .map(|day| {
-            let total_cost = cost_by_day.get(&day).copied();
-            let models: BTreeMap<String, ModelDayUsage> = models_by_day
-                .get(&day)
-                .map(|m| {
-                    m.iter()
-                        .map(|(name, (tokens, cost))| {
-                            (
-                                name.clone(),
-                                ModelDayUsage {
-                                    input_tokens: 0,
-                                    output_tokens: *tokens,
-                                    cache_creation_tokens: 0,
-                                    cache_read_tokens: 0,
-                                    total_tokens: *tokens,
-                                    total_cost: Some(*cost),
-                                },
-                            )
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            DailyUsageRow {
-                date: day.clone(),
-                input_tokens: *input_by_day.get(&day).unwrap_or(&0),
-                output_tokens: *output_by_day.get(&day).unwrap_or(&0),
-                cache_creation_tokens: 0,
-                cache_read_tokens: *cache_read_by_day.get(&day).unwrap_or(&0),
-                total_tokens: *tokens_by_day.get(&day).unwrap_or(&0),
-                total_cost,
-                cost_usd: total_cost,
-                models,
-            }
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -654,6 +662,70 @@ mod tests {
         assert!(sql.contains("length(data) <= 1048576"));
         assert!(sql.contains("ELSE NULL"));
         assert!(sql.contains("LIMIT 8"));
+    }
+
+    #[test]
+    fn large_daily_token_totals_saturate_without_losing_cost() {
+        let since = DateTime::from_timestamp(1_767_225_600, 0).unwrap();
+        let pricing = ModelPricing::from_bundled();
+        let event = GenerationEvent {
+            model: "gemini-3.6-flash".into(),
+            input_tokens: i64::from(i32::MAX),
+            output_tokens: 0,
+            cache_read_tokens: 0,
+            timestamp_seconds: since.timestamp(),
+        };
+        let source = std::slice::from_ref(&event);
+        let first = aggregate([source], since, &pricing);
+        let both = aggregate([source, source], since, &pricing);
+        assert_eq!(both[0].input_tokens, i32::MAX);
+        assert_eq!(both[0].total_tokens, i32::MAX);
+        assert_eq!(both[0].models[&event.model].total_tokens, i32::MAX);
+        assert_eq!(
+            both[0].total_cost,
+            first[0].total_cost.map(|cost| cost * 2.0)
+        );
+    }
+
+    #[test]
+    #[ignore = "local performance measurement only"]
+    fn antigravity_daily_fold_benchmark() {
+        let since = DateTime::from_timestamp(1_767_225_600, 0).unwrap();
+        let pricing = ModelPricing::from_bundled();
+        let events: Vec<_> = (0..100_000)
+            .map(|index| GenerationEvent {
+                model: if index % 2 == 0 {
+                    "gemini-3.6-flash"
+                } else {
+                    "gemini-2.5-pro"
+                }
+                .into(),
+                input_tokens: 8,
+                output_tokens: 12,
+                cache_read_tokens: 4,
+                timestamp_seconds: since.timestamp() + (index % 8) * 86_400 + index / 8,
+            })
+            .collect();
+        let warm = aggregate([events.as_slice()], since, &pricing);
+        let expected = serde_json::to_vec(&warm).unwrap();
+        assert_eq!(warm.iter().map(|row| row.total_tokens).sum::<i32>(), 2_400_000);
+        let mut times = Vec::new();
+        for _ in 0..7 {
+            let start = std::time::Instant::now();
+            let rows = aggregate([events.as_slice()], since, &pricing);
+            times.push(start.elapsed());
+            assert_eq!(serde_json::to_vec(&rows).unwrap(), expected);
+        }
+        times.sort_unstable();
+        let digest: String = Sha256::digest(&expected)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        println!(
+            "ANTIGRAVITY_DAILY_FOLD rows={} median={:?} output={digest}",
+            events.len(),
+            times[3]
+        );
     }
 
     #[test]
