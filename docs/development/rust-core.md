@@ -158,6 +158,8 @@ The Windows workspace has its own lockfile for its installer and CLI.
 `script/build_rust_core.sh` builds `quotabar-core` (and therefore `quotabar-engine`) with `--locked`
 and places the public archive in `Rust/quotabar-core/target/release/`. The app build script, test script, and CI
 call the Rust build automatically. Create the archive first when running SwiftPM directly.
+Local builds use the faster code generation settings from regular CI. With `--test`, the core tests
+reuse the build's target directory and optimization settings. Shipping builds use `RELEASE=1`.
 
 `QUOTABAR_RUST_UNIVERSAL=1` builds arm64 + x86_64 and lipo-combines them. `QUOTABAR_RUST_TARGET`
 builds a specific triple for cross-compilation checks.
@@ -174,8 +176,8 @@ SystemConfiguration, CoreFoundation, and iconv, as declared in `Package.swift`.
 ## Testing
 
 ```sh
-cargo test --release --manifest-path Rust/quotabar-engine/Cargo.toml
-cargo test --release --manifest-path Rust/quotabar-core/Cargo.toml
+bash script/build_rust_core.sh --test
+cargo test --locked --manifest-path Rust/Cargo.toml -p quotabar-engine --lib
 swift test --filter RustEngineBridgeTests
 ```
 
