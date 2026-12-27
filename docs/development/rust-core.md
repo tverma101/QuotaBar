@@ -240,5 +240,4 @@ A provider moves when its auth store, HTTP client, mapper, and local scanners ca
 the engine and covered by tests. Keep the JSON ABI additive: new methods do not change the C layout.
 Engine failures are returned as typed error snapshots. Provider catalog tests cover the production
 runtime in each build. Keep hosted access explicit when adding provider capabilities. Freebuff's
-public macOS runtime reads saved measurements, and the standalone owner build adds the local
-read-only session adapter.
+macOS runtime reads saved measurements.

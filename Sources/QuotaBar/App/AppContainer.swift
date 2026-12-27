@@ -84,7 +84,7 @@ final class AppContainer {
         accountDiscovery: ProviderAccountDiscovery,
         accountAssembly: ProviderAccountAssembly,
         cursorHistoryIdentityKey: String? = nil,
-        antigravityIdentityKey: String = AntigravityAuthStore.unresolvedCacheIdentityKey,
+        antigravityIdentityKey: String = AntigravityMetric.unresolvedCacheIdentityKey,
         openCodeGoAccountIdentities: [OpenCodeGoAccountIdentity]? = nil,
         openCodeGoAccountInventory: OpenCodeGoAccountInventory? = nil,
         onOpenCodeGoKeysChanged: @escaping @MainActor () -> Void = {},

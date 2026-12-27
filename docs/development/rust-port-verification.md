@@ -16,6 +16,5 @@ Both build entry points reject legacy private Google flags. The script requires 
 feature and Swift manifest/compiler checks to fail closed, tests the scanner with a harmless
 synthetic positive control, and checks that the public archive omits restricted quota URLs. It also checks the linked public app and CLI for Freebuff service routes.
 
-The standalone owner checkout has a separate local adapter and profile coverage. Its
-Swift tests are verified with the owner configuration in that checkout. These commands build
+These commands build
 and test using fixtures. They leave the installed application and its configuration alone.

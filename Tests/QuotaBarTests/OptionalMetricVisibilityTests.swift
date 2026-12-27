@@ -5,7 +5,7 @@ import XCTest
 final class OptionalMetricVisibilityTests: XCTestCase {
     func testEveryConditionalProviderRowHidesWithoutDataButHonorsExplicitEnablement() throws {
         let providers: [ProviderRuntime] = [
-            AntigravityProvider(quotaAccess: .ownerBuild),
+            RustAntigravityProvider(),
             ClaudeProvider(),
             CodexProvider(),
             CopilotProvider(),
@@ -23,7 +23,8 @@ final class OptionalMetricVisibilityTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let store = LayoutStore(registry: registry, defaults: defaults, defaultMetricIDs: [])
         let expectedConditionalIDs: Set<String> = [
-            "antigravity.argonWeekly", "antigravity.claude", "antigravity.claudeWeekly",
+            "antigravity.geminiPro", "antigravity.geminiWeekly", "antigravity.argonWeekly",
+            "antigravity.claude", "antigravity.claudeWeekly",
             "claude.fable", "claude.sonnet", "claude.extra",
             "codex.spark", "codex.sparkWeekly", "codex.credits", "codex.rateLimitResets",
             "copilot.premium", "copilot.extra", "copilot.orgCredits", "copilot.orgSpend", "copilot.chat", "copilot.completions",
@@ -54,7 +55,7 @@ final class OptionalMetricVisibilityTests: XCTestCase {
         }
 
         for id in [
-            "antigravity.geminiPro", "antigravity.geminiWeekly", "grok.weekly", "devin.weekly",
+            "grok.weekly", "devin.weekly",
             "zai.session", "zai.weekly"
         ] {
             let descriptor = try XCTUnwrap(registry.descriptor(id: id), "missing core descriptor: \(id)")

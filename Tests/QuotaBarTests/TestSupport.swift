@@ -587,3 +587,14 @@ extension FreebuffUsageClient {
         }
     }
 }
+
+/// Serial call counter for test doubles that must vary their response across calls.
+final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+    func next() -> Int {
+        lock.lock(); defer { lock.unlock() }
+        defer { value += 1 }
+        return value
+    }
+}

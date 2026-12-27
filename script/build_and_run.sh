@@ -627,24 +627,14 @@ fi
 # Code=5 / POSIX 163, "Launchd job spawn failed"). So the group is added only once a profile has been
 # resolved above; dev builds fall back to the implicit group derived from the bundle id.
 #
-# Deriving the group from BUNDLE_ID rather than hardcoding it also keeps a dev bundle and a production
-# bundle in different groups, so they cannot read or overwrite each other's keychain items.
+# The profile's own application identifier names that group (see render_icloud_entitlements.sh), so a dev
+# bundle and a production bundle stay in different groups and cannot read each other's keychain items.
 #
 # Note the code, not this entitlement, is what stops the refresh-time Keychain dialogs: provider reads
 # go through `readGenericPasswordForRefresh`, which is silent unless the user asked for a refresh.
-DEVELOPMENT_TEAM="${DEVELOPMENT_TEAM:-LD48G22523}"
-if [[ ! "$DEVELOPMENT_TEAM" =~ ^[A-Z0-9]+$ ]]; then
-  echo "invalid DEVELOPMENT_TEAM: $DEVELOPMENT_TEAM" >&2
-  exit 1
-fi
 RESOLVED_ENTITLEMENTS="$DIST_DIR/$APP_DISPLAY.signed.entitlements.plist"
 /bin/cp "$SIGN_ENTITLEMENTS" "$RESOLVED_ENTITLEMENTS"
-if [ -n "$ICLOUD_PROVISIONING_PROFILE" ]; then
-  /usr/libexec/PlistBuddy -c "Add :keychain-access-groups array" "$RESOLVED_ENTITLEMENTS" >/dev/null
-  /usr/libexec/PlistBuddy -c "Add :keychain-access-groups:0 string $DEVELOPMENT_TEAM.$BUNDLE_ID" \
-    "$RESOLVED_ENTITLEMENTS" >/dev/null
-  echo "==> keychain access group: $DEVELOPMENT_TEAM.$BUNDLE_ID"
-else
+if [ -z "$ICLOUD_PROVISIONING_PROFILE" ]; then
   echo "==> no provisioning profile: omitting keychain-access-groups (unclaimed groups block launch)"
 fi
 
