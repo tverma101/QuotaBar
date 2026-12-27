@@ -10,7 +10,8 @@ use crate::scan::{Reader, Writer};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
+use std::io;
 use std::path::{Path, PathBuf};
 
 pub(super) const CACHE_SCHEMA: i32 = 1;
@@ -321,17 +322,17 @@ pub(super) fn write_cache_record(
     if std::fs::create_dir_all(dir).is_err() {
         return;
     }
-    let lock_path = dir.join(".devin-session-usage.lock");
-    let Ok(lock_file) = OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .open(&lock_path)
-    else {
-        return;
+    let _lock = match acquire_cache_lock(dir) {
+        Ok(lock) => lock,
+        Err(err) => {
+            qlog!(
+                Warn,
+                plugin_tag("devin"),
+                "could not lock Devin session usage cache for {fp}: {err}"
+            );
+            return;
+        }
     };
-    #[cfg(unix)]
-    let _guard = FlockGuard::acquire(&lock_file);
     if let Ok(mut tmp) = tempfile::NamedTempFile::new_in(dir) {
         use std::io::Write;
         if tmp.write_all(&bytes).is_ok() && tmp.flush().is_ok() {
@@ -352,40 +353,37 @@ pub(super) fn write_cache_record(
     }
 }
 
-#[cfg(unix)]
-struct FlockGuard(i32);
-
-#[cfg(unix)]
-impl FlockGuard {
-    fn acquire(file: &std::fs::File) -> Option<Self> {
-        use std::os::unix::io::AsRawFd;
-        let fd = file.as_raw_fd();
-        unsafe extern "C" {
-            fn flock(fd: i32, operation: i32) -> i32;
-        }
-        const LOCK_EX: i32 = 2;
-        if unsafe { flock(fd, LOCK_EX) } == 0 {
-            Some(FlockGuard(fd))
-        } else {
-            None
-        }
-    }
-}
-
-#[cfg(unix)]
-impl Drop for FlockGuard {
-    fn drop(&mut self) {
-        unsafe extern "C" {
-            fn flock(fd: i32, operation: i32) -> i32;
-        }
-        const LOCK_UN: i32 = 8;
-        unsafe { flock(self.0, LOCK_UN) };
-    }
+fn acquire_cache_lock(dir: &Path) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(dir.join(".devin-session-usage.lock"))?;
+    file.lock()?;
+    Ok(file)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cache_lock_excludes_an_independent_handle_until_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = acquire_cache_lock(dir.path()).unwrap();
+        let concurrent = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(dir.path().join(".devin-session-usage.lock"))
+            .unwrap();
+        assert!(matches!(
+            concurrent.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+        drop(lock);
+        concurrent.try_lock().unwrap();
+    }
 
     #[test]
     fn binary_cache_round_trips_and_upgrades_legacy_json() {
