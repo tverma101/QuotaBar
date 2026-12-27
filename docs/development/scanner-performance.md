@@ -40,6 +40,8 @@ probe result before it starts a due pass.
 Warm folds reuse persisted compact results or incremental state. Claude gateway folds, Muse,
 Antigravity, Codex sessions/router scans, and Devin's session database (binary cache with automatic
 legacy-JSON migration) all avoid full decoding while their source revisions and fold inputs match.
+The Swift Codex scanner checks once per day for per-inode aggregate index files older than 35 days
+when it writes an index. Scans can rebuild these indexes from session logs.
 The shared Rust scan cache caps its SQLite WAL at 4 MiB after checkpoints, prunes entries unused for
 35 days once per day, and streams partition rows during a warm load instead of materializing all
 encoded blobs first. The [memory and SSD audit](memory-ssd-audit.md) records the measured cache

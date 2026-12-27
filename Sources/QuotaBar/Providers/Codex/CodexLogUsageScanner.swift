@@ -415,7 +415,7 @@ actor CodexLogUsageScanner {
     private var lastPersistedAggregateData: Data?
 
     private static var persistsUsageAggregates: Bool {
-        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
+        !LogFile.isRunningUnderTest
     }
 
     init(
@@ -933,19 +933,14 @@ actor CodexLogUsageScanner {
                 PersistedInodeAggregate(device: key.device, inode: key.inode, record: record)
             }
         )
-        let url = Self.aggregateIndexURL(identity: identity)
         do {
-            try FileManager.default.createDirectory(
-                at: url.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
             let encoder = JSONEncoder()
             encoder.dateEncodingStrategy = .secondsSince1970
             let data = try encoder.encode(payload)
             // An active session repays this whole-index write every fold pass; an unchanged payload
             // (the changed file folded to identical aggregates, e.g. outside retention) is skipped.
             if data == lastPersistedAggregateData { return }
-            try data.write(to: url, options: .atomic)
+            try CodexInodeAggregateFiles.write(data, identity: identity)
             lastPersistedAggregateData = data
         } catch {
             AppLog.warn(LogTag.plugin("codex"), "usage aggregate index write failed: \(error.localizedDescription)")
@@ -953,17 +948,11 @@ actor CodexLogUsageScanner {
     }
 
     private static func readInodeAggregates(identity: String) -> PersistedInodeAggregates? {
-        let url = aggregateIndexURL(identity: identity)
+        let url = CodexInodeAggregateFiles.fileURL(identity: identity)
         guard let data = try? Data(contentsOf: url) else { return nil }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .secondsSince1970
         return try? decoder.decode(PersistedInodeAggregates.self, from: data)
-    }
-
-    private static func aggregateIndexURL(identity: String) -> URL {
-        JSONLScanCachePaths.defaultDirectory
-            .appendingPathComponent("aggregates", isDirectory: true)
-            .appendingPathComponent("codex-sessions-\(JSONLScanCachePaths.stableFingerprint(identity)).json")
     }
 
     private static func timestampsMatch(_ lhs: Date?, _ rhs: Date?) -> Bool {

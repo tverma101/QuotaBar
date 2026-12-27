@@ -708,7 +708,7 @@ actor JSONLScanCacheWriter {
         try FileManager.default.linkItem(at: source, to: alias)
     }
 
-    private static func withExclusiveLock<Result>(
+    static func withExclusiveLock<Result>(
         at url: URL,
         nonblocking: Bool = false,
         _ body: () throws -> Result
