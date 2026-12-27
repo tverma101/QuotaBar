@@ -41,9 +41,9 @@ final class LogRedactionTests: XCTestCase {
     }
 
     func testRedactURLProfileArn() {
-        let url = "https://q.us-east-1.amazonaws.com/getUsageLimits?profileArn=arn:aws:codewhisperer:us-east-1:699475941385:profile/EHGA3GRVQMUK&origin=AI_EDITOR"
+        let url = "https://q.us-east-1.amazonaws.com/getUsageLimits?profileArn=arn:aws:codewhisperer:us-east-1:000000000000:profile/FIXTURE12345&origin=AI_EDITOR"
         let redacted = LogRedaction.redactURL(url)
-        XCTAssertFalse(redacted.contains("699475941385"), redacted)
+        XCTAssertFalse(redacted.contains("000000000000"), redacted)
         XCTAssertTrue(redacted.contains("origin=AI_EDITOR"), redacted)
     }
 
@@ -60,7 +60,7 @@ final class LogRedactionTests: XCTestCase {
     // MARK: - redactBody
 
     func testRedactBodyJWT() {
-        let body = #"{"token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"}"#
+        let body = #"{"token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJmaXh0dXJlIn0.fixture_signature_not_valid"}"#
         let redacted = LogRedaction.redactBody(body)
         XCTAssertFalse(redacted.contains("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"), redacted)
     }
@@ -84,12 +84,12 @@ final class LogRedactionTests: XCTestCase {
     }
 
     func testRedactBodyUserIdAndEmail() {
-        let body = #"{"user_id": "user-iupzZ7KFykMLrnzpkHSq7wjo", "email": "rob@sunstory.com"}"#
+        let body = #"{"user_id": "user-fixtureabcdefghijklmnop", "email": "qa1@example.com"}"#
         let redacted = LogRedaction.redactBody(body)
-        XCTAssertFalse(redacted.contains("user-iupzZ7KFykMLrnzpkHSq7wjo"), redacted)
-        XCTAssertFalse(redacted.contains("rob@sunstory.com"), redacted)
-        XCTAssertTrue(redacted.contains("user...7wjo"), redacted)
-        XCTAssertTrue(redacted.contains("rob@....com"), redacted)
+        XCTAssertFalse(redacted.contains("user-fixtureabcdefghijklmnop"), redacted)
+        XCTAssertFalse(redacted.contains("qa1@example.com"), redacted)
+        XCTAssertTrue(redacted.contains("user...mnop"), redacted)
+        XCTAssertTrue(redacted.contains("qa1@....com"), redacted)
     }
 
     func testRedactBodyCamelCaseIds() {
@@ -100,44 +100,44 @@ final class LogRedactionTests: XCTestCase {
     }
 
     func testRedactBodyDevinOrgAndDisplayName() {
-        let body = #"{"orgId":"org-6b6e9de248db472bb25b296599ea3dc0","accountDisplayName":"rob@sunstory.com","devinInfo":{"org_id":"org-abcdef1234567890","account_display_name":"team@example.com"}}"#
+        let body = #"{"orgId":"org-0123456789abcdef0123456789abcdef","accountDisplayName":"qa1@example.com","devinInfo":{"org_id":"org-abcdef1234567890","account_display_name":"team@example.com"}}"#
         let redacted = LogRedaction.redactBody(body)
-        XCTAssertFalse(redacted.contains("org-6b6e9de248db472bb25b296599ea3dc0"), redacted)
+        XCTAssertFalse(redacted.contains("org-0123456789abcdef0123456789abcdef"), redacted)
         XCTAssertFalse(redacted.contains("team@example.com"), redacted)
-        XCTAssertTrue(redacted.contains("org-...3dc0"), redacted)
+        XCTAssertTrue(redacted.contains("org-...cdef"), redacted)
     }
 
     func testRedactBodyTeamIdPaymentIdAndPaths() {
-        let body = #"{"teamId":"cc1ac023-9ff5-4c1f-a5a4-ae2a82df4243","paymentId":"cus_S5m1PGxjLWoc1c","binaryPath":"/opt/homebrew/bin/bunx","homePath":"/Users/rebers/.claude"}"#
+        let body = #"{"teamId":"00000000-0000-4000-8000-000000000001","paymentId":"cus_fixture12345678","binaryPath":"/opt/homebrew/bin/bunx","homePath":"/Users/fixture-user/.claude"}"#
         let redacted = LogRedaction.redactBody(body)
-        XCTAssertFalse(redacted.contains("cc1ac023-9ff5-4c1f-a5a4-ae2a82df4243"), redacted)
-        XCTAssertFalse(redacted.contains("cus_S5m1PGxjLWoc1c"), redacted)
+        XCTAssertFalse(redacted.contains("00000000-0000-4000-8000-000000000001"), redacted)
+        XCTAssertFalse(redacted.contains("cus_fixture12345678"), redacted)
         XCTAssertFalse(redacted.contains("/opt/homebrew/bin/bunx"), redacted)
-        XCTAssertFalse(redacted.contains("/Users/rebers/.claude"), redacted)
+        XCTAssertFalse(redacted.contains("/Users/fixture-user/.claude"), redacted)
         XCTAssertTrue(redacted.contains("[PATH]"), redacted)
     }
 
     func testRedactBodyProfileArn() {
-        let body = #"{"profileArn":"arn:aws:codewhisperer:us-east-1:699475941385:profile/EHGA3GRVQMUK","profile_arn":"arn:aws:codewhisperer:us-east-1:699475941385:profile/EHGA3GRVQMUK"}"#
+        let body = #"{"profileArn":"arn:aws:codewhisperer:us-east-1:000000000000:profile/FIXTURE12345","profile_arn":"arn:aws:codewhisperer:us-east-1:000000000000:profile/FIXTURE12345"}"#
         let redacted = LogRedaction.redactBody(body)
-        XCTAssertFalse(redacted.contains("699475941385"), redacted)
-        XCTAssertTrue(redacted.contains("arn:...QMUK"), redacted)
+        XCTAssertFalse(redacted.contains("000000000000"), redacted)
+        XCTAssertTrue(redacted.contains("arn:...2345"), redacted)
     }
 
     func testRedactBodyLoginAndAnalyticsTrackingId() {
-        let body = #"{"login":"fixture-user","analytics_tracking_id":"c9df3f012bb8c2eb7aae6868ee8da6cf"}"#
+        let body = #"{"login":"fixture-user","analytics_tracking_id":"0123456789abcdef0123456789abcdef"}"#
         let redacted = LogRedaction.redactBody(body)
         XCTAssertFalse(redacted.contains("fixture-user"), redacted)
-        XCTAssertFalse(redacted.contains("c9df3f012bb8c2eb7aae6868ee8da6cf"), redacted)
+        XCTAssertFalse(redacted.contains("0123456789abcdef0123456789abcdef"), redacted)
         XCTAssertTrue(redacted.contains("[REDACTED]"), redacted)
-        XCTAssertTrue(redacted.contains("c9df...a6cf"), redacted)
+        XCTAssertTrue(redacted.contains("0123...cdef"), redacted)
     }
 
     func testRedactBodyNameField() {
-        let body = #"{"userStatus":{"name":"Robin Ebers","email":"rob@sunstory.com","planStatus":{}}}"#
+        let body = #"{"userStatus":{"name":"Fixture Bob","email":"qa1@example.com","planStatus":{}}}"#
         let redacted = LogRedaction.redactBody(body)
-        XCTAssertFalse(redacted.contains("Robin Ebers"), redacted)
-        XCTAssertFalse(redacted.contains("rob@sunstory.com"), redacted)
+        XCTAssertFalse(redacted.contains("Fixture Bob"), redacted)
+        XCTAssertFalse(redacted.contains("qa1@example.com"), redacted)
     }
 
     // MARK: - bodyPreview truncation
@@ -167,7 +167,7 @@ final class LogRedactionTests: XCTestCase {
     // MARK: - redactLogMessage
 
     func testRedactLogMessageJWTAndBareApiKey() {
-        let msg = "token=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U key=sk-1234567890abcdef"
+        let msg = "token=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJmaXh0dXJlIn0.fixture_signature_not_valid key=sk-1234567890abcdef"
         let redacted = LogRedaction.redactLogMessage(msg)
         XCTAssertFalse(redacted.contains("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"), redacted)
         XCTAssertFalse(redacted.contains("sk-1234567890abcdef"), redacted)
@@ -181,11 +181,11 @@ final class LogRedactionTests: XCTestCase {
     }
 
     func testRedactLogMessageAccountEqAndPaths() {
-        let msg = "keychain read: service=Claude Code-credentials, account=rebers path=/opt/homebrew/bin/bunx home=/Users/rebers/.claude"
+        let msg = "keychain read: service=Claude Code-credentials, account=fixture-user path=/opt/homebrew/bin/bunx home=/Users/fixture-user/.claude"
         let redacted = LogRedaction.redactLogMessage(msg)
-        XCTAssertFalse(redacted.contains("account=rebers"), redacted)
+        XCTAssertFalse(redacted.contains("account=fixture-user"), redacted)
         XCTAssertFalse(redacted.contains("/opt/homebrew/bin/bunx"), redacted)
-        XCTAssertFalse(redacted.contains("/Users/rebers/.claude"), redacted)
+        XCTAssertFalse(redacted.contains("/Users/fixture-user/.claude"), redacted)
         XCTAssertTrue(redacted.contains("account=[REDACTED]"), redacted)
         XCTAssertTrue(redacted.contains("[PATH]"), redacted)
     }
