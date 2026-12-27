@@ -126,7 +126,7 @@ class PublicPortableBundleTests(unittest.TestCase):
         self.root = Path(temp.name)
         self.scripts = self.root / "scripts"
         self.scripts.mkdir()
-        for script in SHELL_SCRIPTS + PS_SCRIPTS + ("check-public-plugin-bundle.cjs",):
+        for script in SHELL_SCRIPTS + PS_SCRIPTS + ("check-public-plugin-bundle.cjs", "portable-archive.ps1"):
             shutil.copyfile(ROOT / "windows/scripts" / script, self.scripts / script)
         write_public_plugin_fixture(self.root, ("antigravity", "antigravity-cli", "codex"))
         (self.root / "package.json").write_text('{"version":"0.1.0"}', encoding="utf-8")
@@ -163,6 +163,7 @@ class PublicPortableBundleTests(unittest.TestCase):
             f = bin_dir / name
             f.write_text("#!/bin/sh\n"+body, encoding="utf-8")
             f.chmod(0o755)
+        (bin_dir / "cargo.cmd").write_text("@exit /b 0\n", encoding="utf-8")
         self.env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
                     "PROCESSOR_ARCHITECTURE": "AMD64", "QUOTABAR_SKIP_TAURI_BUILD": "1",
                     "HOME": str(self.root), "TEMP": str(self.root), "TMPDIR": str(self.root)}
@@ -208,6 +209,71 @@ class PublicPortableBundleTests(unittest.TestCase):
         for script in PS_SCRIPTS:
             with self.subTest(script=script):
                 self.assert_rejected(["pwsh", "-NoProfile", "-File", str(self.scripts / script)])
+
+    def powershell_bundle(self, script, *, compression_failure=False):
+        path = self.scripts / script
+        env = {**self.env, "QUOTABAR_TEST_PACKAGER": str(path)}
+        command = ["pwsh", "-NoProfile", "-NonInteractive"]
+        if compression_failure:
+            command += ["-Command", """
+                function Compress-Archive {
+                    param($LiteralPath, $DestinationPath)
+                    [IO.File]::WriteAllText($DestinationPath, 'partial zip')
+                    throw 'synthetic compression failure'
+                }
+                & $env:QUOTABAR_TEST_PACKAGER
+            """]
+        else:
+            command += ["-File", str(path)]
+        return subprocess.run(command, env=env, cwd=self.root, capture_output=True, text=True, timeout=25)
+
+    @unittest.skipUnless(shutil.which("pwsh"), "PowerShell needed")
+    def test_powershell_archives_include_only_runtime_resources(self):
+        shutil.rmtree(self.bundle / "gemini-apps")
+        for script, archive, required_path in (
+            (PS_SCRIPTS[0], "quotabar-cli_0.1.0_windows_amd64.zip", "quotabar-cli.exe"),
+            (PS_SCRIPTS[1], "quotabar_0.1.0_windows_amd64.zip", "icons/tray-icon.png"),
+        ):
+            with self.subTest(script=script):
+                output = self.root / archive
+                output.write_bytes(b"previous package")
+                result = self.powershell_bundle(script)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                with zipfile.ZipFile(output) as packaged:
+                    names = {name.replace("\\", "/") for name in packaged.namelist()}
+                self.assertIn("resources/bundled_plugins/codex/plugin.js", names)
+                self.assertIn(required_path, names)
+                self.assertFalse(any("local-fixture" in name for name in names))
+                self.assertEqual(list(self.root.glob("quotabar-*-portable-*")), [])
+                self.assertEqual(list(self.root.glob("quotabar-cli-stage-*")), [])
+
+    @unittest.skipUnless(shutil.which("pwsh"), "PowerShell needed")
+    def test_powershell_gui_aborts_when_launcher_build_fails(self):
+        shutil.rmtree(self.bundle / "gemini-apps")
+        cargo = self.root / "fake-bin/cargo"
+        cargo.write_text("#!/bin/sh\nexit 7\n", encoding="utf-8")
+        cargo.with_suffix(".cmd").write_text("@exit /b 7\n", encoding="utf-8")
+        result = self.powershell_bundle(PS_SCRIPTS[1])
+        self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
+        self.assertFalse((self.root / "quotabar_0.1.0_windows_amd64.zip").exists())
+        self.assertEqual(list(self.root.glob("quotabar-gui-portable-*")), [])
+
+    @unittest.skipUnless(shutil.which("pwsh"), "PowerShell needed")
+    def test_powershell_packagers_keep_existing_archive_on_compression_failure(self):
+        shutil.rmtree(self.bundle / "gemini-apps")
+        for script, archive, stage in (
+            (PS_SCRIPTS[0], "quotabar-cli_0.1.0_windows_amd64.zip", "quotabar-cli-stage-*"),
+            (PS_SCRIPTS[1], "quotabar_0.1.0_windows_amd64.zip", "quotabar-gui-portable-*"),
+        ):
+            with self.subTest(script=script):
+                output = self.root / archive
+                output.write_bytes(b"previous package")
+                result = self.powershell_bundle(script, compression_failure=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("synthetic compression failure", result.stderr)
+                self.assertEqual(output.read_bytes(), b"previous package")
+                self.assertEqual(list(self.root.glob(stage)), [])
+                self.assertEqual(list(self.root.glob(f".{archive}.*")), [])
 
     @unittest.skipUnless(shutil.which("rustc"), "Rust compiler needed")
     def test_direct_onefile_payload_writer_rejects_resources(self):

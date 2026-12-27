@@ -105,6 +105,9 @@ Publish an unsigned Windows prerelease when the owner approves it. State that th
 
 To repeat the CI smoke test in a disposable user profile, run `./scripts/smoke-installer.ps1 -Installer <setup.exe>` from `windows/`. For Windows 11 x64 desktop QA, check first launch, Settings, tray reopen, and a refresh while the panel is closed. Verify a clean WebView2 setup and an upgrade from the previous beta that retains layout and provider settings. Record which cases ran in the release notes. [Windows local API](../../windows/docs/local-http-api.md)
 
+The portable Windows PowerShell packagers replace an existing ZIP after compression succeeds.
+The GUI packager cancels the build if its required launcher fails to compile.
+
 ## GitHub
 
 Create a draft GitHub release for the approved tag. Attach each tested installer, the Windows installer's `.sig` (the update feed needs it), and a `SHA256SUMS.txt` with the hash of each attached binary. Mark beta releases as prereleases. State the platforms included, link to source build instructions for other platforms, and link to the tagged CI run.

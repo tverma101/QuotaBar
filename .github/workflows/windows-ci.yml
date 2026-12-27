@@ -163,6 +163,12 @@ jobs:
             throw "QUOTABAR_GOOGLE_PRIVATE_ACCESS is for private owner builds and must not be set in CI."
           }
 
+      - name: Test Portable PowerShell Packaging
+        shell: pwsh
+        run: |
+          Get-Command node, python, pwsh -ErrorAction Stop | Out-Null
+          python -m unittest discover -s ../Tests -p PublicGoogleBuildGateTests.py -k powershell
+
       - name: Install Frontend Dependencies
         run: bun install --frozen-lockfile
 

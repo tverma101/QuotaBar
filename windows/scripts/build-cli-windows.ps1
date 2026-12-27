@@ -10,6 +10,7 @@
 #
 # Requires: Rust toolchain for current host (x64 or ARM64 Windows) and Node.js for plugin validation.
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "portable-archive.ps1")
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 Set-Location $Root
 
@@ -38,23 +39,22 @@ if (-not (Test-Path -LiteralPath $exeSrc)) {
 
 $stage = Join-Path $env:TEMP ("quotabar-cli-stage-" + [guid]::NewGuid().ToString())
 $rootStage = Join-Path $stage "root"
-New-Item -ItemType Directory -Path (Join-Path $rootStage "resources") -Force | Out-Null
-Copy-Item -LiteralPath $exeSrc -Destination (Join-Path $rootStage "quotabar-cli.exe") -Force
-Copy-Item -LiteralPath $bundled -Destination (Join-Path $rootStage "resources\bundled_plugins") -Recurse -Force
-
-node (Join-Path $PSScriptRoot "check-public-plugin-bundle.cjs") (Join-Path $rootStage "resources\bundled_plugins")
-if ($LASTEXITCODE -ne 0) {
-  $validationStatus = $LASTEXITCODE
-  Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
-  exit $validationStatus
-}
-
 $zipName = "quotabar-cli_${Version}_windows_${Tag}.zip"
 $zipPath = Join-Path $Root $zipName
-if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
-Compress-Archive -Path "$rootStage\*" -DestinationPath $zipPath -Force
+try {
+  New-Item -ItemType Directory -Path (Join-Path $rootStage "resources") -Force | Out-Null
+  Copy-Item -LiteralPath $exeSrc -Destination (Join-Path $rootStage "quotabar-cli.exe") -Force
+  Copy-Item -LiteralPath $bundled -Destination (Join-Path $rootStage "resources\bundled_plugins") -Recurse -Force
 
-Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
+  node (Join-Path $PSScriptRoot "check-public-plugin-bundle.cjs") (Join-Path $rootStage "resources\bundled_plugins")
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  Write-PortableArchive -ContentDirectory $rootStage -ArchivePath $zipPath
+} finally {
+  if (Test-Path -LiteralPath $stage) {
+    Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction Continue
+  }
+}
 
 Write-Host "==> Wrote $zipPath"
 Get-Item $zipPath | Select-Object Name, Length
