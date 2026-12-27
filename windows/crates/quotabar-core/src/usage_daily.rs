@@ -639,4 +639,18 @@ mod tests {
         assert_eq!(rows[0].total_tokens, Some(1000));
     }
 
+    #[test]
+    fn confirmed_export_updates_provenance_even_when_totals_match() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_settings(dir.path(), true);
+        let estimated = r#"{"source":"cursor_events","daily":[{"date":"2026-05-01","totalTokens":1000,"costUsd":2.5}]}"#;
+        let recorded = estimated.replace("cursor_events", "cursor_billing_csv");
+        ingest_json(dir.path(), "cursor", estimated).unwrap();
+        ingest_json(dir.path(), "cursor", &recorded).unwrap();
+        let rows = list_recent(dir.path(), 10, Some("cursor")).unwrap();
+        assert_eq!(rows[0].source, "cursor_billing_csv");
+        assert_eq!(rows[0].cost_usd, Some(2.5));
+        assert_eq!(rows[0].total_tokens, Some(1000));
+    }
+
 }
