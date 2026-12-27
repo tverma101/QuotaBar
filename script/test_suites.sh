@@ -11,13 +11,7 @@ if [[ $# -gt 1 || ( $# -eq 1 && "$1" != --build ) ]]; then
 fi
 
 printf '\n==> Rust core\n'
-bash script/build_rust_core.sh
-(
-    cd Rust/quotabar-core
-    printf '\n==> Rust unit tests\n'
-    host_triple="$(rustc -vV | awk '/^host:/ {print $2}')"
-    cargo test --release --locked --target-dir target --target "$host_triple"
-)
+bash script/build_rust_core.sh --test
 
 jobs="${QUOTABAR_TEST_JOBS:-2}"
 if [[ ! "$jobs" =~ ^[1-9][0-9]*$ ]]; then

@@ -28,7 +28,10 @@ class SplitSwiftTestsScriptTests(unittest.TestCase):
             (root / "Rust" / "quotabar-core").mkdir(parents=True)
             suites = (ROOT / "script" / "test_suites.sh").read_text(encoding="utf-8")
             (root / "script" / "test_suites.sh").write_text(suites, encoding="utf-8")
-            for name in ("build_rust_core.sh", "test_ci_workflow.sh", "test_measure_token_accounting.sh"):
+            (root / "script" / "build_rust_core.sh").write_text(
+                '[[ "$#" == 1 && "$1" == --test ]]\n', encoding="utf-8"
+            )
+            for name in ("test_ci_workflow.sh", "test_measure_token_accounting.sh"):
                 (root / "script" / name).write_text("exit 0\n", encoding="utf-8")
             for name, text in (
                 ("swift", FAKE_SWIFT),
