@@ -98,7 +98,9 @@ restart reuses them too, proven from file revisions alone without decoding the p
 including for account-scoped cards that share a physical config directory without pruning sibling
 accounts' checkpoints. A
 changed file list, file revision, pricing list, day window, time zone, or backwards clock rebuilds
-the fold. Incomplete reads keep the previous history and show a history warning.
+the fold. QuotaBar parses new lines into a shared buffer and reuses parsed rows to resolve replays,
+copying only the rows needed by the gateway report. Incomplete reads keep the previous history and
+show a history warning.
 Optional null fields in current Claude logs are treated as absent. Attachment and tool-result
 usage objects do not count as assistant usage or block the scan; invalid token counts still do.
 The Windows scanner also counts advisor tokens without a known model under **Unattributed**;

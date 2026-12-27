@@ -2,9 +2,10 @@
 
 use super::entry::ClaudeEntry;
 use super::gateway::is_hosted_gateway_model;
-use crate::accounting::{day_key, DailyUsageAccumulator, LogUsageScan};
+use crate::accounting::{format_day, DailyUsageAccumulator, DayZone, LogUsageScan};
 use crate::model::ModelUsageEntry;
 use crate::pricing::ModelPricing;
+use std::collections::BTreeMap;
 
 /// Bucket deduplicated entries into local calendar days. Cost mode "auto": a line's `costUSD` when
 /// present, else tokens priced through `pricing`.
@@ -15,12 +16,20 @@ use crate::pricing::ModelPricing;
 /// to `api_estimate_by_day` (the "if it were all API" comparison), including rows whose displayed cost
 /// is provider-reported.
 pub fn aggregate(entries: &[ClaudeEntry], since: f64, pricing: &ModelPricing) -> LogUsageScan {
+    aggregate_entries(entries, since, pricing)
+}
+
+pub(super) fn aggregate_entries<'a>(
+    entries: impl IntoIterator<Item = &'a ClaudeEntry>,
+    since: f64,
+    pricing: &ModelPricing,
+) -> LogUsageScan {
     let mut accumulator = DailyUsageAccumulator::new();
+    let mut day_keys = BTreeMap::new();
     for entry in entries {
         if entry.timestamp < since {
             continue;
         }
-        let day = day_key(entry.timestamp);
         // One trimmed slug for pricing, the unknown-model warning and the breakdown key alike:
         // diverging spellings would let the warning triangle and the hover panel disagree.
         let trimmed_model = entry
@@ -34,16 +43,20 @@ pub fn aggregate(entries: &[ClaudeEntry], since: f64, pricing: &ModelPricing) ->
         if trimmed_model.is_some_and(is_hosted_gateway_model) {
             continue;
         }
+        let date = DayZone::Local.local_date(entry.timestamp);
+        let day = day_keys
+            .entry(date)
+            .or_insert_with(|| date.map_or_else(|| "0000-00-00".to_owned(), format_day));
         let estimate = trimmed_model.and_then(|model| {
             pricing.estimated_cost_dollars(model, &entry.tokens, Some(entry.timestamp), true)
         });
         let cost = entry.cost_usd.or(estimate);
         let tokens = entry.tokens.total_tokens();
         if cost.is_none() && tokens > 0 {
-            accumulator.add_unknown_model(&day, model_name);
+            accumulator.add_unknown_model(day, model_name);
         }
-        accumulator.record_api_estimate(&day, estimate, tokens);
-        accumulator.add(&day, tokens, cost, model_name);
+        accumulator.record_api_estimate(day, estimate, tokens);
+        accumulator.add(day, tokens, cost, model_name);
     }
     accumulator.build()
 }
