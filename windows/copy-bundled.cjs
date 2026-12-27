@@ -1,39 +1,25 @@
-const { cpSync, readFileSync, readdirSync, rmSync, writeFileSync } = require("fs")
-const { join } = require("path")
+const { mkdirSync, rmSync, writeFileSync } = require("node:fs")
+const { dirname, join } = require("node:path")
+const { publicPluginFiles, checkPublicPluginBundle } = require("./scripts/public-plugin-resources.cjs")
 
 const root = __dirname
-// These providers have no supported public data source. Always exclude them.
-const exclude = new Set(["mock", "antigravity-ide", "gemini-apps"])
-const srcDir = join(root, "plugins")
 const dstDir = join(root, "src-tauri", "resources", "bundled_plugins")
+const files = publicPluginFiles()
+
+try {
+  checkPublicPluginBundle(dstDir, files)
+  console.log("Bundled plugins are up to date.")
+  process.exit(0)
+} catch {
+  // This build-owned directory can contain stale resources from a previous build.
+}
 
 rmSync(dstDir, { recursive: true, force: true })
-
-const plugins = readdirSync(srcDir, { withFileTypes: true })
-  .filter((d) => d.isDirectory() && !exclude.has(d.name))
-  .map((d) => d.name)
-
-function buildCursorNightlyPlugin() {
-  const nightlyDir = join(srcDir, "cursor-nightly")
-  const cursorJs = readFileSync(join(srcDir, "cursor", "plugin.js"), "utf8")
-  writeFileSync(
-    join(nightlyDir, "plugin.js"),
-    `globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ = "cursor-nightly";\n${cursorJs}`,
-  )
+for (const [relative, bytes] of files) {
+  const destination = join(dstDir, relative)
+  mkdirSync(dirname(destination), { recursive: true })
+  writeFileSync(destination, bytes)
 }
 
-buildCursorNightlyPlugin()
-
-for (const id of plugins) {
-  cpSync(join(srcDir, id), join(dstDir, id), {
-    recursive: true,
-    filter: (src) => {
-      if (src.endsWith(".test.js") || src.endsWith("test-helpers.js") || src.endsWith(".md")) {
-        return false
-      }
-      return true
-    },
-  })
-}
-
-console.log(`Bundled ${plugins.length} plugins: ${plugins.join(", ")}`)
+checkPublicPluginBundle(dstDir, files)
+console.log(`Bundled ${files.size} public plugin resources.`)

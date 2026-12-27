@@ -99,12 +99,13 @@ fn write_payload(
     // Track the directory itself so additions cannot reuse an earlier cached payload.
     println!("cargo:rerun-if-changed={}", bundle.display());
     println!("cargo:rerun-if-changed={}", validator.display());
-    // The expected source can change while the staged bundle stays unchanged.
-    for id in ["antigravity", "antigravity-cli"] {
-        println!(
-            "cargo:rerun-if-changed={}",
-            root.join("plugins").join(id).display()
-        );
+    // The expected sources and inventory can change while a staged bundle stays unchanged.
+    for path in [
+        "plugins",
+        "scripts/public-plugins.json",
+        "scripts/public-plugin-resources.cjs",
+    ] {
+        println!("cargo:rerun-if-changed={}", root.join(path).display());
     }
     let status = std::process::Command::new("node")
         .arg(&validator)
@@ -116,12 +117,20 @@ fn write_payload(
             "public plugin bundle check failed",
         ));
     }
-    add_dir(&resources, Path::new("resources"), &mut files)?;
+    add_dir(&bundle, Path::new("resources/bundled_plugins"), &mut files)?;
+    push_required(
+        &mut files,
+        resources.join("WINDOWS-PORTABLE.txt"),
+        "resources/WINDOWS-PORTABLE.txt",
+    );
 
     // Tauri resolves configured resources from the resource root, so this must be `icons/...`
     // beside `resources/...`, not nested under `resources/icons`.
-    let icons = root.join("src-tauri/icons");
-    add_dir(&icons, Path::new("icons"), &mut files)?;
+    push_required(
+        &mut files,
+        root.join("src-tauri/icons/tray-icon.png"),
+        "icons/tray-icon.png",
+    );
 
     files.sort_by(|a, b| a.1.cmp(&b.1));
 

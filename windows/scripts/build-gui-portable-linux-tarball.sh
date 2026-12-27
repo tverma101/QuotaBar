@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Portable Linux GUI bundle: quotabar + quotabar-cli + src-tauri/resources (same layout beside binaries).
+# Portable Linux GUI bundle: quotabar, quotabar-cli, bundled plugins and the tray icon.
 # Prerequisites: `bun run bundle:plugins` and a release build of the app + CLI, e.g.:
 #   bun run tauri build --bundles deb
 # or: cargo build --release -p quotabar && cargo build --release -p quotabar-cli
@@ -46,10 +46,10 @@ echo "Prebuilt GUI/CLI binary provenance is not verified; rebuild both from this
 
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
-mkdir -p "$STAGE/root"
+mkdir -p "$STAGE/root/resources" "$STAGE/root/icons"
 cp -f "$BIN" "$CLI" "$STAGE/root/"
-cp -a "$RES" "$STAGE/root/resources"
-rm -f "$STAGE/root/resources/WebView2Loader.dll" "$STAGE/root/resources/WINDOWS-PORTABLE.txt"
+cp -a "$RES/bundled_plugins" "$STAGE/root/resources/"
+cp -f "$ROOT/src-tauri/icons/tray-icon.png" "$STAGE/root/icons/"
 
 node "$ROOT/scripts/check-public-plugin-bundle.cjs" "$STAGE/root/resources/bundled_plugins"
 

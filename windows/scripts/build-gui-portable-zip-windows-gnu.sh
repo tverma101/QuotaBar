@@ -81,14 +81,15 @@ fi
 
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
-mkdir -p "${STAGE}/root"
+mkdir -p "${STAGE}/root/resources" "${STAGE}/root/icons"
 cp -f "$TAURI_GUI" "${STAGE}/root/quotabar_gui.exe"
 cp -f "$LAUNCHER" "${STAGE}/root/quotabar.exe"
 cp -f "$CLI" "${STAGE}/root/"
 cp -f "$WV2" "${STAGE}/root/"
-cp -a "$RES" "${STAGE}/root/resources"
-cp -a "$ICONS" "${STAGE}/root/icons"
-cp -f "${ROOT}/src-tauri/resources/WINDOWS-PORTABLE.txt" "${STAGE}/root/README-Windows.txt"
+cp -a "$RES/bundled_plugins" "${STAGE}/root/resources/"
+cp -f "$ICONS/tray-icon.png" "${STAGE}/root/icons/"
+cp -f "$RES/WINDOWS-PORTABLE.txt" "${STAGE}/root/resources/"
+cp -f "$RES/WINDOWS-PORTABLE.txt" "${STAGE}/root/README-Windows.txt"
 
 node "$ROOT/scripts/check-public-plugin-bundle.cjs" "$STAGE/root/resources/bundled_plugins"
 

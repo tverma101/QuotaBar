@@ -43,12 +43,15 @@ Write-Warning "Prebuilt GUI/CLI binary provenance is not verified; rebuild both 
 
 $stage = Join-Path $env:TEMP ("quotabar-gui-portable-" + [guid]::NewGuid().ToString())
 $rootStage = Join-Path $stage "root"
-New-Item -ItemType Directory -Path $rootStage -Force | Out-Null
+$resourceStage = Join-Path $rootStage "resources"
+$iconStage = Join-Path $rootStage "icons"
+New-Item -ItemType Directory -Path $resourceStage, $iconStage -Force | Out-Null
 
 Copy-Item -LiteralPath $cli -Destination (Join-Path $rootStage "quotabar-cli.exe") -Force
-Copy-Item -LiteralPath $res -Destination (Join-Path $rootStage "resources") -Recurse -Force
-Copy-Item -LiteralPath $icons -Destination (Join-Path $rootStage "icons") -Recurse -Force
-Copy-Item -LiteralPath (Join-Path $Root "src-tauri\resources\WINDOWS-PORTABLE.txt") -Destination (Join-Path $rootStage "README-Windows.txt") -Force
+Copy-Item -LiteralPath (Join-Path $res "bundled_plugins") -Destination $resourceStage -Recurse -Force
+Copy-Item -LiteralPath (Join-Path $icons "tray-icon.png") -Destination $iconStage -Force
+Copy-Item -LiteralPath (Join-Path $res "WINDOWS-PORTABLE.txt") -Destination $resourceStage -Force
+Copy-Item -LiteralPath (Join-Path $res "WINDOWS-PORTABLE.txt") -Destination (Join-Path $rootStage "README-Windows.txt") -Force
 
 if (Test-Path -LiteralPath $wv2) {
   Write-Host "==> Building quotabar-win-launcher (WebView2Loader.dll present) …"

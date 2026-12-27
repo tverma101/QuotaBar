@@ -37,6 +37,10 @@ plugins/<id>/
 ```
 
 Bundled plugins live under `src-tauri/resources/bundled_plugins/<id>/`.
+Public builds use the provider list in `scripts/public-plugins.json`. Add a
+provider there when it should ship. Each public plugin includes its manifest,
+entry script, and icon. The portable packagers verify those files against
+the checkout.
 
 ## Manifest Schema (`plugin.json`)
 
