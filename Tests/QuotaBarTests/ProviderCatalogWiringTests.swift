@@ -82,24 +82,10 @@ final class ProviderCatalogWiringTests: XCTestCase {
         )
     }
 
-    func testAntigravityLaunchIdentityOnlyReadsKeychainWithPrivateAccess() {
-        final class RecordingKeychain: KeychainAccessing, @unchecked Sendable {
-            private(set) var reads = 0
-
-            func readGenericPassword(service: String) throws -> String? {
-                reads += 1
-                return nil
-            }
-
-            func writeGenericPassword(service: String, value: String) throws {
-                XCTFail("The launch probe is read-only")
-            }
-        }
-
-        let keychain = RecordingKeychain()
-        let auth = AntigravityAuthStore(keychain: keychain, files: FakeFiles())
-        XCTAssertEqual(auth.cacheIdentityKeyForLaunch(), AntigravityAuthStore.unresolvedCacheIdentityKey)
-        XCTAssertEqual(keychain.reads, GoogleTermsPolicy.allowsPrivateGoogleAccess ? 1 : 0)
+    func testAntigravityLaunchIdentityIsTheFixedUnresolvedStamp() {
+        #if !QUOTABAR_LOCAL_PROVIDERS
+        XCTAssertEqual(ProviderCatalog.antigravityCacheIdentityKey(), AntigravityMetric.unresolvedCacheIdentityKey)
+        #endif
     }
 
     func testAntigravityProductionCatalogUsesTheBuildsQuotaBoundary() throws {

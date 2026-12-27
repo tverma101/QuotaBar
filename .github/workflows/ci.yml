@@ -103,7 +103,7 @@ jobs:
         run: script/measure_token_accounting.sh
 
   rust:
-    name: Verify Rust Engine and Private Build
+    name: Verify Rust Engine and Build Policy
     needs: route
     # Shares nothing with the public suite, so it runs beside it on its own machine.
     if: ${{ !cancelled() && (needs.route.result != 'success' || needs.route.outputs.macos != 'false') }}

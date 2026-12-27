@@ -261,7 +261,7 @@ final class EngineBatchStorePrefetchTests: XCTestCase {
         )
         let recorder = attachBatch(store, outcome: .success(response(
             ["antigravity": batchSnapshot],
-            identityKeys: ["antigravity": AntigravityAuthStore.unresolvedCacheIdentityKey]
+            identityKeys: ["antigravity": AntigravityMetric.unresolvedCacheIdentityKey]
         )))
 
         await ProviderRefreshContext.$scope.withValue(.panelAccounting) {

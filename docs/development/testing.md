@@ -22,7 +22,7 @@ Set `QUOTABAR_SPLIT_TESTS=1`, as CI does, to run the Swift tests as two halves a
 
 Pull requests whose entire diff is documentation, Markdown, Windows code, or the Windows CI workflow skip the macOS build and test job. Changes to macOS or shared inputs still run the full macOS suite. Manual macOS dispatch and the dedicated benchmark branch remain available. Windows CI inspects the full Git diff for changes to Windows, the shared Rust engine, bundled pricing catalogs, or updater workflows. An unavailable comparison baseline runs the affected platform's suite. Windows release tags and manual runs always build the installer.
 
-macOS CI uses two jobs that run at the same time: **Build and Test** runs the public suite, and **Verify Rust Engine and Private Build** runs the [Rust port checks](rust-port-verification.md).
+macOS CI uses two jobs that run at the same time: **Build and Test** runs the public suite, and **Verify Rust Engine and Build Policy** runs the [Rust port checks](rust-port-verification.md).
 
 macOS CI reuses compiled Rust dependencies from successful `main` runs. The Rust core and engine share one workspace lockfile, and CI builds each public and private configuration in its own directory. Standard CI keeps Rust optimization enabled with a faster link profile and generates Swift line tables for crash locations. Select **performance** on a manual CI run to measure synthetic accounting with the production Rust profile. The existing benchmark branch uses the same profile.
 

@@ -396,7 +396,7 @@ enum ProviderCatalog {
             return identity
         }
         #endif
-        return AntigravityAuthStore().cacheIdentityKeyForLaunch()
+        return AntigravityMetric.unresolvedCacheIdentityKey
     }
 
     static func enabledGatewaySources(
