@@ -567,6 +567,7 @@ All three export sources take precedence over transcript estimates for the same 
 Re-ingesting a day merges by completeness. A row that measures fewer fields than the stored row (for example a total-only estimate after a complete billed row) only fills missing values; it cannot shrink or erase measured values. An equally complete row replaces the stored values, so corrected totals and repriced costs can move down. Missing fields never erase stored values.
 
 Each payload is committed as a batch. If a day's merged totals and source are unchanged, the saved row and its ingest timestamp stay as they were.
+Dates must describe valid calendar days. A row with an invalid date is skipped while the other rows in the payload are saved.
 
 QuotaBar downloads ccusage on demand via `bunx` / `pnpm dlx` / `npm exec` / `npx` — users do **not** need a separate global `ccusage` install, but they do need one of those runners (Node/npm ecosystem) on the PATH.
 

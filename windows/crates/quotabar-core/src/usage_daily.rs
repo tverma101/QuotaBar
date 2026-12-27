@@ -5,6 +5,7 @@ use std::path::Path;
 use rusqlite::{params, Connection};
 use serde::Deserialize;
 
+use crate::log_usage_types::parse_compact_local_date;
 use crate::usage_history::{init_schema, persist_usage_history_enabled, usage_history_db_path};
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -43,19 +44,12 @@ struct DailyEntry {
 
 fn normalize_day_key(raw: &str) -> Option<String> {
     let s = raw.trim();
-    if s.len() >= 10 && s.as_bytes().get(4) == Some(&b'-') {
-        return Some(s[..10].to_string());
-    }
-    let digits: String = s.chars().filter(|c| c.is_ascii_digit()).collect();
-    if digits.len() >= 8 {
-        return Some(format!(
-            "{}-{}-{}",
-            &digits[0..4],
-            &digits[4..6],
-            &digits[6..8]
-        ));
-    }
-    None
+    let date = if s.as_bytes().get(4) == Some(&b'-') {
+        chrono::NaiveDate::parse_from_str(s.get(..10)?, "%Y-%m-%d").ok()?
+    } else {
+        parse_compact_local_date(s)?
+    };
+    Some(date.format("%Y-%m-%d").to_string())
 }
 
 fn entry_cost(entry: &DailyEntry) -> Option<f64> {
@@ -179,10 +173,12 @@ pub fn ingest_json(app_data_dir: &Path, instance_id: &str, payload_json: &str) -
     );
 
     let transaction = conn.transaction()?;
+    let mut invalid_days = 0;
     {
         let mut write_day = transaction.prepare(&upsert)?;
         for entry in &payload.daily {
             let Some(day_key) = normalize_day_key(&entry.date) else {
+                invalid_days += 1;
                 continue;
             };
             write_day.execute(params![
@@ -199,6 +195,9 @@ pub fn ingest_json(app_data_dir: &Path, instance_id: &str, payload_json: &str) -
         }
     }
 
+    if invalid_days > 0 {
+        log::warn!("[plugin:{instance_id}] usageDaily.ingest skipped {invalid_days} invalid dates");
+    }
     transaction.commit()
 }
 
@@ -305,6 +304,34 @@ mod tests {
     fn write_settings(dir: &Path, persist: bool) {
         let json = format!(r#"{{"persistUsageHistory":{persist}}}"#);
         std::fs::write(dir.join("settings.json"), json).unwrap();
+    }
+
+    #[test]
+    fn ingest_skips_invalid_dates_without_losing_valid_days() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_settings(dir.path(), true);
+        let payload = r#"{"daily":[
+            {"date":"2026-02-雪","totalTokens":10},
+            {"date":"2026-02-30","totalTokens":20},
+            {"date":"20260231","totalTokens":30},
+            {"date":"2024-02-29T18:00:00Z","totalTokens":40},
+            {"date":"20260301","totalTokens":50},
+            {"date":"2026/03/02","totalTokens":60}
+        ]}"#;
+        ingest_json(dir.path(), "codex", payload).unwrap();
+        let days: Vec<_> = list_all(dir.path())
+            .unwrap()
+            .into_iter()
+            .map(|row| (row.day_key, row.total_tokens))
+            .collect();
+        assert_eq!(
+            days,
+            [
+                ("2026-03-02".into(), Some(60)),
+                ("2026-03-01".into(), Some(50)),
+                ("2024-02-29".into(), Some(40)),
+            ],
+        );
     }
 
     #[test]

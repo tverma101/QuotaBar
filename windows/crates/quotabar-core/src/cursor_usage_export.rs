@@ -195,8 +195,11 @@ fn csv_date_to_yyyymmdd(raw: &str) -> Result<String> {
             nd.day()
         ));
     }
-    if raw.len() >= 10 && raw.as_bytes()[4] == b'-' && raw.as_bytes()[7] == b'-' {
-        if let Ok(nd) = NaiveDate::parse_from_str(&raw[..10], "%Y-%m-%d") {
+    if let Some(day) = raw.get(..10)
+        && day.as_bytes()[4] == b'-'
+        && day.as_bytes()[7] == b'-'
+    {
+        if let Ok(nd) = NaiveDate::parse_from_str(day, "%Y-%m-%d") {
             return Ok(format!(
                 "{:04}{:02}{:02}",
                 nd.year(),
@@ -1669,6 +1672,12 @@ mod tests {
         assert_eq!(rows[0].cache_read, 300);
         assert_eq!(rows[0].output_tokens, 400);
         assert!((rows[0].cost_usd - 1.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn invalid_utf8_boundary_in_csv_date_returns_an_error() {
+        assert!(csv_date_to_yyyymmdd("2026-02-雪").is_err());
+        assert_eq!(csv_date_to_yyyymmdd("2024-02-29 16:00:00").unwrap(), "20240229");
     }
 
     #[test]
