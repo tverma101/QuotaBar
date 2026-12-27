@@ -26,13 +26,14 @@ set -euo pipefail
 #                         development builds otherwise select the newest matching installed profile
 #        QUOTABAR_LOCAL_PROVIDERS  "1" compiles local provider overrides from
 #                         Sources/QuotaBar/LocalProviders. See docs/development/local-providers.md.
-#        QUOTABAR_BUILD_PROFILE  owner build profile sourced before the defaults (default
-#                         ~/.config/quotabar/build.env). Use `: "${VAR:=value}"` assignments so an
-#                         explicit environment variable still wins.
+#        QUOTABAR_BUILD_PROFILE  optional build profile sourced before the defaults. Local builds
+#                         default to ~/.config/quotabar/build.env; releases require an explicit path.
+#                         Use `: "${VAR:=value}"` assignments so an explicit environment still wins.
 #        ALLOW_PUBLIC_OVER_PRIVATE  "1" permits `install` to replace an installed private owner
 #                         build with a public one. Without it that replacement is refused.
 
 MODE="${1:-run}"
+RELEASE="${RELEASE:-0}"
 # Resolve the checkout before sourcing: a profile may `cd`, and a relative invocation would then
 # point ROOT_DIR (and dist/, .build) at the wrong directory.
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -45,7 +46,10 @@ if [ "${QUOTABAR_GOOGLE_PRIVATE_ACCESS:-0}" = "1" ]; then
   echo "Private Google access is unavailable in this public repository." >&2
   exit 1
 fi
-LOCAL_BUILD_PROFILE="${QUOTABAR_BUILD_PROFILE:-$HOME/.config/quotabar/build.env}"
+LOCAL_BUILD_PROFILE="${QUOTABAR_BUILD_PROFILE:-}"
+if [ "$RELEASE" != "1" ] && [ -z "$LOCAL_BUILD_PROFILE" ]; then
+  LOCAL_BUILD_PROFILE="$HOME/.config/quotabar/build.env"
+fi
 # The install override comes from the command line only, never from the profile.
 ALLOW_PUBLIC_OVER_PRIVATE="${ALLOW_PUBLIC_OVER_PRIVATE:-0}"
 if [ -e "$LOCAL_BUILD_PROFILE" ] || [ -L "$LOCAL_BUILD_PROFILE" ]; then
@@ -92,7 +96,7 @@ if [ -e "$LOCAL_BUILD_PROFILE" ] || [ -L "$LOCAL_BUILD_PROFILE" ]; then
       # Shell state, process identity and this script's own decisions are never imported.
       IFS|PATH|HOME|PWD|OLDPWD|PS1|PS2|PS4|SHELLOPTS|BASHOPTS|BASH_*|EUID|UID|PPID|SHLVL|_ \
         |RANDOM|SECONDS|LINENO|FUNCNAME|GROUPS|DIRSTACK|PIPESTATUS|CDPATH|GLOBIGNORE|ENV \
-        |PROMPT_COMMAND|MODE|ALLOW_PUBLIC_OVER_PRIVATE)
+      |PROMPT_COMMAND|MODE|RELEASE|ALLOW_PUBLIC_OVER_PRIVATE)
         continue ;;
     esac
     eval "$_quotabar_line"
@@ -109,7 +113,6 @@ APP_DISPLAY="QuotaBar"                  # user-facing app name
 # configuration — and note that switching ids is not cosmetic: macOS keys Keychain grants to the app's
 # designated requirement, which embeds the bundle id, and UserDefaults are per-domain, so a different id
 # means a fresh settings store and every previously-granted Keychain item needing consent again.
-RELEASE="${RELEASE:-0}"
 if [ "$RELEASE" = "1" ]; then
   DEFAULT_BUNDLE_ID="com.tverma101.quotabar"
 else
@@ -134,9 +137,12 @@ fi
 MIN_SYSTEM_VERSION="15.0"
 QUOTABAR_GOOGLE_PRIVATE_ACCESS="${QUOTABAR_GOOGLE_PRIVATE_ACCESS:-0}"
 QUOTABAR_LOCAL_PROVIDERS="${QUOTABAR_LOCAL_PROVIDERS:-0}"
+if [ "$RELEASE" = "1" ]; then
+  QUOTABAR_LOCAL_PROVIDERS=0
+fi
 # Package.swift and the Rust build script read these from the environment, so profile values must
 # be exported, not just set in this shell.
-export QUOTABAR_GOOGLE_PRIVATE_ACCESS QUOTABAR_LOCAL_PROVIDERS
+export RELEASE QUOTABAR_GOOGLE_PRIVATE_ACCESS QUOTABAR_LOCAL_PROVIDERS
 SWIFT_BUILD_FLAGS=()
 # Shipping releases always remap absolute paths and run full WMO + fat LTO. Local builds leave path
 # remapping off by default so per-worktree paths do not bust sccache or emit broken PCM debug paths;

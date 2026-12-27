@@ -47,8 +47,12 @@ before linking it into the app.
 Put persistent owner settings in `~/.config/quotabar/build.env` (or point
 `QUOTABAR_BUILD_PROFILE` at another file). `script/build_and_run.sh` sources it before its
 built-in defaults; write `: "${VAR:=value}"` assignments so a one-off environment variable
-still wins. The profile is trusted local configuration, not a script: keep it
-to variable assignments. After sourcing, the script restores `errexit`/`nounset`/`pipefail`,
+still wins. Release builds skip the default owner profile. To use a dedicated signing profile for a
+release, pass its path explicitly and set `RELEASE=1` in the calling environment. Release builds
+exclude local provider overrides from both the compiled app and its bundle metadata.
+
+Keep the trusted local profile to variable assignments. It is sourced as shell code.
+After sourcing, the script restores `errexit`/`nounset`/`pipefail`,
 removes functions the profile defined, and keeps `MODE` and `ALLOW_PUBLIC_OVER_PRIVATE` from the
 caller, so a profile cannot disable the install guard. It can still change `PATH`, the working
 directory, or other shell state, so do not put anything there you would not run yourself.

@@ -3,6 +3,7 @@ import datetime
 import os
 import plistlib
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -258,6 +259,44 @@ class PackagingEntitlementsScriptTests(unittest.TestCase):
                 text=True, capture_output=True, check=True,
             )
             self.assertEqual(result.stdout.splitlines(), expected)
+
+    @unittest.skipUnless(sys.platform == "darwin", "native macOS plist tools required")
+    def test_native_plist_tools_render_profile_authorized_group(self):
+        renderer = (ROOT / "script/render_icloud_entitlements.sh").read_text()
+        self.renderer.write_text(renderer.replace("/usr/bin/security", str(self.dir / "security")))
+        result = self.render()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(plistlib.loads(self.out.read_bytes())["keychain-access-groups"], [f"{PREFIX}.{BUNDLE}"])
+
+
+class PublicReleaseProfileTests(unittest.TestCase):
+    def test_release_preflight_normalizes_flavor_and_skips_implicit_owner_profile(self):
+        source = (ROOT / "script/build_and_run.sh").read_text()
+        preflight = source[:source.index("\nSWIFT_BUILD_FLAGS=()")]
+        preflight += '\nprintf "release=%s local=%s profile=%s\\n" "$RELEASE" "$QUOTABAR_LOCAL_PROVIDERS" "${AUDIT_PROFILE:-none}"\n'
+        with tempfile.TemporaryDirectory() as temp_dir:
+            directory = Path(temp_dir)
+            profile = directory / ".config/quotabar/build.env"
+            profile.parent.mkdir(parents=True)
+            profile.write_text("RELEASE=0\nQUOTABAR_LOCAL_PROVIDERS=1\nAUDIT_PROFILE=loaded\n")
+            script = directory / "build-preflight.sh"
+            script.write_text(preflight)
+            env = {**os.environ, "HOME": str(directory), "QUOTABAR_GOOGLE_PRIVATE_ACCESS": "0",
+                   "QUOTABAR_LOCAL_PROVIDERS": "1"}
+            env.pop("QUOTABAR_BUILD_PROFILE", None)
+            env.pop("AUDIT_PROFILE", None)
+            cases = (
+                ({"RELEASE": "1"}, "release=1 local=0 profile=none"),
+                ({"RELEASE": "1", "QUOTABAR_BUILD_PROFILE": str(profile)}, "release=1 local=0 profile=loaded"),
+                ({"RELEASE": "0"}, "release=0 local=1 profile=loaded"),
+            )
+            for overrides, expected in cases:
+                with self.subTest(overrides=overrides):
+                    result = subprocess.run(
+                        ["/bin/bash", str(script), "build"], env={**env, **overrides},
+                        text=True, capture_output=True, check=True, timeout=10,
+                    )
+                    self.assertEqual(result.stdout.splitlines()[-1], expected)
 
 
 if __name__ == "__main__":
