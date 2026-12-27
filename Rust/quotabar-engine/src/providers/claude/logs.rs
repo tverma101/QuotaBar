@@ -19,8 +19,8 @@
 //! from file revisions alone (`fast_fold`) before the incremental scan decodes any checkpoint
 //! row; anything the metadata cannot prove takes the full scan path.
 
-use super::aggregate::aggregate;
-use super::dedup::ClaudeEntryDeduplication;
+use super::aggregate::aggregate_entries;
+use super::dedup::Deduplication;
 use super::entry::ClaudeEntry;
 use super::fold_cache::FoldCache;
 use super::gateway::is_hosted_gateway_model;
@@ -359,7 +359,7 @@ impl ClaudeLogScanner {
         if cancel.is_cancelled() {
             return ClaudeScanResult::Incomplete;
         }
-        let result = aggregate(&deduped, since, pricing);
+        let result = aggregate_entries(deduped, since, pricing);
         *lock(&self.aggregate_cache) = Some(FoldCache::new(key, now, result.clone()));
         if !cancel.is_cancelled() {
             if let Some(store) = self.fold_store {
@@ -458,26 +458,27 @@ impl ClaudeLogScanner {
                 }
             }
         }
-        let mut entries = dedup_source(&source);
+        let mut selected = dedup_source(&source);
         if cancel.is_cancelled() {
             return None;
         }
         if hosted_gateway_only {
-            entries.retain(|e| {
+            selected.retain(|e| {
                 e.model
                     .as_deref()
                     .is_some_and(|m| is_hosted_gateway_model(m.trim()))
             });
-            if entries.len() <= MAXIMUM_CACHED_GATEWAY_ENTRIES {
-                *lock(&self.gateway_cache) = Some(FoldCache::new(key, now, entries.clone()));
-                if let Some(store) = self.fold_store {
-                    let fold = StoredGatewayFold {
-                        max_latest: source_max_latest(&source),
-                        stored_at: now,
-                        entries: entries.clone(),
-                    };
-                    store.store_result(&store_key, &key, &codec::to_bytes(&fold));
-                }
+        }
+        let entries: Vec<_> = selected.into_iter().cloned().collect();
+        if hosted_gateway_only && entries.len() <= MAXIMUM_CACHED_GATEWAY_ENTRIES {
+            *lock(&self.gateway_cache) = Some(FoldCache::new(key, now, entries.clone()));
+            if let Some(store) = self.fold_store {
+                let fold = StoredGatewayFold {
+                    max_latest: source_max_latest(&source),
+                    stored_at: now,
+                    entries: entries.clone(),
+                };
+                store.store_result(&store_key, &key, &codec::to_bytes(&fold));
             }
         }
         Some(entries)
@@ -778,11 +779,11 @@ impl ClaudeLogScanner {
 }
 
 /// Every contributing entry in file order, deduplicated across the whole source.
-fn dedup_source(source: &Source) -> Vec<ClaudeEntry> {
-    let mut deduplication = ClaudeEntryDeduplication::default();
+fn dedup_source(source: &Source) -> Vec<&ClaudeEntry> {
+    let mut deduplication = Deduplication::default();
     for file in &source.files {
         for entry in file.iter().filter(|e| e.contributes_usage()) {
-            deduplication.append(entry.clone());
+            deduplication.append(entry);
         }
     }
     deduplication.into_entries()
