@@ -100,7 +100,7 @@ The **Command Line** section manages the terminal helper. **Advanced** contains 
 
 See [Logging](development/logging.md) for the full behavior: subsystem tags, the file size cap, and the guarantee that secrets are never written.
 
-**Reset All Settings…** restores default settings and customization. It clears the global shortcut, turns off Launch at Login and iCloud Sync, restores the default Combine Accounts preference, and restores metric placement, order, and menu bar stars. Claude, Codex, Grok Build, Freebuff, and registered Codex accounts turn on. Other providers turn off. The reset cannot be undone.
+**Reset All Settings…** restores default settings and customization. It clears the global shortcut, turns off Launch at Login and iCloud Sync, restores the default Combine Accounts preference, and restores metric placement, order, and menu bar stars. Claude, Codex, Grok Build, and registered Codex accounts turn on. Other providers turn off. The reset cannot be undone.
 
 The reset keeps your analytics choice, credentials, registered Codex home paths, and cached usage. Turning off iCloud Sync removes this Mac's synced history from shared iCloud data. Other Macs keep their own history.
 
@@ -114,7 +114,7 @@ The app version shows in the popover footer.
 
 Your settings normally carry across updates — layout, stars, preferences, and the menu-bar shortcut stay put. When an update changes how a setting is stored, the app upgrades it in place on launch, stepping through any in-between versions if you skipped a few. (Earlier betas wiped all settings on every update; that no longer happens.)
 
-Optional providers now require a manual toggle in Customize; updates never turn them on just because a local login exists. This release keeps recorded Customize choices and enabled provider cards that can be identified from saved account records, leaves currently enabled core defaults on, and turns off optional cards older versions enabled only through credential detection. Freebuff stays on when it was already enabled; a new default turns it on only when saved provider history shows it was unseen and not explicitly disabled. When older settings leave an optional provider's choice ambiguous, it stays off unless a Customize choice was recorded. New installs start with Claude, Codex, Grok Build, and Freebuff on. See [Which Providers Are On](provider-enablement.md).
+Optional providers now require a manual toggle in Customize; updates never turn them on just because a local login exists. This release keeps recorded Customize choices and enabled provider cards that can be identified from saved account records, leaves currently enabled core defaults on, and turns off optional cards older versions enabled only through credential detection. Freebuff stays on when it was already enabled. When older settings leave an optional provider's choice ambiguous, it stays off unless a Customize choice was recorded. New installs start with Claude, Codex, and Grok Build on. See [Which Providers Are On](provider-enablement.md).
 
 ## Windows
 
