@@ -19,6 +19,9 @@ signed-in account's usage summary without replacing live model-pool readings. A 
 Enterprise or Team membership can also correct a generic Pro plan badge.
 If a confirmed Team plan reports only its used percentage, QuotaBar shows it without requiring a dollar limit.
 
+**Last 30 Days** includes today and the previous 29 local calendar days. QuotaBar can keep older
+rows from the same export in Usage History when snapshot saving is enabled.
+
 | Metric | Source field | Scope | Format | Notes |
 |---|---|---|---|---|
 | Credits | `GetCreditGrantsBalance` + `/api/auth/stripe.customerBalance` | overview | dollars | Combined total: active grant total + Stripe prepaid balance (negative `customerBalance`). Used stays based on grant usage. |

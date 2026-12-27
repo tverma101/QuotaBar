@@ -2564,6 +2564,23 @@ describe("cursor plugin", () => {
       expect(byLabel.Today.subtitle).toBe("On-demand usage billed by Grok Build")
     })
 
+    it("keeps older export rows in history without counting them in Last 30 Days", async () => {
+      const ctx = makeCtx()
+      const daily = [
+        { date: ymd(0), costUsd: 1 },
+        { date: ymd(-29), costUsd: 2 },
+        { date: ymd(-30), costUsd: 4 },
+        { date: ymd(-31), costUsd: 8 },
+      ].map((row) => ({ ...row, totalTokens: 100, inputTokens: 90, outputTokens: 10 }))
+      setupProbe(ctx, daily, "csv")
+
+      const plugin = await loadPlugin()
+      const result = plugin.probe(ctx)
+
+      expect(result.lines.find((line) => line.label === "Last 30 Days").value).toBe("$3.00")
+      expect(ctx.host.usageDaily.ingest).toHaveBeenCalledWith(expect.objectContaining({ daily }))
+    })
+
     it("labels events-sourced cost as an estimate, so it is not mistaken for a charge", async () => {
       const ctx = makeCtx()
       setupProbe(ctx, threeDays(), "events")

@@ -1538,12 +1538,6 @@
     return digits.length >= 8 ? digits.slice(0, 8) : digits
   }
 
-  function cursorYesterdayYyyymmdd() {
-    var d = new Date()
-    d.setDate(d.getDate() - 1)
-    return cursorYyyymmdd(d)
-  }
-
   function cursorSpendLabel(cost, prefix) {
     return (prefix || "") + "$" + (Number(cost) || 0).toFixed(2)
   }
@@ -1556,19 +1550,29 @@
   function pushCursorDailyCostLines(lines, ctx, daily, source) {
     if (!Array.isArray(lines) || !Array.isArray(daily) || !daily.length) return
 
+    var today = new Date()
+    var yesterday = new Date(today.getTime())
+    yesterday.setDate(today.getDate() - 1)
+    var periodStart = new Date(today.getTime())
+    periodStart.setDate(today.getDate() - 29)
+    var todayKey = cursorYyyymmdd(today)
+    var periodStartKey = cursorYyyymmdd(periodStart)
+
     var byDate = {}
     var overallCost = 0
     var hasCost = false
     for (var i = 0; i < daily.length; i += 1) {
       var row = daily[i]
       if (!row) continue
+      // The wider export also backfills history. The spend tile covers 30 local dates.
+      var key = cursorDayKey(row.date)
+      if (key.length !== 8 || key < periodStartKey || key > todayKey) continue
       var cost = Number(row.costUsd)
       if (!Number.isFinite(cost)) cost = 0
       if (cost > 0) hasCost = true
 
-      var key = cursorDayKey(row.date)
       // The export may split a date across models — accumulate, don't replace.
-      if (key) byDate[key] = (byDate[key] || 0) + cost
+      byDate[key] = (byDate[key] || 0) + cost
       overallCost += cost
     }
 
@@ -1578,8 +1582,8 @@
     // price-table estimate, so the framing says so.
     var framing = cursorSpendFraming(source, hasCost)
     var days = [
-      { label: "Today", cost: byDate[cursorYyyymmdd(new Date())] },
-      { label: "Yesterday", cost: byDate[cursorYesterdayYyyymmdd()] },
+      { label: "Today", cost: byDate[todayKey] },
+      { label: "Yesterday", cost: byDate[cursorYyyymmdd(yesterday)] },
     ]
     for (var d = 0; d < days.length; d += 1) {
       lines.push(ctx.line.text({
