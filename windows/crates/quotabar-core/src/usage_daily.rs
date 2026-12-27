@@ -18,6 +18,7 @@ pub struct UsageDailyRow {
     pub output_tokens: Option<i64>,
     pub cost_usd: Option<f64>,
     pub source: String,
+    /// When the stored row's source and display label were last accepted.
     pub ingested_at_ms: i64,
 }
 
@@ -96,7 +97,7 @@ pub fn ingest_json(app_data_dir: &Path, instance_id: &str, payload_json: &str) -
         .unwrap_or_else(|| "local_logs".to_string());
 
     let path = usage_history_db_path(app_data_dir);
-    let conn = Connection::open(&path)?;
+    let mut conn = Connection::open(&path)?;
     init_schema(&conn)?;
 
     let now_ms: i64 = std::time::SystemTime::now()
@@ -121,45 +122,58 @@ pub fn ingest_json(app_data_dir: &Path, instance_id: &str, payload_json: &str) -
             OR COALESCE(excluded.total_tokens, 0) >= COALESCE(usage_daily.total_tokens, 0)))";
     let value = |column: &str| {
         format!(
-            "{column} = CASE WHEN {replaces}
+            "CASE WHEN {replaces}
                 THEN COALESCE(excluded.{column}, usage_daily.{column})
                 ELSE COALESCE(usage_daily.{column}, excluded.{column}) END"
         )
     };
     let label = |column: &str| {
         format!(
-            "{column} = CASE WHEN {replaces}
+            "CASE WHEN {replaces}
                 AND (excluded.cost_usd IS NOT NULL) >= (usage_daily.cost_usd IS NOT NULL)
                 THEN excluded.{column} ELSE usage_daily.{column} END"
         )
     };
+    let merged_fields = [
+        ("display_name", label("display_name")),
+        ("total_tokens", value("total_tokens")),
+        ("input_tokens", value("input_tokens")),
+        ("output_tokens", value("output_tokens")),
+        ("cost_usd", value("cost_usd")),
+        ("source", label("source")),
+    ];
+    let timestamp = label("ingested_at_ms");
+    let assignments = merged_fields
+        .iter()
+        .map(|(column, expression)| format!("{column} = {expression}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    // Compare the merged values null-safely. Reobserving an identical row does not change the
+    // stored accounting or its timestamp, even if the incoming projection includes extra gaps.
+    let changed = merged_fields
+        .iter()
+        .map(|(column, expression)| format!("usage_daily.{column} IS NOT ({expression})"))
+        .collect::<Vec<_>>()
+        .join(" OR ");
     let upsert = format!(
         "INSERT INTO usage_daily (
             instance_id, day_key, display_name, total_tokens, input_tokens,
             output_tokens, cost_usd, source, ingested_at_ms
         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-        ON CONFLICT(instance_id, day_key) DO UPDATE SET {}
-        WHERE usage_daily.source != 'cursor_billing'
-           OR excluded.source != 'cursor_transcripts'",
-        [
-            label("display_name"),
-            value("total_tokens"),
-            value("input_tokens"),
-            value("output_tokens"),
-            value("cost_usd"),
-            label("source"),
-            label("ingested_at_ms"),
-        ]
-        .join(", ")
+        ON CONFLICT(instance_id, day_key) DO UPDATE
+        SET {assignments}, ingested_at_ms = {timestamp}
+        WHERE (usage_daily.source != 'cursor_billing' OR excluded.source != 'cursor_transcripts')
+          AND ({changed})"
     );
 
-    for entry in &payload.daily {
-        let Some(day_key) = normalize_day_key(&entry.date) else {
-            continue;
-        };
-        conn.execute(
-            &upsert,
-            params![
+    let transaction = conn.transaction()?;
+    {
+        let mut write_day = transaction.prepare(&upsert)?;
+        for entry in &payload.daily {
+            let Some(day_key) = normalize_day_key(&entry.date) else {
+                continue;
+            };
+            write_day.execute(params![
                 instance_id,
                 day_key,
                 display_name,
@@ -169,11 +183,11 @@ pub fn ingest_json(app_data_dir: &Path, instance_id: &str, payload_json: &str) -
                 entry_cost(entry),
                 source,
                 now_ms,
-            ],
-        )?;
+            ])?;
+        }
     }
 
-    Ok(())
+    transaction.commit()
 }
 
 pub fn list_recent(
@@ -279,6 +293,44 @@ mod tests {
     fn write_settings(dir: &Path, persist: bool) {
         let json = format!(r#"{{"persistUsageHistory":{persist}}}"#);
         std::fs::write(dir.join("settings.json"), json).unwrap();
+    }
+
+    #[test]
+    fn ingest_only_updates_days_with_changed_merged_values() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_settings(dir.path(), true);
+        let initial = r#"{"daily":[
+            {"date":"2026-05-01","totalTokens":100,"inputTokens":80,"outputTokens":20},
+            {"date":"2026-05-02","totalTokens":50,"costUsd":1.25}
+        ]}"#;
+        ingest_json(dir.path(), "codex", initial).unwrap();
+        let conn = Connection::open(usage_history_db_path(dir.path())).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE updated_days (day_key TEXT NOT NULL);
+             CREATE TRIGGER observe_update AFTER UPDATE ON usage_daily BEGIN
+                 INSERT INTO updated_days VALUES (NEW.day_key);
+             END;",
+        )
+        .unwrap();
+
+        ingest_json(dir.path(), "codex", initial).unwrap();
+        let later = r#"{"daily":[
+            {"date":"2026-05-01","totalTokens":80},
+            {"date":"2026-05-02","totalTokens":50,"costUsd":0}
+        ]}"#;
+        ingest_json(dir.path(), "codex", later).unwrap();
+
+        let mut select = conn.prepare("SELECT day_key FROM updated_days").unwrap();
+        let changed_days: Vec<String> = select
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(changed_days, ["2026-05-02"]);
+        let rows = list_all(dir.path()).unwrap();
+        assert_eq!(rows[0].cost_usd, Some(0.0));
+        assert_eq!(rows[1].total_tokens, Some(100));
+        assert_eq!(rows[1].cost_usd, None);
     }
 
     #[test]
