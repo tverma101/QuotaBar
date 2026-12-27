@@ -6,7 +6,9 @@ use rusqlite::{params, Connection};
 use serde::Deserialize;
 
 use crate::log_usage_types::parse_compact_local_date;
-use crate::usage_history::{init_schema, persist_usage_history_enabled, usage_history_db_path};
+use crate::usage_history::{
+    daily_retention_cutoff, history_settings, init_schema, usage_history_db_path,
+};
 
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -61,11 +63,12 @@ fn entry_cost(entry: &DailyEntry) -> Option<f64> {
 
 /// Plugins call via `host.usageDaily.ingest` after a successful local log scan.
 pub fn ingest_json(app_data_dir: &Path, instance_id: &str, payload_json: &str) -> rusqlite::Result<()> {
-    if !persist_usage_history_enabled(app_data_dir) {
+    let settings = history_settings(app_data_dir);
+    if !settings.persist {
         return Ok(());
     }
 
-    let payload: IngestPayload = match serde_json::from_str(payload_json) {
+    let mut payload: IngestPayload = match serde_json::from_str(payload_json) {
         Ok(v) => v,
         Err(e) => {
             log::warn!(
@@ -77,6 +80,23 @@ pub fn ingest_json(app_data_dir: &Path, instance_id: &str, payload_json: &str) -
         }
     };
 
+    let today = chrono::Local::now().date_naive();
+    let cutoff = daily_retention_cutoff(settings.retention_days, today);
+    let mut invalid_days = 0;
+    payload.daily.retain_mut(|entry| {
+        let Some(day_key) = normalize_day_key(&entry.date) else {
+            invalid_days += 1;
+            return false;
+        };
+        if cutoff.as_ref().is_some_and(|cutoff| day_key < *cutoff) {
+            return false;
+        }
+        entry.date = day_key;
+        true
+    });
+    if invalid_days > 0 {
+        log::warn!("[plugin:{instance_id}] usageDaily.ingest skipped {invalid_days} invalid dates");
+    }
     if payload.daily.is_empty() {
         return Ok(());
     }
@@ -173,17 +193,12 @@ pub fn ingest_json(app_data_dir: &Path, instance_id: &str, payload_json: &str) -
     );
 
     let transaction = conn.transaction()?;
-    let mut invalid_days = 0;
     {
         let mut write_day = transaction.prepare(&upsert)?;
         for entry in &payload.daily {
-            let Some(day_key) = normalize_day_key(&entry.date) else {
-                invalid_days += 1;
-                continue;
-            };
             write_day.execute(params![
                 instance_id,
-                day_key,
+                entry.date,
                 display_name,
                 entry.total_tokens,
                 entry.input_tokens,
@@ -195,9 +210,6 @@ pub fn ingest_json(app_data_dir: &Path, instance_id: &str, payload_json: &str) -
         }
     }
 
-    if invalid_days > 0 {
-        log::warn!("[plugin:{instance_id}] usageDaily.ingest skipped {invalid_days} invalid dates");
-    }
     transaction.commit()
 }
 
@@ -302,8 +314,38 @@ mod tests {
     use super::*;
 
     fn write_settings(dir: &Path, persist: bool) {
-        let json = format!(r#"{{"persistUsageHistory":{persist}}}"#);
+        let json = format!(r#"{{"persistUsageHistory":{persist},"usageHistoryRetentionDays":0}}"#);
         std::fs::write(dir.join("settings.json"), json).unwrap();
+    }
+
+    #[test]
+    fn scanner_backfills_do_not_restore_expired_days() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("settings.json"),
+            r#"{"persistUsageHistory":true,"usageHistoryRetentionDays":7}"#,
+        )
+        .unwrap();
+        let today = chrono::Local::now().date_naive();
+        let recent = today - chrono::Days::new(6);
+        let expired = today - chrono::Days::new(9);
+        let expired_only = serde_json::json!({
+            "daily": [{"date": expired.to_string(), "totalTokens": 10}]
+        });
+        ingest_json(dir.path(), "codex", &expired_only.to_string()).unwrap();
+        assert!(!usage_history_db_path(dir.path()).exists());
+        let payload = serde_json::json!({
+            "daily": [
+                {"date": expired.to_string(), "totalTokens": 10},
+                {"date": recent.to_string(), "totalTokens": 20}
+            ]
+        });
+        for _ in 0..2 {
+            ingest_json(dir.path(), "codex", &payload.to_string()).unwrap();
+            let rows = list_all(dir.path()).unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].day_key, recent.to_string());
+        }
     }
 
     #[test]

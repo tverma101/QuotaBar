@@ -568,6 +568,7 @@ Re-ingesting a day merges by completeness. A row that measures fewer fields than
 
 Each payload is committed as a batch. If a day's merged totals and source are unchanged, the saved row and its ingest timestamp stay as they were.
 Dates must describe valid calendar days. A row with an invalid date is skipped while the other rows in the payload are saved.
+Backfills skip days older than the history retention cutoff in the local calendar. Keeping history forever allows those days to be saved again.
 
 QuotaBar downloads ccusage on demand via `bunx` / `pnpm dlx` / `npm exec` / `npx` — users do **not** need a separate global `ccusage` install, but they do need one of those runners (Node/npm ecosystem) on the PATH.
 

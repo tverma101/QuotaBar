@@ -2,10 +2,11 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use rusqlite::{params, Connection};
+use chrono::{Days, Local, NaiveDate};
+use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 
 use crate::plugin_engine::runtime::PluginOutput;
@@ -13,50 +14,68 @@ use crate::usage_metrics::{NormalizedMetrics, NormalizedMetricsMapper};
 
 const DEBOUNCE_PER_INSTANCE: Duration = Duration::from_secs(32);
 const MAX_ROWS: i64 = 12_000;
+const SCHEMA_VERSION: i64 = 1;
 
-static DEBOUNCE_LAST: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
+type SnapshotKey = (PathBuf, String);
+static DEBOUNCE_LAST: LazyLock<Mutex<HashMap<SnapshotKey, Instant>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn debounce_map() -> std::sync::MutexGuard<'static, Option<HashMap<String, Instant>>> {
-    DEBOUNCE_LAST.lock().expect("usage history debounce mutex poisoned")
-}
-
-/// Returns `true` if we should record (debounce window elapsed for this instance).
-fn debounce_allow(instance_id: &str) -> bool {
-    let mut guard = debounce_map();
-    let map = guard.get_or_insert_with(HashMap::new);
+fn reserve_snapshot(key: &SnapshotKey) -> Option<Instant> {
+    let mut recent = DEBOUNCE_LAST
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
     let now = Instant::now();
-    if let Some(prev) = map.get(instance_id) {
-        if now.duration_since(*prev) < DEBOUNCE_PER_INSTANCE {
-            return false;
-        }
+    recent.retain(|_, last| now.duration_since(*last) < DEBOUNCE_PER_INSTANCE);
+    if recent.contains_key(key) {
+        return None;
     }
-    map.insert(instance_id.to_string(), now);
-    true
+    recent.insert(key.clone(), now);
+    Some(now)
 }
 
 pub fn usage_history_db_path(app_data_dir: &Path) -> PathBuf {
     app_data_dir.join("usage_history.sqlite3")
 }
 
-fn read_settings_json(app_data_dir: &Path) -> Option<serde_json::Value> {
+pub(crate) struct HistorySettings {
+    pub(crate) persist: bool,
+    pub(crate) retention_days: u32,
+}
+
+pub(crate) fn history_settings(app_data_dir: &Path) -> HistorySettings {
     let path = app_data_dir.join("settings.json");
-    let data = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str(&data).ok()
+    let settings: Option<serde_json::Value> = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|data| serde_json::from_str(&data).ok());
+    let setting = |key: &str| settings.as_ref().and_then(|value| value.get(key));
+    HistorySettings {
+        persist: setting("persistUsageHistory")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+        retention_days: setting("usageHistoryRetentionDays")
+            .and_then(serde_json::Value::as_u64)
+            .map(|days| days.min(3650) as u32)
+            .unwrap_or(90),
+    }
 }
 
 /// Reads Tauri `settings.json` in app data (same file as the desktop settings store).
 pub fn persist_usage_history_enabled(app_data_dir: &Path) -> bool {
-    read_settings_json(app_data_dir)
-        .and_then(|v| v.get("persistUsageHistory").and_then(|x| x.as_bool()))
-        .unwrap_or(false)
+    history_settings(app_data_dir).persist
 }
 
 /// Days to keep history rows (`0` = no age-based prune; row cap still applies).
 pub fn usage_history_retention_days(app_data_dir: &Path) -> u32 {
-    read_settings_json(app_data_dir)
-        .and_then(|v| v.get("usageHistoryRetentionDays").and_then(|x| x.as_u64()))
-        .map(|n| n.min(3650) as u32)
-        .unwrap_or(90)
+    history_settings(app_data_dir).retention_days
+}
+
+pub(crate) fn daily_retention_cutoff(days: u32, today: NaiveDate) -> Option<String> {
+    if days == 0 {
+        return None;
+    }
+    today
+        .checked_sub_days(Days::new(u64::from(days)))
+        .map(|date| date.format("%Y-%m-%d").to_string())
 }
 
 pub fn prune_by_retention(app_data_dir: &Path) -> rusqlite::Result<()> {
@@ -68,27 +87,43 @@ pub fn prune_by_retention(app_data_dir: &Path) -> rusqlite::Result<()> {
     if !path.exists() {
         return Ok(());
     }
-    let cutoff_ms = chrono::Utc::now().timestamp_millis() - i64::from(days) * 86_400_000;
-    let conn = Connection::open(&path)?;
+    let mut conn = Connection::open(&path)?;
     init_schema(&conn)?;
+    let transaction = conn.transaction()?;
+    prune_expired(&transaction, days, Local::now())?;
+    transaction.commit()
+}
+
+fn prune_expired(
+    conn: &Connection,
+    days: u32,
+    now: chrono::DateTime<Local>,
+) -> rusqlite::Result<()> {
+    if days == 0 {
+        return Ok(());
+    }
+    let cutoff_ms = now.timestamp_millis() - i64::from(days) * 86_400_000;
     conn.execute(
         "DELETE FROM usage_history WHERE captured_at_ms < ?1",
         [cutoff_ms],
     )?;
-    let cutoff_day = chrono::DateTime::from_timestamp_millis(cutoff_ms)
-        .map(|dt| dt.format("%Y-%m-%d").to_string())
-        .unwrap_or_default();
-    if !cutoff_day.is_empty() {
-        let _ = conn.execute(
-            "DELETE FROM usage_daily WHERE day_key < ?1",
-            [cutoff_day.as_str()],
-        );
+    if let Some(cutoff_day) = daily_retention_cutoff(days, now.date_naive()) {
+        conn.execute("DELETE FROM usage_daily WHERE day_key < ?1", [cutoff_day])?;
     }
     Ok(())
 }
 
 pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute_batch(
+    let version =
+        |db: &Connection| db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0));
+    if version(conn)? >= SCHEMA_VERSION {
+        return Ok(());
+    }
+    let transaction = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    if version(&transaction)? >= SCHEMA_VERSION {
+        return transaction.commit();
+    }
+    transaction.execute_batch(
         r"
         CREATE TABLE IF NOT EXISTS usage_history (
             id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
@@ -105,6 +140,8 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_usage_hist_instance_time
             ON usage_history(instance_id, captured_at_ms DESC);
+        CREATE INDEX IF NOT EXISTS idx_usage_hist_time
+            ON usage_history(captured_at_ms DESC, id DESC);
         CREATE TABLE IF NOT EXISTS usage_daily (
             instance_id TEXT NOT NULL,
             day_key TEXT NOT NULL,
@@ -117,41 +154,63 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             ingested_at_ms INTEGER NOT NULL,
             PRIMARY KEY (instance_id, day_key)
         );
-        CREATE INDEX IF NOT EXISTS idx_usage_daily_instance_day
-            ON usage_daily(instance_id, day_key DESC);
+        CREATE INDEX IF NOT EXISTS idx_usage_daily_day_instance
+            ON usage_daily(day_key DESC, instance_id);
+        DROP INDEX IF EXISTS idx_usage_daily_instance_day;
         ",
     )?;
-    let _ = conn.execute(
-        "ALTER TABLE usage_daily ADD COLUMN source TEXT NOT NULL DEFAULT 'ccusage'",
+    let has_source = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('usage_daily') WHERE name = 'source')",
         [],
-    );
-    Ok(())
+        |row| row.get::<_, bool>(0),
+    )?;
+    if !has_source {
+        transaction.execute(
+            "ALTER TABLE usage_daily ADD COLUMN source TEXT NOT NULL DEFAULT 'ccusage'",
+            [],
+        )?;
+    }
+    transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    transaction.commit()
 }
 
 /// Append one normalized row after a successful probe. Skips if debounce window not elapsed.
 pub fn append_probe_snapshot(app_data_dir: &Path, output: &PluginOutput) -> rusqlite::Result<()> {
-    if !persist_usage_history_enabled(app_data_dir) {
+    let settings = history_settings(app_data_dir);
+    if !settings.persist {
         return Ok(());
     }
-    if !debounce_allow(output.provider_id.as_str()) {
+    let key = (
+        usage_history_db_path(app_data_dir),
+        output.provider_id.clone(),
+    );
+    let Some(reservation) = reserve_snapshot(&key) else {
         return Ok(());
+    };
+    let result = write_snapshot(&key.0, output, settings.retention_days);
+    if result.is_err() {
+        // A failed attempt must not suppress a retry or release a newer reservation.
+        let mut recent = DEBOUNCE_LAST
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if recent.get(&key) == Some(&reservation) {
+            recent.remove(&key);
+        }
     }
+    result
+}
 
-    let path = usage_history_db_path(app_data_dir);
-    let conn = Connection::open(&path)?;
+fn write_snapshot(path: &Path, output: &PluginOutput, retention_days: u32) -> rusqlite::Result<()> {
+    let mut conn = Connection::open(path)?;
     init_schema(&conn)?;
 
     let m = NormalizedMetricsMapper::from_output(output);
-    let now_ms: i64 = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis().min(i64::MAX as u128) as i64)
-        .unwrap_or(0);
-
-    insert_row(&conn, output, &m, now_ms)?;
-    trim_old_rows(&conn)?;
-    drop(conn);
-    let _ = prune_by_retention(app_data_dir);
-    Ok(())
+    let now = Local::now();
+    let transaction = conn.transaction()?;
+    insert_row(&transaction, output, &m, now.timestamp_millis())?;
+    prune_expired(&transaction, retention_days, now)?;
+    trim_old_rows(&transaction)?;
+    transaction.commit()
 }
 
 fn insert_row(
@@ -182,16 +241,13 @@ fn insert_row(
 }
 
 fn trim_old_rows(conn: &Connection) -> rusqlite::Result<()> {
-    let n: i64 = conn.query_row("SELECT COUNT(*) FROM usage_history", [], |r| r.get(0))?;
-    if n <= MAX_ROWS {
-        return Ok(());
-    }
-    let delete_n = n - MAX_ROWS;
+    // The timestamp/ID index also serves history reads. An empty cutoff means the table fits.
     conn.execute(
-        "DELETE FROM usage_history WHERE id IN (
-            SELECT id FROM usage_history ORDER BY captured_at_ms ASC LIMIT ?1
+        "DELETE FROM usage_history WHERE (captured_at_ms, id) <= (
+            SELECT captured_at_ms, id FROM usage_history
+            ORDER BY captured_at_ms DESC, id DESC LIMIT 1 OFFSET ?1
         )",
-        [delete_n],
+        [MAX_ROWS],
     )?;
     Ok(())
 }
@@ -275,47 +331,45 @@ pub struct HistoryInsightsSummary {
     pub tightest: Vec<HistoryInsightTightest>,
 }
 
-pub fn insights_summary(app_data_dir: &Path, limit: u32) -> rusqlite::Result<HistoryInsightsSummary> {
+pub fn insights_summary(
+    app_data_dir: &Path,
+    limit: u32,
+) -> rusqlite::Result<HistoryInsightsSummary> {
     let generated_at_ms = chrono::Utc::now().timestamp_millis();
-    let retention_days = usage_history_retention_days(app_data_dir);
-    if !persist_usage_history_enabled(app_data_dir) {
+    let settings = history_settings(app_data_dir);
+    let retention_days = settings.retention_days;
+    let path = usage_history_db_path(app_data_dir);
+    if !settings.persist || !path.exists() {
         return Ok(HistoryInsightsSummary {
             generated_at_ms,
             retention_days,
             tightest: vec![],
         });
     }
-    let rows = list_recent(app_data_dir, 500)?;
-    let mut latest_by_instance: std::collections::HashMap<String, UsageHistoryRow> =
-        std::collections::HashMap::new();
-    for row in rows {
-        latest_by_instance
-            .entry(row.instance_id.clone())
-            .and_modify(|prev| {
-                if row.captured_at_ms > prev.captured_at_ms {
-                    *prev = row.clone();
-                }
-            })
-            .or_insert(row);
-    }
-    let mut tightest: Vec<HistoryInsightTightest> = latest_by_instance
-        .into_values()
-        .map(|r| HistoryInsightTightest {
-            remaining_percent: (100.0 - r.primary_percent).clamp(0.0, 100.0),
-            instance_id: r.instance_id,
-            display_name: r.display_name,
-            primary_percent: r.primary_percent,
-            captured_at_ms: r.captured_at_ms,
-            reset_time: r.reset_time,
+    let conn = Connection::open(path)?;
+    init_schema(&conn)?;
+    let mut stmt = conn.prepare(
+        "SELECT latest.instance_id, latest.display_name, latest.primary_percent,
+                latest.captured_at_ms, latest.reset_time
+         FROM (SELECT DISTINCT instance_id FROM usage_history) AS providers
+         JOIN usage_history AS latest ON latest.id = (
+             SELECT id FROM usage_history WHERE instance_id = providers.instance_id
+             ORDER BY captured_at_ms DESC, id DESC LIMIT 1
+         )
+         ORDER BY latest.primary_percent DESC, latest.instance_id LIMIT ?1",
+    )?;
+    let rows = stmt.query_map([limit.clamp(1, 20)], |row| {
+        let primary_percent: f64 = row.get(2)?;
+        Ok(HistoryInsightTightest {
+            instance_id: row.get(0)?,
+            display_name: row.get(1)?,
+            primary_percent,
+            remaining_percent: (100.0 - primary_percent).clamp(0.0, 100.0),
+            captured_at_ms: row.get(3)?,
+            reset_time: row.get(4)?,
         })
-        .collect();
-    tightest.sort_by(|a, b| {
-        a.primary_percent
-            .partial_cmp(&b.primary_percent)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .reverse()
-    });
-    tightest.truncate(limit.max(1).min(20) as usize);
+    })?;
+    let tightest = rows.collect::<rusqlite::Result<_>>()?;
     Ok(HistoryInsightsSummary {
         generated_at_ms,
         retention_days,
@@ -337,120 +391,4 @@ pub fn clear_all(app_data_dir: &Path) -> rusqlite::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::plugin_engine::runtime::{MetricLine, ProgressFormat};
-
-    fn write_settings(dir: &Path, persist: bool) {
-        let json = format!(r#"{{"persistUsageHistory":{persist}}}"#);
-        std::fs::write(dir.join("settings.json"), json).unwrap();
-    }
-
-    fn sample_output(id: &str) -> PluginOutput {
-        PluginOutput {
-            provider_id: id.into(),
-            display_name: "Test".into(),
-            plan: Some("pro".into()),
-            warning: None,
-            icon_url: String::new(),
-            lines: vec![MetricLine::Progress {
-                label: "Usage".into(),
-                used: 40.0,
-                limit: 100.0,
-                format: ProgressFormat::Percent,
-                resets_at: None,
-                period_duration_ms: None,
-                color: None,
-                session_start_signal: None,            }],
-        }
-    }
-
-    #[test]
-    fn append_list_clear_roundtrip() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        write_settings(dir.path(), true);
-        let out = sample_output("cursor");
-        append_probe_snapshot(dir.path(), &out).unwrap();
-        let rows = list_recent(dir.path(), 10).unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].instance_id, "cursor");
-
-        clear_all(dir.path()).unwrap();
-        let rows2 = list_recent(dir.path(), 10).unwrap();
-        assert!(rows2.is_empty());
-    }
-
-    #[test]
-    fn full_export_is_not_limited_to_the_recent_preview() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let conn = Connection::open(usage_history_db_path(dir.path())).unwrap();
-        init_schema(&conn).unwrap();
-        conn.execute(
-            "WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seq WHERE x < 501)
-             INSERT INTO usage_history (instance_id, captured_at_ms, display_name, primary_percent)
-             SELECT 'test', x, 'Test', 50 FROM seq",
-            [],
-        ).unwrap();
-        assert_eq!(list_recent(dir.path(), 500).unwrap().len(), 500);
-        let retained = list_all(dir.path()).unwrap();
-        assert_eq!(retained.len(), 501);
-        assert_eq!(retained.last().unwrap().captured_at_ms, 1);
-    }
-
-    #[test]
-    fn clear_usage_history_removes_snapshots_and_daily_rows() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let conn = Connection::open(usage_history_db_path(dir.path())).unwrap();
-        init_schema(&conn).unwrap();
-        conn.execute(
-            "INSERT INTO usage_history (instance_id, captured_at_ms, display_name, primary_percent)
-             VALUES ('test', 1, 'Test', 50)", [],
-        ).unwrap();
-        conn.execute(
-            "INSERT INTO usage_daily (instance_id, day_key, display_name, ingested_at_ms)
-             VALUES ('test', '2026-01-01', 'Test', 1)", [],
-        ).unwrap();
-        clear_all(dir.path()).unwrap();
-        assert!(list_all(dir.path()).unwrap().is_empty());
-        assert!(crate::usage_daily::list_all(dir.path()).unwrap().is_empty());
-    }
-
-    #[test]
-    fn debounce_skips_second_write_immediately() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        write_settings(dir.path(), true);
-        let out = sample_output("debounce_test_instance");
-        append_probe_snapshot(dir.path(), &out).unwrap();
-        append_probe_snapshot(dir.path(), &out).unwrap();
-        let rows = list_recent(dir.path(), 10).unwrap();
-        assert_eq!(rows.len(), 1, "second append within debounce window should skip");
-    }
-
-    fn write_settings_with_retention(dir: &Path, persist: bool, retention_days: u32) {
-        let json = format!(
-            r#"{{"persistUsageHistory":{persist},"usageHistoryRetentionDays":{retention_days}}}"#
-        );
-        std::fs::write(dir.join("settings.json"), json).unwrap();
-    }
-
-    #[test]
-    fn prune_by_retention_drops_old_rows() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        write_settings_with_retention(dir.path(), true, 7);
-        let path = usage_history_db_path(dir.path());
-        let conn = Connection::open(&path).unwrap();
-        init_schema(&conn).unwrap();
-        let old_ms = chrono::Utc::now().timestamp_millis() - 10 * 86_400_000;
-        conn.execute(
-            "INSERT INTO usage_history (instance_id, captured_at_ms, display_name, primary_percent)
-             VALUES ('cursor', ?1, 'Cursor', 50.0)",
-            [old_ms],
-        )
-        .unwrap();
-        prune_by_retention(dir.path()).unwrap();
-        let n: i64 = conn
-            .query_row("SELECT COUNT(*) FROM usage_history", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(n, 0);
-    }
-}
+mod tests;

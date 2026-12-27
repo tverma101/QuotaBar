@@ -58,6 +58,7 @@ The Windows CLI uses the same envelope. `quotabar-cli read <provider>` reuses fr
 ### `GET /v1/history/quota`
 
 Returns quota snapshot history from local SQLite when **Save usage snapshots after successful refreshes** is enabled in **Settings → Advanced**.
+Rapid refreshes of the same provider instance can share one saved snapshot.
 
 - **200 OK** — JSON array (empty `[]` when persist is off or no rows).
 - Query: `?limit=200` (default `80`, max `500`).
@@ -72,6 +73,7 @@ Returns daily token rows from local SQLite (`usage_daily`).
 ### `GET /v1/insights`
 
 Returns a lightweight history-derived summary when **Settings → Save usage snapshots** is enabled.
+Each instance contributes its latest retained snapshot, even when other instances refreshed more often.
 
 - **200 OK** — JSON object with `generatedAtMs`, `retentionDays`, and `tightest` (instances sorted by highest usage %).
 - Query: `?limit=5` (default `5`, max `20`).
