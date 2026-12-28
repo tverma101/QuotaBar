@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Markdown and `windows/docs` changes cannot affect the Linux desktop build or tests.
-if [[ -n "${1-}" ]] && git diff --quiet --no-ext-diff --no-renames "$1" HEAD -- \
+# Ordinary Markdown under windows is not compiled or bundled.
+source "$(dirname -- "${BASH_SOURCE[0]}")/ci_regular_markdown_only.sh"
+
+if ci_regular_markdown_only "${1-}" \
     windows \
-    ':(exclude)windows/docs' \
-    ':(exclude,glob)windows/**/*.md' \
     Rust/quotabar-engine \
     Sources/QuotaBar/Resources/pricing_litellm_snapshot.json \
     Sources/QuotaBar/Resources/pricing_models_dev_snapshot.json \
     Sources/QuotaBar/Resources/pricing_supplement.json \
     .github/workflows/linux-desktop-ci.yml \
+    script/ci_regular_markdown_only.sh \
     script/ci_needs_linux_desktop.sh; then
     printf 'false\n'
 else

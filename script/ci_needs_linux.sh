@@ -2,15 +2,16 @@
 # Selects the Linux CLI/provider-runtime CI leg. It builds the portable Rust crates
 # (windows/crates/quotabar-core and quotabar-cli) plus the shared engine they link,
 # so changes to any of those, to the workspace manifests, or to this workflow run it.
-# Markdown files under those trees are not compiled or bundled.
+# Ordinary Markdown files under those trees are not compiled or bundled.
 set -euo pipefail
 
-if [[ -n "${1-}" ]] && git diff --quiet --no-ext-diff --no-renames "$1" HEAD -- \
+source "$(dirname -- "${BASH_SOURCE[0]}")/ci_regular_markdown_only.sh"
+
+if ci_regular_markdown_only "${1-}" \
     windows/crates \
     windows/Cargo.toml \
     windows/Cargo.lock \
     windows/plugins \
-    ':(exclude,glob)windows/**/*.md' \
     Rust/quotabar-engine \
     Rust/quotabar-core \
     Rust/Cargo.toml \
@@ -19,6 +20,7 @@ if [[ -n "${1-}" ]] && git diff --quiet --no-ext-diff --no-renames "$1" HEAD -- 
     Sources/QuotaBar/Resources/pricing_models_dev_snapshot.json \
     Sources/QuotaBar/Resources/pricing_supplement.json \
     .github/workflows/linux-ci.yml \
+    script/ci_regular_markdown_only.sh \
     script/ci_needs_linux.sh; then
     printf 'false\n'
 else
