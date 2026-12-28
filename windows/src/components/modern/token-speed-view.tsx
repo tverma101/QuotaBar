@@ -1,5 +1,5 @@
-import { useEffect, useMemo } from "react"
-import { Gauge, Loader2, RotateCw } from "lucide-react"
+import { useEffect, useMemo, useState } from "react"
+import { ChevronDown, Gauge, Loader2, RotateCw } from "lucide-react"
 import { useShallow } from "zustand/react/shallow"
 import { GroupCard, ProviderGlyph } from "@/components/modern/mac-ui"
 import { PeriodSegments } from "@/components/modern/period-segments"
@@ -27,6 +27,7 @@ export function TokenSpeedView({
 }) {
   const { report, scannedAt, loading, failed, focus, period, load, restoreView, setFocus, setPeriod } =
     useGenerationSpeedStore(useShallow((s) => s))
+  const [showsOtherProviders, setShowsOtherProviders] = useState(false)
 
   const icons = new Map<SpeedSource, string | undefined>()
   const providerRows = new Map<string, { title: string; iconUrl?: string; source: SpeedSource | null }>()
@@ -60,7 +61,7 @@ export function TokenSpeedView({
   const statusRows = report ? [...providerRows].flatMap(([id, row]) => {
     const reading = row.source ? quiet.get(row.source) : undefined
     if (row.source && !reading) return []
-    return [{ id, ...row, status: reading ? quietStatus(reading) : "Timing Unavailable" }]
+    return [{ id, ...row, reading }]
   }) : []
 
   return (
@@ -104,20 +105,26 @@ export function TokenSpeedView({
       ))}
 
       {statusRows.length > 0 ? (
-        <GroupCard className="space-y-[9px] px-[14px] py-[12px]">
-          {statusRows.map(({ id, title, iconUrl, status }) => (
+        <div className="space-y-[9px] px-2 py-1">
+          <button
+            type="button"
+            aria-expanded={showsOtherProviders}
+            onClick={() => setShowsOtherProviders((shown) => !shown)}
+            className="flex w-full items-center justify-between gap-2 text-left text-[13px] font-medium text-muted-foreground hover:text-foreground"
+          >
+            Other Providers
+            <ChevronDown aria-hidden className={cn("size-3.5", showsOtherProviders && "rotate-180")} />
+          </button>
+          {showsOtherProviders && statusRows.map(({ id, title, iconUrl, reading }) => (
             <div key={id} className="flex items-center gap-2 text-[13px]">
               <ProviderGlyph iconUrl={iconUrl} size={14} className="text-foreground/85" />
               <span className="min-w-0 flex-1 truncate font-medium">{title}</span>
-              <span className="shrink-0 text-[12px] text-muted-foreground">{status}</span>
+              <span className="shrink-0 text-[12px] text-muted-foreground">
+                {reading ? quietStatus(reading) : "Timing Unavailable"}
+              </span>
             </div>
           ))}
-        </GroupCard>
-      ) : null}
-      {active.length > 0 ? (
-        <p className="px-2 text-[11px] text-muted-foreground">
-          Rates use timed output tokens. Speeds marked incl. wait count waiting too, so they read lower.
-        </p>
+        </div>
       ) : null}
     </div>
   )

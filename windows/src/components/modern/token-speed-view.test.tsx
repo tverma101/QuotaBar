@@ -51,10 +51,26 @@ it("shows one model at a time and switches when another is clicked", async () =>
   expect(figures()).toEqual(["2.0savg response", "40.0tok/s incl. wait"])
   expect(saveView).toHaveBeenCalledWith({ focus: "responseTime", period: "Today" })
 
+})
+
+it("mounts providers without timed responses only while their disclosure is open", async () => {
+  invoke.mockImplementation(report)
+  render(<TokenSpeedView providers={providers} />)
+  await screen.findByRole("region", { name: "Claude" })
+  const other = screen.getByRole("button", { name: "Other Providers" })
+  expect(other).toHaveAttribute("aria-expanded", "false")
+  expect(screen.queryByText("Freebuff")).not.toBeInTheDocument()
+  expect(screen.queryByText("Cursor")).not.toBeInTheDocument()
+  expect(screen.queryByText("Couldn’t Read Timing")).not.toBeInTheDocument()
+  fireEvent.click(other)
+  expect(other).toHaveAttribute("aria-expanded", "true")
   expect(screen.getByText("Couldn’t Read Timing")).toBeInTheDocument()
   expect(screen.getByText("Freebuff").parentElement).toHaveTextContent("No Timed Responses")
   expect(screen.getByText("Cursor").parentElement).toHaveTextContent("Timing Unavailable")
   expect(screen.queryByText("Pi")).toBeNull()
+  fireEvent.click(other)
+  expect(screen.queryByText("Freebuff")).not.toBeInTheDocument()
+  expect(invoke).toHaveBeenCalledTimes(1)
 })
 
 it("shows Pi with timing even though it has no dashboard provider", async () => {

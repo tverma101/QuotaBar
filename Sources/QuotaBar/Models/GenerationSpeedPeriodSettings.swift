@@ -107,9 +107,9 @@ extension SpendPeriodSettings.Selection {
     /// Whether the source recorded any timed response inside the selection.
     func hasSamples(in reading: GenerationSpeedReading, now: Date = Date(), calendar: Calendar = .current) -> Bool {
         if let bucket = matchingBucket { return reading.totals(for: bucket).samples > 0 }
-        guard let points = reading.points else { return reading.week.samples > 0 }
+        guard let points = reading.points else { return false }
         let range = dateRange(through: now, calendar: calendar)
-        return points.contains { range.contains($0.finishedAt) }
+        return points.contains { $0.outputTokens > 0 && $0.durationMs > 0 && range.contains($0.finishedAt) }
     }
 
     /// What the change badge compares against. Only single-day periods have a comparable neighbor.

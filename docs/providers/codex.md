@@ -28,6 +28,13 @@ Open **Customize → Codex → Manage Accounts → Add Codex Account…**. Quota
 Your login works for the card this way: QuotaBar reads the account's own Codex home and, while that home's credential is alive, uses it. If the router pool's stored session for your account is stale or revoked (the router only rotates it while it is running), QuotaBar falls back to the same account's CLI session at `~/.codex/auth.json` — the file `codex login` maintains — instead of showing a dead card. A different account's CLI session is never borrowed; the fallback is identity-checked like every other source.
 
 The pooled card flags an exhausted Weekly limit even when that account's Session meter has room left. The **Resets** row groups connected accounts' reset credits. Select an account to see its own credits and expirations.
+The pooled card's spend periods and usage trend include local history from all accounts shown on the card.
+
+QuotaBar keeps verified Free accounts linked in the background for 30 days. Their quotas, spend, and
+menu-bar rows stay hidden, so they do not change the pooled card. If QuotaBar detects an upgrade
+before expiry, the account returns to the dashboard with its saved layout. At expiry, the link stops
+checking the account. Use `quotabar accounts list` to see its expiry or `quotabar accounts restore codex
+<account-id>` to check an expired link again. QuotaBar leaves the Codex login and files in place.
 
 With two or more Router account homes, each account scans the shared `~/.codex` tree for rollouts tagged with its own creator ID. Only the default login includes untagged files. This includes direct sessions that bypass Router, even when their account has no rollouts in its private folder.
 

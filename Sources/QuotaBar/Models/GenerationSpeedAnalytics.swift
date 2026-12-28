@@ -61,8 +61,6 @@ struct GenerationSpeedAnalytics: Sendable {
         models.first { $0.id == id } ?? models.first
     }
 
-    var hasResponses: Bool { totals.samples > 0 }
-
     private static func median(_ replies: [GenerationSpeedCurve.Reply], minimumSamples: Int) -> Double? {
         replies.count >= minimumSamples ? GenerationSpeedCurve.typicalRate(replies) : nil
     }

@@ -130,12 +130,15 @@ final class GenerationSpeedTests: XCTestCase {
             models: .init(week: ["m": .init(tokens: 10, seconds: 1, samples: 1)]),
             points: [point], pointModels: ["m"]
         )
-        let month = GenerationSpeedAnalytics(
-            reading: reading, selection: .init(preset: .month), now: now, calendar: calendar
-        )
+        let selection = SpendPeriodSettings.Selection(preset: .month)
+        let month = GenerationSpeedAnalytics(reading: reading, selection: selection, now: now, calendar: calendar)
         XCTAssertEqual(month.totals.samples, 1)
         XCTAssertEqual(month.totals.tokens, 100)
         XCTAssertEqual(month.models.map(\.id), ["m"])
+        XCTAssertTrue(selection.hasSamples(in: reading, now: now, calendar: calendar))
+        let bucketOnly = GenerationSpeedReading(week: reading.week)
+        XCTAssertFalse(selection.hasSamples(in: bucketOnly, now: now, calendar: calendar))
+        XCTAssertTrue(SpendPeriodSettings.Selection(preset: .week).hasSamples(in: bucketOnly, now: now, calendar: calendar))
         // The stock week view keeps using the scan's own bucket, which excludes the older point.
         let week = GenerationSpeedAnalytics(reading: reading, period: .week, now: now, calendar: calendar)
         XCTAssertEqual(week.totals.samples, 1)

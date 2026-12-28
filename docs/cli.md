@@ -212,6 +212,9 @@ Codex's own login first, then register its home:
 CODEX_HOME=~/.codex-work codex login
 quotabar accounts add codex ~/.codex-work
 quotabar accounts list
+quotabar accounts visibility codex <account-id> link-only
+quotabar accounts visibility codex <account-id> automatic
+quotabar accounts restore codex <account-id>
 quotabar accounts remove codex ~/.codex-work
 ```
 
@@ -223,6 +226,13 @@ Use Existing Codex Home…** instead. QuotaBar stores only the folder path. A ru
 Codex cards right away. With two or more accounts they share one dashboard card unless **Combine
 Accounts on Dashboard** is off. `remove` only stops tracking the folder; it never deletes Codex files.
 Output is JSON, and errors exit nonzero.
+
+Use the exact account ID from `accounts list` to control one Codex account. `link-only` keeps its
+connection available in the background while hiding its card, usage, and menu-bar rows. `automatic`
+returns it to the plan-based default. When QuotaBar first verifies a Free plan, it hides the account
+and gives the link 30 days to upgrade. An expired link stops checking the account and appears as
+`removed` in the CLI. `restore` starts a new check and keeps a still-Free account hidden for a new
+30-day window. These commands preserve the original Codex sign-in and files.
 
 ## Custom Provider Usage on macOS
 

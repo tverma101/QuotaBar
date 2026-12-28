@@ -97,6 +97,9 @@ receipts exist, they appear separately because the same reply may be in both.
 reply. **None This Period** means timing exists in a different part of the retained window.
 **Couldn’t Read Timing** reports a failed local read.
 
+Token Speed builds cards as you scroll through providers with timed responses in the selected period.
+Open **Other Providers** to see why a provider has no card.
+
 Freebuff Desktop records timing for auto-run manager calls. Chat turns supply token counts without timing. Because each manager call’s time includes reading its
 prompt, its speed is estimated as described above. OpenCode calls from
 versions that do not record a first-token time are left out. Token Speed includes OpenCode's
@@ -179,14 +182,17 @@ Select **Customize** in the top bar or press **Return** from Usage. Open **Menu 
 
 Claude sources and Codex accounts share a row that reports how many are enabled. Open the row and select an account or source to change its settings. Use the row’s context menu to enable or disable the whole group. Dragging a grouped row moves the whole family. A fresh install starts with Claude, Codex, Grok Build, and any registered Codex account cards on.
 
-In the provider detail, **Always Visible** metrics appear on the dashboard card and **On Demand** metrics appear behind its caret. If the only metrics available to the card are On Demand, the dashboard shows them directly. Use a metric’s switch to show it on the dashboard and its star to pin it to the menu bar. Drag a metric into the other section or use its context menu to move it. OpenRouter and Z.ai also have an **API Key** section for managing the provider’s key.
+In the provider detail, **Always Visible** metrics appear on the dashboard card and **On Demand** metrics appear behind its caret. If the only metrics available to the card are On Demand, the dashboard shows them directly. A card with just a usage trend and up to three spend periods shows the whole summary together. Use a metric’s switch to show it on the dashboard and its star to pin it to the menu bar. Drag a metric into the other section or use its context menu to move it. OpenRouter and Z.ai also have an **API Key** section for managing the provider’s key.
 
 **Menu Bar** controls the provider’s starred metrics and has [Snooze Options](menu-bar.md#snoozing-low-usage-or-exhausted-subscriptions). **Hide All Codex Accounts** takes precedence over each Codex account’s visibility switch while preserving its settings and stars.
 
 **Customize → Codex → Manage Accounts** adds and removes Codex accounts, and has these options:
 
-- **Combine Accounts on Dashboard** (on by default) shows one Codex card when two or more accounts are connected. Its **Accounts** section has one bar per window (Session, Weekly) split into a colored segment per account, with a numbered row per account below showing its reading and reset time. Accounts that need attention get a **Sign In** or **Retry** button. Turn it off to give each account its own card. Menu-bar stars, alerts and history stay per account either way.
+- **Combine Accounts on Dashboard** (on by default) shows one Codex card when two or more accounts are connected. Its **Accounts** section has one bar per window (Session, Weekly) split into a colored segment per account, with a numbered row per account below showing its reading and reset time. The card's spend periods and usage trend include all accounts shown on it. Accounts that need attention get a **Sign In** or **Retry** button. Turn it off to give each account its own card. Menu-bar stars and alerts stay per account either way.
 - **Auto-Use Expiring Resets** (off by default) redeems eligible Codex credits shortly before they expire. See [auto-use behavior](codex-auto-reset.md).
+
+Free Codex accounts stay linked in the background for 30 days and do not contribute to the pooled card.
+Use `quotabar accounts list` to check their link status.
 
 Drag metrics directly on the dashboard within a provider or across the caret boundary while the card is open. Dragging a provider header opens the compact provider-order list. On a Force Touch trackpad you'll feel a light tap each time the dragged item snaps into a new slot.
 
@@ -228,7 +234,7 @@ The spend card shows **API Cost** and **Tokens** together. Click the two amounts
 
 **Token Speed** shows how fast each model replies using local timing. It makes no network requests.
 It covers enabled Claude, Codex, Antigravity, Freebuff, Devin, Factory, Muse Code, OpenCode, and Z.ai (ZCode)
-providers, with a standalone Pi row when local timing is available. Other enabled providers
-list their timing status. Click another model to see its readings or click the figures to swap
-**Speed** and **Response Time**. Choose Today, 7 Days, or 30 Days. Custom periods and timing
-receipts are available on macOS. Token Speed is in the Modern layout.
+providers, with a standalone Pi row when local timing is available. Open **Other Providers** to see
+timing status for the remaining enabled providers. Click another model to see its readings or click
+the figures to swap **Speed** and **Response Time**. Choose Today, 7 Days, or 30 Days. Custom periods
+and timing receipts are available on macOS. Token Speed is in the Modern layout.

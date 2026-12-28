@@ -220,6 +220,7 @@ final class LayoutStore {
     }
 
     let registry: WidgetRegistry
+    let backendOnlyProviderIDs: Set<String>
     private let persistence: LayoutPersistence
     private let defaultMetricIDs: [String]
     private let defaultPinnedMetricIDs: [String]
@@ -308,16 +309,18 @@ final class LayoutStore {
         defaultPinnedMetricIDs: [String] = DefaultLayout.pinnedMetricIDs,
         migrationBaselinePinnedMetricIDs: [String] = DefaultLayout.migrationBaselinePinnedMetricIDs,
         defaultExpandedMetricIDs: [String] = DefaultLayout.expandedMetricIDs,
+        backendOnlyProviderIDs: Set<String> = [],
         isProviderEnabled: @escaping @MainActor (String) -> Bool = { _ in true }
     ) {
         self.registry = registry
+        self.backendOnlyProviderIDs = backendOnlyProviderIDs
         self.providerBundleKey = { CodexAccountPoolSetting.bundleKey(for: $0, defaults: defaults) }
         let persistence = LayoutPersistence(defaults: defaults, storageKey: storageKey)
         self.persistence = persistence
         self.defaultMetricIDs = defaultMetricIDs
         self.defaultPinnedMetricIDs = defaultPinnedMetricIDs
         self.defaultExpandedMetricIDs = defaultExpandedMetricIDs
-        self.isProviderEnabled = isProviderEnabled
+        self.isProviderEnabled = { !backendOnlyProviderIDs.contains($0) && isProviderEnabled($0) }
 
         let initial = LayoutBootstrap.load(
             registry: registry,

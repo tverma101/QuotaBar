@@ -67,6 +67,7 @@ final class AppContainer {
     private let localAPI: LocalUsageServer
     // A `let` of a `Sendable` `Task` is implicitly nonisolated, so the nonisolated `deinit` can cancel it.
     private let refreshTask: Task<Void, Never>
+    private let codexLinkTask: Task<Void, Never>?
     /// Synchronous fresh-install provider seeding (`FirstRunSeeder`); nil when no seeding is needed.
     private let seedTask: Task<Void, Never>?
     /// Synchronous registry bookkeeping (`NewProviderSeeder`); it never starts a credential probe.
@@ -90,6 +91,7 @@ final class AppContainer {
         onOpenCodeGoKeysChanged: @escaping @MainActor () -> Void = {},
         onOpenCodeEnablementRequiresCatalogReload: @escaping @MainActor () -> Void = {},
         onClaudeEnablementRequiresCatalogReload: @escaping @MainActor () -> Void = {},
+        onCodexLinkVisibilityChanged: @escaping @MainActor () -> Void = {},
         isHeadless: Bool = false
     ) {
         // Capture the user's login-shell environment off-main so provider keys exported in a shell
@@ -109,6 +111,14 @@ final class AppContainer {
         )
         let codexAccountRegistration = CodexAccountRegistrationService(accounts: codexAccounts)
         let enablement = ProviderEnablementStore()
+        let codexLinks = CodexAccountLinkPolicy(defaults: .standard)
+        let snapshotCache = ProviderSnapshotCache()
+        let accountIdentities = accountAssembly.identityKeysByCard
+        if !isHeadless { codexLinks.seedFromCache(identities: accountIdentities, cache: snapshotCache) }
+        let backendOnlyIDs = codexLinks.backendOnlyIDs(for: accountIdentities, readingCache: isHeadless ? snapshotCache : nil)
+        let isProviderActive: @MainActor (String) -> Bool = { id in
+            !backendOnlyIDs.contains(id) && enablement.isEnabled(id)
+        }
         let providerSetupDiscovery = ProviderSetupDiscoveryStore()
         for card in accountAssembly.claudeCards where card.historyOnly && !enablement.userChoiceProviderIDs.contains(card.id) {
             enablement.enableDetectedProvider(card.id)
@@ -122,7 +132,7 @@ final class AppContainer {
         }
         let hasPreloadedOpenCodeAccountInventory = openCodeGoAccountInventory != nil
             || openCodeGoAccountIdentities != nil
-        let providers = ProviderCatalog.make(
+        let catalog = ProviderCatalog.make(
             claudeCards: accountAssembly.claudeCards,
             codexCards: accountAssembly.codexCards,
             claudeIdentityKeys: accountAssembly.identityKeysByCard,
@@ -134,14 +144,16 @@ final class AppContainer {
             openCodeGoAccountInventory: openCodeGoAccountInventory,
             openCodeAccountInventoryDeferred: !hasPreloadedOpenCodeAccountInventory,
             onOpenCodeGoKeysChanged: onOpenCodeGoKeysChanged,
-            isProviderEnabled: { [enablement] in enablement.isEnabled($0) }
+            isProviderEnabled: isProviderActive
         )
+        let providers = catalog.filter { !backendOnlyIDs.contains($0.provider.id) }
         let providerCards = providers.compactMap { $0 as? ProviderCardRuntime }
         // Adding a card is the user's choice to use it, so it starts on until they turn it off.
         for card in providerCards where !enablement.userChoiceProviderIDs.contains(card.provider.id) {
             enablement.enableDetectedProvider(card.provider.id)
         }
-        let registry = WidgetRegistry.from(providers)
+        // Keep the metric definitions so an upgrade or restore brings the saved layout back.
+        let registry = WidgetRegistry.from(catalog)
         let apiKeyProviders = providers.compactMap { $0 as? any APIKeyManaging }
         let goKeyProviders = providers.compactMap { $0 as? any GoKeyManaging }
         let notificationSettings = NotificationSettingsStore()
@@ -156,7 +168,8 @@ final class AppContainer {
             defaultPinnedMetricIDs: Self.accountScopedDefaults(DefaultLayout.pinnedMetricIDs, registry: registry),
             defaultExpandedMetricIDs: Self.accountScopedDefaults(DefaultLayout.expandedMetricIDs, registry: registry)
                 + providerCards.flatMap(\.defaultOnDemandMetricIDs),
-            isProviderEnabled: { [enablement] in enablement.isEnabled($0) }
+            backendOnlyProviderIDs: backendOnlyIDs,
+            isProviderEnabled: isProviderActive
         )
         var providerIdentityKeys = accountAssembly.identityKeysByCard
         providerIdentityKeys["cursor"] = cursorHistoryIdentityKey
@@ -168,7 +181,8 @@ final class AppContainer {
         let dataStore = WidgetDataStore(
             registry: registry,
             providers: providers,
-            isProviderEnabled: { [enablement] in enablement.isEnabled($0) },
+            cache: snapshotCache,
+            isProviderEnabled: isProviderActive,
             orderedDescriptors: { [layout] in layout.visiblePlaced.compactMap { layout.descriptor(for: $0) } },
             placedDescriptors: { [layout] in layout.placed.compactMap { layout.descriptor(for: $0) } },
             showsDisabledProviderUsage: { [layout] in layout.showsDisabledProviderUsage },
@@ -176,7 +190,10 @@ final class AppContainer {
             hiddenMenuBarProviderIDs: { [layout] in layout.effectiveHiddenMenuBarProviderIDs },
             notificationSettings: { notificationSettings },
             providerIdentityKeys: providerIdentityKeys,
-            savedAccountRecords: ProviderAccountsStore().records
+            savedAccountRecords: ProviderAccountsStore().records.filter {
+                $0.family != "codex" || codexLinks.status(identity: $0.identityKey).state == .dashboard
+            },
+            backendOnlyProviderIDs: backendOnlyIDs
         )
         dataStore.startPeriodicRenderRefresh()
         let iCloudSync = ICloudUsageSyncStore(dataStore: dataStore)
@@ -209,14 +226,14 @@ final class AppContainer {
         let onboarding = OnboardingStore()
         self.seedTask = isHeadless ? nil : FirstRunSeeder.seedIfNeeded(
             isFreshInstall: isFreshInstall,
-            providers: providers,
+            providers: catalog,
             enablement: enablement,
             onboarding: onboarding
         )
         // Providers added by an update are registered for Customize but remain off. Runs every launch;
         // fresh installs were just baselined by FirstRunSeeder.
         self.newProviderTask = isHeadless ? nil : NewProviderSeeder.reconcileIfNeeded(
-            providers: providers,
+            providers: catalog,
             enablement: enablement
         )
         self.providers = providers
@@ -314,18 +331,18 @@ final class AppContainer {
         let telemetry = TelemetryRecorder(
             sink: isHeadless ? InertTelemetrySink() : PostHogTelemetrySink(enabled: telemetryStore.enabled),
             store: telemetryStore,
-            snapshot: { [registry, enablement, layout] in
+            snapshot: { [registry, layout] in
                 // Report the *active* configuration: a metric whose provider is turned off is hidden
                 // from the dashboard and menu bar, so exclude it here too — keeping the metric arrays
                 // consistent with `enabledProviders` (which is also enablement-filtered).
                 let providerOn: (String) -> Bool = { metricID in
                     guard let providerID = registry.descriptor(id: metricID)?.providerID,
                           !cardIDs.contains(providerID) else { return false }
-                    return enablement.isEnabled(providerID)
+                    return isProviderActive(providerID)
                 }
                 return TelemetryConfigSnapshot(
                     enabledProviders: registry.providers.map(\.id).filter {
-                        enablement.isEnabled($0) && !cardIDs.contains($0)
+                        isProviderActive($0) && !cardIDs.contains($0)
                     },
                     enabledMetricIDs: layout.placed.map(\.descriptorID).filter(providerOn),
                     pinnedMetricIDs: layout.pinnedMetricIDs.filter(providerOn),
@@ -334,17 +351,23 @@ final class AppContainer {
                 )
             }
         )
-        dataStore.onRefreshOutcome = { [weak telemetry] providerID, outcome, category, manual in
+        dataStore.onRefreshOutcome = { [weak telemetry, weak dataStore] providerID, outcome, category, manual in
+            if !isHeadless, outcome == .refreshed, !ProviderRefreshContext.scope.suppressesLiveQuota,
+               ProviderAccountID.family(of: providerID) == "codex",
+               let identity = accountIdentities[providerID], let snapshot = dataStore?.localSnapshots[providerID],
+               codexLinks.observe(snapshot, identity: identity) {
+                onCodexLinkVisibilityChanged()
+            }
             guard !cardIDs.contains(providerID) else { return }
             telemetry?.record(providerID: providerID, outcome: outcome, category: category, manual: manual)
         }
         self.telemetry = telemetry
         self.transparency = PopoverTransparencyStore()
         self.privacy = MenuBarPrivacyStore()
-        self.localAPI = LocalUsageServer(state: { [layout, enablement, dataStore] in
+        self.localAPI = LocalUsageServer(state: { [layout, dataStore] in
             LocalUsageAPI.State(
-                enabledOrderedIDs: layout.orderedProviderIDs().filter { enablement.isEnabled($0) },
-                knownIDs: Set(registry.providers.map(\.id)),
+                enabledOrderedIDs: layout.presentedProviderIDs().filter(isProviderActive),
+                knownIDs: Set(layout.presentedProviderIDs()),
                 snapshots: dataStore.snapshots,
                 limitDescriptors: registry.limitDescriptorsByProvider,
                 errors: dataStore.providerErrors
@@ -357,6 +380,10 @@ final class AppContainer {
             transparency: self.transparency,
             ledgerWatcher: ledgerWatcher,
             isICloudSyncEnabled: { iCloudSync.enabled }
+        )
+        self.codexLinkTask = isHeadless ? nil : CodexAccountLinkMonitor.start(
+            providers: catalog.compactMap { $0 as? CodexProvider }.filter { backendOnlyIDs.contains($0.provider.id) },
+            identities: accountIdentities, policy: codexLinks, onDashboardChange: onCodexLinkVisibilityChanged
         )
         guard !isHeadless else { return }
         self.codexAutoReset.start()
@@ -407,6 +434,7 @@ final class AppContainer {
 
     deinit {
         refreshTask.cancel()
+        codexLinkTask?.cancel()
         seedTask?.cancel()
         newProviderTask?.cancel()
         shellEnvironmentSnapshotTask.cancel()
@@ -434,6 +462,7 @@ final class AppContainer {
     /// OpenCode key inventory changes also invalidate its quota meters: the new descriptor label may
     /// be the same while the credential behind that label has rotated.
     func prepareForProviderCatalogReload(invalidateOpenCodeQuota: Bool = false) {
+        codexLinkTask?.cancel()
         if invalidateOpenCodeQuota {
             dataStore.invalidateQuotaStateForCatalogReload(providerID: "opencode")
         }

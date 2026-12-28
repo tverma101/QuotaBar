@@ -9,10 +9,15 @@ pub fn data_roots(
     home: Option<PathBuf>,
     local: Option<PathBuf>,
 ) -> Vec<PathBuf> {
-    [xdg, roaming, home.map(|path| path.join(".local/share")), local]
-        .into_iter()
-        .flatten()
-        .collect()
+    [
+        xdg,
+        roaming,
+        home.map(|path| path.join(".local/share")),
+        local,
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// Select one CLI directory; never combine independent roots. Search order matters within a
