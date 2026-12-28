@@ -68,6 +68,16 @@ class CIWorkflowContractTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("without running the public suite again", result.stderr)
 
+    def test_rejects_script_checks_that_can_be_skipped(self):
+        for before, after in (
+            ("run: bash script/test_suites.sh --scripts", "run: echo skipped"),
+            ("    name: Check Scripts and Workflows\n", "    name: Check Scripts and Workflows\n    needs: route\n"),
+        ):
+            with self.subTest(after):
+                result = self.run_contract(self.substitute(before, after))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("must run on Linux for every change", result.stderr)
+
     def test_rejects_unscanned_public_artifacts(self):
         altered = self.substitute("run: bash script/verify_rust_port.sh --public-artifacts", "run: echo skipped")
         result = self.run_contract(altered)
@@ -402,6 +412,27 @@ class CINeedsMacOSClassifierTests(TemporaryGitRepoMixin, unittest.TestCase):
                 "ignored changes",
             )
             self.assert_classifier(repo, "HEAD^1", "false")
+
+    def test_script_and_other_platform_ci_changes_skip_macos(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            self.initialize_repo(repo)
+            for path, expected in (
+                (".github/workflows/linux-desktop-ci.yml", "false"),
+                (".github/workflows/update-feed.yml", "false"),
+                (".github/workflows/stale.yml", "false"),
+                ("script/ci_needs_linux.sh", "false"),
+                ("script/test_ci_workflow.sh", "false"),
+                ("Tests/CIWorkflowContractTests.py", "false"),
+                (".github/workflows/ci.yml", "true"),
+                ("script/ci_needs_macos.sh", "true"),
+                ("script/test_suites.sh", "true"),
+                ("Tests/QuotaBarTests/AppTests.swift", "true"),
+            ):
+                with self.subTest(path=path):
+                    self.write_file(repo, path, "change\n")
+                    self.commit_paths(repo, [path], "change")
+                    self.assert_classifier(repo, "HEAD^1", expected)
 
     def test_mixed_docs_and_source_changes_run_macos(self):
         with tempfile.TemporaryDirectory() as directory:

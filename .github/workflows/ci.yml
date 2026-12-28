@@ -48,6 +48,18 @@ jobs:
           fi
           printf 'macos=%s\n' "$macos" >> "$GITHUB_OUTPUT"
 
+  scripts:
+    name: Check Scripts and Workflows
+    # Always runs: these checks cover every workflow and cost seconds on Linux.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Check Scripts and Workflows
+        run: bash script/test_suites.sh --scripts
+
   check:
     name: Build and Test
     needs: route
@@ -70,6 +82,8 @@ jobs:
       # One build job per core of the hosted 3-core arm64 runner.
       QUOTABAR_TEST_JOBS: '3'
       QUOTABAR_SPLIT_TESTS: '1'
+      # The scripts job runs these on Linux.
+      QUOTABAR_SCRIPT_CHECKS: '0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
