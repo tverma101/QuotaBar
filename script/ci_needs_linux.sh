@@ -17,6 +17,7 @@ if [[ -n "${1-}" ]] && git diff --quiet --no-ext-diff --no-renames "$1" HEAD -- 
     Sources/QuotaBar/Resources/pricing_models_dev_snapshot.json \
     Sources/QuotaBar/Resources/pricing_supplement.json \
     .github/workflows/linux-ci.yml \
+    script/ci_apt_install.sh \
     script/ci_needs_linux.sh; then
     printf 'false\n'
 else

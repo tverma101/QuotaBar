@@ -19,6 +19,7 @@ if git diff --quiet --no-ext-diff --no-renames "$base" HEAD -- . \
     ':(exclude,top)script/ci_needs_windows.sh' \
     ':(exclude,top)script/ci_needs_linux.sh' \
     ':(exclude,top)script/ci_needs_linux_desktop.sh' \
+    ':(exclude,top)script/ci_apt_install.sh' \
     ':(exclude,top)script/test_ci_workflow.sh' \
     ':(exclude,top,glob)Tests/*.py'; then
     printf 'false\n'

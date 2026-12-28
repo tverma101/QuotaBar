@@ -39,7 +39,7 @@ Use `--release` for optimized measurements or to match the CI profile.
 
 ## Linux CI
 
-Linux CI runs the native CLI and provider-runtime tests from `windows/` plus the full Rust workspace suite on `ubuntu-24.04`. `script/ci_needs_linux.sh` routes it: changes to the CLI crates, either Rust workspace, bundled pricing catalogs, or the Linux workflow start the job, and an unavailable comparison baseline runs it too. `script/test_ci_workflow.sh` checks the Linux workflow alongside the macOS and Windows ones. Both Linux workflows install packages with `script/ci_apt_install.sh`, which gives up on a stuck mirror and retries. See [Linux support](linux.md).
+Linux CI runs the native CLI and provider-runtime tests from `windows/` plus the full Rust workspace suite on `ubuntu-24.04`. `script/ci_needs_linux.sh` routes it: changes to the CLI crates, either Rust workspace, bundled pricing catalogs, the shared Linux package-install script, or the Linux workflow start the job, and an unavailable comparison baseline runs it too. `script/test_ci_workflow.sh` checks the Linux workflow alongside the macOS and Windows ones. Both Linux workflows install packages with `script/ci_apt_install.sh`, which gives up on a stuck mirror and retries. See [Linux support](linux.md).
 
 ## Headless panel tests
 

@@ -13,6 +13,7 @@ WINDOWS_WORKFLOW = ROOT / ".github" / "workflows" / "windows-ci.yml"
 LINUX_DESKTOP_WORKFLOW = ROOT / ".github" / "workflows" / "linux-desktop-ci.yml"
 CLASSIFIER = ROOT / "script" / "ci_needs_macos.sh"
 WINDOWS_CLASSIFIER = ROOT / "script" / "ci_needs_windows.sh"
+LINUX_CLASSIFIER = ROOT / "script" / "ci_needs_linux.sh"
 LINUX_DESKTOP_CLASSIFIER = ROOT / "script" / "ci_needs_linux_desktop.sh"
 HISTORY = ROOT / "script" / "check_public_history.py"
 
@@ -372,6 +373,51 @@ class CINeedsLinuxDesktopClassifierTests(TemporaryGitRepoMixin, unittest.TestCas
             ["bash", str(LINUX_DESKTOP_CLASSIFIER), base],
             cwd=repo, capture_output=True, text=True, check=True,
         ).stdout.strip()
+
+
+class CILinuxPackageInstallerRoutingTests(TemporaryGitRepoMixin, unittest.TestCase):
+    def assert_routes(self, repo, base, linux, macos):
+        for script, expected in (
+            (LINUX_CLASSIFIER, linux),
+            (LINUX_DESKTOP_CLASSIFIER, linux),
+            (CLASSIFIER, macos),
+        ):
+            with self.subTest(classifier=script.name, base=base):
+                result = subprocess.run(
+                    ["bash", str(script), base],
+                    cwd=repo, capture_output=True, text=True, check=True,
+                )
+                self.assertEqual(result.stdout.strip(), expected)
+
+    def test_installer_add_edit_and_delete_run_both_linux_jobs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            self.initialize_repo(repo)
+            helper = "script/ci_apt_install.sh"
+            for contents in ("new helper", "updated helper", None):
+                with self.subTest(contents=contents):
+                    base = self.short_oid(repo)
+                    if contents is None:
+                        (repo / helper).unlink()
+                    else:
+                        self.write_file(repo, helper, contents)
+                    self.commit_paths(repo, [helper], "change Linux package installer")
+                    self.assert_routes(repo, base, "true", "false")
+
+    def test_installer_with_documentation_and_macos_source_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            self.initialize_repo(repo)
+            base = self.short_oid(repo)
+            helper = "script/ci_apt_install.sh"
+            self.write_file(repo, helper, "new helper")
+            self.write_file(repo, "docs/guide.md", "changed guide")
+            self.commit_paths(repo, [helper, "docs/guide.md"], "installer and docs")
+            self.assert_routes(repo, base, "true", "false")
+
+            self.write_file(repo, "Sources/App.swift", "struct NewApp {}")
+            self.commit_paths(repo, ["Sources/App.swift"], "macOS source change")
+            self.assert_routes(repo, base, "true", "true")
 
 
 class CINeedsMacOSClassifierTests(TemporaryGitRepoMixin, unittest.TestCase):
