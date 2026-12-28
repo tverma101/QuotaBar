@@ -7,8 +7,9 @@ with a failure if any check fails.
 
 CI splits this across two Macs that run at the same time. One runs the public suite, then
 `verify_rust_port.sh --public-artifacts` to scan what the suite built. The other runs every
-remaining check with `verify_rust_port.sh --without-public-suite`. The public Rust configuration reuses
-its Cargo build directory between engine tests and archive builds. With `QUOTABAR_VERIFY_PARALLEL=1`
+remaining check with `verify_rust_port.sh --without-public-suite`. The engine tests build the engine
+without optimization because that compiles about four times faster; Linux CI tests the optimized
+engine. The public Rust configuration reuses its Cargo build directory between engine tests and archive builds. With `QUOTABAR_VERIFY_PARALLEL=1`
 (used by macOS CI), public engine tests stream alongside independent shell and Swift policy checks. Every stage
 still finishes and contributes to the final pass/fail count.
 

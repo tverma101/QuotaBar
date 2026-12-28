@@ -5,8 +5,30 @@ repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
 
-if [[ $# -gt 1 || ( $# -eq 1 && "$1" != --build ) ]]; then
-    printf 'Usage: %s [--build]\n' "${0##*/}" >&2
+if [[ $# -gt 1 || ( $# -eq 1 && "$1" != --build && "$1" != --scripts ) ]]; then
+    printf 'Usage: %s [--build | --scripts]\n' "${0##*/}" >&2
+    exit 2
+fi
+
+# These read the scripts and workflows, not the app, so CI runs them on Linux for every change.
+run_script_checks() {
+    printf '\n==> CI workflow and coverage contracts\n'
+    bash script/test_ci_workflow.sh
+
+    printf '\n==> Shell measurement-driver regression tests (mocked Swift)\n'
+    bash script/test_measure_token_accounting.sh
+
+    printf '\n==> Python pricing and CI contract tests\n'
+    python3 -m unittest discover -v -s Tests -p '*Tests.py'
+}
+if [[ ${1:-} == --scripts ]]; then
+    run_script_checks
+    printf '\nAll QuotaBar script checks passed.\n'
+    exit 0
+fi
+script_checks="${QUOTABAR_SCRIPT_CHECKS:-1}"
+if [[ "$script_checks" != 0 && "$script_checks" != 1 ]]; then
+    printf 'QUOTABAR_SCRIPT_CHECKS must be 0 or 1.\n' >&2
     exit 2
 fi
 
@@ -24,14 +46,9 @@ if [[ "$split_tests" != 0 && "$split_tests" != 1 ]]; then
     exit 2
 fi
 
-printf '\n==> CI workflow and coverage contracts\n'
-bash script/test_ci_workflow.sh
-
-printf '\n==> Shell measurement-driver regression tests (mocked Swift)\n'
-bash script/test_measure_token_accounting.sh
-
-printf '\n==> Python pricing and CI contract tests\n'
-python3 -m unittest discover -v -s Tests -p '*Tests.py'
+if [[ "$script_checks" == 1 ]]; then
+    run_script_checks
+fi
 
 printf '\n==> Swift XCTest and Swift Testing suites (jobs=%s)\n' "$jobs"
 swift_flags=()
