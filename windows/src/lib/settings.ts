@@ -2,7 +2,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { SPEED_PERIODS, type SpeedFocus, type SpeedPeriod } from "@/lib/generation-speed";
 import { LazyStore } from "@tauri-apps/plugin-store";
 import type { PluginMeta, ProbeTarget } from "@/lib/plugin-types";
-import { normalizeModernLayout, EMPTY_MODERN_LAYOUT, type ModernLayoutState } from "@/lib/modern-layout";
+import { migrateModernPlacedToTrayLines, normalizeModernLayout, EMPTY_MODERN_LAYOUT, type ModernLayoutState } from "@/lib/modern-layout";
 import { DEFAULT_MODERN_APPEARANCE, normalizeModernAppearance, type ModernAppearance } from "@/lib/modern-appearance";
 import { migrateAntigravityLineLabel } from "@/lib/antigravity-label-migration";
 import { migrateCursorLineLabel } from "@/lib/cursor-label-migration";
@@ -116,6 +116,7 @@ const SHOW_TRAY_INSIGHT_KEY = "showTrayInsight";
 const SHOW_TOTAL_SPEND_KEY = "showTotalSpend";
 const TOTAL_SPEND_METRIC_KEY = "totalSpendMetric";
 const TOKEN_SPEED_VIEW_KEY = "tokenSpeedView";
+const TOKEN_SPEED_MODEL_LIMIT_KEY = "tokenSpeedModelLimit";
 const SHOW_ACCOUNT_IDENTITY_KEY = "showAccountIdentity";
 const PERSIST_USAGE_HISTORY_KEY = "persistUsageHistory";
 const USAGE_HISTORY_RETENTION_DAYS_KEY = "usageHistoryRetentionDays";
@@ -174,6 +175,10 @@ export const DEFAULT_SHOW_TOTAL_SPEND = true;
 export const DEFAULT_TOTAL_SPEND_METRIC = "apiSpend";
 export type TokenSpeedView = { focus: SpeedFocus; period: SpeedPeriod };
 export const DEFAULT_TOKEN_SPEED_VIEW: TokenSpeedView = { focus: "speed", period: "7 Days" };
+
+export const TOKEN_SPEED_MODEL_LIMITS = [3, 4, 5, 10, 20] as const;
+export type TokenSpeedModelLimit = (typeof TOKEN_SPEED_MODEL_LIMITS)[number];
+export const DEFAULT_TOKEN_SPEED_MODEL_LIMIT: TokenSpeedModelLimit = 3;
 /** Modern on Windows and Linux (WebKitGTK reports `X11;`, also under Wayland). */
 export const DEFAULT_UI_LAYOUT: UILayout =
   typeof navigator !== "undefined" && /Windows NT|X11;/i.test(navigator.userAgent)
@@ -283,8 +288,7 @@ export const DEFAULT_PLUGIN_SETTINGS: PluginSettings = {
 
 export async function loadPluginSettings(): Promise<PluginSettings> {
   const stored = await store.get<PluginSettings>(PLUGIN_SETTINGS_KEY);
-  if (!stored) return { ...DEFAULT_PLUGIN_SETTINGS };
-  return {
+  const settings: PluginSettings = stored ? {
     order: Array.isArray(stored.order) ? stored.order : [],
     disabled: Array.isArray(stored.disabled) ? stored.disabled : [],
     trayLines: stored.trayLines && typeof stored.trayLines === "object" ? stored.trayLines : {},
@@ -296,7 +300,13 @@ export async function loadPluginSettings(): Promise<PluginSettings> {
       stored.providerLabels && typeof stored.providerLabels === "object"
         ? stored.providerLabels
         : {},
-  };
+  } : { ...DEFAULT_PLUGIN_SETTINGS };
+  try {
+    return await migrateLegacyModernPlacement(settings);
+  } catch (error) {
+    console.error("Failed to migrate Modern dashboard placement:", error);
+    return settings;
+  }
 }
 
 let pendingSettingsWrite = Promise.resolve();
@@ -1124,6 +1134,15 @@ export async function saveTokenSpeedView(view: TokenSpeedView): Promise<void> {
   await saveSettingWithRollback(TOKEN_SPEED_VIEW_KEY, view);
 }
 
+export async function loadTokenSpeedModelLimit(): Promise<TokenSpeedModelLimit> {
+  const stored = await store.get<unknown>(TOKEN_SPEED_MODEL_LIMIT_KEY);
+  return TOKEN_SPEED_MODEL_LIMITS.find((limit) => limit === stored) ?? DEFAULT_TOKEN_SPEED_MODEL_LIMIT;
+}
+
+export async function saveTokenSpeedModelLimit(value: TokenSpeedModelLimit): Promise<void> {
+  await saveSettingWithRollback(TOKEN_SPEED_MODEL_LIMIT_KEY, value);
+}
+
 export async function loadShowAccountIdentity(): Promise<boolean> {
   const stored = await store.get<unknown>(SHOW_ACCOUNT_IDENTITY_KEY);
   if (typeof stored === "boolean") return stored;
@@ -1197,6 +1216,18 @@ export async function loadModernLayout(): Promise<ModernLayoutState> {
   return normalizeModernLayout(stored);
 }
 
+/** Import the legacy dashboard selection once, before either desktop layout or the CLI can edit it. */
+export async function migrateLegacyModernPlacement(settings: PluginSettings): Promise<PluginSettings> {
+  const layout = await loadModernLayout();
+  if (!layout.initialized || layout.placedMetricIds.length === 0) return settings;
+
+  const next = migrateModernPlacedToTrayLines(settings, layout.placedMetricIds);
+  const changes: SettingChange[] = [[MODERN_LAYOUT_KEY, { ...layout, placedMetricIds: [] }]];
+  if (next !== settings) changes.push([PLUGIN_SETTINGS_KEY, next]);
+  await saveSettings(changes);
+  return next;
+}
+
 export async function saveModernLayout(value: ModernLayoutState): Promise<void> {
   await saveSettingWithRollback(MODERN_LAYOUT_KEY, value);
 }
@@ -1262,6 +1293,7 @@ export async function resetAllUserPreferences(): Promise<void> {
     [SHOW_TOTAL_SPEND_KEY, DEFAULT_SHOW_TOTAL_SPEND],
     [TOTAL_SPEND_METRIC_KEY, DEFAULT_TOTAL_SPEND_METRIC],
     [TOKEN_SPEED_VIEW_KEY, DEFAULT_TOKEN_SPEED_VIEW],
+    [TOKEN_SPEED_MODEL_LIMIT_KEY, DEFAULT_TOKEN_SPEED_MODEL_LIMIT],
     [SHOW_ACCOUNT_IDENTITY_KEY, DEFAULT_SHOW_ACCOUNT_IDENTITY],
     [UI_LAYOUT_KEY, DEFAULT_UI_LAYOUT],
     [MODERN_DENSITY_KEY, DEFAULT_MODERN_DENSITY],

@@ -37,6 +37,7 @@ import {
   loadMenubarIconStyle,
   loadPreferMenubarWeeklyLimit,
   loadPluginSettings,
+  loadTokenSpeedModelLimit,
   loadResetTimerDisplayMode,
   loadShowAccountIdentity,
   loadStartHidden,
@@ -48,6 +49,7 @@ import {
   loadUsageAlertSound,
   loadUsageAlertThreshold,
   loadUILayout,
+  migrateLegacyModernPlacement,
   migrateLegacyTraySettings,
   migrateWindsurfToDevin,
   loadThemeMode,
@@ -61,6 +63,7 @@ import {
   saveMenubarIconStyle,
   savePreferMenubarWeeklyLimit,
   savePluginSettings,
+  saveTokenSpeedModelLimit,
   saveReduceAnimations,
   saveResetTimerDisplayMode,
   saveShowAccountIdentity,
@@ -74,6 +77,8 @@ import {
   saveUsageAlertSound,
   saveUsageAlertThreshold,
 } from "@/lib/settings"
+import { EMPTY_MODERN_LAYOUT } from "@/lib/modern-layout"
+import { metricId } from "@/lib/metric-id"
 import type { PluginMeta } from "@/lib/plugin-types"
 
 const { invokeSettings, isTauriRuntime } = vi.hoisted(() => ({
@@ -179,6 +184,54 @@ describe("settings", () => {
       changes: [{ operation: "delete", key: USAGE_ALERT_CUSTOM_THRESHOLD_KEY }],
     })
     expect(storeSaveMock).not.toHaveBeenCalled()
+  })
+
+  it("migrates legacy placement once and keeps subsequent dashboard resets", async () => {
+    const id = metricId("codex", "Weekly")
+    const previous = { ...DEFAULT_PLUGIN_SETTINGS, trayLines: {} }
+    const layout = { ...EMPTY_MODERN_LAYOUT, initialized: true, placedMetricIds: [id], pinnedMetricIds: [id] }
+    storeState.set("plugins", previous)
+    storeState.set("modernLayout", layout)
+
+    const migrated = await loadPluginSettings()
+    expect(migrated.trayLines).toEqual({ codex: ["Weekly"] })
+    expect(storeSaveMock).toHaveBeenCalledTimes(1)
+    expect(storeState.get("modernLayout")).toEqual({ ...layout, placedMetricIds: [] })
+    await savePluginSettings(previous)
+    expect(await migrateLegacyModernPlacement(previous)).toBe(previous)
+    expect(storeState.get("plugins")).toEqual(previous)
+  })
+
+  it("preserves current dashboard selections and consumes stale legacy placement", async () => {
+    const current = { ...DEFAULT_PLUGIN_SETTINGS, trayLines: { claude: ["__NONE__"] } }
+    storeState.set("plugins", current)
+    storeState.set("modernLayout", {
+      ...EMPTY_MODERN_LAYOUT, initialized: true, placedMetricIds: [metricId("codex", "Weekly")],
+    })
+    expect(await migrateLegacyModernPlacement(current)).toBe(current)
+    expect(storeState.get("plugins")).toBe(current)
+    expect(storeState.get("modernLayout")).toMatchObject({ placedMetricIds: [] })
+  })
+
+  it("keeps legacy placement available to retry if the migration write fails", async () => {
+    const previous = { ...DEFAULT_PLUGIN_SETTINGS, trayLines: {} }
+    const layout = { ...EMPTY_MODERN_LAYOUT, initialized: true, placedMetricIds: [metricId("codex", "Weekly")] }
+    storeState.set("plugins", previous)
+    storeState.set("modernLayout", layout)
+    storeSaveMock.mockRejectedValueOnce(new Error("disk full"))
+
+    await expect(migrateLegacyModernPlacement(previous)).rejects.toThrow("disk full")
+    expect(storeState.get("plugins")).toBe(previous)
+    expect(storeState.get("modernLayout")).toBe(layout)
+    expect((await migrateLegacyModernPlacement(previous)).trayLines).toEqual({ codex: ["Weekly"] })
+  })
+
+  it("loads valid model row limits and safely defaults invalid stored values", async () => {
+    expect(await loadTokenSpeedModelLimit()).toBe(3)
+    await saveTokenSpeedModelLimit(20)
+    expect(await loadTokenSpeedModelLimit()).toBe(20)
+    storeState.set("tokenSpeedModelLimit", 1000)
+    expect(await loadTokenSpeedModelLimit()).toBe(3)
   })
 
   it("round-trips a custom provider order through normalization", async () => {

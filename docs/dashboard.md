@@ -199,6 +199,8 @@ Drag a provider header to open a compact list, then drag names into the order yo
 
 Windows and Linux open the Modern dashboard when there’s no saved layout preference. It leads with the spend card when enabled, followed by the provider cards. Classic starts with the provider cards. Open **Options** in Modern for **Customize**, **Usage History**, **Token Speed**, **Settings**, **About QuotaBar**, and **Quit QuotaBar**. Click the update countdown to refresh. **Esc** backs out one screen at a time, then closes the dashboard.
 
+Use [Windows Desktop Settings](cli.md#windows-desktop-settings) to choose how many model rows a collapsed Token Speed card shows.
+
 In **Customize**, switch a provider on or off, or open its details to choose which metrics appear. Claude and Codex group their accounts into one row with an account or source picker inside. Drag rows between **Always Visible** and **On Demand**, or use the empty section’s drop target. The dashboard arrow reveals On Demand metrics. If all available metrics are On Demand, they stay visible. Press **Ctrl+Z** to undo recent customization edits. **Reset to Default** affects the selected provider, and **Reset All Customization** confirms before restoring the whole layout.
 
 The spend card shows **API Cost** and **Tokens** together. Click the two amounts to swap which one is in focus; QuotaBar remembers it, and Usage History follows. Each provider’s line shows both amounts, with a dash for one it doesn’t have. Several Claude or Codex accounts share one line; click it to see each account.

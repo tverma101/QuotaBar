@@ -24,8 +24,6 @@ type ModernLayoutStore = ModernLayoutState & {
   ) => void
   setProviderOrder: (order: string[]) => void
   setMetricOrder: (pluginId: string, order: string[]) => void
-  setMetricEnabled: (metricIdValue: string, enabled: boolean) => void
-  setProviderMetricsEnabled: (pluginId: string, metricIds: string[], enabled: boolean) => void
   togglePin: (metricIdValue: string) => boolean
   setTrayFocusProvider: (pluginId: string | null) => void
   setTrayProviderVisible: (pluginId: string, visible: boolean) => void
@@ -85,7 +83,10 @@ export const useModernLayoutStore = create<ModernLayoutStore>((set, get) => ({
     }
 
     const next: ModernLayoutState = {
-      placedMetricIds: placed,
+      // Dashboard placement now comes from pluginSettings.trayLines. Keeping a
+      // seeded legacy placed list would make the one-time trayLines migration
+      // fire after the first probe and pin every current metric as explicit.
+      placedMetricIds: [],
       providerOrder: providerOrderFromPluginSettings(pluginSettings, descriptors),
       metricOrderByProvider: defaultMetricOrderByProvider(descriptors),
       pinnedMetricIds: pinned,
@@ -108,29 +109,6 @@ export const useModernLayoutStore = create<ModernLayoutStore>((set, get) => ({
     set((s) => ({
       metricOrderByProvider: { ...s.metricOrderByProvider, [pluginId]: order },
     }))
-    void get().persist()
-  },
-
-  setMetricEnabled: (metricIdValue, enabled) => {
-    set((s) => {
-      const placed = new Set(s.placedMetricIds)
-      if (enabled) placed.add(metricIdValue)
-      else placed.delete(metricIdValue)
-      return { placedMetricIds: Array.from(placed) }
-    })
-    void get().persist()
-  },
-
-  setProviderMetricsEnabled: (pluginId, metricIds, enabled) => {
-    set((s) => {
-      const placed = new Set(s.placedMetricIds)
-      for (const id of metricIds) {
-        if (!id.startsWith(`${pluginId}:`)) continue
-        if (enabled) placed.add(id)
-        else placed.delete(id)
-      }
-      return { placedMetricIds: Array.from(placed) }
-    })
     void get().persist()
   },
 
@@ -180,7 +158,7 @@ export const useModernLayoutStore = create<ModernLayoutStore>((set, get) => ({
       const pinnedMetricIds = defaultPins === undefined ? s.pinnedMetricIds : [
         ...s.pinnedMetricIds.filter((id) => !id.startsWith(prefix)), ...defaultPins,
       ]
-      return { onDemandOverrides, metricOrderByProvider, pinnedMetricIds, placedMetricIds: [], pinLimitNotice: null }
+      return { onDemandOverrides, metricOrderByProvider, pinnedMetricIds, pinLimitNotice: null }
     })
     void get().persist()
   },
