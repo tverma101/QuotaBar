@@ -24,6 +24,10 @@ A provider card can also show **quick-link buttons** pinned at the bottom of its
 
 Open **History** (or press **⌘2**) for lifetime usage retained across this Mac and synced Macs. Turned-off providers are listed too while **Show Turned-Off Providers** is on, using their saved history. Its top card mirrors the dashboard’s spend card: total tokens and API cost together, with both amounts for every provider. Click the two figures to swap which one is in focus. The swap also applies to the provider cards below and to the dashboard’s spend card, and QuotaBar remembers it. Copy a screenshot from its corner. It opens on all retained history (“Since Jun 2026”), with **30 Days** and **90 Days** beside it, and a stacked chart of daily usage by provider (weekly totals for long histories). Point at a column to read its totals under the chart; click it to show that day’s or week’s provider breakdown, and click again to go back. Several Claude or Codex accounts share one card; click its name to see each account's total. Each provider's model list starts with its highest-token models, including free and unpriced ones. With several models, a split bar shows each one's share of the tokens and the dots match it to its line; models past the fourth share one grey piece. Estimated costs carry an **Est.** label when you point at a column.
 
+History and spend breakdowns show the model name without its route, such as `space-bunny-free`.
+When two rows share a name, a smaller route label distinguishes them. Pricing and totals still use
+the recorded model IDs.
+
 ## Total Spend
 
 When any provider tracks daily spend (Claude, Codex, Cursor, Grok, Freebuff, or OpenCode), a card sits above the provider sections. That includes a turned-off provider while **Show Turned-Off Providers** is on. The card shows **API Cost** and **Tokens** together, with one in focus. Click the two amounts to swap them. The card remembers your choice across restarts and starts on API Cost. The switcher starts with **Today**, **7 Days**, and **30 Days**. Set any of the three periods in **Settings → Usage & Spend**. The large amount, the breakdown bar, and the order of the list follow the metric in focus. The other total sits underneath it, and each provider's line shows both amounts.
@@ -38,7 +42,7 @@ Both amounts are compact so large totals stay readable; hover one for the exact 
 
 ## Token Speed
 
-Open the **Speed** tab (or press **⌘3**) for measured output speed. Use the refresh button beside its period picker to rescan local timing. Press and hold a period segment to choose what it shows: Today, Yesterday, 7 or 30 days, or a custom number of days up to 90. Longer ranges read more local history. Only sources with local timing data (in the selected range or older) or a read problem are listed, so enabled providers that never recorded timing don't add empty rows. Each source groups its measured models together, and its card shows **one model at a time**, starting with the most used. Click another model in the card to switch the figures and the line to it. The figures are the model's **typical speed** (the median reply) and its **average response time**. Click the two figures to swap which one is in focus; every card swaps together and QuotaBar remembers it. With several models in a card, each model gets a line with its reply count and both readings, most used first, and a bar that places it against the card's highest. A model compares with itself on the previous day when enough timed responses are available. The line underneath covers the whole period for the model shown and is read from its replies: each point sums up the replies that finished around then. The fastest and slowest moments are named on it, and the dashed line is that model's headline value. Move the pointer along it to read any moment. Dotted stretches had too few replies to read. When a card is narrow, its name stays readable and the count drops the word "responses". Routed model IDs like `openrouter/deepseek-v4-flash` or `deepseek/deepseek-v4-flash` drop their routing prefix so the provider card name leads. A source or model with only a few replies shows their average speed instead of a median. Long model lists start collapsed, and each card expands independently. Results without a recorded model appear under
+Open the **Speed** tab (or press **⌘3**) for measured output speed. Every enabled provider appears in dashboard order within the measured cards or the status list below. You can also open **Token Speed** from an enabled provider card's context menu. Use the refresh button beside the period picker to rescan local timing. Each measured card shows **one model at a time**, starting with the most used. Click another model to switch the figures and the line to it. The figures show the model's **typical speed** and **average response time**. Click them to swap which one is in focus. A model compares with itself on the previous day when enough timed responses are available. Move the pointer along the line to read the replies that finished around that point. Dotted stretches had too few replies to read. A model with only a few replies shows their average speed. Long model lists start collapsed. Results without a recorded model appear under
 **Unattributed**. [Custom providers](cli.md#custom-provider-usage-on-macos) can bundle several
 subscriptions into one row and receive timing records from a coding agent or proxy.
 
@@ -46,12 +50,13 @@ Choose a period by clicking a segment or pressing, sliding, and releasing. Hold 
 place or choose **Edit Period** from its context menu to customize it: pick a preset or enter a
 custom number of days (Token Speed keeps up to 90). The same gesture works on the dashboard’s
 spend periods, where the setting also applies to the corresponding period on provider spend
-rows.
+rows. Use the [macOS CLI settings](cli.md#settings-on-macos) to change the saved periods,
+focused measurement, and number of model rows shown before expanding a card.
 
 ### What the Speed Covers
 
 Some tools record when writing began, and some only record how long the whole reply took. For Claude,
-Freebuff, and Capy, QuotaBar estimates the wait before writing (start-up and prompt reading) from each
+Freebuff, Devin, and Capy, QuotaBar estimates the wait before writing (start-up and prompt reading) from each
 model's own replies and leaves it out, so their speeds compare with tools that time only the writing.
 
 - **tok/s est.** is that estimated writing speed. It is the typical speed across the text written, so
@@ -60,7 +65,8 @@ model's own replies and leaves it out, so their speeds compare with tools that t
   shows it until it has 80 timed replies of varied length. Muse Code and Pi always do.
 - Plain **tok/s** was measured by the tool.
 
-Response time always covers the whole reply, waiting included.
+Response time uses each tool’s recorded interval. For Factory, that interval starts at the
+first token. For tools that time the whole reply, response time includes waiting.
 
 Speeds divide output tokens by the time covered above. A dash means
 there is no usable measurement for that period. **Partial** means some local timing history
@@ -72,14 +78,29 @@ could not be read.
 | Codex | Reasoning and message timestamps paired with the same response’s token record | The usage record or the matching turn’s requested model, labeled separately |
 | Antigravity | Planner-response creation through end of generation | The response model linked to that planner step |
 | Freebuff | Start through finish of each auto-run manager call, including reading its prompt | The call’s model, named from the saved Freebuff model list |
+| Devin | Request start through the finished CLI reply, including waiting for the first token | The reply’s recorded generation model |
+| Factory | First token through the finished Droid CLI reply, from matching request and first-token metrics | The reply’s recorded model |
 | Muse Code | Recorded model-call duration | The model named in the native completion |
 | OpenCode | First token through end of the stream, counting reasoning tokens | The call’s model ID |
+| Pi | Request start through the finished reply | The reply’s model |
 | ZCode | First token through completion | The usage row’s model ID |
 | Capy | Request start through the finished reply, including reading its prompt | The reply’s model |
 
+Pi appears when QuotaBar finds local timing from its standalone CLI. Every provider accepts
+[local timing receipts](cli.md#custom-provider-usage-on-macos). Grok Build, Copilot, Grok, Hermes,
+OpenRouter, and JSON provider cards use receipts for Token Speed. When both native timing and
+receipts exist, they appear separately because the same reply may be in both.
+
+**Timing Unavailable** means QuotaBar found local data in a format that does not expose supported timing.
+**Receipts Required** means Token Speed needs completion receipts for that provider.
+**No Timed Responses** means a source is supported or registered and did not supply a timed
+reply. **None This Period** means timing exists in a different part of the retained window.
+**Couldn’t Read Timing** reports a failed local read.
+
 Freebuff Desktop records timing for auto-run manager calls. Chat turns supply token counts without timing. Because each manager call’s time includes reading its
 prompt, its speed is estimated as described above. OpenCode calls from
-versions that do not record a first-token time are left out.
+versions that do not record a first-token time are left out. Token Speed includes OpenCode's
+additional history profiles alongside its primary profile.
 
 Codex skips responses containing output items that lack matching spans, including tool calls whose
 argument-generation time is missing. Timing boundaries vary by source, so compare rates within one
@@ -117,7 +138,7 @@ provider requests.
 
 Feature-dependent rows stay hidden when the provider has no matching data; explicitly enabling one in Customize keeps its empty state visible. During upgrades, QuotaBar can recover old manual choices when a row was outside that version's saved defaults. Older layouts cannot distinguish a manual choice from a default row, so those ambiguous rows may need to be enabled again.
 
-For Claude, Codex, Cursor, Grok, Freebuff, and OpenCode spend rows, the value gently highlights when you point at it, signaling it's interactive; hovering it for a moment opens a small model breakdown for that period: a ranked list of models, each showing its name and spend on one line, its share percentage and tokens on the next, and a thin share bar. Cursor groups its per-thinking-effort export slugs (like `claude-opus-4-8-thinking-max`) under the base model. The top three priced models keep their own rows; everything else folds into **Other** — except an unpriced model whose token count is material (a tenth of the leading model's, at least 10M), which keeps its own row so a huge unpriced workload isn't hidden. One small model keeps its own name. A model that accounts for Other's whole price stays on its own row too, including when unpriced usage was folded beside it. Open **Other** to see each remaining model once, ordered by dollars and then tokens. A long list scrolls, and the breakdown never grows past the screen: when the row sits low on a tall panel, the list shrinks to fit the room left. The bars use each model’s share of known dollars when the period has any positive cost. Unpriced usage keeps its tokens and shows a dash for its spend share. Periods without positive dollars use measured token shares. Models without a price stay in the breakdown with their token counts and no dollar amount; the warning triangle names them. Known priced usage remains visible as a partial subtotal when those unknown models explain the incomplete day. Partial dollar subtotals use a `≥` marker. Coverage information stays in the existing details; cards and model rows do not repeat a Partial badge. Token shares are hidden when the count saturates. If the source also reports an unrelated accounting gap, or older synced detail cannot confirm the cause, the uncertain dollar total is hidden. See [Pricing](pricing.md).
+For Claude, Codex, Cursor, Grok, Freebuff, and OpenCode spend rows, the value gently highlights when you point at it, signaling it's interactive; hovering it for a moment opens a small model breakdown for that period: a ranked list of models, each showing its name and spend on one line, its share percentage and tokens on the next, and a thin share bar. Cursor groups its per-thinking-effort export slugs (like `claude-opus-4-8-thinking-max`) under the base model. The top three priced models keep their own rows; everything else folds into **Other** — except an unpriced model whose token count is material (a tenth of the leading model's, at least 10M), which keeps its own row so a huge unpriced workload isn't hidden. One small model keeps its own name. A model that accounts for Other's whole price stays on its own row too, including when unpriced usage was folded beside it. Open **Other** to see each remaining model once, ordered by dollars and then tokens. A long list scrolls, and the breakdown never grows past the screen: when the row sits low on a tall panel, the list shrinks to fit the room left. The bars use each model’s share of known dollars when the period has any positive cost. Unpriced usage keeps its tokens and is marked **Unpriced** in the breakdown. Periods without positive dollars use measured token shares. If model breakdowns are unavailable for a period, hover over the spend value for any known unpriced model names. Known priced usage remains visible as a partial subtotal when those unknown models explain the incomplete day. Partial dollar subtotals use a `≥` marker. Coverage information stays in the existing details; cards and model rows do not repeat a Partial badge. Token shares are hidden when the count saturates. If the source also reports an unrelated accounting gap, or older synced detail cannot confirm the cause, the uncertain dollar total is hidden. See [Pricing](pricing.md).
 
 **Usage Trend** (Claude, Codex, Cursor, Grok, and OpenCode) is a small bar chart of the last 30 days of token usage — one bar per day, drawn from the same source as that provider's spend rows (local logs for Claude, Codex, Grok, and OpenCode; Cursor's usage export for Cursor). Use # for tokens or $ for daily cost when a price is available. A dash means the day has no reliable dollar amount. **Hover it** for the peak day, the date range, and the source. It's on by default; turn it off or reorder it from Customize like any other metric. It can't be starred for the menu bar — the strip shows single values, not a chart.
 
@@ -205,4 +226,9 @@ The spend card shows **API Cost** and **Tokens** together. Click the two amounts
 
 **Usage History** shows estimated spend and token counts from the daily data retained on this PC. Its first card shows both totals the same way. Use the range control to switch between the last 30 days, the last 90 days, and all recorded history (the default, captioned from the first month with usage). Point at a chart column to read its totals under the chart; click it to show that day's or week's provider breakdown, and click again to go back. Cost totals are estimates where a provider records no cost, shown as known subtotals when cost data is incomplete. The screen also shows today, the last 7 and 30 days, and totals by provider. Several Claude or Codex accounts share one card; click its name to see each account’s total. A recorded day keeps its total when its log files are later deleted or rotated. Turn on **Save History** in **Settings → Privacy & History** to collect data.
 
-**Token Speed** shows how fast each model replies, using timing your tools already saved on this PC. It makes no network requests. Each card shows one model at a time, starting with the most used; click another model to switch the figures and the line to it. Click the two figures to swap **Speed** and **Response Time**. Choose Today, 7 Days, or 30 Days; QuotaBar remembers the period and the focus. Point at the line to read any moment. It covers enabled Claude, Codex, Antigravity, Freebuff, Muse Code, OpenCode, and Z.ai (ZCode) providers, timed as described under [Token Speed](#token-speed). Custom periods and custom providers are macOS only. It’s part of the Modern layout; if you use Classic, choose **Modern** in **Settings** first.
+**Token Speed** shows how fast each model replies using local timing. It makes no network requests.
+It covers enabled Claude, Codex, Antigravity, Freebuff, Devin, Factory, Muse Code, OpenCode, and Z.ai (ZCode)
+providers, with a standalone Pi row when local timing is available. Other enabled providers
+list their timing status. Click another model to see its readings or click the figures to swap
+**Speed** and **Response Time**. Choose Today, 7 Days, or 30 Days. Custom periods and timing
+receipts are available on macOS. Token Speed is in the Modern layout.

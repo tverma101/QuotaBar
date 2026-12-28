@@ -3,6 +3,18 @@
 use std::io;
 use std::path::PathBuf;
 
+pub fn data_roots(
+    xdg: Option<PathBuf>,
+    roaming: Option<PathBuf>,
+    home: Option<PathBuf>,
+    local: Option<PathBuf>,
+) -> Vec<PathBuf> {
+    [xdg, roaming, home.map(|path| path.join(".local/share")), local]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
 /// Select one CLI directory; never combine independent roots. Search order matters within a
 /// source type, but measured session data takes precedence over legacy exports in any root.
 pub fn locate_cli(roots: impl IntoIterator<Item = PathBuf>) -> io::Result<Option<PathBuf>> {

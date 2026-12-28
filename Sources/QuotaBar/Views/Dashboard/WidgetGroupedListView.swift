@@ -250,9 +250,9 @@ struct ProviderSectionView: View {
             Button("Reorder Providers…") {
                 withAnimation(Motion.modeSwitch) { layout.showProviderReorder() }
             }
-            if let speedSource = GenerationSpeedSource(dashboardProviderID: ProviderAccountID.family(of: group.provider.id)) {
+            if layout.isProviderEnabled(group.provider.id) {
                 Button("Token Speed") {
-                    GenerationSpeedStore.shared.focus(speedSource)
+                    GenerationSpeedStore.shared.focus(providerID: group.provider.id)
                     // Context menus are NSMenu-hosted; switch screens after it dismisses.
                     MenuHostSafeNavigation.afterMenuDismiss {
                         withAnimation(Motion.modeSwitch) { layout.screen = .generationSpeed }

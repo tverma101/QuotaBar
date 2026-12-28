@@ -3143,8 +3143,7 @@ final class WidgetDataStore {
             // Optional expiry instants (Codex rate-limit-reset credits): surfaced in the row's hover
             // tooltip (see `expiryTooltip`), with the row re-rendering on the clock tick so they stay live.
             data.expiriesAt = expiriesAt
-            // Unknown-model names (Cursor spend tiles): drive the label warning triangle whose hover lists
-            // the models this period used that the pricing manifest can't price, so the cost is incomplete.
+            // Retain pricing coverage details for the value tooltip when there is no breakdown.
             data.unknownModels = unknownModels
             data.modelBreakdown = modelBreakdown
             // A tile whose selection finds no value (e.g. a cost-only tile on a day the scanner couldn't

@@ -22,10 +22,10 @@ const report = async (_command: string, args: { window: { nowMs: number } }) => 
       writing: { opus: { tokensPerSecond: 200, startSeconds: 0.5, calls: 80 } },
     },
     codex: { ...empty, issue: "unavailable" },
-    antigravity: empty, freebuff: empty, muse: empty, opencode: empty, zcode: empty,
+    antigravity: empty, freebuff: empty, muse: empty, opencode: empty, pi: empty, zcode: empty,
   }
 }
-const providers = ["claude", "codex", "cursor", "freebuff"].map((baseProviderId) => ({ baseProviderId }))
+const providers = ["Claude", "Codex", "Cursor", "Freebuff"].map((name) => ({ baseProviderId: name.toLowerCase(), name }))
 const figures = () => [...document.querySelectorAll("[data-figure]")].map((node) => node.textContent)
 
 beforeEach(() => {
@@ -40,7 +40,7 @@ it("shows one model at a time and switches when another is clicked", async () =>
   invoke.mockImplementation(report)
   render(<TokenSpeedView providers={providers} />)
   const card = await screen.findByRole("region", { name: "Claude" })
-  expect(invoke).toHaveBeenCalledWith("scan_generation_speed", expect.objectContaining({ sources: ["claude", "codex", "freebuff"] }))
+  expect(invoke).toHaveBeenCalledWith("scan_generation_speed", expect.objectContaining({ sources: ["claude", "codex", "freebuff", "pi"] }))
   expect(figures()).toEqual(["200tok/s est.", "1.0savg response"])
 
   fireEvent.click(within(card).getByRole("button", { name: /haiku/ }))
@@ -51,9 +51,21 @@ it("shows one model at a time and switches when another is clicked", async () =>
   expect(figures()).toEqual(["2.0savg response", "40.0tok/s incl. wait"])
   expect(saveView).toHaveBeenCalledWith({ focus: "responseTime", period: "Today" })
 
-  // A tool whose history can't be read says so; one that never recorded timing isn't listed.
   expect(screen.getByText("Couldn’t Read Timing")).toBeInTheDocument()
-  expect(screen.queryByText("Freebuff")).toBeNull()
+  expect(screen.getByText("Freebuff").parentElement).toHaveTextContent("No Timed Responses")
+  expect(screen.getByText("Cursor").parentElement).toHaveTextContent("Timing Unavailable")
+  expect(screen.queryByText("Pi")).toBeNull()
+})
+
+it("shows Pi with timing even though it has no dashboard provider", async () => {
+  invoke.mockImplementation(async (_command, args) => ({
+    ...(await report(_command, args)),
+    pi: { ...empty, points: [[args.window.nowMs, 2000, 60, 0, 2000]], pointModels: ["model"] },
+  }))
+  render(<TokenSpeedView providers={[]} />)
+  const card = await screen.findByRole("region", { name: "Pi" })
+  expect(within(card).getByText("tok/s incl. wait")).toBeInTheDocument()
+  expect(invoke).toHaveBeenCalledWith("scan_generation_speed", expect.objectContaining({ sources: ["pi"] }))
 })
 
 it("keeps the last results when a refresh fails", async () => {

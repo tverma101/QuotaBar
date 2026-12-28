@@ -64,16 +64,22 @@ struct GenerationSpeedPeriodSettings: Codable, Equatable, Sendable {
         defaults.set(data(), forKey: Self.key)
     }
 
+    static func selectedSlot(_ defaults: UserDefaults) -> GenerationSpeedPeriodSlot {
+        if defaults.object(forKey: slotKey) != nil {
+            return GenerationSpeedPeriodSlot(rawValue: defaults.integer(forKey: slotKey)) ?? .first
+        }
+        switch defaults.string(forKey: legacyPeriodKey) {
+        case "Yesterday": return .middle
+        case "7 Days": return .last
+        default: return .first
+        }
+    }
+
     /// Maps the pre-slot selected period onto its segment once.
     static func migrateLegacySlot(_ defaults: UserDefaults = .standard) {
         guard defaults.object(forKey: slotKey) == nil,
-              let legacy = defaults.string(forKey: legacyPeriodKey) else { return }
-        let slot: GenerationSpeedPeriodSlot = switch legacy {
-        case "Yesterday": .middle
-        case "7 Days": .last
-        default: .first
-        }
-        defaults.set(slot.rawValue, forKey: slotKey)
+              defaults.string(forKey: legacyPeriodKey) != nil else { return }
+        defaults.set(selectedSlot(defaults).rawValue, forKey: slotKey)
     }
 }
 

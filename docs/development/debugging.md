@@ -125,7 +125,8 @@ finished rows.
 
 For the TPS backend alone, run the packaged CLI’s `quotabar --diagnose-tps`. It reads local timing
 directly and returns output tokens, measured seconds, sample counts, and provider and model rates
-as JSON. Custom bundles include separate subscription rates. Rate fields are absent when there is
+as JSON. The `providerCoverage` map shows native timing and receipt availability by dashboard
+provider ID. Custom bundles include separate subscription rates. Rate fields are absent when there is
 no measurement. Add `--warm-cache` to prime the cache and report a second scan in the same process.
 The report counts parsed transcript files and Antigravity databases alongside cache hits.
 

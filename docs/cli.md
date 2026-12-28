@@ -66,6 +66,7 @@ quotabar customize move codex "7 Days" after Weekly
 quotabar customize reset codex
 quotabar customize undo
 quotabar customize export my-layout.json
+quotabar customize import my-layout.json --check --table
 quotabar customize import my-layout.json
 ```
 
@@ -79,8 +80,16 @@ quotabar customize import my-layout.json
   cover settings, turning providers on or off, or menu bar visibility. `reset` clears it.
 - **Export:** saves the order, metrics, stars, and settings. It never includes account names, sign-ins,
   API keys, or usage. It won't replace an existing file unless you add `--force`.
-- **Import:** checks the whole file first, so a bad file changes nothing. Accounts that aren't on this
-  Mac are skipped with a note. Launch at Login and analytics are never exported or imported.
+- **Import:** checks the whole file first, so a bad file changes nothing. Use `--check` to validate
+  a file without applying it. Accounts that aren't on this Mac are skipped with a note. Layouts
+  keep privacy, alerts, analytics, and Launch at Login local to each Mac. Older layouts that
+  included privacy and alert settings skip those entries with a note. Layouts also save how
+  individual metrics behave when you re-enable them or when they have no data. A layout import adds
+  one undo step for changes to order, metric visibility, and stars.
+
+When a metric name matches more than one row on an account, the family command stops and lists
+the IDs you can use to select one row. If you are dragging a row in QuotaBar, finish the drag before
+applying a layout edit from the CLI.
 
 Output is JSON. Add `--table` for a readable view. Notes and errors go to standard error.
 
@@ -88,13 +97,30 @@ Output is JSON. Add `--table` for a readable view. Notes and errors go to standa
 
 ```sh
 quotabar settings list --table
+quotabar settings get token-speed-focus --table
 quotabar settings set theme dark
-quotabar settings set density compact
 quotabar settings set middle-period 14-days
+quotabar settings set token-speed-middle-period 14-days
+quotabar settings set popover-opening-screen history
 ```
 
-`settings list` shows each setting, its value, and the values it accepts. Names match the labels in
-Settings. The global shortcut, iCloud Sync, and Codex auto reset can only be changed in the app.
+`settings list` shows each setting, its value, and the values it accepts. Use `settings get`
+to read a single setting. Keep QuotaBar open so the CLI can apply changes through the app.
+The global shortcut, iCloud Sync, and Codex auto reset can be changed in the app.
+
+| What to customize | Setting | Values |
+|---|---|---|
+| Screen when opening the panel from the menu bar or global shortcut | `popover-opening-screen` | `dashboard`, `history`, `token-speed` |
+| Selected Total Spend period | `spend-period-slot` | `first`, `middle`, `last` |
+| Usage Trend bars | `usage-trend-unit` | `tokens`, `daily-cost` |
+| Header chart in Usage History | `history-chart-range` | `30-days`, `90-days`, `all-time` |
+| Number of model rows before expanding a card | `history-model-limit`, `token-speed-model-limit` | `3`, `4`, `5`, `10`, `20` |
+| Full model identifiers in History and spend details | `show-full-model-ids` | `on`, `off` |
+| Main figure in Token Speed | `token-speed-focus` | `speed`, `response-time` |
+| Selected Token Speed period | `token-speed-period-slot` | `first`, `middle`, `last` |
+| Date range for each Token Speed slot | `token-speed-first-period`, `token-speed-middle-period`, `token-speed-last-period` | `today`, `yesterday`, or 1–90 days, such as `14-days` |
+
+Slot selection uses the position of the segment. Edit the dates separately using the period settings.
 
 ### Retained History and Menu Bar Visibility on macOS
 
@@ -202,6 +228,9 @@ Output is JSON, and errors exit nonzero.
 
 Register a provider bundle once per subscription. Use the same provider ID for subscriptions you
 want grouped in Token Speed. The IDs are stable identifiers for scripts. The display name is optional.
+To link receipts to an existing provider card, use its provider ID, such as `cursor` or `devin`.
+Use the same ID you used to add a JSON provider card. For Claude and Codex, use the family ID
+`claude` or `codex`. A linked bundle follows the provider's enablement and display order.
 
 ```sh
 quotabar provider add my-provider personal --name "My Provider"
@@ -229,9 +258,11 @@ commits complete batches as they arrive, and prints recorded and duplicate count
 closes. On error it exits nonzero. Previous batches remain committed, so retrying a stream with
 the same response IDs is safe.
 
-Click **Tokens** in QuotaBar and refresh Token Speed if it is already open. The bundle shows one
-combined provider row with a model breakdown. `quotabar --diagnose-tps` also returns separate
-rates for each subscription. The receiver stores timing, model, and output counts in
+Open **Speed** in QuotaBar and refresh Token Speed if it is already open. The bundle shows a
+combined reading with a model breakdown. When the provider also has native timing, the receipt
+reading has a **Receipts** label and keeps its own count. `quotabar --diagnose-tps` reports timing
+coverage for the installed provider IDs, the `receiptTargetID` each provider accepts, and separate
+receipt rates for each subscription. The receiver stores timing, model, and output counts in
 `~/.quotabar/provider-usage.sqlite3`. The agent or proxy continues to call its own endpoint.
 Receipts carry neither prompts nor API credentials.
 

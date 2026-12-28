@@ -211,6 +211,7 @@ export function ModernShell({
 
   const speedProviders = displayPlugins.map((p) => ({
     baseProviderId: getProviderInstanceMeta(p.meta.id, pluginSettings, pluginsMeta)?.baseProviderId ?? providerFamily(p.meta.id),
+    name: p.meta.name,
     iconUrl: p.meta.iconUrl,
   }))
   const refreshing = displayPlugins.some((p) => p.loading)

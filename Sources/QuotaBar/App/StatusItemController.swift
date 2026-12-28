@@ -411,17 +411,14 @@ final class StatusItemController: NSObject {
     }
 
     func togglePopover() {
-        if panel.isVisible {
-            hidePanel()
-        } else {
-            showPanel(below: selectedMenuBarItem)
-        }
+        togglePopover(for: selectedMenuBarItem)
     }
 
-    private func togglePopover(for entry: MenuBarStatusItem) {
+    private func togglePopover(for entry: MenuBarStatusItem?) {
         if panel.isVisible {
             hidePanel()
         } else {
+            container.layout.presentWithoutSlide(PopoverOpeningScreen.current.screen)
             showPanel(below: entry)
         }
     }

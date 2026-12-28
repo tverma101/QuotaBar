@@ -5,6 +5,8 @@ enum GenerationSpeedSource: String, CaseIterable, Identifiable, Sendable {
     case codex = "Codex"
     case antigravity = "Antigravity"
     case freebuff = "Freebuff"
+    case devin = "Devin"
+    case factory = "Factory"
     case muse = "Muse Code"
     case opencode = "OpenCode"
     case pi = "Pi"
@@ -19,6 +21,8 @@ enum GenerationSpeedSource: String, CaseIterable, Identifiable, Sendable {
         case .codex: "Timed from Codex’s recorded reasoning and message spans, through the usage record when a response ends in a tool call."
         case .antigravity: "Timed from step creation to the end of generation."
         case .freebuff: "Timed from start to finish of each auto-run manager call, including reading its prompt. Chat turns record no timing."
+        case .devin: "Timed from request start to the finished reply, including waiting for the first token."
+        case .factory: "Timed from first token to the end of the response."
         case .muse: "Timed using Muse Code's recorded model-call duration, not just the streamed output."
         case .opencode: "Timed from first token to the end of the stream, counting reasoning tokens. Prompt reading and tool time are excluded."
         case .pi: "Timed from request start to the finished reply."
@@ -31,8 +35,8 @@ enum GenerationSpeedSource: String, CaseIterable, Identifiable, Sendable {
     /// reads low next to tools that time only the writing.
     var timesWaiting: Bool {
         switch self {
-        case .claude, .freebuff, .capy, .muse, .pi: true
-        case .codex, .antigravity, .opencode, .zcode: false
+        case .claude, .freebuff, .devin, .capy, .muse, .pi: true
+        case .codex, .antigravity, .factory, .opencode, .zcode: false
         }
     }
 
@@ -43,6 +47,8 @@ enum GenerationSpeedSource: String, CaseIterable, Identifiable, Sendable {
         case .codex: "codex"
         case .antigravity: "antigravity"
         case .freebuff: "freebuff"
+        case .devin: "devin"
+        case .factory: "factory"
         case .muse: "muse"
         case .opencode: "opencode"
         case .zcode: "zai"
@@ -58,6 +64,8 @@ enum GenerationSpeedSource: String, CaseIterable, Identifiable, Sendable {
         case .codex: "codex"
         case .antigravity: "antigravity"
         case .freebuff: "freebuff"
+        case .devin: "devin"
+        case .factory: "factory"
         case .muse: "muse"
         case .opencode: "opencode"
         case .pi: "pi"
@@ -136,10 +144,7 @@ struct GenerationSpeedReading: Sendable {
         /// `deepseek/deepseek-v4-flash`, `anthropic/opencode_go/deepseek-v4-flash` →
         /// `deepseek-v4-flash`), since the card header already identifies the provider.
         static func shortened(_ id: String) -> String {
-            guard let slash = id.lastIndex(of: "/"), slash > id.startIndex else { return id }
-            let model = id[id.index(after: slash)...]
-            guard !model.isEmpty else { return id }
-            return String(model)
+            ModelDisplayName.shortName(id)
         }
 
         var name: String { reportedName ?? "Unattributed" }
@@ -365,19 +370,8 @@ struct GenerationSpeedReport: Sendable, Decodable {
         }
     }
 
-    struct Section: Identifiable {
-        enum ID: Hashable {
-            case standard(GenerationSpeedSource)
-            case custom(String)
-        }
-
-        let id: ID
-        let title: String
-        let reading: GenerationSpeedReading?
-    }
-
     private enum CodingKeys: String, CodingKey {
-        case customProviders, customUnavailable, claude, codex, antigravity, freebuff, muse, opencode, pi, zcode, capy
+        case customProviders, customUnavailable, claude, codex, antigravity, freebuff, devin, factory, muse, opencode, pi, zcode, capy
     }
 
     var customProviders: [CustomProvider] = []
@@ -387,6 +381,8 @@ struct GenerationSpeedReport: Sendable, Decodable {
     var codex = GenerationSpeedReading()
     var antigravity = GenerationSpeedReading()
     var freebuff = GenerationSpeedReading()
+    var devin = GenerationSpeedReading()
+    var factory = GenerationSpeedReading()
     var muse = GenerationSpeedReading()
     var opencode = GenerationSpeedReading()
     var pi = GenerationSpeedReading()
@@ -395,76 +391,14 @@ struct GenerationSpeedReport: Sendable, Decodable {
     /// When the scan ran, so a reopened screen can tell whether the kept report is still fresh.
     var scannedAt = Date()
 
-    static func sections(for report: Self?) -> [Section] {
-        let standard = GenerationSpeedSource.allCases.map {
-            Section(id: .standard($0), title: $0.rawValue, reading: report?[$0])
-        }
-        let custom = report?.customProviders.map {
-            Section(id: .custom($0.provider.id), title: $0.provider.name, reading: $0.reading)
-        } ?? []
-        return standard + custom
-    }
-
-    /// Standard source keys to scan for the enabled providers. Pi has no provider card, so its
-    /// key only matters for a persisted/legacy enablement; it also requires local session data.
-    static func enabledSourceKeys(for enabledProviderIDs: Set<String>, includePi: Bool) -> [String] {
-        let enabledFamilies = Set(enabledProviderIDs.map(ProviderAccountID.family(of:)))
-        return GenerationSpeedSource.allCases.compactMap { source in
-            if let providerID = source.dashboardProviderID {
-                return enabledFamilies.contains(providerID) ? source.scanKey : nil
-            }
-            return includePi && enabledFamilies.contains("pi") ? source.scanKey : nil
-        }
-    }
-
-    /// Sections for enabled providers that have local timing data (in the selected period or
-    /// older) or a read problem, ordered to match the dashboard/Customize order. Standalone tools
-    /// with no provider card (such as Pi) also need their own enablement key.
-    static func visibleSections(
-        for report: Self?,
-        enabledProviderIDs: Set<String>,
-        orderedProviderIDs: [String],
-        selection: SpendPeriodSettings.Selection? = nil
-    ) -> [Section] {
-        let enabledFamilies = Set(enabledProviderIDs.map(ProviderAccountID.family(of:)))
-        var familyOrder: [String: Int] = [:]
-        for id in orderedProviderIDs {
-            let family = ProviderAccountID.family(of: id)
-            if familyOrder[family] == nil {
-                familyOrder[family] = familyOrder.count
-            }
-        }
-        let standard = GenerationSpeedSource.allCases.compactMap { source -> (Int, Section)? in
-            if let providerID = source.dashboardProviderID {
-                guard enabledFamilies.contains(providerID) else { return nil }
-            } else {
-                // A standalone tool has no provider card, so it needs its own enablement key.
-                guard enabledFamilies.contains("pi") else { return nil }
-            }
-            guard let reading = report?[source] else { return nil }
-            // Being enabled is not enough: only list a source the scan found on this Mac, with
-            // timing in the selected period, older timing, or a real read problem. Otherwise
-            // every enabled provider adds a random "No Timed Responses" row.
-            let hasSamples = selection.map { $0.hasSamples(in: reading) } ?? (reading.week.samples > 0)
-            guard hasSamples || reading.hasAnySamples || reading.issue != nil else { return nil }
-            let rank = source.dashboardProviderID.flatMap { familyOrder[$0] }
-                ?? (familyOrder.count + (GenerationSpeedSource.allCases.firstIndex(of: source) ?? 0))
-            return (rank, Section(id: .standard(source), title: source.rawValue, reading: reading))
-        }
-        .sorted { $0.0 < $1.0 }
-        .map(\.1)
-        let custom = report?.customProviders.map {
-            Section(id: .custom($0.provider.id), title: $0.provider.name, reading: $0.reading)
-        } ?? []
-        return standard + custom
-    }
-
     subscript(source: GenerationSpeedSource) -> GenerationSpeedReading {
         switch source {
         case .claude: claude
         case .codex: codex
         case .antigravity: antigravity
         case .freebuff: freebuff
+        case .devin: devin
+        case .factory: factory
         case .muse: muse
         case .opencode: opencode
         case .pi: pi
@@ -487,6 +421,8 @@ struct GenerationSpeedReport: Sendable, Decodable {
         codex.removeChartPoints()
         antigravity.removeChartPoints()
         freebuff.removeChartPoints()
+        devin.removeChartPoints()
+        factory.removeChartPoints()
         muse.removeChartPoints()
         opencode.removeChartPoints()
         pi.removeChartPoints()

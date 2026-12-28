@@ -104,19 +104,19 @@ public enum GenerationSpeedDiagnostics {
         if warmCache {
             _ = try await scanner.scan(now: now)
         }
-        return try encode(await scanner.scan(now: now))
+        let providers = ProviderCatalog.make(defaults: defaults).map(\.provider)
+        return try encode(await scanner.scan(now: now), providers: providers)
     }
 
-    static func encode(_ report: GenerationSpeedReport) throws -> Data {
+    static func encode(_ report: GenerationSpeedReport, providers: [Provider] = []) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        return try encoder.encode(Report(report))
+        return try encoder.encode(Report(report: report, providers: providers))
     }
 
     private struct Report: Encodable {
         let report: GenerationSpeedReport
-
-        init(_ report: GenerationSpeedReport) { self.report = report }
+        let providers: [Provider]
 
         func encode(to encoder: any Encoder) throws {
             var container = encoder.container(keyedBy: ReportKey.self)
@@ -128,6 +128,34 @@ public enum GenerationSpeedDiagnostics {
             }
             if report.customUnavailable {
                 try container.encode(true, forKey: ReportKey(stringValue: "customUnavailable"))
+            }
+            if !providers.isEmpty {
+                let catalog = providers.map { GenerationSpeedReport.Coverage(provider: $0, report: report) }
+                let coverage = Dictionary(catalog.map { ($0.id, ProviderCoverage($0)) }, uniquingKeysWith: { first, _ in first })
+                try container.encode(coverage, forKey: ReportKey(stringValue: "providerCoverage"))
+            }
+        }
+    }
+
+    private struct ProviderCoverage: Encodable {
+        let nativeSource: String?
+        let receiptTargetID: String
+        let receiptProviderID: String?
+        let status: String
+
+        init(_ coverage: GenerationSpeedReport.Coverage) {
+            nativeSource = coverage.source?.rawValue
+            receiptTargetID = coverage.id
+            receiptProviderID = coverage.receipts?.provider.id
+            let readings = coverage.sections.compactMap(\.reading)
+            if readings.contains(where: \.hasAnySamples) {
+                status = "measured"
+            } else if readings.contains(where: { $0.issue == .unavailable }) {
+                status = "couldNotReadTiming"
+            } else if readings.contains(where: { $0.issue == nil }) {
+                status = "noTimedResponses"
+            } else {
+                status = "timingUnavailable"
             }
         }
     }

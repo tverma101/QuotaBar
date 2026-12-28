@@ -27,15 +27,15 @@ struct GenerationSpeedDashboardView: View {
     var body: some View {
         let orderedIDs = layout.orderedProviderIDs()
         let enabledIDs = Set(orderedIDs.filter { layout.isProviderEnabled($0) })
+        let providers = orderedIDs.compactMap { layout.registry.provider(id: $0) }
         let enabledSources = Self.enabledSources(for: enabledIDs)
         let settings = self.settings
         let selection = settings[slot]
         let historyDays = settings.historyDays
         let sections = GenerationSpeedReport.visibleSections(
             for: store.report,
-            enabledProviderIDs: enabledIDs,
-            orderedProviderIDs: orderedIDs,
-            selection: selection
+            providers: providers,
+            enabledProviderIDs: enabledIDs
         )
         let analyticsByID = cachedAnalytics(for: sections, report: store.report, selection: selection)
         ScrollViewReader { proxy in
@@ -113,10 +113,14 @@ struct GenerationSpeedDashboardView: View {
                         includePoints: true
                     ).scan()
                 }
-                if let section = store.focusedSection, !Task.isCancelled { focus(section, proxy: proxy) }
+                guard let report = store.report, !Task.isCancelled else { return }
+                let loadedSections = GenerationSpeedReport.visibleSections(
+                    for: report, providers: providers, enabledProviderIDs: enabledIDs
+                )
+                focus(in: loadedSections, proxy: proxy, selection: selection)
             }
-            .onChange(of: store.focusedSection) { _, section in
-                if let section, store.report != nil { focus(section, proxy: proxy) }
+            .onChange(of: store.focusedProviderID) { _, _ in
+                focus(in: sections, proxy: proxy, selection: selection)
             }
             .onChange(of: AnalyticsCacheKey(
                 scannedAt: store.report?.scannedAt,
@@ -218,9 +222,19 @@ struct GenerationSpeedDashboardView: View {
         var historyDays: Int
     }
 
-    /// Scrolls a source's card into view and outlines it briefly.
-    private func focus(_ section: GenerationSpeedReport.Section.ID, proxy: ScrollViewProxy) {
-        store.focusedSection = nil
+    /// Prefer the provider's section with timing in the selected period when it also has a quiet section.
+    private func focus(
+        in sections: [GenerationSpeedReport.Section],
+        proxy: ScrollViewProxy,
+        selection: SpendPeriodSettings.Selection
+    ) {
+        guard let providerID = store.focusedProviderID else { return }
+        let matches = sections.filter { $0.dashboardProviderID == providerID }
+        guard let section = (matches.first {
+            guard let reading = $0.reading else { return false }
+            return selection.hasSamples(in: reading, now: store.report?.scannedAt ?? Date())
+        } ?? matches.first)?.id else { return }
+        store.focusedProviderID = nil
         withAnimation(Motion.spring) {
             proxy.scrollTo(section, anchor: .top)
             highlighted = section
@@ -336,12 +350,13 @@ struct GenerationSpeedResults: View {
                         .font(.system(size: density.supportingPointSize + 0.5, weight: .medium))
                         .lineLimit(1)
                     Spacer(minLength: 8)
-                    Text(status(entry.section.reading))
+                    Text(status(entry.section))
                         .font(.system(size: density.supportingPointSize - 0.5))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
                 .accessibilityElement(children: .combine)
+                .id(entry.id)
             }
         }
         .padding(.horizontal, WidgetRowView.horizontalInset)
@@ -350,11 +365,12 @@ struct GenerationSpeedResults: View {
         .cardSurface()
     }
 
-    private func status(_ reading: GenerationSpeedReading?) -> String {
-        switch reading?.issue {
+    private func status(_ section: GenerationSpeedReport.Section) -> String {
+        if case .provider = section.id { return "Receipts Required" }
+        return switch section.reading?.issue {
         case .unsupported: "Timing Unavailable"
         case .unavailable: "Couldn’t Read Timing"
-        case nil: reading?.hasAnySamples == true ? "None This Period" : "No Timed Responses"
+        case nil: section.reading?.hasAnySamples == true ? "None This Period" : "No Timed Responses"
         }
     }
 }

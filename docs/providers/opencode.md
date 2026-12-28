@@ -214,9 +214,8 @@ its own row instead of being listed twice, once as Other and again under it.
   can be read, and the last confirmed local history stays available if the database scan fails.
 - **Some dollars are imputed** — Claude Code sessions routed through the gateway don't record a
   per-message cost, so their dollars are imputed from token counts; the tokens are always measured.
-- **A warning triangle names a model** — a model the pricing catalogs don't know was used through the
-  gateway; its tokens were left out of the totals rather than guessed. Add an alias or pricing entry if
-  you want it counted.
+- **Spend shows ≥** when some usage could not be priced. Its measured tokens still count.
+  Hover over the amount to see the unpriced models.
 
 ## Under the hood
 

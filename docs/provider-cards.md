@@ -92,7 +92,7 @@ Each metric has an `id`, a `title`, a `request`, and either `values` or `meter`:
 - It only sends read-only `GET` requests, over HTTPS, to its one host. Redirects are refused.
 - It can't run code, read other apps' sign-ins, or use another provider's key.
 - The key never goes in the JSON file. QuotaBar saves it separately and ties it to the host.
-- Cards show live numbers only. They don't add to Total Spend, History, or Token Speed.
+- The card shows live numbers. For Token Speed, send [local timing receipts](cli.md#custom-provider-usage-on-macos) using the card's ID. Card metrics do not add to Total Spend or History.
 
 Cards are saved in `~/.quotabar/provider-cards/`, with keys in its `keys` folder. Windows doesn't support
 provider cards yet.

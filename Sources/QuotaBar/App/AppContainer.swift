@@ -474,6 +474,10 @@ final class AppContainer {
             AppearanceSetting.key, TimeFormatSetting.key, DensitySetting.key, PanelStyleSetting.key, OffsetShadowColorSetting.key,
             ReduceAnimationsSetting.key, LogLevelSetting.key, TotalSpendSetting.key,
             TotalSpendSetting.periodKey, TotalSpendSetting.metricKey, GenerationSpeedFocus.key,
+            GenerationSpeedPeriodSettings.key, GenerationSpeedPeriodSettings.slotKey, GenerationSpeedPeriodSettings.legacyPeriodKey,
+            UsageTrendUnit.key, HistoryTimelineRange.key, PopoverOpeningScreen.key,
+            UsagePresentationSettings.fullModelIDsKey, UsagePresentationSettings.historyModelLimitKey,
+            UsagePresentationSettings.speedModelLimitKey,
             AccountNamePrivacySetting.key, CodexAccountPoolSetting.key,
         ] {
             UserDefaults.standard.removeObject(forKey: key)
