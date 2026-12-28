@@ -8,6 +8,7 @@ import { ModernShell } from "@/components/app/modern-shell"
 import { useAppPluginViews } from "@/hooks/app/use-app-plugin-views"
 import { useProbe } from "@/hooks/app/use-probe"
 import { useSettingsBootstrap } from "@/hooks/app/use-settings-bootstrap"
+import { useUsagePresentationStore } from "@/stores/usage-presentation-store"
 import { useSettingsDisplayActions } from "@/hooks/app/use-settings-display-actions"
 import { useSettingsPluginActions } from "@/hooks/app/use-settings-plugin-actions"
 import { useProviderCustomizationCLI } from "@/hooks/app/use-provider-customization-cli"
@@ -241,6 +242,9 @@ function App() {
     setErrorForPlugins,
     startBatch,
   })
+  useEffect(() => {
+    void useUsagePresentationStore.getState().restore().catch((error) => console.error("Load usage presentation:", error))
+  }, [])
 
   useSettingsTheme(themeMode)
   useSettingsUIScale(uiScale)

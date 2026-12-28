@@ -2,6 +2,14 @@
 
 **Historical planning snapshot — do not read these statuses as the current parity state.** The Windows app and updater have advanced since this matrix was written; use the behavior docs and release docs for current behavior.
 
+The current Modern app includes dedicated History and Token Speed reports, Codex account
+enrollment, layout undo and metric placement, account privacy controls, and the signed Windows
+updater. The [dashboard](../dashboard.md#windows), [settings](../settings.md#windows), and
+[CLI](../cli.md#custom-provider-usage) guides describe current usage sharing, tray snooze, pacing,
+saved spend, and timing receipts. Remaining differences include history scan scheduling and
+per-provider model rollups, provider and account sources, custom quota and card registration,
+and platform integrations such as iCloud and the variable-width macOS menu bar.
+
 **Baseline:** [main at `9141aa3`](https://github.com/tverma101/QuotaBar/tree/9141aa3/windows), including the Windows app merged in PR #50. Comparison target: [macOS feature inventory](FEATURES.md) and [macOS provider inventory](PROVIDERS.md). Paths in the tables are relative to [`windows/`](../../windows). This is code inspection, not evidence of live provider, visual or end-to-end parity.
 
 **Done** = counterpart wired with no material functional gap identified for that row (still needs applicable release QA). **Partial** = counterpart exists but subfeatures or contracts differ. **Missing** = no corresponding wired feature found. **Divergent** = deliberate or material replacement with a different product behavior/UX, not a claim that the Windows implementation is broken. Count one status per row, not per control or per provider capability.

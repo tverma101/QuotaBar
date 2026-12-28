@@ -22,7 +22,7 @@ const report = async (_command: string, args: { window: { nowMs: number } }) => 
       writing: { opus: { tokensPerSecond: 200, startSeconds: 0.5, calls: 80 } },
     },
     codex: { ...empty, issue: "unavailable" },
-    antigravity: empty, freebuff: empty, muse: empty, opencode: empty, zcode: empty,
+    antigravity: empty, freebuff: empty, muse: empty, opencode: empty, pi: empty, zcode: empty,
   }
 }
 const providers = ["claude", "codex", "cursor", "freebuff"].map((baseProviderId) => ({ baseProviderId }))
@@ -32,7 +32,7 @@ beforeEach(() => {
   invoke.mockReset()
   saveView.mockClear()
   useGenerationSpeedStore.setState({
-    report: null, scannedAt: null, scannedSources: "", loading: false, failed: false, focus: "speed", period: "Today",
+    report: null, scannedAt: null, scannedSources: "", scannedDays: 0, loading: false, failed: false, focus: "speed", period: "Today",
   })
 })
 
@@ -40,7 +40,7 @@ it("shows one model at a time and switches when another is clicked", async () =>
   invoke.mockImplementation(report)
   render(<TokenSpeedView providers={providers} />)
   const card = await screen.findByRole("region", { name: "Claude" })
-  expect(invoke).toHaveBeenCalledWith("scan_generation_speed", expect.objectContaining({ sources: ["claude", "codex", "freebuff"] }))
+  expect(invoke).toHaveBeenCalledWith("scan_generation_speed", expect.objectContaining({ sources: ["claude", "codex", "freebuff", "pi"] }))
   expect(figures()).toEqual(["200tok/s est.", "1.0savg response"])
 
   fireEvent.click(within(card).getByRole("button", { name: /haiku/ }))
@@ -65,6 +65,22 @@ it("keeps the last results when a refresh fails", async () => {
   expect(await screen.findByRole("alert")).toHaveTextContent("Showing the previous results")
   expect(screen.getByRole("region", { name: "Claude" })).toBeInTheDocument()
   error.mockRestore()
+})
+
+it("shows grouped custom TPS and Pi from the same scan", async () => {
+  invoke.mockImplementation(async (command, args) => ({
+    ...await report(command, args),
+    pi: { ...empty, points: [[args.window.nowMs, 2000, 80, 0, 2000]], pointModels: ["pi-model"] },
+    customProviders: [{
+      provider: { id: "proxy", name: "Local Proxy", subscriptions: ["personal", "team"] },
+      reading: { ...empty, points: [[args.window.nowMs, 1000, 160, 0, 1000]], pointModels: ["remote/model"] },
+    }],
+  }))
+  render(<TokenSpeedView providers={[]} />)
+  const custom = await screen.findByRole("region", { name: "Local Proxy" })
+  expect(within(custom).getByText("160")).toBeInTheDocument()
+  expect(within(custom).getByText("tok/s")).toBeInTheDocument()
+  expect(within(screen.getByRole("region", { name: "Pi" })).getByText("tok/s incl. wait")).toBeInTheDocument()
 })
 
 it("reuses a fresh result when the screen reopens", async () => {

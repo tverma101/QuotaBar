@@ -66,6 +66,7 @@ export function formatTrayIssuesAppendage(args: {
   pluginStates: Record<string, PluginState>
   maxLen?: number
   maxProviders?: number
+  showDetails?: boolean
 }): string | null {
   const maxLen = args.maxLen ?? DEFAULT_MAX_LEN
   const maxProviders = args.maxProviders ?? 4
@@ -76,7 +77,7 @@ export function formatTrayIssuesAppendage(args: {
   const parts = shown.map((e) =>
     e.kind === "stale"
       ? `${e.displayName} (stale)`
-      : `${e.displayName} (${e.detail ?? "error"})`
+      : `${e.displayName} (${args.showDetails === false ? "error" : e.detail ?? "error"})`
   )
   let more = ""
   if (issues.length > maxProviders) {

@@ -10,12 +10,26 @@ export function otherFocus(focus: SpeedFocus): SpeedFocus {
   return focus === "speed" ? "responseTime" : "speed"
 }
 
-export const SPEED_PERIODS = ["Today", "7 Days", "30 Days"] as const
-export type SpeedPeriod = (typeof SPEED_PERIODS)[number]
+export const SPEED_PERIODS = ["Today", "Yesterday", "7 Days", "30 Days"] as const
+export const MAX_SPEED_PERIOD_DAYS = 90
+export type SpeedPeriod = "Today" | "Yesterday" | `${number} Days`
 
-const PERIOD_DAYS: Record<SpeedPeriod, number> = { Today: 1, "7 Days": 7, "30 Days": 30 }
+export function customSpeedPeriod(days: number): SpeedPeriod | null {
+  if (!Number.isInteger(days) || days < 1 || days > MAX_SPEED_PERIOD_DAYS) return null
+  return days === 1 ? "Today" : `${days} Days`
+}
 
-export type SpeedSource = "claude" | "codex" | "antigravity" | "freebuff" | "muse" | "opencode" | "zcode"
+export function parseSpeedPeriod(value: unknown): SpeedPeriod | null {
+  if (value === "Today" || value === "Yesterday") return value
+  if (typeof value !== "string" || !/^[1-9][0-9]? Days$/.test(value)) return null
+  return customSpeedPeriod(Number.parseInt(value, 10))
+}
+
+export function speedPeriodDays(period: SpeedPeriod): number {
+  return period === "Today" || period === "Yesterday" ? 1 : Number.parseInt(period, 10)
+}
+
+export type SpeedSource = "claude" | "codex" | "antigravity" | "freebuff" | "muse" | "opencode" | "pi" | "zcode"
 
 /** How one model's replies split into waiting and writing. */
 type WritingEstimate = { tokensPerSecond: number; startSeconds: number; calls: number }
@@ -34,17 +48,25 @@ export type SpeedReading = {
   writing?: Record<string, WritingEstimate>
 }
 
-export type SpeedReport = Record<SpeedSource, SpeedReading>
+export type CustomSpeedReading = {
+  provider: { id: string; name: string; subscriptions: string[] }
+  reading: SpeedReading
+}
+
+export type SpeedReport = Record<SpeedSource, SpeedReading> & {
+  customProviders?: CustomSpeedReading[]
+  customUnavailable?: boolean
+}
 
 export type SpeedScanWindow = { nowMs: number; todayMs: number; yesterdayMs: number; weekMs: number; historyMs: number }
 
 /** Tools whose recorded time also covers waiting for the first token, so their speeds read low. */
-const TIMES_WAITING: ReadonlySet<SpeedSource> = new Set<SpeedSource>(["claude", "freebuff", "muse"])
+const TIMES_WAITING: ReadonlySet<SpeedSource> = new Set<SpeedSource>(["claude", "freebuff", "muse", "pi"])
 
 /** What a model's speed covers, so a card that counts waiting isn't read as slow writing. */
-export function speedUnit(source: SpeedSource, model: SpeedModel): string {
+export function speedUnit(source: SpeedSource | undefined, model: SpeedModel): string {
   if (model.estimated) return "tok/s est."
-  return TIMES_WAITING.has(source) ? "tok/s incl. wait" : "tok/s"
+  return source && TIMES_WAITING.has(source) ? "tok/s incl. wait" : "tok/s"
 }
 
 /** What each tool's recorded interval covers. Only rates from the same tool compare directly. */
@@ -64,6 +86,7 @@ export const SPEED_SOURCES: Record<SpeedSource, { title: string; timing: string 
     title: "OpenCode",
     timing: "Timed from first token to the end of the stream, counting reasoning tokens. Prompt reading and tool time are excluded.",
   },
+  pi: { title: "Pi", timing: "Timed from request start to the finished reply." },
   zcode: { title: "ZCode", timing: "Timed from first token to completion, so waiting time is excluded." },
 }
 
@@ -88,13 +111,13 @@ function startOfDay(date: Date, offsetDays = 0): number {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate() + offsetDays).getTime()
 }
 
-export function speedScanWindow(now: Date): SpeedScanWindow {
+export function speedScanWindow(now: Date, days = 30): SpeedScanWindow {
   return {
     nowMs: now.getTime(),
     todayMs: startOfDay(now),
     yesterdayMs: startOfDay(now, -1),
     weekMs: startOfDay(now, -6),
-    historyMs: startOfDay(now, -(PERIOD_DAYS["30 Days"] - 1)),
+    historyMs: startOfDay(now, -(days - 1)),
   }
 }
 
@@ -146,8 +169,8 @@ function modelName(id: string): string {
 }
 
 export function analyzeSpeed(reading: SpeedReading, period: SpeedPeriod, now: Date): SpeedAnalytics {
-  const start = startOfDay(now, -(PERIOD_DAYS[period] - 1))
-  const end = now.getTime() + 1
+  const start = startOfDay(now, period === "Yesterday" ? -1 : -(speedPeriodDays(period) - 1))
+  const end = period === "Yesterday" ? startOfDay(now) : now.getTime() + 1
   const previousStart = period === "Today" ? startOfDay(now, -1) : null
   const byModel = new Map<string, { totals: Totals; writing: Totals; replies: SpeedReply[] }>()
   const previous = new Map<string, Totals>()

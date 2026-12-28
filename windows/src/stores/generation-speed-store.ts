@@ -17,12 +17,13 @@ type GenerationSpeedState = {
   /** When the kept report was read; every period ends here. */
   scannedAt: Date | null
   scannedSources: string
+  scannedDays: number
   loading: boolean
   failed: boolean
   focus: SpeedFocus
   period: SpeedPeriod
   /** Reads local timing unless the kept result is fresh and covers the same sources. */
-  load: (sources: SpeedSource[], force?: boolean) => Promise<void>
+  load: (sources: SpeedSource[], force?: boolean, days?: number) => Promise<void>
   restoreView: () => Promise<void>
   setFocus: (focus: SpeedFocus) => void
   setPeriod: (period: SpeedPeriod) => void
@@ -40,23 +41,24 @@ export const useGenerationSpeedStore = create<GenerationSpeedState>((set, get) =
     report: null,
     scannedAt: null,
     scannedSources: "",
+    scannedDays: 0,
     loading: false,
     failed: false,
     focus: "speed",
     period: "7 Days",
-    load: async (sources, force = false) => {
+    load: async (sources, force = false, days = 30) => {
       const now = new Date()
       const key = [...sources].sort().join()
-      const { scannedAt, scannedSources, failed } = get()
+      const { scannedAt, scannedSources, scannedDays, failed } = get()
       const fresh =
-        !failed && scannedAt != null && scannedSources === key &&
+        !failed && scannedAt != null && scannedSources === key && scannedDays >= days &&
         now.getTime() - scannedAt.getTime() < FRESH_MS && scannedAt.toDateString() === now.toDateString()
       if (fresh && !force) return
       const scan = ++latestScan
       set({ loading: true })
       try {
-        const report = await invoke<SpeedReport>("scan_generation_speed", { window: speedScanWindow(now), sources })
-        if (scan === latestScan) set({ report, scannedAt: now, scannedSources: key, loading: false, failed: false })
+        const report = await invoke<SpeedReport>("scan_generation_speed", { window: speedScanWindow(now, days), sources })
+        if (scan === latestScan) set({ report, scannedAt: now, scannedSources: key, scannedDays: days, loading: false, failed: false })
       } catch (error) {
         console.error("Read local timing:", error)
         if (scan === latestScan) set({ loading: false, failed: true })
@@ -64,7 +66,9 @@ export const useGenerationSpeedStore = create<GenerationSpeedState>((set, get) =
     },
     restoreView: async () => {
       try {
-        set(await loadTokenSpeedView())
+        const original = get()
+        const view = await loadTokenSpeedView()
+        if (get().focus === original.focus && get().period === original.period) set(view)
       } catch (error) {
         console.error("loadTokenSpeedView:", error)
       }

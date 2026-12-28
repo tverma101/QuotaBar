@@ -20,6 +20,10 @@ import {
 } from "@/lib/history-token-timeline"
 import { TOTAL_SPEND_METRIC_TITLE, adaptiveTotalSpendColor } from "@/lib/total-spend"
 import { cn } from "@/lib/utils"
+import { CopyUsageCard } from "@/components/modern/copy-usage-card"
+import { historyShareChart, spendShareCard } from "@/lib/usage-share-card"
+import { providerFamily } from "@/lib/provider-family"
+import { useAppPreferencesStore } from "@/stores/app-preferences-store"
 
 // Keep even a long, dense chart's narrowest columns individually visible. The outer
 // viewport scrolls rather than squeezing columns down to a handful of subpixels.
@@ -110,7 +114,9 @@ function parseDayKey(key: string): Date {
   return new Date(y, m - 1, d)
 }
 
-export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day: number }) {
+export function HistoryTokenTimeline({
+  rows, day, providerName,
+}: { rows: UsageDailyRow[]; day: number; providerName?: (id: string) => string }) {
   const { focus: metric, swapFocus } = useSpendFocus()
   const [range, setRange] = useState<TokenTimelineRange>("All Time")
   // Selection is keyed by bucket start date so a data refresh cannot silently
@@ -283,6 +289,16 @@ export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day
             {info}
           </TooltipContent>
         </Tooltip>
+        {!empty ? (
+          <CopyUsageCard label="Copy Usage History Screenshot" card={() => spendShareCard({
+            title: "Usage History",
+            period: activeBucket ? bucketLabel(activeBucket) : rangeCaption,
+            totals, rows: legend, focus: metric,
+            chart: historyShareChart(activeBucket ? [activeBucket] : timeline.buckets, metric, colors),
+            nameFor: (row) => useAppPreferencesStore.getState().showAccountIdentity
+              ? row.name : providerName?.(row.id) ?? providerFamily(row.id),
+          })} />
+        ) : null}
       </header>
       <GroupCard className="px-[14px] py-[12px]">
         {empty ? (

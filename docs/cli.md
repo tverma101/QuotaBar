@@ -198,10 +198,11 @@ Codex cards right away. With two or more accounts they share one dashboard card 
 Accounts on Dashboard** is off. `remove` only stops tracking the folder; it never deletes Codex files.
 Output is JSON, and errors exit nonzero.
 
-## Custom Provider Usage on macOS
+## Custom Provider Usage
 
 Register a provider bundle once per subscription. Use the same provider ID for subscriptions you
 want grouped in Token Speed. The IDs are stable identifiers for scripts. The display name is optional.
+Use `quotabar` on macOS or `quotabar-cli.exe` on Windows with the same arguments.
 
 ```sh
 quotabar provider add my-provider personal --name "My Provider"
@@ -229,9 +230,9 @@ commits complete batches as they arrive, and prints recorded and duplicate count
 closes. On error it exits nonzero. Previous batches remain committed, so retrying a stream with
 the same response IDs is safe.
 
-Click **Tokens** in QuotaBar and refresh Token Speed if it is already open. The bundle shows one
-combined provider row with a model breakdown. `quotabar --diagnose-tps` also returns separate
-rates for each subscription. The receiver stores timing, model, and output counts in
+Open **Token Speed** in QuotaBar and refresh it if it is already open. The bundle shows one
+combined provider row with a model breakdown. On macOS, `quotabar --diagnose-tps` also returns
+separate rates for each subscription. The receiver stores timing, model, and output counts in
 `~/.quotabar/provider-usage.sqlite3`. The agent or proxy continues to call its own endpoint.
 Receipts carry neither prompts nor API credentials.
 

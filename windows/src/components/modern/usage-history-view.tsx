@@ -8,6 +8,8 @@ import { formatCompactMoney, formatMoney } from "@/lib/locale-format"
 import type { UsageDailyRow } from "@/lib/usage-daily"
 import { loadPersistUsageHistory } from "@/lib/settings"
 import type { TotalSpendMetric } from "@/lib/total-spend"
+import { useAppPreferencesStore } from "@/stores/app-preferences-store"
+import { useUsagePresentationStore } from "@/stores/usage-presentation-store"
 import {
   formatCompactTokens,
   summarizeUsageHistory,
@@ -107,11 +109,17 @@ function ProviderCard({ provider, focus }: { provider: UsageHistoryProvider; foc
 export function UsageHistoryView({
   nowMs,
   onOpenSettings,
+  providerName,
+  enabledProviders,
 }: {
   nowMs: number
   onOpenSettings: () => void
+  providerName?: (id: string) => string
+  enabledProviders?: { meta: { id: string } }[]
 }) {
   const { focus } = useSpendFocus()
+  const showTurnedOffUsage = useUsagePresentationStore((s) => s.showTurnedOffUsage)
+  const showAccountIdentity = useAppPreferencesStore((s) => s.showAccountIdentity)
   const [rows, setRows] = useState<UsageDailyRow[] | null>(null)
   const [status, setStatus] = useState<"loading" | "disabled" | "ready" | "error">("loading")
 
@@ -140,7 +148,13 @@ export function UsageHistoryView({
   }, [])
 
   const day = new Date(nowMs).setHours(0, 0, 0, 0)
-  const summary = useMemo(() => rows && summarizeUsageHistory(rows, new Date(day)), [rows, day])
+  const visibleRows = useMemo(() => {
+    if (!rows) return null
+    const enabled = new Set(enabledProviders?.map(({ meta }) => meta.id))
+    return rows.filter((row) => showTurnedOffUsage || !enabledProviders || enabled.has(row.instanceId))
+      .map((row) => !showAccountIdentity && providerName ? { ...row, displayName: providerName(row.instanceId) } : row)
+  }, [rows, enabledProviders, showTurnedOffUsage, showAccountIdentity, providerName])
+  const summary = useMemo(() => visibleRows && summarizeUsageHistory(visibleRows, new Date(day)), [visibleRows, day])
   if (status === "loading" || status === "error") {
     return (
       <GroupCard className="px-6 py-8 text-center text-sm">
@@ -160,7 +174,7 @@ export function UsageHistoryView({
         <p className="mt-1 text-[12px] leading-[1.35] text-muted-foreground">
           {persistEnabled
             ? "Spend and token totals appear here once providers report daily usage."
-            : "Turn on usage history in Settings under Advanced to keep daily totals on this PC."}
+            : "Turn on Save History in Privacy & History to keep daily totals on this PC."}
         </p>
         {!persistEnabled ? (
           <button
@@ -177,7 +191,7 @@ export function UsageHistoryView({
 
   return (
     <div className="flex flex-col gap-[14px]">
-      {rows && <HistoryTokenTimeline rows={rows} day={day} />}
+      {visibleRows && <HistoryTokenTimeline rows={visibleRows} day={day} providerName={providerName} />}
 
       <GroupCard className="flex gap-3 px-[14px] py-[12px]">
         <PeriodColumn title="Today" total={summary.today} focus={focus} />
@@ -190,7 +204,7 @@ export function UsageHistoryView({
       ))}
 
       <p className="px-2 text-[11px] text-muted-foreground">
-        {rows?.some((row) => row.source === "cursor_billing")
+        {visibleRows?.some((row) => row.source === "cursor_billing")
           ? "Includes recorded provider billing where available; other totals are estimates from local logs."
           : "Estimated from local logs, not provider billing."}
       </p>

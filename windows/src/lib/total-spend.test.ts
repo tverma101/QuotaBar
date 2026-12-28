@@ -43,6 +43,26 @@ describe("total-spend parsing", () => {
 })
 
 describe("aggregateTotalSpend", () => {
+  it("combines live spend and turned-off history using the actual local dates", () => {
+    const row = (instanceId: string, dayKey: string, costUsd: number | null) => ({
+      instanceId, dayKey, displayName: instanceId, costUsd, totalTokens: 500,
+      inputTokens: null, outputTokens: null, source: "local_logs", ingestedAtMs: 0,
+    })
+    const args = {
+      providers: [claude],
+      outputs: { claude: output([{ type: "text", label: "Today", value: "$2.00" }]) },
+      dailyRows: [
+        row("claude", "2026-12-28", 1), row("codex", "2026-12-28", null),
+        row("codex", "2026-12-27", 4), row("codex", "2026-12-20", 77),
+      ],
+      now: new Date(2026, 11, 28),
+    }
+    const today = aggregateTotalSpend({ ...args, period: "Today" })
+    expect(today.slices.map(({ provider, amountUSD }) => [provider.id, amountUSD])).toEqual([["claude", 2], ["codex", 0]])
+    const codexWeek = totalSpendRows(aggregateTotalSpend({ ...args, period: "7 Days" }), "cost").find((entry) => entry.id === "codex")
+    expect(codexWeek).toMatchObject({ tokens: { value: 1000 }, cost: { value: 4, lowerBound: true } })
+  })
+
   it("sums dollars and tokens across providers from modelBreakdown", () => {
     const outputs = {
       claude: output([

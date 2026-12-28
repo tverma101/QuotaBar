@@ -26,6 +26,7 @@ const COLLAPSED_MODEL_COUNT = 3
 /** One tool's speed, one model at a time: tap a model's row to show its figures and line. */
 export function SpeedCard({
   source,
+  customTitle,
   iconUrl,
   issue,
   analytics,
@@ -33,7 +34,8 @@ export function SpeedCard({
   compact,
   onSwap,
 }: {
-  source: SpeedSource
+  source?: SpeedSource
+  customTitle?: string
   iconUrl?: string
   issue: SpeedReading["issue"]
   analytics: SpeedAnalytics
@@ -48,7 +50,10 @@ export function SpeedCard({
   const shown = shownModel(models, pickedId)
   if (!shown) return null
 
-  const { title, timing } = SPEED_SOURCES[source]
+  const { title, timing } = source ? SPEED_SOURCES[source] : {
+    title: customTitle,
+    timing: "Timed from the first output token to completion in locally submitted receipts.",
+  }
   const typical = shown[focus]
   const highest = Math.max(...models.map((model) => model[focus] ?? 0))
   const figure = (metric: SpeedFocus): FocusFigure => ({

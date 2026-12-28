@@ -125,8 +125,8 @@ Modern dashboard, then choose a page. **Esc** or the back button returns to the 
 |---|---|
 | **General** | Start on login, start hidden, keyboard shortcut, updates |
 | **Appearance** | Theme (including Glass), panel style, shadow color, layout, density, interface scale, time format, language, animations |
-| **System Tray** | Icon style, which reading the tray follows, Codex tray visibility |
-| **Usage & Spend** | Used or left, refresh interval, reset times, currency, spend card |
+| **System Tray** | Icon style, which reading the tray follows, Codex tray visibility, low-usage snooze |
+| **Usage & Spend** | Used or left, reset times, pacing, refresh interval, currency, spend card, saved usage visibility |
 | **Notifications** | Usage alerts, threshold, sound, pace and spike alerts |
 | **Accounts** | Add, rename, reorder, turn off, or remove accounts; Codex automatic resets |
 | **Privacy & History** | Account names, screen sharing, saved usage history, export and clear |
@@ -143,6 +143,11 @@ The Classic layout keeps its own Settings screen, with **General**, **Tray**, **
 In Modern, open **Options → Customize** and choose a provider. Select the star next to a quota
 meter to pin it to the tray. You can pin up to two meters per provider. With no pins, QuotaBar
 chooses tray readings automatically. **Show in System Tray** hides an individual provider’s tray readings while keeping its dashboard card and pins. **Settings → System Tray → Hide All Codex Accounts** applies to every Codex account, including accounts you add later.
+
+Turn on **Snooze Low Usage** to hide a subscription’s tray reading when a selected meter has
+little or no usage left. The reading returns when its quota resets or recovers. In a provider’s
+**Customize** detail, **Snooze Options** lets you opt that subscription out or snooze it manually
+until its next reset. Snoozing leaves the dashboard card and background refreshes active.
 
 Windows has no iCloud Sync equivalent. Its screen-share control uses the Windows capture-exclusion API:
 the QuotaBar window is blank in supported shares/recordings/screenshots, while the OS-owned tray icon

@@ -1,11 +1,12 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { SPEED_PERIODS, type SpeedFocus, type SpeedPeriod } from "@/lib/generation-speed";
+import { parseSpeedPeriod, type SpeedFocus, type SpeedPeriod } from "@/lib/generation-speed";
 import { LazyStore } from "@tauri-apps/plugin-store";
 import type { PluginMeta, ProbeTarget } from "@/lib/plugin-types";
 import { normalizeModernLayout, EMPTY_MODERN_LAYOUT, type ModernLayoutState } from "@/lib/modern-layout";
 import { DEFAULT_MODERN_APPEARANCE, normalizeModernAppearance, type ModernAppearance } from "@/lib/modern-appearance";
 import { migrateAntigravityLineLabel } from "@/lib/antigravity-label-migration";
 import { migrateCursorLineLabel } from "@/lib/cursor-label-migration";
+import { DEFAULT_TRAY_SNOOZE, normalizeTraySnooze, type TraySnoozePreferences } from "@/lib/tray-snooze-preferences";
 import {
   DEFAULT_APP_LOCALE,
   DEFAULT_DISPLAY_CURRENCY,
@@ -114,6 +115,9 @@ const REDUCE_ANIMATIONS_KEY = "reduceAnimations";
 const SHOW_TRAY_ICON_KEY = "showTrayIcon";
 const SHOW_TRAY_INSIGHT_KEY = "showTrayInsight";
 const SHOW_TOTAL_SPEND_KEY = "showTotalSpend";
+const ALWAYS_SHOW_PACING_KEY = "alwaysShowPacing";
+const SHOW_TURNED_OFF_USAGE_KEY = "showTurnedOffUsage";
+const TRAY_SNOOZE_KEY = "traySnooze";
 const TOTAL_SPEND_METRIC_KEY = "totalSpendMetric";
 const TOKEN_SPEED_VIEW_KEY = "tokenSpeedView";
 const SHOW_ACCOUNT_IDENTITY_KEY = "showAccountIdentity";
@@ -1100,6 +1104,30 @@ export async function saveShowTotalSpend(value: boolean): Promise<void> {
   await saveSettingWithRollback(SHOW_TOTAL_SPEND_KEY, value);
 }
 
+export async function loadAlwaysShowPacing(): Promise<boolean> {
+  return (await store.get<unknown>(ALWAYS_SHOW_PACING_KEY)) === true;
+}
+
+export async function saveAlwaysShowPacing(value: boolean): Promise<void> {
+  await saveSettingWithRollback(ALWAYS_SHOW_PACING_KEY, value);
+}
+
+export async function loadShowTurnedOffUsage(): Promise<boolean> {
+  return (await store.get<unknown>(SHOW_TURNED_OFF_USAGE_KEY)) !== false;
+}
+
+export async function saveShowTurnedOffUsage(value: boolean): Promise<void> {
+  await saveSettingWithRollback(SHOW_TURNED_OFF_USAGE_KEY, value);
+}
+
+export async function loadTraySnooze(): Promise<TraySnoozePreferences> {
+  return normalizeTraySnooze(await store.get<Partial<TraySnoozePreferences>>(TRAY_SNOOZE_KEY));
+}
+
+export async function saveTraySnooze(value: TraySnoozePreferences): Promise<void> {
+  await saveSettingWithRollback(TRAY_SNOOZE_KEY, value);
+}
+
 export async function loadTotalSpendMetric(): Promise<string> {
   const stored = await store.get<unknown>(TOTAL_SPEND_METRIC_KEY);
   if (stored === "apiSpend" || stored === "tokens") {
@@ -1116,7 +1144,7 @@ export async function loadTokenSpeedView(): Promise<TokenSpeedView> {
   const stored = await store.get<Partial<TokenSpeedView>>(TOKEN_SPEED_VIEW_KEY);
   return {
     focus: stored?.focus === "responseTime" ? "responseTime" : DEFAULT_TOKEN_SPEED_VIEW.focus,
-    period: SPEED_PERIODS.find((period) => period === stored?.period) ?? DEFAULT_TOKEN_SPEED_VIEW.period,
+    period: parseSpeedPeriod(stored?.period) ?? DEFAULT_TOKEN_SPEED_VIEW.period,
   };
 }
 
@@ -1260,6 +1288,9 @@ export async function resetAllUserPreferences(): Promise<void> {
     [SHOW_TRAY_ICON_KEY, DEFAULT_SHOW_TRAY_ICON],
     [SHOW_TRAY_INSIGHT_KEY, DEFAULT_SHOW_TRAY_INSIGHT],
     [SHOW_TOTAL_SPEND_KEY, DEFAULT_SHOW_TOTAL_SPEND],
+    [ALWAYS_SHOW_PACING_KEY, false],
+    [SHOW_TURNED_OFF_USAGE_KEY, true],
+    [TRAY_SNOOZE_KEY, DEFAULT_TRAY_SNOOZE],
     [TOTAL_SPEND_METRIC_KEY, DEFAULT_TOTAL_SPEND_METRIC],
     [TOKEN_SPEED_VIEW_KEY, DEFAULT_TOKEN_SPEED_VIEW],
     [SHOW_ACCOUNT_IDENTITY_KEY, DEFAULT_SHOW_ACCOUNT_IDENTITY],

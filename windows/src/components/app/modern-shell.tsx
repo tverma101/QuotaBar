@@ -9,6 +9,9 @@ import { ResetCustomizationButton } from "@/components/modern/reset-customizatio
 import { ModernFooter } from "@/components/modern/modern-footer"
 import { TokenSpeedView } from "@/components/modern/token-speed-view"
 import { TotalSpendCard } from "@/components/modern/total-spend-card"
+import { ProviderTraySnooze } from "@/components/settings/modern/tray-snooze-settings"
+import { traySnoozeMeters } from "@/lib/tray-snooze"
+import { familyName } from "@/lib/provider-family"
 import { UsageHistoryView } from "@/components/modern/usage-history-view"
 import { WelcomeHint } from "@/components/modern/welcome-hint"
 import { WidgetGroupedList } from "@/components/modern/widget-grouped-list"
@@ -88,13 +91,14 @@ export function ModernShell({
   const contentRef = useRef<HTMLDivElement>(null)
   const customize = useModernCustomize(applyPluginCustomization)
 
-  const { themeMode, modernDensity, modernAppearance, showTotalSpend, showAccountIdentity } = useAppPreferencesStore(
+  const { themeMode, modernDensity, modernAppearance, showTotalSpend, showAccountIdentity, preferMenubarWeeklyLimit } = useAppPreferencesStore(
     useShallow((s) => ({
       themeMode: s.themeMode,
       modernDensity: s.modernDensity,
       modernAppearance: s.modernAppearance,
       showTotalSpend: s.showTotalSpend,
       showAccountIdentity: s.showAccountIdentity,
+      preferMenubarWeeklyLimit: s.preferMenubarWeeklyLimit,
     })),
   )
   const { showAbout, setShowAbout, setActiveView } = useAppUiStore(
@@ -107,6 +111,7 @@ export function ModernShell({
       setTrayFocusProvider: s.setTrayFocusProvider,
       hiddenTrayProviderIds: s.hiddenTrayProviderIds,
       suppressCodexTray: s.suppressCodexTray,
+      pinnedMetricIds: screen.id === "provider" ? s.pinnedMetricIds : undefined,
     })),
   )
 
@@ -132,8 +137,14 @@ export function ModernShell({
   })
   const dashboard = useModernDashboard(displayPlugins, dashboardActive ? nowMs : null)
   const { pluginSettings, pluginsMeta, descriptors, placedMetricIds } = dashboard
+  const providerName = useCallback((id: string) => {
+    const family = getProviderInstanceMeta(id, pluginSettings, pluginsMeta)?.baseProviderId ?? providerFamily(id)
+    return pluginsMeta.find((plugin) => plugin.id === family)?.name ?? familyName(family) ?? family
+  }, [pluginSettings, pluginsMeta])
 
-  const push = useCallback((next: ModernScreen) => setStack((s) => [...s, next]), [])
+  const push = useCallback((next: ModernScreen) => {
+    setStack((s) => screenKeyOf(s[s.length - 1] ?? DASHBOARD) === screenKeyOf(next) ? s : [...s, next])
+  }, [])
   const back = useCallback(() => {
     const next = stack.slice(0, -1)
     if (!next.some((x) => x.id === "settings")) setActiveView("home")
@@ -157,6 +168,9 @@ export function ModernShell({
     showAbout,
     onBack: back,
     onHome: home,
+    onOpenHistory: () => push({ id: "history" }),
+    onOpenSpeed: () => push({ id: "speed" }),
+    onRefresh: onRefreshAll,
     onOpenSettings: openSettings,
     onShowAbout: setShowAbout,
     onUndo: customize.undo,
@@ -234,7 +248,8 @@ export function ModernShell({
             />
           ) : null}
           {showTotalSpend ? (
-            <TotalSpendCard providers={dashboard.spendProviders} outputs={dashboard.spendOutputs} compact={compact} />
+            <TotalSpendCard providers={dashboard.spendProviders} outputs={dashboard.spendOutputs} compact={compact}
+              providerName={providerName} nowMs={nowMs} />
           ) : null}
           <WidgetGroupedList
             groups={dashboard.groups}
@@ -242,6 +257,7 @@ export function ModernShell({
             displayMode={dashboard.displayMode}
             nowMs={nowMs}
             onRefreshPlugin={appContentProps.onRetryPlugin}
+            onToggleResetTime={appContentProps.onResetTimerDisplayModeToggle}
             onFocusProvider={layoutActions.setTrayFocusProvider}
             onOpenCustomize={() => push({ id: "customize" })}
           />
@@ -297,6 +313,16 @@ export function ModernShell({
               <p className="px-2 pt-2 text-[11px] text-muted-foreground">All Codex accounts are hidden in Settings → System Tray. This account’s preference is saved.</p>
             ) : null}
           </div>
+          {pluginSettings && !pluginSettings.disabled.includes(pluginId) ? (
+            <ProviderTraySnooze key={pluginId} id={pluginId} meters={traySnoozeMeters({
+              meta: getProviderInstanceMeta(pluginId, pluginSettings, pluginsMeta),
+              data: displayPlugins.find((plugin) => plugin.meta.id === pluginId)?.data ?? null,
+              settings: pluginSettings,
+              pinnedIds: layoutActions.pinnedMetricIds ?? [],
+              layout: "modern",
+              preferWeeklyLimit: preferMenubarWeeklyLimit,
+            })} />
+          ) : null}
           <CustomizeProviderDetail
             metrics={metrics}
             compact={compact}
@@ -330,7 +356,8 @@ export function ModernShell({
     case "history":
       title = "Usage History"
       content = (
-        <UsageHistoryView nowMs={nowMs} onOpenSettings={openSettings} />
+        <UsageHistoryView nowMs={nowMs} onOpenSettings={openSettings} providerName={providerName}
+          enabledProviders={displayPlugins} />
       )
       break
     case "speed":

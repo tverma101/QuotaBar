@@ -3,7 +3,7 @@ use crate::log_usage_types::expand_tilde;
 use crate::provider_accounts::{self, ProviderAccountsStore};
 use quotabar_engine::context::CancelToken;
 use quotabar_engine::generation_speed::{ScanRequest, scan_report};
-pub use quotabar_engine::generation_speed::{GenerationSpeedReport, ScanWindow};
+pub use quotabar_engine::generation_speed::{custom_usage, GenerationSpeedReport, ScanWindow};
 use std::io;
 use std::path::Path;
 

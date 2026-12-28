@@ -1,9 +1,11 @@
 import { foldFamilies, providerFamily } from "@/lib/provider-family"
 import { rankSpendRows, type SpendAmount, type SpendRow } from "@/lib/spend-rows"
 import type { MetricLine, ModelSpendBreakdown, PluginOutput } from "@/lib/plugin-types"
+import type { UsageDailyRow } from "@/lib/usage-daily"
 
 export const TOTAL_SPEND_PERIODS = ["Today", "Yesterday", "Last 30 Days"] as const
-export type TotalSpendPeriod = (typeof TOTAL_SPEND_PERIODS)[number]
+export type TotalSpendPeriod = (typeof TOTAL_SPEND_PERIODS)[number] | "7 Days"
+export const RETAINED_SPEND_PERIODS: readonly TotalSpendPeriod[] = ["Today", "Yesterday", "7 Days", "Last 30 Days"]
 
 /** The two amounts a spend card shows together; the one in focus ranks the providers. */
 export type TotalSpendMetric = "cost" | "tokens"
@@ -14,6 +16,7 @@ export type TotalSpendMetricStored = "apiSpend" | "tokens"
 export const TOTAL_SPEND_PERIOD_SHORT: Record<TotalSpendPeriod, string> = {
   Today: "Today",
   Yesterday: "Yesterday",
+  "7 Days": "7 Days",
   "Last 30 Days": "30 Days",
 }
 
@@ -46,6 +49,9 @@ export type TotalSpendSlice = {
   amountUSD: number
   tokenCount: number
   estimated: boolean
+  costKnown?: boolean
+  costIncomplete?: boolean
+  tokensLowerBound?: boolean
 }
 
 export type TotalSpend = {
@@ -123,6 +129,39 @@ function findSpendLine(
   return null
 }
 
+function localDayKey(now: Date, daysBack: number): string {
+  const date = new Date(now.getFullYear(), now.getMonth(), now.getDate() - daysBack)
+  return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, "0"), String(date.getDate()).padStart(2, "0")].join("-")
+}
+
+function retainedSpendSlices(
+  period: TotalSpendPeriod, rows: UsageDailyRow[], now: Date,
+): Map<string, TotalSpendSlice> {
+  const first = localDayKey(now, period === "Yesterday" ? 1 : period === "7 Days" ? 6 : period === "Last 30 Days" ? 29 : 0)
+  const last = localDayKey(now, period === "Yesterday" ? 1 : 0)
+  const slices = new Map<string, TotalSpendSlice>()
+  for (const row of rows) {
+    if (row.dayKey < first || row.dayKey > last) continue
+    const costKnown = row.costUsd != null && Number.isFinite(row.costUsd)
+    const tokens = row.totalTokens != null && Number.isFinite(row.totalTokens) ? Math.max(0, row.totalTokens) : 0
+    if (!costKnown && tokens === 0) continue
+    const slice = slices.get(row.instanceId) ?? {
+      provider: { id: row.instanceId, displayName: row.displayName },
+      amountUSD: 0, tokenCount: 0, estimated: false, costKnown: false,
+    }
+    if (costKnown) {
+      slice.amountUSD += Math.max(0, row.costUsd ?? 0)
+      slice.costKnown = true
+      slice.estimated ||= row.source !== "cursor_billing"
+    }
+    slice.tokenCount += tokens
+    slice.tokensLowerBound ||= row.tokenCountSaturated === true
+    slice.costIncomplete ||= (!costKnown && tokens > 0) || row.tokenCountSaturated === true
+    slices.set(row.instanceId, slice)
+  }
+  return slices
+}
+
 /**
  * Providers that emit at least one Today / Yesterday / Last 30 Days spend tile with dollars or tokens.
  * Capability-based: a provider stays spend-capable even when those rows are hidden in Customize.
@@ -180,16 +219,22 @@ export function aggregateTotalSpend(args: {
   period: TotalSpendPeriod
   providers: TotalSpendProvider[]
   outputs: Map<string, PluginOutput | null | undefined> | Record<string, PluginOutput | null | undefined>
+  dailyRows?: UsageDailyRow[]
+  now?: Date
 }): TotalSpend {
   const get = (id: string) =>
     args.outputs instanceof Map ? args.outputs.get(id) : args.outputs[id]
   const slices: TotalSpendSlice[] = []
+  const retained = retainedSpendSlices(args.period, args.dailyRows ?? [], args.now ?? new Date())
   for (const provider of args.providers) {
     const line = findSpendLine(get(provider.id)?.lines, args.period)
-    if (!line) continue
-    const slice = extractSliceFromLine(provider, line)
+    const saved = retained.get(provider.id)
+    retained.delete(provider.id)
+    const slice = (line ? extractSliceFromLine(provider, line) : null) ??
+      (saved ? { ...saved, provider } : null)
     if (slice) slices.push(slice)
   }
+  slices.push(...retained.values())
   return { period: args.period, slices }
 }
 
@@ -199,8 +244,9 @@ export function totalSpendRows(total: TotalSpend, focus: TotalSpendMetric): Spen
     id: slice.provider.id,
     name: slice.provider.displayName,
     color: adaptiveTotalSpendColor(providerFamily(slice.provider.id), slice.provider.brandColor),
-    tokens: slice.tokenCount > 0 ? { value: slice.tokenCount } : null,
-    cost: slice.amountUSD > 0 ? { value: slice.amountUSD } : null,
+    tokens: slice.tokenCount > 0 ? { value: slice.tokenCount, ...(slice.tokensLowerBound ? { lowerBound: true } : {}) } : null,
+    cost: slice.amountUSD > 0 || slice.costKnown
+      ? { value: slice.amountUSD, ...(slice.costIncomplete ? { lowerBound: true } : {}) } : null,
   }))
   const folded = foldFamilies(rows, (row) => row.id, (family, name, accounts) => ({
     id: family,

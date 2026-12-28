@@ -4,6 +4,7 @@
 mod batch_probe;
 mod cli_width;
 mod config;
+mod custom_provider;
 mod customize;
 mod cursor_token_usage;
 mod daemon;
@@ -86,6 +87,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Register custom providers and record measured responses for Token Speed.
+    Provider {
+        #[command(subcommand)]
+        command: custom_provider::ProviderCommand,
+    },
     /// Inspect or set additional local history folders.
     Scan { #[command(subcommand)] command: ScanCommand },
     /// Customize providers and metrics in the desktop app, using IDs from list and show.
@@ -245,6 +251,9 @@ fn sort_list_rows_by_id(rows: &mut Vec<ListUsageRow>) {
         if let Some(Commands::Customize { args }) = &cli.command {
             return customize::run(args);
         }
+        if let Some(Commands::Provider { command }) = cli.command.as_ref() {
+            return custom_provider::run(command);
+        }
         if let Some(Commands::Read { provider, force, diagnose }) = &cli.command {
             apply_cli_log_policy(cli.verbose);
             let code = match read::run(provider.as_deref(), *force, *diagnose) {
@@ -327,7 +336,7 @@ fn sort_list_rows_by_id(rows: &mut Vec<ListUsageRow>) {
                     &resource_resolution,
                 )?;
             }
-            Some(Commands::Read { .. } | Commands::UsageStats { .. } | Commands::Customize { .. } | Commands::Scan { .. }) => {
+            Some(Commands::Read { .. } | Commands::UsageStats { .. } | Commands::Customize { .. } | Commands::Scan { .. } | Commands::Provider { .. }) => {
                 unreachable!("handled before plugin load")
             }
             Some(Commands::Dashboard { ref plugin_ids }) => {

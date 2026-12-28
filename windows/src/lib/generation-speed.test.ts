@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import {
-  analyzeSpeed, formatReading, shownModel, speedScanWindow, speedSourceFor, speedUnit, type SpeedReading,
+  analyzeSpeed, customSpeedPeriod, formatReading, parseSpeedPeriod, shownModel, speedScanWindow, speedSourceFor, speedUnit, type SpeedReading,
 } from "@/lib/generation-speed"
 
 const NOW = new Date(2026, 6, 15, 15, 0)
@@ -34,6 +34,16 @@ describe("analyzeSpeed", () => {
     expect(analyzeSpeed(source, "7 Days", NOW).samples).toBe(2)
     expect(analyzeSpeed(source, "30 Days", NOW).samples).toBe(4)
     expect(speedScanWindow(NOW).historyMs).toBe(at(29, 0))
+  })
+
+  it("excludes today's replies from Yesterday and extends custom ranges to the scan boundary", () => {
+    const source = reading(whole([[at(0, 0), 1000, 10, 0], [at(1, 0), 1000, 20, 0], [at(44, 0), 1000, 30, 0], [at(45), 1000, 100, 0]]), ["m"])
+    expect(analyzeSpeed(source, "Yesterday", NOW).models[0]?.speed).toBe(20)
+    expect(analyzeSpeed(source, "45 Days", NOW).samples).toBe(3)
+    expect(speedScanWindow(NOW, 45).historyMs).toBe(at(44, 0))
+    expect(parseSpeedPeriod("90 Days")).toBe("90 Days")
+    expect(parseSpeedPeriod("91 Days")).toBeNull()
+    expect(customSpeedPeriod(1.5)).toBeNull()
   })
 
   it("compares only today, and only with enough replies yesterday", () => {

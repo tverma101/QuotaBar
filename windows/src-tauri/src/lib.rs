@@ -1002,6 +1002,7 @@ fn run_and_emit_probe(
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 if coord.is_current(&plugin_id, generation) {
                     quotabar_core::usage_daily::ingest_json(data_dir, &plugin_id, payload)?;
+                    let _ = handle.emit("usage-daily:updated", ());
                 }
                 Ok(())
             },
@@ -1260,7 +1261,7 @@ fn clear_usage_history(state: tauri::State<'_, Mutex<AppState>>) -> Result<(), S
 }
 
 #[tauri::command]
-fn list_usage_daily(
+async fn list_usage_daily(
     state: tauri::State<'_, Mutex<AppState>>,
     days: u32,
 ) -> Result<Vec<quotabar_core::usage_daily::UsageDailyRow>, String> {
@@ -1268,7 +1269,12 @@ fn list_usage_daily(
         let locked = state.lock().map_err(|e| e.to_string())?;
         locked.app_data_dir.clone()
     };
-    quotabar_core::usage_daily::list_recent_days(&dir, days).map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        quotabar_core::usage_daily::list_recent_days(&dir, days)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

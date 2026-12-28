@@ -2,14 +2,14 @@ import { useEffect, useMemo } from "react"
 import { Gauge, Loader2, RotateCw } from "lucide-react"
 import { useShallow } from "zustand/react/shallow"
 import { GroupCard, ProviderGlyph } from "@/components/modern/mac-ui"
-import { PeriodSegments } from "@/components/modern/period-segments"
+import { SpeedPeriodPicker } from "@/components/modern/speed-period-picker"
 import { SpeedCard } from "@/components/modern/speed-card"
 import {
-  SPEED_PERIODS,
   SPEED_SOURCES,
   analyzeSpeed,
   otherFocus,
   speedSourceFor,
+  speedPeriodDays,
   type SpeedReading,
   type SpeedSource,
 } from "@/lib/generation-speed"
@@ -25,7 +25,7 @@ export function TokenSpeedView({
   providers: { baseProviderId: string; iconUrl?: string }[]
   compact?: boolean
 }) {
-  const { report, scannedAt, loading, failed, focus, period, load, restoreView, setFocus, setPeriod } =
+  const { report, scannedAt, scannedDays, loading, failed, focus, period, load, restoreView, setFocus, setPeriod } =
     useGenerationSpeedStore(useShallow((s) => s))
 
   const icons = new Map<SpeedSource, string | undefined>()
@@ -33,34 +33,49 @@ export function TokenSpeedView({
     const source = speedSourceFor(provider.baseProviderId)
     if (source && !icons.has(source)) icons.set(source, provider.iconUrl)
   }
+  icons.set("pi", undefined)
   const sources = [...icons.keys()]
   const sourceKey = sources.join()
+  const requestedDays = Math.max(30, speedPeriodDays(period))
+  const coversPeriod = scannedDays >= speedPeriodDays(period)
 
   useEffect(() => void restoreView(), [restoreView])
   useEffect(() => {
-    void load(sourceKey ? (sourceKey.split(",") as SpeedSource[]) : [])
-  }, [load, sourceKey])
+    void load(sourceKey.split(",") as SpeedSource[], false, requestedDays)
+  }, [load, sourceKey, requestedDays])
 
   // Only tools with timing or a read problem are listed, so a provider that never recorded any adds nothing.
   const entries = useMemo(() => {
-    if (!report || !scannedAt || !sourceKey) return []
+    if (!report || !scannedAt || !coversPeriod) return []
     return (sourceKey.split(",") as SpeedSource[])
-      .map((source) => ({ source, reading: report[source], analytics: analyzeSpeed(report[source], period, scannedAt) }))
-      .filter(({ reading }) => reading.points.length > 0 || reading.issue != null)
-  }, [report, scannedAt, sourceKey, period])
+      .flatMap((source) => {
+        const reading = report[source]
+        return reading && (reading.points.length > 0 || reading.issue != null)
+          ? [{ source, reading, analytics: analyzeSpeed(reading, period, scannedAt) }]
+          : []
+      })
+  }, [report, scannedAt, sourceKey, period, coversPeriod])
   const active = entries.filter(({ analytics }) => analytics.samples > 0)
   const quiet = entries.filter(({ analytics }) => analytics.samples === 0)
+  const custom = useMemo(() => report && scannedAt && coversPeriod
+    ? (report.customProviders ?? []).map(({ provider, reading }) => ({
+      provider, reading, analytics: analyzeSpeed(reading, period, scannedAt),
+    }))
+    : [], [report, scannedAt, coversPeriod, period])
+  const customActive = custom.filter(({ analytics }) => analytics.samples > 0)
+  const customQuiet = custom.filter(({ analytics }) => analytics.samples === 0)
+  const hasTimedResponses = active.length > 0 || customActive.length > 0
 
   return (
     <div className={cn("flex flex-col", compact ? "gap-[8px]" : "gap-[14px]")}>
       <div className="flex items-center gap-2">
-        <PeriodSegments className="flex-1" options={SPEED_PERIODS} selected={period} compact={compact} onSelect={setPeriod} />
+        <SpeedPeriodPicker period={period} compact={compact} onSelect={setPeriod} />
         <button
           type="button"
           disabled={loading}
           aria-label={loading ? "Reading Local Timing" : "Refresh Token Speed"}
           className="flex size-[30px] shrink-0 items-center justify-center rounded-full bg-control outline-none transition-colors hover:bg-control-hover focus-visible:ring-2 focus-visible:ring-ring"
-          onClick={() => void load(sources, true)}
+          onClick={() => void load(sources, true, requestedDays)}
         >
           {loading ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <RotateCw className="size-4" strokeWidth={2.25} aria-hidden />}
         </button>
@@ -68,15 +83,15 @@ export function TokenSpeedView({
 
       {failed ? (
         <p role="alert" className="px-2 text-[12px] text-muted-foreground">
-          {report ? "Refresh failed. Showing the previous results." : "Couldn’t read local timing."}
+          {report && coversPeriod ? "Refresh failed. Showing the previous results." : "Couldn’t read local timing."}
         </p>
       ) : null}
-      {!report && loading ? (
+      {(!report || !coversPeriod) && loading ? (
         <GroupCard className="px-6 py-8 text-center text-[13px] text-muted-foreground">
           <p role="status">Reading Local Timing…</p>
         </GroupCard>
       ) : null}
-      {report && active.length === 0 ? (
+      {report && coversPeriod && !hasTimedResponses ? (
         <GroupCard className="flex flex-col items-center px-6 py-8 text-center">
           <Gauge className="size-6 text-muted-foreground" strokeWidth={1.75} aria-hidden />
           <p className="mt-2 text-[14px] font-semibold">No Timed Responses</p>
@@ -90,8 +105,12 @@ export function TokenSpeedView({
         <SpeedCard key={source} source={source} iconUrl={icons.get(source)} issue={reading.issue} analytics={analytics}
           focus={focus} compact={compact} onSwap={() => setFocus(otherFocus(focus))} />
       ))}
+      {customActive.map(({ provider, reading, analytics }) => (
+        <SpeedCard key={`custom:${provider.id}`} customTitle={provider.name} issue={reading.issue} analytics={analytics}
+          focus={focus} compact={compact} onSwap={() => setFocus(otherFocus(focus))} />
+      ))}
 
-      {quiet.length > 0 ? (
+      {quiet.length > 0 || customQuiet.length > 0 || report?.customUnavailable ? (
         <GroupCard className="space-y-[9px] px-[14px] py-[12px]">
           {quiet.map(({ source, reading }) => (
             <div key={source} className="flex items-center gap-2 text-[13px]">
@@ -100,9 +119,17 @@ export function TokenSpeedView({
               <span className="shrink-0 text-[12px] text-muted-foreground">{quietStatus(reading)}</span>
             </div>
           ))}
+          {customQuiet.map(({ provider, reading }) => (
+            <div key={`custom:${provider.id}`} className="flex items-center gap-2 text-[13px]">
+              <ProviderGlyph size={14} className="text-foreground/85" />
+              <span className="min-w-0 flex-1 truncate font-medium">{provider.name}</span>
+              <span className="shrink-0 text-[12px] text-muted-foreground">{quietStatus(reading)}</span>
+            </div>
+          ))}
+          {report?.customUnavailable ? <p role="alert" className="text-[12px] text-muted-foreground">Couldn’t read custom timing.</p> : null}
         </GroupCard>
       ) : null}
-      {active.length > 0 ? (
+      {hasTimedResponses ? (
         <p className="px-2 text-[11px] text-muted-foreground">
           Rates use timed output tokens. Speeds marked incl. wait count waiting too, so they read lower.
         </p>

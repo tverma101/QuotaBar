@@ -12,6 +12,9 @@ type UseModernPanelArgs = {
   showAbout: boolean
   onBack: () => void
   onHome: () => void
+  onOpenHistory?: () => void
+  onOpenSpeed?: () => void
+  onRefresh?: () => void
   onOpenSettings: () => void
   onShowAbout: (show: boolean) => void
   onUndo: () => void
@@ -39,6 +42,9 @@ export function useModernPanel({
   showAbout,
   onBack,
   onHome,
+  onOpenHistory,
+  onOpenSpeed,
+  onRefresh,
   onOpenSettings,
   onShowAbout,
   onUndo,
@@ -46,8 +52,8 @@ export function useModernPanel({
 }: UseModernPanelArgs) {
   const priorScreen = useRef({ key: screenKey, depth: navigationDepth ?? 0 })
   const focusByScreen = useRef(new Map<string, string>())
-  const handlers = useRef({ onBack, onHome, onOpenSettings, onShowAbout, onUndo, onCustomizeShortcut })
-  handlers.current = { onBack, onHome, onOpenSettings, onShowAbout, onUndo, onCustomizeShortcut }
+  const handlers = useRef({ onBack, onHome, onOpenSettings, onShowAbout, onUndo, onCustomizeShortcut, onOpenHistory, onOpenSpeed, onRefresh })
+  handlers.current = { onBack, onHome, onOpenSettings, onShowAbout, onUndo, onCustomizeShortcut, onOpenHistory, onOpenSpeed, onRefresh }
 
   useEffect(() => {
     if (!isTauri()) return
@@ -57,7 +63,7 @@ export function useModernPanel({
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || showAbout ||
-          (event.target instanceof HTMLElement && event.target.closest("[role='menu'], [role='alertdialog'], [role='dialog'][aria-modal='true']"))) return
+          (event.target instanceof HTMLElement && event.target.closest("[role='menu'], [role='alertdialog'], [role='dialog']"))) return
       if (event.key === "Escape") {
         event.preventDefault()
         if (canGoBack) handlers.current.onBack()
@@ -72,7 +78,18 @@ export function useModernPanel({
         return
       }
       if (!event.ctrlKey || event.altKey || event.metaKey) return
-      if (event.key === ",") {
+      const key = event.key.toLowerCase()
+      const shortcuts: Record<string, (() => void) | undefined> = {
+        "1": handlers.current.onHome,
+        "2": handlers.current.onOpenHistory,
+        "3": handlers.current.onOpenSpeed,
+        r: handlers.current.onRefresh,
+      }
+      const shortcut = Object.prototype.hasOwnProperty.call(shortcuts, key) ? shortcuts[key] : undefined
+      if (!event.shiftKey && shortcut) {
+        event.preventDefault()
+        shortcut()
+      } else if (event.key === ",") {
         event.preventDefault()
         handlers.current.onOpenSettings()
       } else if (event.key.toLowerCase() === "z" && !event.shiftKey) {
