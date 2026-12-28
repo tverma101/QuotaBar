@@ -324,6 +324,7 @@ class CINeedsWindowsClassifierTests(TemporaryGitRepoMixin, unittest.TestCase):
                 "Rust/quotabar-engine/Cargo.lock",
                 "Sources/QuotaBar/Resources/pricing_litellm_snapshot.json",
                 "Sources/QuotaBar/Resources/pricing_models_dev_snapshot.json",
+                "Sources/QuotaBar/Resources/pricing_supplement.json",
                 ".github/workflows/windows-ci.yml",
                 ".github/workflows/update-feed.yml",
                 "script/ci_needs_windows.sh",
@@ -344,6 +345,27 @@ class CINeedsWindowsClassifierTests(TemporaryGitRepoMixin, unittest.TestCase):
             self.assertEqual(self.classify(repo, base), "false")
             self.assertEqual(self.classify(repo, ""), "true")
             self.assertEqual(self.classify(repo, "missing-base"), "true")
+
+    def test_skips_markdown_and_docs_only_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            self.initialize_repo(repo)
+            for path in ("windows/README.md", "windows/docs/guide.md", "windows/plugins/mock/README.md"):
+                with self.subTest(path=path):
+                    base = self.short_oid(repo)
+                    self.write_file(repo, path, "docs\n")
+                    self.commit_paths(repo, [path], "change Windows docs")
+                    self.assertEqual(self.classify(repo, base), "false")
+
+    def test_runs_when_windows_code_changes_with_docs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            self.initialize_repo(repo)
+            base = self.short_oid(repo)
+            self.write_file(repo, "windows/docs/guide.md", "docs\n")
+            self.write_file(repo, "windows/src/app.tsx", "code\n")
+            self.commit_paths(repo, ["windows/docs/guide.md", "windows/src/app.tsx"], "change code and docs")
+            self.assertEqual(self.classify(repo, base), "true")
 
 
 class CINeedsLinuxDesktopClassifierTests(TemporaryGitRepoMixin, unittest.TestCase):
@@ -368,11 +390,200 @@ class CINeedsLinuxDesktopClassifierTests(TemporaryGitRepoMixin, unittest.TestCas
                     self.assertEqual(self.classify(repo, base), expected)
             self.assertEqual(self.classify(repo, "missing-base"), "true")
 
+    def test_skips_markdown_and_docs_only_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            self.initialize_repo(repo)
+            for path in ("windows/README.md", "windows/docs/guide.md", "windows/plugins/mock/README.md"):
+                with self.subTest(path=path):
+                    base = self.short_oid(repo)
+                    self.write_file(repo, path, "docs\n")
+                    self.commit_paths(repo, [path], "change Windows docs")
+                    self.assertEqual(self.classify(repo, base), "false")
+
     def classify(self, repo, base):
         return subprocess.run(
             ["bash", str(LINUX_DESKTOP_CLASSIFIER), base],
             cwd=repo, capture_output=True, text=True, check=True,
         ).stdout.strip()
+
+
+class CINeedsLinuxClassifierTests(TemporaryGitRepoMixin, unittest.TestCase):
+    def classify(self, repo, base):
+        return subprocess.run(
+            ["bash", str(LINUX_CLASSIFIER), base],
+            cwd=repo, capture_output=True, text=True, check=True,
+        ).stdout.strip()
+
+    def test_routes_portable_crates_and_skips_macos_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            self.initialize_repo(repo)
+            for path, expected in (
+                ("windows/crates/quotabar-cli/src/main.rs", "true"),
+                ("windows/Cargo.toml", "true"),
+                ("windows/Cargo.lock", "true"),
+                ("windows/plugins/mock/plugin.js", "true"),
+                ("Rust/quotabar-engine/src/lib.rs", "true"),
+                ("Rust/quotabar-core/src/lib.rs", "true"),
+                ("Sources/QuotaBar/Resources/pricing_supplement.json", "true"),
+                (".github/workflows/linux-ci.yml", "true"),
+                ("script/ci_needs_linux.sh", "true"),
+                ("Sources/App.swift", "false"),
+            ):
+                with self.subTest(path=path):
+                    base = self.short_oid(repo)
+                    self.write_file(repo, path, "change\n")
+                    self.commit_paths(repo, [path], "change input")
+                    self.assertEqual(self.classify(repo, base), expected)
+            self.assertEqual(self.classify(repo, ""), "true")
+            self.assertEqual(self.classify(repo, "missing-base"), "true")
+
+    def test_skips_markdown_only_crate_and_plugin_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            self.initialize_repo(repo)
+            for path in ("windows/plugins/antigravity-cli/README.md", "windows/crates/quotabar-cli/README.md"):
+                with self.subTest(path=path):
+                    base = self.short_oid(repo)
+                    self.write_file(repo, path, "docs\n")
+                    self.commit_paths(repo, [path], "change Markdown")
+                    self.assertEqual(self.classify(repo, base), "false")
+
+    def test_runs_when_plugin_code_changes_with_markdown(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            self.initialize_repo(repo)
+            base = self.short_oid(repo)
+            self.write_file(repo, "windows/plugins/mock/README.md", "docs\n")
+            self.write_file(repo, "windows/plugins/mock/plugin.js", "code\n")
+            self.commit_paths(repo, ["windows/plugins/mock/README.md", "windows/plugins/mock/plugin.js"], "change code and docs")
+            self.assertEqual(self.classify(repo, base), "true")
+
+
+class CINeedsRegularMarkdownClassifierTests(TemporaryGitRepoMixin, unittest.TestCase):
+    def assert_platform_classifiers(self, repo, base, expected):
+        for classifier in (WINDOWS_CLASSIFIER, LINUX_DESKTOP_CLASSIFIER, LINUX_CLASSIFIER):
+            with self.subTest(classifier=classifier.name):
+                result = subprocess.run(
+                    ["bash", str(classifier), base],
+                    cwd=repo, capture_output=True, text=True, check=True,
+                )
+                self.assertEqual(result.stdout, expected + "\n")
+
+    def test_markdown_named_symlink_addition_change_and_deletion_run_platform_checks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            self.initialize_repo(repo)
+            self.write_file(repo, "windows/plugins/foo.md/plugin.js", "runtime\n")
+            self.write_file(repo, "windows/plugins/other/plugin.js", "other runtime\n")
+            self.commit_paths(repo, ["windows/plugins/foo.md/plugin.js", "windows/plugins/other/plugin.js"], "plugins")
+            path = repo / "windows/plugins/sneaky.md"
+            base = self.short_oid(repo)
+            path.symlink_to("foo.md", target_is_directory=True)
+            self.commit_paths(repo, [path], "add Markdown-named symlink")
+            self.assert_platform_classifiers(repo, base, "true")
+
+            base = self.short_oid(repo)
+            path.unlink()
+            path.symlink_to("other", target_is_directory=True)
+            self.commit_paths(repo, [path], "retarget symlink")
+            self.assert_platform_classifiers(repo, base, "true")
+
+            base = self.short_oid(repo)
+            path.unlink()
+            self.commit_paths(repo, [path], "remove symlink")
+            self.assert_platform_classifiers(repo, base, "true")
+
+    def test_markdown_type_mode_and_code_rename_changes_run_platform_checks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            self.initialize_repo(repo)
+            relative = "windows/plugins/mock/README.md"
+            self.write_file(repo, relative, "docs\n")
+            self.commit_paths(repo, [relative], "add Markdown")
+            path = repo / relative
+
+            base = self.short_oid(repo)
+            # Change Git's file mode even on a filesystem with unusual chmod behavior.
+            self.run_git(repo, "update-index", "--chmod=+x", relative)
+            self.commit_paths(repo, [], "executable Markdown")
+            self.assert_platform_classifiers(repo, base, "true")
+
+            base = self.short_oid(repo)
+            path.unlink()
+            path.symlink_to("plugin.js")
+            self.commit_paths(repo, [relative], "replace Markdown file with symlink")
+            self.assert_platform_classifiers(repo, base, "true")
+
+            base = self.short_oid(repo)
+            path.unlink()
+            path.write_text("docs again\n", encoding="utf-8")
+            self.commit_paths(repo, [relative], "replace symlink with Markdown file")
+            self.assert_platform_classifiers(repo, base, "true")
+
+            code = "windows/plugins/mock/plugin.js"
+            self.write_file(repo, code, "runtime\n")
+            self.commit_paths(repo, [code], "add plugin code")
+            base = self.short_oid(repo)
+            renamed = "windows/plugins/mock/plugin.md"
+            self.run_git(repo, "mv", code, renamed)
+            self.commit_paths(repo, [], "rename code to Markdown")
+            self.assert_platform_classifiers(repo, base, "true")
+
+    def test_regular_markdown_addition_change_and_deletion_skip_even_with_special_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            self.initialize_repo(repo)
+            relative = "windows/plugins/mock/a space\tline\nname.md"
+            for contents in ("docs\n", "edited\n", None):
+                base = self.short_oid(repo)
+                if contents is None:
+                    (repo / relative).unlink()
+                else:
+                    self.write_file(repo, relative, contents)
+                self.commit_paths(repo, [relative], "edit ordinary Markdown")
+                self.assert_platform_classifiers(repo, base, "false")
+
+    def test_markdown_aliased_by_existing_runtime_symlink_runs_platform_checks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            self.initialize_repo(repo)
+            markdown = "windows/plugins/mock/README.md"
+            self.write_file(repo, markdown, "runtime through alias\n")
+            alias = repo / "windows/plugins/mock/plugin.js"
+            alias.symlink_to("README.md")
+            self.commit_paths(repo, [markdown, alias], "add runtime alias")
+            base = self.short_oid(repo)
+            self.write_file(repo, markdown, "changed runtime\n")
+            self.commit_paths(repo, [markdown], "edit aliased Markdown")
+            self.assert_platform_classifiers(repo, base, "true")
+
+    def test_non_markdown_windows_docs_runs_desktop_checks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            self.initialize_repo(repo)
+            base = self.short_oid(repo)
+            path = "windows/docs/config.json"
+            self.write_file(repo, path, "{}\n")
+            self.commit_paths(repo, [path], "add non-Markdown Windows docs file")
+            for classifier in (WINDOWS_CLASSIFIER, LINUX_DESKTOP_CLASSIFIER):
+                with self.subTest(classifier=classifier.name):
+                    result = subprocess.run(
+                        ["bash", str(classifier), base],
+                        cwd=repo, capture_output=True, text=True, check=True,
+                    )
+                    self.assertEqual(result.stdout, "true\n")
+
+    def test_shared_classifier_helper_changes_run_platform_checks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            self.initialize_repo(repo)
+            base = self.short_oid(repo)
+            path = "script/ci_regular_markdown_only.sh"
+            self.write_file(repo, path, "# shared routing helper\n")
+            self.commit_paths(repo, [path], "add shared routing helper")
+            self.assert_platform_classifiers(repo, base, "true")
 
 
 class CILinuxPackageInstallerRoutingTests(TemporaryGitRepoMixin, unittest.TestCase):
