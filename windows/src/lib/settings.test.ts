@@ -35,6 +35,7 @@ import {
   loadDisplayMode,
   loadGlobalShortcut,
   loadMenubarIconStyle,
+  loadModernLayout,
   loadPreferMenubarWeeklyLimit,
   loadPluginSettings,
   loadTokenSpeedModelLimit,
@@ -61,6 +62,7 @@ import {
   saveDisplayMode,
   saveGlobalShortcut,
   saveMenubarIconStyle,
+  saveModernLayout,
   savePreferMenubarWeeklyLimit,
   savePluginSettings,
   saveTokenSpeedModelLimit,
@@ -224,6 +226,65 @@ describe("settings", () => {
     expect(storeState.get("plugins")).toBe(previous)
     expect(storeState.get("modernLayout")).toBe(layout)
     expect((await migrateLegacyModernPlacement(previous)).trayLines).toEqual({ codex: ["Weekly"] })
+  })
+
+  it("keeps a failed migration's selection visible and consumes it with an authoritative reset", async () => {
+    const previous = { ...DEFAULT_PLUGIN_SETTINGS, trayLines: {} }
+    const layout = { ...EMPTY_MODERN_LAYOUT, initialized: true, placedMetricIds: [metricId("codex", "Weekly")] }
+    storeState.set("plugins", previous)
+    storeState.set("modernLayout", layout)
+    storeSaveMock.mockRejectedValueOnce(new Error("disk full"))
+
+    const loaded = await loadPluginSettings()
+    expect(loaded.trayLines).toEqual({ codex: ["Weekly"] })
+    expect(storeState.get("plugins")).toBe(previous)
+    expect(storeState.get("modernLayout")).toBe(layout)
+
+    // A second failed save must not consume the marker, even when resetting.
+    storeSaveMock.mockRejectedValueOnce(new Error("disk full"))
+    await expect(savePluginSettings(previous)).rejects.toThrow("disk full")
+    expect((await loadModernLayout()).placedMetricIds).toEqual(layout.placedMetricIds)
+    expect(storeState.get("plugins")).toBe(previous)
+    await savePluginSettings(previous)
+    expect((await loadModernLayout()).placedMetricIds).toEqual([])
+    expect((await loadPluginSettings()).trayLines).toEqual({})
+  })
+
+  it("does not let a queued layout snapshot resurrect a consumed legacy marker", async () => {
+    const id = metricId("codex", "Weekly")
+    const previous = { ...DEFAULT_PLUGIN_SETTINGS, trayLines: {} }
+    const layout = { ...EMPTY_MODERN_LAYOUT, initialized: true, placedMetricIds: [id] }
+    storeState.set("plugins", previous)
+    storeState.set("modernLayout", layout)
+
+    let finish!: () => void
+    let started!: () => void
+    const saving = new Promise<void>((resolve) => { finish = resolve })
+    const entered = new Promise<void>((resolve) => { started = resolve })
+    storeSaveMock.mockImplementationOnce(() => { started(); return saving })
+
+    const migration = migrateLegacyModernPlacement(previous)
+    await entered
+    const layoutWrite = saveModernLayout({ ...layout, pinnedMetricIds: [id] })
+    finish()
+    await migration
+    await layoutWrite
+    expect(await loadModernLayout()).toEqual({ ...layout, placedMetricIds: [], pinnedMetricIds: [id] })
+    expect((await loadPluginSettings()).trayLines).toEqual({ codex: ["Weekly"] })
+    await savePluginSettings(previous)
+    expect((await loadPluginSettings()).trayLines).toEqual({})
+  })
+
+  it("ordinary layout saves keep an unconsumed legacy marker until plugin settings are saved", async () => {
+    const id = metricId("codex", "Weekly")
+    const previous = { ...DEFAULT_PLUGIN_SETTINGS, trayLines: {} }
+    const layout = { ...EMPTY_MODERN_LAYOUT, initialized: true, placedMetricIds: [id] }
+    storeState.set("plugins", previous)
+    storeState.set("modernLayout", layout)
+    await saveModernLayout({ ...layout, placedMetricIds: [], pinnedMetricIds: [id] })
+    expect((await loadModernLayout()).placedMetricIds).toEqual([id])
+    expect((await loadPluginSettings()).trayLines).toEqual({ codex: ["Weekly"] })
+    expect(await loadModernLayout()).toEqual({ ...layout, placedMetricIds: [], pinnedMetricIds: [id] })
   })
 
   it("loads valid model row limits and safely defaults invalid stored values", async () => {

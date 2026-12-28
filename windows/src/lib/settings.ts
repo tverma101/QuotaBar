@@ -305,7 +305,11 @@ export async function loadPluginSettings(): Promise<PluginSettings> {
     return await migrateLegacyModernPlacement(settings);
   } catch (error) {
     console.error("Failed to migrate Modern dashboard placement:", error);
-    return settings;
+    // Keep the legacy selection visible during a transient save failure. Any
+    // subsequent plugin settings write consumes the marker in the same save.
+    // Never reconstruct placement from legacy IDs after the UI can edit it.
+    const layout = await loadModernLayout();
+    return layout.initialized ? migrateModernPlacedToTrayLines(settings, layout.placedMetricIds) : settings;
   }
 }
 
@@ -358,7 +362,17 @@ function saveSettingWithRollback<T>(key: string, value: T): Promise<void> {
 }
 
 export function savePluginSettings(settings: PluginSettings): Promise<void> {
-  return saveSettingWithRollback(PLUGIN_SETTINGS_KEY, settings);
+  return saveSettings(async () => {
+    const layout = await loadModernLayout();
+    const changes: SettingChange[] = [[PLUGIN_SETTINGS_KEY, settings]];
+    // Layout placement has already been projected at startup; after that,
+    // the current plugin settings (including an intentional empty selection)
+    // are authoritative. Save them and consume the legacy marker together.
+    if (layout.initialized && layout.placedMetricIds.length > 0) {
+      changes.push([MODERN_LAYOUT_KEY, { ...layout, placedMetricIds: [] }]);
+    }
+    return changes;
+  });
 }
 
 // TODO(remove after 2026-09-01): One-time Windsurf -> Devin settings migration.
@@ -1218,18 +1232,27 @@ export async function loadModernLayout(): Promise<ModernLayoutState> {
 
 /** Import the legacy dashboard selection once, before either desktop layout or the CLI can edit it. */
 export async function migrateLegacyModernPlacement(settings: PluginSettings): Promise<PluginSettings> {
-  const layout = await loadModernLayout();
-  if (!layout.initialized || layout.placedMetricIds.length === 0) return settings;
+  let next = settings;
+  await saveSettings(async () => {
+    const layout = await loadModernLayout();
+    if (!layout.initialized || layout.placedMetricIds.length === 0) return [];
 
-  const next = migrateModernPlacedToTrayLines(settings, layout.placedMetricIds);
-  const changes: SettingChange[] = [[MODERN_LAYOUT_KEY, { ...layout, placedMetricIds: [] }]];
-  if (next !== settings) changes.push([PLUGIN_SETTINGS_KEY, next]);
-  await saveSettings(changes);
+    next = migrateModernPlacedToTrayLines(settings, layout.placedMetricIds);
+    const changes: SettingChange[] = [[MODERN_LAYOUT_KEY, { ...layout, placedMetricIds: [] }]];
+    if (next !== settings) changes.push([PLUGIN_SETTINGS_KEY, next]);
+    return changes;
+  });
   return next;
 }
 
 export async function saveModernLayout(value: ModernLayoutState): Promise<void> {
-  await saveSettingWithRollback(MODERN_LAYOUT_KEY, value);
+  await saveSettings(async () => {
+    const layout = await loadModernLayout();
+    // Ordinary layout edits neither consume nor recreate the migration marker.
+    // A stale queued layout snapshot cannot bring it back after the atomic
+    // plugin settings save has cleared it.
+    return [[MODERN_LAYOUT_KEY, { ...value, placedMetricIds: layout.initialized ? layout.placedMetricIds : [] }]];
+  });
 }
 
 export async function loadModernDensity(): Promise<ModernDensity> {
