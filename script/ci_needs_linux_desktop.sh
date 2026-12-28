@@ -12,6 +12,7 @@ if ci_regular_markdown_only "${1-}" \
     Sources/QuotaBar/Resources/pricing_supplement.json \
     .github/workflows/linux-desktop-ci.yml \
     script/ci_regular_markdown_only.sh \
+    script/ci_apt_install.sh \
     script/ci_needs_linux_desktop.sh; then
     printf 'false\n'
 else
