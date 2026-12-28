@@ -154,7 +154,7 @@ pub fn print_csv(records: &[SnapshotRecord]) -> Result<()> {
 }
 
 fn csv_cell(s: &str) -> String {
-    if s.contains(',') || s.contains('"') || s.contains('\n') {
+    if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
         format!("\"{}\"", s.replace('"', "\"\""))
     } else {
         s.to_string()
@@ -195,5 +195,14 @@ mod tests {
         assert_eq!(v.len(), 32);
         assert_eq!(v[v.len() - 2], 10);
         assert_eq!(v[v.len() - 1], 20);
+    }
+
+    #[test]
+    fn csv_quotes_commas_quotes_newlines_and_carriage_returns() {
+        assert_eq!(csv_cell("plain"), "plain");
+        assert_eq!(csv_cell("a,b"), "\"a,b\"");
+        assert_eq!(csv_cell("a\"b"), "\"a\"\"b\"");
+        assert_eq!(csv_cell("a\nb"), "\"a\nb\"");
+        assert_eq!(csv_cell("a\rb"), "\"a\rb\"");
     }
 }

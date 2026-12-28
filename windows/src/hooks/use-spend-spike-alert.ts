@@ -1,11 +1,18 @@
 import { useCallback, useRef } from "react"
+import { useShallow } from "zustand/react/shallow"
 import { sendNotificationAsync } from "@/lib/notification"
 import type { WeeklyRollupResult } from "@/lib/weekly-rollup"
 import { useAppPreferencesStore } from "@/stores/app-preferences-store"
 
 export function useSpendSpikeAlert() {
   const { usageSpikeAlertEnabled, usageSpikeAlertThresholdPct, usageAlertSound } =
-    useAppPreferencesStore()
+    useAppPreferencesStore(
+      useShallow((s) => ({
+        usageSpikeAlertEnabled: s.usageSpikeAlertEnabled,
+        usageSpikeAlertThresholdPct: s.usageSpikeAlertThresholdPct,
+        usageAlertSound: s.usageAlertSound,
+      })),
+    )
   const notifiedRef = useRef<Record<string, boolean>>({})
 
   const checkSpendSpike = useCallback(

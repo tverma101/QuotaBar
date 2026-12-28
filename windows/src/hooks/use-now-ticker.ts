@@ -66,7 +66,13 @@ export function useNowTicker({
       return undefined
     }
 
-    const timeout = window.setTimeout(() => window.clearInterval(interval), stopAfterMs)
+    const timeout = window.setTimeout(() => {
+      window.clearInterval(interval)
+      // Publish the stop time so a consumer that derives `enabled` from the
+      // display clock (e.g. a refresh cooldown) sees it end even when the
+      // timeout lands between two interval ticks.
+      setNow(Date.now())
+    }, stopAfterMs)
     return () => {
       window.clearInterval(interval)
       window.clearTimeout(timeout)

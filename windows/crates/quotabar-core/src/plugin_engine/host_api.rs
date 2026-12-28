@@ -138,6 +138,7 @@ const WHITELISTED_ENV_VARS: [&str; 30] = [
 
 const FIRECTL_TIMEOUT_SECS: u64 = 15;
 const FIRECTL_POLL_INTERVAL_MS: u64 = 50;
+const MAX_CAPTURED_BYTES: u64 = 16 * 1024 * 1024;
 
 fn last_non_empty_trimmed_line(text: &str) -> Option<String> {
     text.lines()
@@ -148,15 +149,15 @@ fn last_non_empty_trimmed_line(text: &str) -> Option<String> {
 }
 
 fn sanitize_env_value(text: &str) -> Option<String> {
-    let mut cleaned = if let Ok(ansi_re) = regex_lite::Regex::new(r"\x1B\[[0-?]*[ -/]*[@-~]") {
-        ansi_re.replace_all(text, "").to_string()
-    } else {
-        text.to_string()
-    };
+    static ANSI_RE: OnceLock<regex_lite::Regex> = OnceLock::new();
+    let ansi_re = ANSI_RE
+        .get_or_init(|| regex_lite::Regex::new(r"\x1B\[[0-?]*[ -/]*[@-~]").expect("valid ansi regex"));
+    let mut cleaned = ansi_re.replace_all(text, "").into_owned();
     cleaned.retain(|ch| ch == '\n' || ch == '\r' || ch == '\t' || !ch.is_control());
     last_non_empty_trimmed_line(&cleaned)
 }
 
+#[cfg(any(not(target_os = "windows"), test))]
 fn extract_marked_value(text: &str, start_marker: &str, end_marker: &str) -> Option<String> {
     let start = text.find(start_marker)?;
     let after_start = &text[start + start_marker.len()..];
@@ -164,6 +165,7 @@ fn extract_marked_value(text: &str, start_marker: &str, end_marker: &str) -> Opt
     sanitize_env_value(&after_start[..end])
 }
 
+#[cfg(any(not(target_os = "windows"), test))]
 fn parse_interactive_shell_env_output(
     text: &str,
     start_marker: &str,
@@ -204,6 +206,7 @@ fn terminal_env_cache() -> &'static Mutex<HashMap<String, Option<String>>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+#[cfg(not(target_os = "windows"))]
 fn shell_from_env() -> Option<String> {
     let shell = std::env::var("SHELL").ok()?;
     let trimmed = shell.trim();
@@ -219,6 +222,7 @@ fn shell_from_env() -> Option<String> {
     }
 }
 
+#[cfg(not(target_os = "windows"))]
 fn read_env_from_interactive_shell(program: &str, name: &str) -> Option<String> {
     const START_MARKER: &str = "__OPENUSAGE_ENV_START__";
     const END_MARKER: &str = "__OPENUSAGE_ENV_END__";
@@ -231,6 +235,7 @@ fn read_env_from_interactive_shell(program: &str, name: &str) -> Option<String> 
     parse_interactive_shell_env_output(&output, START_MARKER, END_MARKER)
 }
 
+#[cfg(not(target_os = "windows"))]
 fn read_env_from_interactive_shells(name: &str) -> Option<String> {
     let mut programs: Vec<String> = Vec::new();
 
@@ -271,7 +276,12 @@ fn resolve_env_value(name: &str) -> Option<String> {
         }
     }
 
+    // Interactive POSIX shells are a Unix-only credential source; Windows GUI launches
+    // do not inherit terminal exports this way.
+    #[cfg(not(windows))]
     let resolved = read_env_from_interactive_shells(name);
+    #[cfg(windows)]
+    let resolved = None;
     if let Ok(mut cache) = terminal_env_cache().lock() {
         cache.insert(name.to_string(), resolved.clone());
     }
@@ -294,6 +304,16 @@ fn current_macos_keychain_account_from_user_env(user_env: Option<String>) -> Str
 
 fn current_macos_keychain_account() -> String {
     current_macos_keychain_account_from_user_env(read_env_from_process("USER"))
+}
+
+fn current_platform_keychain_account() -> String {
+    if cfg!(target_os = "macos") {
+        current_macos_keychain_account()
+    } else {
+        current_macos_keychain_account_from_user_env(
+            read_env_from_process("USER").or_else(|| read_env_from_process("USERNAME")),
+        )
+    }
 }
 
 fn keychain_find_generic_password_args(service: &str) -> Vec<OsString> {
@@ -346,20 +366,20 @@ fn keychain_add_generic_password_args_for_account(
 
 /// Redact sensitive value to first4...last4 format (UTF-8 safe)
 fn redact_value(value: &str) -> String {
-    let chars: Vec<char> = value.chars().collect();
-    if chars.len() <= 12 {
+    let mut count = 0usize;
+    let mut first4_end = 0usize;
+    let mut last_starts = [0usize; 4];
+    for (idx, ch) in value.char_indices() {
+        count += 1;
+        if count == 4 {
+            first4_end = idx + ch.len_utf8();
+        }
+        last_starts = [last_starts[1], last_starts[2], last_starts[3], idx];
+    }
+    if count <= 12 {
         "[REDACTED]".to_string()
     } else {
-        let first4: String = chars.iter().take(4).collect();
-        let last4: String = chars
-            .iter()
-            .rev()
-            .take(4)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
-        format!("{}...{}", first4, last4)
+        format!("{}...{}", &value[..first4_end], &value[last_starts[0]..])
     }
 }
 
@@ -443,157 +463,126 @@ fn redact_google_cookie_pairs(text: &str) -> String {
         .into_owned()
 }
 
+struct RedactionPatterns {
+    jwt: regex_lite::Regex,
+    api_key: regex_lite::Regex,
+    devin_session: regex_lite::Regex,
+    json_keys: regex_lite::Regex,
+    email: regex_lite::Regex,
+}
+
+fn body_redaction_patterns() -> &'static RedactionPatterns {
+    static PATTERNS: OnceLock<RedactionPatterns> = OnceLock::new();
+    PATTERNS.get_or_init(|| RedactionPatterns {
+        // JWTs and JWEs (eyJ... with 3 to 5 dot-separated segments, e.g. next-auth session cookies).
+        jwt: regex_lite::Regex::new(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+){1,3}")
+            .expect("valid jwt redaction regex"),
+        api_key: regex_lite::Regex::new(r#"["']?(?:sk-|pk-|api_|key_|secret_)[A-Za-z0-9_-]{12,}["']?"#)
+            .expect("valid api key redaction regex"),
+        devin_session: regex_lite::Regex::new(r#"devin-session-token\$[^\s"',}\]]+"#)
+            .expect("valid devin session redaction regex"),
+        // Match "key": "value" or "key":"value" for any sensitive JSON key in one pass.
+        json_keys: regex_lite::Regex::new(
+            r#""((?:name|password|token|access_token|refresh_token|secret|api_key|apiKey|authorization|bearer|credential|session_token|sessionToken|auth_token|authToken|id_token|idToken|accessToken|refreshToken|user_id|userId|account_id|accountId|team_id|teamId|org_id|orgId|account_display_name|accountDisplayName|payment_id|paymentId|profile_arn|profileArn|email|login|username|rpc_token|simpleToken|analytics_tracking_id|uuid))":\s*"([^"]+)""#,
+        )
+        .expect("valid json key redaction regex"),
+        email: regex_lite::Regex::new(r"[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}")
+            .expect("valid email redaction regex"),
+    })
+}
+
+struct LogRedactionPatterns {
+    email: regex_lite::Regex,
+    jwt: regex_lite::Regex,
+    api_key: regex_lite::Regex,
+    devin_session: regex_lite::Regex,
+    account: regex_lite::Regex,
+}
+
+fn log_redaction_patterns() -> &'static LogRedactionPatterns {
+    static PATTERNS: OnceLock<LogRedactionPatterns> = OnceLock::new();
+    PATTERNS.get_or_init(|| LogRedactionPatterns {
+        email: regex_lite::Regex::new(r"[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}")
+            .expect("valid email redaction regex"),
+        jwt: regex_lite::Regex::new(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
+            .expect("valid jwt redaction regex"),
+        api_key: regex_lite::Regex::new(r#"(?:sk-|pk-|api_|key_|secret_)[A-Za-z0-9_-]{12,}"#)
+            .expect("valid api key redaction regex"),
+        devin_session: regex_lite::Regex::new(r#"devin-session-token\$[^\s"',}\]]+"#)
+            .expect("valid devin session redaction regex"),
+        account: regex_lite::Regex::new(r#"(account=)([^,\s]+)"#)
+            .expect("valid account redaction regex"),
+    })
+}
+
+fn redact_matches(
+    text: &mut String,
+    re: &regex_lite::Regex,
+    mut replace: impl FnMut(&regex_lite::Captures) -> String,
+) {
+    if let std::borrow::Cow::Owned(redacted) =
+        re.replace_all(text.as_str(), |caps: &regex_lite::Captures| replace(caps))
+    {
+        *text = redacted;
+    }
+}
+
 /// Redact sensitive patterns in response body for logging
 fn redact_body(body: &str) -> String {
+    let patterns = body_redaction_patterns();
     let mut result = redact_google_cookie_pairs(body);
+    redact_matches(&mut result, &patterns.jwt, |caps| redact_value(&caps[0]));
+    redact_matches(&mut result, &patterns.api_key, |caps| {
+        let key = caps[0].trim_matches(|c| c == '"' || c == '\'');
+        redact_value(key)
+    });
+    redact_matches(&mut result, &patterns.devin_session, |caps| {
+        redact_value(&caps[0])
+    });
+    redact_matches(&mut result, &patterns.json_keys, |caps| {
+        format!("\"{}\": \"{}\"", &caps[1], redact_value(&caps[2]))
+    });
+    redact_matches(&mut result, &patterns.email, |caps| redact_value(&caps[0]));
+    redact_absolute_paths(&result)
+}
 
-    // Redact JWTs and JWEs (eyJ... pattern with 3 to 5 dot-separated segments, e.g. next-auth session cookies)
-    let jwt_pattern =
-        regex_lite::Regex::new(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+){1,3}").unwrap();
-    result = jwt_pattern
-        .replace_all(&result, |caps: &regex_lite::Captures| {
-            redact_value(&caps[0])
-        })
-        .to_string();
-
-    // Redact common API key patterns (sk-xxx, pk-xxx, api_xxx, etc.)
-    let api_key_pattern =
-        regex_lite::Regex::new(r#"["']?(sk-|pk-|api_|key_|secret_)[A-Za-z0-9_-]{12,}["']?"#)
-            .unwrap();
-    result = api_key_pattern
-        .replace_all(&result, |caps: &regex_lite::Captures| {
-            let key = caps[0].trim_matches(|c| c == '"' || c == '\'');
-            redact_value(key)
-        })
-        .to_string();
-
-    if let Ok(devin_session_re) =
-        regex_lite::Regex::new(r#"devin-session-token\$[^\s"',}\]]+"#)
-    {
-        result = devin_session_re
-            .replace_all(&result, |caps: &regex_lite::Captures| {
-                redact_value(&caps[0])
-            })
-            .to_string();
+/// Redact only the leading window of a response body used by the info log preview.
+fn redact_body_preview(body: &str) -> String {
+    const MAX_REDACTED_PREFIX: usize = 8192;
+    // Redact a wider raw slice first so a secret that crosses the cut boundary
+    // still matches, then trim the redacted text back to the preview size.
+    const RAW_READ_MARGIN: usize = 4096;
+    if body.len() <= MAX_REDACTED_PREFIX {
+        return redact_body(body);
     }
-
-    // Redact JSON values for sensitive keys
-    let sensitive_keys = [
-        "name",
-        "password",
-        "token",
-        "access_token",
-        "refresh_token",
-        "secret",
-        "api_key",
-        "apiKey",
-        "authorization",
-        "bearer",
-        "credential",
-        "session_token",
-        "sessionToken",
-        "auth_token",
-        "authToken",
-        "id_token",
-        "idToken",
-        "accessToken",
-        "refreshToken",
-        "user_id",
-        "userId",
-        "account_id",
-        "accountId",
-        "team_id",
-        "teamId",
-        "org_id",
-        "orgId",
-        "account_display_name",
-        "accountDisplayName",
-        "payment_id",
-        "paymentId",
-        "profile_arn",
-        "profileArn",
-        "email",
-        "login",
-        "username",
-        "rpc_token",
-        "simpleToken",
-        "analytics_tracking_id",
-        "uuid",
-    ];
-    for key in sensitive_keys {
-        // Match "key": "value" or "key":"value"
-        let pattern = format!(r#""{}":\s*"([^"]+)""#, key);
-        if let Ok(re) = regex_lite::Regex::new(&pattern) {
-            result = re
-                .replace_all(&result, |caps: &regex_lite::Captures| {
-                    let value = &caps[1];
-                    format!("\"{}\": \"{}\"", key, redact_value(value))
-                })
-                .to_string();
-        }
+    let raw_limit = body.len().min(MAX_REDACTED_PREFIX + RAW_READ_MARGIN);
+    let mut raw_end = raw_limit;
+    while !body.is_char_boundary(raw_end) {
+        raw_end -= 1;
     }
-
-    // Redact email addresses even in HTML/text responses.
-    if let Ok(email_re) =
-        regex_lite::Regex::new(r"[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}")
-    {
-        result = email_re
-            .replace_all(&result, |caps: &regex_lite::Captures| {
-                redact_value(&caps[0])
-            })
-            .to_string();
+    let mut redacted = redact_body(&body[..raw_end]);
+    let mut cut = MAX_REDACTED_PREFIX.min(redacted.len());
+    while !redacted.is_char_boundary(cut) {
+        cut -= 1;
     }
-
-    result = redact_absolute_paths(&result);
-
-    result
+    redacted.truncate(cut);
+    redacted
 }
 
 /// Lightweight redaction for plugin log messages (JWT + API key patterns only).
 fn redact_log_message(msg: &str) -> String {
+    let patterns = log_redaction_patterns();
     let mut result = redact_google_cookie_pairs(msg);
-    if let Ok(email_re) =
-        regex_lite::Regex::new(r"[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}")
-    {
-        result = email_re
-            .replace_all(&result, |caps: &regex_lite::Captures| {
-                redact_value(&caps[0])
-            })
-            .to_string();
-    }
-    if let Ok(jwt_re) = regex_lite::Regex::new(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
-    {
-        result = jwt_re
-            .replace_all(&result, |caps: &regex_lite::Captures| {
-                redact_value(&caps[0])
-            })
-            .to_string();
-    }
-    if let Ok(api_re) = regex_lite::Regex::new(r#"(sk-|pk-|api_|key_|secret_)[A-Za-z0-9_-]{12,}"#) {
-        result = api_re
-            .replace_all(&result, |caps: &regex_lite::Captures| {
-                redact_value(&caps[0])
-            })
-            .to_string();
-    }
-    if let Ok(devin_session_re) =
-        regex_lite::Regex::new(r#"devin-session-token\$[^\s"',}\]]+"#)
-    {
-        result = devin_session_re
-            .replace_all(&result, |caps: &regex_lite::Captures| {
-                redact_value(&caps[0])
-            })
-            .to_string();
-    }
-    if let Ok(account_re) = regex_lite::Regex::new(r#"(account=)([^,\s]+)"#) {
-        result = account_re
-            .replace_all(&result, |caps: &regex_lite::Captures| {
-                format!("{}{}", &caps[1], redact_value(&caps[2]))
-            })
-            .to_string();
-    }
-    result = redact_absolute_paths(&result);
-    result
+    redact_matches(&mut result, &patterns.email, |caps| redact_value(&caps[0]));
+    redact_matches(&mut result, &patterns.jwt, |caps| redact_value(&caps[0]));
+    redact_matches(&mut result, &patterns.api_key, |caps| redact_value(&caps[0]));
+    redact_matches(&mut result, &patterns.devin_session, |caps| {
+        redact_value(&caps[0])
+    });
+    redact_matches(&mut result, &patterns.account, |caps| {
+        format!("{}{}", &caps[1], redact_value(&caps[2]))
+    });
+    redact_absolute_paths(&result)
 }
 
 fn decrypt_aes_256_gcm_envelope(envelope: &str, key_b64: &str) -> Result<String, String> {
@@ -876,9 +865,21 @@ fn inject_log<'js>(ctx: &Ctx<'js>, host: &Object<'js>, plugin_id: &str) -> rquic
 
     let pid = plugin_id.to_string();
     log_obj.set(
+        "debug",
+        Function::new(ctx.clone(), move |msg: String| {
+            if log::log_enabled!(log::Level::Debug) {
+                log::debug!("[plugin:{}] {}", pid, redact_log_message(&msg));
+            }
+        })?,
+    )?;
+
+    let pid = plugin_id.to_string();
+    log_obj.set(
         "info",
         Function::new(ctx.clone(), move |msg: String| {
-            log::info!("[plugin:{}] {}", pid, redact_log_message(&msg));
+            if log::log_enabled!(log::Level::Info) {
+                log::info!("[plugin:{}] {}", pid, redact_log_message(&msg));
+            }
         })?,
     )?;
 
@@ -886,7 +887,9 @@ fn inject_log<'js>(ctx: &Ctx<'js>, host: &Object<'js>, plugin_id: &str) -> rquic
     log_obj.set(
         "warn",
         Function::new(ctx.clone(), move |msg: String| {
-            log::warn!("[plugin:{}] {}", pid, redact_log_message(&msg));
+            if log::log_enabled!(log::Level::Warn) {
+                log::warn!("[plugin:{}] {}", pid, redact_log_message(&msg));
+            }
         })?,
     )?;
 
@@ -894,7 +897,9 @@ fn inject_log<'js>(ctx: &Ctx<'js>, host: &Object<'js>, plugin_id: &str) -> rquic
     log_obj.set(
         "error",
         Function::new(ctx.clone(), move |msg: String| {
-            log::error!("[plugin:{}] {}", pid, redact_log_message(&msg));
+            if log::log_enabled!(log::Level::Error) {
+                log::error!("[plugin:{}] {}", pid, redact_log_message(&msg));
+            }
         })?,
     )?;
 
@@ -1175,6 +1180,46 @@ fn read_platform_keyring_password(service: &str, account: Option<&str>) -> Resul
             let _ = keyring_err;
             Err("keyring read failed".to_string())
         }
+    }
+}
+
+fn delete_platform_keyring_password(service: &str, account: Option<&str>) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let user = account.map(str::trim).filter(|a| !a.is_empty()).unwrap_or("");
+        let mut errors: Vec<String> = Vec::new();
+        let mut deleted_any = false;
+        // Credential Manager can hold the same secret under several target layouts
+        // (go-keyring, keytar, keyring crate). Delete every copy so the next read
+        // cannot fall back to a stale duplicate.
+        for target in windows_foreign_keyring_targets(service, user) {
+            match keyring::Entry::new_with_target(&target, service, user) {
+                Ok(entry) => match entry.delete_credential() {
+                    Ok(()) => deleted_any = true,
+                    Err(e) => errors.push(format!("target {service} delete: {e}")),
+                },
+                Err(e) => errors.push(format!("target {service}: {e}")),
+            }
+        }
+        match keyring::Entry::new(service, user) {
+            Ok(entry) => match entry.delete_credential() {
+                Ok(()) => deleted_any = true,
+                Err(e) => errors.push(format!("keyring crate default: {e}")),
+            },
+            Err(e) => errors.push(format!("keyring crate default: {e}")),
+        }
+        if deleted_any {
+            return Ok(());
+        }
+        return Err(errors.join("; "));
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let user = account.map(str::trim).filter(|a| !a.is_empty()).unwrap_or("");
+        keyring::Entry::new(service, user)
+            .map_err(|e| e.to_string())?
+            .delete_credential()
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -1463,6 +1508,41 @@ fn probe_timeout_error<'js>(ctx: &Ctx<'js>) -> rquickjs::Error {
     Exception::throw_message(ctx, "probe timed out")
 }
 
+/// Reuse one blocking client per TLS/HTTP-version configuration. Each fresh client
+/// starts a runtime and reloads trusted roots, which is costly for plugins that make
+/// several requests per probe and prevents connection reuse.
+fn shared_http_client(
+    ignore_tls: bool,
+    http1_only: bool,
+) -> Result<reqwest::blocking::Client, String> {
+    static CLIENTS: OnceLock<Mutex<HashMap<(bool, bool), reqwest::blocking::Client>>> = OnceLock::new();
+    let clients = CLIENTS.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = (ignore_tls, http1_only);
+    if let Some(client) = clients.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return Ok(client.clone());
+    }
+    let mut builder = reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        // Dual-stack hosts with no working IPv6 (AAAA exists, no route) fail
+        // in reqwest before falling back to A. Bind IPv4 so Google/etc still work.
+        .local_address(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED));
+    if let Some(resolved) = crate::proxy_config::get_resolved_proxy() {
+        builder = builder.proxy(resolved.proxy.clone());
+    }
+    if ignore_tls {
+        builder = builder.danger_accept_invalid_certs(true);
+    }
+    if http1_only {
+        builder = builder.http1_only();
+    }
+    let client = builder.build().map_err(|e| e.to_string())?;
+    clients
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, client.clone());
+    Ok(client)
+}
+
 fn inject_http<'js>(
     ctx: &Ctx<'js>,
     host: &Object<'js>,
@@ -1564,25 +1644,11 @@ fn inject_http<'js>(
                 else {
                     return Err(probe_timeout_error(&ctx_inner));
                 };
-                let mut builder = reqwest::blocking::Client::builder()
-                    .timeout(timeout)
-                    .connect_timeout(timeout)
-                    .redirect(reqwest::redirect::Policy::none())
-                    // Dual-stack hosts with no working IPv6 (AAAA exists, no route) fail
-                    // in reqwest before falling back to A. Bind IPv4 so Google/etc still work.
-                    .local_address(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED));
-                if let Some(resolved) = crate::proxy_config::get_resolved_proxy() {
-                    builder = builder.proxy(resolved.proxy.clone());
-                }
-                if req.dangerously_ignore_tls.unwrap_or(false) {
-                    builder = builder.danger_accept_invalid_certs(true);
-                }
-                if req.http1_only.unwrap_or(false) {
-                    builder = builder.http1_only();
-                }
-                let client = builder
-                    .build()
-                    .map_err(|e| Exception::throw_message(&ctx_inner, &e.to_string()))?;
+                let client = shared_http_client(
+                    req.dangerously_ignore_tls.unwrap_or(false),
+                    req.http1_only.unwrap_or(false),
+                )
+                .map_err(|e| Exception::throw_message(&ctx_inner, &e))?;
 
                 let method = req.method.as_deref().unwrap_or("GET");
                 let method = reqwest::Method::from_bytes(method.as_bytes()).map_err(|e| {
@@ -1591,7 +1657,7 @@ fn inject_http<'js>(
                         &format!("invalid http method '{}': {}", method, e),
                     )
                 })?;
-                let mut builder = client.request(method, &req.url);
+                let mut builder = client.request(method, &req.url).timeout(timeout);
                 builder = builder.headers(header_map);
                 if let Some(body) = req.body_text {
                     builder = builder.body(body);
@@ -1599,46 +1665,48 @@ fn inject_http<'js>(
 
                 let response = match builder.send() {
                     Ok(response) => response,
-                    Err(e) => return finish(Err(e.to_string())),
+                    // Do not echo the request URL (which can carry account or key query params)
+                    // into plugin exceptions, error lines, or persisted snapshots.
+                    Err(e) => return finish(Err(e.without_url().to_string())),
                 };
 
                 let status = response.status().as_u16();
                 let mut resp_headers = std::collections::HashMap::new();
                 for (key, value) in response.headers().iter() {
-                    let header_value = value.to_str().map_err(|e| {
-                        Exception::throw_message(
-                            &ctx_inner,
-                            &format!("invalid response header '{}': {}", key, e),
-                        )
-                    })?;
-                    resp_headers.insert(key.to_string(), header_value.to_string());
+                    // Header values may contain non-ASCII bytes; keep the response usable.
+                    resp_headers.insert(
+                        key.to_string(),
+                        String::from_utf8_lossy(value.as_bytes()).into_owned(),
+                    );
                 }
                 let body = match response.text() {
                     Ok(body) => body,
-                    Err(e) => return finish(Err(e.to_string())),
+                    Err(e) => return finish(Err(e.without_url().to_string())),
                 };
 
-                // Redact BEFORE truncation to ensure sensitive values are caught while intact
-                let redacted_body = redact_body(&body);
-                let body_preview = if redacted_body.len() > 500 {
-                    // UTF-8 safe truncation: find valid char boundary at or before 500
-                    let truncated: String = redacted_body
-                        .char_indices()
-                        .take_while(|(i, _)| *i < 500)
-                        .map(|(_, c)| c)
-                        .collect();
-                    format!("{}... ({} bytes total)", truncated, body.len())
-                } else {
-                    redacted_body
-                };
-                log::info!(
-                    "[plugin:{}] HTTP {} {} -> {} | {}",
-                    pid,
-                    method_str,
-                    redacted_url,
-                    status,
-                    body_preview
-                );
+                if log::log_enabled!(log::Level::Info) {
+                    // Redact BEFORE truncation to ensure sensitive values are caught while intact.
+                    let redacted_body = redact_body_preview(&body);
+                    let body_preview = if redacted_body.len() > 500 {
+                        // UTF-8 safe truncation: find valid char boundary at or before 500
+                        let truncated: String = redacted_body
+                            .char_indices()
+                            .take_while(|(i, _)| *i < 500)
+                            .map(|(_, c)| c)
+                            .collect();
+                        format!("{}... ({} bytes total)", truncated, body.len())
+                    } else {
+                        redacted_body
+                    };
+                    log::info!(
+                        "[plugin:{}] HTTP {} {} -> {} | {}",
+                        pid,
+                        method_str,
+                        redacted_url,
+                        status,
+                        body_preview
+                    );
+                }
 
                 let resp = HttpRespParams {
                     status,
@@ -2375,7 +2443,6 @@ fn ls_listening_ports(process_pid: i32) -> Result<Vec<i32>, String> {
 /// Drain a pipe on a side thread, keeping at most `cap` bytes in memory
 /// (further output is discarded so a chatty child cannot block on a full
 /// pipe or exhaust memory).
-#[cfg(any(windows, test))]
 fn spawn_capped_reader<R: std::io::Read + Send + 'static>(
     mut reader: R,
     cap: u64,
@@ -2399,14 +2466,12 @@ fn spawn_capped_reader<R: std::io::Read + Send + 'static>(
 /// Run a child with a wall-clock timeout, killing and reaping it on expiry.
 /// Output is capped via side reader threads so a full pipe cannot deadlock
 /// the child before the timeout fires.
-#[cfg(any(windows, test))]
 fn run_command_with_timeout(
     command: &mut Command,
     timeout: Duration,
 ) -> std::io::Result<std::process::Output> {
     use std::io::ErrorKind;
     use std::process::Stdio;
-    const MAX_CAPTURED_BYTES: u64 = 16 * 1024 * 1024;
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -2924,22 +2989,28 @@ fn firectl_runner_candidates() -> [&'static str; 3] {
 }
 
 fn resolve_firectl_runner() -> Option<String> {
-    static FIRECTL_RUNNER: OnceLock<Option<String>> = OnceLock::new();
-    FIRECTL_RUNNER
-        .get_or_init(|| {
-            for candidate in firectl_runner_candidates() {
-                if Command::new(candidate)
-                    .arg("--help")
-                    .status()
-                    .map(|status| status.success())
-                    .unwrap_or(false)
-                {
-                    return Some(candidate.to_string());
-                }
+    // Cache only a found binary: a miss costs little and must not hide a
+    // newly installed firectl until the next app restart.
+    static FIRECTL_RUNNER: Mutex<Option<String>> = Mutex::new(None);
+    if let Ok(guard) = FIRECTL_RUNNER.lock() {
+        if let Some(cached) = guard.as_ref() {
+            return Some(cached.clone());
+        }
+    }
+    for candidate in firectl_runner_candidates() {
+        let mut command = Command::new(candidate);
+        command.arg("--help");
+        if run_command_with_timeout(&mut command, Duration::from_secs(5))
+            .is_ok_and(|output| output.status.success())
+        {
+            let resolved = candidate.to_string();
+            if let Ok(mut guard) = FIRECTL_RUNNER.lock() {
+                *guard = Some(resolved.clone());
             }
-            None
-        })
-        .clone()
+            return Some(resolved);
+        }
+    }
+    None
 }
 
 fn fireworks_auth_ini_contents(api_key: &str) -> String {
@@ -2989,20 +3060,14 @@ fn run_fireworks_billing_export_timeout(
         }
     };
 
-    let mut stdout_reader = child.stdout.take().map(|mut stdout| {
-        std::thread::spawn(move || {
-            let mut v = Vec::new();
-            let _ = std::io::Read::read_to_end(&mut stdout, &mut v);
-            v
-        })
-    });
-    let mut stderr_reader = child.stderr.take().map(|mut stderr| {
-        std::thread::spawn(move || {
-            let mut v = Vec::new();
-            let _ = std::io::Read::read_to_end(&mut stderr, &mut v);
-            v
-        })
-    });
+    let mut stdout_reader = child
+        .stdout
+        .take()
+        .map(|stdout| spawn_capped_reader(stdout, MAX_CAPTURED_BYTES));
+    let mut stderr_reader = child
+        .stderr
+        .take()
+        .map(|stderr| spawn_capped_reader(stderr, MAX_CAPTURED_BYTES));
 
     let start = std::time::Instant::now();
     loop {
@@ -3101,6 +3166,8 @@ fn run_fireworks_billing_export(
     command
         .current_dir(&temp_dir)
         .env("HOME", &temp_dir)
+        // Go tools (firectl) resolve the home directory from USERPROFILE on Windows.
+        .env("USERPROFILE", &temp_dir)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .args([
@@ -3203,6 +3270,23 @@ pub fn patch_fireworks_wrapper(ctx: &rquickjs::Ctx<'_>) -> rquickjs::Result<()> 
     )
 }
 
+fn block_antigravity_keychain<'js>(
+    ctx: &Ctx<'js>,
+    plugin_id: &str,
+    operation: &str,
+) -> rquickjs::Result<()> {
+    if crate::google_terms::blocks(crate::google_terms::is_antigravity_plugin(plugin_id)) {
+        log::warn!(
+            "[plugin:{}] refused keychain {}: {}",
+            plugin_id,
+            operation,
+            crate::google_terms::BLOCKED_MESSAGE
+        );
+        return Err(Exception::throw_message(ctx, crate::google_terms::BLOCKED_MESSAGE));
+    }
+    Ok(())
+}
+
 fn inject_keychain<'js>(
     ctx: &Ctx<'js>,
     host: &Object<'js>,
@@ -3232,18 +3316,7 @@ fn inject_keychain<'js>(
                             Some(trimmed.to_string())
                         }
                     });
-                if crate::google_terms::blocks(crate::google_terms::is_antigravity_plugin(&pid_read)) {
-                    log::warn!(
-                        "[plugin:{}] refused keychain read of {}: {}",
-                        pid_read,
-                        service,
-                        crate::google_terms::BLOCKED_MESSAGE
-                    );
-                    return Err(Exception::throw_message(
-                        &ctx_inner,
-                        crate::google_terms::BLOCKED_MESSAGE,
-                    ));
-                }
+                block_antigravity_keychain(&ctx_inner, &pid_read, "read")?;
                 let redacted_account = account.as_deref().map(redact_value);
                 if let Some(ref redacted) = redacted_account {
                     log::info!(
@@ -3365,14 +3438,8 @@ fn inject_keychain<'js>(
         Function::new(
             ctx.clone(),
             move |ctx_inner: Ctx<'_>, service: String| -> rquickjs::Result<String> {
-                let account = if cfg!(target_os = "macos") {
-                    current_macos_keychain_account()
-                } else {
-                    current_macos_keychain_account_from_user_env(
-                        read_env_from_process("USER")
-                            .or_else(|| read_env_from_process("USERNAME")),
-                    )
-                };
+                block_antigravity_keychain(&ctx_inner, &pid_read_current_user, "read")?;
+                let account = current_platform_keychain_account();
                 let redacted_account = redact_value(&account);
                 log::info!(
                     "[plugin:{}] keychain read: service={}, account={}",
@@ -3457,6 +3524,7 @@ fn inject_keychain<'js>(
                   account: String,
                   value: String|
                   -> rquickjs::Result<()> {
+                block_antigravity_keychain(&ctx_inner, &pid_write_account, "write")?;
                 let account = account.trim().to_string();
                 if account.is_empty() {
                     return Err(Exception::throw_message(
@@ -3508,6 +3576,7 @@ fn inject_keychain<'js>(
         Function::new(
             ctx.clone(),
             move |ctx_inner: Ctx<'_>, service: String, value: String| -> rquickjs::Result<()> {
+                block_antigravity_keychain(&ctx_inner, &pid_write, "write")?;
                 if !cfg!(target_os = "macos") {
                     return write_platform_keyring_password(&service, None, &value).map_err(|err| {
                         Exception::throw_message(
@@ -3574,6 +3643,110 @@ fn inject_keychain<'js>(
                     service
                 );
                 Ok(())
+            },
+        )?,
+    )?;
+
+    let pid_write_current_user = plugin_id.to_string();
+    keychain_obj.set(
+        "writeGenericPasswordForCurrentUser",
+        Function::new(
+            ctx.clone(),
+            move |ctx_inner: Ctx<'_>, service: String, value: String| -> rquickjs::Result<()> {
+                block_antigravity_keychain(&ctx_inner, &pid_write_current_user, "write")?;
+                let account = current_platform_keychain_account();
+                let redacted_account = redact_value(&account);
+                log::info!(
+                    "[plugin:{}] keychain write: service={}, account={}",
+                    pid_write_current_user,
+                    service,
+                    redacted_account
+                );
+                if cfg!(target_os = "macos") {
+                    let output = std::process::Command::new("security")
+                        .args(keychain_add_generic_password_args_for_account(
+                            &service, &account, &value,
+                        ))
+                        .output()
+                        .map_err(|e| {
+                            Exception::throw_message(
+                                &ctx_inner,
+                                &format!("keychain write failed: {}", e),
+                            )
+                        })?;
+                    if !output.status.success() {
+                        let stderr = String::from_utf8_lossy(&output.stderr);
+                        let first_line = stderr.lines().next().unwrap_or("").trim();
+                        return Err(Exception::throw_message(
+                            &ctx_inner,
+                            &format!("keychain write failed: {}", first_line),
+                        ));
+                    }
+                    return Ok(());
+                }
+                write_platform_keyring_password(&service, Some(&account), &value).map_err(|err| {
+                    Exception::throw_message(&ctx_inner, &format!("keychain write failed: {}", err))
+                })
+            },
+        )?,
+    )?;
+
+    let pid_delete = plugin_id.to_string();
+    keychain_obj.set(
+        "deleteGenericPassword",
+        Function::new(
+            ctx.clone(),
+            move |ctx_inner: Ctx<'_>,
+                  service: String,
+                  account_args: Rest<Option<String>>|
+                  -> rquickjs::Result<()> {
+                block_antigravity_keychain(&ctx_inner, &pid_delete, "delete")?;
+                let account = account_args
+                    .0
+                    .into_iter()
+                    .next()
+                    .flatten()
+                    .and_then(|value| {
+                        let trimmed = value.trim();
+                        if trimmed.is_empty() {
+                            None
+                        } else {
+                            Some(trimmed.to_string())
+                        }
+                    });
+                log::info!("[plugin:{}] keychain delete: service={}", pid_delete, service);
+                if cfg!(target_os = "macos") {
+                    let mut args = vec![
+                        OsString::from("delete-generic-password"),
+                        OsString::from("-s"),
+                        OsString::from(&service),
+                    ];
+                    if let Some(account) = account.as_ref() {
+                        args.push(OsString::from("-a"));
+                        args.push(OsString::from(account));
+                    }
+                    let output = std::process::Command::new("security")
+                        .args(args)
+                        .output()
+                        .map_err(|e| {
+                            Exception::throw_message(
+                                &ctx_inner,
+                                &format!("keychain delete failed: {}", e),
+                            )
+                        })?;
+                    if !output.status.success() {
+                        let stderr = String::from_utf8_lossy(&output.stderr);
+                        let first_line = stderr.lines().next().unwrap_or("").trim();
+                        return Err(Exception::throw_message(
+                            &ctx_inner,
+                            &format!("keychain delete failed: {}", first_line),
+                        ));
+                    }
+                    return Ok(());
+                }
+                delete_platform_keyring_password(&service, account.as_deref()).map_err(|err| {
+                    Exception::throw_message(&ctx_inner, &format!("keychain delete failed: {}", err))
+                })
             },
         )?,
     )?;
@@ -4139,6 +4312,27 @@ abc
             let _write: Function = keychain
                 .get("writeGenericPassword")
                 .expect("writeGenericPassword");
+            let _write_current: Function = keychain
+                .get("writeGenericPasswordForCurrentUser")
+                .expect("writeGenericPasswordForCurrentUser");
+            let _delete: Function = keychain
+                .get("deleteGenericPassword")
+                .expect("deleteGenericPassword");
+        });
+    }
+
+    #[test]
+    fn log_api_exposes_debug_level() {
+        let rt = Runtime::new().expect("runtime");
+        let ctx = Context::full(&rt).expect("context");
+        ctx.with(|ctx| {
+            let app_data = std::env::temp_dir();
+            inject_host_api(&ctx, "test", "test", None, &app_data, "0.0.0")
+                .expect("inject host api");
+            let result: String = ctx
+                .eval(r#"__openusage_ctx.host.log.debug("debug message"); "ok""#)
+                .expect("debug log must be callable");
+            assert_eq!(result, "ok");
         });
     }
 
@@ -4214,6 +4408,11 @@ abc
                 r#"__openusage_ctx.host.http.request({ url: "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota", method: "POST" })"#,
                 r#"__openusage_ctx.host.http.request({ url: "https://oauth2.googleapis.com/token", method: "POST" })"#,
                 r#"__openusage_ctx.host.keychain.readGenericPassword("gemini")"#,
+                r#"__openusage_ctx.host.keychain.readGenericPasswordForCurrentUser("gemini")"#,
+                r#"__openusage_ctx.host.keychain.writeGenericPassword("gemini", "token")"#,
+                r#"__openusage_ctx.host.keychain.writeGenericPasswordForCurrentUser("gemini", "token")"#,
+                r#"__openusage_ctx.host.keychain.writeGenericPasswordForAccount("gemini", "antigravity", "token")"#,
+                r#"__openusage_ctx.host.keychain.deleteGenericPassword("gemini")"#,
                 r#"__openusage_ctx.host.chromiumCookies.read({ hosts: [".google.com"], names: ["SID"] })"#,
             ] {
                 let message: String = ctx
@@ -4550,6 +4749,29 @@ abc
     fn redact_value_shows_first_and_last_four() {
         assert_eq!(redact_value("sk-1234567890abcdef"), "sk-1...cdef");
         assert_eq!(redact_value("short"), "[REDACTED]");
+        assert_eq!(redact_value("sk-😀😀😀😀abcdefgh"), "sk-😀...efgh");
+    }
+
+    #[test]
+    fn redact_body_preview_redacts_a_secret_crossing_the_cut_boundary() {
+        let body = format!(
+            "{}sk-1234567890abcdefghijtail",
+            "x".repeat(8192 - 6)
+        );
+        let preview = redact_body_preview(&body);
+        assert!(preview.len() <= 8192);
+        assert!(!preview.contains("1234567890"), "secret prefix leaked: {preview}");
+    }
+
+    #[test]
+    fn redact_body_preview_redacts_only_a_bounded_prefix() {
+        let mut body = String::from("{\"token\":\"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.sig\",");
+        body.push_str(&"x".repeat(20_000));
+        body.push_str(",\"tail\":\"sk-1234567890abcdefghij\"}");
+        let preview = redact_body_preview(&body);
+        assert!(preview.len() <= 8192);
+        assert!(!preview.contains("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.sig"));
+        assert!(preview.contains("\"token\": \"[REDACTED]\""), "got {preview}");
     }
 
     #[test]

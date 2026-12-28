@@ -2,6 +2,7 @@
 use std::path::Path;
 #[cfg(any(target_os = "linux", test))]
 use std::path::PathBuf;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::process::{Command, Stdio};
 
 #[cfg(any(target_os = "linux", test))]
@@ -86,53 +87,44 @@ fn play_macos(sound: &str) -> Result<(), String> {
     }
 }
 
-#[cfg(target_os = "windows")]
-fn play_windows(sound: &str) -> Result<(), String> {
-    let sys_sound = match sound {
-        "Basso" => "Hand",
-        "Ping" => "Asterisk",
-        "Pop" => "Asterisk",
-        "Tink" => "Asterisk",
-        "Hero" => "Exclamation",
-        "Sosumi" => "Question",
-        _ => "Asterisk",
-    };
-    let script = format!(
-        "[System.Media.SystemSounds]::{sys_sound}.Play(); Start-Sleep -Milliseconds 400"
-    );
-    let mut cmd = Command::new("powershell");
-    cmd.args([
-        "-NoProfile",
-        "-NonInteractive",
-        "-WindowStyle",
-        "Hidden",
-        "-Command",
-        &script,
-    ])
-    .stdin(Stdio::null())
-    .stdout(Stdio::null())
-    .stderr(Stdio::null());
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    let status = cmd
-        .status()
-        .map_err(|e| format!("powershell sound failed: {e}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("powershell sound exited with status {}", status))
+/// `MessageBeep` flags for MB_ICONHAND / MB_ICONQUESTION / MB_ICONEXCLAMATION / MB_ICONASTERISK.
+#[cfg(any(target_os = "windows", test))]
+fn windows_beep_kind(sound: &str) -> u32 {
+    const HAND: u32 = 0x10;
+    const QUESTION: u32 = 0x20;
+    const EXCLAMATION: u32 = 0x30;
+    const ASTERISK: u32 = 0x40;
+    match sound {
+        "Basso" => HAND,
+        "Hero" => EXCLAMATION,
+        "Sosumi" => QUESTION,
+        "Ping" | "Pop" | "Tink" => ASTERISK,
+        _ => ASTERISK,
     }
 }
 
-/// Plays the usage-alert sound locally (Linux: paplay; macOS: afplay; Windows: SystemSounds).
+/// Play the matching Windows system sound through `MessageBeep`, the same call
+/// behind `SystemSounds.Play()`. Spawning PowerShell delayed each alert by about
+/// a second and left a short-lived process behind.
+#[cfg(target_os = "windows")]
+fn play_windows(sound: &str) -> Result<(), String> {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn MessageBeep(u_type: u32) -> i32;
+    }
+    // SAFETY: MessageBeep takes only an integer sound flag and no pointers.
+    if unsafe { MessageBeep(windows_beep_kind(sound)) } != 0 {
+        Ok(())
+    } else {
+        Err("Windows could not play the alert sound".to_string())
+    }
+}
+
+/// Plays the usage-alert sound locally (Linux: paplay; macOS: afplay; Windows: MessageBeep).
 #[tauri::command]
 pub async fn play_usage_alert_sound(sound: String) -> Result<(), String> {
-    // Spawning the player (PowerShell on Windows) and waiting for it can
-    // take a second or more; keep that off the main thread.
+    // Starting the Linux/macOS player and waiting for it can take a second or
+    // more; keep that off the main thread.
     tauri::async_runtime::spawn_blocking(move || play_usage_alert_sound_blocking(sound))
         .await
         .map_err(|e| e.to_string())?
@@ -166,6 +158,15 @@ fn play_usage_alert_sound_blocking(sound: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_beep_kind_maps_alert_names() {
+        assert_eq!(windows_beep_kind("Basso"), 0x10);
+        assert_eq!(windows_beep_kind("Hero"), 0x30);
+        assert_eq!(windows_beep_kind("Sosumi"), 0x20);
+        assert_eq!(windows_beep_kind("Ping"), 0x40);
+        assert_eq!(windows_beep_kind("Unknown"), 0x40);
+    }
 
     #[test]
     fn linux_candidates_resolve_on_freedesktop() {

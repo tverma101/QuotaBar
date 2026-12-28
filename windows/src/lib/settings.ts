@@ -777,7 +777,7 @@ export function getProviderInstanceMeta(
     id: instanceId,
     baseProviderId,
     instanceLabel: label,
-    name: getProviderDisplayName(instanceId, settings, plugins),
+    name: label ? `${base.name} (${label})` : base.name,
   };
 }
 
@@ -1158,9 +1158,11 @@ export async function saveUsageHistoryRetentionDays(value: number): Promise<void
 
 /** Keep onboarding complete across updates and recognize older saved preferences. */
 export async function resolveOnboardingComplete(): Promise<boolean> {
-  const completed = await store.get<unknown>(ONBOARDING_COMPLETE_V1_KEY);
+  const [completed, seenVersion] = await Promise.all([
+    store.get<unknown>(ONBOARDING_COMPLETE_V1_KEY),
+    store.get<unknown>(DUAL_UI_ONBOARDING_VERSION_KEY),
+  ]);
   if (typeof completed === "boolean") return completed;
-  const seenVersion = await store.get<unknown>(DUAL_UI_ONBOARDING_VERSION_KEY);
   return typeof seenVersion === "string" && seenVersion.trim().length > 0;
 }
 

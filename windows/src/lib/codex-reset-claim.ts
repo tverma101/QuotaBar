@@ -111,16 +111,18 @@ export function formatExpiryCountdown(remainingMs: number): string | null {
   return `${hours}h`
 }
 
+const EXPIRY_TIME_FORMATTER = new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+})
+
 export function formatExpiryTime(iso: string, nowMs = Date.now()): string {
   const ms = Date.parse(iso)
   if (!Number.isFinite(ms)) return "Unknown"
   if (ms - nowMs <= IMMINENT_MS) return "Expiring soon"
-  return new Intl.DateTimeFormat(undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  }).format(ms)
+  return EXPIRY_TIME_FORMATTER.format(ms)
 }
 
 export function parseAvailableCount(value: string): number {

@@ -1,4 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { useShallow } from "zustand/react/shallow"
 import { Info } from "lucide-react"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { GroupCard } from "@/components/modern/mac-ui"
@@ -18,8 +19,9 @@ import {
   type TokenTimelineBucket,
   type TokenTimelineRange,
 } from "@/lib/history-token-timeline"
-import { TOTAL_SPEND_METRIC_TITLE, adaptiveTotalSpendColor } from "@/lib/total-spend"
+import { TOTAL_SPEND_METRIC_TITLE, adaptiveTotalSpendColor, type TotalSpendMetric } from "@/lib/total-spend"
 import { cn } from "@/lib/utils"
+import { useAppPreferencesStore } from "@/stores/app-preferences-store"
 
 // Keep even a long, dense chart's narrowest columns individually visible. The outer
 // viewport scrolls rather than squeezing columns down to a handful of subpixels.
@@ -110,8 +112,23 @@ function parseDayKey(key: string): Date {
   return new Date(y, m - 1, d)
 }
 
+function sumValues(values: Map<string, number>): number {
+  let sum = 0
+  for (const value of values.values()) sum += value
+  return sum
+}
+
+function bucketMetricTotal(bucket: TokenTimelineBucket, metric: TotalSpendMetric): number {
+  return sumValues(metric === "tokens" ? bucket.values : bucket.costValues)
+}
+
 export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day: number }) {
   const { focus: metric, swapFocus } = useSpendFocus()
+  // Column labels use the active locale and display currency, so a change to
+  // either must invalidate the precomputed column data.
+  const formatRevision = useAppPreferencesStore(
+    useShallow((s) => `${s.appLocale}|${s.displayCurrency}|${s.exchangeRatesRevision}`),
+  )
   const [range, setRange] = useState<TokenTimelineRange>("All Time")
   // Selection is keyed by bucket start date so a data refresh cannot silently
   // retarget an index-based pin, hover, or focus to a different bucket.
@@ -159,24 +176,57 @@ export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day
     () => new Map(orderedProviders.map((provider) => [provider.id, adaptiveTotalSpendColor(provider.id)])),
     [orderedProviders],
   )
-  const bucketMetricTotal = (bucket: TokenTimelineBucket): number =>
-    metric === "tokens"
-      ? [...bucket.values.values()].reduce((a, b) => a + b, 0)
-      : [...bucket.costValues.values()].reduce((a, b) => a + b, 0)
   const max = useMemo(
-    () => timeline.buckets.reduce((peak, bucket) => Math.max(peak, bucketMetricTotal(bucket)), 1),
-    // bucketMetricTotal depends on metric and timeline only.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    () => timeline.buckets.reduce((peak, bucket) => Math.max(peak, bucketMetricTotal(bucket, metric)), 1),
     [timeline, metric],
   )
+
+  // Labels, accessible names, and stacked-bar geometry depend on the data and metric, not on
+  // which column is hovered or pinned. Precompute them so pointer moves only recolor.
+  const columns = useMemo(() => timeline.buckets.map((bucket) => {
+    const key = timelineDayKey(bucket.date)
+    const total = bucketMetricTotal(bucket, metric)
+    const label = bucketLabel(bucket)
+    let columnLabel: string
+    if (metric === "tokens") {
+      const tokensTotal = sumValues(bucket.values)
+      const saturated = bucket.saturated.size > 0 || isSaturatedTokenCount(tokensTotal)
+      columnLabel = `${label}: ${saturated ? "≥" : ""}${formatCompactTokens(total)} tokens`
+    } else {
+      columnLabel = bucket.costUsd == null
+        ? `${label}: No cost data`
+        : `${label}: ${bucket.costIsLowerBound ? "≥" : ""}${formatCompactMoney(total)}`
+    }
+    return {
+      key,
+      columnLabel,
+      heightPct: total > 0 ? `${(total / max) * 100}%` : null,
+      segments: total > 0
+        ? orderedProviders.flatMap((provider) => {
+            const value = metric === "tokens"
+              ? (bucket.values.get(provider.id) ?? 0)
+              : (bucket.costValues.get(provider.id) ?? 0)
+            if (value <= 0) return []
+            return [{
+              id: provider.id,
+              height: `${(value / total) * 100}%`,
+              color: colors.get(provider.id),
+            }]
+          })
+        : [],
+    }
+  }), [timeline, metric, max, orderedProviders, colors, formatRevision])
 
   // Only a click (pin) moves the figure, share bar, and legend. Pointing at a column just highlights
   // it and reads its totals in the caption, so sweeping the mouse never reshuffles the card.
   const active = pinnedIndex
-  const span = tokenTimelineSpan(timeline, active, metric)
-  const hoverReadout = hoverIndex != null && hoverIndex !== pinnedIndex
-    ? tokenTimelineSpan(timeline, hoverIndex, metric)
-    : null
+  const span = useMemo(() => tokenTimelineSpan(timeline, active, metric), [timeline, active, metric])
+  const hoverReadout = useMemo(
+    () => (hoverIndex != null && hoverIndex !== pinnedIndex
+      ? tokenTimelineSpan(timeline, hoverIndex, metric)
+      : null),
+    [timeline, hoverIndex, pinnedIndex, metric],
+  )
   const activeBucket = active == null ? null : timeline.buckets[active]
   // The pinned bucket wins the tab stop over a stale focus position.
   const tabStop = hoverIndex ?? pinnedIndex ?? focusIndex ?? last
@@ -257,7 +307,10 @@ export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day
     tokens: span.totalTokens > 0 ? { value: span.totalTokens, lowerBound: span.saturated } : null,
     cost: span.costUsd != null ? { value: span.costUsd, lowerBound: span.costIsLowerBound } : null,
   }
-  const legend = tokenTimelineRows(timeline, active, metric, (id) => colors.get(id) ?? adaptiveTotalSpendColor(id))
+  const legend = useMemo(
+    () => tokenTimelineRows(timeline, active, metric, (id) => colors.get(id) ?? adaptiveTotalSpendColor(id)),
+    [timeline, active, metric, colors],
+  )
   const exact = [
     totals.cost ? `${totals.cost.lowerBound ? "≥" : ""}${formatMoney(totals.cost.value, { sourceCurrency: "USD" })}` : null,
     totals.tokens ? `${totals.tokens.lowerBound ? "≥" : ""}${totals.tokens.value.toLocaleString()} tokens` : null,
@@ -322,18 +375,8 @@ export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day
                   className="flex h-[96px] gap-[2px]"
                   style={{ minWidth: `max(100%, ${chartMinWidth}px)` }}
                 >
-                  {timeline.buckets.map((bucket, index) => {
-                    const total = bucketMetricTotal(bucket)
-                    const label = bucketLabel(bucket)
-                    const bucketKey = timelineDayKey(bucket.date)
-                    const tokensTotal = [...bucket.values.values()].reduce((a, b) => a + b, 0)
-                    const bucketSaturated = bucket.saturated.size > 0 || isSaturatedTokenCount(tokensTotal)
-                    const columnLabel =
-                      metric === "tokens"
-                        ? `${label}: ${bucketSaturated ? "≥" : ""}${formatCompactTokens(total)} tokens`
-                        : bucket.costUsd == null
-                          ? `${label}: No cost data`
-                          : `${label}: ${bucket.costIsLowerBound ? "≥" : ""}${formatCompactMoney(total)}`
+                  {columns.map((column, index) => {
+                    const bucketKey = column.key
                     return (
                       <button
                         key={bucketKey}
@@ -344,7 +387,7 @@ export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day
                         }}
                         tabIndex={index === tabStop ? 0 : -1}
                         aria-pressed={pinnedIndex === index}
-                        aria-label={columnLabel}
+                        aria-label={column.columnLabel}
                         className={cn(
                           "flex h-full min-w-0 flex-1 items-end rounded-[3px] outline-none transition-opacity focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                           hoverIndex === index && "bg-foreground/[0.08]",
@@ -370,19 +413,15 @@ export function HistoryTokenTimeline({ rows, day }: { rows: UsageDailyRow[]; day
                           stepFocus(event.key === "Home" ? 0 : event.key === "End" ? last : index + delta)
                         }}
                       >
-                        {total > 0 ? (
-                          <span className="flex w-full flex-col-reverse overflow-hidden rounded-[2px]" style={{ height: `${(total / max) * 100}%` }}>
-                            {orderedProviders.map((provider) => {
-                              const value = metric === "tokens" ? (bucket.values.get(provider.id) ?? 0) : (bucket.costValues.get(provider.id) ?? 0)
-                              if (value <= 0) return null
-                              return (
-                                <span
-                                  key={provider.id}
-                                  className="block w-full"
-                                  style={{ height: `${(value / total) * 100}%`, minHeight: 2, backgroundColor: colors.get(provider.id) }}
-                                />
-                              )
-                            })}
+                        {column.heightPct ? (
+                          <span className="flex w-full flex-col-reverse overflow-hidden rounded-[2px]" style={{ height: column.heightPct }}>
+                            {column.segments.map((segment) => (
+                              <span
+                                key={segment.id}
+                                className="block w-full"
+                                style={{ height: segment.height, minHeight: 2, backgroundColor: segment.color }}
+                              />
+                            ))}
                           </span>
                         ) : (
                           <span className="block h-[2px] w-full rounded-full bg-track" />

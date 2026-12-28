@@ -273,6 +273,31 @@ describe("useProbeEvents", () => {
     expect(unlisten).toHaveBeenCalled()
   })
 
+  it("still starts a batch when listener registration fails", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+    listenMock.mockRejectedValueOnce(new Error("listeners unavailable"))
+    invokeMock.mockImplementation(async (_cmd: string, args: any) => ({
+      batchId: args.batchId,
+      pluginIds: args.pluginIds ?? [],
+    }))
+    const { result } = renderHook(() =>
+      useProbeEvents({ onResult: vi.fn(), onBatchComplete: vi.fn() })
+    )
+
+    const ids = await act(() => result.current.startBatch(["a"]))
+
+    expect(ids).toEqual(["a"])
+    expect(invokeMock).toHaveBeenCalledWith(
+      "start_probe_batch",
+      expect.objectContaining({ pluginIds: ["a"] })
+    )
+    expect(errorSpy).toHaveBeenCalledWith(
+      "Failed to register probe listeners:",
+      expect.any(Error)
+    )
+    errorSpy.mockRestore()
+  })
+
   it("cancels after first listener is ready", async () => {
     const unlistenFirst = vi.fn()
     const unlistenSecond = vi.fn()

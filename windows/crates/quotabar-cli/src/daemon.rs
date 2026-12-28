@@ -2,8 +2,8 @@
 //! No tray icon — terminal-focused binary only.
 
 use anyhow::{Context, Result};
+use quotabar_core::limits_export::probe_error_message;
 use quotabar_core::plugin_engine::manifest::LoadedPlugin;
-use quotabar_core::plugin_engine::runtime;
 use notify_rust::Notification;
 use std::collections::HashMap;
 use std::io::Write;
@@ -116,19 +116,9 @@ pub fn spawn_detached(args: SpawnArgs) -> Result<()> {
 }
 
 pub fn run(args: RunArgs) -> Result<()> {
-    let selected: Vec<&LoadedPlugin> = if args.plugin_ids.is_empty() {
-        args.plugins.iter().collect()
-    } else {
-        let mut out = Vec::new();
-        for id in &args.plugin_ids {
-            let p = args
-                .plugins
-                .iter()
-                .find(|x| x.manifest.id == *id)
-                .with_context(|| format!("Unknown plugin id: {id}"))?;
-            out.push(p);
-        }
-        out
+    let selected = match crate::select_plugins(args.plugins.as_slice(), &args.plugin_ids) {
+        Ok(selected) => selected,
+        Err(id) => crate::exit_unknown_plugin(&id),
     };
 
     if selected.is_empty() {
@@ -151,9 +141,25 @@ pub fn run(args: RunArgs) -> Result<()> {
     let sleep = Duration::from_secs(args.interval_sec.max(5));
 
     loop {
-        for plugin in &selected {
-            let out = runtime::run_probe(plugin, &args.app_data, &args.version);
-            let m = NormalizedMetricsMapper::from_output(&out);
+        let outputs = crate::batch_probe::run_probes_parallel(
+            &selected,
+            &args.app_data,
+            &args.version,
+            None,
+            |_, _, _, _| {},
+        );
+        let mut failed = 0usize;
+        for out in &outputs {
+            if let Some(message) = probe_error_message(out) {
+                failed += 1;
+                log::warn!("probe failed for {}: {message}", out.provider_id);
+                append_log(
+                    args.log_file.as_deref(),
+                    &format!("[WARN] probe failed for {}: {message}\n", out.provider_id),
+                )?;
+                continue;
+            }
+            let m = NormalizedMetricsMapper::from_output(out);
 
             if m.primary_percent + f64::EPSILON < args.threshold_percent {
                 continue;
@@ -203,12 +209,18 @@ pub fn run(args: RunArgs) -> Result<()> {
             }
         }
 
+        let summary = if failed == 0 {
+            "OK".to_string()
+        } else {
+            format!("with {failed} error(s)")
+        };
         append_log(
             args.log_file.as_deref(),
             &format!(
-                "[{}] polled {} plugins OK\n",
+                "[{}] polled {} plugins {}\n",
                 chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC"),
-                selected.len()
+                selected.len(),
+                summary
             ),
         )?;
 

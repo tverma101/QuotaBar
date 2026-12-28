@@ -2,7 +2,7 @@
 
 use anyhow::{bail, Context, Result};
 use base64::Engine;
-use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone, Utc};
+use chrono::{DateTime, Datelike, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use rusqlite::{Connection, OpenFlags};
 use serde::Deserialize;
 use serde::Serialize;
@@ -134,12 +134,21 @@ pub struct CsvUsageRow {
 }
 
 fn parse_int_cell(s: &str) -> u64 {
-    let t = s.trim();
-    if t.is_empty() {
-        return 0;
+    let mut total: u64 = 0;
+    let mut saw_digit = false;
+    for byte in s.bytes() {
+        if byte.is_ascii_digit() {
+            saw_digit = true;
+            total = match total
+                .checked_mul(10)
+                .and_then(|value| value.checked_add(u64::from(byte - b'0')))
+            {
+                Some(value) => value,
+                None => return 0,
+            };
+        }
     }
-    let digits: String = t.chars().filter(|c| c.is_ascii_digit()).collect();
-    digits.parse().unwrap_or(0)
+    if saw_digit { total } else { 0 }
 }
 
 fn parse_cost_cell(s: &str) -> f64 {
@@ -169,8 +178,10 @@ fn csv_date_to_yyyymmdd(raw: &str) -> Result<String> {
             nd.day()
         ));
     }
-    if raw.len() >= 10 && raw.as_bytes()[4] == b'-' && raw.as_bytes()[7] == b'-' {
-        if let Ok(nd) = NaiveDate::parse_from_str(&raw[..10], "%Y-%m-%d") {
+    // `get` returns None when byte 10 lands inside a multi-byte character, so a
+    // malformed CSV date cannot panic this parser.
+    if let Some(prefix) = raw.get(..10) {
+        if let Ok(nd) = NaiveDate::parse_from_str(prefix, "%Y-%m-%d") {
             return Ok(format!(
                 "{:04}{:02}{:02}",
                 nd.year(),
@@ -216,6 +227,12 @@ pub fn parse_usage_csv(text: &str, since: &str, until: &str) -> Result<Vec<CsvUs
     };
     let i_date = col("Date")?;
     let i_model = col("Model")?;
+    let i_input_cache_write = col("Input (w/ Cache Write)")?;
+    let i_input_no_cache = col("Input (w/o Cache Write)")?;
+    let i_cache_read = col("Cache Read")?;
+    let i_output = col("Output Tokens")?;
+    let i_total = col("Total Tokens")?;
+    let i_cost = col("Cost")?;
 
     let mut out = Vec::new();
     for rec in rdr.records() {
@@ -225,23 +242,16 @@ pub fn parse_usage_csv(text: &str, since: &str, until: &str) -> Result<Vec<CsvUs
         if !row_in_range(&date_yyyymmdd, since, until) {
             continue;
         }
-        let get = |name: &str| -> Result<&str> {
-            let i = headers
-                .iter()
-                .position(|h| h == name)
-                .with_context(|| format!("missing column {name}"))?;
-            Ok(rec.get(i).unwrap_or(""))
-        };
         let model = rec.get(i_model).unwrap_or("").trim().to_string();
         if model.is_empty() {
             continue;
         }
-        let input_cache_write = parse_int_cell(get("Input (w/ Cache Write)")?);
-        let input_no_cache = parse_int_cell(get("Input (w/o Cache Write)")?);
-        let cache_read = parse_int_cell(get("Cache Read")?);
-        let output_tokens = parse_int_cell(get("Output Tokens")?);
-        let total_tokens = parse_int_cell(get("Total Tokens")?);
-        let cost_usd = parse_cost_cell(get("Cost")?);
+        let input_cache_write = parse_int_cell(rec.get(i_input_cache_write).unwrap_or(""));
+        let input_no_cache = parse_int_cell(rec.get(i_input_no_cache).unwrap_or(""));
+        let cache_read = parse_int_cell(rec.get(i_cache_read).unwrap_or(""));
+        let output_tokens = parse_int_cell(rec.get(i_output).unwrap_or(""));
+        let total_tokens = parse_int_cell(rec.get(i_total).unwrap_or(""));
+        let cost_usd = parse_cost_cell(rec.get(i_cost).unwrap_or(""));
 
         let sum_tokens = input_cache_write + input_no_cache + cache_read + output_tokens;
         if input_no_cache == 0
@@ -463,9 +473,37 @@ pub struct CursorMtdTotals {
     pub source: UsageSource,
 }
 
-static MTD_CACHE: Mutex<Option<(String, Instant, CursorMtdTotals)>> = Mutex::new(None);
-static CSV_RANGE_CACHE: Mutex<Option<(String, Instant, String)>> = Mutex::new(None);
+type TimedCache<T> = Mutex<Option<HashMap<String, (Instant, T)>>>;
+static MTD_CACHE: TimedCache<CursorMtdTotals> = Mutex::new(None);
+static CSV_RANGE_CACHE: TimedCache<String> = Mutex::new(None);
 const MTD_CACHE_TTL: Duration = Duration::from_secs(45 * 60);
+const CACHE_MAX_SCOPES: usize = 8;
+
+/// Read one cached value. The map keeps an entry per account so a second Cursor
+/// account's probe does not evict the first account's fresh result.
+fn cache_get<T: Clone>(cache: &TimedCache<T>, key: &str) -> Option<T> {
+    let guard = cache.lock().ok()?;
+    let (at, value) = guard.as_ref()?.get(key)?;
+    (at.elapsed() < MTD_CACHE_TTL).then(|| value.clone())
+}
+
+fn cache_put<T>(cache: &TimedCache<T>, key: String, value: T) {
+    let Ok(mut guard) = cache.lock() else {
+        return;
+    };
+    let map = guard.get_or_insert_with(HashMap::new);
+    map.retain(|_, (at, _)| at.elapsed() < MTD_CACHE_TTL);
+    if map.len() >= CACHE_MAX_SCOPES && !map.contains_key(&key) {
+        if let Some(oldest) = map
+            .iter()
+            .min_by_key(|(_, (at, _))| *at)
+            .map(|(oldest_key, _)| oldest_key.clone())
+        {
+            map.remove(&oldest);
+        }
+    }
+    map.insert(key, (Instant::now(), value));
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -531,17 +569,11 @@ pub fn fetch_cursor_month_to_date_totals_for_account(
         .map(|a| a.instance_id.as_str())
         .unwrap_or(plugin_id);
     let cache_key = format!("{scope}:{since}-{until}");
-    if let Ok(guard) = MTD_CACHE.lock() {
-        if let Some((key, at, totals)) = guard.as_ref() {
-            if key == &cache_key && at.elapsed() < MTD_CACHE_TTL {
-                return Some(totals.clone());
-            }
-        }
+    if let Some(totals) = cache_get(&MTD_CACHE, &cache_key) {
+        return Some(totals);
     }
     let totals = fetch_cursor_month_to_date_totals_uncached(plugin_id, account)?;
-    if let Ok(mut guard) = MTD_CACHE.lock() {
-        *guard = Some((cache_key, Instant::now(), totals.clone()));
-    }
+    cache_put(&MTD_CACHE, cache_key, totals.clone());
     Some(totals)
 }
 
@@ -600,23 +632,40 @@ fn validate_yyyymmdd(s: &str) -> Result<()> {
     Ok(())
 }
 
+/// Resolve a local wall-clock time. During a DST spring-forward the requested
+/// time can not exist; the first valid instant after it starts that local day.
+fn resolve_local_datetime(naive: NaiveDateTime) -> Option<DateTime<Local>> {
+    if let Some(dt) = Local.from_local_datetime(&naive).earliest() {
+        return Some(dt);
+    }
+    (1..=4).find_map(|hours| {
+        Local
+            .from_local_datetime(&(naive + chrono::Duration::hours(hours)))
+            .earliest()
+    })
+}
+
 pub fn to_epoch_range_ms(since: &str, until: &str) -> Result<(i64, i64)> {
+    validate_yyyymmdd(since)?;
+    validate_yyyymmdd(until)?;
     let y1: i32 = since[0..4].parse()?;
     let m1: u32 = since[4..6].parse()?;
     let d1: u32 = since[6..8].parse()?;
     let y2: i32 = until[0..4].parse()?;
     let m2: u32 = until[4..6].parse()?;
     let d2: u32 = until[6..8].parse()?;
-    let nd1 = NaiveDate::from_ymd_opt(y1, m1, d1).unwrap();
-    let nd2 = NaiveDate::from_ymd_opt(y2, m2, d2).unwrap();
-    let start = Local
-        .from_local_datetime(&nd1.and_hms_opt(0, 0, 0).unwrap())
-        .unwrap()
-        .timestamp_millis();
-    let end = Local
-        .from_local_datetime(&nd2.and_hms_opt(23, 59, 59).unwrap())
-        .unwrap()
-        .timestamp_millis();
+    let nd1 = NaiveDate::from_ymd_opt(y1, m1, d1).context("invalid since date")?;
+    let nd2 = NaiveDate::from_ymd_opt(y2, m2, d2).context("invalid until date")?;
+    let start = resolve_local_datetime(
+        nd1.and_hms_opt(0, 0, 0).context("invalid local start time")?,
+    )
+    .with_context(|| format!("invalid local start time on {since}"))?
+    .timestamp_millis();
+    let end = resolve_local_datetime(
+        nd2.and_hms_opt(23, 59, 59).context("invalid local end time")?,
+    )
+    .with_context(|| format!("invalid local end time on {until}"))?
+    .timestamp_millis();
     Ok((start, end))
 }
 
@@ -1042,20 +1091,14 @@ fn fetch_csv_cached(
         .map(|a| a.instance_id.as_str())
         .unwrap_or(plugin_id);
     let cache_key = format!("{scope}:{since}-{until}");
-    if let Ok(guard) = CSV_RANGE_CACHE.lock() {
-        if let Some((key, at, text)) = guard.as_ref() {
-            if key == &cache_key && at.elapsed() < MTD_CACHE_TTL {
-                return Ok(text.clone());
-            }
-        }
+    if let Some(text) = cache_get(&CSV_RANGE_CACHE, &cache_key) {
+        return Ok(text);
     }
     let (start_ms, end_ms) = to_epoch_range_ms(since, until)?;
     let text = download_cursor_usage_csv_for_plugin_with_account(
         plugin_id, account, start_ms, end_ms,
     )?;
-    if let Ok(mut guard) = CSV_RANGE_CACHE.lock() {
-        *guard = Some((cache_key, Instant::now(), text.clone()));
-    }
+    cache_put(&CSV_RANGE_CACHE, cache_key, text.clone());
     Ok(text)
 }
 
@@ -1388,17 +1431,15 @@ fn fetch_cursor_usage_rows_via_events(
         if Instant::now() >= deadline {
             break;
         }
-        let day_start = Local
-            .from_local_datetime(&date.and_hms_opt(0, 0, 0).unwrap())
-            .single()
-            .or_else(|| Local.from_local_datetime(&date.and_hms_opt(0, 0, 0).unwrap()).earliest())
-            .context("invalid local start")?;
+        let day_start = resolve_local_datetime(
+            date.and_hms_opt(0, 0, 0).context("invalid local start time")?,
+        )
+        .context("invalid local start")?;
         let next_date = date.succ_opt().unwrap_or(*date);
-        let next_start = Local
-            .from_local_datetime(&next_date.and_hms_opt(0, 0, 0).unwrap())
-            .single()
-            .or_else(|| Local.from_local_datetime(&next_date.and_hms_opt(0, 0, 0).unwrap()).earliest())
-            .context("invalid local next start")?;
+        let next_start = resolve_local_datetime(
+            next_date.and_hms_opt(0, 0, 0).context("invalid local next start time")?,
+        )
+        .context("invalid local next start")?;
         let start_ms = day_start.timestamp_millis();
         let next_ms = next_start.timestamp_millis();
         let now_ms = now_local.timestamp_millis();
@@ -1643,6 +1684,30 @@ mod tests {
         assert_eq!(rows[0].cache_read, 300);
         assert_eq!(rows[0].output_tokens, 400);
         assert!((rows[0].cost_usd - 1.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn malformed_csv_dates_error_instead_of_panicking() {
+        // Byte 10 falls inside the two-byte 'é', and byte 4 is not '-'.
+        let csv = r#"Date,Kind,Model,Max Mode,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost
+2026-05-0é,Usage,gpt-5,No,0,10,0,10,20,$0.10
+"#;
+        let err = parse_usage_csv(csv, "20260501", "20260531").unwrap_err();
+        assert!(err.to_string().contains("Unrecognized CSV date"));
+        // Bytes 4 and 7 are '-' but byte 10 splits the character.
+        let csv = "Date,Kind,Model,Max Mode,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost\n2026-05-aé,Usage,gpt-5,No,0,10,0,10,20,$0.10\n";
+        assert!(parse_usage_csv(csv, "20260501", "20260531").is_err());
+    }
+
+    #[test]
+    fn epoch_range_rejects_invalid_dates_without_panicking() {
+        assert!(to_epoch_range_ms("20260301", "20260331").is_ok());
+        assert!(to_epoch_range_ms("é", "20260331").is_err());
+        assert!(to_epoch_range_ms("2026-03-01", "20260331").is_err());
+        assert!(to_epoch_range_ms("20260230", "20260331").is_err());
+        assert!(to_epoch_range_ms("20260301", "20260332").is_err());
+        let (start, end) = to_epoch_range_ms("20260301", "20260301").unwrap();
+        assert!(start < end);
     }
 
     #[test]

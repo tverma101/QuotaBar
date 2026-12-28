@@ -5,12 +5,12 @@ import type { GlobalShortcut } from "@/lib/settings"
 import { usePlatform } from "@/hooks/app/use-platform"
 
 function primaryModifierLabel(platform: string | null): string {
-  if (platform === "linux" || platform === "windows") return "Super"
+  if (platform === "linux" || platform === "windows") return "Ctrl"
   return "Cmd"
 }
 
 // Convert internal shortcut format to display format
-// e.g., "CommandOrControl+Shift+U" -> "Super + Shift + U" (Linux) or "Cmd + Shift + U" (macOS)
+// e.g., "CommandOrControl+Shift+U" -> "Ctrl + Shift + U" (Windows/Linux) or "Cmd + Shift + U" (macOS)
 function formatShortcutForDisplay(shortcut: string, platform: string | null): string {
   const mod = primaryModifierLabel(platform)
   return shortcut
@@ -111,11 +111,19 @@ function buildShortcutFromCodes(
   const displayMods: string[] = []
   let mainCode: string | null = null
   const modLabel = primaryModifierLabel(platform)
+  // Tauri maps CommandOrControl to Control on Windows and Linux, and to Command
+  // on macOS. The Windows/Super key is a separate "Super" accelerator there.
+  const metaIsPrimary = platform !== "linux" && platform !== "windows"
 
   for (const code of codes) {
     if (MODIFIER_CODES.has(code)) {
       const normalized = normalizeModifierCode(code)
-      if (normalized === "Meta" || normalized === "Control") {
+      if (normalized === "Meta" && !metaIsPrimary) {
+        if (!modifiers.includes("Super")) {
+          modifiers.push("Super")
+          displayMods.push("Super")
+        }
+      } else if (normalized === "Meta" || normalized === "Control") {
         if (!modifiers.includes("CommandOrControl")) {
           modifiers.push("CommandOrControl")
           displayMods.push(modLabel)
@@ -336,13 +344,13 @@ export function GlobalShortcutSection({ globalShortcut, onGlobalShortcutChange }
     <section>
       <h3 className="text-lg font-semibold mb-0">Global Shortcut</h3>
       <p className="text-sm text-muted-foreground mb-2">
-        Show or hide the panel from anywhere. On Linux, use the <strong>Super</strong> (Windows) key
-        as the main modifier; on Wayland some desktops block global shortcuts unless portal access
-        is allowed.
+        Show or hide the panel from anywhere. On Windows and Linux, <strong>Ctrl</strong> is the
+        main modifier; the Windows or Super key also works. On Wayland, some desktops block global
+        shortcuts unless portal access is allowed.
       </p>
       <ShortcutRecorder globalShortcut={globalShortcut} onGlobalShortcutChange={onGlobalShortcutChange} onError={setShortcutError} />
       <p className="mt-2 text-xs text-muted-foreground">
-        Press Escape to cancel recording, or use Clear shortcut to remove it. Example: Super+Shift+O on Linux.
+        Press Escape to cancel recording, or use Clear shortcut to remove it. Example: Ctrl+Shift+O.
       </p>
       {shortcutError ? (
         <p role="alert" className="mt-1 text-xs text-destructive">{shortcutError}</p>

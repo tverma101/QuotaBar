@@ -10,6 +10,15 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const PROBE_TIMEOUT_SECS: u64 = 30;
+/// Bound a single probe's QuickJS heap so a runaway plugin returns an error
+/// output instead of growing the shared worker process until the OS kills it.
+const PROBE_MEMORY_LIMIT_BYTES: usize = 256 * 1024 * 1024;
+
+fn new_probe_runtime() -> rquickjs::Result<Runtime> {
+    let runtime = Runtime::new()?;
+    runtime.set_memory_limit(PROBE_MEMORY_LIMIT_BYTES);
+    Ok(runtime)
+}
 
 thread_local! {
     // Probe workers process several providers on the same blocking thread. A fresh
@@ -36,7 +45,7 @@ fn cached_probe_runtime() -> Option<Runtime> {
                 return Some(runtime.clone());
             }
         }
-        let runtime = Runtime::new().ok()?;
+        let runtime = new_probe_runtime().ok()?;
         *cached = Some((runtime.clone(), 1));
         Some(runtime)
     })
@@ -270,7 +279,7 @@ fn run_probe_with_account_timeout(
         Ok(ctx) => (rt, ctx),
         Err(_) => {
             reset_cached_probe_runtime();
-            let rt = match Runtime::new() {
+            let rt = match new_probe_runtime() {
                 Ok(rt) => rt,
                 Err(_) => return fallback,
             };
@@ -511,7 +520,7 @@ pub fn run_guarded_plugin_action(
         .unwrap_or_else(Instant::now);
     let deadline = host_api::ProbeDeadline::at(deadline_at);
 
-    let rt = Runtime::new().map_err(|_| "runtime init failed".to_string())?;
+    let rt = new_probe_runtime().map_err(|_| "runtime init failed".to_string())?;
     rt.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline_at)));
     let ctx = Context::full(&rt).map_err(|_| "context init failed".to_string())?;
 

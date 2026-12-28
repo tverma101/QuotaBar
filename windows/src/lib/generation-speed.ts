@@ -1,5 +1,5 @@
 import { SpeedCurve, typicalSpeed, type SpeedReply } from "@/lib/generation-speed-curve"
-import { formatCountNumber, getEffectiveIntlLocale } from "@/lib/locale-format"
+import { formatCountNumber, formatNumberWithDigits } from "@/lib/locale-format"
 
 /** Which measurement leads a Token Speed card; the other stays visible beside it. */
 export type SpeedFocus = "speed" | "responseTime"
@@ -200,16 +200,12 @@ export function shownModel(models: SpeedModel[], pickedId: string | null): Speed
 
 export function formatSpeed(value: number): string {
   if (value < 0.1) return "<0.1"
-  const digits = value >= 100 ? 0 : 1
-  return new Intl.NumberFormat(getEffectiveIntlLocale(), {
-    minimumFractionDigits: digits,
-    maximumFractionDigits: digits,
-  }).format(value)
+  return formatNumberWithDigits(value, value >= 100 ? 0 : 1)
 }
 
 export function formatSeconds(value: number): string {
   if (value >= 60) return `${Math.floor(value / 60)}m ${Math.floor(value % 60)}s`
-  return `${new Intl.NumberFormat(getEffectiveIntlLocale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(value)}s`
+  return `${formatNumberWithDigits(value, 1)}s`
 }
 
 /** A measurement in its own terms, or a dash when there isn't one. */

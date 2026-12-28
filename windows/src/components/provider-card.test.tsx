@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react"
+import { act, fireEvent, render, screen, within } from "@testing-library/react"
 import type { ReactNode } from "react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -258,6 +258,62 @@ describe("ProviderCard", () => {
       />
     )
     expect(screen.getByText("Available in 30s")).toBeInTheDocument()
+    vi.useRealTimers()
+  })
+
+  it("shows the retry button once the cooldown expires without another render", () => {
+    vi.useFakeTimers()
+    const now = new Date("2026-02-02T00:00:00.000Z")
+    vi.setSystemTime(now)
+    const lastManualRefreshAt = now.getTime() - (REFRESH_COOLDOWN_MS - 500)
+    render(
+      <ProviderCard
+        name="Cooldown"
+        displayMode="used"
+        lastManualRefreshAt={lastManualRefreshAt}
+        onRetry={() => {}}
+        lines={[{ type: "text", label: "Label", value: "Value" }]}
+      />
+    )
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull()
+    act(() => {
+      vi.advanceTimersByTime(1000)
+    })
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument()
+    vi.useRealTimers()
+  })
+
+  it("slows the countdown ticker after the cooldown ends while reset times remain", () => {
+    vi.useFakeTimers()
+    const now = new Date("2026-02-02T00:00:00.000Z")
+    vi.setSystemTime(now)
+    const setIntervalSpy = vi.spyOn(window, "setInterval")
+    const lastManualRefreshAt = now.getTime() - (REFRESH_COOLDOWN_MS - 1000)
+    render(
+      <ProviderCard
+        name="Cooldown"
+        displayMode="used"
+        lastManualRefreshAt={lastManualRefreshAt}
+        onRetry={() => {}}
+        lines={[
+          {
+            type: "progress",
+            label: "Weekly",
+            used: 30,
+            limit: 100,
+            format: { kind: "percent" },
+            resetsAt: "2026-02-03T00:00:00.000Z",
+          },
+        ]}
+      />
+    )
+    const intervals = () => setIntervalSpy.mock.calls.map((call) => call[1])
+    expect(intervals().at(-1)).toBe(1000)
+    act(() => {
+      vi.advanceTimersByTime(1000)
+    })
+    expect(intervals().at(-1)).toBe(30_000)
+    setIntervalSpy.mockRestore()
     vi.useRealTimers()
   })
 

@@ -193,6 +193,35 @@ fn token_followed_by_redaction_marker_still_gets_redacted() {
     assert!(!redacted.contains(token));
 }
 #[test]
+fn large_log_reads_and_redacts_tail_instead_of_omitting_it() {
+    let dir = std::env::temp_dir().join(format!(
+        "quotabar-support-tail-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let log = dir.join("large.log");
+    let mut raw = String::new();
+    for index in 0..200 {
+        raw.push_str(&format!(
+            "line-{index:03} Authorization: Bearer SyntheticToken{index:03}\n"
+        ));
+    }
+    std::fs::write(&log, &raw).unwrap();
+    let mut aliases = AccountAliases::default();
+    let report = super::read_log_tail_redacted_with_limit(&log, 1024, None, &mut aliases).unwrap();
+    assert!(report.contains("line-199"), "tail missing: {report}");
+    assert!(!report.contains("line-000"));
+    assert!(!report.contains("SyntheticToken199"));
+    assert!(report.contains("[REDACTED]"));
+    assert!(!report.contains("tail omitted"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn real_log_read_anonymizes_account_ids_without_rewriting_disk() {
     use std::io::Write;
     let dir = std::env::temp_dir().join(format!(

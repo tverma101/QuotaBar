@@ -3,6 +3,9 @@ import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { GlobalShortcutSection } from "@/components/global-shortcut-section"
 
+const platform = vi.hoisted(() => ({ current: null as string | null }))
+vi.mock("@/hooks/app/use-platform", () => ({ usePlatform: () => platform.current }))
+
 function renderSection(globalShortcut: string | null = null) {
   const onGlobalShortcutChange = vi.fn()
   render(
@@ -21,6 +24,7 @@ async function startRecording() {
 
 describe("GlobalShortcutSection", () => {
   afterEach(() => {
+    platform.current = null
     vi.useRealTimers()
   })
 
@@ -176,5 +180,32 @@ describe("GlobalShortcutSection", () => {
     fireEvent.blur(textbox)
     expect(onGlobalShortcutChange).not.toHaveBeenCalled()
     expect(screen.queryByRole("textbox", { name: /Press keys/i })).toBeNull()
+  })
+
+  it("shows Ctrl for CommandOrControl shortcuts on Windows", () => {
+    platform.current = "windows"
+    renderSection("CommandOrControl+Shift+U")
+    expect(screen.getByText("Ctrl + Shift + U")).toBeInTheDocument()
+  })
+
+  it("records Ctrl as CommandOrControl and the Windows key as Super on Windows", async () => {
+    platform.current = "windows"
+    const { onGlobalShortcutChange } = renderSection()
+    const textbox = await startRecording()
+
+    fireEvent.keyDown(textbox, { key: "Control", code: "ControlLeft" })
+    fireEvent.keyDown(textbox, { key: "U", code: "KeyU" })
+    expect(screen.getByText("Ctrl + U")).toBeInTheDocument()
+    fireEvent.keyUp(textbox, { key: "U", code: "KeyU" })
+    fireEvent.keyUp(textbox, { key: "Control", code: "ControlLeft" })
+    expect(onGlobalShortcutChange).toHaveBeenLastCalledWith("CommandOrControl+U")
+
+    const second = await startRecording()
+    fireEvent.keyDown(second, { key: "Meta", code: "MetaLeft" })
+    fireEvent.keyDown(second, { key: "U", code: "KeyU" })
+    expect(screen.getByText("Super + U")).toBeInTheDocument()
+    fireEvent.keyUp(second, { key: "U", code: "KeyU" })
+    fireEvent.keyUp(second, { key: "Meta", code: "MetaLeft" })
+    expect(onGlobalShortcutChange).toHaveBeenLastCalledWith("Super+U")
   })
 })

@@ -63,17 +63,32 @@ export function useModernDashboard(displayPlugins: DisplayPluginState[], nowMs: 
 
     let settings = pluginSettings
     if (state.initialized && state.placedMetricIds.length > 0) {
-      const migrated = migrateModernPlacedToTrayLines(pluginSettings, state.placedMetricIds)
+      const legacyPlacedIds = state.placedMetricIds
+      const migrated = migrateModernPlacedToTrayLines(pluginSettings, legacyPlacedIds)
+      // Clear the consumed legacy list so a later empty trayLines cannot restore it.
+      const clearLegacyPlaced = () => {
+        useModernLayoutStore.setState({ placedMetricIds: [] })
+        void useModernLayoutStore.getState().persist()
+      }
       if (migrated !== pluginSettings) {
         settings = migrated
         void runPluginSettingsOperation(async () => {
           const current = useAppPluginStore.getState().pluginSettings
           if (!current) return
-          const next = migrateModernPlacedToTrayLines(current, useModernLayoutStore.getState().placedMetricIds)
-          if (next === current) return
-          useAppPluginStore.getState().setPluginSettings(next)
+          const next = migrateModernPlacedToTrayLines(current, legacyPlacedIds)
+          if (next === current) {
+            clearLegacyPlaced()
+            return
+          }
+          // Save first: if the write fails, keep the legacy list so the next
+          // mount retries instead of losing the user's layout.
           await savePluginSettings(next)
+          useAppPluginStore.getState().setPluginSettings(next)
+          clearLegacyPlaced()
         }).catch((e) => console.error("migrateModernPlacedToTrayLines:", e))
+      } else {
+        // trayLines already supersede the legacy list; nothing to save.
+        clearLegacyPlaced()
       }
     }
 

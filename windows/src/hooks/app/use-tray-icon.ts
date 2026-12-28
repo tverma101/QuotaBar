@@ -460,12 +460,20 @@ export function useTrayIcon({
     }
   }, [])
 
+  // Apply the initial icon once tray, settings and plugin metadata are all
+  // ready. Re-running on every pluginSettings object change would bypass the
+  // settings debounce and redraw the tray on each edit.
+  const trayInitReady = trayReady && pluginSettings !== null && pluginsMeta.length > 0
+  const trayInitAppliedRef = useRef(false)
   useEffect(() => {
-    if (!trayReady) return
-    if (!pluginSettings) return
-    if (pluginsMeta.length === 0) return
+    if (!trayInitReady) {
+      trayInitAppliedRef.current = false
+      return
+    }
+    if (trayInitAppliedRef.current) return
+    trayInitAppliedRef.current = true
     scheduleTrayIconUpdate("init", 0)
-  }, [pluginsMeta.length, pluginSettings, scheduleTrayIconUpdate, trayReady])
+  }, [trayInitReady, scheduleTrayIconUpdate])
 
   useEffect(() => {
     if (!trayReady) return

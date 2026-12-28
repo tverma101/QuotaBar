@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::Path;
 
-/// Max log file size we read entirely into memory for tail processing.
+/// Max tail bytes read from the log file for support-bundle processing.
 const LOG_FILE_MAX_BYTES: u64 = 2 * 1024 * 1024;
 /// How many **raw** lines from the end of the file we scan (before noise filter / dedupe).
 pub(super) const RAW_TAIL_MAX_LINES: usize = 12_000;
@@ -345,19 +345,42 @@ fn process_log_tail_for_bundle(
     truncate_chars_with_note(&redacted, OUT_MAX_CHARS)
 }
 
+fn read_log_tail_text(path: &Path, max_bytes: u64) -> Option<String> {
+    let len = fs::metadata(path).ok()?.len();
+    if len <= max_bytes {
+        return fs::read_to_string(path).ok();
+    }
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = fs::File::open(path).ok()?;
+    file.seek(SeekFrom::Start(len - max_bytes)).ok()?;
+    let mut bytes = Vec::with_capacity(max_bytes as usize);
+    file.read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    // The read starts in the middle of a line; drop that incomplete line.
+    let start = text.find('\n').map_or(0, |index| index + 1);
+    Some(text[start..].to_string())
+}
+
 pub(super) fn read_log_tail_redacted(
     path: &Path,
     enabled_plugin_instance_ids: Option<&HashSet<String>>,
     aliases: &mut AccountAliases,
 ) -> Option<String> {
-    let meta = fs::metadata(path).ok()?;
-    if meta.len() > LOG_FILE_MAX_BYTES {
-        return Some(format!(
-            "(log file >{}MiB, tail omitted; use Copy log path locally)",
-            LOG_FILE_MAX_BYTES / (1024 * 1024)
-        ));
-    }
-    let raw = fs::read_to_string(path).ok()?;
+    read_log_tail_redacted_with_limit(
+        path,
+        LOG_FILE_MAX_BYTES,
+        enabled_plugin_instance_ids,
+        aliases,
+    )
+}
+
+fn read_log_tail_redacted_with_limit(
+    path: &Path,
+    max_bytes: u64,
+    enabled_plugin_instance_ids: Option<&HashSet<String>>,
+    aliases: &mut AccountAliases,
+) -> Option<String> {
+    let raw = read_log_tail_text(path, max_bytes)?;
     Some(process_log_tail_for_bundle(
         &raw,
         enabled_plugin_instance_ids,

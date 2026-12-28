@@ -306,6 +306,40 @@ describe("usePanel", () => {
     expect(setActiveView).toHaveBeenCalledWith("b")
   })
 
+  it("navigates providers with Ctrl+Arrow on Windows-style keyboards", () => {
+    const setActiveView = vi.fn()
+    renderHook(() =>
+      usePanel({
+        activeView: "home",
+        setActiveView,
+        showAbout: false,
+        setShowAbout: vi.fn(),
+        displayPlugins: [
+          {
+            meta: { id: "a" },
+            data: null,
+            loading: false,
+            error: null,
+            lastManualRefreshAt: null,
+          } as any,
+        ],
+      })
+    )
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", ctrlKey: true }))
+    })
+    expect(setActiveView).toHaveBeenCalledWith("a")
+
+    setActiveView.mockClear()
+    act(() => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowDown", ctrlKey: true, metaKey: true })
+      )
+    })
+    expect(setActiveView).not.toHaveBeenCalled()
+  })
+
   it("focuses the panel container when the window regains focus", () => {
     const requestAnimationFrameSpy = vi
       .spyOn(window, "requestAnimationFrame")

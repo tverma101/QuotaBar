@@ -20,7 +20,7 @@ globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ = "cursor-nightly";
   const QUOTABAR_DEV_MOCK_REFRESH = "quotabar-dev-mock-refresh-token"
   const QUOTABAR_DEV_MOCK_SESSION_PREFIX = "quotabar-dev-mock-session:"
   const REFRESH_BUFFER_MS = 5 * 60 * 1000 // refresh 5 minutes before expiration
-  const LOGIN_HINT = "Sign in to Grok Build Nightly."
+  const LOGIN_HINT = "Sign in to the Grok Build desktop app or run `agent login` in the legacy Cursor CLI."
   /** Connect RPC (api2.cursor.sh) — short product UA. */
   const CONNECT_CLIENT_USER_AGENT = "Cursor/1.0.0"
   /** cursor.com web dashboard style (some endpoints reject non-browser UAs). */

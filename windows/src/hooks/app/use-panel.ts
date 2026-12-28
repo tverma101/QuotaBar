@@ -145,7 +145,10 @@ export function usePanel({
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return
-      if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
+      // Cmd+Arrow on macOS, Ctrl+Arrow on Windows/Linux. The Windows key is
+      // reserved by the OS, so accepting Ctrl keeps keyboard navigation usable.
+      if ((!event.metaKey && !event.ctrlKey) || (event.metaKey && event.ctrlKey)) return
+      if (event.altKey || event.shiftKey) return
       if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return
       if (isEditableTarget(event.target)) return
 

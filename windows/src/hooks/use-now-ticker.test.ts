@@ -42,6 +42,23 @@ describe("useNowTicker", () => {
     expect(result.current).toBe(Date.parse("2026-02-03T00:00:00.000Z"))
   })
 
+  it("publishes the stop time when stopAfterMs falls between ticks", () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date("2026-02-03T00:00:00.000Z"))
+
+    const { result } = renderHook(() => useNowTicker({ intervalMs: 1000, stopAfterMs: 2500 }))
+
+    act(() => {
+      vi.advanceTimersByTime(2_500)
+    })
+    expect(result.current).toBe(Date.parse("2026-02-03T00:00:02.500Z"))
+
+    act(() => {
+      vi.advanceTimersByTime(5_000)
+    })
+    expect(result.current).toBe(Date.parse("2026-02-03T00:00:02.500Z"))
+  })
+
   it("stops immediately when stopAfterMs is non-positive", () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date("2026-02-03T00:00:00.000Z"))

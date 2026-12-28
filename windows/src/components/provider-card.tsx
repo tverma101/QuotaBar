@@ -135,11 +135,11 @@ export function ProviderCard({
   iconUrl,
   onTitleClick,
 }: ProviderCardProps) {
-  const cooldownRemainingMs = useMemo(() => {
-    if (!lastManualRefreshAt) return 0
-    const remaining = REFRESH_COOLDOWN_MS - (Date.now() - lastManualRefreshAt)
-    return remaining > 0 ? remaining : 0
-  }, [lastManualRefreshAt])
+  // Recompute on every render: `now` ticks while the cooldown runs, so the
+  // ticker interval and retry state stay current as the cooldown expires.
+  const cooldownRemainingMs = lastManualRefreshAt
+    ? Math.max(0, REFRESH_COOLDOWN_MS - (Date.now() - lastManualRefreshAt))
+    : 0
 
   // Filter lines based on scope - match by label since runtime lines can differ from manifest
   const overviewLabels = useMemo(
@@ -196,12 +196,14 @@ export function ProviderCard({
   const now = useNowTicker({
     enabled: cooldownRemainingMs > 0 || hasResetCountdown,
     intervalMs: tickerIntervalMs,
-    stopAfterMs: cooldownRemainingMs > 0 && !hasResetCountdown ? cooldownRemainingMs : null,
+    // Let one tick land after the cooldown ends; stopping at the remaining time
+    // could cut off up to a second early and leave the retry button hidden.
+    stopAfterMs: cooldownRemainingMs > 0 && !hasResetCountdown
+      ? cooldownRemainingMs + tickerIntervalMs
+      : null,
   })
 
-  const inCooldown = lastManualRefreshAt
-    ? now - lastManualRefreshAt < REFRESH_COOLDOWN_MS
-    : false
+  const inCooldown = cooldownRemainingMs > 0
 
   const visibleLinks = useMemo(
     () =>
@@ -251,10 +253,8 @@ export function ProviderCard({
 
   // Format remaining cooldown time as "Xm Ys"
   const formatRemainingTime = () => {
-    if (!lastManualRefreshAt) return ""
-    const remainingMs = REFRESH_COOLDOWN_MS - (now - lastManualRefreshAt)
-    if (remainingMs <= 0) return ""
-    const totalSeconds = Math.ceil(remainingMs / 1000)
+    if (cooldownRemainingMs <= 0) return ""
+    const totalSeconds = Math.ceil(cooldownRemainingMs / 1000)
     const minutes = Math.floor(totalSeconds / 60)
     const seconds = totalSeconds % 60
     if (minutes > 0) {

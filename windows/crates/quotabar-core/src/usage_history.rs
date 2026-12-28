@@ -128,15 +128,34 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Clears the debounce entry after a failed write so the next probe can retry.
+fn debounce_clear(instance_id: &str) {
+    if let Ok(mut guard) = DEBOUNCE_LAST.lock() {
+        if let Some(map) = guard.as_mut() {
+            map.remove(instance_id);
+        }
+    }
+}
+
 /// Append one normalized row after a successful probe. Skips if debounce window not elapsed.
 pub fn append_probe_snapshot(app_data_dir: &Path, output: &PluginOutput) -> rusqlite::Result<()> {
     if !persist_usage_history_enabled(app_data_dir) {
         return Ok(());
     }
-    if !debounce_allow(output.provider_id.as_str()) {
+    let instance_id = output.provider_id.as_str();
+    if !debounce_allow(instance_id) {
         return Ok(());
     }
+    match write_probe_snapshot(app_data_dir, output) {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            debounce_clear(instance_id);
+            Err(err)
+        }
+    }
+}
 
+fn write_probe_snapshot(app_data_dir: &Path, output: &PluginOutput) -> rusqlite::Result<()> {
     let path = usage_history_db_path(app_data_dir);
     let conn = Connection::open(&path)?;
     init_schema(&conn)?;
@@ -424,6 +443,21 @@ mod tests {
         append_probe_snapshot(dir.path(), &out).unwrap();
         let rows = list_recent(dir.path(), 10).unwrap();
         assert_eq!(rows.len(), 1, "second append within debounce window should skip");
+    }
+
+    #[test]
+    fn failed_snapshot_write_does_not_consume_debounce_window() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_settings(dir.path(), true);
+        let out = sample_output("debounce_retry_instance");
+        let db_path = usage_history_db_path(dir.path());
+        // A directory at the database path makes SQLite refuse to open it.
+        std::fs::create_dir(&db_path).unwrap();
+        assert!(append_probe_snapshot(dir.path(), &out).is_err());
+        std::fs::remove_dir(&db_path).unwrap();
+        append_probe_snapshot(dir.path(), &out).unwrap();
+        let rows = list_recent(dir.path(), 10).unwrap();
+        assert_eq!(rows.len(), 1, "a failed write must not debounce the next probe");
     }
 
     fn write_settings_with_retention(dir: &Path, persist: bool, retention_days: u32) {

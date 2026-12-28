@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { invoke, isTauri } from "@tauri-apps/api/core"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -27,18 +27,22 @@ export function useUsageHistorySettings() {
   const [msg, setMsg] = useState<string | null>(null);
   const [exportMsg, setExportMsg] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
+  const requestSeq = useRef(0);
 
   const reload = useCallback(async () => {
     if (!isTauri()) return;
+    const seq = ++requestSeq.current;
     setMsg(null);
     try {
       const [data, daily] = await Promise.all([
         invoke<UsageHistoryRow[]>("list_usage_history", { limit: 500 }),
         invoke<UsageDailyRow[]>("list_usage_daily", { days: 60 }),
       ]);
+      if (seq !== requestSeq.current) return;
       setRows(data ?? []);
       setDailyRows(daily ?? []);
     } catch (e) {
+      if (seq !== requestSeq.current) return;
       console.error("list_usage_history:", e);
       setMsg(e instanceof Error ? e.message : String(e));
     }
@@ -125,6 +129,9 @@ export function useUsageHistorySettings() {
     if (!window.confirm("Delete all saved usage history on this device?")) return;
     try {
       await invoke("clear_usage_history");
+      // Drop any reload that started before the clear finished so it cannot
+      // repopulate the panel with rows that no longer exist.
+      requestSeq.current += 1;
       setRows([]);
       setDailyRows([]);
     } catch (e) {

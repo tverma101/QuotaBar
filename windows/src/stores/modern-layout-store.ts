@@ -85,7 +85,10 @@ export const useModernLayoutStore = create<ModernLayoutStore>((set, get) => ({
     }
 
     const next: ModernLayoutState = {
-      placedMetricIds: placed,
+      // Dashboard placement now comes from pluginSettings.trayLines. Keeping a
+      // seeded legacy placed list would make the one-time trayLines migration
+      // fire after the first probe and pin every current metric as explicit.
+      placedMetricIds: [],
       providerOrder: providerOrderFromPluginSettings(pluginSettings, descriptors),
       metricOrderByProvider: defaultMetricOrderByProvider(descriptors),
       pinnedMetricIds: pinned,

@@ -42,7 +42,16 @@ struct DailyEntry {
 
 fn normalize_day_key(raw: &str) -> Option<String> {
     let s = raw.trim();
-    if s.len() >= 10 && s.as_bytes().get(4) == Some(&b'-') {
+    let bytes = s.as_bytes();
+    // Check ASCII bytes before slicing so a non-ASCII date can never split a
+    // UTF-8 character and panic at this plugin boundary.
+    if bytes.len() >= 10
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && [0, 1, 2, 3, 5, 6, 8, 9]
+            .iter()
+            .all(|&index| bytes[index].is_ascii_digit())
+    {
         return Some(s[..10].to_string());
     }
     let digits: String = s.chars().filter(|c| c.is_ascii_digit()).collect();
@@ -96,7 +105,7 @@ pub fn ingest_json(app_data_dir: &Path, instance_id: &str, payload_json: &str) -
         .unwrap_or_else(|| "local_logs".to_string());
 
     let path = usage_history_db_path(app_data_dir);
-    let conn = Connection::open(&path)?;
+    let mut conn = Connection::open(&path)?;
     init_schema(&conn)?;
 
     let now_ms: i64 = std::time::SystemTime::now()
@@ -153,13 +162,16 @@ pub fn ingest_json(app_data_dir: &Path, instance_id: &str, payload_json: &str) -
         .join(", ")
     );
 
-    for entry in &payload.daily {
-        let Some(day_key) = normalize_day_key(&entry.date) else {
-            continue;
-        };
-        conn.execute(
-            &upsert,
-            params![
+    // One transaction for the whole payload avoids a journal commit per day and
+    // lets every row reuse the same prepared upsert statement.
+    let transaction = conn.transaction()?;
+    {
+        let mut stmt = transaction.prepare_cached(&upsert)?;
+        for entry in &payload.daily {
+            let Some(day_key) = normalize_day_key(&entry.date) else {
+                continue;
+            };
+            stmt.execute(params![
                 instance_id,
                 day_key,
                 display_name,
@@ -169,9 +181,10 @@ pub fn ingest_json(app_data_dir: &Path, instance_id: &str, payload_json: &str) -
                 entry_cost(entry),
                 source,
                 now_ms,
-            ],
-        )?;
+            ])?;
+        }
     }
+    transaction.commit()?;
 
     Ok(())
 }
@@ -328,6 +341,29 @@ mod tests {
 
         assert_eq!(list_recent(dir.path(), 501, None).unwrap().len(), 500);
         assert_eq!(list_all(dir.path()).unwrap().len(), 501);
+    }
+
+    #[test]
+    fn day_key_normalization_rejects_malformed_without_panicking() {
+        assert_eq!(normalize_day_key(" 2026-05-01T12:00:00Z "), Some("2026-05-01".into()));
+        assert_eq!(normalize_day_key("20260502"), Some("2026-05-02".into()));
+        // Byte 10 falls inside the two-byte 'é'; slicing without the ASCII
+        // check used to panic while parsing a plugin date.
+        assert_eq!(normalize_day_key("2026-05-0é"), None);
+        assert_eq!(normalize_day_key("2026/05/01"), Some("2026-05-01".into()));
+        assert_eq!(normalize_day_key("not a date"), None);
+    }
+
+    #[test]
+    fn malformed_plugin_date_is_skipped_while_valid_days_ingest() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_settings(dir.path(), true);
+        let payload = r#"{"daily":[{"date":"2026-05-0é","totalTokens":50},{"date":"2026-05-01","totalTokens":100}]}"#;
+        ingest_json(dir.path(), "claude", payload).unwrap();
+        let rows = list_recent(dir.path(), 10, Some("claude")).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].day_key, "2026-05-01");
+        assert_eq!(rows[0].total_tokens, Some(100));
     }
 
     #[test]

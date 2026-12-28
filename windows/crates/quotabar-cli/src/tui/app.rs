@@ -288,12 +288,23 @@ pub fn run(
 
     enable_raw_mode().context("enable_raw_mode")?;
     let mut out = stdout();
-    execute!(out, EnterAlternateScreen, Hide).context("enter alternate screen")?;
+    if let Err(error) = execute!(out, EnterAlternateScreen, Hide) {
+        let _ = disable_raw_mode();
+        return Err(anyhow::anyhow!("Could not enter alternate screen: {error}"));
+    }
+    crate::panic_hook::set_interactive(true);
     if state.config.mouse {
-        execute!(out, EnableMouseCapture)?;
+        let _ = execute!(out, EnableMouseCapture);
     }
     let backend = CrosstermBackend::new(out);
-    let mut terminal = Terminal::new(backend)?;
+    let mut terminal = match Terminal::new(backend) {
+        Ok(terminal) => terminal,
+        Err(error) => {
+            crate::panic_hook::set_interactive(false);
+            crate::panic_hook::restore_terminal();
+            return Err(anyhow::anyhow!("Could not create the dashboard terminal: {error}"));
+        }
+    };
     let mut tick = Instant::now();
     let mut layout_ratios = normalize_ratios(config.pane_ratios);
 
@@ -318,7 +329,13 @@ pub fn run(
         let _ = execute!(term_out, DisableMouseCapture);
     }
     let _ = execute!(term_out, LeaveAlternateScreen, Show);
-    disable_raw_mode()?;
+    let raw_mode_result = disable_raw_mode();
+    crate::panic_hook::set_interactive(false);
+    // Dropping the runtime would wait for a timed-out probe still running in
+    // `spawn_blocking`; quit immediately instead.
+    drop(handle);
+    rt.shutdown_background();
+    raw_mode_result?;
     result
 }
 
@@ -404,7 +421,9 @@ fn run_inner(
     tui_debug: bool,
 ) -> Result<()> {
     let mut scroll_detail: u16 = 0;
-    let mut sys = sysinfo::System::new_all();
+    // Only CPU and memory totals are read, so avoid loading processes, disks,
+    // networks and components that `new_all()` would scan at startup.
+    let mut sys = sysinfo::System::new();
 
     loop {
         if shutdown.load(Ordering::SeqCst) {
@@ -420,13 +439,18 @@ fn run_inner(
                 }
                 ProbeMsg::Done(i, out, is_last) => {
                     if i < state.outputs.len() {
-                        let m = NormalizedMetricsMapper::from_output(&out);
-                        if i < state.rings.len() {
-                            state.rings[i].push_percent(m.primary_percent);
-                        }
-                        if state.config.persist_history {
-                            let rec = crate::history::record_from_output(&out, chrono::Utc::now());
-                            let _ = crate::history::append_jsonl(&rec);
+                        // Failed probes keep the error card on screen, but must not
+                        // add a fake 0% point to the sparkline or history file.
+                        if quotabar_core::limits_export::probe_error_message(&out).is_none() {
+                            let m = NormalizedMetricsMapper::from_output(&out);
+                            if i < state.rings.len() {
+                                state.rings[i].push_percent(m.primary_percent);
+                            }
+                            if state.config.persist_history {
+                                let rec =
+                                    crate::history::record_from_output(&out, chrono::Utc::now());
+                                let _ = crate::history::append_jsonl(&rec);
+                            }
                         }
                         state.outputs[i] = out;
                         state.last_probe[i] = Some(Instant::now());
@@ -713,8 +737,21 @@ fn poll_config_reload(state: &mut AppState) {
         return;
     };
     if state.config_path_mtime != Some(mtime) {
-        state.config = CliConfig::load_from_path(path);
         state.config_path_mtime = Some(mtime);
+        match CliConfig::try_load_from_path(path) {
+            Ok(Some(mut fresh)) => {
+                // Keep CLI flags (--theme, --refresh-sec, --no-mouse) active after a reload.
+                fresh.overrides = state.config.overrides.clone();
+                fresh.apply_session_overrides();
+                state.config = fresh;
+            }
+            Ok(None) => {}
+            Err(error) => {
+                // Keep the working settings instead of silently reverting to defaults.
+                log::warn!("Ignoring config reload: {error}");
+                state.status_msg = Some("Config error: keeping previous settings".into());
+            }
+        }
     }
 }
 
@@ -743,7 +780,6 @@ fn maybe_schedule_probe(
             tx,
             handle,
         );
-        state.last_full_probe = now;
         return;
     }
 
@@ -784,6 +820,7 @@ fn spawn_full_probe(
     if state.probe_busy {
         return;
     }
+    state.last_full_probe = Instant::now();
     state.probe_busy = true;
     state.refreshing = true;
     let plugins = Arc::clone(plugins);
@@ -1089,6 +1126,36 @@ fn draw_help_modal(f: &mut Frame, r: Rect, theme: &Theme) {
     .style(Style::default().fg(theme.fg))
     .wrap(Wrap { trim: true });
     f.render_widget(help, inner);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_ratios_always_sums_to_100_and_keeps_minimums() {
+        let cases = [
+            [0, 0, 0],
+            [1, 1, 1],
+            [0, 0, 100],
+            [u16::MAX, u16::MAX, u16::MAX],
+            [80, 15, 5],
+            [50, 500, 50],
+            [22, 48, 30],
+        ];
+        for ratios in cases {
+            let out = normalize_ratios(ratios);
+            assert_eq!(
+                out.iter().map(|&v| v as u32).sum::<u32>(),
+                100,
+                "{ratios:?} -> {out:?}"
+            );
+            assert!(
+                out.iter().all(|&v| v >= MIN_PANE_PCT),
+                "{ratios:?} -> {out:?}"
+            );
+        }
+    }
 }
 
 fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {

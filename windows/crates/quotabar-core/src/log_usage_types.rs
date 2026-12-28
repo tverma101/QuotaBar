@@ -279,15 +279,17 @@ impl<T> UsageFileCache<T> {
         mtime: SystemTime,
         parse: impl FnOnce() -> Vec<T>,
     ) -> Arc<Vec<T>> {
-        let fingerprint = usage_file_fingerprint(path, size);
         if let Some(cached) = self.files.get(key) {
-            if cached.size == size && cached.mtime == mtime && cached.fingerprint == fingerprint {
+            if cached.size == size
+                && cached.mtime == mtime
+                && cached.fingerprint == usage_file_fingerprint(path, size)
+            {
                 return Arc::clone(&cached.entries);
             }
-            self.remove(key);
         }
-
+        self.remove(key);
         let entries = Arc::new(parse());
+        let fingerprint = usage_file_fingerprint(path, size);
         let fixed = std::mem::size_of::<CachedUsageFile<T>>()
             + std::mem::size_of::<(SystemTime, Arc<str>)>()
             + std::mem::size_of::<Vec<T>>();
@@ -684,7 +686,11 @@ pub struct TokenBreakdown {
 
 impl TokenBreakdown {
     pub fn total_tokens(&self) -> i32 {
-        self.input + self.cache_write5m + self.cache_write1h + self.cache_read + self.output
+        self.input
+            .saturating_add(self.cache_write5m)
+            .saturating_add(self.cache_write1h)
+            .saturating_add(self.cache_read)
+            .saturating_add(self.output)
     }
 }
 

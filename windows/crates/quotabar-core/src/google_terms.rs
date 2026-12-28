@@ -36,7 +36,7 @@ pub fn is_restricted_google_url(url: &str) -> bool {
 
 /// Cookie hosts that would carry a Google account session.
 pub fn is_google_cookie_host(host: &str) -> bool {
-    let host = host.trim_start_matches('.').to_ascii_lowercase();
+    let host = host.trim_matches('.').to_ascii_lowercase();
     host == "google.com" || host.ends_with(".google.com")
 }
 
@@ -46,15 +46,12 @@ pub fn blocks(restricted: bool) -> bool {
 }
 
 fn url_host(url: &str) -> Option<String> {
-    let rest = url.split_once("://").map(|(_, rest)| rest)?;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    let host_port = authority.rsplit_once('@').map(|(_, host)| host).unwrap_or(authority);
-    let host = if host_port.starts_with('[') {
-        host_port.split(']').next().map(|h| h.trim_start_matches('['))?
-    } else {
-        host_port.split(':').next()?
-    };
-    Some(host.trim_end_matches('.').to_ascii_lowercase())
+    // Use the same URL parser as the HTTP client so backslashes, tabs, missing
+    // slashes, and other parser normalizations cannot hide a restricted host.
+    let parsed = reqwest::Url::parse(url.trim()).ok()?;
+    parsed
+        .host_str()
+        .map(|host| host.trim_end_matches('.').to_ascii_lowercase())
 }
 
 #[cfg(test)]
@@ -77,6 +74,9 @@ mod tests {
             "https://oauth2.googleapis.com/token",
             "https://GEMINI.google.com/_/BardChatUi/data/batchexecute",
             "https://user@cloudcode-pa.googleapis.com:443/x",
+            "https:cloudcode-pa.googleapis.com/v1internal:loadCodeAssist",
+            "https://cloudcode-pa.googleapis.com\\@example.com/v1",
+            "https://cloudcode-pa.googleapis.com\t/v1",
         ] {
             assert!(is_restricted_google_url(url), "{url}");
         }
@@ -85,6 +85,7 @@ mod tests {
             "https://api.github.com/repos/x/y",
             "http://127.0.0.1:4242/x",
             "https://notgemini.google.com.example.com/",
+            "https://evil.example\\@cloudcode-pa.googleapis.com/",
             "not a url",
         ] {
             assert!(!is_restricted_google_url(url), "{url}");
@@ -94,6 +95,7 @@ mod tests {
     #[test]
     fn google_cookie_hosts_and_plugins() {
         assert!(is_google_cookie_host(".google.com"));
+        assert!(is_google_cookie_host("google.com."));
         assert!(is_google_cookie_host("gemini.google.com"));
         assert!(!is_google_cookie_host("cursor.com"));
         assert!(!is_google_cookie_host("notgoogle.com"));
