@@ -477,13 +477,13 @@ fn body_redaction_patterns() -> &'static RedactionPatterns {
         // JWTs and JWEs (eyJ... with 3 to 5 dot-separated segments, e.g. next-auth session cookies).
         jwt: regex_lite::Regex::new(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+){1,3}")
             .expect("valid jwt redaction regex"),
-        api_key: regex_lite::Regex::new(r#"["']?(?:sk-|pk-|api_|key_|secret_)[A-Za-z0-9_-]{12,}["']?"#)
+        api_key: regex_lite::Regex::new(r#"(?:sk-|pk-|api_|key_|secret_)[A-Za-z0-9_-]{12,}"#)
             .expect("valid api key redaction regex"),
         devin_session: regex_lite::Regex::new(r#"devin-session-token\$[^\s"',}\]]+"#)
             .expect("valid devin session redaction regex"),
-        // Match "key": "value" or "key":"value" for any sensitive JSON key in one pass.
+        // Consume escaped quotes as part of the value, including a malformed value ending at EOF.
         json_keys: regex_lite::Regex::new(
-            r#""((?:name|password|token|access_token|refresh_token|secret|api_key|apiKey|authorization|bearer|credential|session_token|sessionToken|auth_token|authToken|id_token|idToken|accessToken|refreshToken|user_id|userId|account_id|accountId|team_id|teamId|org_id|orgId|account_display_name|accountDisplayName|payment_id|paymentId|profile_arn|profileArn|email|login|username|rpc_token|simpleToken|analytics_tracking_id|uuid))":\s*"([^"]+)""#,
+            r#""((?:name|password|token|access_token|refresh_token|secret|api_key|apiKey|authorization|bearer|credential|session_token|sessionToken|auth_token|authToken|id_token|idToken|accessToken|refreshToken|user_id|userId|account_id|accountId|team_id|teamId|org_id|orgId|account_display_name|accountDisplayName|payment_id|paymentId|profile_arn|profileArn|email|login|username|rpc_token|simpleToken|analytics_tracking_id|uuid))"\s*:\s*"((?:\\[\s\S]|[^"\\])*)("|\\?\z)"#,
         )
         .expect("valid json key redaction regex"),
         email: regex_lite::Regex::new(r"[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}")
@@ -532,35 +532,32 @@ fn redact_body(body: &str) -> String {
     let patterns = body_redaction_patterns();
     let mut result = redact_google_cookie_pairs(body);
     redact_matches(&mut result, &patterns.jwt, |caps| redact_value(&caps[0]));
-    redact_matches(&mut result, &patterns.api_key, |caps| {
-        let key = caps[0].trim_matches(|c| c == '"' || c == '\'');
-        redact_value(key)
-    });
+    redact_matches(&mut result, &patterns.api_key, |caps| redact_value(&caps[0]));
     redact_matches(&mut result, &patterns.devin_session, |caps| {
         redact_value(&caps[0])
     });
     redact_matches(&mut result, &patterns.json_keys, |caps| {
-        format!("\"{}\": \"{}\"", &caps[1], redact_value(&caps[2]))
+        let value = if &caps[3] != "\"" || caps[2].contains('\\') {
+            "[REDACTED]".to_string()
+        } else {
+            redact_value(&caps[2])
+        };
+        format!("\"{}\": \"{}\"", &caps[1], value)
     });
     redact_matches(&mut result, &patterns.email, |caps| redact_value(&caps[0]));
     redact_absolute_paths(&result)
 }
 
-/// Redact only the leading window of a response body used by the info log preview.
+/// Redact a bounded complete response, or omit the preview when it is oversized.
 fn redact_body_preview(body: &str) -> String {
     const MAX_REDACTED_PREFIX: usize = 8192;
-    // Redact a wider raw slice first so a secret that crosses the cut boundary
-    // still matches, then trim the redacted text back to the preview size.
-    const RAW_READ_MARGIN: usize = 4096;
-    if body.len() <= MAX_REDACTED_PREFIX {
-        return redact_body(body);
+    const MAX_REDACTION_INPUT: usize = 12_288;
+    // Cutting raw input can sever a recognized secret from its closing quote.
+    // No fixed lookahead margin can establish safety for arbitrarily long values.
+    if body.len() > MAX_REDACTION_INPUT {
+        return format!("[body preview omitted: {} bytes]", body.len());
     }
-    let raw_limit = body.len().min(MAX_REDACTED_PREFIX + RAW_READ_MARGIN);
-    let mut raw_end = raw_limit;
-    while !body.is_char_boundary(raw_end) {
-        raw_end -= 1;
-    }
-    let mut redacted = redact_body(&body[..raw_end]);
+    let mut redacted = redact_body(body);
     let mut cut = MAX_REDACTED_PREFIX.min(redacted.len());
     while !redacted.is_char_boundary(cut) {
         cut -= 1;
@@ -4764,14 +4761,72 @@ abc
     }
 
     #[test]
-    fn redact_body_preview_redacts_only_a_bounded_prefix() {
+    fn redact_body_preview_omits_body_above_redaction_limit() {
         let mut body = String::from("{\"token\":\"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.sig\",");
         body.push_str(&"x".repeat(20_000));
         body.push_str(",\"tail\":\"sk-1234567890abcdefghij\"}");
         let preview = redact_body_preview(&body);
         assert!(preview.len() <= 8192);
         assert!(!preview.contains("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.sig"));
-        assert!(preview.contains("\"token\": \"[REDACTED]\""), "got {preview}");
+        assert_eq!(
+            preview,
+            format!("[body preview omitted: {} bytes]", body.len())
+        );
+    }
+
+    #[test]
+    fn redact_body_preview_never_exposes_an_oversized_unprefixed_json_token() {
+        let body = format!(r#"{{"token":"{}"}}"#, "SyntheticValue".repeat(2_000));
+        let preview = redact_body_preview(&body);
+        assert!(
+            !preview.contains("SyntheticValue"),
+            "oversized sensitive body must not leak"
+        );
+    }
+
+    #[test]
+    fn redact_body_preview_hides_sensitive_json_with_escaped_quote() {
+        let body = r#"{"token":"fixture\"SyntheticAfterTheEscapedQuote","status":"ok"}"#;
+        let preview = redact_body_preview(body);
+        assert!(!preview.contains("SyntheticAfterTheEscapedQuote"));
+        assert!(preview.contains(r#""status":"ok""#));
+    }
+
+    #[test]
+    fn redact_body_preview_hides_unterminated_sensitive_json_value() {
+        for body in [
+            r#"{"token":"UnprefixedSyntheticValueWithoutClosingQuote"#,
+            r#"{"token":"UnprefixedSyntheticValueWithoutClosingQuote\"#,
+        ] {
+            let preview = redact_body_preview(body);
+            assert!(!preview.contains("UnprefixedSyntheticValueWithoutClosingQuote"));
+            assert!(preview.contains("[REDACTED]"));
+        }
+    }
+
+    #[test]
+    fn redact_body_preview_redacts_complete_body_at_input_limit() {
+        let body = format!("{{\"token\":\"{}\",\"status\":\"ok\"}}", "A".repeat(12_262));
+        assert_eq!(body.len(), 12_288);
+        let preview = redact_body_preview(&body);
+        assert!(!preview.contains(&"A".repeat(20)));
+        assert!(preview.contains(r#""status":"ok""#));
+    }
+
+    #[test]
+    fn redact_body_preview_preserves_utf8_boundary() {
+        let body = format!("{}😀safe", "x".repeat(8190));
+        let preview = redact_body_preview(&body);
+        assert_eq!(preview.len(), 8190);
+        assert_eq!(preview, "x".repeat(8190));
+    }
+
+    #[test]
+    fn redact_body_preview_redacts_all_of_a_json_value_after_prefixed_key() {
+        let body = r#"{"token":"sk-1234567890abcdefghij/SyntheticValueAfterKey","status":"ok"}"#;
+        let preview = redact_body_preview(body);
+        assert!(!preview.contains("SyntheticValueAfterKey"));
+        assert!(preview.contains(r#""status":"ok""#));
     }
 
     #[test]

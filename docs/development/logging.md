@@ -61,6 +61,10 @@ bodies are never logged in full; on an HTTP error the app may record a redacted,
 preview at Debug to aid diagnosis — run through the same redaction first. The redaction rules match the
 original app's, and a test suite guards them.
 
+Windows HTTP logging omits the response-body preview entirely when a body exceeds the bounded
+redaction input limit (12 KiB). Windows support reports read a bounded log snapshot and omit any
+partial leading line, since its missing prefix could have identified sensitive data.
+
 ## Write path
 
 The shared file sink queues open, appends, and rotation on a serial background queue, so a slow disk

@@ -267,3 +267,83 @@ fn real_log_read_anonymizes_account_ids_without_rewriting_disk() {
     assert_eq!(std::fs::read_to_string(&log).unwrap(), raw);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn oversized_single_log_line_never_publishes_a_secret_suffix() {
+    let dir = std::env::temp_dir().join(format!(
+        "quotabar-support-partial-line-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let log = dir.join("single.log");
+    // The key is outside the read window; the remaining value has no distinctive prefix.
+    let raw = format!("password={}", "SyntheticFixtureValue".repeat(150_000));
+    std::fs::write(&log, raw.as_bytes()).unwrap();
+    let result = super::read_log_tail_redacted(&log, None, &mut AccountAliases::default());
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(
+        result.as_deref() == Some(""),
+        "incomplete secret-bearing line must be omitted"
+    );
+}
+
+#[test]
+fn log_tail_snapshot_never_reads_appends_after_captured_length() {
+    use std::io::Cursor;
+    let original = b"older row\nlatest row\n";
+    let mut bytes = original.to_vec();
+    bytes.extend(b"appended after snapshot\n");
+    let len = original.len() as u64;
+    for (limit, expected) in [(1024, "older row\nlatest row\n"), (11, "latest row\n")] {
+        let mut input = Cursor::new(bytes.as_slice());
+        let result = super::read_log_tail_snapshot(&mut input, len, limit).unwrap();
+        assert_eq!(result, expected);
+        assert_eq!(input.position(), len);
+    }
+}
+
+#[test]
+fn log_tail_snapshot_discards_cut_line_and_keeps_exact_boundary() {
+    use std::io::Cursor;
+    let raw = b"password=SyntheticValue\nsafe row\n";
+    let len = raw.len() as u64;
+    let mut input = Cursor::new(raw.as_slice());
+    assert_eq!(
+        super::read_log_tail_snapshot(&mut input, len, 16).as_deref(),
+        Some("safe row\n")
+    );
+    assert_eq!(
+        super::read_log_tail_snapshot(&mut input, len, 9).as_deref(),
+        Some("safe row\n")
+    );
+}
+
+#[test]
+fn log_tail_snapshot_fails_closed_if_file_is_truncated() {
+    use std::io::Cursor;
+    let raw = b"short replacement";
+    let mut input = Cursor::new(raw.as_slice());
+    // The captured length no longer exists, even when the seek succeeds.
+    assert!(super::read_log_tail_snapshot(&mut input, 64, 16).is_none());
+    assert!(super::read_log_tail_snapshot(&mut input, 64, 1024).is_none());
+}
+
+#[test]
+fn log_tail_snapshot_handles_empty_input_and_zero_limit() {
+    use std::io::Cursor;
+    let mut input = Cursor::new(b"".as_slice());
+    assert_eq!(
+        super::read_log_tail_snapshot(&mut input, 0, 1024).as_deref(),
+        Some("")
+    );
+    let mut input = Cursor::new(b"not read".as_slice());
+    assert_eq!(
+        super::read_log_tail_snapshot(&mut input, 8, 0).as_deref(),
+        Some("")
+    );
+    assert_eq!(input.position(), 0);
+}

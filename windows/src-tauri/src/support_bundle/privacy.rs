@@ -346,19 +346,52 @@ fn process_log_tail_for_bundle(
 }
 
 fn read_log_tail_text(path: &Path, max_bytes: u64) -> Option<String> {
-    let len = fs::metadata(path).ok()?.len();
-    if len <= max_bytes {
-        return fs::read_to_string(path).ok();
-    }
-    use std::io::{Read, Seek, SeekFrom};
     let mut file = fs::File::open(path).ok()?;
-    file.seek(SeekFrom::Start(len - max_bytes)).ok()?;
-    let mut bytes = Vec::with_capacity(max_bytes as usize);
-    file.read_to_end(&mut bytes).ok()?;
-    let text = String::from_utf8_lossy(&bytes).into_owned();
-    // The read starts in the middle of a line; drop that incomplete line.
-    let start = text.find('\n').map_or(0, |index| index + 1);
-    Some(text[start..].to_string())
+    let len = file.metadata().ok()?.len();
+    read_log_tail_snapshot(&mut file, len, max_bytes)
+}
+
+/// Read only the bytes in the captured length, never content appended during the read.
+fn read_log_tail_snapshot(
+    file: &mut (impl std::io::Read + std::io::Seek),
+    len: u64,
+    max_bytes: u64,
+) -> Option<String> {
+    use std::io::SeekFrom;
+    let count = len.min(max_bytes);
+    if count == 0 {
+        return Some(String::new());
+    }
+    let start = len - count;
+    let mut starts_in_line = false;
+    if start > 0 {
+        // One bounded lookbehind byte tells whether the tail begins at a full line.
+        file.seek(SeekFrom::Start(start - 1)).ok()?;
+        let mut preceding = [0u8; 1];
+        file.read_exact(&mut preceding).ok()?;
+        starts_in_line = preceding[0] != b'\n';
+    } else {
+        file.seek(SeekFrom::Start(0)).ok()?;
+    }
+    let mut bytes = vec![0u8; usize::try_from(count).ok()?];
+    // A short read means the file was truncated during the snapshot; do not
+    // publish a fragment from an inconsistent snapshot.
+    file.read_exact(&mut bytes).ok()?;
+    let safe_start = if starts_in_line {
+        // The missing prefix might identify the remaining bytes as secret.
+        // If the fragment has no newline, none of this tail is safe to keep.
+        bytes
+            .iter()
+            .position(|&byte| byte == b'\n')
+            .map_or(bytes.len(), |i| i + 1)
+    } else {
+        0
+    };
+    if start == 0 {
+        String::from_utf8(bytes).ok()
+    } else {
+        Some(String::from_utf8_lossy(&bytes[safe_start..]).into_owned())
+    }
 }
 
 pub(super) fn read_log_tail_redacted(
