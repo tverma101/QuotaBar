@@ -483,7 +483,7 @@ fn body_redaction_patterns() -> &'static RedactionPatterns {
             .expect("valid devin session redaction regex"),
         // Consume escaped quotes as part of the value, including a malformed value ending at EOF.
         json_keys: regex_lite::Regex::new(
-            r#""((?:name|password|token|access_token|refresh_token|secret|api_key|apiKey|authorization|bearer|credential|session_token|sessionToken|auth_token|authToken|id_token|idToken|accessToken|refreshToken|user_id|userId|account_id|accountId|team_id|teamId|org_id|orgId|account_display_name|accountDisplayName|payment_id|paymentId|profile_arn|profileArn|email|login|username|rpc_token|simpleToken|analytics_tracking_id|uuid))"\s*:\s*"((?:\\[\s\S]|[^"\\])*)("|\\?\z)"#,
+            r#""((?i:name|password|token|access_token|refresh_token|secret|api_key|apiKey|authorization|bearer|credential|cookie|set-cookie|session_token|sessionToken|auth_token|authToken|id_token|idToken|accessToken|refreshToken|user_id|userId|account_id|accountId|team_id|teamId|org_id|orgId|account_display_name|accountDisplayName|payment_id|paymentId|profile_arn|profileArn|email|login|username|rpc_token|simpleToken|analytics_tracking_id|uuid))"\s*:\s*"((?:\\[\s\S]|[^"\\])*)("|\\?\z)"#,
         )
         .expect("valid json key redaction regex"),
         email: regex_lite::Regex::new(r"[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}")
@@ -530,19 +530,31 @@ fn redact_matches(
 /// Redact sensitive patterns in response body for logging
 fn redact_body(body: &str) -> String {
     let patterns = body_redaction_patterns();
-    let mut result = redact_google_cookie_pairs(body);
-    redact_matches(&mut result, &patterns.jwt, |caps| redact_value(&caps[0]));
-    redact_matches(&mut result, &patterns.api_key, |caps| redact_value(&caps[0]));
-    redact_matches(&mut result, &patterns.devin_session, |caps| {
-        redact_value(&caps[0])
-    });
+    // Match sensitive JSON fields on the original text. Generic cookie or
+    // token substitutions can alter escape sequences and expose a suffix if
+    // they run first. Only non-credential identity fields retain masked hints.
+    let mut result = body.to_string();
     redact_matches(&mut result, &patterns.json_keys, |caps| {
-        let value = if &caps[3] != "\"" || caps[2].contains('\\') {
+        let identity_field = matches!(
+            caps[1].to_ascii_lowercase().as_str(),
+            "name" | "user_id" | "userid" | "account_id" | "accountid"
+                | "team_id" | "teamid" | "org_id" | "orgid"
+                | "account_display_name" | "accountdisplayname"
+                | "payment_id" | "paymentid" | "profile_arn" | "profilearn"
+                | "email" | "login" | "username" | "analytics_tracking_id" | "uuid"
+        );
+        let value = if !identity_field || &caps[3] != "\"" || caps[2].contains('\\') {
             "[REDACTED]".to_string()
         } else {
             redact_value(&caps[2])
         };
         format!("\"{}\": \"{}\"", &caps[1], value)
+    });
+    result = redact_google_cookie_pairs(&result);
+    redact_matches(&mut result, &patterns.jwt, |caps| redact_value(&caps[0]));
+    redact_matches(&mut result, &patterns.api_key, |caps| redact_value(&caps[0]));
+    redact_matches(&mut result, &patterns.devin_session, |caps| {
+        redact_value(&caps[0])
     });
     redact_matches(&mut result, &patterns.email, |caps| redact_value(&caps[0]));
     redact_absolute_paths(&result)
@@ -4790,6 +4802,32 @@ abc
         let preview = redact_body_preview(body);
         assert!(!preview.contains("SyntheticAfterTheEscapedQuote"));
         assert!(preview.contains(r#""status":"ok""#));
+    }
+
+    #[test]
+    fn redact_body_preview_masks_structured_value_before_cookie_patterns() {
+        let body = r#"{"token":"SID=longsyntheticprefix\"abc SyntheticAfterQuote","status":"ok"}"#;
+        let preview = redact_body_preview(body);
+        assert!(!preview.contains("SyntheticAfterQuote"));
+        assert!(!preview.contains("longsyntheticprefix"));
+        assert!(preview.contains(r#""status":"ok""#));
+        assert!(preview.contains(r#""token": "[REDACTED]""#));
+    }
+
+    #[test]
+    fn redact_body_preview_fully_masks_known_credential_values() {
+        let body = r#"{"password":"FIRSTSyntheticFixtureLAST","refreshToken":"ABCDsyntheticFixtureWXYZ","user_id":"user-fixtureabcdefghijklmnop","status":"ok"}"#;
+        let preview = redact_body_preview(body);
+        for fragment in ["FIRST", "LAST", "ABCD", "WXYZ", "SyntheticFixture", "syntheticFixture"] {
+            assert!(!preview.contains(fragment));
+        }
+        assert!(preview.contains(r#""password": "[REDACTED]""#));
+        assert!(preview.contains(r#""refreshToken": "[REDACTED]""#));
+        assert!(preview.contains("user...mnop"));
+        assert!(preview.contains(r#""status":"ok""#));
+
+        let case_variant = redact_body_preview(r#"{"TOKEN":"FIRSTSyntheticFixtureLAST","Cookie":"ABCDsyntheticFixtureWXYZ"}"#);
+        assert_eq!(case_variant, r#"{"TOKEN": "[REDACTED]","Cookie": "[REDACTED]"}"#);
     }
 
     #[test]

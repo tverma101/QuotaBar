@@ -62,7 +62,8 @@ preview at Debug to aid diagnosis — run through the same redaction first. The 
 original app's, and a test suite guards them.
 
 Windows HTTP logging omits the response-body preview entirely when a body exceeds the bounded
-redaction input limit (12 KiB). Windows support reports read a bounded log snapshot and omit any
+redaction input limit (12 KiB). Recognized credential fields in JSON response bodies are fully
+masked before other patterns are applied. Windows support reports read a bounded log snapshot and omit any
 partial leading line, since its missing prefix could have identified sensitive data.
 
 ## Write path
