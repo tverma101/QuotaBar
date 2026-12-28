@@ -20,7 +20,7 @@ Set `QUOTABAR_SPLIT_TESTS=1`, as CI does, to run the Swift tests as two halves a
 
 ## macOS CI routing
 
-Pull requests whose entire diff is documentation, Markdown, Windows code, or the Windows CI workflow skip the macOS build and test job. Changes to macOS or shared inputs still run the full macOS suite. Manual macOS dispatch and the dedicated benchmark branch remain available. Windows CI inspects the full Git diff for changes to Windows, the shared Rust engine, bundled pricing catalogs, or updater workflows. An unavailable comparison baseline runs the affected platform's suite. Windows release tags and manual runs always build the installer.
+Pull requests whose entire diff is documentation, Markdown, Windows code, or the Windows CI workflow skip the macOS build and test job. Changes to macOS or shared inputs still run the full macOS suite. Manual macOS dispatch and the dedicated benchmark branch remain available. Windows CI inspects the full Git diff for changes to Windows, the shared Rust engine, bundled pricing catalogs, or updater workflows. Changes limited to `windows/docs` or Markdown files under `windows/` do not start Windows CI, Linux Desktop CI, or Linux CI. An unavailable comparison baseline runs the affected platform's suite. Windows release tags and manual runs always build the installer.
 
 macOS CI uses two jobs that run at the same time: **Build and Test** runs the public suite, and **Verify Rust Engine and Build Policy** runs the [Rust port checks](rust-port-verification.md).
 

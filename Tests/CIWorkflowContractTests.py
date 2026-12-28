@@ -13,6 +13,7 @@ WINDOWS_WORKFLOW = ROOT / ".github" / "workflows" / "windows-ci.yml"
 LINUX_DESKTOP_WORKFLOW = ROOT / ".github" / "workflows" / "linux-desktop-ci.yml"
 CLASSIFIER = ROOT / "script" / "ci_needs_macos.sh"
 WINDOWS_CLASSIFIER = ROOT / "script" / "ci_needs_windows.sh"
+LINUX_CLASSIFIER = ROOT / "script" / "ci_needs_linux.sh"
 LINUX_DESKTOP_CLASSIFIER = ROOT / "script" / "ci_needs_linux_desktop.sh"
 HISTORY = ROOT / "script" / "check_public_history.py"
 
@@ -334,6 +335,27 @@ class CINeedsWindowsClassifierTests(TemporaryGitRepoMixin, unittest.TestCase):
             self.assertEqual(self.classify(repo, ""), "true")
             self.assertEqual(self.classify(repo, "missing-base"), "true")
 
+    def test_skips_markdown_and_docs_only_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            self.initialize_repo(repo)
+            for path in ("windows/README.md", "windows/docs/guide.md", "windows/plugins/mock/README.md"):
+                with self.subTest(path=path):
+                    base = self.short_oid(repo)
+                    self.write_file(repo, path, "docs\n")
+                    self.commit_paths(repo, [path], "change Windows docs")
+                    self.assertEqual(self.classify(repo, base), "false")
+
+    def test_runs_when_windows_code_changes_with_docs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            self.initialize_repo(repo)
+            base = self.short_oid(repo)
+            self.write_file(repo, "windows/docs/guide.md", "docs\n")
+            self.write_file(repo, "windows/src/app.tsx", "code\n")
+            self.commit_paths(repo, ["windows/docs/guide.md", "windows/src/app.tsx"], "change code and docs")
+            self.assertEqual(self.classify(repo, base), "true")
+
 
 class CINeedsLinuxDesktopClassifierTests(TemporaryGitRepoMixin, unittest.TestCase):
     def test_routes_app_inputs_and_skips_macos_changes(self):
@@ -357,11 +379,75 @@ class CINeedsLinuxDesktopClassifierTests(TemporaryGitRepoMixin, unittest.TestCas
                     self.assertEqual(self.classify(repo, base), expected)
             self.assertEqual(self.classify(repo, "missing-base"), "true")
 
+    def test_skips_markdown_and_docs_only_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            self.initialize_repo(repo)
+            for path in ("windows/README.md", "windows/docs/guide.md", "windows/plugins/mock/README.md"):
+                with self.subTest(path=path):
+                    base = self.short_oid(repo)
+                    self.write_file(repo, path, "docs\n")
+                    self.commit_paths(repo, [path], "change Windows docs")
+                    self.assertEqual(self.classify(repo, base), "false")
+
     def classify(self, repo, base):
         return subprocess.run(
             ["bash", str(LINUX_DESKTOP_CLASSIFIER), base],
             cwd=repo, capture_output=True, text=True, check=True,
         ).stdout.strip()
+
+
+class CINeedsLinuxClassifierTests(TemporaryGitRepoMixin, unittest.TestCase):
+    def classify(self, repo, base):
+        return subprocess.run(
+            ["bash", str(LINUX_CLASSIFIER), base],
+            cwd=repo, capture_output=True, text=True, check=True,
+        ).stdout.strip()
+
+    def test_routes_portable_crates_and_skips_macos_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            self.initialize_repo(repo)
+            for path, expected in (
+                ("windows/crates/quotabar-cli/src/main.rs", "true"),
+                ("windows/Cargo.toml", "true"),
+                ("windows/Cargo.lock", "true"),
+                ("windows/plugins/mock/plugin.js", "true"),
+                ("Rust/quotabar-engine/src/lib.rs", "true"),
+                ("Rust/quotabar-core/src/lib.rs", "true"),
+                ("Sources/QuotaBar/Resources/pricing_supplement.json", "true"),
+                (".github/workflows/linux-ci.yml", "true"),
+                ("script/ci_needs_linux.sh", "true"),
+                ("Sources/App.swift", "false"),
+            ):
+                with self.subTest(path=path):
+                    base = self.short_oid(repo)
+                    self.write_file(repo, path, "change\n")
+                    self.commit_paths(repo, [path], "change input")
+                    self.assertEqual(self.classify(repo, base), expected)
+            self.assertEqual(self.classify(repo, ""), "true")
+            self.assertEqual(self.classify(repo, "missing-base"), "true")
+
+    def test_skips_markdown_only_crate_and_plugin_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            self.initialize_repo(repo)
+            for path in ("windows/plugins/antigravity-cli/README.md", "windows/crates/quotabar-cli/README.md"):
+                with self.subTest(path=path):
+                    base = self.short_oid(repo)
+                    self.write_file(repo, path, "docs\n")
+                    self.commit_paths(repo, [path], "change Markdown")
+                    self.assertEqual(self.classify(repo, base), "false")
+
+    def test_runs_when_plugin_code_changes_with_markdown(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            self.initialize_repo(repo)
+            base = self.short_oid(repo)
+            self.write_file(repo, "windows/plugins/mock/README.md", "docs\n")
+            self.write_file(repo, "windows/plugins/mock/plugin.js", "code\n")
+            self.commit_paths(repo, ["windows/plugins/mock/README.md", "windows/plugins/mock/plugin.js"], "change code and docs")
+            self.assertEqual(self.classify(repo, base), "true")
 
 
 class CINeedsMacOSClassifierTests(TemporaryGitRepoMixin, unittest.TestCase):

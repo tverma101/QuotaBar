@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Markdown and `windows/docs` changes cannot affect Windows builds or tests.
 if [[ -n "${1-}" ]] && git diff --quiet --no-ext-diff --no-renames "$1" HEAD -- \
     windows \
+    ':(exclude)windows/docs' \
+    ':(exclude,glob)windows/**/*.md' \
     Rust/quotabar-engine \
     Sources/QuotaBar/Resources/pricing_litellm_snapshot.json \
     Sources/QuotaBar/Resources/pricing_models_dev_snapshot.json \
