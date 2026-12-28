@@ -9,6 +9,13 @@ import { useModernLayoutStore } from "@/stores/modern-layout-store"
 
 const { invoke, isTauri } = vi.hoisted(() => ({ invoke: vi.fn(), isTauri: vi.fn() }))
 vi.mock("@tauri-apps/api/core", () => ({ invoke, isTauri }))
+// This jsdom test supplies native writes through invoke; native store reads
+// must also be isolated, including Modern layout's serialized persistence.
+vi.mock("@tauri-apps/plugin-store", () => ({
+  LazyStore: class {
+    async get() { return undefined }
+  },
+}))
 
 type Props = ComponentProps<typeof SettingsPage>
 
