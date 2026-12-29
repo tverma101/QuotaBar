@@ -12,10 +12,25 @@ export type UsageHistoryExportRow = {
 const CSV_BOM = "\uFEFF"
 
 function csvEscape(value: string): string {
-  if (/[",\n\r]/.test(value)) {
+  if (/[",;\t\n\r]/.test(value)) {
     return `"${value.replace(/"/g, '""')}"`
   }
   return value
+}
+
+/** CSV quoting protects delimiters, not spreadsheet evaluation. Prefix formula-
+ * looking text (including leading whitespace) without touching numeric cells. */
+function spreadsheetText(value: string): string {
+  return /^(?:[\t\r\n]|[\s\u0000-\u001f\u007f]*[=+\-@＝＋－＠])/u.test(value) ? "'" + value : value
+}
+
+function csvText(value: string): string {
+  return csvEscape(spreadsheetText(value))
+}
+
+/** Comments are single physical records even for multiline stored labels. */
+function metadataText(value: string): string {
+  return value.replace(/\r/g, "\\r").replace(/\n/g, "\\n")
 }
 
 /** Quote every cell so LibreOffice/Calc does not glue `21.06` + `Pro` into one column. */
@@ -93,10 +108,10 @@ export function buildQuotaHistoryCsv(rows: UsageHistoryExportRow[]): string {
     const plan = r.plan ?? ""
     return [
       csvCell(at),
-      csvCell(r.instanceId),
-      csvCell(r.displayName),
+      csvCell(spreadsheetText(r.instanceId)),
+      csvCell(spreadsheetText(r.displayName)),
       csvCell(formatUsagePercent(r.primaryPercent)),
-      csvCell(plan),
+      csvCell(spreadsheetText(plan)),
     ].join(",")
   })
   return joinCsvLines([...meta, header, ...dataLines])
@@ -113,8 +128,8 @@ export function buildDailyTokensCsv(rows: UsageDailyRow[]): string {
     commentLine(`QuotaBar daily token export`),
     commentLine(`generated_at,${generated}`),
     commentLine(`rows,${rows.length}`),
-    commentLine(`date_from,${from ?? ""}`),
-    commentLine(`date_to,${to ?? ""}`),
+    commentLine(`date_from,${csvText(metadataText(from ?? ""))}`),
+    commentLine(`date_to,${csvText(metadataText(to ?? ""))}`),
     commentLine(`total_tokens,${totalTokens}`),
     commentLine(`total_cost_usd,${totalCost != null ? totalCost.toFixed(4) : ""}`),
     commentLine(
@@ -129,15 +144,15 @@ export function buildDailyTokensCsv(rows: UsageDailyRow[]): string {
   const dataLines = rows.map((r) => {
     const notes = r.costUsd == null ? sourceNote(r.source) : ""
     return [
-      csvEscape(r.dayKey),
-      csvEscape(r.displayName),
-      csvEscape(r.instanceId),
+      csvText(r.dayKey),
+      csvText(r.displayName),
+      csvText(r.instanceId),
       r.totalTokens != null ? String(r.totalTokens) : "",
       r.inputTokens != null ? String(r.inputTokens) : "",
       r.outputTokens != null ? String(r.outputTokens) : "",
       r.costUsd != null ? String(r.costUsd) : "",
-      csvEscape(r.source),
-      csvEscape(notes),
+      csvText(r.source),
+      csvText(notes),
     ].join(",")
   })
 
@@ -163,7 +178,9 @@ export function buildDailyTokensCsv(rows: UsageDailyRow[]): string {
             .sort(([a], [b]) => a.localeCompare(b))
             .map(([id, v]) =>
               commentLine(
-                `${id},${v.label},tokens=${v.tokens},cost_usd=${v.cost != null ? v.cost.toFixed(4) : ""}`,
+                // Keep the literal comment marker at the front; account IDs and
+                // labels are separate escaped text cells, not part of the syntax.
+                `account,${csvText(metadataText(id))},${csvText(metadataText(v.label))},tokens=${v.tokens},cost_usd=${v.cost != null ? v.cost.toFixed(4) : ""}`,
               ),
             ),
         ]
@@ -190,7 +207,7 @@ export function buildExportSummary(
     "",
     `Daily token rows: ${dailyRows.length}`,
   ]
-  if (from && to) lines.push(`Daily date range: ${from} to ${to}`)
+  if (from && to) lines.push(`Daily date range: ${metadataText(from)} to ${metadataText(to)}`)
   lines.push(`Total tokens (daily file): ${totalTokens.toLocaleString("en-US")}`)
   if (totalCost != null) {
     lines.push(`Total cost USD (daily file): $${totalCost.toFixed(2)}`)
