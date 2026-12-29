@@ -1112,7 +1112,7 @@ export async function saveTotalSpendMetric(value: string): Promise<void> {
   await saveSettingWithRollback(TOTAL_SPEND_METRIC_KEY, value);
 }
 
-export async function loadTokenSpeedView(): Promise<TokenSpeedView> {
+async function readTokenSpeedView(): Promise<TokenSpeedView> {
   const stored = await store.get<Partial<TokenSpeedView>>(TOKEN_SPEED_VIEW_KEY);
   return {
     focus: stored?.focus === "responseTime" ? "responseTime" : DEFAULT_TOKEN_SPEED_VIEW.focus,
@@ -1120,8 +1120,18 @@ export async function loadTokenSpeedView(): Promise<TokenSpeedView> {
   };
 }
 
-export async function saveTokenSpeedView(view: TokenSpeedView): Promise<void> {
-  await saveSettingWithRollback(TOKEN_SPEED_VIEW_KEY, view);
+export async function loadTokenSpeedView(): Promise<TokenSpeedView> {
+  await pendingSettingsWrite;
+  return readTokenSpeedView();
+}
+
+export async function saveTokenSpeedView(changes: Partial<TokenSpeedView>): Promise<TokenSpeedView> {
+  let view!: TokenSpeedView;
+  await saveSettings(async () => {
+    view = { ...await readTokenSpeedView(), ...changes };
+    return [[TOKEN_SPEED_VIEW_KEY, view]];
+  });
+  return view;
 }
 
 export async function loadShowAccountIdentity(): Promise<boolean> {

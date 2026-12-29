@@ -130,6 +130,13 @@ pub fn usage_history_retention_days(app_data_dir: &Path) -> u32 {
 }
 
 pub fn prune_by_retention(app_data_dir: &Path) -> rusqlite::Result<()> {
+    prune_by_retention_at(app_data_dir, chrono::Local::now())
+}
+
+fn prune_by_retention_at<Tz: chrono::TimeZone>(
+    app_data_dir: &Path,
+    now: chrono::DateTime<Tz>,
+) -> rusqlite::Result<()> {
     let days = usage_history_retention_days(app_data_dir);
     if days == 0 {
         return Ok(());
@@ -138,22 +145,22 @@ pub fn prune_by_retention(app_data_dir: &Path) -> rusqlite::Result<()> {
     if !path.exists() {
         return Ok(());
     }
-    let cutoff_ms = chrono::Utc::now().timestamp_millis() - i64::from(days) * 86_400_000;
+    let cutoff_ms = now.timestamp_millis() - i64::from(days) * 86_400_000;
     let conn = Connection::open(&path)?;
     init_schema(&conn)?;
     conn.execute(
         "DELETE FROM usage_history WHERE captured_at_ms < ?1",
         [cutoff_ms],
     )?;
-    let cutoff_day = chrono::DateTime::from_timestamp_millis(cutoff_ms)
-        .map(|dt| dt.format("%Y-%m-%d").to_string())
-        .unwrap_or_default();
-    if !cutoff_day.is_empty() {
-        let _ = conn.execute(
-            "DELETE FROM usage_daily WHERE day_key < ?1",
-            [cutoff_day.as_str()],
-        );
-    }
+    // Daily keys are calendar-day buckets, not UTC instants. Use the local
+    // calendar boundary so the selected retention age never shifts at UTC midnight.
+    let cutoff_day = (now.date_naive() - chrono::Duration::days(i64::from(days)))
+        .format("%Y-%m-%d")
+        .to_string();
+    let _ = conn.execute(
+        "DELETE FROM usage_daily WHERE day_key < ?1",
+        [cutoff_day.as_str()],
+    );
     Ok(())
 }
 
@@ -623,5 +630,72 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM usage_history", [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn daily_retention_uses_local_calendar_boundary_not_utc_day() {
+        // Local December 28 is a different UTC date in each case.
+        for stamp in ["2026-12-28T20:00:00-08:00", "2026-12-28T04:00:00+09:00"] {
+            let now = chrono::DateTime::parse_from_rfc3339(stamp).unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            write_settings_with_retention(dir.path(), true, 1);
+            let conn = Connection::open(usage_history_db_path(dir.path())).unwrap();
+            init_schema(&conn).unwrap();
+            for day in ["2026-12-26", "2026-12-27", "2026-12-28"] {
+                conn.execute(
+                    "INSERT INTO usage_daily (instance_id, day_key, display_name, total_tokens, ingested_at_ms)
+                     VALUES ('fixture-local', ?1, 'Test', 42, 0)",
+                    [day],
+                )
+                .unwrap();
+            }
+            let instant_cutoff = now.timestamp_millis() - 86_400_000;
+            for stamp in [instant_cutoff - 1, instant_cutoff] {
+                conn.execute(
+                    "INSERT INTO usage_history (instance_id, captured_at_ms, display_name, primary_percent)
+                     VALUES ('fixture-local', ?1, 'Test', 50)",
+                    [stamp],
+                )
+                .unwrap();
+            }
+            prune_by_retention_at(dir.path(), now).unwrap();
+            let days: Vec<_> = crate::usage_daily::list_all(dir.path())
+                .unwrap()
+                .into_iter()
+                .map(|row| row.day_key)
+                .collect();
+            assert_eq!(days, ["2026-12-28", "2026-12-27"], "{stamp}");
+            let snapshots = list_recent(dir.path(), 10).unwrap();
+            assert_eq!(
+                snapshots.len(),
+                1,
+                "snapshot cutoff remains exact elapsed time"
+            );
+            assert_eq!(snapshots[0].captured_at_ms, instant_cutoff);
+        }
+    }
+
+    #[test]
+    fn zero_retention_keeps_old_daily_rows_and_snapshots() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-28T20:00:00-08:00").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        write_settings_with_retention(dir.path(), true, 0);
+        let conn = Connection::open(usage_history_db_path(dir.path())).unwrap();
+        init_schema(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO usage_daily (instance_id, day_key, display_name, total_tokens, ingested_at_ms)
+             VALUES ('fixture-local', '2025-01-01', 'Test', 42, 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO usage_history (instance_id, captured_at_ms, display_name, primary_percent)
+             VALUES ('fixture-local', 0, 'Test', 50)",
+            [],
+        )
+        .unwrap();
+        prune_by_retention_at(dir.path(), now).unwrap();
+        assert_eq!(crate::usage_daily::list_all(dir.path()).unwrap().len(), 1);
+        assert_eq!(list_recent(dir.path(), 10).unwrap().len(), 1);
     }
 }
