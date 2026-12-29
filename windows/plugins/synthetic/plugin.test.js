@@ -849,6 +849,25 @@ describe("synthetic plugin", () => {
       expect(result.lines.find((l) => l.label === "Mana Bar")).toBeTruthy();
     });
 
+    it("does not invent measured zero requests when legacy quota usage is missing", () => {
+      const ctx = makeCtx()
+      setPiAuth(ctx, "syn_fixture")
+      mockHttp(ctx, { subscription: { limit: 600, requests: null }, freeToolCalls: { limit: 500, requests: "bad" }, search: { hourly: { limit: 250 } } })
+      const { lines } = plugin.probe(ctx)
+      expect(lines).toHaveLength(1)
+      expect(lines[0]).toMatchObject({ type: "badge", label: "Quotas" })
+    })
+
+    it("preserves measured zero requests in legacy quota lines", () => {
+      const ctx = makeCtx()
+      setPiAuth(ctx, "syn_fixture")
+      mockHttp(ctx, { subscription: { limit: 600, requests: 0 }, freeToolCalls: { limit: 500, requests: 0 }, search: { hourly: { limit: 250, requests: 0 } } })
+      const { lines } = plugin.probe(ctx)
+      for (const label of ["Subscription", "Free Tool Calls", "Search"]) {
+        expect(lines.find(l => l.label === label)).toMatchObject({used: 0})
+      }
+    })
+
     it("returns fallback badge when payload has no matching quota fields", () => {
       var ctx = makeCtx();
       setPiAuth(ctx, "syn_testkey");
