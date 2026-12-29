@@ -68,8 +68,59 @@ describe("copilot plugin", () => {
     expect(() => plugin.probe(ctx)).toThrow("Not logged in. Run `gh auth login` first.");
   });
 
+  it.each([null, {}, { refreshToken: "synthetic-refresh-only" }, { accessToken: "  ", sessionKey: " " }])(
+    "does not borrow machine credentials for an extra account with %j", async (credential) => {
+      const ctx = makePluginTestContext();
+      ctx.account = { instanceId: "copilot:work", baseProviderId: "copilot" };
+      ctx.util.readProviderCredential = vi.fn(() => credential);
+      ctx.host.fs.writeText("~/.config/github-copilot/apps.json", JSON.stringify({ "github.com": { oauth_token: "synthetic-editor" } }));
+      ctx.host.fs.exists = vi.fn(ctx.host.fs.exists);
+      ctx.host.fs.readText = vi.fn(ctx.host.fs.readText);
+      setKeychainToken(ctx, "synthetic-keychain");
+      mockUsageOk(ctx);
+      const plugin = await loadPlugin();
+      expect(() => plugin.probe(ctx)).toThrow("Copilot account");
+      expect(ctx.host.http.request).not.toHaveBeenCalled();
+      expect(ctx.host.env.get).not.toHaveBeenCalled();
+      expect(ctx.host.fs.exists).not.toHaveBeenCalled();
+      expect(ctx.host.fs.readText).not.toHaveBeenCalled();
+      expect(ctx.host.keychain.readGenericPassword).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["copilot", "copilot:work"])("uses only the saved token for %s", async (instanceId) => {
+    const ctx = makePluginTestContext();
+    ctx.account = { instanceId, baseProviderId: "copilot" };
+    ctx.util.readProviderCredential = vi.fn(() => ({ accessToken: "synthetic-saved-token" }));
+    setKeychainToken(ctx, "synthetic-keychain");
+    mockUsageOk(ctx);
+    const result = (await loadPlugin()).probe(ctx);
+    expect(result.lines.find((line) => line.label === "Credits")).toBeTruthy();
+    expect(ctx.host.http.request).toHaveBeenCalledTimes(1);
+    expect(ctx.host.http.request.mock.calls[0][0].headers.Authorization).toBe("token synthetic-saved-token");
+    expect(ctx.host.env.get).not.toHaveBeenCalled();
+    expect(ctx.host.keychain.readGenericPassword).not.toHaveBeenCalled();
+    expect(ctx.host.keychain.writeGenericPassword).not.toHaveBeenCalled();
+  });
+
+  it("rejects an invalid saved extra account token without falling back to local tokens", async () => {
+    const ctx = makePluginTestContext();
+    ctx.account = { instanceId: "copilot:work", baseProviderId: "copilot" };
+    ctx.util.readProviderCredential = vi.fn(() => ({ sessionKey: "synthetic-saved-token" }));
+    setKeychainToken(ctx, "synthetic-keychain");
+    ctx.host.http.request.mockReturnValue({ status: 401, bodyText: "" });
+    const plugin = await loadPlugin();
+    expect(() => plugin.probe(ctx)).toThrow("Token invalid");
+    expect(ctx.host.http.request).toHaveBeenCalledTimes(1);
+    expect(ctx.host.http.request.mock.calls[0][0].headers.Authorization).toBe("token synthetic-saved-token");
+    expect(ctx.host.env.get).not.toHaveBeenCalled();
+    expect(ctx.host.keychain.readGenericPassword).not.toHaveBeenCalled();
+    expect(ctx.host.keychain.deleteGenericPassword).not.toHaveBeenCalled();
+  });
+
   it("loads token from QuotaBar keychain", async () => {
     const ctx = makePluginTestContext();
+    ctx.account = { instanceId: "copilot", baseProviderId: "copilot" };
     setKeychainToken(ctx, "ghu_keychain");
     mockUsageOk(ctx);
     const plugin = await loadPlugin();
