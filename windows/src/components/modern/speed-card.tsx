@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useState, type ReactNode } from "react"
 import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, Info } from "lucide-react"
 import { FocusFigures, type FocusFigure } from "@/components/modern/focus-figures"
 import { GroupCard, ProviderGlyph } from "@/components/modern/mac-ui"
@@ -32,6 +32,7 @@ export function SpeedCard({
   analytics,
   focus,
   compact,
+  controls,
   onSwap,
 }: {
   source?: SpeedSource
@@ -41,6 +42,7 @@ export function SpeedCard({
   analytics: SpeedAnalytics
   focus: SpeedFocus
   compact?: boolean
+  controls?: ReactNode
   onSwap: () => void
 }) {
   const [pickedId, setPickedId] = useState<string | null>(null)
@@ -87,6 +89,7 @@ export function SpeedCard({
             <TooltipContent side="top" className="max-w-[240px] text-xs">{note}</TooltipContent>
           </Tooltip>
         </header>
+        {controls}
         {issue === "unavailable" ? (
           <p className="mt-0.5 text-[12px] text-amber-600 dark:text-amber-400">Some history couldn’t be read.</p>
         ) : null}

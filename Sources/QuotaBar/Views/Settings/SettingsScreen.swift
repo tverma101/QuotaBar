@@ -67,6 +67,7 @@ struct SettingsScreen: View {
             PrivacySettingsSection()
             ICloudSyncSettingsSection(sync: container.iCloudSync)
         case .tools:
+            SavedLayoutsSection()
             PortableLayoutSettingsSection()
             CommandLineSettingsSection()
             AdvancedSettingsSection {

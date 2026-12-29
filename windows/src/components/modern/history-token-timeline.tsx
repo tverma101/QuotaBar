@@ -10,7 +10,8 @@ import { formatCompactMoney, formatMoney } from "@/lib/locale-format"
 import { formatCompactTokens } from "@/lib/usage-history-summary"
 import {
   TOKEN_TIMELINE_RANGES,
-  buildTokenTimeline,
+  indexTokenTimeline,
+  tokenTimelineFromIndex,
   isSaturatedTokenCount,
   timelineDayKey,
   tokenTimelineRows,
@@ -145,13 +146,11 @@ export function HistoryTokenTimeline({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rows, day, range, metric])
 
-  const timeline = useMemo(() => buildTokenTimeline(rows, new Date(day), range), [rows, day, range])
+  const index = useMemo(() => indexTokenTimeline(rows, new Date(day)), [rows, day])
+  const timeline = useMemo(() => tokenTimelineFromIndex(index, range), [index, range])
   const last = Math.max(0, timeline.buckets.length - 1)
-  const indexForKey = (key: string | null): number | null => {
-    if (key == null) return null
-    const index = timeline.buckets.findIndex((bucket) => timelineDayKey(bucket.date) === key)
-    return index >= 0 ? index : null
-  }
+  const indices = useMemo(() => new Map(timeline.buckets.map((bucket, index) => [timelineDayKey(bucket.date), index])), [timeline])
+  const indexForKey = (key: string | null): number | null => key === null ? null : indices.get(key) ?? null
   const pinnedIndex = indexForKey(pinnedKey)
   const hoverIndex = indexForKey(hoverKey)
   const focusIndex = indexForKey(focusKey)

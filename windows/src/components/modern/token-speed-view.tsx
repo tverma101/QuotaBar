@@ -4,6 +4,7 @@ import { useShallow } from "zustand/react/shallow"
 import { GroupCard, ProviderGlyph } from "@/components/modern/mac-ui"
 import { SpeedPeriodPicker } from "@/components/modern/speed-period-picker"
 import { SpeedCard } from "@/components/modern/speed-card"
+import { CustomSpeedSection } from "@/components/modern/custom-speed-section"
 import {
   SPEED_SOURCES,
   analyzeSpeed,
@@ -58,8 +59,8 @@ export function TokenSpeedView({
   const active = entries.filter(({ analytics }) => analytics.samples > 0)
   const quiet = entries.filter(({ analytics }) => analytics.samples === 0)
   const custom = useMemo(() => report && scannedAt && coversPeriod
-    ? (report.customProviders ?? []).map(({ provider, reading }) => ({
-      provider, reading, analytics: analyzeSpeed(reading, period, scannedAt),
+    ? (report.customProviders ?? []).map(bundle => ({
+      ...bundle, analytics: analyzeSpeed(bundle.reading, period, scannedAt),
     }))
     : [], [report, scannedAt, coversPeriod, period])
   const customActive = custom.filter(({ analytics }) => analytics.samples > 0)
@@ -105,9 +106,9 @@ export function TokenSpeedView({
         <SpeedCard key={source} source={source} iconUrl={icons.get(source)} issue={reading.issue} analytics={analytics}
           focus={focus} compact={compact} onSwap={() => setFocus(otherFocus(focus))} />
       ))}
-      {customActive.map(({ provider, reading, analytics }) => (
-        <SpeedCard key={`custom:${provider.id}`} customTitle={provider.name} issue={reading.issue} analytics={analytics}
-          focus={focus} compact={compact} onSwap={() => setFocus(otherFocus(focus))} />
+      {scannedAt && customActive.map(bundle => (
+        <CustomSpeedSection key={`custom:${bundle.provider.id}`} bundle={bundle} combined={bundle.analytics}
+          period={period} scannedAt={scannedAt} focus={focus} compact={compact} onFocus={setFocus} />
       ))}
 
       {quiet.length > 0 || customQuiet.length > 0 || report?.customUnavailable ? (

@@ -109,12 +109,19 @@ type DayProviderTotal = {
   costIsLowerBound: boolean
 }
 
-export function buildTokenTimeline(rows: UsageDailyRow[], today: Date, range: TokenTimelineRange): TokenTimeline {
+export function indexTokenTimeline(rows: UsageDailyRow[], today: Date) {
   const todayKey = timelineDayKey(today)
   const byDay = new Map<string, Map<string, DayProviderTotal>>()
   const names = new Map<string, string>()
+  const invalid = new Set<string>()
+  let first: string | undefined
   for (const row of rows) {
-    if (row.dayKey > todayKey || !/^\d{4}-\d{2}-\d{2}$/.test(row.dayKey) || timelineDayKey(fromKey(row.dayKey)) !== row.dayKey) continue
+    if (row.dayKey > todayKey || invalid.has(row.dayKey)) continue
+    let values = byDay.get(row.dayKey)
+    if (!values && (!/^\d{4}-\d{2}-\d{2}$/.test(row.dayKey) || timelineDayKey(fromKey(row.dayKey)) !== row.dayKey)) {
+      invalid.add(row.dayKey)
+      continue
+    }
     const tokens =
       row.totalTokens != null && Number.isFinite(row.totalTokens) && row.totalTokens > 0 ? row.totalTokens : 0
     const knownCost = row.costUsd != null && Number.isFinite(row.costUsd) ? row.costUsd : null
@@ -122,7 +129,11 @@ export function buildTokenTimeline(rows: UsageDailyRow[], today: Date, range: To
     const family = providerFamily(row.instanceId)
     names.set(family, familyName(family) ?? row.displayName)
     const saturated = tokens > 0 && (row.tokenCountSaturated === true || isSaturatedTokenCount(tokens))
-    const values = byDay.get(row.dayKey) ?? new Map<string, DayProviderTotal>()
+    if (!values) {
+      values = new Map<string, DayProviderTotal>()
+      byDay.set(row.dayKey, values)
+      if (!first || row.dayKey < first) first = row.dayKey
+    }
     const prior = values.get(family)
     const nextTokens = (prior?.tokens ?? 0) + tokens
     values.set(family, {
@@ -132,9 +143,24 @@ export function buildTokenTimeline(rows: UsageDailyRow[], today: Date, range: To
       costUsd: prior?.costUsd == null && knownCost == null ? null : (prior?.costUsd ?? 0) + (knownCost ?? 0),
       costIsLowerBound: (prior?.costIsLowerBound ?? false) || saturated || (tokens > 0 && knownCost == null),
     })
-    byDay.set(row.dayKey, values)
   }
-  const first = [...byDay.keys()].sort()[0]
+  return { byDay, names, first, today, ranges: new Map<TokenTimelineRange, TokenTimeline>() }
+}
+
+export function buildTokenTimeline(rows: UsageDailyRow[], today: Date, range: TokenTimelineRange): TokenTimeline {
+  return tokenTimelineFromIndex(indexTokenTimeline(rows, today), range)
+}
+
+export function tokenTimelineFromIndex(index: ReturnType<typeof indexTokenTimeline>, range: TokenTimelineRange): TokenTimeline {
+  const cached = index.ranges.get(range)
+  if (cached) return cached
+  const timeline = buildIndexedTimeline(index, range)
+  index.ranges.set(range, timeline)
+  return timeline
+}
+
+function buildIndexedTimeline(index: ReturnType<typeof indexTokenTimeline>, range: TokenTimelineRange): TokenTimeline {
+  const { byDay, names, first, today } = index
   const start = range === "30 Days" ? offset(today, -29) : range === "90 Days" ? offset(today, -89) : first ? fromKey(first) : today
   const length = dayNumber(today) - dayNumber(start)
   // Daily buckets for the 30/90-day ranges; right-anchored weekly buckets for

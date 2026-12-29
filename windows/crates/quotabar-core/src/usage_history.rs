@@ -119,6 +119,8 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_usage_daily_instance_day
             ON usage_daily(instance_id, day_key DESC);
+        CREATE INDEX IF NOT EXISTS idx_usage_daily_day_instance
+            ON usage_daily(day_key DESC, instance_id);
         ",
     )?;
     let _ = conn.execute(

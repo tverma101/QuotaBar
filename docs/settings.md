@@ -89,6 +89,14 @@ time; it also reports unavailable iCloud, loading, write, and malformed-file sta
 
 ## Tools & Support
 
+### Saved Layouts
+
+Save up to eight named layouts on this computer from **Tools & Support → Saved Layouts**.
+Use **Review** to see which providers are available, then **Apply Saved Layout** to switch.
+Saved layouts include custom cards and account-specific placement on this device.
+After a switch, **Review Previous Layout** recovers the settings and layout it replaced, even
+after you quit and reopen QuotaBar. Saved copies stay available when you reset your current layout.
+
 ### Customization Profile
 
 Use **Export Profile…** to save your appearance, dashboard display choices, spend periods, and

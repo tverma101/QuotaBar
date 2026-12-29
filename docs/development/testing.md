@@ -33,6 +33,12 @@ Linux Desktop CI runs when the Windows and Linux app or its shared inputs change
 For local Rust changes in `windows/`, use `cargo test --locked -p quotabar-core -p quotabar-cli`.
 Use `--release` for optimized measurements or to match the CI profile.
 
+Run `bun scripts/benchmark-reports.ts` in `windows/` to measure History range switching and the first
+Token Speed chart. It compares rebuilding the History index on every range change with reusing it,
+and building every timing chart with building the selected model's chart. The fixed synthetic fixtures
+exercise 46,800 daily rows and 96,000 timing receipts. The script compares the resulting report values
+before printing median wall times. It measures report computation, outside of native reads and rendering.
+
 ## Linux CI
 
 Linux CI runs the native CLI and provider-runtime tests from `windows/` plus the full Rust workspace suite on `ubuntu-24.04`. `script/ci_needs_linux.sh` routes it: changes to the CLI crates, either Rust workspace, bundled pricing catalogs, or the Linux workflow start the job, and an unavailable comparison baseline runs it too. `script/test_ci_workflow.sh` checks the Linux workflow alongside the macOS and Windows ones. See [Linux support](linux.md).

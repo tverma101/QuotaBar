@@ -12,7 +12,10 @@ export function useRetainedSpend(active: boolean, days: number) {
     if (!active || !isTauri()) return
     const refresh = () => setSavedRevision((revision) => revision + 1)
     const listeners = [
-      listen("usage-daily:updated", refresh),
+      listen<string | null>("usage-daily:updated", (event) => {
+        if (event?.payload === "cleared") setLoaded(null)
+        refresh()
+      }),
       watchPersistUsageHistory(() => {
         setLoaded(null)
         refresh()

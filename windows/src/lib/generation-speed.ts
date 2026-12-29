@@ -51,6 +51,7 @@ export type SpeedReading = {
 export type CustomSpeedReading = {
   provider: { id: string; name: string; subscriptions: string[] }
   reading: SpeedReading
+  subscriptionReadings?: Record<string, SpeedReading>
 }
 
 export type SpeedReport = Record<SpeedSource, SpeedReading> & {
@@ -198,6 +199,8 @@ export function analyzeSpeed(reading: SpeedReading, period: SpeedPeriod, now: Da
   const models = [...byModel].map(([id, { totals, writing, replies }]): SpeedModel => {
     const prior = id ? previous.get(id) : undefined
     const priorRate = prior && prior.samples >= COMPARISON_MINIMUM_SAMPLES ? prior.rate : null
+    let pendingReplies: SpeedReply[] | undefined = replies
+    let curve: SpeedCurve | undefined
     return {
       id,
       name: modelName(id),
@@ -207,7 +210,14 @@ export function analyzeSpeed(reading: SpeedReading, period: SpeedPeriod, now: Da
       speed: replies.length >= MODEL_MINIMUM_SAMPLES ? typicalSpeed(replies) : writing.rate,
       responseTime: totals.seconds / totals.samples,
       change: priorRate && writing.rate ? writing.rate / priorRate - 1 : null,
-      curve: new SpeedCurve(replies, start, end),
+      // Most cards display just one model. Build the other time series only when selected.
+      get curve() {
+        if (!curve) {
+          curve = new SpeedCurve(pendingReplies ?? [], start, end)
+          pendingReplies = undefined
+        }
+        return curve
+      },
     }
   })
   models.sort(

@@ -1,12 +1,12 @@
-import { useEffect, useMemo, useState } from "react"
-import { invoke } from "@tauri-apps/api/core"
+import { useMemo, useState } from "react"
 import { ChevronDown, ChevronRight, History } from "lucide-react"
 import { HistoryTokenTimeline } from "@/components/modern/history-token-timeline"
+import { HistoryScopeControl } from "@/components/modern/history-scope-control"
 import { GroupCard } from "@/components/modern/mac-ui"
 import { useSpendFocus } from "@/hooks/app/use-spend-focus"
 import { formatCompactMoney, formatMoney } from "@/lib/locale-format"
-import type { UsageDailyRow } from "@/lib/usage-daily"
-import { loadPersistUsageHistory } from "@/lib/settings"
+import { useDailyHistory } from "@/hooks/app/use-daily-history"
+import { historySources, scopedHistoryRows, type HistoryScope } from "@/lib/history-scope"
 import type { TotalSpendMetric } from "@/lib/total-spend"
 import { useAppPreferencesStore } from "@/stores/app-preferences-store"
 import { useUsagePresentationStore } from "@/stores/usage-presentation-store"
@@ -120,47 +120,41 @@ export function UsageHistoryView({
   const { focus } = useSpendFocus()
   const showTurnedOffUsage = useUsagePresentationStore((s) => s.showTurnedOffUsage)
   const showAccountIdentity = useAppPreferencesStore((s) => s.showAccountIdentity)
-  const [rows, setRows] = useState<UsageDailyRow[] | null>(null)
-  const [status, setStatus] = useState<"loading" | "disabled" | "ready" | "error">("loading")
-
-  useEffect(() => {
-    let cancelled = false
-    void (async () => {
-      try {
-        const enabled = await loadPersistUsageHistory()
-        if (cancelled) return
-        if (!enabled) {
-          setStatus("disabled")
-          return
-        }
-        const retained = await invoke<UsageDailyRow[]>("list_retained_usage_daily")
-        if (cancelled) return
-        setRows(retained)
-        setStatus("ready")
-      } catch (error) {
-        console.error("Load retained usage history:", error)
-        if (!cancelled) setStatus("error")
-      }
-    })()
-    return () => {
-      cancelled = true
-    }
-  }, [])
+  const hiddenSources = useUsagePresentationStore(s => s.hiddenHistorySources)
+  const setSourceVisible = useUsagePresentationStore(s => s.setHistorySourceVisible)
+  const [scope, setScope] = useState<HistoryScope>("all")
+  const [saving, setSaving] = useState(false)
+  const [notice, setNotice] = useState("")
+  const { rows, status, failedRefresh, retry } = useDailyHistory()
+  const sources = useMemo(() => historySources(rows ?? [], showAccountIdentity, providerName), [rows, showAccountIdentity, providerName])
+  const hidden = useMemo(() => new Set(hiddenSources), [hiddenSources])
+  const enabled = useMemo(() => showTurnedOffUsage || !enabledProviders ? null
+    : new Set(enabledProviders.map(({ meta }) => meta.id)), [enabledProviders, showTurnedOffUsage])
+  const selected = scope === "all" || sources.some(source => scope === `source:${source.id}` || scope === `provider:${source.family}`)
+    ? scope : "all"
+  const visibleRows = useMemo(() => rows && scopedHistoryRows(rows, sources, selected, hidden, enabled),
+    [rows, sources, selected, hidden, enabled])
 
   const day = new Date(nowMs).setHours(0, 0, 0, 0)
-  const visibleRows = useMemo(() => {
-    if (!rows) return null
-    const enabled = new Set(enabledProviders?.map(({ meta }) => meta.id))
-    return rows.filter((row) => showTurnedOffUsage || !enabledProviders || enabled.has(row.instanceId))
-      .map((row) => !showAccountIdentity && providerName ? { ...row, displayName: providerName(row.instanceId) } : row)
-  }, [rows, enabledProviders, showTurnedOffUsage, showAccountIdentity, providerName])
   const summary = useMemo(() => visibleRows && summarizeUsageHistory(visibleRows, new Date(day)), [visibleRows, day])
+  const filter = sources.length > 0 && (
+    <HistoryScopeControl sources={sources} scope={selected} onSelect={setScope} hidden={hidden} busy={saving} notice={notice}
+      onVisibility={(id, visible) => {
+        setSaving(true)
+        setNotice("")
+        void setSourceVisible(id, visible).catch(error => {
+          console.error("Couldn’t save usage source visibility", error)
+          setNotice("Couldn’t save this usage source choice.")
+        }).finally(() => setSaving(false))
+      }} />
+  )
   if (status === "loading" || status === "error") {
     return (
       <GroupCard className="px-6 py-8 text-center text-sm">
         <p role={status === "error" ? "alert" : "status"}>
-          {status === "error" ? "Couldn’t load usage history. Go back and try again." : "Loading usage history…"}
+          {status === "error" ? "Couldn’t load usage history." : "Loading usage history…"}
         </p>
+        {status === "error" && <button className="modern-control modern-button mt-2" type="button" onClick={() => void retry()}>Try Again</button>}
       </GroupCard>
     )
   }
@@ -168,12 +162,14 @@ export function UsageHistoryView({
   if (!summary?.lifetime.sinceDayKey) {
     const persistEnabled = status === "ready"
     return (
+      <div className="flex flex-col gap-3">
+      {filter}
       <GroupCard className="flex flex-col items-center px-6 py-8 text-center">
         <History className="size-6 text-muted-foreground" strokeWidth={1.75} aria-hidden />
-        <p className="mt-2 text-[14px] font-semibold">{persistEnabled ? "No Usage History Yet" : "Usage History Is Off"}</p>
+        <p className="mt-2 text-[14px] font-semibold">{persistEnabled ? (sources.length ? "No Usage in This Selection" : "No Usage History Yet") : "Usage History Is Off"}</p>
         <p className="mt-1 text-[12px] leading-[1.35] text-muted-foreground">
           {persistEnabled
-            ? "Spend and token totals appear here once providers report daily usage."
+            ? (sources.length ? "Choose another source or restore its saved usage." : "Spend and token totals appear here once providers report daily usage.")
             : "Turn on Save History in Privacy & History to keep daily totals on this PC."}
         </p>
         {!persistEnabled ? (
@@ -186,11 +182,14 @@ export function UsageHistoryView({
           </button>
         ) : null}
       </GroupCard>
+      </div>
     )
   }
 
   return (
     <div className="flex flex-col gap-[14px]">
+      {filter}
+      {failedRefresh && <p role="status" className="px-2 text-[12px] text-muted-foreground">Couldn’t refresh. Showing the previous totals.</p>}
       {visibleRows && <HistoryTokenTimeline rows={visibleRows} day={day} providerName={providerName} />}
 
       <GroupCard className="flex gap-3 px-[14px] py-[12px]">

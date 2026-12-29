@@ -44,10 +44,7 @@ enum PortableLayoutProfile {
         let providerIDs = stores.layout.orderedProviderIDs()
         let byPortableID = providerMap(catalog: catalog, ids: providerIDs)
         let byLocalID = Dictionary(uniqueKeysWithValues: byPortableID.map { ($0.value, $0.key) })
-        var document = Document(stores)
-        document.settings = document.settings?.filter { catalog.settings.contains($0.key) }
-        document.menuBarUsageShown = nil
-        document.allCodexAccountsHidden = nil
+        var document = snapshot(stores, catalog: catalog)
         document.providers = document.providers?.compactMap { provider in
             guard let base = byLocalID[provider.id], let supported = catalog.providers[base] else { return nil }
             let metrics = provider.metrics.compactMap { metric -> Document.MetricLayout? in
@@ -64,6 +61,50 @@ enum PortableLayoutProfile {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         return try encoder.encode(document)
+    }
+
+    /// Device-local snapshots keep the registered provider IDs, including custom cards.
+    static func localSnapshot(from stores: CustomizationStores) throws -> Document {
+        snapshot(stores, catalog: try Catalog.load())
+    }
+
+    private static func snapshot(_ stores: CustomizationStores, catalog: Catalog) -> Document {
+        var document = Document(stores)
+        document.settings = document.settings?.filter { catalog.settings.contains($0.key) }
+        document.menuBarUsageShown = nil
+        document.allCodexAccountsHidden = nil
+        document.providers = document.providers?.map { provider in
+            .init(id: provider.id, enabled: provider.enabled, menuBarVisible: provider.menuBarVisible,
+                  metrics: provider.metrics.map { row in
+                      var row = row
+                      row.title = nil
+                      return row
+                  })
+        }
+        return document
+    }
+
+    static func previewLocal(_ incoming: Document, for stores: CustomizationStores) throws -> Preview {
+        guard incoming.schema == Document.version else { throw Failure("This saved layout uses an unsupported format.") }
+        let catalog = try Catalog.load()
+        var document = incoming
+        document.menuBarUsageShown = nil
+        document.allCodexAccountsHidden = nil
+        document.settings = incoming.settings?.filter { catalog.settings.contains($0.key) }
+        var skipped = (incoming.settings?.count ?? 0) - (document.settings?.count ?? 0)
+        document.providers = incoming.providers?.compactMap { provider in
+            guard stores.registry.provider(id: provider.id) != nil else {
+                skipped += 1 + provider.metrics.count
+                return nil
+            }
+            let supported = Set(stores.registry.descriptors(for: provider.id).map(\.id))
+            let metrics = provider.metrics.filter { supported.contains($0.id) }
+            skipped += provider.metrics.count - metrics.count
+            return .init(id: provider.id, enabled: provider.enabled, menuBarVisible: provider.menuBarVisible,
+                         metrics: metrics)
+        }
+        _ = try document.apply(to: stores, checkingOnly: true)
+        return Preview(document: document, skipped: skipped)
     }
 
     static func preview(_ incoming: Document, for stores: CustomizationStores) throws -> Preview {

@@ -8,6 +8,7 @@ import { migrateAntigravityLineLabel } from "@/lib/antigravity-label-migration";
 import { migrateCursorLineLabel } from "@/lib/cursor-label-migration";
 import { DEFAULT_TRAY_SNOOZE, normalizeTraySnooze, type TraySnoozePreferences } from "@/lib/tray-snooze-preferences";
 import { normalizeSpendPeriods, type SpendPeriods } from "@/lib/spend-periods";
+import type { SavedLayoutLibrary } from "@/lib/saved-layouts";
 import {
   DEFAULT_APP_LOCALE,
   DEFAULT_DISPLAY_CURRENCY,
@@ -83,6 +84,8 @@ export type UsageAlertSound =
   | "Sosumi";
 
 const SETTINGS_STORE_PATH = "settings.json";
+const SAVED_LAYOUTS_KEY = "savedLayouts.v1";
+const HIDDEN_HISTORY_SOURCES_KEY = "hiddenHistorySources.v1";
 const PLUGIN_SETTINGS_KEY = "plugins";
 const AUTO_UPDATE_SETTINGS_KEY = "autoUpdateInterval";
 const THEME_MODE_KEY = "themeMode";
@@ -380,6 +383,7 @@ export function saveProfileSettings(
   usage: Partial<ProfileUsagePreferences>,
   plugins?: PluginSettings,
   layout?: ModernLayoutState,
+  savedLayouts?: SavedLayoutLibrary,
 ): Promise<void> {
   const entries: SettingChange[] = [
     [THEME_MODE_KEY, preferences.themeMode],
@@ -396,8 +400,26 @@ export function saveProfileSettings(
     [TOTAL_SPEND_PERIODS_KEY, usage.spendPeriods],
     [PLUGIN_SETTINGS_KEY, plugins],
     [MODERN_LAYOUT_KEY, layout],
+    [SAVED_LAYOUTS_KEY, savedLayouts],
   ];
   return saveSettings(entries.filter(([, value]) => value !== undefined));
+}
+
+export function loadSavedLayouts(): Promise<unknown> {
+  return store.get<unknown>(SAVED_LAYOUTS_KEY);
+}
+
+export function saveSavedLayouts(value: SavedLayoutLibrary): Promise<void> {
+  return saveSettingWithRollback(SAVED_LAYOUTS_KEY, value);
+}
+
+export async function loadHiddenHistorySources(): Promise<string[]> {
+  const entries = await store.get<unknown>(HIDDEN_HISTORY_SOURCES_KEY);
+  return Array.isArray(entries) ? [...new Set(entries.filter((id): id is string => typeof id === "string"))] : [];
+}
+
+export function saveHiddenHistorySources(ids: string[]): Promise<void> {
+  return saveSettingWithRollback(HIDDEN_HISTORY_SOURCES_KEY, ids);
 }
 
 // TODO(remove after 2026-09-01): One-time Windsurf -> Devin settings migration.

@@ -5,13 +5,12 @@ import type { UsageDailyRow } from "@/lib/usage-daily"
 
 const retainedRows: UsageDailyRow[] = []
 
-vi.mock("@tauri-apps/api/core", () => ({
-  invoke: vi.fn(async () => retainedRows),
+vi.mock("@/hooks/app/use-daily-history", () => ({
+  useDailyHistory: () => ({ rows: retainedRows, status: "ready", failedRefresh: false, retry: vi.fn() }),
 }))
-
 vi.mock("@/lib/settings", async (original) => ({
   ...(await original<typeof import("@/lib/settings")>()),
-  loadPersistUsageHistory: vi.fn(async () => true),
+  saveHiddenHistorySources: vi.fn(async () => {}),
 }))
 
 import { UsageHistoryView } from "./usage-history-view"
@@ -66,7 +65,15 @@ describe("UsageHistoryView accounts", () => {
     expect(screen.queryByText("Codex — Work")).toBeNull()
 
     await user.click(card)
-    expect(screen.getByText("Codex — Work").closest("li")).toHaveTextContent("Codex — Work$3.00400 tokens")
-    expect(screen.getByText("Codex — Home").closest("li")).toHaveTextContent("Codex — Home$2.00400 tokens")
+    const accounts = within(card.parentElement!)
+    expect(accounts.getByText("Codex Account 2", { selector: "li span" }).closest("li")).toHaveTextContent("Codex Account 2$3.00400 tokens")
+    expect(accounts.getByText("Codex", { selector: "li span" }).closest("li")).toHaveTextContent("Codex$2.00400 tokens")
+    await user.selectOptions(screen.getByRole("combobox", { name: "Usage Source" }), "source:codex:work")
+    expect(screen.queryByRole("button", { name: /2 accounts/ })).toBeNull()
+    expect(screen.getByText("Codex Account 2", { selector: "span" })).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Hide from Usage Reports" }))
+    expect(await screen.findByText("No Usage in This Selection")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Restore Saved Usage" }))
+    expect(await screen.findByText("Codex Account 2", { selector: "span" })).toBeInTheDocument()
   })
 })

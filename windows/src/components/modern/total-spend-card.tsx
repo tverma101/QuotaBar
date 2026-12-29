@@ -45,6 +45,7 @@ export function TotalSpendCard({ providers, outputs, compact, className, provide
   const showTotalSpend = useAppPreferencesStore((s) => s.showTotalSpend)
   const showTurnedOffUsage = useUsagePresentationStore((s) => s.showTurnedOffUsage)
   const spendPeriods = useUsagePresentationStore((s) => s.spendPeriods)
+  const hiddenSources = useUsagePresentationStore((s) => s.hiddenHistorySources)
   const showAccountIdentity = useAppPreferencesStore((s) => s.showAccountIdentity)
   const { focus, swapFocus } = useSpendFocus()
   const days = spendPeriods ? Math.max(...SPEND_PERIOD_SLOTS.map(slot => retainedSpendDays(spendPeriods[slot]))) : 30
@@ -54,16 +55,15 @@ export function TotalSpendCard({ providers, outputs, compact, className, provide
   const [selectedSlot, setSlot] = useState<SpendPeriodSlot>("first")
   const period = spendPeriods?.[selectedSlot] ?? (selectedPeriod === "7 Days" && savedRows === null ? "Today" : selectedPeriod)
   const day = nowMs === undefined ? undefined : new Date(nowMs).setHours(0, 0, 0, 0)
-  const capable = useMemo(
-    () => spendCapableProviders(providers, outputs),
-    [providers, outputs],
-  )
+  const hidden = useMemo(() => new Set(hiddenSources), [hiddenSources])
+  const capable = useMemo(() => spendCapableProviders(providers.filter(provider => !hidden.has(provider.id)), outputs),
+    [providers, outputs, hidden])
   const dailyRows = useMemo(() => {
     if (!savedRows) return []
     const enabled = new Set(providers.map((provider) => provider.id))
-    return savedRows.filter((row) => showTurnedOffUsage || enabled.has(row.instanceId))
+    return savedRows.filter((row) => !hidden.has(row.instanceId) && (showTurnedOffUsage || enabled.has(row.instanceId)))
       .map((row) => !showAccountIdentity && providerName ? { ...row, displayName: providerName(row.instanceId) } : row)
-  }, [savedRows, providers, showTurnedOffUsage, showAccountIdentity, providerName])
+  }, [savedRows, providers, showTurnedOffUsage, showAccountIdentity, providerName, hidden])
 
   const total = useMemo(
     () => aggregateTotalSpend({

@@ -1262,7 +1262,7 @@ fn clear_usage_history(
         locked.app_data_dir.clone()
     };
     quotabar_core::usage_history::clear_all(&dir).map_err(|e| e.to_string())?;
-    let _ = app.emit("usage-daily:updated", ());
+    let _ = app.emit("usage-daily:updated", "cleared");
     Ok(())
 }
 

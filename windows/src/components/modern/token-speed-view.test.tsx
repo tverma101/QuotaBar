@@ -3,7 +3,8 @@ import { beforeEach, expect, it, vi } from "vitest"
 
 const { invoke, saveView } = vi.hoisted(() => ({ invoke: vi.fn(), saveView: vi.fn(async () => {}) }))
 vi.mock("@tauri-apps/api/core", () => ({ invoke }))
-vi.mock("@/lib/settings", () => ({
+vi.mock("@/lib/settings", async (original) => ({
+  ...(await original<typeof import("@/lib/settings")>()),
   loadTokenSpeedView: async () => ({ focus: "speed", period: "Today" }),
   saveTokenSpeedView: saveView,
 }))
@@ -74,6 +75,10 @@ it("shows grouped custom TPS and Pi from the same scan", async () => {
     customProviders: [{
       provider: { id: "proxy", name: "Local Proxy", subscriptions: ["personal", "team"] },
       reading: { ...empty, points: [[args.window.nowMs, 1000, 160, 0, 1000]], pointModels: ["remote/model"] },
+      subscriptionReadings: {
+        team: { ...empty, points: [[args.window.nowMs, 1000, 80, 0, 1000]], pointModels: ["team/served-model"] },
+        personal: empty,
+      },
     }],
   }))
   render(<TokenSpeedView providers={[]} />)
@@ -81,6 +86,14 @@ it("shows grouped custom TPS and Pi from the same scan", async () => {
   expect(within(custom).getByText("160")).toBeInTheDocument()
   expect(within(custom).getByText("tok/s")).toBeInTheDocument()
   expect(within(screen.getByRole("region", { name: "Pi" })).getByText("tok/s incl. wait")).toBeInTheDocument()
+  const selector = within(custom).getByRole("combobox", { name: "Local Proxy Subscription" })
+  expect(within(selector).queryByText("team")).toBeNull()
+  fireEvent.change(selector, { target: { value: "team" } })
+  expect(within(custom).getByText("80.0")).toBeInTheDocument()
+  expect(within(custom).getByText("served-model")).toBeInTheDocument()
+  fireEvent.change(selector, { target: { value: "personal" } })
+  expect(screen.getByText("No Timed Responses in This Period")).toBeInTheDocument()
+  expect(invoke).toHaveBeenCalledTimes(1)
 })
 
 it("reuses a fresh result when the screen reopens", async () => {
