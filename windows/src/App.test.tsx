@@ -1369,7 +1369,7 @@ describe("App", () => {
     const checkboxes = await screen.findAllByRole("checkbox")
     const targetCheckbox = checkboxes[checkboxes.length - 1]
     await userEvent.click(targetCheckbox)
-    await waitFor(() => expect(state.startBatchMock).toHaveBeenCalledWith(["b"]))
+    await waitFor(() => expect(state.startBatchMock).toHaveBeenCalledWith(["b"], undefined, true, expect.any(Function)))
   })
 
   it("uses fallback monitor sizing when monitor missing", async () => {
