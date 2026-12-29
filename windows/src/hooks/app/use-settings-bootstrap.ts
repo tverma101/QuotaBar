@@ -1,3 +1,4 @@
+import { probeStartFailedIds } from "@/lib/probe-start-error"
 import { useCallback, useEffect } from "react"
 import { invoke, isTauri } from "@tauri-apps/api/core"
 import {
@@ -497,7 +498,7 @@ export function useSettingsBootstrap({
           } catch (error) {
             console.error("Failed to start probe batch:", error)
             if (isMounted) {
-              setErrorForPlugins(enabledIds, "Failed to start probe")
+              setErrorForPlugins(probeStartFailedIds(error, enabledIds), "Failed to start probe")
             }
           }
         }

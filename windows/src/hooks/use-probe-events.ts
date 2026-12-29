@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef } from "react"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 import { invoke } from "@tauri-apps/api/core"
 import type { PluginOutput, ProbeTarget } from "@/lib/plugin-types"
+import { AutomaticProbeStartError } from "@/lib/probe-start-error"
 
 type ProbeResult = {
   batchId: string
@@ -23,7 +24,7 @@ type UseProbeEventsOptions = {
   // (e.g. the startup refresh, or a batch started before listeners attached);
   // the caller should finalize every still-loading plugin.
   onBatchComplete: (pluginIds: string[] | null) => void
-  getProbeTargets?: (pluginIds?: string[]) => ProbeTarget[] | undefined
+  getProbeTargets?: (pluginIds?: string[], enabledOnly?: true, ownsLoading?: (id: string) => boolean) => ProbeTarget[] | undefined
 }
 
 export function useProbeEvents({ onResult, onBatchComplete, getProbeTargets }: UseProbeEventsOptions) {
@@ -106,33 +107,34 @@ export function useProbeEvents({ onResult, onBatchComplete, getProbeTargets }: U
     }
   }, [])
 
-  const startBatch = useCallback(async (pluginIds?: string[], refreshHistory?: true) => {
-    // Wait for listeners to be ready before starting the batch
-    if (listenersReadyRef.current) {
-      await listenersReadyRef.current
-    }
-
+  const startBatch = useCallback(async (pluginIds?: string[], refreshHistory?: true, enabledOnly?: true, ownsLoading?: (id: string) => boolean) => {
     const batchId =
       typeof crypto !== "undefined" && "randomUUID" in crypto
         ? crypto.randomUUID()
         : `batch-${Date.now()}-${Math.random().toString(16).slice(2)}`
 
-    activeBatchIds.current.add(batchId)
-    const probeTargets = getProbeTargets?.(pluginIds)
-    // Record the requested providers before invoking: the backend can emit
-    // batch-complete before the start call returns (e.g. when every
-    // requested plugin was filtered out), and completion must still
-    // finalize loading for those providers.
-    const intendedPluginIds = probeTargets
-      ? probeTargets.map((target) => target.instanceId)
-      : pluginIds ?? []
-    batchPluginIdsRef.current.set(batchId, intendedPluginIds)
-    const args = probeTargets
-      ? { batchId, pluginIds, probeTargets }
-      : pluginIds
-        ? { batchId, pluginIds }
-        : { batchId }
+    let intendedPluginIds = pluginIds ?? []
     try {
+      // Wait for listeners to be ready before starting the batch.
+      if (listenersReadyRef.current) {
+        await listenersReadyRef.current
+      }
+      const probeTargets = getProbeTargets?.(pluginIds, enabledOnly, ownsLoading)
+      // Automatic requests are permitted only for the enabled targets resolved
+      // after the listener wait. An empty/missing selection must not fall back
+      // to the backend's all-provider default.
+      if (enabledOnly && !probeTargets?.length) return []
+      activeBatchIds.current.add(batchId)
+      intendedPluginIds = probeTargets
+        ? probeTargets.map((target) => target.instanceId)
+        : intendedPluginIds
+      // Completion can arrive before invoke returns, even for an empty batch.
+      batchPluginIdsRef.current.set(batchId, intendedPluginIds)
+      const args = probeTargets
+        ? { batchId, pluginIds: enabledOnly ? intendedPluginIds : pluginIds, probeTargets }
+        : pluginIds
+          ? { batchId, pluginIds }
+          : { batchId }
       const result = await invoke<ProbeBatchStarted>("start_probe_batch", refreshHistory
         ? { ...args, refreshHistory }
         : args)
@@ -147,6 +149,9 @@ export function useProbeEvents({ onResult, onBatchComplete, getProbeTargets }: U
     } catch (error) {
       activeBatchIds.current.delete(batchId)
       batchPluginIdsRef.current.delete(batchId)
+      if (enabledOnly) {
+        throw new AutomaticProbeStartError(error, intendedPluginIds, ownsLoading ?? (() => false))
+      }
       throw error
     }
   }, [getProbeTargets])
