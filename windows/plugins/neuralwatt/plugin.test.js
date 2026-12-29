@@ -48,6 +48,7 @@ describe("neuralwatt plugin", () => {
 
   it("uses the saved provider account key before the environment", async () => {
     const ctx = makeCtx()
+    ctx.account = { instanceId: "neuralwatt:fixture", baseProviderId: "neuralwatt" }
     ctx.util.providerApiKey = vi.fn(() => "synthetic-saved-key")
     ctx.host.env.get.mockReturnValue("synthetic-env-key")
     ctx.host.http.request.mockReturnValue({ status: 200, bodyText: JSON.stringify(FULL_RESPONSE) })
@@ -59,6 +60,19 @@ describe("neuralwatt plugin", () => {
       headers: expect.objectContaining({ Authorization: "Bearer synthetic-saved-key" }),
     }))
     expect(result.plan).toBe("Standard")
+  })
+
+  it("does not borrow the environment key for an unconfigured extra account", async () => {
+    const ctx = makeCtx()
+    ctx.account = { instanceId: "neuralwatt:fixture", baseProviderId: "neuralwatt" }
+    ctx.util.providerApiKey = vi.fn(() => null)
+    ctx.host.env.get.mockReturnValue("synthetic-machine-key")
+    ctx.host.http.request.mockReturnValue({ status: 200, bodyText: JSON.stringify(FULL_RESPONSE) })
+
+    const plugin = await loadPlugin()
+    expect(() => plugin.probe(ctx)).toThrow("No saved Neuralwatt API key for this account")
+    expect(ctx.host.env.get).not.toHaveBeenCalled()
+    expect(ctx.host.http.request).not.toHaveBeenCalled()
   })
 
   it("renders subscription + balance + method from full response", async () => {
