@@ -124,6 +124,7 @@ describe("ollama plugin", () => {
 
   it("uses settings scrape before future API usage when cookie exists", async () => {
     const ctx = makeCtx()
+    ctx.account = { instanceId: "ollama", baseProviderId: "ollama" }
     mockEnv(ctx, { OLLAMA_API_KEY: "api-key", OLLAMA_SESSION_COOKIE: "session-value" })
     ctx.host.http.request.mockImplementation((opts) => {
       if (opts.url.includes("/api/balance") || opts.url.includes("/api/account/usage")) {
@@ -138,6 +139,59 @@ describe("ollama plugin", () => {
     expect(result.plan).toBe("Pro")
     expect(result.lines.find((line) => line.label === "Session").used).toBe(0.6)
     expect(result.lines.find((line) => line.label === "Source").value).toBe("Settings page")
+  })
+
+  it.each(["ollama", "ollama:work"])("uses only the explicitly saved API key for %s", async (instanceId) => {
+    const ctx = makeCtx()
+    ctx.account = { instanceId, baseProviderId: "ollama" }
+    ctx.util.providerApiKey = vi.fn(() => "synthetic-saved-key")
+    mockEnv(ctx, { OLLAMA_API_KEY: "synthetic-machine-key", OLLAMA_SESSION_COOKIE: "session-value" })
+    ctx.host.http.request.mockImplementation((opts) => {
+      if (opts.url === "https://ollama.com/settings") return { status: 200, bodyText: SETTINGS_HTML }
+      expect(opts.url).toBe("https://ollama.com/api/balance")
+      expect(opts.headers.Authorization).toBe("Bearer synthetic-saved-key")
+      expect(opts.headers.Cookie).toBeUndefined()
+      return { status: 200, bodyText: JSON.stringify({ plan: "pro", session: { used_percent: 42 } }) }
+    })
+    const result = (await loadPlugin()).probe(ctx)
+    expect(result.lines.find((line) => line.label === "Session").used).toBe(42)
+    expect(result.lines.find((line) => line.label === "Source").value).toBe("Ollama API")
+    expect(ctx.host.http.request).toHaveBeenCalledTimes(1)
+    expect(ctx.host.env.get).not.toHaveBeenCalled()
+    expect(ctx.host.keychain.readGenericPasswordForCurrentUser).not.toHaveBeenCalled()
+    expect(ctx.host.sqlite.query).not.toHaveBeenCalled()
+  })
+
+  it.each([401, 404])("never falls back to machine credentials after saved API failure %s", async (status) => {
+    const ctx = makeCtx()
+    ctx.account = { instanceId: "ollama:work", baseProviderId: "ollama" }
+    ctx.util.providerApiKey = vi.fn(() => "synthetic-rejected-key")
+    mockEnv(ctx, { OLLAMA_API_KEY: "synthetic-machine-key", OLLAMA_SESSION_COOKIE: "session-value" })
+    ctx.host.http.request.mockImplementation((opts) => {
+      if (opts.url === "https://ollama.com/settings") return { status: 200, bodyText: SETTINGS_HTML }
+      expect(opts.headers.Authorization).toBe("Bearer synthetic-rejected-key")
+      return { status, bodyText: "" }
+    })
+    const plugin = await loadPlugin()
+    expect(() => plugin.probe(ctx)).toThrow("Ollama")
+    expect(ctx.host.http.request).toHaveBeenCalledTimes(status === 401 ? 1 : 2)
+    expect(ctx.host.env.get).not.toHaveBeenCalled()
+    expect(ctx.host.keychain.readGenericPasswordForCurrentUser).not.toHaveBeenCalled()
+    expect(ctx.host.sqlite.query).not.toHaveBeenCalled()
+  })
+
+  it.each([null, "   "])("does not probe a missing extra account key: %s", async (key) => {
+    const ctx = makeCtx()
+    ctx.account = { instanceId: "ollama:work", baseProviderId: "ollama" }
+    ctx.util.providerApiKey = vi.fn(() => key)
+    mockEnv(ctx, { OLLAMA_API_KEY: "synthetic-machine-key", OLLAMA_SESSION_COOKIE: "session-value" })
+    mockSettings(ctx)
+    const plugin = await loadPlugin()
+    expect(() => plugin.probe(ctx)).toThrow("Ollama")
+    expect(ctx.host.http.request).not.toHaveBeenCalled()
+    expect(ctx.host.env.get).not.toHaveBeenCalled()
+    expect(ctx.host.keychain.readGenericPasswordForCurrentUser).not.toHaveBeenCalled()
+    expect(ctx.host.sqlite.query).not.toHaveBeenCalled()
   })
 
   it("falls back to future API usage when no cookie exists", async () => {
