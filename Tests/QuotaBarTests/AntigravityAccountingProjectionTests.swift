@@ -111,7 +111,7 @@ final class AntigravityAccountingProjectionTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         // Same destination (the Trash) without spawning a trash subprocess per test run.
-        defer { try? FileManager.default.trashItem(at: directory, resultingItemURL: nil) }
+        defer { try? FileManager.default.removeItem(at: directory) }
         let path = directory.appendingPathComponent("history.db").path
         var database: OpaquePointer?
         XCTAssertEqual(sqlite3_open(path, &database), SQLITE_OK)
@@ -207,13 +207,14 @@ final class AntigravityAccountingProjectionTests: XCTestCase {
     /// original stays byte-identical, and no journal sidecars are created on the real file.
     func testSidecarlessWALDatabaseIsRecoveredThroughPrivateClone() async throws {
         let (directory, path) = try makeClosedSidecarlessWALDatabase()
-        defer { try? FileManager.default.trashItem(at: directory, resultingItemURL: nil) }
+        defer { try? FileManager.default.removeItem(at: directory) }
         let before = try Data(contentsOf: URL(fileURLWithPath: path))
         let sqlite = CantOpenFailingSQLite(failingPath: path)
         let projectedPaths = OSAllocatedUnfairLock<[String]>(initialState: [])
         let scanner = AntigravityDbUsageScanner(
             sqlite: sqlite,
             conversationsDirectory: { directory.path },
+            retryDelay: .zero,
             projectOversized: { readPath, index, size in
                 projectedPaths.withLock { $0.append(readPath) }
                 return try AntigravityAccountingProjection.read(path: readPath, index: index, expectedBytes: size)
@@ -244,12 +245,13 @@ final class AntigravityAccountingProjectionTests: XCTestCase {
     /// refuse, and the scan must not fabricate history from a stale copy.
     func testLiveWALSidecarRefusesTheCloneFallback() async throws {
         let (directory, path) = try makeClosedSidecarlessWALDatabase()
-        defer { try? FileManager.default.trashItem(at: directory, resultingItemURL: nil) }
+        defer { try? FileManager.default.removeItem(at: directory) }
         FileManager.default.createFile(atPath: path + "-wal", contents: Data([0]))
         let sqlite = CantOpenFailingSQLite(failingPath: path)
         let scanner = AntigravityDbUsageScanner(
             sqlite: sqlite,
             conversationsDirectory: { directory.path },
+            retryDelay: .zero,
             projectOversized: { readPath, index, size in
                 try AntigravityAccountingProjection.read(path: readPath, index: index, expectedBytes: size)
             }

@@ -59,7 +59,7 @@ final class ModelNameSettingTests: XCTestCase {
         .frame(width: 320, height: 420, alignment: .top)
         .background(Color(red: 0.09, green: 0.09, blue: 0.11))
         let clamp = MenuBarPopover.clampHeight, apply = MenuBarPopover.applyHeight
-        let panel = HeadlessPanel(rootView: AnyView(view)) { _ in }
+        let panel = HeadlessPanel(rootView: AnyView(view), timing: .fast) { _ in }
         defer {
             panel.screen.windows.forEach { $0.orderOut(nil) }
             panel.screen.stop()

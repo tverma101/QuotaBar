@@ -72,7 +72,7 @@ final class QuickActionTests: XCTestCase {
             .frame(width: 320, height: 430)
             .background(Color(red: 0.09, green: 0.09, blue: 0.11))
         let clamp = MenuBarPopover.clampHeight, apply = MenuBarPopover.applyHeight
-        let panel = HeadlessPanel(rootView: AnyView(root)) { _ in }
+        let panel = HeadlessPanel(rootView: AnyView(root), timing: .fast) { _ in }
         defer {
             panel.screen.windows.forEach { $0.orderOut(nil) }
             panel.screen.stop()

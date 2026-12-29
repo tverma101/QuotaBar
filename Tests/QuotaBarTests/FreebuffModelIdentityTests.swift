@@ -150,13 +150,7 @@ final class FreebuffModelIdentityTests: XCTestCase {
     func testRealSQLiteRestoresClearedModelFromSavedSnapshotWithoutReadingConversation() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer {
-            let trash = Process()
-            trash.executableURL = URL(fileURLWithPath: "/usr/bin/trash")
-            trash.arguments = ["-v", directory.path]
-            try? trash.run()
-            trash.waitUntilExit()
-        }
+        defer { try? FileManager.default.removeItem(at: directory) }
         let path = directory.appendingPathComponent("history.db").path
         let sqlite = SQLiteCLIAccessor()
         let timestamp = Int(now.addingTimeInterval(-60).timeIntervalSince1970 * 1_000)

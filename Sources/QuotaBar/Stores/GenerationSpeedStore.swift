@@ -62,6 +62,7 @@ final class GenerationSpeedStore {
         now: Date = Date(),
         requiredSources: Set<String>? = nil,
         requiredDays: Int = 7,
+        delay: Duration = .milliseconds(450),
         scan: @escaping @MainActor () async throws -> GenerationSpeedReport
     ) {
         guard defaults.bool(forKey: Self.visitedKey),
@@ -69,7 +70,7 @@ final class GenerationSpeedStore {
         // A quick glance at Usage should never start reading local databases. Opening
         // Speed during this delay cancels the queued work and loads immediately.
         prefetch(now: now, requiredSources: requiredSources, requiredDays: requiredDays,
-                 delay: .milliseconds(450), scan: scan)
+                 delay: delay, scan: scan)
     }
 
     private func isFresh(

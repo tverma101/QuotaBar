@@ -62,7 +62,7 @@ final class GenerationSpeedStoreTests: XCTestCase {
         defaults.set(true, forKey: GenerationSpeedStore.visitedKey)
         let stale = GenerationSpeedStore()
         let read = expectation(description: "read ahead")
-        stale.readAhead(defaults: defaults, now: now) {
+        stale.readAhead(defaults: defaults, now: now, delay: .zero) {
             read.fulfill()
             return self.report(scannedAt: now)
         }
@@ -79,7 +79,7 @@ final class GenerationSpeedStoreTests: XCTestCase {
         let now = Self.fixedNoon()
         let started = expectation(description: "read ahead started")
         let stopped = expectation(description: "read ahead cancelled on panel close")
-        store.readAhead(defaults: defaults, now: now) {
+        store.readAhead(defaults: defaults, now: now, delay: .zero) {
             started.fulfill()
             do {
                 try await Task.sleep(for: .seconds(60))
@@ -306,7 +306,7 @@ final class GenerationSpeedStoreTests: XCTestCase {
         let now = Self.fixedNoon()
         let started = expectation(description: "read ahead started")
         let stopped = expectation(description: "read ahead cancelled")
-        store.readAhead(defaults: defaults, now: now) {
+        store.readAhead(defaults: defaults, now: now, delay: .zero) {
             started.fulfill()
             do {
                 try await Task.sleep(for: .seconds(60))
@@ -336,7 +336,7 @@ final class GenerationSpeedStoreTests: XCTestCase {
             return self.report(scannedAt: now)
         }
         let read = expectation(description: "an old report is read ahead")
-        store.readAhead(defaults: defaults, now: now.addingTimeInterval(GenerationSpeedStore.readAheadFreshness + 1)) {
+        store.readAhead(defaults: defaults, now: now.addingTimeInterval(GenerationSpeedStore.readAheadFreshness + 1), delay: .zero) {
             read.fulfill()
             return self.report(scannedAt: now)
         }
@@ -484,7 +484,7 @@ final class GenerationSpeedStoreTests: XCTestCase {
         let defaults = UserDefaults(suiteName: UUID().uuidString)!
         defaults.set(true, forKey: GenerationSpeedStore.visitedKey)
         let read = expectation(description: "read ahead")
-        store.readAhead(defaults: defaults, now: later) {
+        store.readAhead(defaults: defaults, now: later, delay: .zero) {
             read.fulfill()
             return try await scan()
         }

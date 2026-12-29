@@ -11,7 +11,7 @@ final class CodexRouterLedgerWatcherTests: XCTestCase {
         let watcher = CodexRouterLedgerWatcher(
             ledgerPaths: { [ledger.path] },
             center: center,
-            debounceNanoseconds: 50_000_000
+            debounceNanoseconds: 20_000_000
         )
         watcher.start()
         defer { watcher.stop() }
@@ -43,8 +43,8 @@ final class CodexRouterLedgerWatcherTests: XCTestCase {
         let watcher = CodexRouterLedgerWatcher(
             ledgerPaths: { [ledger.path] },
             center: center,
-            debounceNanoseconds: 50_000_000,
-            wakeGate: BackgroundRefreshGate(minimumInterval: 0.5)
+            debounceNanoseconds: 20_000_000,
+            wakeGate: BackgroundRefreshGate(minimumInterval: 0.15)
         )
         watcher.start()
         defer { watcher.stop() }
@@ -77,7 +77,7 @@ final class CodexRouterLedgerWatcherTests: XCTestCase {
         try append(line: #"{"at":"2026-09-24T12:00:01Z"}"#, to: ledger)
         try append(line: #"{"at":"2026-09-24T12:00:02Z"}"#, to: ledger)
         try append(line: #"{"at":"2026-09-24T12:00:03Z"}"#, to: ledger)
-        await fulfillment(of: [suppressed], timeout: 0.25)
+        await fulfillment(of: [suppressed], timeout: 0.07)
         center.removeObserver(suppressionObserver)
 
         await fulfillment(of: [trailing], timeout: TestLimit.hang)

@@ -124,7 +124,7 @@ final class ClaudeLogUsageScannerTests: XCTestCase {
         let attachment = #"{"type":"attachment","attachment":{"usage":{"input_tokens":999,"output_tokens":999}}}"#
         let toolResult = #"{"type":"user","timestamp":"2026-02-20T12:00:00Z","message":{"usage":{"input_tokens":999,"output_tokens":999}}}"#
         let home = try ClaudeLogFixture.makeHome(files: ["project/session.jsonl": usage + "\n" + attachment + "\n" + toolResult + "\n"])
-        defer { try? FileManager.default.trashItem(at: home, resultingItemURL: nil) }
+        defer { try? FileManager.default.removeItem(at: home) }
         let scanner = ClaudeLogFixture.scanner(home: home)
         let now = OpenUsageISO8601.date(from: "2026-02-20T15:00:00Z")!
         let first = await scanner.scan(now: now, pricing: pricing)
