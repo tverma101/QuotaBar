@@ -20,16 +20,15 @@ globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ = "cursor-nightly";
   const QUOTABAR_DEV_MOCK_REFRESH = "quotabar-dev-mock-refresh-token"
   const QUOTABAR_DEV_MOCK_SESSION_PREFIX = "quotabar-dev-mock-session:"
   const REFRESH_BUFFER_MS = 5 * 60 * 1000 // refresh 5 minutes before expiration
-  const LOGIN_HINT = "Sign in to the Grok Build desktop app or run `agent login` in the legacy Cursor CLI."
+  const STABLE_LOGIN_HINT = "Sign in to the Grok Build desktop app or run `agent login` in the legacy Cursor CLI."
   /** Connect RPC (api2.cursor.sh) — short product UA. */
   const CONNECT_CLIENT_USER_AGENT = "Cursor/1.0.0"
   /** cursor.com web dashboard style (some endpoints reject non-browser UAs). */
   const CURSOR_WEB_USER_AGENT =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-  const CONNECT_USAGE_FALLBACK_FAILED_MSG =
+  const CONNECT_USAGE_FALLBACK_FAILED_PREFIX =
     "Cursor Connect API rejected usage (HTTP 400/403), and cursor.com/api/usage had no usable data " +
-    "(no request limits or plan usage). Open Cursor, sign in again, update the app, then retry. " +
-    LOGIN_HINT
+    "(no request limits or plan usage). "
 
   function extractConnectUsageErrorDetail(ctx, bodyText) {
     var j = ctx.util.tryParseJson(bodyText)
@@ -50,18 +49,19 @@ globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ = "cursor-nightly";
     return null
   }
 
-  function buildConnectFallbackFailedMessage(connectDetail) {
+  function buildConnectFallbackFailedMessage(ctx, connectDetail) {
     if (
       connectDetail &&
       String(connectDetail).indexOf("Usage summary is not enabled") >= 0
     ) {
       return (
         "Cursor reports \"Usage summary is not enabled\" for this account (GetCurrentPeriodUsage is gated off). " +
-        "QuotaBar tried alternate APIs and cursor.com; check Settings → Account in Grok Build. " +
-        LOGIN_HINT
+        "QuotaBar tried alternate APIs and cursor.com; check Settings → Account in " +
+        (isNightly(ctx) ? "Grok Build Nightly. " : "Grok Build. ") + loginHint(ctx)
       )
     }
-    return CONNECT_USAGE_FALLBACK_FAILED_MSG
+    return CONNECT_USAGE_FALLBACK_FAILED_PREFIX +
+      (isNightly(ctx) ? "Open Grok Build Nightly, sign in again, update the app, then retry. " : "Open Cursor, sign in again, update the app, then retry. ") + loginHint(ctx)
   }
 
   /**
@@ -223,6 +223,10 @@ globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ = "cursor-nightly";
     return cursorBaseProviderId(ctx) === "cursor-nightly"
   }
 
+  function loginHint(ctx) {
+    return isNightly(ctx) ? "Sign in to Grok Build Nightly." : STABLE_LOGIN_HINT
+  }
+
   function encryptedAuthMessage(ctx) {
     return isNightly(ctx)
       ? "Grok Build Nightly keeps its sign-in encrypted, which QuotaBar cannot read."
@@ -254,6 +258,10 @@ globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ = "cursor-nightly";
   function loadAuthState(ctx) {
     const injected = readInjectedCredential(ctx)
     if (injected) return injected
+    // Configured accounts must not inherit a machine's Stable or Nightly sign-in.
+    if (ctx.account?.instanceId && ctx.account.instanceId !== cursorBaseProviderId(ctx)) {
+      throw "No saved " + (isNightly(ctx) ? "Grok Build Nightly" : "Grok Build") + " credential for this account. Update its credentials in Settings."
+    }
 
     let sqliteAccessToken = readStateValue(ctx, "cursorAuth/accessToken")
     let sqliteRefreshToken = readStateValue(ctx, "cursorAuth/refreshToken")
@@ -477,9 +485,9 @@ globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ = "cursor-nightly";
         const shouldLogout = errorInfo && errorInfo.shouldLogout === true
         ctx.host.log.error("refresh failed: status=" + resp.status + " shouldLogout=" + shouldLogout)
         if (shouldLogout) {
-          throw "Session expired. " + LOGIN_HINT
+          throw "Session expired. " + loginHint(ctx)
         }
-        throw "Token expired. " + LOGIN_HINT
+        throw "Token expired. " + loginHint(ctx)
       }
 
       if (resp.status < 200 || resp.status >= 300) {
@@ -496,7 +504,7 @@ globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ = "cursor-nightly";
       // Check if server wants us to logout
       if (body.shouldLogout === true) {
         ctx.host.log.error("refresh response indicates shouldLogout=true")
-        throw "Session expired. " + LOGIN_HINT
+        throw "Session expired. " + loginHint(ctx)
       }
 
       const newAccessToken = body.access_token
@@ -1712,8 +1720,7 @@ globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ = "cursor-nightly";
     if (!accessToken && !refreshTokenValue) {
       ctx.host.log.error("probe failed: no access or refresh token in sqlite/keychain/cli file")
       if (authState.encryptedAtRest) throw encryptedAuthMessage(ctx)
-      if (isNightly(ctx)) throw "Not logged in. Sign in to the Grok Build Nightly desktop app."
-      throw "Not logged in. " + LOGIN_HINT
+      throw "Not logged in. " + loginHint(ctx)
     }
 
     ctx.host.log.info("tokens loaded from " + authSource + ": accessToken=" + (accessToken ? "yes" : "no") + " refreshToken=" + (refreshTokenValue ? "yes" : "no"))
@@ -1735,7 +1742,7 @@ globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ = "cursor-nightly";
         accessToken = refreshed
       } else if (!accessToken) {
         ctx.host.log.error("refresh failed and no access token available")
-        throw "Not logged in. " + LOGIN_HINT
+        throw "Not logged in. " + loginHint(ctx)
       }
     }
 
@@ -1775,7 +1782,7 @@ globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ = "cursor-nightly";
 
     if (ctx.util.isAuthStatus(usageResp.status)) {
       ctx.host.log.error("usage returned auth error after all retries: status=" + usageResp.status)
-      throw "Token expired. " + LOGIN_HINT
+      throw "Token expired. " + loginHint(ctx)
     }
 
     if (usageResp.status < 200 || usageResp.status >= 300) {
@@ -1857,7 +1864,7 @@ globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ = "cursor-nightly";
           ctx.host.log.warn("partial stripe fallback failed: " + String(eP))
         }
 
-        throw buildConnectFallbackFailedMessage(connectDetail)
+        throw buildConnectFallbackFailedMessage(ctx, connectDetail)
       }
 
       throw "Usage request failed (HTTP " + String(usageResp.status) + "). Try again later."

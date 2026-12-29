@@ -171,7 +171,7 @@ Path (stable): `~/Library/Application Support/Cursor/User/globalStorage/state.vs
 
 Path (Nightly, Linux): `~/.config/Cursor Nightly/User/globalStorage/state.vscdb`
 
-QuotaBar shows **Grok Build** and **Grok Build Nightly** in the sidebar. Each reads its own `state.vscdb`. Enable **Grok Build Nightly** in Settings if you use the nightly app. The existing `cursor` and `cursor-nightly` provider IDs still work. `CURSOR_STATE_DB` overrides only the Stable installation; Nightly always resolves its own `Cursor Nightly` directory.
+QuotaBar shows **Grok Build** and **Grok Build Nightly** in the sidebar. Each reads its own `state.vscdb`. Enable **Grok Build Nightly** in Settings if you use the nightly app. The existing `cursor` and `cursor-nightly` provider IDs still work. `CURSOR_STATE_DB` overrides only the Stable installation; Nightly always resolves its own `Cursor Nightly` directory. Additional configured accounts use their own saved credentials only; if none are available, QuotaBar reports the missing credential instead of borrowing the base installation's sign-in.
 
 ```bash
 sqlite3 ~/Library/Application\ Support/Cursor/User/globalStorage/state.vscdb \
