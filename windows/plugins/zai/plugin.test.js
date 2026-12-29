@@ -25,6 +25,58 @@ it("shows local ZCode history and an active grant without requesting a remote qu
   expect(ctx.host.http.request).not.toHaveBeenCalled()
 })
 
+describe("host account context", () => {
+  beforeEach(() => { delete globalThis.__openusage_plugin; vi.resetModules() })
+
+  it("reads local ZCode history for the base provider", async () => {
+    const ctx = makeCtx()
+    ctx.account = { instanceId: "zai", baseProviderId: "zai" }
+    ctx.nowIso = new Date(2026, 1, 2, 12).toISOString()
+    ctx.host.zcode = { scan: vi.fn(() => JSON.stringify({
+      daily: [{ date: "2026-02-02", totalTokens: 30, totalCost: null }],
+    })) }
+    const result = (await loadPlugin()).probe(ctx)
+    expect(ctx.host.zcode.scan).toHaveBeenCalledTimes(1)
+    expect(result.lines.find(line => line.label === "Today")).toMatchObject({ value: "30 tokens" })
+    expect(ctx.host.http.request).not.toHaveBeenCalled()
+  })
+
+  it("uses only the explicit key and skips machine history for an extra account", async () => {
+    const ctx = makeCtx()
+    ctx.account = { instanceId: "zai:fixture", baseProviderId: "zai" }
+    ctx.util.providerApiKey = vi.fn(() => "synthetic-extra-key")
+    ctx.host.fs.exists = vi.fn(() => true)
+    ctx.host.fs.readText = vi.fn(() => "synthetic-base-key")
+    ctx.host.zcode = { scan: vi.fn() }
+    ctx.host.http.request.mockReturnValue({ status: 200, bodyText: JSON.stringify({ success: false, msg: "No coding plan" }) })
+    const plugin = await loadPlugin()
+    expect(() => plugin.probe(ctx)).not.toThrow()
+    expect(ctx.host.fs.exists).not.toHaveBeenCalled()
+    expect(ctx.host.env.get).not.toHaveBeenCalled()
+    expect(ctx.host.zcode.scan).not.toHaveBeenCalled()
+    expect(ctx.host.http.request).toHaveBeenCalledWith(expect.objectContaining({
+      headers: expect.objectContaining({ Authorization: "Bearer synthetic-extra-key" }),
+    }))
+  })
+
+  it("fails closed when an extra provider account lacks its saved key", async () => {
+    const ctx = makeCtx()
+    ctx.account = { instanceId: "zai:fixture", baseProviderId: "zai" }
+    ctx.util.providerApiKey = vi.fn(() => null)
+    ctx.host.fs.exists = vi.fn(() => true)
+    ctx.host.fs.readText = vi.fn(() => "synthetic-base-key")
+    ctx.host.env.get.mockReturnValue("synthetic-env-key")
+    ctx.host.zcode = { scan: vi.fn() }
+    const plugin = await loadPlugin()
+    expect(() => plugin.probe(ctx)).toThrow("No saved Z.ai API key for this account")
+    expect(ctx.host.fs.exists).not.toHaveBeenCalled()
+    expect(ctx.host.fs.readText).not.toHaveBeenCalled()
+    expect(ctx.host.env.get).not.toHaveBeenCalled()
+    expect(ctx.host.zcode.scan).not.toHaveBeenCalled()
+    expect(ctx.host.http.request).not.toHaveBeenCalled()
+  })
+})
+
 const mockEnvWithKey = (ctx, key, varName = "ZAI_API_KEY") => {
   ctx.host.env.get.mockImplementation((name) => (name === varName ? key : null))
 }
