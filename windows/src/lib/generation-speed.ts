@@ -81,7 +81,7 @@ const SOURCE_BY_PROVIDER: Record<string, SpeedSource> = {
 
 /** The timing source behind a provider card, if its tool records one. */
 export function speedSourceFor(baseProviderId: string): SpeedSource | null {
-  return SOURCE_BY_PROVIDER[baseProviderId] ?? null
+  return Object.prototype.hasOwnProperty.call(SOURCE_BY_PROVIDER, baseProviderId) ? SOURCE_BY_PROVIDER[baseProviderId] : null
 }
 
 function startOfDay(date: Date, offsetDays = 0): number {
