@@ -270,6 +270,18 @@ describe("command-code plugin", () => {
     expect(spentLine.value).toContain("$3.41");
   });
 
+  it.each([null, "", false, [], {}])("omits unknown monthly balances or usage (%#) without hiding other measurements", async (value) => {
+    for (const [remaining, used] of [[value, 5], [10, value]]) {
+      const ctx = makePluginTestContext()
+      setAuth(ctx)
+      mockEndpoints(ctx, makeCreditsResponse({monthlyCredits: remaining}), makeUsageSummaryResponse({totalMonthlyCredits: used}), makeSubscriptionResponse())
+      const result = (await loadPlugin()).probe(ctx)
+      expect(result.lines.find(l => l.label === "Monthly credits")).toBeUndefined()
+      expect(result.lines.find(l => l.label === "Total spent")).toBeTruthy()
+      expect(result.lines.find(l => l.label === "Tokens used")).toBeTruthy()
+    }
+  })
+
   it("includes Authorization header with bearer token", async () => {
     var ctx = makePluginTestContext();
     setAuth(ctx, "my-secret-key");

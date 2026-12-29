@@ -15,3 +15,5 @@ If the base account reports that you are not logged in, run `command-code login`
 For headless use, set `COMMAND_CODE_API_KEY` in QuotaBar's environment rather than signing in interactively. If an explicitly saved key is rejected, update that account's saved key in QuotaBar instead.
 
 See `plugins/command-code/plugin.js` for probe details.
+
+The monthly credits meter requires both a measured used amount and a remaining balance. Missing or nonnumeric values do not invent a quota percentage; other valid usage fields remain available.

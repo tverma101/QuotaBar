@@ -63,9 +63,21 @@ export function parseDollarsFromValue(value: string): number {
   return Number.isFinite(n) && n > 0 ? n : 0
 }
 
-/** Token count from `1.2M tokens` / `12,345 tokens` style value when breakdown is absent. */
+/** Token count from `1.2B tokens` / `1.2M tokens` / `12,345 tokens` when breakdown is absent. */
 export function parseTokensFromValue(value: string): number {
   const text = String(value ?? "")
+  const bTok = text.match(/(?:^|·)\s*~?([0-9]+(?:\.[0-9]+)?)\s*B\s*tokens\s*$/i)
+  if (bTok) {
+    // Scale decimal digits exactly: binary floating-point multiplication can
+    // turn an ordinary emitted 4.1B into 4099999999.9999995.
+    const [whole, fractional = ""] = bTok[1].split(".")
+    const fraction = fractional.replace(/0+$/, "")
+    if (fraction.length > 9) return 0
+    const digits = (whole + fraction.padEnd(9, "0")).replace(/^0+/, "")
+    if (digits.length > 16) return 0
+    const n = Number(digits)
+    return Number.isSafeInteger(n) && n > 0 ? n : 0
+  }
   const mTok = text.match(/([0-9]+(?:\.[0-9]+)?)\s*M\s*tokens/i)
   if (mTok) {
     const n = Number(mTok[1])
