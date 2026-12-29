@@ -10,7 +10,7 @@ const loadPlugin = async () => {
   return globalThis.__openusage_plugin;
 };
 
-// Actual API response shapes (probed live from real endpoints)
+// Synthetic fixtures matching the expected API response shapes.
 function makeCreditsResponse(overrides = {}) {
   return {
     credits: {
@@ -67,10 +67,10 @@ function makeWhoamiResponse() {
   return {
     success: true,
     user: {
-      id: "bd41f48a-...",
-      name: "ec812",
-      email: "ec812@me.com",
-      userName: "ec812",
+      id: "00000000-0000-4000-8000-000000000001",
+      name: "Fixture User",
+      email: "fixture-user@example.invalid",
+      userName: "fixture-user",
     },
     org: null,
   };
@@ -103,8 +103,8 @@ function setAuth(ctx, apiKey) {
     AUTH_FILE,
     JSON.stringify({
       apiKey: apiKey || "user_test_key_abc123",
-      userId: "bd41f48a-f075-4850-b2f4-b251bd841a09",
-      userName: "ec812",
+      userId: "00000000-0000-4000-8000-000000000001",
+      userName: "fixture-user",
     }),
   );
 }
