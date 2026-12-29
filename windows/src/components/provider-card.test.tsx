@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react"
+import { act, fireEvent, render, screen, within } from "@testing-library/react"
 import type { ReactNode } from "react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -797,6 +797,37 @@ describe("ProviderCard", () => {
     iconButton?.click()
     expect(onRetry).toHaveBeenCalledTimes(1)
     vi.useRealTimers()
+  })
+
+  it("unlocks refresh at a cooldown deadline between clock ticks", () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date("2026-02-02T00:00:00.000Z"))
+    const lastManualRefreshAt = Date.now() - (REFRESH_COOLDOWN_MS - 2_500)
+    const onRetry = vi.fn()
+    render(
+      <ProviderCard name="Cooldown" displayMode="used"
+        lastManualRefreshAt={lastManualRefreshAt} onRetry={onRetry} />
+    )
+    act(() => vi.advanceTimersByTime(2_499))
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull()
+    act(() => vi.advanceTimersByTime(1))
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+    expect(onRetry).toHaveBeenCalledTimes(1)
+  })
+
+  it("restarts the clock for the next refresh even with the same cooldown duration", () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date("2026-02-02T00:00:00.000Z"))
+    const onRetry = vi.fn()
+    const props = { name: "Cooldown", displayMode: "used" as const, onRetry }
+    const { rerender } = render(<ProviderCard {...props} lastManualRefreshAt={Date.now()} />)
+    act(() => vi.advanceTimersByTime(REFRESH_COOLDOWN_MS))
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument()
+    rerender(<ProviderCard {...props} lastManualRefreshAt={Date.now()} />)
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull()
+    act(() => vi.advanceTimersByTime(REFRESH_COOLDOWN_MS))
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+    expect(onRetry).toHaveBeenCalledTimes(1)
   })
 
   it("cleans up cooldown timers on unmount", () => {

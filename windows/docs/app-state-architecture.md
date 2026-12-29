@@ -19,6 +19,8 @@ If a newer request supersedes a running probe, the older probe still completes i
 
 The frontend registers its probe listeners once and routes events to the latest callbacks, so a settings edit mid-refresh cannot drop results while listeners re-register. A batch's requested providers are recorded before the batch starts, so a batch that finishes (or has every provider filtered out) before the start call returns still clears loading for those providers.
 
+Provider card manual refresh cooldowns expire at the displayed deadline, including when it falls between clock ticks. A new refresh starts its own cooldown.
+
 ## Main data flow
 1. `App.tsx` composes hooks and owns cross-domain orchestration.
 2. Source stores are updated from bootstrap/settings/probe actions.
