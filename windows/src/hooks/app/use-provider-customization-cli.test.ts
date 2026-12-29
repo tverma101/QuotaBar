@@ -40,4 +40,22 @@ describe("provider customization from the CLI", () => {
     expect(await applyProviderCustomization({ action: "metric", id: "freebuff::Weekly", value: "pin" }, apply))
       .toMatchObject([{ metrics: [{ pinned: true }] }])
   })
+  it("aliases only the retired Antigravity base and its metrics, never extra IDs", async () => {
+    useAppPluginStore.setState({
+      pluginsMeta:[{id:"antigravity",name:"Antigravity",lines:[{type:"text",label:"Today",scope:"detail"}],
+        primaryCandidates:[],iconUrl:null,iconFilePath:"",brandColor:null}],
+      pluginSettings:{order:["antigravity"],disabled:["antigravity"]},
+    })
+    expect(await applyProviderCustomization({action:"show",id:"antigravity-cli"},apply))
+      .toMatchObject([{id:"antigravity",enabled:false}])
+    await applyProviderCustomization({action:"enable",id:"antigravity-cli"},apply)
+    await applyProviderCustomization({action:"metric",id:"antigravity-cli::Today",value:"hide"},apply)
+    expect(await applyProviderCustomization({action:"show",id:"antigravity"},apply))
+      .toMatchObject([{id:"antigravity",enabled:true,metrics:[{id:"antigravity::Today",visible:false}]}])
+    await applyProviderCustomization({action:"disable",id:"antigravity-cli"},apply)
+    expect(useAppPluginStore.getState().pluginSettings?.disabled).toEqual(["antigravity"])
+    await expect(applyProviderCustomization({action:"enable",id:"antigravity-cli:work"},apply)).rejects.toThrow("Unknown provider ID")
+    await expect(applyProviderCustomization({action:"metric",id:"antigravity-cli:work::Today",value:"show"},apply)).rejects.toThrow("Unknown metric ID")
+  })
+
 })

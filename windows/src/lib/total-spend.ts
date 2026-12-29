@@ -220,6 +220,7 @@ export function sumAmounts(amounts: SpendAmount[]): SpendAmount {
   return {
     value: known.reduce((sum, amount) => sum + amount.value, 0),
     lowerBound: known.some((amount) => amount.lowerBound),
+    ...(known.some(amount => amount.uncertain) ? { uncertain: true } : {}),
   }
 }
 

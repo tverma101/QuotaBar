@@ -460,6 +460,10 @@ fn run_global_daemon(
     })
 }
 
+fn combined_scan_allowed(app_data: &std::path::Path, provider: &str, explicit: bool) -> bool {
+    quotabar_core::usage_snapshot::combined_antigravity_scan_allowed(app_data, provider, explicit)
+}
+
 fn run_dashboard_cmd(
     cli: &Cli,
     cfg: &CliConfig,
@@ -472,16 +476,18 @@ fn run_dashboard_cmd(
 ) -> Result<()> {
     apply_cli_log_policy(cli.verbose);
 
+    let show_picker = !cli.json && !cli.no_picker && !cli.no_probe && plugin_ids.is_empty();
     let selected_indices: Vec<usize> = if plugin_ids.is_empty() {
-        (0..plugins.len()).collect()
+        (0..plugins.len()).filter(|&idx| show_picker || combined_scan_allowed(app_data, &plugins[idx].manifest.id, false)).collect()
     } else {
         let mut out = Vec::new();
         for id in plugin_ids {
+            let canonical_id = if id == "antigravity-cli" { "antigravity" } else { id.as_str() };
             let idx = plugins
                 .iter()
-                .position(|x| x.manifest.id == *id)
+                .position(|x| x.manifest.id == canonical_id)
                 .with_context(|| format!("Unknown plugin id: {id}"))?;
-            out.push(idx);
+            if canonical_id != "antigravity" || !out.contains(&idx) { out.push(idx); }
         }
         out
     };
@@ -497,14 +503,13 @@ fn run_dashboard_cmd(
     if cli.json {
         let mut outputs: Vec<PluginOutput> = Vec::new();
         for &idx in &selected_indices {
+            if !combined_scan_allowed(app_data, &plugins[idx].manifest.id, !plugin_ids.is_empty()) { continue; }
             let out = batch_probe::run_probe_with_timeout(&plugins[idx], app_data, version, None);
             outputs.push(out);
         }
         println!("{}", serde_json::to_string_pretty(&outputs)?);
     } else {
         let tui_debug = cli.verbose || std::env::var_os("QUOTABAR_TUI_DEBUG").is_some();
-        let show_picker =
-            !cli.no_picker && !cli.no_probe && plugin_ids.is_empty();
         tui::run(
             cfg.clone(),
             config_path.clone(),
@@ -513,6 +518,7 @@ fn run_dashboard_cmd(
             Arc::clone(plugins),
             selected_indices,
             show_picker,
+            !plugin_ids.is_empty(),
             cli.no_probe,
             tui_debug,
         )?;
@@ -533,15 +539,16 @@ fn run_list_cmd(
     apply_cli_log_policy(cli.verbose);
 
     let mut selected: Vec<&LoadedPlugin> = if plugin_ids.is_empty() {
-        plugins.iter().collect()
+        plugins.iter().filter(|p| cli.json || combined_scan_allowed(app_data, &p.manifest.id, false)).collect()
     } else {
         let mut out = Vec::new();
         for id in plugin_ids {
+            let canonical_id = if id == "antigravity-cli" { "antigravity" } else { id.as_str() };
             let p = plugins
                 .iter()
-                .find(|x| x.manifest.id == *id)
+                .find(|x| x.manifest.id == canonical_id)
                 .with_context(|| format!("Unknown plugin id: {id}"))?;
-            out.push(p);
+            if canonical_id != "antigravity" || !out.iter().any(|existing: &&LoadedPlugin| existing.manifest.id == p.manifest.id) { out.push(p); }
         }
         out
     };
@@ -583,6 +590,7 @@ fn run_list_cmd(
             n,
             p.manifest.id
         );
+        if !combined_scan_allowed(app_data, &p.manifest.id, !plugin_ids.is_empty()) { continue; }
         let out = batch_probe::run_probe_with_timeout(p, app_data, version, Some(&interrupt));
         let m = NormalizedMetricsMapper::from_output(&out);
 
@@ -684,15 +692,16 @@ fn run_probe_cmd(
     apply_cli_log_policy(verbose);
 
     let selected: Vec<&LoadedPlugin> = if plugin_ids.is_empty() {
-        plugins.iter().collect()
+        plugins.iter().filter(|p| combined_scan_allowed(app_data, &p.manifest.id, false)).collect()
     } else {
         let mut out = Vec::new();
         for id in plugin_ids {
+            let canonical_id = if id == "antigravity-cli" { "antigravity" } else { id.as_str() };
             let p = plugins
                 .iter()
-                .find(|x| x.manifest.id == *id)
+                .find(|x| x.manifest.id == canonical_id)
                 .with_context(|| format!("Unknown plugin id: {id}"))?;
-            out.push(p);
+            if canonical_id != "antigravity" || !out.iter().any(|existing: &&LoadedPlugin| existing.manifest.id == p.manifest.id) { out.push(p); }
         }
         out
     };
@@ -722,6 +731,7 @@ fn run_probe_cmd(
             plugin.manifest.id
         );
         log::info!("Probing {}", plugin.manifest.id);
+        if !combined_scan_allowed(app_data, &plugin.manifest.id, !plugin_ids.is_empty()) { continue; }
         let out = batch_probe::run_probe_with_timeout(plugin, app_data, version, Some(&interrupt));
         outputs.push(out);
     }
@@ -750,15 +760,16 @@ fn run_limits_cmd(
     apply_cli_log_policy(verbose);
 
     let selected: Vec<&LoadedPlugin> = if plugin_ids.is_empty() {
-        plugins.iter().collect()
+        plugins.iter().filter(|p| combined_scan_allowed(app_data, &p.manifest.id, false)).collect()
     } else {
         let mut out = Vec::new();
         for id in plugin_ids {
+            let canonical_id = if id == "antigravity-cli" { "antigravity" } else { id.as_str() };
             let p = plugins
                 .iter()
-                .find(|x| x.manifest.id == *id)
+                .find(|x| x.manifest.id == canonical_id)
                 .with_context(|| format!("Unknown plugin id: {id}"))?;
-            out.push(p);
+            if canonical_id != "antigravity" || !out.iter().any(|existing: &&LoadedPlugin| existing.manifest.id == p.manifest.id) { out.push(p); }
         }
         out
     };
@@ -787,6 +798,7 @@ fn run_limits_cmd(
             n,
             plugin.manifest.id
         );
+        if !combined_scan_allowed(app_data, &plugin.manifest.id, !plugin_ids.is_empty()) { continue; }
         let out = batch_probe::run_probe_with_timeout(plugin, app_data, version, Some(&interrupt));
         outputs.push(out);
     }
@@ -812,15 +824,16 @@ fn run_export_cmd(
         history::read_jsonl(path)?
     } else {
         let selected: Vec<&LoadedPlugin> = if plugin_ids.is_empty() {
-            plugins.iter().collect()
+            plugins.iter().filter(|p| combined_scan_allowed(app_data, &p.manifest.id, false)).collect()
         } else {
             let mut out = Vec::new();
             for id in &plugin_ids {
+                let canonical_id = if id == "antigravity-cli" { "antigravity" } else { id.as_str() };
                 let p = plugins
                     .iter()
-                    .find(|x| x.manifest.id == *id)
+                    .find(|x| x.manifest.id == canonical_id)
                     .with_context(|| format!("Unknown plugin id: {id}"))?;
-                out.push(p);
+                if canonical_id != "antigravity" || !out.iter().any(|existing: &&LoadedPlugin| existing.manifest.id == p.manifest.id) { out.push(p); }
             }
             out
         };
@@ -846,6 +859,7 @@ fn run_export_cmd(
                 n,
                 plugin.manifest.id
             );
+            if !combined_scan_allowed(app_data, &plugin.manifest.id, !plugin_ids.is_empty()) { continue; }
             let out =
                 batch_probe::run_probe_with_timeout(plugin, app_data, version, Some(&interrupt));
             recs.push(history::record_from_output(&out, Utc::now()));
@@ -855,7 +869,9 @@ fn run_export_cmd(
 
     if !plugin_ids.is_empty() && from_file.is_some() {
         let ids: std::collections::HashSet<_> = plugin_ids.iter().cloned().collect();
-        records.retain(|r| ids.contains(&r.provider_id));
+        let combined = ids.contains("antigravity") || ids.contains("antigravity-cli");
+        records.retain(|r| ids.contains(&r.provider_id)
+            || (combined && matches!(r.provider_id.as_str(), "antigravity" | "antigravity-cli")));
     }
 
     match export_fmt {

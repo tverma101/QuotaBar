@@ -19,11 +19,11 @@ const money = (usd: number) => formatMoney(usd, { sourceCurrency: "USD" })
 
 function costText(total: UsagePeriodTotal): string {
   if (!total.costKnown) return "No cost data"
-  return `${total.costIncomplete ? "≥" : ""}${money(total.cost)}`
+  return `${total.historyOverlap ? "~" : total.costIncomplete ? "≥" : ""}${money(total.cost)}`
 }
 
 function tokensText(total: UsagePeriodTotal): string {
-  return `${formatCompactTokens(total.tokens)} tokens`
+  return `${total.historyOverlap ? "≥" : ""}${formatCompactTokens(total.tokens, total.historyOverlap === true)} tokens`
 }
 
 /** Both amounts as text, the one in focus first. */
@@ -33,8 +33,8 @@ function amounts(total: UsagePeriodTotal, focus: TotalSpendMetric): [string, str
 
 function PeriodColumn({ title, total, focus }: { title: string; total: UsagePeriodTotal; focus: TotalSpendMetric }) {
   // Three columns share the card's width, so these are the compact amounts.
-  const tokens = <>{formatCompactTokens(total.tokens)} <span className="text-[11px] font-normal text-muted-foreground">tokens</span></>
-  const cost = total.costKnown ? `${total.costIncomplete ? "≥" : ""}${formatCompactMoney(total.cost)}` : "No cost data"
+  const tokens = <>{total.historyOverlap ? "≥" : ""}{formatCompactTokens(total.tokens, total.historyOverlap === true)} <span className="text-[11px] font-normal text-muted-foreground">tokens</span></>
+  const cost = total.costKnown ? `${total.historyOverlap ? "~" : total.costIncomplete ? "≥" : ""}${formatCompactMoney(total.cost)}` : "No cost data"
   const [lead, other] = focus === "cost" ? [cost, tokens] : [tokens, cost]
   return (
     <div className="min-w-0 flex-1">
@@ -189,6 +189,9 @@ export function UsageHistoryView({
         <ProviderCard key={provider.instanceId} provider={provider} focus={focus} />
       ))}
 
+      {rows?.some(row => row.source === "antigravity_legacy_overlap") && (
+        <p className="px-2 text-[11px] text-muted-foreground">Overlapping older Antigravity records differ. Token counts are lower bounds; costs come from the selected observation and are uncertain. Export includes original records.</p>
+      )}
       <p className="px-2 text-[11px] text-muted-foreground">
         {rows?.some((row) => row.source === "cursor_billing")
           ? "Includes recorded provider billing where available; other totals are estimates from local logs."

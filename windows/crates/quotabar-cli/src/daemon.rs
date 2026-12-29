@@ -121,12 +121,13 @@ pub fn run(args: RunArgs) -> Result<()> {
     } else {
         let mut out = Vec::new();
         for id in &args.plugin_ids {
+            let canonical_id = if id == "antigravity-cli" { "antigravity" } else { id.as_str() };
             let p = args
                 .plugins
                 .iter()
-                .find(|x| x.manifest.id == *id)
+                .find(|x| x.manifest.id == canonical_id)
                 .with_context(|| format!("Unknown plugin id: {id}"))?;
-            out.push(p);
+            if canonical_id != "antigravity" || !out.iter().any(|existing: &&LoadedPlugin| existing.manifest.id == p.manifest.id) { out.push(p); }
         }
         out
     };
@@ -152,6 +153,9 @@ pub fn run(args: RunArgs) -> Result<()> {
 
     loop {
         for plugin in &selected {
+            if !quotabar_core::usage_snapshot::combined_antigravity_scan_allowed(
+                &args.app_data, &plugin.manifest.id, !args.plugin_ids.is_empty(),
+            ) { continue; }
             let out = runtime::run_probe(plugin, &args.app_data, &args.version);
             let m = NormalizedMetricsMapper::from_output(&out);
 

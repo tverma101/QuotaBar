@@ -398,6 +398,7 @@ fn family_requested(raw_path: &str) -> bool {
 }
 
 fn handle_get_usage_single(provider_id: &str, family: bool) -> String {
+    let provider_id = if provider_id == "antigravity-cli" { "antigravity" } else { provider_id };
     let state = cache_state().lock().expect("cache state poisoned");
     let ids = read_plugin_selection(&state).matching_ids(&state.known_plugin_ids, Some(provider_id));
     if ids.is_empty() || (!family && !ids.iter().any(|id| id == provider_id)) {

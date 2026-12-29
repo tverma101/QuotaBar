@@ -388,3 +388,13 @@ it("updates overflow on panel resize without moving an older scroll position", (
     vi.unstubAllGlobals()
   }
 })
+
+it.each([1_050_000, 1_099_999])("shows conservative overlap bounds and uncertain cost in the visible hero, legend and bucket (%s)", (tokens) => {
+  const { container } = render(<HistoryTokenTimeline rows={[
+    row("antigravity", "2026-12-11", tokens, { costUsd:0.12, source:"antigravity_legacy_overlap" }),
+  ]} day={day} />)
+  expect(figureText(container)).toBe("≥1M")
+  expect(companionText(container)).toBe("~$0.12")
+  expect(screen.getAllByRole("listitem")[0]).toHaveTextContent("≥1M~$0.12")
+  expect(screen.getByRole("button", {name:"Dec 11: ≥1M tokens"})).toBeInTheDocument()
+})

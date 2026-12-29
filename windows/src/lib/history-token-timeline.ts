@@ -13,6 +13,8 @@ export type TokenTimelineBucket = {
   values: Map<string, number>
   /** Provider families whose count in this bucket is a saturated lower bound. */
   saturated: Set<string>
+  /** Provider families with ambiguous overlapping retained Antigravity observations. */
+  historyOverlap?: Set<string>
   /** Known cost per provider family in this bucket (only families with a recorded cost). */
   costValues: Map<string, number>
   /** Provider families whose known cost in this bucket is incomplete (a lower bound). */
@@ -29,6 +31,7 @@ export type TokenTimelineProvider = {
   /** Range total across every bucket. */
   tokens: number
   saturated: boolean
+  historyOverlap?: boolean
   /** Range known cost across every bucket, or null when no row recorded a cost. */
   costUsd: number | null
   /** True when some tokens for this provider have no recorded cost (or a saturated count). */
@@ -42,6 +45,7 @@ export type TokenTimeline = {
   providers: TokenTimelineProvider[]
   totalTokens: number
   saturated: boolean
+  historyOverlap?: boolean
   costUsd: number | null
   costIsLowerBound: boolean
   /** Earliest day key with recorded usage (tokens or a known cost), or null when there is none. */
@@ -53,6 +57,7 @@ export type TokenTimelineSpanEntry = {
   name: string
   tokens: number
   saturated: boolean
+  historyOverlap?: boolean
   /** Known cost in the span, or null when no row for this provider recorded a cost. */
   costUsd: number | null
   /** True when this provider's known cost in the span is incomplete (a lower bound). */
@@ -64,6 +69,7 @@ export type TokenTimelineSpanEntry = {
 export type TokenTimelineSpan = {
   totalTokens: number
   saturated: boolean
+  historyOverlap?: boolean
   costUsd: number | null
   costIsLowerBound: boolean
   /** Providers with tokens in the span, ranked by tokens descending. */
@@ -105,6 +111,7 @@ function dayNumber(date: Date): number {
 type DayProviderTotal = {
   tokens: number
   saturated: boolean
+  historyOverlap?: boolean
   costUsd: number | null
   costIsLowerBound: boolean
 }
@@ -129,6 +136,7 @@ export function buildTokenTimeline(rows: UsageDailyRow[], today: Date, range: To
       tokens: nextTokens,
       // A same-day sum that crosses a saturation ceiling is a lower bound too.
       saturated: (prior?.saturated ?? false) || saturated || isSaturatedTokenCount(nextTokens),
+      ...(prior?.historyOverlap || row.source === "antigravity_legacy_overlap" ? {historyOverlap:true} : {}),
       costUsd: prior?.costUsd == null && knownCost == null ? null : (prior?.costUsd ?? 0) + (knownCost ?? 0),
       costIsLowerBound: (prior?.costIsLowerBound ?? false) || saturated || (tokens > 0 && knownCost == null),
     })
@@ -147,6 +155,7 @@ export function buildTokenTimeline(rows: UsageDailyRow[], today: Date, range: To
     const count = index === 0 ? length % group + 1 : group
     const values = new Map<string, number>()
     const saturated = new Set<string>()
+    const historyOverlap = new Set<string>()
     const costValues = new Map<string, number>()
     const costIncomplete = new Set<string>()
     let costUsd: number | null = null
@@ -156,6 +165,7 @@ export function buildTokenTimeline(rows: UsageDailyRow[], today: Date, range: To
       for (const [id, total] of day ?? []) {
         if (total.tokens > 0) values.set(id, (values.get(id) ?? 0) + total.tokens)
         if (total.saturated) saturated.add(id)
+        if (total.historyOverlap) historyOverlap.add(id)
         if (total.costUsd != null) {
           costUsd = (costUsd ?? 0) + total.costUsd
           costValues.set(id, (costValues.get(id) ?? 0) + total.costUsd)
@@ -170,7 +180,8 @@ export function buildTokenTimeline(rows: UsageDailyRow[], today: Date, range: To
     for (const [id, tokens] of values) {
       if (isSaturatedTokenCount(tokens)) saturated.add(id)
     }
-    buckets.push({ date: offset(start, index), end: offset(start, index + count - 1), values, saturated, costValues, costIncomplete, costUsd, costIsLowerBound })
+    buckets.push({ date: offset(start, index), end: offset(start, index + count - 1), values, saturated, costValues, costIncomplete, costUsd, costIsLowerBound,
+      ...(historyOverlap.size ? {historyOverlap} : {}) })
     index += count
   }
 
@@ -179,6 +190,7 @@ export function buildTokenTimeline(rows: UsageDailyRow[], today: Date, range: To
   const costKnownProviders = new Set<string>()
   const costIncompleteProviders = new Set<string>()
   const saturatedProviders = new Set<string>()
+  const overlapProviders = new Set<string>()
   let totalTokens = 0
   let rangeCostUsd: number | null = null
   let rangeCostIsLowerBound = false
@@ -193,6 +205,7 @@ export function buildTokenTimeline(rows: UsageDailyRow[], today: Date, range: To
     }
     for (const id of bucket.costIncomplete) costIncompleteProviders.add(id)
     for (const id of bucket.saturated) saturatedProviders.add(id)
+    for (const id of bucket.historyOverlap ?? []) overlapProviders.add(id)
     if (bucket.costUsd != null) rangeCostUsd = (rangeCostUsd ?? 0) + bucket.costUsd
     if (bucket.costIsLowerBound) rangeCostIsLowerBound = true
   }
@@ -206,6 +219,7 @@ export function buildTokenTimeline(rows: UsageDailyRow[], today: Date, range: To
         tokens,
         // A range sum that crosses a saturation ceiling is a lower bound too.
         saturated: saturatedProviders.has(id) || isSaturatedTokenCount(tokens),
+        ...(overlapProviders.has(id) ? {historyOverlap:true} : {}),
         costUsd: costKnownProviders.has(id) ? (costTotals.get(id) ?? 0) : null,
         costIsLowerBound: costIncompleteProviders.has(id),
       }
@@ -219,6 +233,7 @@ export function buildTokenTimeline(rows: UsageDailyRow[], today: Date, range: To
     providers,
     totalTokens,
     saturated: providers.some((provider) => provider.saturated) || isSaturatedTokenCount(totalTokens),
+    ...(overlapProviders.size ? {historyOverlap:true} : {}),
     costUsd: rangeCostUsd,
     costIsLowerBound: rangeCostIsLowerBound,
     firstUsageDayKey: first ?? null,
@@ -244,11 +259,13 @@ export function tokenTimelineSpan(
     costIsLowerBound: boolean,
     totalTokens: number,
     totalCostUsd: number | null,
+    historyOverlap?: boolean,
   ): TokenTimelineSpanEntry => ({
     id,
     name: names.get(id) ?? id,
     tokens,
     saturated,
+    ...(historyOverlap ? {historyOverlap:true} : {}),
     costUsd,
     costIsLowerBound,
     percent:
@@ -269,12 +286,13 @@ export function tokenTimelineSpan(
     const entries = timeline.providers
       .filter((provider) => (metric === "cost" ? (provider.costUsd ?? 0) > 0 : provider.tokens > 0))
       .map((provider) =>
-        makeEntry(provider.id, provider.tokens, provider.saturated, provider.costUsd, provider.costIsLowerBound, timeline.totalTokens, timeline.costUsd),
+        makeEntry(provider.id, provider.tokens, provider.saturated, provider.costUsd, provider.costIsLowerBound, timeline.totalTokens, timeline.costUsd, provider.historyOverlap),
       )
       .sort(metric === "cost" ? byCost : byTokens)
     return {
       totalTokens: timeline.totalTokens,
       saturated: timeline.saturated,
+      ...(timeline.historyOverlap ? {historyOverlap:true} : {}),
       costUsd: timeline.costUsd,
       costIsLowerBound: timeline.costIsLowerBound,
       entries,
@@ -291,7 +309,7 @@ export function tokenTimelineSpan(
       ? [...bucket.costValues]
           .filter(([, cost]) => cost > 0)
           .map(([id, cost]) =>
-            makeEntry(id, bucket.values.get(id) ?? 0, bucket.saturated.has(id), cost, bucket.costIncomplete.has(id), total, bucket.costUsd),
+            makeEntry(id, bucket.values.get(id) ?? 0, bucket.saturated.has(id), cost, bucket.costIncomplete.has(id), total, bucket.costUsd, bucket.historyOverlap?.has(id)),
           )
           .sort(byCost)
       : [...bucket.values]
@@ -305,6 +323,7 @@ export function tokenTimelineSpan(
               bucket.costIncomplete.has(id),
               total,
               bucket.costUsd,
+              bucket.historyOverlap?.has(id),
             ),
           )
           .sort(byTokens)
@@ -312,6 +331,7 @@ export function tokenTimelineSpan(
     totalTokens: total,
     // The token total includes every bucket provider, even entries omitted by cost ranking.
     saturated: bucket.saturated.size > 0 || isSaturatedTokenCount(total),
+    ...(bucket.historyOverlap?.size ? {historyOverlap:true} : {}),
     costUsd: bucket.costUsd,
     costIsLowerBound: bucket.costIsLowerBound,
     entries,
@@ -334,8 +354,9 @@ export function tokenTimelineRows(
     id: entry.id,
     name: entry.name,
     color: colorOf(entry.id),
-    tokens: entry.tokens > 0 ? { value: entry.tokens, lowerBound: entry.saturated } : null,
-    cost: entry.costUsd != null ? { value: entry.costUsd, lowerBound: entry.costIsLowerBound } : null,
+    tokens: entry.tokens > 0 ? { value: entry.tokens, lowerBound: entry.saturated || entry.historyOverlap === true } : null,
+    cost: entry.costUsd != null ? { value: entry.costUsd, lowerBound: entry.costIsLowerBound && !entry.historyOverlap,
+      ...(entry.historyOverlap ? {uncertain:true} : {}) } : null,
   }))
   return rankSpendRows(rows, focus)
 }
