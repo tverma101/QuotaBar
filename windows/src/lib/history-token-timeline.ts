@@ -72,14 +72,48 @@ export type TokenTimelineSpan = {
 
 export { isSaturatedTokenCount, SATURATED_TOKEN_COUNTS } from "@/lib/usage-daily"
 
+const TWO_DIGITS: readonly string[] = Array.from({ length: 100 }, (_, i) => String(i).padStart(2, "0"))
+const DAYS_IN_MONTH = [0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+
+function daysInMonth(year: number, month: number): number {
+  if (month === 2 && ((year % 4 === 0 && year % 100 !== 0) || year % 400 === 0)) return 29
+  return DAYS_IN_MONTH[month] ?? 0
+}
+
+function formatYmd(year: number, month: number, day: number): string {
+  return `${year}-${TWO_DIGITS[month]!}-${TWO_DIGITS[day]!}`
+}
+
+/** Fast allocation-free check that a key is a valid calendar `YYYY-MM-DD` string. */
+export function isValidDayKey(key: string): boolean {
+  if (key.length !== 10 || key.charCodeAt(4) !== 45 || key.charCodeAt(7) !== 45) return false
+  const y0 = key.charCodeAt(0) - 48
+  const y1 = key.charCodeAt(1) - 48
+  const y2 = key.charCodeAt(2) - 48
+  const y3 = key.charCodeAt(3) - 48
+  const m0 = key.charCodeAt(5) - 48
+  const m1 = key.charCodeAt(6) - 48
+  const d0 = key.charCodeAt(8) - 48
+  const d1 = key.charCodeAt(9) - 48
+  if ((y0 | y1 | y2 | y3 | m0 | m1 | d0 | d1) < 0 ||
+      y0 > 9 || y1 > 9 || y2 > 9 || y3 > 9 || m0 > 9 || m1 > 9 || d0 > 9 || d1 > 9) {
+    return false
+  }
+  const year = y0 * 1000 + y1 * 100 + y2 * 10 + y3
+  const month = m0 * 10 + m1
+  const day = d0 * 10 + d1
+  if (month < 1 || month > 12) return false
+  return day >= 1 && day <= daysInMonth(year, month)
+}
+
 export function timelineDayKey(date: Date): string {
-  const month = String(date.getMonth() + 1).padStart(2, "0")
-  const day = String(date.getDate()).padStart(2, "0")
-  return `${date.getFullYear()}-${month}-${day}`
+  return formatYmd(date.getFullYear(), date.getMonth() + 1, date.getDate())
 }
 
 function fromKey(key: string): Date {
-  const [year, month, day] = key.split("-").map(Number)
+  const year = Number(key.slice(0, 4))
+  const month = Number(key.slice(5, 7))
+  const day = Number(key.slice(8, 10))
   return new Date(year, month - 1, day)
 }
 
@@ -103,39 +137,55 @@ export function indexTokenTimeline(rows: UsageDailyRow[], today: Date) {
   const byDay = new Map<string, Map<string, DayProviderTotal>>()
   const details = new Map<string, UsageDailyRow[]>()
   const names = new Map<string, string>()
+  const instanceFamilies = new Map<string, string>()
   const invalid = new Set<string>()
   let first: string | undefined
-  for (const row of rows) {
-    if (row.dayKey > todayKey || invalid.has(row.dayKey)) continue
-    let values = byDay.get(row.dayKey)
-    if (!values && (!/^\d{4}-\d{2}-\d{2}$/.test(row.dayKey) || timelineDayKey(fromKey(row.dayKey)) !== row.dayKey)) {
-      invalid.add(row.dayKey)
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i]!
+    const key = row.dayKey
+    if (key > todayKey || invalid.has(key)) continue
+    let values = byDay.get(key)
+    if (!values && !isValidDayKey(key)) {
+      invalid.add(key)
       continue
     }
     const tokens =
       row.totalTokens != null && Number.isFinite(row.totalTokens) && row.totalTokens > 0 ? row.totalTokens : 0
     const knownCost = row.costUsd != null && Number.isFinite(row.costUsd) ? row.costUsd : null
     if (tokens <= 0 && knownCost == null) continue
-    const saved = details.get(row.dayKey)
+    const saved = details.get(key)
     if (saved) saved.push(row)
-    else details.set(row.dayKey, [row])
-    const family = providerFamily(row.instanceId)
-    names.set(family, familyName(family) ?? row.displayName)
+    else details.set(key, [row])
+    let family = instanceFamilies.get(row.instanceId)
+    if (family === undefined) {
+      family = providerFamily(row.instanceId)
+      instanceFamilies.set(row.instanceId, family)
+      names.set(family, familyName(family) ?? row.displayName)
+    } else if (!names.has(family)) {
+      names.set(family, familyName(family) ?? row.displayName)
+    }
     const saturated = tokens > 0 && (row.tokenCountSaturated === true || isSaturatedTokenCount(tokens))
     if (!values) {
       values = new Map<string, DayProviderTotal>()
-      byDay.set(row.dayKey, values)
-      if (!first || row.dayKey < first) first = row.dayKey
+      byDay.set(key, values)
+      if (!first || key < first) first = key
     }
     const prior = values.get(family)
-    const nextTokens = (prior?.tokens ?? 0) + tokens
-    values.set(family, {
-      tokens: nextTokens,
-      // A same-day sum that crosses a saturation ceiling is a lower bound too.
-      saturated: (prior?.saturated ?? false) || saturated || isSaturatedTokenCount(nextTokens),
-      costUsd: prior?.costUsd == null && knownCost == null ? null : (prior?.costUsd ?? 0) + (knownCost ?? 0),
-      costIsLowerBound: (prior?.costIsLowerBound ?? false) || saturated || row.costIncomplete === true || (tokens > 0 && knownCost == null),
-    })
+    if (prior) {
+      prior.tokens += tokens
+      if (saturated || isSaturatedTokenCount(prior.tokens)) prior.saturated = true
+      if (knownCost != null) prior.costUsd = (prior.costUsd ?? 0) + knownCost
+      if (saturated || row.costIncomplete === true || (tokens > 0 && knownCost == null)) {
+        prior.costIsLowerBound = true
+      }
+    } else {
+      values.set(family, {
+        tokens,
+        saturated,
+        costUsd: knownCost,
+        costIsLowerBound: saturated || row.costIncomplete === true || (tokens > 0 && knownCost == null),
+      })
+    }
   }
   return { byDay, details, names, first, today, ranges: new Map<TokenTimelineRange, TokenTimeline>() }
 }
@@ -145,13 +195,36 @@ export function indexTokenTimeline(rows: UsageDailyRow[], today: Date) {
 export function selectedUsageRows(
   index: ReturnType<typeof indexTokenTimeline>, range: TokenTimelineRange, pin: TokenTimelineBucket | null,
 ): UsageDailyRow[] {
-  if (!pin && range === "All Time") return Array.from(index.details.values()).flat()
+  if (!pin && range === "All Time") {
+    const selected: UsageDailyRow[] = []
+    for (const dayRows of index.details.values()) {
+      for (let i = 0; i < dayRows.length; i += 1) selected.push(dayRows[i]!)
+    }
+    return selected
+  }
   const end = pin?.end ?? index.today
   const start = pin?.date ?? offset(end, range === "30 Days" ? -29 : -89)
+  const count = dayNumber(end) - dayNumber(start) + 1
   const selected: UsageDailyRow[] = []
-  for (let date = start; date <= end; date = offset(date, 1)) {
-    const rows = index.details.get(timelineDayKey(date))
-    if (rows) selected.push(...rows)
+  let year = start.getFullYear()
+  let month = start.getMonth() + 1
+  let day = start.getDate()
+  let monthDays = daysInMonth(year, month)
+  for (let step = 0; step < count; step += 1) {
+    const rows = index.details.get(formatYmd(year, month, day))
+    if (rows) {
+      for (let i = 0; i < rows.length; i += 1) selected.push(rows[i]!)
+    }
+    day += 1
+    if (day > monthDays) {
+      day = 1
+      month += 1
+      if (month > 12) {
+        month = 1
+        year += 1
+      }
+      monthDays = daysInMonth(year, month)
+    }
   }
   return selected
 }
@@ -178,35 +251,67 @@ function buildIndexedTimeline(index: ReturnType<typeof indexTokenTimeline>, rang
   const weekly = range === "All Time" && length + 1 >= 90
   const group = weekly ? 7 : 1
   const buckets: TokenTimelineBucket[] = []
-  for (let index = 0; index <= length;) {
-    const count = index === 0 ? length % group + 1 : group
+  let year = start.getFullYear()
+  let month = start.getMonth() + 1
+  let day = start.getDate()
+  let monthDays = daysInMonth(year, month)
+  for (let cursor = 0; cursor <= length;) {
+    const count = cursor === 0 ? length % group + 1 : group
+    const bucketDate = new Date(year, month - 1, day)
+    let endYear = year
+    let endMonth = month
+    let endDay = day
     const values = new Map<string, number>()
     const saturated = new Set<string>()
     const costValues = new Map<string, number>()
     const costIncomplete = new Set<string>()
     let costUsd: number | null = null
     let costIsLowerBound = false
-    for (let step = index; step < index + count; step += 1) {
-      const day = byDay.get(timelineDayKey(offset(start, step)))
-      for (const [id, total] of day ?? []) {
-        if (total.tokens > 0) values.set(id, (values.get(id) ?? 0) + total.tokens)
-        if (total.saturated) saturated.add(id)
-        if (total.costUsd != null) {
-          costUsd = (costUsd ?? 0) + total.costUsd
-          costValues.set(id, (costValues.get(id) ?? 0) + total.costUsd)
+    for (let step = 0; step < count; step += 1) {
+      endYear = year
+      endMonth = month
+      endDay = day
+      const dayTotals = byDay.get(formatYmd(year, month, day))
+      if (dayTotals) {
+        for (const [id, total] of dayTotals) {
+          if (total.tokens > 0) values.set(id, (values.get(id) ?? 0) + total.tokens)
+          if (total.saturated) saturated.add(id)
+          if (total.costUsd != null) {
+            costUsd = (costUsd ?? 0) + total.costUsd
+            costValues.set(id, (costValues.get(id) ?? 0) + total.costUsd)
+          }
+          if (total.costIsLowerBound) {
+            costIsLowerBound = true
+            costIncomplete.add(id)
+          }
         }
-        if (total.costIsLowerBound) {
-          costIsLowerBound = true
-          costIncomplete.add(id)
+      }
+      day += 1
+      if (day > monthDays) {
+        day = 1
+        month += 1
+        if (month > 12) {
+          month = 1
+          year += 1
         }
+        monthDays = daysInMonth(year, month)
       }
     }
     // A bucket sum that crosses a saturation ceiling is a lower bound too.
     for (const [id, tokens] of values) {
       if (isSaturatedTokenCount(tokens)) saturated.add(id)
     }
-    buckets.push({ date: offset(start, index), end: offset(start, index + count - 1), values, saturated, costValues, costIncomplete, costUsd, costIsLowerBound })
-    index += count
+    buckets.push({
+      date: bucketDate,
+      end: count === 1 ? bucketDate : new Date(endYear, endMonth - 1, endDay),
+      values,
+      saturated,
+      costValues,
+      costIncomplete,
+      costUsd,
+      costIsLowerBound,
+    })
+    cursor += count
   }
 
   const totals = new Map<string, number>()

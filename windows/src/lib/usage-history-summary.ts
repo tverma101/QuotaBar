@@ -1,3 +1,4 @@
+import { isValidDayKey, timelineDayKey } from "@/lib/history-token-timeline"
 import { modelLabels } from "@/lib/model-labels"
 import { foldFamilies, providerFamily } from "@/lib/provider-family"
 import { isSaturatedTokenCount, type UsageDailyRow } from "@/lib/usage-daily"
@@ -59,14 +60,11 @@ export type UsageHistorySummary = {
 }
 
 function dayKey(date: Date): string {
-  const y = date.getFullYear()
-  const m = String(date.getMonth() + 1).padStart(2, "0")
-  const d = String(date.getDate()).padStart(2, "0")
-  return `${y}-${m}-${d}`
+  return timelineDayKey(date)
 }
 
 function daysBack(now: Date, days: number): string {
-  return dayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - days))
+  return timelineDayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - days))
 }
 
 function add(total: UsagePeriodTotal, row: Pick<UsageDailyRow, "costUsd" | "totalTokens" | "costIncomplete" | "tokenCountSaturated">) {
@@ -134,15 +132,17 @@ export function summarizeUsageHistory(rows: UsageDailyRow[], now: Date = new Dat
   const models = new Map<string, Map<string, UsagePeriodTotal>>()
   const preferredByInstance = new Map<string, Record<string, string>>()
 
-  for (const row of rows) {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(row.dayKey) || row.dayKey > todayKey) continue
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i]!
+    const key = row.dayKey
+    if (key > todayKey || !isValidDayKey(key)) continue
     add(lifetime, row)
-    if (!lifetime.sinceDayKey || row.dayKey < lifetime.sinceDayKey) lifetime.sinceDayKey = row.dayKey
-    if (row.dayKey === todayKey) add(today, row)
-    if (row.dayKey >= start7) add(days7, row)
-    if (row.dayKey >= start30) {
+    if (!lifetime.sinceDayKey || key < lifetime.sinceDayKey) lifetime.sinceDayKey = key
+    if (key === todayKey) add(today, row)
+    if (key >= start7) add(days7, row)
+    if (key >= start30) {
       add(days30, row)
-      tokensByDay.set(row.dayKey, (tokensByDay.get(row.dayKey) ?? 0) + (row.totalTokens ?? 0))
+      tokensByDay.set(key, (tokensByDay.get(key) ?? 0) + (row.totalTokens ?? 0))
     }
     let provider = providers.get(row.instanceId)
     if (!provider) {
@@ -155,10 +155,14 @@ export function summarizeUsageHistory(rows: UsageDailyRow[], now: Date = new Dat
         breakdown = new Map()
         models.set(row.instanceId, breakdown)
       }
-      for (const model of row.models) {
-        const total = breakdown.get(model.name) ?? empty()
+      for (let m = 0; m < row.models.length; m += 1) {
+        const model = row.models[m]!
+        let total = breakdown.get(model.name)
+        if (!total) {
+          total = empty()
+          breakdown.set(model.name, total)
+        }
         add(total, model)
-        breakdown.set(model.name, total)
         if (model.displayName) {
           let preferred = preferredByInstance.get(row.instanceId)
           if (!preferred) {
@@ -170,16 +174,19 @@ export function summarizeUsageHistory(rows: UsageDailyRow[], now: Date = new Dat
       }
     }
     add(provider, row)
-    if (row.dayKey === todayKey) add(provider.today, row)
+    if (key === todayKey) add(provider.today, row)
   }
 
   for (const [id, breakdown] of models) {
     providers.get(id)!.models = rankedModels(breakdown, preferredByInstance.get(id))
   }
-  const daily = Array.from({ length: 30 }, (_, i) => {
-    const key = daysBack(now, 29 - i)
-    return { dayKey: key, tokens: tokensByDay.get(key) ?? 0 }
-  })
+  const daily: { dayKey: string; tokens: number }[] = new Array(30)
+  const cursor = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 29)
+  for (let i = 0; i < 30; i += 1) {
+    const key = timelineDayKey(cursor)
+    daily[i] = { dayKey: key, tokens: tokensByDay.get(key) ?? 0 }
+    cursor.setDate(cursor.getDate() + 1)
+  }
 
   return {
     lifetime,

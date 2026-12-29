@@ -53,12 +53,31 @@ pub fn persist_usage_history_enabled(app_data_dir: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Days to keep history rows (`0` = no age-based prune; row cap still applies).
-pub fn usage_history_retention_days(app_data_dir: &Path) -> u32 {
-    read_settings_json(app_data_dir)
+fn retention_days_from_settings(settings: Option<&serde_json::Value>) -> u32 {
+    settings
         .and_then(|v| v.get("usageHistoryRetentionDays").and_then(|x| x.as_u64()))
         .map(|n| n.min(3650) as u32)
         .unwrap_or(90)
+}
+
+/// Days to keep history rows (`0` = no age-based prune; row cap still applies).
+pub fn usage_history_retention_days(app_data_dir: &Path) -> u32 {
+    retention_days_from_settings(read_settings_json(app_data_dir).as_ref())
+}
+
+fn prune_with_conn(conn: &Connection, days: u32) -> rusqlite::Result<()> {
+    if days == 0 {
+        return Ok(());
+    }
+    let cutoff_ms = chrono::Utc::now().timestamp_millis() - i64::from(days) * 86_400_000;
+    conn.execute(
+        "DELETE FROM usage_history WHERE captured_at_ms < ?1",
+        [cutoff_ms],
+    )?;
+    if let Some(cutoff) = daily_cutoff(days) {
+        conn.execute("DELETE FROM usage_daily WHERE day_key < ?1", [cutoff])?;
+    }
+    Ok(())
 }
 
 pub fn prune_by_retention(app_data_dir: &Path) -> rusqlite::Result<()> {
@@ -70,17 +89,9 @@ pub fn prune_by_retention(app_data_dir: &Path) -> rusqlite::Result<()> {
     if !path.exists() {
         return Ok(());
     }
-    let cutoff_ms = chrono::Utc::now().timestamp_millis() - i64::from(days) * 86_400_000;
     let conn = Connection::open(&path)?;
     init_schema(&conn)?;
-    conn.execute(
-        "DELETE FROM usage_history WHERE captured_at_ms < ?1",
-        [cutoff_ms],
-    )?;
-    if let Some(cutoff) = daily_cutoff(days) {
-        conn.execute("DELETE FROM usage_daily WHERE day_key < ?1", [cutoff])?;
-    }
-    Ok(())
+    prune_with_conn(&conn, days)
 }
 
 /// Scanners store local calendar days, including over daylight saving transitions.
@@ -92,8 +103,11 @@ pub(crate) fn daily_cutoff(days: u32) -> Option<String> {
 }
 
 pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
+    conn.busy_timeout(Duration::from_secs(5))?;
     conn.execute_batch(
         r"
+        PRAGMA journal_mode = WAL;
+        PRAGMA synchronous = NORMAL;
         CREATE TABLE IF NOT EXISTS usage_history (
             id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
             instance_id TEXT NOT NULL,
@@ -163,7 +177,12 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
 
 /// Append one normalized row after a successful probe. Skips if debounce window not elapsed.
 pub fn append_probe_snapshot(app_data_dir: &Path, output: &PluginOutput) -> rusqlite::Result<()> {
-    if !persist_usage_history_enabled(app_data_dir) {
+    let settings = read_settings_json(app_data_dir);
+    let enabled = settings
+        .as_ref()
+        .and_then(|v| v.get("persistUsageHistory").and_then(|x| x.as_bool()))
+        .unwrap_or(false);
+    if !enabled {
         return Ok(());
     }
     // A registered Codex home can still supply measured tokens after sign-in
@@ -196,8 +215,7 @@ pub fn append_probe_snapshot(app_data_dir: &Path, output: &PluginOutput) -> rusq
 
     insert_row(&conn, output, &m, now_ms)?;
     trim_old_rows(&conn)?;
-    drop(conn);
-    prune_by_retention(app_data_dir)
+    prune_with_conn(&conn, retention_days_from_settings(settings.as_ref()))
 }
 
 fn insert_row(

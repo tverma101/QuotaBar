@@ -52,14 +52,14 @@ fi
 
 printf '\n==> Swift XCTest and Swift Testing suites (jobs=%s)\n' "$jobs"
 swift_flags=()
-if [[ ${QUOTABAR_CI_SWIFT_LINE_TABLES:-0} == 1 ]]; then
+if [[ ${QUOTABAR_CI_SWIFT_LINE_TABLES:-1} == 1 ]]; then
     swift_flags+=(-Xswiftc -gline-tables-only)
 fi
 if [[ "$split_tests" == 1 ]]; then
     swift build --build-tests -j "$jobs" --disable-index-store ${swift_flags[@]+"${swift_flags[@]}"}
     # Most tests wait more than they compute, so two halves share the machine well. The second half is
     # everything the first leaves out, so a new test always runs.
-    first_half='^QuotaBarTests\.[A-GS-Z]'
+    first_half='^QuotaBarTests\.[A-GOR-Z]'
     run_half() {
         swift test --skip-build --ignore-lock --disable-index-store ${swift_flags[@]+"${swift_flags[@]}"} "$@"
     }
@@ -83,7 +83,16 @@ fi
 
 if [[ ${1:-} == --build ]]; then
     # SwiftPM builds both executable products as part of its test build graph.
-    bin_dir="$(swift build --show-bin-path)"
+    bin_dir=""
+    for candidate in "$repo_root/.build/out/Products/Debug" "$repo_root/.build/arm64-apple-macosx/debug" "$repo_root/.build/x86_64-apple-macosx/debug"; do
+        if [[ -x "$candidate/QuotaBar" && -x "$candidate/quotabar-cli" ]]; then
+            bin_dir="$candidate"
+            break
+        fi
+    done
+    if [[ -z "$bin_dir" ]]; then
+        bin_dir="$(swift build --disable-index-store ${swift_flags[@]+"${swift_flags[@]}"} --show-bin-path)"
+    fi
     for product in QuotaBar quotabar-cli; do
         if [[ ! -x "$bin_dir/$product" ]]; then
             printf 'Swift test build did not produce %s.\n' "$product" >&2

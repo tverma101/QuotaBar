@@ -109,6 +109,8 @@ struct GenerationSpeedAnalytics: Sendable {
         let points = reading.points ?? []
         let pointModels = reading.pointModels ?? []
         let estimated = Set((reading.writing ?? [:]).keys)
+        let modelEstimated = pointModels.map { estimated.contains($0) }
+        let fallbackEstimated = estimated.contains("")
         var replies: [String: [GenerationSpeedCurve.Reply]] = [:]
         var allReplies: [GenerationSpeedCurve.Reply] = []
         var pointTotals: [String: GenerationSpeedTotals] = [:]
@@ -118,8 +120,9 @@ struct GenerationSpeedAnalytics: Sendable {
         allReplies.reserveCapacity(points.count)
         for point in points where point.outputTokens > 0 && point.durationMs > 0 {
             let finished = point.finishedAt
-            let name = pointModels.indices.contains(point.model) ? pointModels[point.model] : ""
-            let isEstimated = estimated.contains(name)
+            let validModel = pointModels.indices.contains(point.model)
+            let name = validModel ? pointModels[point.model] : ""
+            let isEstimated = validModel ? modelEstimated[point.model] : fallbackEstimated
             if range.contains(finished) {
                 let reply = GenerationSpeedCurve.Reply(
                     finishedAt: finished,

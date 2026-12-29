@@ -7,7 +7,7 @@
   "build": {
     "beforeDevCommand": "node scripts/tauri-before-dev.cjs",
     "devUrl": "http://127.0.0.1:1420",
-    "beforeBuildCommand": "bun run bundle:plugins && bun run build && node scripts/prepare-cli-sidecar.cjs",
+    "beforeBuildCommand": "node scripts/tauri-before-build.cjs",
     "frontendDist": "../dist"
   },
   "app": {

@@ -625,7 +625,10 @@ impl Reading {
 impl GenerationSpeedReport {
     /// Applies display names to native Freebuff and custom `freebuff` / `freebuff-*` / `freebuff_*`
     /// bundles while keeping every recorded model key and timing sample untouched.
-    pub fn apply_freebuff_display_names(&mut self, mut resolve: impl FnMut(&str) -> Option<String>) {
+    pub fn apply_freebuff_display_names(
+        &mut self,
+        mut resolve: impl FnMut(&str) -> Option<String>,
+    ) {
         self.freebuff.apply_model_display_names(&mut resolve);
         for provider in &mut self.custom_providers {
             let id = provider.provider_id();

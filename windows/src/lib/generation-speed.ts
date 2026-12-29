@@ -1,5 +1,5 @@
 import { modelLabels } from "@/lib/model-labels"
-import { SpeedCurve, typicalSpeed, type SpeedReply } from "@/lib/generation-speed-curve"
+import { SpeedCurve, weightedMedianInPlace, type SpeedReply } from "@/lib/generation-speed-curve"
 import { formatCountNumber, getEffectiveIntlLocale } from "@/lib/locale-format"
 
 /** Which measurement leads a Token Speed card; the other stays visible beside it. */
@@ -170,33 +170,104 @@ export function analyzeSpeed(reading: SpeedReading, period: SpeedPeriod, now: Da
   const start = startOfDay(now, period === "Yesterday" ? -1 : -(speedPeriodDays(period) - 1))
   const end = period === "Yesterday" ? startOfDay(now) : now.getTime() + 1
   const previousStart = period === "Today" ? startOfDay(now, -1) : null
-  const byModel = new Map<string, { totals: Totals; writing: Totals; replies: SpeedReply[] }>()
-  const previous = new Map<string, Totals>()
+  const writingMap = reading.writing
+  const pointModels = reading.pointModels
+
+  // Pre-resolve unique model IDs and estimation flags once so the per-point loop uses dense array indices.
+  const idToSlot = new Map<string, number>()
+  const slotIds: string[] = []
+  const slotEstimated: boolean[] = []
+  const indexToSlot = new Int32Array(pointModels.length)
+  for (let i = 0; i < pointModels.length; i += 1) {
+    const id = pointModels[i] ?? ""
+    let slot = idToSlot.get(id)
+    if (slot === undefined) {
+      slot = slotIds.length
+      idToSlot.set(id, slot)
+      slotIds.push(id)
+      slotEstimated.push(writingMap?.[id] != null)
+    }
+    indexToSlot[i] = slot
+  }
+  const fallbackSlot = (() => {
+    let slot = idToSlot.get("")
+    if (slot === undefined) {
+      slot = slotIds.length
+      idToSlot.set("", slot)
+      slotIds.push("")
+      slotEstimated.push(writingMap?.[""] != null)
+    }
+    return slot
+  })()
+
+  type Bucket = { totals: Totals; writing: Totals; replies: SpeedReply[]; totalWeight: number }
+  const buckets: (Bucket | undefined)[] = new Array(slotIds.length)
+  const previous: (Totals | undefined)[] = new Array(slotIds.length)
   let samples = 0
-  for (const [finishedMs, durationMs, tokens, model, writingMs] of reading.points) {
-    const id = reading.pointModels[model] ?? ""
-    const seconds = durationMs / 1000
-    const writingSeconds = writingMs / 1000
+  let maxReplies = 0
+  const points = reading.points
+  for (let i = 0; i < points.length; i += 1) {
+    const point = points[i]!
+    const finishedMs = point[0]
     if (finishedMs >= start && finishedMs < end) {
-      const entry = byModel.get(id) ?? { totals: new Totals(), writing: new Totals(), replies: [] }
+      const modelIdx = point[3]
+      const slot = modelIdx >= 0 && modelIdx < indexToSlot.length ? indexToSlot[modelIdx]! : fallbackSlot
+      let entry = buckets[slot]
+      if (!entry) {
+        entry = { totals: new Totals(), writing: new Totals(), replies: [], totalWeight: 0 }
+        buckets[slot] = entry
+      }
+      const tokens = point[2]
+      const seconds = point[1] / 1000
+      const writingSeconds = point[4] / 1000
       entry.totals.add(tokens, seconds)
       entry.writing.add(tokens, writingSeconds)
       // An estimated reply counts by its output, since a short one's timing is mostly the wait.
-      const weight = reading.writing?.[id] ? tokens : 1
+      const weight = slotEstimated[slot] ? tokens : 1
+      entry.totalWeight += weight
       entry.replies.push({ finishedMs, speed: tokens / writingSeconds, seconds, weight })
-      byModel.set(id, entry)
+      if (entry.replies.length > maxReplies) maxReplies = entry.replies.length
       samples += 1
     } else if (previousStart != null && finishedMs >= previousStart && finishedMs < start) {
-      const totals = previous.get(id) ?? new Totals()
-      totals.add(tokens, writingSeconds)
-      previous.set(id, totals)
+      const modelIdx = point[3]
+      const slot = modelIdx >= 0 && modelIdx < indexToSlot.length ? indexToSlot[modelIdx]! : fallbackSlot
+      let totals = previous[slot]
+      if (!totals) {
+        totals = new Totals()
+        previous[slot] = totals
+      }
+      totals.add(point[2], point[4] / 1000)
     }
   }
 
-  const labels = modelLabels(byModel.keys(), reading.modelDisplayNames)
-  const models = [...byModel].map(([id, { totals, writing, replies }]): SpeedModel => {
-    const prior = id ? previous.get(id) : undefined
+  const activeSlots: number[] = []
+  const activeIds: string[] = []
+  for (let slot = 0; slot < buckets.length; slot += 1) {
+    if (buckets[slot]) {
+      activeSlots.push(slot)
+      activeIds.push(slotIds[slot]!)
+    }
+  }
+
+  const labels = modelLabels(activeIds, reading.modelDisplayNames)
+  const scratchSpeeds = maxReplies >= MODEL_MINIMUM_SAMPLES ? new Float64Array(maxReplies) : null
+  const scratchWeights = maxReplies >= MODEL_MINIMUM_SAMPLES ? new Float64Array(maxReplies) : null
+  const models: SpeedModel[] = activeSlots.map((slot) => {
+    const id = slotIds[slot]!
+    const { totals, writing, replies, totalWeight } = buckets[slot]!
+    const prior = id ? previous[slot] : undefined
     const priorRate = prior && prior.samples >= COMPARISON_MINIMUM_SAMPLES ? prior.rate : null
+    let speed: number | null
+    if (replies.length >= MODEL_MINIMUM_SAMPLES && scratchSpeeds && scratchWeights) {
+      for (let k = 0; k < replies.length; k += 1) {
+        const reply = replies[k]!
+        scratchSpeeds[k] = reply.speed
+        scratchWeights[k] = reply.weight
+      }
+      speed = weightedMedianInPlace(scratchSpeeds, scratchWeights, replies.length, totalWeight)
+    } else {
+      speed = writing.rate
+    }
     let pendingReplies: SpeedReply[] | undefined = replies
     let curve: SpeedCurve | undefined
     return {
@@ -204,8 +275,8 @@ export function analyzeSpeed(reading: SpeedReading, period: SpeedPeriod, now: Da
       name: labels.get(id)!,
       requested: id.startsWith("\t"),
       samples: totals.samples,
-      estimated: reading.writing?.[id] != null,
-      speed: replies.length >= MODEL_MINIMUM_SAMPLES ? typicalSpeed(replies) : writing.rate,
+      estimated: slotEstimated[slot]!,
+      speed,
       responseTime: totals.seconds / totals.samples,
       change: priorRate && writing.rate ? writing.rate / priorRate - 1 : null,
       // Most cards display just one model. Build the other time series only when selected.

@@ -6,6 +6,11 @@ import tailwindcss from "@tailwindcss/vite";
 // @ts-expect-error process is a nodejs global
 const host = process.env.TAURI_DEV_HOST;
 
+const DOM_TS_TESTS = [
+  "src/hooks/**/*.test.ts",
+  "src/lib/tray-bars-icon.test.ts",
+];
+
 // https://vite.dev/config/
 export default defineConfig(async () => ({
   plugins: [react(), tailwindcss()],
@@ -61,7 +66,16 @@ export default defineConfig(async () => ({
           name: "app",
           environment: "jsdom",
           setupFiles: ["./src/test/setup.ts"],
-          include: ["src/**/*.test.{ts,tsx}"],
+          include: ["src/**/*.test.tsx", ...DOM_TS_TESTS],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: "app-node",
+          environment: "node",
+          include: ["src/**/*.test.ts"],
+          exclude: DOM_TS_TESTS,
         },
       },
       {

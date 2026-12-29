@@ -378,16 +378,27 @@ fi
 if [ "$RELEASE" = "1" ]; then
   ARM64_SCRATCH="$ROOT_DIR/.build/$CONFIG-arm64"
   X86_64_SCRATCH="$ROOT_DIR/.build/$CONFIG-x86_64"
+  CAP_CONFIG="$(tr '[:lower:]' '[:upper:]' <<< "${CONFIG:0:1}")${CONFIG:1}"
+  resolve_release_bin_dir() {
+    local scratch="$1" triple="$2" candidate
+    for candidate in "$scratch/out/Products/$CAP_CONFIG" "$scratch/arm64-apple-macosx/$CONFIG" "$scratch/x86_64-apple-macosx/$CONFIG"; do
+      if [ -x "$candidate/$TARGET_NAME" ] && [ -x "$candidate/quotabar-cli" ]; then
+        printf '%s\n' "$candidate"
+        return 0
+      fi
+    done
+    swift build -c "$CONFIG" -j "$BUILD_JOBS" --disable-index-store \
+      --scratch-path "$scratch" --triple "$triple" --show-bin-path
+  }
   echo "==> swift build ($CONFIG arm64, $BUILD_JOBS jobs, index store disabled)"
   swift build -c "$CONFIG" -j "$BUILD_JOBS" --disable-index-store \
     --scratch-path "$ARM64_SCRATCH" --triple arm64-apple-macosx15.0 ${SWIFT_BUILD_FLAGS[@]+"${SWIFT_BUILD_FLAGS[@]}"}
-  ARM64_BUILD_DIR="$(swift build -c "$CONFIG" -j "$BUILD_JOBS" --disable-index-store \
-    --scratch-path "$ARM64_SCRATCH" --triple arm64-apple-macosx15.0 --show-bin-path)"
+  ARM64_BUILD_DIR="$(resolve_release_bin_dir "$ARM64_SCRATCH" arm64-apple-macosx15.0)"
   echo "==> swift build ($CONFIG x86_64, $BUILD_JOBS jobs, index store disabled)"
   swift build -c "$CONFIG" -j "$BUILD_JOBS" --disable-index-store \
     --scratch-path "$X86_64_SCRATCH" --triple x86_64-apple-macosx15.0 ${SWIFT_BUILD_FLAGS[@]+"${SWIFT_BUILD_FLAGS[@]}"}
-  X86_64_BUILD_DIR="$(swift build -c "$CONFIG" -j "$BUILD_JOBS" --disable-index-store \
-    --scratch-path "$X86_64_SCRATCH" --triple x86_64-apple-macosx15.0 --show-bin-path)"
+  X86_64_BUILD_DIR="$(resolve_release_bin_dir "$X86_64_SCRATCH" x86_64-apple-macosx15.0)"
+  unset CAP_CONFIG
   RESOURCE_BUILD_DIR="$ARM64_BUILD_DIR"
 else
   if [ "$FAST_LOCAL" = "1" ]; then
