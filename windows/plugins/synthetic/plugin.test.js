@@ -287,13 +287,55 @@ describe("synthetic plugin", () => {
       expect(call.headers.Authorization).toBe("Bearer syn_factory");
     });
 
-    it("matches any baseUrl containing synthetic.new", () => {
+    it("matches a legitimate synthetic.new subdomain", () => {
       var ctx = makeCtx();
       setFactorySettings(ctx, "syn_custom", "https://custom.synthetic.new/v1");
       mockHttp(ctx);
       plugin.probe(ctx);
       var call = ctx.host.http.request.mock.calls[0][0];
       expect(call.headers.Authorization).toBe("Bearer syn_custom");
+    });
+
+    it.each([
+      "https://synthetic.new.evil.example/v1",
+      "https://evil-synthetic.new/v1",
+      "https://synthetic.new@evil.example/v1",
+      "https://evil.example/synthetic.new/v1",
+      "https://evil.example/?host=synthetic.new",
+      "http://api.synthetic.new/v1",
+      "https://api.synthetic.new:444/v1",
+      "https://api.synthetic.new:443@evil.example/v1",
+      "https://api.synthetic.new/v1\n",
+      "https://api.synthetic.new.evil.example/v1",
+      "https://user@api.synthetic.new/v1",
+      "https://api.synthetic.new\\@evil.example/v1",
+    ])("does not borrow a Factory key from unrelated or unsafe authority %s", (baseUrl) => {
+      const ctx = makeCtx();
+      setFactorySettings(ctx, "fixture-other-provider-key", baseUrl);
+      setEnvKey(ctx, "fixture-synthetic-key");
+      mockHttp(ctx);
+      plugin.probe(ctx);
+      expect(ctx.host.http.request.mock.calls[0][0].headers.Authorization).toBe("Bearer fixture-synthetic-key");
+    });
+
+    it("makes no quota request for an unrelated Factory key without a valid fallback", () => {
+      const ctx = makeCtx();
+      setFactorySettings(ctx, "fixture-other-provider-key", "https://synthetic.new@evil.example/v1");
+      mockHttp(ctx);
+      expect(() => plugin.probe(ctx)).toThrow("Synthetic API key not found");
+      expect(ctx.host.http.request).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      "https://synthetic.new/v1",
+      "https://API.SYNTHETIC.NEW:443/openai/v1",
+      "https://custom.synthetic.new/v1",
+    ])("keeps Factory key for legitimate HTTPS authority %s", (baseUrl) => {
+      const ctx = makeCtx();
+      setFactorySettings(ctx, "fixture-synthetic-key", baseUrl);
+      mockHttp(ctx);
+      plugin.probe(ctx);
+      expect(ctx.host.http.request.mock.calls[0][0].headers.Authorization).toBe("Bearer fixture-synthetic-key");
     });
 
     it("skips Factory models without synthetic.new baseUrl", () => {
@@ -345,6 +387,46 @@ describe("synthetic plugin", () => {
     });
 
     // --- Env var (source 5) ---
+
+    it.each([
+      ["windows", { OPENCODE_DATA_DIR: "C:\\" }, "C:\\auth.json"],
+      ["windows", { OPENCODE_DATA_DIR: "\\\\?\\UNC\\server\\share\\" }, "\\\\?\\UNC\\server\\share\\auth.json"],
+      ["windows", { OPENCODE_DATA_DIR: "\\\\?\\UNC\\server\\share" }, "\\\\?\\UNC\\server\\share\\auth.json"],
+      ["windows", { XDG_DATA_HOME: "C:\\" }, "C:\\opencode/auth.json"],
+      ["windows", { XDG_DATA_HOME: "C:/fixture-xdg" }, "C:/fixture-xdg/opencode/auth.json"],
+      ["windows", { OPENCODE_DATA_DIR: "D:\\fixture-oc", XDG_DATA_HOME: "C:/fixture-xdg" }, "D:\\fixture-oc/auth.json"],
+      ["linux", { OPENCODE_DATA_DIR: "/fixture/custom/", XDG_DATA_HOME: "/fixture/xdg" }, "/fixture/custom/auth.json"],
+      ["linux", { XDG_DATA_HOME: "/fixture/xdg/" }, "/fixture/xdg/opencode/auth.json"],
+    ])("uses configured OpenCode primary auth path on %s (%j)", (platform, env, authPath) => {
+      const ctx = makeCtx();
+      ctx.app.platform = platform;
+      setOpenCodeAuth(ctx, "fixture-stale-default-key");
+      ctx.host.fs.writeText(authPath, JSON.stringify({ synthetic: { key: "fixture-primary-key" } }));
+      setEnv(ctx, env);
+      mockHttp(ctx);
+      plugin.probe(ctx);
+      expect(ctx.host.http.request.mock.calls[0][0].headers.Authorization).toBe("Bearer fixture-primary-key");
+    });
+
+    it("does not fall back to stale default or extra history profiles when configured primary is absent", () => {
+      const ctx = makeCtx();
+      setOpenCodeAuth(ctx, "fixture-stale-default-key");
+      ctx.host.fs.writeText("/fixture/xdg/opencode/auth.json", JSON.stringify({ synthetic: { key: "fixture-xdg-key" } }));
+      ctx.host.fs.writeText("/fixture/extra/auth.json", JSON.stringify({ synthetic: { key: "fixture-extra-key" } }));
+      setEnv(ctx, { OPENCODE_DATA_DIR: "/fixture/missing", XDG_DATA_HOME: "/fixture/xdg", QUOTABAR_OPENCODE_HISTORY_DIRS: "/fixture/extra", SYNTHETIC_API_KEY: "fixture-env-key" });
+      mockHttp(ctx);
+      plugin.probe(ctx);
+      expect(ctx.host.http.request.mock.calls[0][0].headers.Authorization).toBe("Bearer fixture-env-key");
+    });
+
+    it("does not discover API keys from extra OpenCode history roots", () => {
+      const ctx = makeCtx();
+      ctx.host.fs.writeText("/fixture/extra/auth.json", JSON.stringify({ synthetic: { key: "fixture-extra-key" } }));
+      setEnv(ctx, { QUOTABAR_OPENCODE_HISTORY_DIRS: "/fixture/extra" });
+      mockHttp(ctx);
+      expect(() => plugin.probe(ctx)).toThrow("Synthetic API key not found");
+      expect(ctx.host.http.request).not.toHaveBeenCalled();
+    });
 
     it("falls back to SYNTHETIC_API_KEY env var", () => {
       var ctx = makeCtx();

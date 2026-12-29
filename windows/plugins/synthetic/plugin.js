@@ -5,7 +5,7 @@
   var QUOTABAR_CONFIG_PATH = "~/.quotabar/config.json";
   var DEFAULT_PI_AGENT_DIR = "~/.pi/agent";
   var FACTORY_SETTINGS_PATH = "~/.factory/settings.json";
-  var OPENCODE_AUTH_PATH = "~/.local/share/opencode/auth.json";
+  var DEFAULT_OPENCODE_DIR = "~/.local/share/opencode";
 
   // Provider names a user might register Synthetic under in various harnesses
   var PROVIDER_NAMES = ["synthetic", "synthetic.new", "syn"];
@@ -16,6 +16,34 @@
       return envDir.trim();
     }
     return DEFAULT_PI_AGENT_DIR;
+  }
+
+  function joinOpenCodePath(ctx, root, child) {
+    var windows = ctx.app && ctx.app.platform === "windows";
+    if (windows ? /[\\/]$/.test(root) : /\/$/.test(root)) return root + child;
+    // Preserve UNC/extended namespace separators; don't strip a drive-root slash.
+    return root + (windows && /^\\\\/.test(root) ? "\\" : "/") + child;
+  }
+
+  function resolveOpenCodeAuthPath(ctx) {
+    var explicit = ctx.host.env.get("OPENCODE_DATA_DIR");
+    if (typeof explicit === "string" && explicit.trim()) {
+      return joinOpenCodePath(ctx, explicit.trim(), "auth.json");
+    }
+    var xdg = ctx.host.env.get("XDG_DATA_HOME");
+    var root = typeof xdg === "string" && xdg.trim()
+      ? joinOpenCodePath(ctx, xdg.trim(), "opencode") : DEFAULT_OPENCODE_DIR;
+    return joinOpenCodePath(ctx, root, "auth.json");
+  }
+
+  function isSyntheticBaseUrl(value) {
+    if (typeof value !== "string") return false;
+    var url = value;
+    // QuickJS has no built-in WHATWG URL. Match only a bounded, ASCII HTTPS
+    // authority at the start, never a substring in userinfo, another host, or path.
+    if (/[\\\s\x00-\x1f\x7f]/.test(url)) return false;
+    var match = /^https:\/\/((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*synthetic\.new)(?::443)?(?:[/?#]|$)/i.exec(url);
+    return !!match && match[1].length <= 253;
   }
 
   function extractKey(value) {
@@ -144,15 +172,14 @@
       if (key) return key;
     }
 
-    // 3. Factory/Droid settings.json — custom models with synthetic.new baseUrl
+    // 3. Factory/Droid settings.json — custom models with a Synthetic HTTPS authority
     var factorySettings = tryReadJson(ctx, FACTORY_SETTINGS_PATH);
     if (factorySettings && Array.isArray(factorySettings.customModels)) {
       for (var i = 0; i < factorySettings.customModels.length; i++) {
         var model = factorySettings.customModels[i];
         if (
           model &&
-          typeof model.baseUrl === "string" &&
-          model.baseUrl.indexOf("synthetic.new") !== -1
+          isSyntheticBaseUrl(model.baseUrl)
         ) {
           key = extractKey(model.apiKey);
           if (key) return key;
@@ -161,7 +188,7 @@
     }
 
     // 4. OpenCode auth.json
-    var ocAuth = tryReadJson(ctx, OPENCODE_AUTH_PATH);
+    var ocAuth = tryReadJson(ctx, resolveOpenCodeAuthPath(ctx));
     key = findKeyInProviderMap(ocAuth);
     if (key) return key;
 
