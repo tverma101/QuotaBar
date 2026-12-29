@@ -43,6 +43,16 @@ describe("total-spend parsing", () => {
     expect(parseTokensFromValue("12,345 tokens")).toBe(12_345)
   })
 
+  it("retains every emitted billion tenth and the exact safe-integer boundary", () => {
+    for (let tenth = 10; tenth < 100; tenth++) {
+      expect(parseTokensFromValue((tenth / 10).toFixed(1) + "B tokens")).toBe(tenth * 100_000_000)
+    }
+    expect(parseTokensFromValue("9007199.254740991B tokens")).toBe(Number.MAX_SAFE_INTEGER)
+    expect(parseTokensFromValue("9007199.254740992B tokens")).toBe(0)
+    expect(parseTokensFromValue("1.0000000001B tokens")).toBe(0)
+    expect(parseTokensFromValue("1.0000000010B tokens")).toBe(1_000_000_001)
+  })
+
   it.each([
     "-1.2B tokens", "−1.2B tokens", "- 1.2B tokens", "1e3B tokens",
     "1e+21B tokens", "1,234B tokens", "0.5.2B tokens", "prefix2B tokens",
