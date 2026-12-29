@@ -46,6 +46,21 @@ describe("neuralwatt plugin", () => {
     expect(() => plugin.probe(ctx)).toThrow("Neuralwatt API key missing")
   })
 
+  it("uses the saved provider account key before the environment", async () => {
+    const ctx = makeCtx()
+    ctx.util.providerApiKey = vi.fn(() => "synthetic-saved-key")
+    ctx.host.env.get.mockReturnValue("synthetic-env-key")
+    ctx.host.http.request.mockReturnValue({ status: 200, bodyText: JSON.stringify(FULL_RESPONSE) })
+
+    const result = (await loadPlugin()).probe(ctx)
+
+    expect(ctx.host.env.get).not.toHaveBeenCalled()
+    expect(ctx.host.http.request).toHaveBeenCalledWith(expect.objectContaining({
+      headers: expect.objectContaining({ Authorization: "Bearer synthetic-saved-key" }),
+    }))
+    expect(result.plan).toBe("Standard")
+  })
+
   it("renders subscription + balance + method from full response", async () => {
     const ctx = makeCtx()
     ctx.host.env.get.mockImplementation((name) => {
@@ -60,6 +75,9 @@ describe("neuralwatt plugin", () => {
     const plugin = await loadPlugin()
     const result = plugin.probe(ctx)
 
+    expect(ctx.host.http.request).toHaveBeenCalledWith(expect.objectContaining({
+      headers: expect.objectContaining({ Authorization: "Bearer sk-test-key" }),
+    }))
     expect(result.plan).toBe("Standard")
     expect(result.lines).toHaveLength(3)
 
