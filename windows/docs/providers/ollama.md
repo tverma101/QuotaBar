@@ -59,3 +59,5 @@ Settings HTML is parsed for:
 | Network failure | `Could not reach ollama.com. Check your connection.` |
 
 This plugin never sends prompt text or model requests. It only reads the account settings page.
+
+For legacy credit windows, a missing or nonnumeric used fraction does not override a valid remaining percentage. A measured zero is still treated as zero.
