@@ -189,23 +189,27 @@
         var managers = query(db, "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'auto_run_decision_receipts'")
         var sql = "WITH receipts AS (" +
           "SELECT CASE WHEN substr(m.request_id, 1, 6) = 'cloud:' THEN m.request_id ELSE m.thread_id || ':' || m.seq END AS id," +
-          "m.ts AS stamp, m.metrics_json AS metrics FROM messages m JOIN threads t ON t.id = m.thread_id" +
+          "m.ts AS stamp, m.metrics_json AS metrics, 0 AS malformed_manager FROM messages m JOIN threads t ON t.id = m.thread_id" +
           " WHERE t.harness_id = 'codebuff' AND m.role = 'assistant'"
         if (managers.length) {
+          // Every JSON expression is guarded, even if SQLite reorders predicates.
+          // Keep malformed receipts as unknown-token rows, not invented zeroes.
+          var manager = "CASE WHEN json_valid(r.manager_json) THEN r.manager_json END"
+          var malformed = "json_valid(r.manager_json) IS NOT 1"
           sql += " UNION ALL SELECT 'mission-manager:' || r.thread_id || ':' || r.id," +
-            "COALESCE(json_extract(r.manager_json, '$.startedAt'), r.created_at)," +
-            "json_object('usage', json_extract(r.manager_json, '$.usage')," +
-            "'usageIncomplete', json_extract(r.manager_json, '$.usageIncomplete'))" +
+            "COALESCE(json_extract(" + manager + ", '$.startedAt'), r.created_at)," +
+            "json_object('usage', json_extract(" + manager + ", '$.usage')," +
+            "'usageIncomplete', json_extract(" + manager + ", '$.usageIncomplete'))," + malformed +
             " FROM auto_run_decision_receipts r JOIN threads t ON t.id = r.thread_id" +
             " WHERE t.harness_id = 'codebuff'" +
-            " AND json_extract(r.manager_json, '$.harnessId') = 'codebuff'" +
-            " AND json_type(r.manager_json, '$.usage') = 'object'"
+            " AND (" + malformed + " OR (json_extract(" + manager + ", '$.harnessId') = 'codebuff'" +
+            " AND json_type(" + manager + ", '$.usage') = 'object'))"
         }
         var rows = query(db, sql + "), bounded AS (" +
-          "SELECT id, stamp, CASE WHEN length(metrics) <= 65536 AND json_valid(metrics) THEN metrics END AS usage" +
+          "SELECT id, stamp, malformed_manager, CASE WHEN length(metrics) <= 65536 AND json_valid(metrics) THEN metrics END AS usage" +
           " FROM receipts WHERE length(id) BETWEEN 1 AND 256 AND CAST(stamp AS REAL) >= " + cutoff +
           " ORDER BY CAST(stamp AS REAL) DESC LIMIT " + (MAX_HISTORY_RECEIPTS + 1) + ")" +
-          " SELECT id, stamp, json_extract(usage, '$.usage.inputTokens') AS inputTokens," +
+          " SELECT id, stamp, malformed_manager AS malformedManager, json_extract(usage, '$.usage.inputTokens') AS inputTokens," +
           " json_extract(usage, '$.usage.outputTokens') AS outputTokens," +
           " json_extract(usage, '$.usage.totalTokens') AS totalTokens," +
           " json_extract(usage, '$.usage.cachedInputTokens') AS cachedInputTokens," +
@@ -216,7 +220,9 @@
           var stamp = Number(row.stamp)
           if (!nonempty(row.id) || !Number.isFinite(stamp)) continue
           var tokens = historyTokenCount(row)
-          receipts.push({ id: row.id, stamp: stamp, tokens: tokens, partial: tokens === null || row.usageIncomplete === 1 })
+          var receipt = { id: row.id, stamp: stamp, tokens: tokens, partial: tokens === null || row.usageIncomplete === 1 }
+          if (row.malformedManager === 1) receipt.malformedManager = true
+          receipts.push(receipt)
         }
       }
     }
@@ -289,9 +295,11 @@
     var totals = [null, null, null]
     var incomplete = !!((token && state.hostedError) || state.desktopError)
     var seen = new Set()
+    var malformedManagerSeen = false
     function count(id, receipt) {
       if (seen.has(id) || receipt.stamp < Number(window) || receipt.stamp > now) return
       if (receipt.partial || receipt.pending) incomplete = true
+      if (receipt.malformedManager) malformedManagerSeen = true
       if (!Number.isSafeInteger(receipt.tokens) || receipt.tokens < 0) return
       seen.add(id)
       totals[2] = (totals[2] || 0) + receipt.tokens
@@ -305,7 +313,7 @@
       if (totals[i] !== null) result.lines.push(ctx.line.text({ label: labels[i], value: totals[i] + " tokens" }))
     }
     if (totals[2] === null) {
-      if (state.desktopError) throw "Freebuff's history on this PC could not be read. Refresh to try again."
+      if (state.desktopError || malformedManagerSeen) throw "Freebuff's history on this PC could not be read. Refresh to try again."
       if (!state.desktopFound && !Object.keys(state.runs).length) {
         if (token && state.hostedError) throw "Freebuff's cloud history could not be loaded. Refresh to try again."
         throw ERR_NO_HISTORY
