@@ -69,6 +69,66 @@ describe("amp plugin", () => {
     expect(() => plugin.probe(ctx)).toThrow("Amp not installed")
   })
 
+  it("accepts a standalone AMP_API_KEY without a CLI secrets file", async () => {
+    const ctx = makeCtx()
+    ctx.account = { instanceId: "amp", baseProviderId: "amp" }
+    ctx.host.env.get.mockImplementation(name => name === "AMP_API_KEY" ? "  fixture-env-key  " : null)
+    ctx.host.fs.exists = vi.fn(() => false)
+    ctx.host.http.request.mockReturnValue(balanceResponse(standardDisplayText()))
+    ;(await loadPlugin()).probe(ctx)
+    expect(ctx.host.http.request.mock.calls[0][0].headers.Authorization).toBe("Bearer fixture-env-key")
+    expect(ctx.host.fs.exists).not.toHaveBeenCalled()
+  })
+
+  it("uses AMP_API_KEY before the saved CLI account", async () => {
+    const ctx = makeCtx()
+    writeSecrets(ctx, "fixture-base-key")
+    ctx.host.env.get.mockImplementation(name => name === "AMP_API_KEY" ? "fixture-env-key" : null)
+    ctx.host.http.request.mockReturnValue(balanceResponse(standardDisplayText()))
+    ;(await loadPlugin()).probe(ctx)
+    expect(ctx.host.http.request.mock.calls[0][0].headers.Authorization).toBe("Bearer fixture-env-key")
+  })
+
+  it("keeps the CLI key when AMP_API_KEY is blank", async () => {
+    const ctx = makeCtx()
+    writeSecrets(ctx, "fixture-base-key")
+    ctx.host.env.get.mockReturnValue("  ")
+    ctx.host.http.request.mockReturnValue(balanceResponse(standardDisplayText()))
+    ;(await loadPlugin()).probe(ctx)
+    expect(ctx.host.http.request.mock.calls[0][0].headers.Authorization).toBe("Bearer fixture-base-key")
+  })
+
+  it.each(["amp", "amp:work"])("uses the explicit saved key first for %s", async (instanceId) => {
+    const ctx = makeCtx()
+    ctx.account = { instanceId, baseProviderId: "amp" }
+    writeSecrets(ctx, "fixture-base-key")
+    ctx.host.fs.exists = vi.fn(() => true)
+    ctx.host.env.get.mockReturnValue("fixture-env-key")
+    ctx.util.providerApiKey = vi.fn(() => "fixture-explicit-key")
+    ctx.host.http.request.mockReturnValue(balanceResponse(standardDisplayText()))
+    ;(await loadPlugin()).probe(ctx)
+    expect(ctx.host.http.request.mock.calls[0][0].headers.Authorization).toBe("Bearer fixture-explicit-key")
+    expect(ctx.host.env.get).not.toHaveBeenCalled()
+    expect(ctx.host.fs.exists).not.toHaveBeenCalled()
+  })
+
+  it("does not borrow env or CLI credentials for an extra account with no saved key", async () => {
+    const ctx = makeCtx()
+    ctx.account = { instanceId: "amp:work", baseProviderId: "amp" }
+    writeSecrets(ctx, "fixture-base-key")
+    ctx.host.fs.exists = vi.fn(() => true)
+    ctx.host.fs.readText = vi.fn(() => JSON.stringify({ [SECRETS_KEY]: "fixture-base-key" }))
+    ctx.host.env.get.mockReturnValue("fixture-env-key")
+    ctx.util.providerApiKey = vi.fn(() => null)
+    ctx.host.http.request.mockReturnValue(balanceResponse(standardDisplayText()))
+    const plugin = await loadPlugin()
+    expect(() => plugin.probe(ctx)).toThrow("No saved Amp API key for this account")
+    expect(ctx.host.env.get).not.toHaveBeenCalled()
+    expect(ctx.host.fs.exists).not.toHaveBeenCalled()
+    expect(ctx.host.fs.readText).not.toHaveBeenCalled()
+    expect(ctx.host.http.request).not.toHaveBeenCalled()
+  })
+
   // --- API request ---
 
   it("sends POST with Bearer auth to api/internal", async () => {
