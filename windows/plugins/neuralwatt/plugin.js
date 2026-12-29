@@ -38,7 +38,10 @@
     const providerKey = ctx.util.providerApiKey && ctx.util.providerApiKey()
     if (providerKey) {
       ctx.host.log.info("api key loaded from provider account")
-      return providerKey
+      return { value: providerKey, source: "provider account" }
+    }
+    if (ctx.account?.instanceId && ctx.account.instanceId !== "neuralwatt") {
+      throw "No saved Neuralwatt API key for this account."
     }
     for (var i = 0; i < API_KEY_ENV_VARS.length; i += 1) {
       var name = API_KEY_ENV_VARS[i]

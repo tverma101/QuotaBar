@@ -276,6 +276,17 @@ describe("ollama plugin", () => {
     expect(result.lines.find((line) => line.label === "Weekly").used).toBeCloseTo(17.9, 5)
   })
 
+  it.each([null, "", false, [], {}])("uses remaining_percent when usage is not a measured number (%#)", async (usage) => {
+    const ctx = makeCtx()
+    mockEnv(ctx, { OLLAMA_API_KEY: "fixture" })
+    ctx.host.http.request.mockReturnValue({ status: 200, bodyText: JSON.stringify({
+      plan: "pro", included: { session: { usage, remaining_percent: 20 }, weekly: { usage: 0, remaining_percent: 20 } },
+    }) })
+    const { lines } = (await loadPlugin()).probe(ctx)
+    expect(lines.find(line => line.label === "Session").used).toBe(80)
+    expect(lines.find(line => line.label === "Weekly").used).toBe(0)
+  })
+
   it("uses Firefox cookie when env and keychain are missing", async () => {
     const ctx = makeCtx()
     ctx.host.fs.writeText("~/Library/Application Support/Firefox/Profiles/abc.default-release/cookies.sqlite", "db")

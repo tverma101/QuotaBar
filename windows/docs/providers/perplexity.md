@@ -91,3 +91,5 @@ website's account page uses:
 - Some REST endpoints may be protected by Cloudflare; the plugin sends app-like headers from the cached request object, but may still be blocked (usage will be unavailable).
 - Session cookies expire on logout/password change and are not refreshed automatically — re-paste
   when the plugin reports "Session cookie rejected."
+
+For the web session response, missing or nonnumeric balance aliases and exact remaining counts are ignored in favor of valid values or availability status. Measured zero is still shown.

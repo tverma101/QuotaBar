@@ -149,8 +149,8 @@
   }
 
   function fractionPercent(value) {
-    const n = Number(value)
-    if (!Number.isFinite(n)) return null
+    const n = readNumber(value)
+    if (n === null) return null
     return n <= 1 ? n * 100 : n
   }
 
