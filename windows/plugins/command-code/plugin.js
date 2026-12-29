@@ -1,7 +1,7 @@
 (function () {
   const AUTH_FILE = "~/.commandcode/auth.json"
   const API_BASE = "https://api.commandcode.ai"
-  const ERR_NOT_LOGGED_IN = "Not logged in. Run `cmd login` to authenticate."
+  const ERR_NOT_LOGGED_IN = "Not logged in. Run `command-code login` to authenticate."
 
   // Plan name mapping: planId -> human label
   var PLAN_LABELS = {

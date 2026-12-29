@@ -139,17 +139,21 @@ describe("command-code plugin", () => {
     ]);
   });
 
-  it("throws when auth file is missing", async () => {
+  it.each(["windows", "linux", "darwin"])("gives a safe login command when auth is missing on %s", async (platform) => {
     var ctx = makePluginTestContext();
+    ctx.app.platform = platform;
     var plugin = await loadPlugin();
-    expect(function () { plugin.probe(ctx); }).toThrow("Not logged in");
+    expect(function () { plugin.probe(ctx); }).toThrow("Not logged in. Run `command-code login` to authenticate.");
+    expect(ctx.host.http.request).not.toHaveBeenCalled();
   });
 
-  it("throws when auth file is present but api key is empty", async () => {
+  it("gives the same safe login command when the Windows auth file key is empty", async () => {
     var ctx = makePluginTestContext();
+    ctx.app.platform = "windows";
     ctx.host.fs.writeText(AUTH_FILE, JSON.stringify({ apiKey: "", userId: "test" }));
     var plugin = await loadPlugin();
-    expect(function () { plugin.probe(ctx); }).toThrow("Not logged in");
+    expect(function () { plugin.probe(ctx); }).toThrow("Not logged in. Run `command-code login` to authenticate.");
+    expect(ctx.host.http.request).not.toHaveBeenCalled();
   });
 
   it("throws when API is unreachable", async () => {
