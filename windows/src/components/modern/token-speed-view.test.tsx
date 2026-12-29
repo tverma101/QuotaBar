@@ -181,3 +181,10 @@ it("lets a user inspect, change and restore a model name without rescanning or m
   await waitFor(() => expect(card.getAllByText("opus")).toHaveLength(2))
   expect(invoke).toHaveBeenCalledTimes(1)
 })
+
+it("ignores unsupported provider IDs named after inherited object members", async () => {
+  invoke.mockImplementation(report)
+  render(<TokenSpeedView providers={[{ baseProviderId: "constructor" }, { baseProviderId: "toString" }, { baseProviderId: "__proto__" }, { baseProviderId: "claude" }]} />)
+  await screen.findByRole("region", { name: "Claude" })
+  expect(invoke).toHaveBeenCalledExactlyOnceWith("scan_generation_speed", expect.objectContaining({ sources: ["claude", "pi"] }))
+})

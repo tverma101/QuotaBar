@@ -1,7 +1,7 @@
-import { isValidDayKey, timelineDayKey } from "@/lib/history-token-timeline"
+import { timelineDayKey } from "@/lib/history-token-timeline"
 import { modelLabels } from "@/lib/model-labels"
 import { foldFamilies, providerFamily } from "@/lib/provider-family"
-import { isSaturatedTokenCount, type UsageDailyRow } from "@/lib/usage-daily"
+import { isSaturatedTokenCount, isUsageDayKey, type UsageDailyRow } from "@/lib/usage-daily"
 
 /** Totals behind the Modern "Usage History" screen, built from the local daily usage rows. */
 export type UsagePeriodTotal = {
@@ -135,7 +135,7 @@ export function summarizeUsageHistory(rows: UsageDailyRow[], now: Date = new Dat
   for (let i = 0; i < rows.length; i += 1) {
     const row = rows[i]!
     const key = row.dayKey
-    if (key > todayKey || !isValidDayKey(key)) continue
+    if (key > todayKey || !isUsageDayKey(key)) continue
     add(lifetime, row)
     if (!lifetime.sinceDayKey || key < lifetime.sinceDayKey) lifetime.sinceDayKey = key
     if (key === todayKey) add(today, row)

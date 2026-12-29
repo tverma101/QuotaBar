@@ -579,6 +579,8 @@ in the local `usage_daily` table. Claude, Codex, Freebuff, and Grok pass their m
 to this call. Other supported CLI sources have a native post-probe scan. Disabling history
 prevents writes. The retention period and Clear History apply to both totals and model details.
 
+Daily dates must be valid calendar dates. Canonical YYYY-MM-DD, compact YYYYMMDD, slash-separated YYYY/MM/DD, and RFC3339 or local date-times with seconds retain their written calendar day. Invalid dates are skipped without dropping valid rows from the same scan.
+
 Cursor's billing export replaces a saved transcript estimate for the same day. If a later export is unavailable, the stored billing row stays in place.
 
 An incoming row with fewer measured token fields or a smaller local token total only fills

@@ -58,14 +58,32 @@ struct DailyEntry {
 }
 
 fn normalize_day_key(raw: &str) -> Option<String> {
+    use chrono::{DateTime, NaiveDate, NaiveDateTime};
     let s = raw.trim();
-    let day = match s.as_bytes().get(4) {
-        Some(b'-') => chrono::NaiveDate::parse_from_str(s.get(..10)?, "%Y-%m-%d"),
-        Some(b'/') => chrono::NaiveDate::parse_from_str(s.get(..10)?, "%Y/%m/%d"),
-        _ => chrono::NaiveDate::parse_from_str(s.get(..8)?, "%Y%m%d"),
+    // Accept complete, explicit calendar dates rather than collecting unrelated
+    // digits from a malformed plugin result. Keep legacy compact/slash dates.
+    for format in ["%Y-%m-%d", "%Y%m%d", "%Y/%m/%d"] {
+        if let Ok(date) = NaiveDate::parse_from_str(s, format)
+            && date.format(format).to_string() == s
+        {
+            return Some(date.format("%Y-%m-%d").to_string());
+        }
     }
-    .ok()?;
-    Some(day.format("%Y-%m-%d").to_string())
+
+    // Timestamp-shaped daily input retains its written calendar day, as before.
+    // Validate the whole timestamp and use a checked UTF-8 slice for the prefix.
+    let prefix = s.get(..10)?;
+    let date = NaiveDate::parse_from_str(prefix, "%Y-%m-%d").ok()?;
+    if date.format("%Y-%m-%d").to_string() != prefix {
+        return None;
+    }
+    let valid_timestamp = DateTime::parse_from_rfc3339(s)
+        .is_ok_and(|timestamp| timestamp.date_naive() == date)
+        || ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%d %H:%M:%S%.f"]
+            .iter()
+            .any(|format| NaiveDateTime::parse_from_str(s, format)
+                .is_ok_and(|timestamp| timestamp.date() == date));
+    valid_timestamp.then(|| prefix.to_string())
 }
 
 fn entry_cost(entry: &DailyEntry) -> Option<f64> {
@@ -294,6 +312,52 @@ mod tests {
     fn write_settings(dir: &Path, persist: bool) {
         let json = format!(r#"{{"persistUsageHistory":{persist},"usageHistoryRetentionDays":0}}"#);
         std::fs::write(dir.join("settings.json"), json).unwrap();
+    }
+
+    #[test]
+    fn ingest_validates_calendar_dates_without_inventing_dates_from_prose() {
+        let dir = tempfile::tempdir().unwrap();
+        write_settings(dir.path(), true);
+        let payload = r#"{"displayName":"Fixture","daily":[
+            {"date":"2024-02-29","totalTokens":10},
+            {"date":"20241231","totalTokens":20},
+            {"date":"2026-03-01T23:30:00-08:00","totalTokens":30},
+            {"date":"2026/03/02","totalTokens":40},
+            {"date":"2026-03-03 00:15:30","totalTokens":50},
+            {"date":"2026-03-04T00:15:30.123","totalTokens":60},
+            {"date":"2026-03-05T99:99:99","totalTokens":900},
+            {"date":"2026-02-29","totalTokens":900},
+            {"date":"2026-04-31","totalTokens":900},
+            {"date":"2026-13-01","totalTokens":900},
+            {"date":"year2026 month05 day01","totalTokens":900},
+            {"date":"2026-05-03junk","totalTokens":900}
+        ]}"#;
+        ingest_json(dir.path(), "fixture", payload).unwrap();
+        let rows = list_all(dir.path()).unwrap();
+        let dates_and_tokens: Vec<_> = rows.iter().map(|r| (r.day_key.as_str(), r.total_tokens)).collect();
+        assert_eq!(dates_and_tokens, [
+            ("2026-03-04", Some(60)),
+            ("2026-03-03", Some(50)),
+            ("2026-03-02", Some(40)),
+            ("2026-03-01", Some(30)),
+            ("2024-12-31", Some(20)),
+            ("2024-02-29", Some(10)),
+        ]);
+    }
+
+    #[test]
+    fn malformed_unicode_day_cannot_abort_valid_sibling_ingestion() {
+        let dir = tempfile::tempdir().unwrap();
+        write_settings(dir.path(), true);
+        let payload = r#"{"displayName":"Fixture","daily":[
+            {"date":"2026-12-0é","totalTokens":900},
+            {"date":"2026-12-03","totalTokens":10}
+        ]}"#;
+        ingest_json(dir.path(), "fixture", payload).unwrap();
+        let rows = list_all(dir.path()).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].day_key, "2026-12-03");
+        assert_eq!(rows[0].total_tokens, Some(10));
     }
 
     #[test]

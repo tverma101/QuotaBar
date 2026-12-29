@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use rusqlite::{params, Connection};
@@ -14,26 +14,94 @@ use crate::usage_metrics::{NormalizedMetrics, NormalizedMetricsMapper};
 const DEBOUNCE_PER_INSTANCE: Duration = Duration::from_secs(32);
 const MAX_ROWS: i64 = 12_000;
 
-static DEBOUNCE_LAST: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
+// Keep a bounded process-local cache even if many account IDs are used over
+// time. Never evict an active writer; only old completed entries can be retired.
+const MAX_DEBOUNCE_ENTRIES: usize = 1024;
+type DebounceKey = (PathBuf, String);
 
-fn debounce_map() -> std::sync::MutexGuard<'static, Option<HashMap<String, Instant>>> {
-    DEBOUNCE_LAST
-        .lock()
-        .expect("usage history debounce mutex poisoned")
+enum DebounceEntry {
+    Pending(Arc<()>),
+    Recorded(Instant),
 }
 
-/// Returns `true` if we should record (debounce window elapsed for this instance).
-fn debounce_allow(instance_id: &str) -> bool {
-    let mut guard = debounce_map();
-    let map = guard.get_or_insert_with(HashMap::new);
-    let now = Instant::now();
-    if let Some(prev) = map.get(instance_id) {
-        if now.duration_since(*prev) < DEBOUNCE_PER_INSTANCE {
-            return false;
+#[derive(Default)]
+struct DebounceTracker {
+    entries: HashMap<DebounceKey, DebounceEntry>,
+}
+
+impl DebounceTracker {
+    fn reserve(&mut self, key: DebounceKey, now: Instant) -> Option<Arc<()>> {
+        self.entries.retain(|_, entry| match entry {
+            DebounceEntry::Pending(_) => true,
+            DebounceEntry::Recorded(at) => {
+                now.saturating_duration_since(*at) < DEBOUNCE_PER_INSTANCE
+            }
+        });
+        if self.entries.contains_key(&key) {
+            return None;
+        }
+        if self.entries.len() >= MAX_DEBOUNCE_ENTRIES {
+            // Record the new account rather than losing its snapshot. If the
+            // cache is full, evict the oldest completed reservation only.
+            let oldest = self.entries.iter().filter_map(|(key, entry)| match entry {
+                DebounceEntry::Recorded(at) => Some((key, at)),
+                DebounceEntry::Pending(_) => None,
+            }).min_by_key(|(_, at)| *at).map(|(key, _)| key.clone())?;
+            self.entries.remove(&oldest);
+        }
+        let generation = Arc::new(());
+        self.entries.insert(key, DebounceEntry::Pending(generation.clone()));
+        Some(generation)
+    }
+
+    fn finish(&mut self, key: &DebounceKey, generation: &Arc<()>, recorded_at: Option<Instant>) {
+        let Some(DebounceEntry::Pending(current)) = self.entries.get(key) else {
+            return;
+        };
+        if !Arc::ptr_eq(current, generation) {
+            return;
+        }
+        match recorded_at {
+            Some(at) => {
+                self.entries.insert(key.clone(), DebounceEntry::Recorded(at));
+            }
+            None => {
+                self.entries.remove(key);
+            }
         }
     }
-    map.insert(instance_id.to_string(), now);
-    true
+}
+
+static DEBOUNCE_LAST: LazyLock<Mutex<DebounceTracker>> = LazyLock::new(Mutex::default);
+
+/// An exclusive reservation for an account's snapshot. Its generation prevents
+/// an obsolete failure from removing a newer reservation. Dropping on any
+/// error or unwind permits the next probe to retry.
+struct DebounceReservation {
+    key: DebounceKey,
+    generation: Arc<()>,
+    recorded_at: Option<Instant>,
+}
+
+impl DebounceReservation {
+    fn reserve(app_data_dir: &Path, instance_id: &str) -> Option<Self> {
+        let key = (app_data_dir.to_path_buf(), instance_id.to_owned());
+        let generation = DEBOUNCE_LAST.lock().expect("usage history debounce mutex poisoned")
+            .reserve(key.clone(), Instant::now())?;
+        Some(Self { key, generation, recorded_at: None })
+    }
+
+    fn record_success(&mut self) {
+        self.recorded_at = Some(Instant::now());
+    }
+}
+
+impl Drop for DebounceReservation {
+    fn drop(&mut self) {
+        // A panic during I/O cannot leave a permanent pending entry.
+        DEBOUNCE_LAST.lock().unwrap_or_else(|poison| poison.into_inner())
+            .finish(&self.key, &self.generation, self.recorded_at);
+    }
 }
 
 pub fn usage_history_db_path(app_data_dir: &Path) -> PathBuf {
@@ -199,12 +267,12 @@ pub fn append_probe_snapshot(app_data_dir: &Path, output: &PluginOutput) -> rusq
     {
         return Ok(());
     }
-    if !debounce_allow(output.provider_id.as_str()) {
+    let Some(mut reservation) = DebounceReservation::reserve(app_data_dir, &output.provider_id) else {
         return Ok(());
-    }
+    };
 
     let path = usage_history_db_path(app_data_dir);
-    let conn = Connection::open(&path)?;
+    let mut conn = Connection::open(&path)?;
     init_schema(&conn)?;
 
     let m = NormalizedMetricsMapper::from_output(output);
@@ -213,9 +281,16 @@ pub fn append_probe_snapshot(app_data_dir: &Path, output: &PluginOutput) -> rusq
         .map(|d| d.as_millis().min(i64::MAX as u128) as i64)
         .unwrap_or(0);
 
-    insert_row(&conn, output, &m, now_ms)?;
-    trim_old_rows(&conn)?;
-    prune_with_conn(&conn, retention_days_from_settings(settings.as_ref()))
+    // The row and row-cap trim are one commit. Otherwise a failed trim
+    // could leave an inserted row behind and a subsequent retry duplicate it.
+    let transaction = conn.transaction()?;
+    insert_row(&transaction, output, &m, now_ms)?;
+    trim_old_rows(&transaction)?;
+    transaction.commit()?;
+    reservation.record_success();
+    drop(reservation);
+    let _ = prune_with_conn(&conn, retention_days_from_settings(settings.as_ref()));
+    Ok(())
 }
 
 fn insert_row(
@@ -517,6 +592,101 @@ mod tests {
             1,
             "second append within debounce window should skip"
         );
+    }
+
+    #[test]
+    fn failed_snapshot_write_does_not_consume_debounce_window() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_settings(dir.path(), true);
+        let out = sample_output("fixture-retry-instance");
+        let path = usage_history_db_path(dir.path());
+        std::fs::create_dir(&path).unwrap();
+        assert!(append_probe_snapshot(dir.path(), &out).is_err());
+        std::fs::remove_dir(&path).unwrap();
+        append_probe_snapshot(dir.path(), &out).unwrap();
+        assert_eq!(list_recent(dir.path(), 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn independent_app_data_directories_do_not_share_debounce() {
+        let first = tempfile::tempdir().expect("tempdir");
+        let second = tempfile::tempdir().expect("tempdir");
+        write_settings(first.path(), true);
+        write_settings(second.path(), true);
+        let out = sample_output("fixture-same-instance");
+        append_probe_snapshot(first.path(), &out).unwrap();
+        append_probe_snapshot(second.path(), &out).unwrap();
+        assert_eq!(list_recent(first.path(), 10).unwrap().len(), 1);
+        assert_eq!(list_recent(second.path(), 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn failed_row_cap_trim_rolls_back_new_snapshot_before_retry() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_settings(dir.path(), true);
+        let conn = Connection::open(usage_history_db_path(dir.path())).unwrap();
+        init_schema(&conn).unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        conn.execute(
+            "WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seq WHERE x < ?1)
+             INSERT INTO usage_history (instance_id, captured_at_ms, display_name, primary_percent)
+             SELECT 'fixture-old', ?2, 'Test', 50 FROM seq",
+            params![MAX_ROWS, now - 1],
+        ).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER fixture_trim_failure BEFORE DELETE ON usage_history
+             BEGIN SELECT RAISE(FAIL, 'synthetic trim failure'); END;",
+        ).unwrap();
+        let out = sample_output("fixture-trim-retry");
+        assert!(append_probe_snapshot(dir.path(), &out).is_err());
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM usage_history WHERE instance_id = 'fixture-trim-retry'",
+            [], |r| r.get(0),
+        ).unwrap();
+        assert_eq!(count, 0, "failed trim must not leave a committed snapshot");
+        conn.execute_batch("DROP TRIGGER fixture_trim_failure").unwrap();
+        append_probe_snapshot(dir.path(), &out).unwrap();
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM usage_history WHERE instance_id = 'fixture-trim-retry'",
+            [], |r| r.get(0),
+        ).unwrap();
+        assert_eq!(count, 1);
+        let total: i64 = conn.query_row("SELECT COUNT(*) FROM usage_history", [], |r| r.get(0)).unwrap();
+        assert_eq!(total, MAX_ROWS);
+    }
+
+    #[test]
+    fn debounce_reservation_excludes_concurrent_writers_and_ignores_stale_completion() {
+        let mut tracker = DebounceTracker::default();
+        let now = Instant::now();
+        let key = (PathBuf::from("fixture-data"), "fixture-account".to_string());
+        let first = tracker.reserve(key.clone(), now).unwrap();
+        let later = now + DEBOUNCE_PER_INSTANCE * 2;
+        // A slow SQLite write remains exclusive even after the regular interval.
+        assert!(tracker.reserve(key.clone(), later).is_none());
+        tracker.finish(&key, &first, None);
+        let second = tracker.reserve(key.clone(), later).unwrap();
+        tracker.finish(&key, &first, None);
+        assert!(tracker.reserve(key.clone(), later).is_none());
+        tracker.finish(&key, &second, Some(later));
+        assert!(tracker.reserve(key.clone(), later).is_none());
+        assert!(tracker.reserve(key, later + DEBOUNCE_PER_INSTANCE).is_some());
+    }
+
+    #[test]
+    fn debounce_cache_is_bounded_without_evicting_pending_writes() {
+        let mut tracker = DebounceTracker::default();
+        let now = Instant::now();
+        let pending = (PathBuf::from("fixture-data"), "fixture-active".to_string());
+        let _active = tracker.reserve(pending.clone(), now).unwrap();
+        for i in 0..MAX_DEBOUNCE_ENTRIES * 2 {
+            let key = (PathBuf::from("fixture-data"), format!("fixture-{i}"));
+            let token = tracker.reserve(key.clone(), now).unwrap();
+            tracker.finish(&key, &token, Some(now));
+        }
+        assert_eq!(tracker.entries.len(), MAX_DEBOUNCE_ENTRIES);
+        assert!(tracker.reserve(pending, now + DEBOUNCE_PER_INSTANCE * 2).is_none());
+        assert_eq!(tracker.entries.len(), 1, "expired completed entries are pruned");
     }
 
     fn write_settings_with_retention(dir: &Path, persist: bool, retention_days: u32) {

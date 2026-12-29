@@ -1,7 +1,7 @@
 import { familyName, providerFamily } from "@/lib/provider-family"
 import { rankSpendRows, type SpendRow } from "@/lib/spend-rows"
 import type { TotalSpendMetric } from "@/lib/total-spend"
-import { isSaturatedTokenCount, type UsageDailyRow } from "@/lib/usage-daily"
+import { isSaturatedTokenCount, isUsageDayKey, type UsageDailyRow } from "@/lib/usage-daily"
 
 export const TOKEN_TIMELINE_RANGES = ["30 Days", "90 Days", "All Time"] as const
 export type TokenTimelineRange = (typeof TOKEN_TIMELINE_RANGES)[number]
@@ -84,28 +84,6 @@ function formatYmd(year: number, month: number, day: number): string {
   return `${year}-${TWO_DIGITS[month]!}-${TWO_DIGITS[day]!}`
 }
 
-/** Fast allocation-free check that a key is a valid calendar `YYYY-MM-DD` string. */
-export function isValidDayKey(key: string): boolean {
-  if (key.length !== 10 || key.charCodeAt(4) !== 45 || key.charCodeAt(7) !== 45) return false
-  const y0 = key.charCodeAt(0) - 48
-  const y1 = key.charCodeAt(1) - 48
-  const y2 = key.charCodeAt(2) - 48
-  const y3 = key.charCodeAt(3) - 48
-  const m0 = key.charCodeAt(5) - 48
-  const m1 = key.charCodeAt(6) - 48
-  const d0 = key.charCodeAt(8) - 48
-  const d1 = key.charCodeAt(9) - 48
-  if ((y0 | y1 | y2 | y3 | m0 | m1 | d0 | d1) < 0 ||
-      y0 > 9 || y1 > 9 || y2 > 9 || y3 > 9 || m0 > 9 || m1 > 9 || d0 > 9 || d1 > 9) {
-    return false
-  }
-  const year = y0 * 1000 + y1 * 100 + y2 * 10 + y3
-  const month = m0 * 10 + m1
-  const day = d0 * 10 + d1
-  if (month < 1 || month > 12) return false
-  return day >= 1 && day <= daysInMonth(year, month)
-}
-
 export function timelineDayKey(date: Date): string {
   return formatYmd(date.getFullYear(), date.getMonth() + 1, date.getDate())
 }
@@ -145,7 +123,7 @@ export function indexTokenTimeline(rows: UsageDailyRow[], today: Date) {
     const key = row.dayKey
     if (key > todayKey || invalid.has(key)) continue
     let values = byDay.get(key)
-    if (!values && !isValidDayKey(key)) {
+    if (!values && !isUsageDayKey(key)) {
       invalid.add(key)
       continue
     }
