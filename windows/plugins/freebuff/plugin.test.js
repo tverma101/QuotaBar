@@ -171,6 +171,16 @@ describe("freebuff plugin", () => {
   it.each([
     ["invalid JSON", () => "{not-json"],
     ["oversized JSON", oversizedMetrics],
+    ["oversized whitespace", () => " ".repeat(65537)],
+    ["negative input count", () => JSON.stringify({ usage: { inputTokens: -1, outputTokens: 1 } })],
+    ["missing output count", () => JSON.stringify({ usage: { inputTokens: 1 } })],
+    ["non-object usage", () => JSON.stringify({ usage: "invalid" })],
+    ["boolean input count", () => JSON.stringify({ usage: { inputTokens: true, outputTokens: 1 } })],
+    ["string input count", () => JSON.stringify({ usage: { inputTokens: "3", outputTokens: 1 } })],
+    ["fractional output count", () => JSON.stringify({ usage: { inputTokens: 3, outputTokens: 1.5 } })],
+    ["integer outside safe range", () => '{"usage":{"inputTokens":9007199254740993,"outputTokens":1}}'],
+    ["boolean optional cache count", () => JSON.stringify({ usage: { inputTokens: 3, outputTokens: 1, cachedInputTokens: false } })],
+    ["inconsistent total", () => JSON.stringify({ usage: { inputTokens: 3, outputTokens: 1, totalTokens: 5 } })],
   ])("reports unreadable history rather than zero for assistant-only %s", async (_name, metrics) => {
     const ctx = makeCtx()
     setEnv(ctx, { HOME: "/home/user" })
@@ -196,6 +206,8 @@ describe("freebuff plugin", () => {
       { metrics: JSON.stringify({ usage: { inputTokens: 3, outputTokens: 1 } }) },
       { metrics: "{not-json" },
       { metrics: oversizedMetrics() },
+      { metrics: JSON.stringify({ usage: { inputTokens: -1, outputTokens: 1 } }) },
+      { metrics: JSON.stringify({ usage: { inputTokens: true, outputTokens: 1 } }) },
     ], withManagerTable)
     try {
       const plugin = await loadPlugin()
@@ -204,7 +216,7 @@ describe("freebuff plugin", () => {
       expect(value(result, "Last 30 Days")).toBe("4 tokens")
       expect(result.warning).toMatch(/history is incomplete/i)
       const cache = JSON.parse(ctx.host.fs.readText(ctx.app.pluginDataDir + "/history-v1.json"))
-      expect(cache.desktop.filter((receipt) => receipt.malformedMessage)).toHaveLength(2)
+      expect(cache.desktop.filter((receipt) => receipt.malformedMessage)).toHaveLength(4)
       const reads = ctx.host.sqlite.query.mock.calls.length
       const cached = plugin.probe(ctx)
       expect(ctx.host.sqlite.query).toHaveBeenCalledTimes(reads)
@@ -233,6 +245,25 @@ describe("freebuff plugin", () => {
       const reads = ctx.host.sqlite.query.mock.calls.length
       expect(() => plugin.probe(ctx)).toThrow("could not be read")
       expect(ctx.host.sqlite.query).toHaveBeenCalledTimes(reads)
+      expect(ctx.host.http.request).not.toHaveBeenCalled()
+    } finally {
+      db.close()
+    }
+  })
+
+  it("rechecks a prior cached assistant token value that lost its original JSON type", async () => {
+    const ctx = makeCtx()
+    setEnv(ctx, { HOME: "/home/user" })
+    ctx.nowIso = new Date(2026, 1, 2, 12).toISOString()
+    const db = sqliteAssistantDesktop(ctx, [{ metrics: JSON.stringify({ usage: { inputTokens: true, outputTokens: 2 } }) }], false)
+    ctx.host.fs.writeText(ctx.app.pluginDataDir + "/history-v1.json", JSON.stringify({ account: null, runs: {}, chats: {}, desktopFound: true,
+      desktopReceiptVersion: 1, desktopAttempt: Date.parse(ctx.nowIso) - 1000,
+      desktop: [{ id: "thread:1", stamp: new Date(2026, 1, 2, 10).getTime(), tokens: 3, partial: false }],
+    }))
+    try {
+      const plugin = await loadPlugin()
+      expect(() => plugin.probe(ctx)).toThrow("could not be read")
+      expect(ctx.host.sqlite.query).toHaveBeenCalled()
       expect(ctx.host.http.request).not.toHaveBeenCalled()
     } finally {
       db.close()
@@ -270,15 +301,63 @@ describe("freebuff plugin", () => {
     expect(ctx.host.http.request).not.toHaveBeenCalled()
   })
 
+  it("does not reopen an unreadable empty Desktop cache before cooldown, then recovers", async () => {
+    const ctx = makeCtx()
+    setEnv(ctx, { HOME: "/home/user" })
+    ctx.nowIso = new Date(2026, 1, 2, 12).toISOString()
+    const cachePath = ctx.app.pluginDataDir + "/history-v1.json"
+    ctx.host.fs.writeText(cachePath, JSON.stringify({ account: null, runs: {}, chats: {}, desktop: [], desktopFound: true,
+      desktopAttempt: Date.parse(ctx.nowIso) - 1000 }))
+    const db = sqliteAssistantDesktop(ctx, [{ metrics: JSON.stringify({ usage: { inputTokens: 3, outputTokens: 1 } }) }], false)
+    try {
+      const query = ctx.host.sqlite.query.getMockImplementation()
+      ctx.host.sqlite.query.mockImplementation(() => { throw new Error("synthetic locked database") })
+      const plugin = await loadPlugin()
+      expect(() => plugin.probe(ctx)).toThrow("could not be read")
+      expect(ctx.host.sqlite.query).toHaveBeenCalledTimes(1)
+      ctx.host.sqlite.query.mockImplementation(query)
+      expect(() => plugin.probe(ctx)).toThrow("could not be read")
+      expect(ctx.host.sqlite.query).toHaveBeenCalledTimes(1)
+      ctx.nowIso = new Date(2026, 1, 2, 12, 5).toISOString()
+      expect(value(plugin.probe(ctx), "Today")).toBe("4 tokens")
+      expect(ctx.host.sqlite.query).toHaveBeenCalledTimes(3)
+      expect(ctx.host.http.request).not.toHaveBeenCalled()
+    } finally {
+      db.close()
+    }
+  })
+
   it("retains the existing zero result for absent optional assistant metrics", async () => {
     const ctx = makeCtx()
     setEnv(ctx, { HOME: "/home/user" })
     ctx.nowIso = new Date(2026, 1, 2, 12).toISOString()
-    const db = sqliteAssistantDesktop(ctx, [{ metrics: null }, { metrics: "" }, { metrics: " \t\n" }], false)
+    const db = sqliteAssistantDesktop(ctx, [
+      { metrics: null }, { metrics: "" }, { metrics: " \t\n" },
+      { metrics: "{}" }, { metrics: JSON.stringify({ usage: null, usageIncomplete: true }) },
+    ], false)
     try {
       const result = (await loadPlugin()).probe(ctx)
       expect(value(result, "Last 30 Days")).toBe("0 tokens")
       expect(result.warning).toMatch(/history is incomplete/i)
+    } finally {
+      db.close()
+    }
+  })
+
+  it("accepts integral numeric JSON and absent or null optional count fields", async () => {
+    const ctx = makeCtx()
+    setEnv(ctx, { HOME: "/home/user" })
+    ctx.nowIso = new Date(2026, 1, 2, 12).toISOString()
+    const db = sqliteAssistantDesktop(ctx, [
+      { metrics: '{"usage":{"inputTokens":3.0,"outputTokens":1.0,"totalTokens":4.0,"cachedInputTokens":null,"reasoningOutputTokens":null}}' },
+      { metrics: '{"usage":{"inputTokens":2,"outputTokens":1}}' },
+    ], false)
+    try {
+      const result = (await loadPlugin()).probe(ctx)
+      expect(value(result, "Today")).toBe("7 tokens")
+      expect(value(result, "Last 30 Days")).toBe("7 tokens")
+      expect(result.warning).toBeUndefined()
+      expect(ctx.host.http.request).not.toHaveBeenCalled()
     } finally {
       db.close()
     }

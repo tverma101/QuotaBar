@@ -12,7 +12,7 @@
   var HISTORY_COOLDOWN = 5 * 60 * 1000
   var MAX_HISTORY_RECEIPTS = 10000
   var MAX_HISTORY_BYTES = 2 * 1024 * 1024
-  var DESKTOP_RECEIPT_VERSION = 1
+  var DESKTOP_RECEIPT_VERSION = 2
 
   function isAbsolutePath(p) {
     return /^([a-zA-Z]:[\\/]|\\\\|\/)/.test(p)
@@ -190,9 +190,9 @@
         var managers = query(db, "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'auto_run_decision_receipts'")
         var sql = "WITH receipts AS (" +
           "SELECT CASE WHEN substr(m.request_id, 1, 6) = 'cloud:' THEN m.request_id ELSE m.thread_id || ':' || m.seq END AS id," +
-          "m.ts AS stamp, m.metrics_json AS metrics, 0 AS malformed_manager," +
-          " CASE WHEN m.metrics_json IS NULL OR trim(m.metrics_json, char(9,10,13,32)) = '' THEN 0" +
-          " WHEN length(m.metrics_json) > 65536 THEN 1 WHEN json_valid(m.metrics_json) IS NOT 1 THEN 1 ELSE 0 END AS malformed_message" +
+          "m.ts AS stamp, m.metrics_json AS metrics, 0 AS malformed_manager, 1 AS is_message," +
+          " CASE WHEN m.metrics_json IS NULL THEN 0 WHEN length(m.metrics_json) > 65536 THEN 1" +
+          " WHEN trim(m.metrics_json, char(9,10,13,32)) = '' THEN 0 WHEN json_valid(m.metrics_json) IS NOT 1 THEN 1 ELSE 0 END AS malformed_message" +
           " FROM messages m JOIN threads t ON t.id = m.thread_id" +
           " WHERE t.harness_id = 'codebuff' AND m.role = 'assistant'"
         if (managers.length) {
@@ -203,18 +203,27 @@
           sql += " UNION ALL SELECT 'mission-manager:' || r.thread_id || ':' || r.id," +
             "COALESCE(json_extract(" + manager + ", '$.startedAt'), r.created_at)," +
             "json_object('usage', json_extract(" + manager + ", '$.usage')," +
-            "'usageIncomplete', json_extract(" + manager + ", '$.usageIncomplete'))," + malformed + ", 0" +
+            "'usageIncomplete', json_extract(" + manager + ", '$.usageIncomplete'))," + malformed + ", 0, 0" +
             " FROM auto_run_decision_receipts r JOIN threads t ON t.id = r.thread_id" +
             " WHERE t.harness_id = 'codebuff'" +
             " AND (" + malformed + " OR (json_extract(" + manager + ", '$.harnessId') = 'codebuff'" +
             " AND json_type(" + manager + ", '$.usage') = 'object'))"
         }
         var rows = query(db, sql + "), bounded AS (" +
-          "SELECT id, stamp, malformed_manager, malformed_message," +
+          "SELECT id, stamp, malformed_manager, malformed_message, is_message," +
           " CASE WHEN length(metrics) <= 65536 THEN CASE WHEN json_valid(metrics) THEN metrics END END AS usage" +
           " FROM receipts WHERE length(id) BETWEEN 1 AND 256 AND CAST(stamp AS REAL) >= " + cutoff +
           " ORDER BY CAST(stamp AS REAL) DESC LIMIT " + (MAX_HISTORY_RECEIPTS + 1) + ")" +
           " SELECT id, stamp, malformed_manager AS malformedManager, malformed_message AS malformedMessage," +
+          // SQLite json_extract turns JSON booleans into integers. Keep the types for assistant token validation.
+          " CASE WHEN is_message = 1 THEN json_type(usage, '$.usage') END AS messageUsageType," +
+          " CASE WHEN is_message = 1 AND (" +
+          " COALESCE(json_type(usage, '$.usage.inputTokens'), 'null') NOT IN ('integer','real') OR" +
+          " COALESCE(json_type(usage, '$.usage.outputTokens'), 'null') NOT IN ('integer','real') OR" +
+          " COALESCE(json_type(usage, '$.usage.totalTokens'), 'null') NOT IN ('integer','real','null') OR" +
+          " COALESCE(json_type(usage, '$.usage.cachedInputTokens'), 'null') NOT IN ('integer','real','null') OR" +
+          " COALESCE(json_type(usage, '$.usage.reasoningOutputTokens'), 'null') NOT IN ('integer','real','null'))" +
+          " THEN 1 ELSE 0 END AS invalidMessageTokenType," +
           " json_extract(usage, '$.usage.inputTokens') AS inputTokens," +
           " json_extract(usage, '$.usage.outputTokens') AS outputTokens," +
           " json_extract(usage, '$.usage.totalTokens') AS totalTokens," +
@@ -226,9 +235,13 @@
           var stamp = Number(row.stamp)
           if (!nonempty(row.id) || !Number.isFinite(stamp)) continue
           var tokens = historyTokenCount(row)
+          var messageUsagePresent = row.messageUsageType != null && row.messageUsageType !== "null"
+          var malformedMessage = row.malformedMessage === 1 || (messageUsagePresent &&
+            (row.messageUsageType !== "object" || row.invalidMessageTokenType === 1 || tokens === null))
+          if (malformedMessage) tokens = null
           var receipt = { id: row.id, stamp: stamp, tokens: tokens, partial: tokens === null || row.usageIncomplete === 1 }
           if (row.malformedManager === 1) receipt.malformedManager = true
-          if (row.malformedMessage === 1) receipt.malformedMessage = true
+          if (malformedMessage) receipt.malformedMessage = true
           receipts.push(receipt)
         }
       }
@@ -284,7 +297,7 @@
     // Older caches cannot distinguish absent assistant metrics from malformed JSON.
     // Refresh once, but preserve the ordinary retry cooldown after a failed read.
     var outdatedDesktop = state.desktopReceiptVersion !== DESKTOP_RECEIPT_VERSION && !state.desktopError
-    if (!state.desktop.length || due(state.desktopAttempt) || outdatedDesktop) {
+    if ((!state.desktop.length && !state.desktopError) || due(state.desktopAttempt) || outdatedDesktop) {
       state.desktopAttempt = now
       changed = true
       try {
