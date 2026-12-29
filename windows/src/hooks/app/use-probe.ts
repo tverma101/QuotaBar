@@ -31,6 +31,7 @@ export function useProbe({
     pluginStatesRef,
     manualRefreshIdsRef,
     setLoadingForPlugins,
+    getLoadingRevision,
     setErrorForPlugins,
     finalizeStaleProbeLoading,
     clearSkippedAutomaticLoading,
@@ -50,14 +51,14 @@ export function useProbe({
     },
     [finalizeStaleProbeLoading, pluginStatesRef]
   )
-  const resolveProbeTargets = useCallback((pluginIds?: string[], enabledOnly?: true, explicitPending?: ReadonlySet<string>) => {
+  const resolveProbeTargets = useCallback((pluginIds?: string[], enabledOnly?: true, ownsLoading?: (id: string) => boolean) => {
     const settings =
       useAppPluginStore.getState().pluginSettings ?? pluginSettingsRef.current
     if (!enabledOnly) return getProbeTargets(pluginIds, settings)
     const enabled = new Set(settings ? getEnabledPluginIds(settings) : [])
     const selected = pluginIds ?? [...enabled]
-    const admitted = selected.filter((id) => enabled.has(id))
-    clearSkippedAutomaticLoading(selected.filter((id) => !enabled.has(id) && !explicitPending?.has(id)))
+    const admitted = selected.filter((id) => enabled.has(id) && ownsLoading?.(id))
+    clearSkippedAutomaticLoading(selected.filter((id) => !enabled.has(id) && ownsLoading?.(id)))
     return getProbeTargets(admitted, settings) ?? []
   }, [clearSkippedAutomaticLoading])
 
@@ -67,8 +68,13 @@ export function useProbe({
     getProbeTargets: resolveProbeTargets,
   })
 
-  const startAutomaticBatch = useCallback((ids?: string[], refreshHistory?: true) =>
-    startBatch(ids, refreshHistory, true), [startBatch])
+  const startAutomaticBatch = useCallback((ids?: string[], refreshHistory?: true) => {
+    const settings = useAppPluginStore.getState().pluginSettings ?? pluginSettingsRef.current
+    const selected = ids ?? (settings ? getEnabledPluginIds(settings) : [])
+    const revisions = new Map(selected.map((id) => [id, getLoadingRevision(id)]))
+    const ownsLoading = (id: string) => revisions.has(id) && revisions.get(id) === getLoadingRevision(id)
+    return startBatch(selected, refreshHistory, true, ownsLoading)
+  }, [getLoadingRevision, startBatch])
 
   const isPluginLoading = useCallback(
     (id: string) => Boolean(pluginStatesRef.current[id]?.loading),

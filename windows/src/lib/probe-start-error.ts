@@ -3,14 +3,13 @@ export class AutomaticProbeStartError extends Error {
   constructor(
     readonly cause: unknown,
     private readonly admittedIds: string[],
-    private readonly explicitPendingIds: () => ReadonlySet<string>,
+    private readonly ownsLoading: (id: string) => boolean,
   ) {
     super(cause instanceof Error ? cause.message : String(cause))
   }
 
   get failedIds(): string[] {
-    const explicit = this.explicitPendingIds()
-    return this.admittedIds.filter((id) => !explicit.has(id))
+    return this.admittedIds.filter(this.ownsLoading)
   }
 }
 

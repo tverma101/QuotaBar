@@ -24,22 +24,13 @@ type UseProbeEventsOptions = {
   // (e.g. the startup refresh, or a batch started before listeners attached);
   // the caller should finalize every still-loading plugin.
   onBatchComplete: (pluginIds: string[] | null) => void
-  getProbeTargets?: (pluginIds?: string[], enabledOnly?: true, explicitPending?: ReadonlySet<string>) => ProbeTarget[] | undefined
+  getProbeTargets?: (pluginIds?: string[], enabledOnly?: true, ownsLoading?: (id: string) => boolean) => ProbeTarget[] | undefined
 }
 
 export function useProbeEvents({ onResult, onBatchComplete, getProbeTargets }: UseProbeEventsOptions) {
   const activeBatchIds = useRef<Set<string>>(new Set())
   const completedBatchIds = useRef<Set<string>>(new Set())
   const batchPluginIdsRef = useRef<Map<string, string[]>>(new Map())
-  // Explicit account actions (including credential saves) aren't necessarily
-  // manual-cooldown requests. Track their ownership starting before listener
-  // readiness and until the native batch completes/rejects.
-  const explicitPendingRef = useRef<Map<string, string[]>>(new Map())
-  const explicitPendingIds = useCallback(() => new Set([...explicitPendingRef.current.values()].flat()), [])
-  // An explicit request that finishes while an automatic start is pending
-  // still owns the newer result. Remember ownership through that start's
-  // resolution to prevent a late automatic rejection overwriting it.
-  const automaticProtectedRef = useRef<Map<string, Set<string>>>(new Map())
   const unlisteners = useRef<UnlistenFn[]>([])
   const listenersReadyRef = useRef<Promise<void> | null>(null)
   const listenersReadyResolveRef = useRef<(() => void) | null>(null)
@@ -78,7 +69,6 @@ export function useProbeEvents({ onResult, onBatchComplete, getProbeTargets }: U
       const completeUnlisten = await listen<ProbeBatchComplete>(
         "probe:batch-complete",
         (event) => {
-          explicitPendingRef.current.delete(event.payload.batchId)
           if (activeBatchIds.current.delete(event.payload.batchId)) {
             if (completedBatchIds.current.size > 200) completedBatchIds.current.clear()
             completedBatchIds.current.add(event.payload.batchId)
@@ -117,29 +107,19 @@ export function useProbeEvents({ onResult, onBatchComplete, getProbeTargets }: U
     }
   }, [])
 
-  const startBatch = useCallback(async (pluginIds?: string[], refreshHistory?: true, enabledOnly?: true) => {
+  const startBatch = useCallback(async (pluginIds?: string[], refreshHistory?: true, enabledOnly?: true, ownsLoading?: (id: string) => boolean) => {
     const batchId =
       typeof crypto !== "undefined" && "randomUUID" in crypto
         ? crypto.randomUUID()
         : `batch-${Date.now()}-${Math.random().toString(16).slice(2)}`
 
-    const protectedIds = enabledOnly ? explicitPendingIds() : new Set<string>()
-    if (enabledOnly) {
-      automaticProtectedRef.current.set(batchId, protectedIds)
-    } else if (pluginIds?.length) {
-      explicitPendingRef.current.set(batchId, [...pluginIds])
-      for (const protectedSet of automaticProtectedRef.current.values()) {
-        pluginIds.forEach((id) => protectedSet.add(id))
-      }
-    }
-    const protectedAtDispatch = () => new Set([...protectedIds, ...explicitPendingIds()])
     let intendedPluginIds = pluginIds ?? []
     try {
       // Wait for listeners to be ready before starting the batch.
       if (listenersReadyRef.current) {
         await listenersReadyRef.current
       }
-      const probeTargets = getProbeTargets?.(pluginIds, enabledOnly, protectedAtDispatch())
+      const probeTargets = getProbeTargets?.(pluginIds, enabledOnly, ownsLoading)
       // Automatic requests are permitted only for the enabled targets resolved
       // after the listener wait. An empty/missing selection must not fall back
       // to the backend's all-provider default.
@@ -162,7 +142,6 @@ export function useProbeEvents({ onResult, onBatchComplete, getProbeTargets }: U
         // Batch already completed (and was finalized above); do not
         // resurrect its plugin ids.
         batchPluginIdsRef.current.delete(batchId)
-        explicitPendingRef.current.delete(batchId)
       } else if (intendedPluginIds.length === 0) {
         batchPluginIdsRef.current.set(batchId, result.pluginIds)
       }
@@ -170,15 +149,12 @@ export function useProbeEvents({ onResult, onBatchComplete, getProbeTargets }: U
     } catch (error) {
       activeBatchIds.current.delete(batchId)
       batchPluginIdsRef.current.delete(batchId)
-      explicitPendingRef.current.delete(batchId)
       if (enabledOnly) {
-        throw new AutomaticProbeStartError(error, intendedPluginIds, protectedAtDispatch)
+        throw new AutomaticProbeStartError(error, intendedPluginIds, ownsLoading ?? (() => false))
       }
       throw error
-    } finally {
-      automaticProtectedRef.current.delete(batchId)
     }
-  }, [explicitPendingIds, getProbeTargets])
+  }, [getProbeTargets])
 
   return { startBatch }
 }
