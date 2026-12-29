@@ -31,7 +31,7 @@ describe("host account context", () => {
   it("reads local ZCode history for the base provider", async () => {
     const ctx = makeCtx()
     ctx.account = { instanceId: "zai", baseProviderId: "zai" }
-    ctx.nowIso = "2026-02-02T12:00:00Z"
+    ctx.nowIso = new Date(2026, 1, 2, 12).toISOString()
     ctx.host.zcode = { scan: vi.fn(() => JSON.stringify({
       daily: [{ date: "2026-02-02", totalTokens: 30, totalCost: null }],
     })) }
