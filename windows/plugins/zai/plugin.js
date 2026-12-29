@@ -1,4 +1,5 @@
 (function () {
+  const PROVIDER_ID = "zai"
   const BASE_URL = "https://api.z.ai"
   const SUBSCRIPTION_URL = BASE_URL + "/api/biz/subscription/list"
   const QUOTA_URL = BASE_URL + "/api/monitor/usage/quota/limit"
@@ -18,6 +19,9 @@
     if (providerKey) {
       ctx.host.log.info("api key loaded from provider account")
       return providerKey
+    }
+    if (ctx.account?.instanceId && ctx.account.instanceId !== PROVIDER_ID) {
+      throw "No saved Z.ai API key for this account."
     }
     for (const path of CONFIG_PATHS) {
       try {
@@ -367,5 +371,5 @@
     return result
   }
 
-  globalThis.__openusage_plugin = { id: "zai", probe }
+  globalThis.__openusage_plugin = { id: PROVIDER_ID, probe }
 })()
