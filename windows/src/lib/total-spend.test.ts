@@ -37,6 +37,8 @@ describe("total-spend parsing", () => {
     expect(parseTokensFromValue("1.2B tokens")).toBe(1_200_000_000)
     expect(parseTokensFromValue("$2.50 · 12B tokens")).toBe(12_000_000_000)
     expect(parseTokensFromValue("1.2 b tokens")).toBe(1_200_000_000)
+    expect(parseTokensFromValue("~1.2B tokens")).toBe(1_200_000_000)
+    expect(parseTokensFromValue("~$3.00 · ~1.2B tokens")).toBe(1_200_000_000)
     expect(parseTokensFromValue("0B tokens")).toBe(0)
     expect(parseTokensFromValue("9".repeat(300) + "B tokens")).toBe(0)
     expect(parseTokensFromValue("9007199B tokens")).toBe(9_007_199_000_000_000)
@@ -54,7 +56,7 @@ describe("total-spend parsing", () => {
   })
 
   it.each([
-    "-1.2B tokens", "−1.2B tokens", "- 1.2B tokens", "1e3B tokens",
+    "~-1.2B tokens", "~~1.2B tokens", "-1.2B tokens", "−1.2B tokens", "- 1.2B tokens", "1e3B tokens",
     "1e+21B tokens", "1,234B tokens", "0.5.2B tokens", "prefix2B tokens",
     "1.2B tokensXYZ", "$3.00 · -1.2B tokens", "9007200B tokens",
     "9".repeat(299) + "B tokens",
@@ -125,6 +127,17 @@ describe("aggregateTotalSpend", () => {
     expect(rows.map((row) => row.id)).toEqual(["antigravity", "grok", "codex"])
     expect(sumAmounts(rows.map((row) => row.tokens))?.value).toBe(3_201_000_000)
     expect(rows[0]?.cost).toBeNull()
+  })
+
+  it("retains Hermes partial measured token fallback with an empty model breakdown", () => {
+    const hermes = { id: "hermes", displayName: "Hermes" }
+    const total = aggregateTotalSpend({
+      period: "Today",
+      providers: [hermes],
+      outputs: { hermes: output([{ type: "text", label: "Today", value: "~1.2B tokens", modelBreakdown: [] }]) },
+    })
+    expect(total.slices[0]?.tokenCount).toBe(1_200_000_000)
+    expect(totalSpendRows(total, "tokens")[0]?.cost).toBeNull()
   })
 
   it("excludes providers without the period line", () => {
