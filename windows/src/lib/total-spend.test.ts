@@ -33,6 +33,15 @@ describe("total-spend parsing", () => {
     expect(parseDollarsFromValue("no money")).toBe(0)
   })
 
+  it("parses billion-token values as emitted by local-history providers", () => {
+    expect(parseTokensFromValue("1.2B tokens")).toBe(1_200_000_000)
+    expect(parseTokensFromValue("$2.50 · 12B tokens")).toBe(12_000_000_000)
+    expect(parseTokensFromValue("1.2 b tokens")).toBe(1_200_000_000)
+    expect(parseTokensFromValue("0B tokens")).toBe(0)
+    expect(parseTokensFromValue("9".repeat(300) + "B tokens")).toBe(0)
+    expect(parseTokensFromValue("12,345 tokens")).toBe(12_345)
+  })
+
   it("round-trips stored metric keys", () => {
     expect(metricFromStored("apiSpend")).toBe("cost")
     expect(metricFromStored("tokens")).toBe("tokens")
@@ -81,6 +90,21 @@ describe("aggregateTotalSpend", () => {
 
     expect(totalSpendRows(total, "cost").map((row) => row.id)).toEqual(["cursor", "claude"])
     expect(total.slices.some((slice) => slice.estimated)).toBe(true)
+  })
+
+  it("retains billion-token provider fallback in the 30-day total and ranking", () => {
+    const grok = { id: "grok", displayName: "Grok" }
+    const antigravity = { id: "antigravity", displayName: "Antigravity" }
+    const line = (value: string) => output([{ type: "text", label: "Last 30 Days", value }])
+    const total = aggregateTotalSpend({
+      period: "Last 30 Days",
+      providers: [grok, antigravity, codex],
+      outputs: { grok: line("$3.00 · 1.2B tokens"), antigravity: line("2B tokens"), codex: line("1M tokens") },
+    })
+    const rows = totalSpendRows(total, "tokens")
+    expect(rows.map((row) => row.id)).toEqual(["antigravity", "grok", "codex"])
+    expect(sumAmounts(rows.map((row) => row.tokens))?.value).toBe(3_201_000_000)
+    expect(rows[0]?.cost).toBeNull()
   })
 
   it("excludes providers without the period line", () => {
