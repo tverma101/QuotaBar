@@ -10,6 +10,7 @@
 use super::store::{self, DatabaseRead, DatabaseStamp};
 use super::{model_name, ReadIssue, Reading, Sample, ScanWindow};
 use crate::context::{CancelToken, Cancelled};
+use crate::providers::opencode::auth;
 use crate::sqlite;
 use rusqlite::params;
 use std::path::{Path, PathBuf};
@@ -35,28 +36,20 @@ const RESPONSES: &str = "\
       AND typeof(json_extract(m.data, '$.time.streamed')) = 'integer' \
       AND json_extract(m.data, '$.time.streamed') >= ?2";
 
-/// Every `opencode*.db` in OpenCode's data folder (one per release channel), like the usage
-/// provider: `$OPENCODE_DATA_DIR`, else `$XDG_DATA_HOME/opencode`, else `~/.local/share/opencode`.
-pub(super) fn databases(home: &Path, environment: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
-    let configured = |name: &str| environment(name).filter(|value| !value.trim().is_empty());
-    let directory = configured("OPENCODE_DATA_DIR")
-        .map(|value| crate::paths::expand_home(value.trim()))
-        .or_else(|| {
-            configured("XDG_DATA_HOME")
-                .map(|value| crate::paths::expand_home(value.trim()).join("opencode"))
-        })
-        .unwrap_or_else(|| home.join(".local/share/opencode"));
-    let Ok(entries) = std::fs::read_dir(&directory) else {
-        return Vec::new();
-    };
-    let mut paths: Vec<_> = entries
-        .filter_map(|entry| {
-            let name = entry.ok()?.file_name().into_string().ok()?;
-            (name.starts_with("opencode") && name.ends_with(".db")).then(|| directory.join(name))
-        })
+/// Use the same primary and additional profile databases as OpenCode usage accounting.
+pub(super) fn databases(
+    home: &Path,
+    environment: &dyn Fn(&str) -> Option<String>,
+) -> Result<Vec<PathBuf>, auth::AuthError> {
+    let directory = auth::data_directory(home, environment);
+    let additional = environment("QUOTABAR_OPENCODE_HISTORY_DIRS").unwrap_or_default();
+    let additional: Vec<_> = additional
+        .split([',', '\n'])
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(crate::paths::expand_home)
         .collect();
-    paths.sort();
-    paths
+    auth::history_databases(&directory, &additional)
 }
 
 pub(super) fn scan(
