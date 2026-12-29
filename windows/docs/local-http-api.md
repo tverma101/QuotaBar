@@ -64,7 +64,7 @@ Returns quota snapshot history from local SQLite when **Save usage snapshots aft
 
 ### `GET /v1/history/daily`
 
-Returns daily token rows from local SQLite (`usage_daily`).
+Returns daily token rows from local SQLite (`usage_daily`). Age retention for daily rows uses the local calendar day; quota snapshots still use elapsed 24-hour periods. A retention of zero disables age-based pruning.
 
 - **200 OK** — JSON array (empty `[]` when persist is off or no rows).
 - Query: `?limit=120` (default `120`, max `500`).
