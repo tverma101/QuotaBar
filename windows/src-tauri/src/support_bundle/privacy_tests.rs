@@ -238,3 +238,83 @@ fn real_log_read_anonymizes_account_ids_without_rewriting_disk() {
     assert_eq!(std::fs::read_to_string(&log).unwrap(), raw);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn captured_partial_final_log_row_is_never_exported() {
+    let dir = std::env::temp_dir().join(format!(
+        "quotabar-support-partial-final-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let log = dir.join("partial-final.log");
+    let raw = "[plugin:cursor:finished-fixture] probe finished\n[plugin:cursor:unfinished-fixture";
+    std::fs::write(&log, raw).unwrap();
+    let report = super::read_log_tail_redacted(&log, None, &mut AccountAliases::default()).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(report.contains("[plugin:cursor:account#1] probe finished"));
+    assert!(!report.contains("unfinished-fixture"), "partial row must be omitted");
+}
+
+#[test]
+fn snapshot_is_bounded_and_omits_appended_or_incomplete_rows() {
+    use std::io::Cursor;
+    let captured = b"one row\npartial";
+    let mut bytes = captured.to_vec();
+    bytes.extend_from_slice(b" appended after capture\n");
+    let mut input = Cursor::new(bytes.as_slice());
+    assert_eq!(
+        super::read_complete_log_snapshot(&mut input, captured.len() as u64).as_deref(),
+        Some("one row\n")
+    );
+    assert_eq!(input.position(), captured.len() as u64);
+    let mut input = Cursor::new(bytes.as_slice());
+    assert!(super::read_complete_log_snapshot(&mut input, 2 * 1024 * 1024 + 1).is_none());
+    assert_eq!(input.position(), 0);
+}
+
+#[test]
+fn snapshot_rejects_truncation_or_invalid_utf8_and_honors_empty_input() {
+    use std::io::Cursor;
+    let mut input = Cursor::new(b"short\n".as_slice());
+    assert!(super::read_complete_log_snapshot(&mut input, 100).is_none());
+    let raw = b"bad\xff data\n";
+    let mut input = Cursor::new(raw.as_slice());
+    assert!(super::read_complete_log_snapshot(&mut input, raw.len() as u64).is_none());
+    let mut input = Cursor::new(b"".as_slice());
+    assert_eq!(super::read_complete_log_snapshot(&mut input, 0).as_deref(), Some(""));
+}
+
+#[test]
+fn oversized_logs_remain_omitted() {
+    let dir = std::env::temp_dir().join(format!(
+        "quotabar-support-oversize-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let log = dir.join("oversized.log");
+    let mut raw = "filler\n".repeat(350_000);
+    raw.push_str("fixture that must not be shared\n");
+    std::fs::write(&log, raw).unwrap();
+    let report = super::read_log_tail_redacted(&log, None, &mut AccountAliases::default()).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(report.contains("tail omitted"));
+    assert!(!report.contains("fixture that must not be shared"));
+}
+
+#[test]
+fn bounded_line_selection_preserves_newest_rows_in_order() {
+    let raw = (0..13_000).map(|i| format!("row-{i:05}\n")).collect::<String>();
+    let report = process_log_tail_for_bundle(&raw, None, &mut AccountAliases::default());
+    assert!(!report.contains("row-12799"));
+    let first = report.find("row-12800").unwrap();
+    let last = report.find("row-12999").unwrap();
+    assert!(first < last);
+}
