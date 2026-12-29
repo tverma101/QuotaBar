@@ -8,6 +8,7 @@
   const REFRESH_BUFFER_SEC = 5 * 60
 
   function readNumber(value) {
+    if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) return null
     const n = Number(value)
     return Number.isFinite(n) ? n : null
   }

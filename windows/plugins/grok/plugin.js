@@ -1,4 +1,5 @@
 (function () {
+  const PROVIDER_ID = "grok"
   const AUTH_PATH = "~/.grok/auth.json"
   const BILLING_URL = "https://cli-chat-proxy.grok.com/v1/billing?format=credits"
   const SETTINGS_URL = "https://cli-chat-proxy.grok.com/v1/settings"
@@ -7,6 +8,7 @@
   const TOKEN_AUTH_HEADER = "xai-grok-cli"
   const AUTH_REFRESH_BUFFER_MS = 5 * 60 * 1000
   const LOGIN_HINT = "Grok auth expired. Run `grok login` again."
+  const SAVED_LOGIN_HINT = "Grok saved account auth expired. Update this account's credentials in Settings."
 
   function readJson(ctx, path) {
     if (!ctx.host.fs.exists(path)) return null
@@ -150,24 +152,31 @@
     }
   }
 
+  function ownsLocalHistory(ctx) {
+    return !ctx.account?.instanceId || ctx.account.instanceId === PROVIDER_ID
+  }
+
   function loadAuth(ctx) {
     const credential = ctx.util.readProviderCredential && ctx.util.readProviderCredential()
-    if (credential && (credential.accessToken || credential.refreshToken)) {
+    const accessToken = typeof credential?.accessToken === "string" ? credential.accessToken.trim() : ""
+    const refreshToken = typeof credential?.refreshToken === "string" ? credential.refreshToken.trim() : ""
+    if (accessToken || refreshToken) {
       ctx.host.log.info("auth loaded from provider account")
       const entryKey = "provider-account"
       const entry = {
-        refresh_token: credential.refreshToken,
+        refresh_token: refreshToken,
         expires_at: ctx.util.toIso(credential.expiresAt),
       }
-      let token = credential.accessToken
+      let token = accessToken
       const currentMs = nowMs(ctx)
       if (!token || needsRefresh(ctx, entry, token, currentMs)) {
         const refreshed = refreshAuth(ctx, null, entryKey, entry)
         if (refreshed) token = refreshed
-        else if (!token || isExpired(ctx, entry, token, currentMs)) throw LOGIN_HINT
+        else if (!token || isExpired(ctx, entry, token, currentMs)) throw SAVED_LOGIN_HINT
       }
-      return { auth: null, entryKey, entry, token }
+      return { auth: null, entryKey, entry, token, saved: true }
     }
+    if (!ownsLocalHistory(ctx)) throw "No saved Grok credentials for this account."
     const auth = readJson(ctx, AUTH_PATH)
     if (!auth || typeof auth !== "object") {
       throw "Grok not logged in. Run `grok login`."
@@ -240,9 +249,9 @@
     return error.toLowerCase().indexOf("no personal team") !== -1
   }
 
-  function parseBilling(ctx, resp) {
+  function parseBilling(ctx, resp, auth) {
     if (ctx.util.isAuthStatus(resp.status)) {
-      throw LOGIN_HINT
+      throw auth.saved ? SAVED_LOGIN_HINT : LOGIN_HINT
     }
     if (resp.status < 200 || resp.status >= 300) {
       throw "Grok billing request failed (HTTP " + String(resp.status) + "). Try again later."
@@ -584,7 +593,8 @@
   }
 
   function probe(ctx) {
-    const usageResult = queryGrokLogs(ctx)
+    const ownsHistory = ownsLocalHistory(ctx)
+    const usageResult = ownsHistory ? queryGrokLogs(ctx) : { status: "no_data", data: { daily: [] } }
     const authResult = tryLoadAuth(ctx)
     if (!authResult.ok) {
       if (dailyHasUsage(usageResult.data && usageResult.data.daily)) {
@@ -605,17 +615,17 @@
       },
     })
     if (isTeamBillingUnavailable(ctx, billingResp)) {
-      ctx.host.log.warn("credits config unavailable: team principal has no personal team; weekly/pay-as-you-go omitted, local spend still loads")
+      ctx.host.log.warn("credits config unavailable: team principal has no personal team; weekly/pay-as-you-go omitted")
       const lines = []
       appendSpendLines(lines, ctx, usageResult)
       return {
         plan: fetchPlanName(ctx, auth.token),
         lines,
-        warning: "Team accounts have no personal quota. Spend below is still from your Grok logs.",
+        warning: ownsHistory ? "Team accounts have no personal quota. Spend below is still from your Grok logs." : "Team accounts have no personal quota.",
       }
     }
 
-    const data = parseBilling(ctx, billingResp)
+    const data = parseBilling(ctx, billingResp, auth)
     const config = data && data.config
     if (!config || typeof config !== "object") {
       throw "Grok billing response changed."
@@ -652,5 +662,5 @@
     return { plan: fetchPlanName(ctx, auth.token), lines }
   }
 
-  globalThis.__openusage_plugin = { id: "grok", probe }
+  globalThis.__openusage_plugin = { id: PROVIDER_ID, probe }
 })()
