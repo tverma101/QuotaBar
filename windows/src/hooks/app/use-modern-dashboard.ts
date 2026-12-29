@@ -68,7 +68,7 @@ export function useModernDashboard(displayPlugins: DisplayPluginState[], nowMs: 
       // Clear the consumed legacy list so a later empty trayLines cannot restore it.
       const clearLegacyPlaced = () => {
         useModernLayoutStore.setState({ placedMetricIds: [] })
-        void useModernLayoutStore.getState().persist()
+        void useModernLayoutStore.getState().persist().catch((error) => console.error("Failed to save modern layout:", error))
       }
       if (migrated !== pluginSettings) {
         settings = migrated

@@ -1181,8 +1181,17 @@ fn get_log_level(app_handle: tauri::AppHandle) -> String {
 fn set_log_level(app_handle: tauri::AppHandle, level: String) -> Result<(), String> {
     let filter = tray::log_level_from_str(level.trim())
         .ok_or_else(|| format!("invalid log level: {level}"))?;
-    tray::apply_log_level(&app_handle, filter);
-    Ok(())
+    tray::apply_log_level(&app_handle, filter)
+        .map_err(|error| format!("Could not save log level: {error}"))
+}
+
+/// Explorer does not use the C runtime argument parser: `/select,` must stay
+/// outside quotes, while the path itself must be quoted when it has spaces or
+/// commas. `Command::arg` quotes the whole argument, which makes Explorer open
+/// Documents instead, so the Windows branch passes this string with `raw_arg`.
+#[cfg(any(target_os = "windows", test))]
+fn explorer_select_arg(path: &std::path::Path) -> String {
+    format!("/select,\"{}\"", path.display())
 }
 
 #[tauri::command]
@@ -1190,8 +1199,9 @@ fn reveal_log_in_folder(app_handle: tauri::AppHandle) -> Result<(), String> {
     let path = log_path::for_app(&app_handle).map_err(|e| e.to_string())?;
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
         std::process::Command::new("explorer")
-            .arg(format!("/select,{}", path.display()))
+            .raw_arg(explorer_select_arg(&path))
             .spawn()
             .map_err(|e| e.to_string())?;
     }
@@ -1855,6 +1865,20 @@ mod tests {
         assert_eq!(
             coord.finish_work("codex:work".to_owned(), work.batch_ids),
             ["first", "second", "follow-up", "latest"]
+        );
+    }
+
+    #[test]
+    fn explorer_select_arg_keeps_select_switch_outside_quotes() {
+        assert_eq!(
+            super::explorer_select_arg(std::path::Path::new(
+                r"C:\Users\Test User\AppData\Local\QuotaBar\QuotaBar.log"
+            )),
+            r#"/select,"C:\Users\Test User\AppData\Local\QuotaBar\QuotaBar.log""#
+        );
+        assert_eq!(
+            super::explorer_select_arg(std::path::Path::new(r"C:\Users\A,B\QuotaBar.log")),
+            r#"/select,"C:\Users\A,B\QuotaBar.log""#
         );
     }
 

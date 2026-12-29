@@ -5,6 +5,7 @@ import { HistoryTokenTimeline } from "./history-token-timeline"
 import { shareBarShares } from "./share-bar"
 import { saveTotalSpendMetric } from "@/lib/settings"
 import type { UsageDailyRow } from "@/lib/usage-daily"
+import { setLocaleFormatContext } from "@/lib/locale-format"
 import { useAppPreferencesStore } from "@/stores/app-preferences-store"
 
 vi.mock("@/lib/settings", async (original) => ({
@@ -216,6 +217,20 @@ it("clears pin and hover when rows change and keeps the tab stop on the pin", as
   expect(figureText(container)).toBe("50")
   expect(screen.getByText("Since Dec 2026")).toBeInTheDocument()
   expect(screen.getByRole("button", { name: "Dec 11: 50 tokens" })).toHaveAttribute("aria-pressed", "false")
+})
+
+it("formats date labels in the app language", () => {
+  setLocaleFormatContext({ appLocale: "de", displayCurrency: "auto" })
+  try {
+    render(<HistoryTokenTimeline rows={rows} day={day} />)
+    const deDay = new Intl.DateTimeFormat("de", { month: "short", day: "numeric" })
+    const deMonth = new Intl.DateTimeFormat("de", { month: "short", year: "numeric" })
+    expect(screen.getByRole("button", { name: `${deDay.format(new Date(2026, 11, 11))}: 400 tokens` })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: `${deDay.format(new Date(2026, 11, 10))}: 300 tokens` })).toBeInTheDocument()
+    expect(screen.getByText(`Since ${deMonth.format(new Date(2026, 11, 10))}`)).toBeInTheDocument()
+  } finally {
+    setLocaleFormatContext({ appLocale: "auto", displayCurrency: "auto" })
+  }
 })
 
 it("floors share bar slivers and renormalizes shares to sum to one", () => {

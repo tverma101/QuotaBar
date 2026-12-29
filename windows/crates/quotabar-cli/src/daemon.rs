@@ -74,6 +74,9 @@ pub fn spawn_detached(args: SpawnArgs) -> Result<()> {
     // The child re-acquires the lock in `run` for its actual lifetime;
     // this probe only closes the common double-invocation case.
     drop(acquire_daemon_lock(&daemon_lock_path(&args.app_data))?);
+    // Fail before spawning if the log cannot be opened; the detached child
+    // discards stderr, so an error there would be invisible to the user.
+    append_log(args.log_file.as_deref(), "")?;
     let exe = std::env::current_exe().context("resolve current executable")?;
     let mut cmd = Command::new(exe);
     cmd.arg("daemon").arg("--child");
@@ -231,6 +234,23 @@ pub fn run(args: RunArgs) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn append_log_creates_parent_dirs_and_rejects_directory_paths() {
+        let dir = std::env::temp_dir().join(format!(
+            "quotabar-daemon-log-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::SystemTime::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let log = dir.join("nested").join("daemon.log");
+        append_log(Some(&log), "line\n").expect("write log");
+        assert_eq!(std::fs::read_to_string(&log).expect("read log"), "line\n");
+        assert!(append_log(Some(&dir), "").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn daemon_lock_excludes_second_holder_and_releases_on_drop() {

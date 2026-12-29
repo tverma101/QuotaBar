@@ -15,7 +15,19 @@ import {
 } from "@/lib/settings"
 import type { UsageDailyRow } from "@/lib/usage-daily"
 import type { UsageHistoryRow } from "@/lib/usage-history"
+import { formatCountNumber, getEffectiveIntlLocale } from "@/lib/locale-format"
 import { cn } from "@/lib/utils"
+
+const timestampFormatters = new Map<string, Intl.DateTimeFormat>()
+
+function formatTimestamp(ms: number, locale: string): string {
+  let formatter = timestampFormatters.get(locale)
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale)
+    timestampFormatters.set(locale, formatter)
+  }
+  return formatter.format(ms)
+}
 
 /** Saved-history state and actions, shared by the Classic and Modern Settings. */
 export function useUsageHistorySettings() {
@@ -158,6 +170,7 @@ export function UsageHistoryDetails({
   showAccountIdentity: boolean
 }) {
   const [chartInstanceFilter, setChartInstanceFilter] = useState<string>("all")
+  const locale = getEffectiveIntlLocale()
   const instanceIdsForChart = useMemo(() => {
     const ids = new Set([
       ...usageHistoryInstanceOptions(rows),
@@ -239,7 +252,7 @@ export function UsageHistoryDetails({
                   rows.map((r) => (
                     <tr key={r.id} className="border-t border-border/60">
                       <td className="p-2 whitespace-nowrap font-mono">
-                        {new Date(r.capturedAtMs).toLocaleString()}
+                        {formatTimestamp(r.capturedAtMs, locale)}
                       </td>
                       <td className="p-2">
                         <div className="font-medium">{r.displayName}</div>
@@ -252,8 +265,8 @@ export function UsageHistoryDetails({
                         <div className="mt-1 space-y-0.5 text-muted-foreground font-normal normal-case">
                           {r.inputTokens != null || r.outputTokens != null ? (
                             <div>
-                              In {r.inputTokens != null ? r.inputTokens.toLocaleString() : "—"} · Out{" "}
-                              {r.outputTokens != null ? r.outputTokens.toLocaleString() : "—"}
+                              In {r.inputTokens != null ? formatCountNumber(r.inputTokens) : "—"} · Out{" "}
+                              {r.outputTokens != null ? formatCountNumber(r.outputTokens) : "—"}
                             </div>
                           ) : null}
                           {r.cost != null ? (

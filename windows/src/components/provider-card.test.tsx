@@ -342,6 +342,51 @@ describe("ProviderCard", () => {
     expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "58")
   })
 
+  it("shows the hot meter only when quota is mostly used, not when mostly left", () => {
+    const line = (used: number) => [
+      { type: "progress" as const, label: "Session", used, limit: 100, format: { kind: "percent" as const } },
+    ]
+    const { container, rerender } = render(
+      <ProviderCard name="Left" displayMode="left" lines={line(10)} />
+    )
+    expect(container.querySelector(".motion-bar-hot")).toBeNull()
+    expect(container.querySelector(".motion-sparks")).toBeNull()
+
+    rerender(<ProviderCard name="Left" displayMode="left" lines={line(90)} />)
+    expect(container.querySelector(".motion-bar-hot")).toBeTruthy()
+    expect(container.querySelector(".motion-sparks")).toBeTruthy()
+
+    rerender(<ProviderCard name="Used" displayMode="used" lines={line(10)} />)
+    expect(container.querySelector(".motion-bar-hot")).toBeNull()
+  })
+
+  it("keeps a manual refresh cooldown ticker steady without reset times", () => {
+    vi.useFakeTimers()
+    const base = new Date("2026-02-02T00:00:00.000Z").getTime()
+    vi.setSystemTime(base)
+    let calls = 0
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => base + ++calls)
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+    try {
+      render(
+        <ProviderCard
+          name="Text only"
+          displayMode="left"
+          lastManualRefreshAt={base}
+          onRetry={() => {}}
+          lines={[{ type: "text", label: "Spent", value: "$1.00" }]}
+        />
+      )
+      expect(screen.getByText("Spent")).toBeInTheDocument()
+      expect(errorSpy).not.toHaveBeenCalled()
+      expect(calls).toBeLessThan(100)
+    } finally {
+      nowSpy.mockRestore()
+      errorSpy.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
   it("uses elapsed-time marker position in displayMode=left", () => {
     vi.useFakeTimers()
     const now = new Date("2026-02-02T18:00:00.000Z")

@@ -152,6 +152,31 @@ describe("usePanel", () => {
     })
   })
 
+  it("logs a listener registration failure instead of rejecting", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+    listenMock
+      .mockResolvedValueOnce(vi.fn())
+      .mockRejectedValueOnce(new Error("listeners unavailable"))
+
+    renderHook(() =>
+      usePanel({
+        activeView: "home",
+        setActiveView: vi.fn(),
+        showAbout: false,
+        setShowAbout: vi.fn(),
+        displayPlugins: [],
+      })
+    )
+
+    await waitFor(() => {
+      expect(errorSpy).toHaveBeenCalledWith(
+        "Failed to register panel listeners:",
+        expect.any(Error),
+      )
+    })
+    errorSpy.mockRestore()
+  })
+
   it("switches views with Cmd+Arrow navigation", () => {
     const setActiveView = vi.fn()
 

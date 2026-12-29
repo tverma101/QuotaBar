@@ -1,7 +1,10 @@
 import { act, renderHook, waitFor } from "@testing-library/react"
-import { beforeEach, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { setExchangeRatesForTests } from "@/lib/exchange-rates"
+import { formatMoney, setLocaleFormatContext } from "@/lib/locale-format"
 import type { PluginMeta } from "@/lib/plugin-types"
 import type { PluginState } from "@/hooks/app/types"
+import { useAppPreferencesStore } from "@/stores/app-preferences-store"
 
 const {
   traySetIconMock,
@@ -82,6 +85,12 @@ beforeEach(() => {
   })
 })
 
+afterEach(() => {
+  setLocaleFormatContext({ appLocale: "auto", displayCurrency: "auto" })
+  setExchangeRatesForTests(null)
+  useAppPreferencesStore.setState({ appLocale: "auto", displayCurrency: "auto", exchangeRatesRevision: 0 })
+})
+
 it("applies the initial tray icon once and does not redraw on plugin settings edits", async () => {
   const { result, rerender } = renderHook((props: HookProps) => useTrayIcon(props), {
     initialProps: baseProps(),
@@ -107,4 +116,53 @@ it("applies the initial tray icon once and does not redraw on plugin settings ed
   })
   await waitFor(() => expect(renderTrayBarsIconMock).toHaveBeenCalledTimes(1))
   expect(renderTrayBarsIconMock.mock.calls[0]?.[0]).toMatchObject({ percentText: "--%" })
+})
+
+it("refreshes the tray tooltip when display currency and exchange rates change", async () => {
+  setLocaleFormatContext({ appLocale: "en", displayCurrency: "USD" })
+  setExchangeRatesForTests(null)
+  useAppPreferencesStore.setState({ appLocale: "en", displayCurrency: "USD", exchangeRatesRevision: 0 })
+
+  const dollarMeta: PluginMeta = {
+    ...meta,
+    primaryCandidates: ["Credits"],
+    lines: [{ type: "progress", label: "Credits", scope: "overview" }],
+  }
+  const dollarState: PluginState = {
+    ...readyState,
+    data: {
+      providerId: "a",
+      displayName: "Alpha",
+      iconUrl: "icon-a",
+      lines: [{ type: "progress", label: "Credits", used: 40, limit: 100, format: { kind: "dollars" } }],
+    },
+  }
+
+  renderHook((props: HookProps) => useTrayIcon(props), {
+    initialProps: baseProps({ pluginsMeta: [dollarMeta], pluginStates: { a: dollarState } }),
+  })
+
+  await waitFor(() => expect(traySetTooltipMock).toHaveBeenCalled())
+  expect(String(traySetTooltipMock.mock.calls.at(-1)?.[0])).toContain(
+    formatMoney(60, { sourceCurrency: "USD" }),
+  )
+
+  traySetTooltipMock.mockClear()
+  setLocaleFormatContext({ appLocale: "en", displayCurrency: "EUR" })
+  act(() => {
+    useAppPreferencesStore.setState({ displayCurrency: "EUR" })
+  })
+  await waitFor(() => expect(traySetTooltipMock).toHaveBeenCalled())
+  const unconverted = formatMoney(60, { sourceCurrency: "USD" })
+  expect(String(traySetTooltipMock.mock.calls.at(-1)?.[0])).toContain(unconverted)
+
+  traySetTooltipMock.mockClear()
+  setExchangeRatesForTests({ EUR: 0.5 })
+  act(() => {
+    useAppPreferencesStore.setState({ exchangeRatesRevision: 1 })
+  })
+  await waitFor(() => expect(traySetTooltipMock).toHaveBeenCalled())
+  const converted = formatMoney(60, { sourceCurrency: "USD" })
+  expect(converted).not.toBe(unconverted)
+  expect(String(traySetTooltipMock.mock.calls.at(-1)?.[0])).toContain(converted)
 })

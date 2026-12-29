@@ -16,8 +16,12 @@ pub const BLOCKED_MESSAGE: &str =
     "Blocked in public QuotaBar builds to follow Google's Antigravity and Gemini terms";
 
 /// Plugins whose live-limit sources go through Antigravity's login or local language server.
+/// Account instances use `<base-provider>:<label>`, so check the base provider ID too.
 pub fn is_antigravity_plugin(plugin_id: &str) -> bool {
-    plugin_id == "antigravity" || plugin_id.starts_with("antigravity-")
+    let base = plugin_id
+        .split_once(':')
+        .map_or(plugin_id, |(base, _)| base);
+    base == "antigravity" || base.starts_with("antigravity-")
 }
 
 /// Plugins that have no function without Google-restricted access, so public builds do not ship them.
@@ -101,6 +105,10 @@ mod tests {
         assert!(!is_google_cookie_host("notgoogle.com"));
         assert!(is_antigravity_plugin("antigravity"));
         assert!(is_antigravity_plugin("antigravity-cli"));
+        assert!(is_antigravity_plugin("antigravity:work"));
+        assert!(is_antigravity_plugin("antigravity-cli:work"));
         assert!(!is_antigravity_plugin("claude"));
+        assert!(!is_antigravity_plugin("claude:antigravity"));
+        assert!(!is_antigravity_plugin("not-antigravity"));
     }
 }

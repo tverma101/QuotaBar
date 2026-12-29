@@ -68,6 +68,16 @@ describe("freebuff plugin", () => {
     expect(() => plugin.probe(ctx)).toThrow("Use Freebuff Desktop, then refresh. No sign-in needed.")
   })
 
+  it("refuses extra accounts before reading machine-local history", async () => {
+    const ctx = makeCtx()
+    setEnv(ctx, { HOME: "/home/user" })
+    ctx.account = { instanceId: "freebuff:work", baseProviderId: "freebuff" }
+    const plugin = await loadPlugin()
+    expect(() => plugin.probe(ctx)).toThrow(/Extra Freebuff accounts/)
+    expect(ctx.host.sqlite.query).not.toHaveBeenCalled()
+    expect(ctx.host.http.request).not.toHaveBeenCalled()
+  })
+
   it("picks up Desktop's first use on the next refresh", async () => {
     const ctx = makeCtx()
     setEnv(ctx, { HOME: "/home/user" })

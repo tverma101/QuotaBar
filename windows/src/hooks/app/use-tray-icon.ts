@@ -124,6 +124,11 @@ export function useTrayIcon({
 
   const systemDark = useSystemDarkMode()
   const showTrayInsight = useAppPreferencesStore((state) => state.showTrayInsight)
+  // Tray copy is built outside render, so re-schedule when the formatter or
+  // exchange-rate inputs behind formatMoney change its text.
+  const appLocale = useAppPreferencesStore((state) => state.appLocale)
+  const displayCurrency = useAppPreferencesStore((state) => state.displayCurrency)
+  const exchangeRatesRevision = useAppPreferencesStore((state) => state.exchangeRatesRevision)
   const showTrayInsightRef = useRef(showTrayInsight)
   const systemDarkRef = useRef(systemDark)
   useEffect(() => {
@@ -500,7 +505,19 @@ export function useTrayIcon({
   useEffect(() => {
     if (!trayReady) return
     scheduleTrayIconUpdate("settings", 0)
-  }, [activeView, displayMode, menubarIconStyle, uiLayout, scheduleTrayIconUpdate, showTrayInsight, trayReady])
+  }, [
+    activeView,
+    appLocale,
+    displayCurrency,
+    displayMode,
+    exchangeRatesRevision,
+    menubarIconStyle,
+    preferMenubarWeeklyLimit,
+    scheduleTrayIconUpdate,
+    showTrayInsight,
+    trayReady,
+    uiLayout,
+  ])
 
   useEffect(() => {
     if (!trayReady) return

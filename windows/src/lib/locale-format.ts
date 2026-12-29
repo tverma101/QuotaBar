@@ -40,6 +40,23 @@ export function currencyFractionDigits(code: DisplayCurrencyCode): number {
 
 // NumberFormat construction is expensive and these run on every countdown tick
 // for every widget, so reuse one formatter per locale/options combination.
+const dateTimeFormatCache = new Map<string, Intl.DateTimeFormat>()
+
+export function getDateTimeFormatter(
+  options: Intl.DateTimeFormatOptions,
+  locale = getEffectiveIntlLocale(),
+  key = "",
+): Intl.DateTimeFormat {
+  const cacheKey = `${locale}|${key}|${JSON.stringify(options)}`
+  let formatter = dateTimeFormatCache.get(cacheKey)
+  if (!formatter) {
+    if (dateTimeFormatCache.size >= 256) dateTimeFormatCache.clear()
+    formatter = new Intl.DateTimeFormat(locale, options)
+    dateTimeFormatCache.set(cacheKey, formatter)
+  }
+  return formatter
+}
+
 const numberFormatCache = new Map<string, Intl.NumberFormat>()
 
 function getNumberFormat(

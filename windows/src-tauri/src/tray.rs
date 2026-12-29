@@ -190,8 +190,8 @@ fn get_stored_log_level(app_handle: &AppHandle) -> log::LevelFilter {
     }
 }
 
-pub fn apply_log_level(app_handle: &AppHandle, level: log::LevelFilter) {
-    set_stored_log_level(app_handle, level);
+pub fn apply_log_level(app_handle: &AppHandle, level: log::LevelFilter) -> Result<(), String> {
+    set_stored_log_level(app_handle, level)
 }
 
 pub fn current_log_level(app_handle: &AppHandle) -> log::LevelFilter {
@@ -221,7 +221,7 @@ pub fn log_level_to_str(level: log::LevelFilter) -> &'static str {
     }
 }
 
-fn set_stored_log_level(app_handle: &AppHandle, level: log::LevelFilter) {
+fn set_stored_log_level(app_handle: &AppHandle, level: log::LevelFilter) -> Result<(), String> {
     let level_str = match level {
         log::LevelFilter::Error => "error",
         log::LevelFilter::Warn => "warn",
@@ -230,18 +230,17 @@ fn set_stored_log_level(app_handle: &AppHandle, level: log::LevelFilter) {
         log::LevelFilter::Trace => "trace",
         log::LevelFilter::Off => "off",
     };
-    log::info!("Log level changing to {:?}", level);
-    if let Err(error) = crate::settings_persistence::write(
+    crate::settings_persistence::write(
         app_handle,
         vec![crate::settings_persistence::SettingChange::Set {
             key: LOG_LEVEL_STORE_KEY.into(),
             value: serde_json::json!(level_str),
         }],
-    ) {
-        log::warn!("Could not persist log level: {error}");
-    }
+    )?;
+    log::info!("Log level changing to {:?}", level);
     log::set_max_level(level);
     sync_log_level_checkmarks(level);
+    Ok(())
 }
 
 pub fn create(app_handle: &AppHandle) -> tauri::Result<()> {
@@ -483,7 +482,10 @@ pub fn create(app_handle: &AppHandle) -> tauri::Result<()> {
                         "log_off" => log::LevelFilter::Off,
                         _ => unreachable!(),
                     };
-                    set_stored_log_level(app_handle, selected_level);
+                    if let Err(error) = set_stored_log_level(app_handle, selected_level) {
+                        log::warn!("Could not persist log level: {error}");
+                        sync_log_level_checkmarks(current_log_level(app_handle));
+                    }
                 }
                 "copy_log_path" => match log_path::for_app(app_handle) {
                     Ok(path) => {

@@ -18,6 +18,11 @@ const LEAD_MS: i64 = 60_000;
 const RETRY_MS: i64 = 15_000;
 const PATROL_MS: i64 = 300_000;
 const MAX_ATTEMPTS: u8 = 3;
+/// Probe results populate verified Codex identities shortly after launch. Retry
+/// quickly for a short startup window so a first check does not sleep the full
+/// five-minute patrol before any account is visible.
+const STARTUP_IDENTITY_RETRY_MS: u64 = 15_000;
+const STARTUP_IDENTITY_RETRY_WINDOW: Duration = Duration::from_secs(120);
 type Ledger = BTreeMap<String, BTreeMap<String, Attempt>>;
 static WAKE: (Mutex<u64>, Condvar) = (Mutex::new(0), Condvar::new());
 
@@ -72,6 +77,7 @@ pub(crate) fn set_codex_auto_reset_enabled(app: tauri::AppHandle, value: bool) -
 
 pub(crate) fn start(app: tauri::AppHandle) {
     if let Err(error) = std::thread::Builder::new().name("codex-auto-reset".into()).spawn(move || {
+        let started_at = Instant::now();
         let mut schedules = BTreeMap::new();
         let mut last_generation = None;
         loop {
@@ -81,7 +87,7 @@ pub(crate) fn start(app: tauri::AppHandle) {
                 last_generation = Some(generation);
             }
             let delay = if enabled(&app) {
-                Some(run_accounts(&app, generation, &mut schedules))
+                Some(run_accounts(&app, generation, started_at, &mut schedules))
             } else {
                 None
             };
@@ -145,18 +151,55 @@ fn can_redeem(app: &tauri::AppHandle, generation: u64) -> bool {
     WAKE.0.lock().is_ok_and(|current| *current == generation && enabled(app))
 }
 
-fn run_accounts(app: &tauri::AppHandle, generation: u64, schedules: &mut BTreeMap<String, Schedule>) -> Duration {
+fn startup_identity_retry_delay(elapsed: Duration) -> Option<Duration> {
+    (elapsed < STARTUP_IDENTITY_RETRY_WINDOW).then_some(Duration::from_millis(STARTUP_IDENTITY_RETRY_MS))
+}
+
+fn has_verified_codex_identity(
+    accounts: &provider_accounts::ProviderAccountsStore,
+    verified: &BTreeMap<String, String>,
+) -> bool {
+    verified.keys().any(|instance_id| {
+        instance_id == "codex"
+            || accounts
+                .accounts
+                .get(instance_id)
+                .is_some_and(|account| account.base_provider_id == "codex")
+    })
+}
+
+fn run_accounts(app: &tauri::AppHandle, generation: u64, started_at: Instant, schedules: &mut BTreeMap<String, Schedule>) -> Duration {
     let patrol = Duration::from_millis(PATROL_MS as u64);
     let state = app.state::<Mutex<AppState>>();
     let (dir, version, plugin) = {
-        let Ok(state) = state.lock() else { return patrol };
+        let Ok(state) = state.lock() else {
+            log::warn!("Codex auto reset cannot read the app state");
+            return patrol;
+        };
         let Some(plugin) = state.plugins.iter().find(|plugin| plugin.manifest.id == "codex") else {
+            log::warn!("Codex auto reset cannot find the Codex plugin");
             return patrol;
         };
         (state.app_data_dir.clone(), state.app_version.clone(), plugin.clone())
     };
-    let Ok(accounts) = provider_accounts::load_store(&dir) else { return patrol };
-    let Ok(verified) = provider_accounts::verified_history_identities(&dir) else { return patrol };
+    // Account or identity reads can fail transiently right after launch while
+    // the first probe writes them, so use the same short startup retry.
+    let retry_or_patrol = || {
+        startup_identity_retry_delay(started_at.elapsed()).unwrap_or(patrol)
+    };
+    let Ok(accounts) = provider_accounts::load_store(&dir) else {
+        log::warn!("Codex auto reset cannot read the provider account store");
+        return retry_or_patrol();
+    };
+    let Ok(verified) = provider_accounts::verified_history_identities(&dir) else {
+        log::warn!("Codex auto reset cannot read verified account identities");
+        return retry_or_patrol();
+    };
+    if !has_verified_codex_identity(&accounts, &verified)
+        && let Some(delay) = startup_identity_retry_delay(started_at.elapsed())
+    {
+        return delay;
+    }
     let path = dir.join("codex-auto-reset-attempts.json");
     let mut ledger = match load(&path) {
         Ok(ledger) => ledger,
@@ -337,6 +380,32 @@ mod tests {
         }
         assert_eq!(attempt_due_at(&path, &mut ledger, "owner", vec![credit], |_, _, _| panic!("fourth attempt"), 85_000), PATROL_MS);
         fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn codex_identity_predicate_requires_codex_verification() {
+        let accounts = provider_accounts::ProviderAccountsStore {
+            accounts: BTreeMap::new(),
+        };
+        let mut verified = BTreeMap::new();
+        assert!(!has_verified_codex_identity(&accounts, &verified));
+        verified.insert("claude".into(), "org|account".into());
+        assert!(!has_verified_codex_identity(&accounts, &verified));
+        verified.insert("codex".into(), "account".into());
+        assert!(has_verified_codex_identity(&accounts, &verified));
+    }
+
+    #[test]
+    fn missing_codex_identities_retry_quickly_only_during_startup() {
+        assert_eq!(
+            startup_identity_retry_delay(Duration::ZERO),
+            Some(Duration::from_secs(15))
+        );
+        assert_eq!(
+            startup_identity_retry_delay(Duration::from_secs(119)),
+            Some(Duration::from_secs(15))
+        );
+        assert_eq!(startup_identity_retry_delay(Duration::from_secs(120)), None);
     }
 
     #[test]

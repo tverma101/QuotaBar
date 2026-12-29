@@ -51,8 +51,9 @@ export function useProbeEvents({ onResult, onBatchComplete, getProbeTargets }: U
     })
 
     const setup = async () => {
+      let resultUnlisten: UnlistenFn | undefined
       try {
-        const resultUnlisten = await listen<ProbeResult>("probe:result", (event) => {
+        resultUnlisten = await listen<ProbeResult>("probe:result", (event) => {
           // Backend-initiated batches (e.g. the startup refresh) are never in
           // activeBatchIds; their results are still authoritative, so apply them
           // instead of leaving the provider stuck on its loading skeleton.
@@ -90,7 +91,13 @@ export function useProbeEvents({ onResult, onBatchComplete, getProbeTargets }: U
         }
 
         unlisteners.current.push(resultUnlisten, completeUnlisten)
+        resultUnlisten = undefined
       } catch (error) {
+        try {
+          resultUnlisten?.()
+        } catch (cleanupError) {
+          console.error("Failed to clean up probe listener:", cleanupError)
+        }
         console.error("Failed to register probe listeners:", error)
       } finally {
         // Never leave startBatch waiting on a listener registration that

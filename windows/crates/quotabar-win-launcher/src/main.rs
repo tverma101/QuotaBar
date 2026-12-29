@@ -34,7 +34,7 @@ fn prepare_directory_mode() -> io::Result<PathBuf> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "current_exe has no parent"))?
         .to_path_buf();
 
-    write_if_missing_or_empty(&dir.join("WebView2Loader.dll"), WEBVIEW2_LOADER_DLL)?;
+    write_if_different(&dir.join("WebView2Loader.dll"), WEBVIEW2_LOADER_DLL)?;
     Ok(dir)
 }
 
@@ -134,10 +134,16 @@ fn safe_join(base: &Path, archive_path: &str) -> io::Result<PathBuf> {
     Ok(out)
 }
 
-fn write_if_missing_or_empty(path: &Path, data: &[u8]) -> io::Result<()> {
-    if !path.is_file() || fs::metadata(path)?.len() == 0 {
-        fs::write(path, data)?;
+fn write_if_different(path: &Path, data: &[u8]) -> io::Result<()> {
+    // Replace stale or corrupt copies too: a non-empty loader from an older
+    // version would otherwise stay beside the exe forever.
+    if fs::read(path)
+        .map(|existing| existing == data)
+        .unwrap_or(false)
+    {
+        return Ok(());
     }
+    fs::write(path, data)?;
     Ok(())
 }
 
@@ -182,5 +188,50 @@ impl<'a> Cursor<'a> {
         Ok(u64::from_le_bytes([
             bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
         ]))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "quotabar-win-launcher-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    #[test]
+    fn write_if_different_replaces_stale_loader() {
+        let dir = temp_dir("loader");
+        let path = dir.join("WebView2Loader.dll");
+        fs::write(&path, b"stale").expect("write stale loader");
+        write_if_different(&path, b"current").expect("replace stale loader");
+        assert_eq!(fs::read(&path).expect("read loader"), b"current");
+        write_if_different(&path, b"current").expect("skip unchanged loader");
+        assert_eq!(fs::read(&path).expect("read loader"), b"current");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn safe_join_accepts_nested_paths_and_rejects_traversal() {
+        let base = Path::new("base");
+        assert_eq!(
+            safe_join(base, "resources/bundled_plugins/claude/plugin.js").expect("safe path"),
+            base.join("resources")
+                .join("bundled_plugins")
+                .join("claude")
+                .join("plugin.js")
+        );
+        assert!(safe_join(base, "../escape").is_err());
+        assert!(safe_join(base, "/absolute").is_err());
+        assert!(safe_join(base, "windows\\path").is_err());
     }
 }

@@ -69,4 +69,25 @@ describe("weekly-rollup", () => {
     expect(rollup?.windowDays).toBe(30)
     expect(rollup?.current.totalTokens).toBeGreaterThan(0)
   })
+
+  it("keeps a rollup when only the prior window recorded cost without tokens", () => {
+    const now = new Date(2026, 5, 10)
+    const rows: UsageDailyRow[] = [
+      {
+        instanceId: "cursor",
+        dayKey: "2026-06-01",
+        displayName: "Cursor",
+        totalTokens: 0,
+        inputTokens: null,
+        outputTokens: null,
+        costUsd: 5,
+        source: "local_logs",
+        ingestedAtMs: 0,
+      },
+    ]
+    const rollup = computeRollingRollup(rows, 7, now)
+    expect(rollup?.prior.costUsd).toBe(5)
+    expect(rollup?.current.costUsd).toBe(0)
+    expect(rollup?.costDeltaPct).toBe(-100)
+  })
 })

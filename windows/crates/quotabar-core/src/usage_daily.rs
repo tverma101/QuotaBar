@@ -45,25 +45,31 @@ fn normalize_day_key(raw: &str) -> Option<String> {
     let bytes = s.as_bytes();
     // Check ASCII bytes before slicing so a non-ASCII date can never split a
     // UTF-8 character and panic at this plugin boundary.
-    if bytes.len() >= 10
+    let candidate = if bytes.len() >= 10
         && bytes[4] == b'-'
         && bytes[7] == b'-'
         && [0, 1, 2, 3, 5, 6, 8, 9]
             .iter()
             .all(|&index| bytes[index].is_ascii_digit())
     {
-        return Some(s[..10].to_string());
-    }
-    let digits: String = s.chars().filter(|c| c.is_ascii_digit()).collect();
-    if digits.len() >= 8 {
-        return Some(format!(
+        format!("{}-{}-{}", &s[0..4], &s[5..7], &s[8..10])
+    } else {
+        let digits: String = s.chars().filter(|c| c.is_ascii_digit()).collect();
+        if digits.len() < 8 {
+            return None;
+        }
+        format!(
             "{}-{}-{}",
             &digits[0..4],
             &digits[4..6],
             &digits[6..8]
-        ));
-    }
-    None
+        )
+    };
+    let year: i32 = candidate[0..4].parse().ok()?;
+    let month: u32 = candidate[5..7].parse().ok()?;
+    let day: u32 = candidate[8..10].parse().ok()?;
+    chrono::NaiveDate::from_ymd_opt(year, month, day)?;
+    Some(candidate)
 }
 
 fn entry_cost(entry: &DailyEntry) -> Option<f64> {
@@ -352,6 +358,9 @@ mod tests {
         assert_eq!(normalize_day_key("2026-05-0é"), None);
         assert_eq!(normalize_day_key("2026/05/01"), Some("2026-05-01".into()));
         assert_eq!(normalize_day_key("not a date"), None);
+        // Impossible calendar dates are rejected instead of polluting history.
+        assert_eq!(normalize_day_key("2026-99-99"), None);
+        assert_eq!(normalize_day_key("20260230"), None);
     }
 
     #[test]

@@ -25,3 +25,10 @@ it("reports an unreadable history before publishing totals", () => {
   expect(() => probe(ctx)).toThrow("Muse Code history could not be read")
   expect(ctx.host.usageDaily.ingest).not.toHaveBeenCalled()
 })
+
+it("refuses extra accounts before reading machine-local history", () => {
+  const ctx = makeCtx()
+  ctx.account = { instanceId: "muse:work", baseProviderId: "muse" }
+  expect(() => probe(ctx)).toThrow(/Extra Muse Code accounts/)
+  expect(ctx.host.usageDaily.ingest).not.toHaveBeenCalled()
+})

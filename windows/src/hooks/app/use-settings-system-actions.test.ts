@@ -171,4 +171,41 @@ describe("useSettingsSystemActions", () => {
 
     errorSpy.mockRestore()
   })
+
+  it("applies overlapping start-on-login changes in click order", async () => {
+    let resolveFirst: (() => void) | null = null
+    const applyStartOnLogin = vi.fn((value: boolean) => {
+      if (value) {
+        return new Promise<void>((resolve) => {
+          resolveFirst = resolve
+        })
+      }
+      return Promise.resolve()
+    })
+    const { result } = renderHook(() =>
+      useSettingsSystemActions({
+        pluginSettings: null,
+        setAutoUpdateInterval: vi.fn(),
+        setAutoUpdateNextAt: vi.fn(),
+        setGlobalShortcut: vi.fn(),
+        setStartHidden: vi.fn(),
+        setStartOnLogin: vi.fn(),
+        applyStartOnLogin,
+      })
+    )
+
+    act(() => {
+      result.current.handleStartOnLoginChange(true)
+      result.current.handleStartOnLoginChange(false)
+    })
+    expect(applyStartOnLogin).toHaveBeenCalledTimes(1)
+    expect(applyStartOnLogin).toHaveBeenCalledWith(true)
+
+    await act(async () => {
+      resolveFirst?.()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(applyStartOnLogin).toHaveBeenCalledTimes(2)
+    expect(applyStartOnLogin).toHaveBeenLastCalledWith(false)
+  })
 })

@@ -25,7 +25,33 @@ use std::time::{Duration, Instant};
 
 const MIN_BLOCKING_TIMEOUT: Duration = Duration::from_millis(1);
 
-pub(crate) type DeferredUsage = Rc<RefCell<Vec<String>>>;
+#[derive(Default)]
+pub(crate) struct DeferredUsageBuffer {
+    payloads: Vec<String>,
+    bytes: usize,
+}
+
+impl DeferredUsageBuffer {
+    pub(crate) fn push(&mut self, payload: String) -> Result<(), &'static str> {
+        // Charge the Vec slot too, so many empty payloads cannot bypass the cap.
+        let charge = payload
+            .len()
+            .saturating_add(std::mem::size_of::<String>());
+        if self.bytes.saturating_add(charge) > MAX_DEFERRED_USAGE_BYTES {
+            return Err("usageDaily payload limit exceeded");
+        }
+        self.bytes += charge;
+        self.payloads.push(payload);
+        Ok(())
+    }
+
+    pub(crate) fn take(&mut self) -> Vec<String> {
+        self.bytes = 0;
+        std::mem::take(&mut self.payloads)
+    }
+}
+
+pub(crate) type DeferredUsage = Rc<RefCell<DeferredUsageBuffer>>;
 type CachedGoResponse = Arc<Mutex<Option<Result<String, String>>>>;
 
 #[derive(Default)]
@@ -139,6 +165,7 @@ const WHITELISTED_ENV_VARS: [&str; 30] = [
 const FIRECTL_TIMEOUT_SECS: u64 = 15;
 const FIRECTL_POLL_INTERVAL_MS: u64 = 50;
 const MAX_CAPTURED_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_DEFERRED_USAGE_BYTES: usize = 16 * 1024 * 1024;
 
 fn last_non_empty_trimmed_line(text: &str) -> Option<String> {
     text.lines()
@@ -188,8 +215,20 @@ fn read_env_from_process(name: &str) -> Option<String> {
     sanitize_env_value(&value)
 }
 
+/// Hide the console window a console child process would otherwise open from the GUI app.
+fn command_without_console_window(command: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    command
+}
+
 fn read_command_stdout(program: &str, args: &[&str]) -> Option<String> {
-    let output = Command::new(program).args(args).output().ok()?;
+    let mut command = Command::new(program);
+    command.args(args);
+    let output = command_without_console_window(&mut command).output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -2531,15 +2570,12 @@ fn run_command_with_timeout(
 
 #[cfg(windows)]
 fn ls_run_powershell(script: &str) -> Result<String, String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     // CIM/WMI enumeration can hang for minutes on a wedged WMI service;
     // bound the wait and kill PowerShell instead of leaking the probe
     // thread (and a child) on every refresh cycle.
     let mut command = std::process::Command::new("powershell.exe");
-    command
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .creation_flags(CREATE_NO_WINDOW);
+    command.args(["-NoProfile", "-NonInteractive", "-Command", script]);
+    command_without_console_window(&mut command);
     let out = run_command_with_timeout(&mut command, Duration::from_secs(20))
         .map_err(|e| format!("powershell failed: {e}"))?;
     if !out.status.success() {
@@ -2607,9 +2643,11 @@ fn inject_usage_daily<'js>(
         "_ingestRaw",
         Function::new(
             ctx.clone(),
-            move |_ctx_inner: Ctx<'_>, payload_json: String| -> rquickjs::Result<()> {
+            move |ctx_inner: Ctx<'_>, payload_json: String| -> rquickjs::Result<()> {
                 if let Some(usage) = &deferred_usage {
-                    usage.borrow_mut().push(payload_json);
+                    usage.borrow_mut().push(payload_json).map_err(|message| {
+                        Exception::throw_message(&ctx_inner, message)
+                    })?;
                 } else if let Err(e) = crate::usage_daily::ingest_json(&app_data, &iid, &payload_json) {
                     log::warn!("[plugin:{}] usageDaily.ingest failed: {}", iid, e);
                 }
@@ -3009,6 +3047,7 @@ fn resolve_firectl_runner() -> Option<String> {
     for candidate in firectl_runner_candidates() {
         let mut command = Command::new(candidate);
         command.arg("--help");
+        command_without_console_window(&mut command);
         if run_command_with_timeout(&mut command, Duration::from_secs(5))
             .is_ok_and(|output| output.status.success())
         {
@@ -3119,6 +3158,8 @@ fn run_fireworks_billing_export_timeout(
                     plugin_id,
                     err
                 );
+                let _ = child.kill();
+                let _ = child.wait();
                 let _ = stdout_reader.take().and_then(|reader| reader.join().ok());
                 let _ = stderr_reader.take().and_then(|reader| reader.join().ok());
                 return Err("runner_failed");
@@ -3191,6 +3232,7 @@ fn run_fireworks_billing_export(
             "--filename",
             file_name.as_str(),
         ]);
+    command_without_console_window(&mut command);
     let result = run_fireworks_billing_export_timeout(
         &mut command,
         plugin_id,
@@ -4443,6 +4485,33 @@ abc
     }
 
     #[test]
+    fn antigravity_account_instance_refuses_keychain_access() {
+        let rt = Runtime::new().expect("runtime");
+        let ctx = Context::full(&rt).expect("context");
+        let app_data = tempfile::tempdir().expect("app data fixture");
+        ctx.with(|ctx| {
+            inject_host_api(
+                &ctx,
+                "antigravity",
+                "antigravity:work",
+                None,
+                &app_data.path().to_path_buf(),
+                "0.0.0",
+            )
+            .expect("inject host api");
+            let message: String = ctx
+                .eval(
+                    r#"(function() { try { __openusage_ctx.host.keychain.readGenericPassword("gemini"); return 'allowed' } catch (e) { return String(e && e.message || e) } })()"#,
+                )
+                .expect("probe script");
+            assert!(
+                message.contains(crate::google_terms::BLOCKED_MESSAGE),
+                "{message}"
+            );
+        });
+    }
+
+    #[test]
     fn crypto_api_exposes_sha256_hex() {
         let rt = Runtime::new().expect("runtime");
         let ctx = Context::full(&rt).expect("context");
@@ -4752,6 +4821,32 @@ abc
                 "fireworks env should be exposed from JS"
             );
         });
+    }
+
+    #[test]
+    fn deferred_usage_buffer_caps_accumulated_payload_bytes() {
+        let usage: DeferredUsage = Rc::new(RefCell::new(DeferredUsageBuffer::default()));
+        let chunk = "x".repeat(1024 * 1024);
+        let charge = chunk.len() + std::mem::size_of::<String>();
+        let fits = MAX_DEFERRED_USAGE_BYTES / charge;
+        for _ in 0..fits {
+            usage.borrow_mut().push(chunk.clone()).expect("within limit");
+        }
+        let error = usage.borrow_mut().push(chunk).expect_err("over limit");
+        assert!(error.contains("limit"), "{error}");
+        assert_eq!(usage.borrow_mut().take().len(), fits);
+        assert_eq!(usage.borrow().bytes, 0);
+    }
+
+    #[test]
+    fn deferred_usage_buffer_charges_per_entry_overhead() {
+        let mut buffer = DeferredUsageBuffer::default();
+        let max_entries = MAX_DEFERRED_USAGE_BYTES / std::mem::size_of::<String>();
+        for _ in 0..max_entries {
+            buffer.push(String::new()).expect("within limit");
+        }
+        let error = buffer.push(String::new()).expect_err("over limit");
+        assert!(error.contains("limit"), "{error}");
     }
 
     #[test]

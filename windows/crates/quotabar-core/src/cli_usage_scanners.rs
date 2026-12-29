@@ -217,6 +217,22 @@ fn file_modified_utc(path: &Path) -> DateTime<Utc> {
 }
 
 fn collect_files_with_extension(dir: &Path, ext: &str, out: &mut Vec<DiscoveredFile>) {
+    let mut seen = HashSet::new();
+    collect_files_with_extension_inner(dir, ext, &mut seen, out);
+}
+
+fn collect_files_with_extension_inner(
+    dir: &Path,
+    ext: &str,
+    seen: &mut HashSet<PathBuf>,
+    out: &mut Vec<DiscoveredFile>,
+) {
+    // Linked folders are followed once, so a Windows junction or symlink loop
+    // cannot recurse forever. If canonicalizing fails, still try the directory.
+    let real = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    if !seen.insert(real) {
+        return;
+    }
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -229,7 +245,7 @@ fn collect_files_with_extension(dir: &Path, ext: &str, out: &mut Vec<DiscoveredF
         }
         let path = entry.path();
         if ft.is_dir() {
-            collect_files_with_extension(&path, ext, out);
+            collect_files_with_extension_inner(&path, ext, seen, out);
         } else if ft.is_file()
             && path.extension().and_then(|e| e.to_str()) == Some(ext)
         {

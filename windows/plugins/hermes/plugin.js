@@ -83,6 +83,10 @@
   }
 
   function probe(ctx) {
+    const account = ctx.account
+    if (account && account.instanceId !== account.baseProviderId) {
+      throw "Extra Hermes accounts need a separate Hermes login. QuotaBar reads only this PC's local Hermes history."
+    }
     const home = (ctx.host.env.get("HERMES_HOME") || "").trim() || "~/.hermes"
     const path = home.replace(/[\\/]+$/, "") + "/state.db"
     if (!ctx.host.fs.exists(path)) throw "Hermes not detected. Run Hermes Agent locally first."

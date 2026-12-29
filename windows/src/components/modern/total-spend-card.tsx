@@ -8,7 +8,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import { useSpendFocus } from "@/hooks/app/use-spend-focus"
-import { formatMoney } from "@/lib/locale-format"
+import { formatMoney, formatNumberWithDigits } from "@/lib/locale-format"
 import type { PluginOutput } from "@/lib/plugin-types"
 import { saveShowTotalSpend } from "@/lib/settings"
 import {
@@ -53,7 +53,7 @@ export function TotalSpendCard({ providers, outputs, compact, className }: Total
   }
   const exact = [
     totals.cost ? formatMoney(totals.cost.value, { sourceCurrency: "USD" }) : null,
-    totals.tokens ? `${Math.round(totals.tokens.value).toLocaleString()} tokens` : null,
+    totals.tokens ? `${formatNumberWithDigits(Math.round(totals.tokens.value), 0)} tokens` : null,
     total.slices.some((slice) => slice.estimated) ? "Estimated from local logs" : null,
   ].filter((part) => part != null).join(" · ")
 

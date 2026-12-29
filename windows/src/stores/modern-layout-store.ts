@@ -59,6 +59,11 @@ function defaultMetricOrderByProvider(descriptors: MetricDescriptor[]): Record<s
   return map
 }
 
+/** Layout edits update memory immediately; a failed disk write must be logged, not an unhandled rejection. */
+function persistInBackground(get: () => ModernLayoutStore): void {
+  void get().persist().catch((error) => console.error("Failed to save modern layout:", error))
+}
+
 export const useModernLayoutStore = create<ModernLayoutStore>((set, get) => ({
   ...EMPTY_MODERN_LAYOUT,
   hydrated: false,
@@ -104,14 +109,14 @@ export const useModernLayoutStore = create<ModernLayoutStore>((set, get) => ({
 
   setProviderOrder: (order) => {
     set({ providerOrder: order })
-    void get().persist()
+    persistInBackground(get)
   },
 
   setMetricOrder: (pluginId, order) => {
     set((s) => ({
       metricOrderByProvider: { ...s.metricOrderByProvider, [pluginId]: order },
     }))
-    void get().persist()
+    persistInBackground(get)
   },
 
   setMetricEnabled: (metricIdValue, enabled) => {
@@ -121,7 +126,7 @@ export const useModernLayoutStore = create<ModernLayoutStore>((set, get) => ({
       else placed.delete(metricIdValue)
       return { placedMetricIds: Array.from(placed) }
     })
-    void get().persist()
+    persistInBackground(get)
   },
 
   setProviderMetricsEnabled: (pluginId, metricIds, enabled) => {
@@ -134,14 +139,14 @@ export const useModernLayoutStore = create<ModernLayoutStore>((set, get) => ({
       }
       return { placedMetricIds: Array.from(placed) }
     })
-    void get().persist()
+    persistInBackground(get)
   },
 
   setTrayFocusProvider: (pluginId) => {
     // Clicking the card that already drives the tray changes nothing; skip the write.
     if (get().trayFocusProviderId === pluginId) return
     set({ trayFocusProviderId: pluginId })
-    void get().persist()
+    persistInBackground(get)
   },
 
   setTrayProviderVisible: (pluginId, visible) => {
@@ -150,18 +155,18 @@ export const useModernLayoutStore = create<ModernLayoutStore>((set, get) => ({
     if (visible) hidden.delete(pluginId)
     else hidden.add(pluginId)
     set({ hiddenTrayProviderIds: [...hidden] })
-    void get().persist()
+    persistInBackground(get)
   },
 
   setSuppressCodexTray: (suppress) => {
     if (Boolean(get().suppressCodexTray) === suppress) return
     set({ suppressCodexTray: suppress })
-    void get().persist()
+    persistInBackground(get)
   },
 
   setMetricOnDemand: (metricIdValue, onDemand) => {
     set((s) => ({ onDemandOverrides: { ...s.onDemandOverrides, [metricIdValue]: onDemand } }))
-    void get().persist()
+    persistInBackground(get)
   },
 
   setProviderArrangement: (pluginId, order, onDemandById) => {
@@ -169,7 +174,7 @@ export const useModernLayoutStore = create<ModernLayoutStore>((set, get) => ({
       metricOrderByProvider: { ...s.metricOrderByProvider, [pluginId]: order },
       onDemandOverrides: { ...s.onDemandOverrides, ...onDemandById },
     }))
-    void get().persist()
+    persistInBackground(get)
   },
 
   resetProviderLayout: (pluginId, defaultPins) => {
@@ -185,7 +190,7 @@ export const useModernLayoutStore = create<ModernLayoutStore>((set, get) => ({
       ]
       return { onDemandOverrides, metricOrderByProvider, pinnedMetricIds, placedMetricIds: [], pinLimitNotice: null }
     })
-    void get().persist()
+    persistInBackground(get)
   },
 
   applyTrayReadout: (pluginId, lineLabel) => {
@@ -211,12 +216,12 @@ export const useModernLayoutStore = create<ModernLayoutStore>((set, get) => ({
     }
 
     set({ pinnedMetricIds: pinned, trayFocusProviderId: pluginId, pinLimitNotice: null })
-    void get().persist()
+    persistInBackground(get)
   },
 
   setPinnedOrder: (order) => {
     set({ pinnedMetricIds: order, pinLimitNotice: null })
-    void get().persist()
+    persistInBackground(get)
   },
 
   syncDescriptors: (descriptors, disabledIds = []) => {
@@ -251,7 +256,7 @@ export const useModernLayoutStore = create<ModernLayoutStore>((set, get) => ({
     if (!orderChanged && sameIds(pinned, current.pinnedMetricIds)) return
 
     set({ pinnedMetricIds: pinned, metricOrderByProvider })
-    void get().persist()
+    persistInBackground(get)
   },
 
   togglePin: (metricIdValue) => {
@@ -267,7 +272,7 @@ export const useModernLayoutStore = create<ModernLayoutStore>((set, get) => ({
           ? (parseMetricId(pinned[0])?.pluginId ?? null)
           : s.trayFocusProviderId
       set({ pinnedMetricIds: pinned, pinLimitNotice: null, trayFocusProviderId: nextFocus })
-      void get().persist()
+      persistInBackground(get)
       return true
     }
     if (!canPinMetric(pinned, metricIdValue)) {
@@ -280,7 +285,7 @@ export const useModernLayoutStore = create<ModernLayoutStore>((set, get) => ({
       pinLimitNotice: null,
       trayFocusProviderId: parsed?.pluginId ?? s.trayFocusProviderId,
     })
-    void get().persist()
+    persistInBackground(get)
     return true
   },
 

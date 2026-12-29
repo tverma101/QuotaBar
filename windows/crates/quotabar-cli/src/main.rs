@@ -313,7 +313,10 @@ fn exit_unknown_plugin(id: &str) -> ! {
         let version = env!("CARGO_PKG_VERSION").to_string();
         let (_plugin_dir, mut plugins) =
             plugin_engine::initialize_plugins(&app_data, resource_dir.as_deref());
-        if plugins.is_empty() {
+        // Without a resource directory, embedded plugins are the only bundled
+        // source, so refresh them after a CLI update even when older copies
+        // already exist in app_data. Keep the empty-install fallback too.
+        if resource_dir.is_none() || plugins.is_empty() {
             if let Err(e) = embedded_plugins::materialize_into_app_data(&app_data) {
                 log::warn!("embedded plugins: could not unpack to {}: {e}", app_data.display());
             } else {
@@ -605,6 +608,11 @@ fn run_list_cmd(
     let mut rows: Vec<ListUsageRow> = Vec::with_capacity(selected.len());
     for (p, out) in selected.iter().zip(&outputs) {
         let m = NormalizedMetricsMapper::from_output(out);
+        // Surface probe failures on stderr and do not present them as 0% usage.
+        let probe_error = quotabar_core::limits_export::probe_error_message(out);
+        if let Some(message) = probe_error {
+            eprintln!("quotabar-cli: {}: {message}", p.manifest.id);
+        }
 
         let mut input_s = m
             .input_tokens
@@ -632,7 +640,11 @@ fn run_list_cmd(
         rows.push(ListUsageRow {
             id: p.manifest.id.clone(),
             name: p.manifest.name.clone(),
-            primary: format!("{:.0}%", m.primary_percent),
+            primary: if probe_error.is_some() {
+                "error".into()
+            } else {
+                format!("{:.0}%", m.primary_percent)
+            },
             quota: m
                 .list_quota_summary
                 .clone()

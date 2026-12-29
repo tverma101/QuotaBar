@@ -101,35 +101,39 @@ export function usePanel({
     const unlisteners: (() => void)[] = []
 
     async function setup() {
-      const u1 = await listen<string>("tray:navigate", (event) => {
-        setActiveView(event.payload as ActiveView)
-        focusContainer()
-      })
-      if (cancelled) {
-        u1()
-        return
-      }
-      unlisteners.push(u1)
+      try {
+        const u1 = await listen<string>("tray:navigate", (event) => {
+          setActiveView(event.payload as ActiveView)
+          focusContainer()
+        })
+        if (cancelled) {
+          u1()
+          return
+        }
+        unlisteners.push(u1)
 
-      const u2 = await listen("tray:show-about", () => {
-        setShowAbout(true)
-        focusContainer()
-      })
-      if (cancelled) {
-        u2()
-        return
-      }
-      unlisteners.push(u2)
+        const u2 = await listen("tray:show-about", () => {
+          setShowAbout(true)
+          focusContainer()
+        })
+        if (cancelled) {
+          u2()
+          return
+        }
+        unlisteners.push(u2)
 
-      // View and scroll reset on hide is shared by both layouts (usePanelHideReset).
-      const u3 = await listen("panel:did-hide", () => {
-        setShowAbout(false)
-      })
-      if (cancelled) {
-        u3()
-        return
+        // View and scroll reset on hide is shared by both layouts (usePanelHideReset).
+        const u3 = await listen("panel:did-hide", () => {
+          setShowAbout(false)
+        })
+        if (cancelled) {
+          u3()
+          return
+        }
+        unlisteners.push(u3)
+      } catch (error) {
+        console.error("Failed to register panel listeners:", error)
       }
-      unlisteners.push(u3)
     }
 
     void setup()

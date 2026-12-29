@@ -153,7 +153,10 @@ fn parse_int_cell(s: &str) -> u64 {
 
 fn parse_cost_cell(s: &str) -> f64 {
     let t = s.trim().trim_start_matches('$').replace(',', "");
-    t.parse().unwrap_or(0.0)
+    t.parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite())
+        .unwrap_or(0.0)
 }
 
 fn csv_date_to_yyyymmdd(raw: &str) -> Result<String> {
@@ -253,7 +256,10 @@ pub fn parse_usage_csv(text: &str, since: &str, until: &str) -> Result<Vec<CsvUs
         let total_tokens = parse_int_cell(rec.get(i_total).unwrap_or(""));
         let cost_usd = parse_cost_cell(rec.get(i_cost).unwrap_or(""));
 
-        let sum_tokens = input_cache_write + input_no_cache + cache_read + output_tokens;
+        let sum_tokens = input_cache_write
+            .saturating_add(input_no_cache)
+            .saturating_add(cache_read)
+            .saturating_add(output_tokens);
         if input_no_cache == 0
             && output_tokens == 0
             && input_cache_write == 0
@@ -292,11 +298,11 @@ pub fn aggregate_by_day(rows: &[CsvUsageRow]) -> HashMap<String, RowAgg> {
     let mut m: HashMap<String, RowAgg> = HashMap::new();
     for row in rows {
         let e = m.entry(row.day_key.clone()).or_default();
-        e.input_no_cache += row.input_no_cache;
-        e.input_cache_write += row.input_cache_write;
-        e.cache_read += row.cache_read;
-        e.output += row.output_tokens;
-        e.total_tokens += row.total_tokens;
+        e.input_no_cache = e.input_no_cache.saturating_add(row.input_no_cache);
+        e.input_cache_write = e.input_cache_write.saturating_add(row.input_cache_write);
+        e.cache_read = e.cache_read.saturating_add(row.cache_read);
+        e.output = e.output.saturating_add(row.output_tokens);
+        e.total_tokens = e.total_tokens.saturating_add(row.total_tokens);
         e.cost_usd += row.cost_usd;
     }
     m
@@ -348,7 +354,10 @@ pub fn query_daily_billing_for_account(
         .map(|(date, agg)| DailyBillingRow {
             date,
             total_tokens: agg.total_tokens,
-            input_tokens: agg.input_no_cache + agg.input_cache_write + agg.cache_read,
+            input_tokens: agg
+                .input_no_cache
+                .saturating_add(agg.input_cache_write)
+                .saturating_add(agg.cache_read),
             output_tokens: agg.output,
             cost_usd: agg.cost_usd,
         })
@@ -386,11 +395,11 @@ pub fn aggregate_by_model(rows: &[CsvUsageRow]) -> HashMap<String, RowAgg> {
     let mut m: HashMap<String, RowAgg> = HashMap::new();
     for row in rows {
         let e = m.entry(row.model.clone()).or_default();
-        e.input_no_cache += row.input_no_cache;
-        e.input_cache_write += row.input_cache_write;
-        e.cache_read += row.cache_read;
-        e.output += row.output_tokens;
-        e.total_tokens += row.total_tokens;
+        e.input_no_cache = e.input_no_cache.saturating_add(row.input_no_cache);
+        e.input_cache_write = e.input_cache_write.saturating_add(row.input_cache_write);
+        e.cache_read = e.cache_read.saturating_add(row.cache_read);
+        e.output = e.output.saturating_add(row.output_tokens);
+        e.total_tokens = e.total_tokens.saturating_add(row.total_tokens);
         e.cost_usd += row.cost_usd;
     }
     m
@@ -421,11 +430,11 @@ pub fn aggregate_by_provider(rows: &[CsvUsageRow]) -> HashMap<String, RowAgg> {
     for row in rows {
         let p = infer_provider(&row.model);
         let e = m.entry(p).or_default();
-        e.input_no_cache += row.input_no_cache;
-        e.input_cache_write += row.input_cache_write;
-        e.cache_read += row.cache_read;
-        e.output += row.output_tokens;
-        e.total_tokens += row.total_tokens;
+        e.input_no_cache = e.input_no_cache.saturating_add(row.input_no_cache);
+        e.input_cache_write = e.input_cache_write.saturating_add(row.input_cache_write);
+        e.cache_read = e.cache_read.saturating_add(row.cache_read);
+        e.output = e.output.saturating_add(row.output_tokens);
+        e.total_tokens = e.total_tokens.saturating_add(row.total_tokens);
         e.cost_usd += row.cost_usd;
     }
     m
@@ -451,11 +460,11 @@ pub fn format_token_count(n: u64) -> String {
 fn sum_csv_rows(rows: &[CsvUsageRow]) -> RowAgg {
     let mut a = RowAgg::default();
     for r in rows {
-        a.input_no_cache += r.input_no_cache;
-        a.input_cache_write += r.input_cache_write;
-        a.cache_read += r.cache_read;
-        a.output += r.output_tokens;
-        a.total_tokens += r.total_tokens;
+        a.input_no_cache = a.input_no_cache.saturating_add(r.input_no_cache);
+        a.input_cache_write = a.input_cache_write.saturating_add(r.input_cache_write);
+        a.cache_read = a.cache_read.saturating_add(r.cache_read);
+        a.output = a.output.saturating_add(r.output_tokens);
+        a.total_tokens = a.total_tokens.saturating_add(r.total_tokens);
         a.cost_usd += r.cost_usd;
     }
     a
@@ -1125,10 +1134,10 @@ struct CursorHistoryDay {
 impl CursorHistoryDay {
     fn add(&mut self, model: String, t: CursorHistoryTokens) {
         let entry = self.models.entry(model).or_default();
-        entry.input += t.input;
-        entry.cache_write += t.cache_write;
-        entry.cache_read += t.cache_read;
-        entry.output += t.output;
+        entry.input = entry.input.saturating_add(t.input);
+        entry.cache_write = entry.cache_write.saturating_add(t.cache_write);
+        entry.cache_read = entry.cache_read.saturating_add(t.cache_read);
+        entry.output = entry.output.saturating_add(t.output);
     }
 }
 
@@ -1485,7 +1494,11 @@ fn fetch_cursor_usage_rows_via_events(
             continue;
         };
         for (model, tok) in &day.models {
-            let sum_tokens = tok.input + tok.cache_write + tok.cache_read + tok.output;
+            let sum_tokens = tok
+                .input
+                .saturating_add(tok.cache_write)
+                .saturating_add(tok.cache_read)
+                .saturating_add(tok.output);
             if sum_tokens == 0 {
                 continue;
             }
@@ -1723,6 +1736,27 @@ mod tests {
         let mar1 = by_day.get("2026-03-01").unwrap();
         assert!((mar1.cost_usd - 1.75).abs() < 0.001);
         assert_eq!(mar1.total_tokens, 1100);
+    }
+
+    #[test]
+    fn overflowing_csv_token_totals_saturate_without_panicking() {
+        let csv = "Date,Kind,Model,Max Mode,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost\n2026-03-01,Usage,gpt-5,No,5000000000000000000,5000000000000000000,5000000000000000000,5000000000000000000,0,$NaN\n";
+        let rows = parse_usage_csv(csv, "20260301", "20260331").unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].total_tokens, u64::MAX);
+        assert_eq!(rows[0].cost_usd, 0.0);
+        let by_day = aggregate_by_day(&rows);
+        assert_eq!(by_day["2026-03-01"].input_no_cache, 5_000_000_000_000_000_000);
+        assert_eq!(by_day["2026-03-01"].total_tokens, u64::MAX);
+        assert_eq!(sum_csv_rows(&rows).total_tokens, u64::MAX);
+
+        let mut day = CursorHistoryDay::default();
+        day.add(
+            "gpt-5".into(),
+            CursorHistoryTokens { input: u64::MAX, ..Default::default() },
+        );
+        day.add("gpt-5".into(), CursorHistoryTokens { input: 1, ..Default::default() });
+        assert_eq!(day.models["gpt-5"].input, u64::MAX);
     }
 
     #[test]

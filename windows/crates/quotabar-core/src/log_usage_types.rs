@@ -605,6 +605,40 @@ mod tests {
     }
 
     #[test]
+    fn merge_daily_rows_saturates_overflowing_tokens() {
+        let row = |tokens: i32| DailyUsageRow {
+            date: "2026-07-12".into(),
+            input_tokens: tokens,
+            output_tokens: tokens,
+            cache_creation_tokens: tokens,
+            cache_read_tokens: tokens,
+            total_tokens: tokens,
+            total_cost: Some(1.0),
+            cost_usd: Some(1.0),
+            models: BTreeMap::from([(
+                "m".into(),
+                ModelDayUsage {
+                    input_tokens: tokens,
+                    output_tokens: tokens,
+                    cache_creation_tokens: tokens,
+                    cache_read_tokens: tokens,
+                    total_tokens: tokens,
+                    total_cost: Some(1.0),
+                },
+            )]),
+        };
+        let merged = merge_daily_rows(vec![row(i32::MAX)], vec![row(i32::MAX)]);
+        assert_eq!(merged[0].input_tokens, i32::MAX);
+        assert_eq!(merged[0].output_tokens, i32::MAX);
+        assert_eq!(merged[0].cache_creation_tokens, i32::MAX);
+        assert_eq!(merged[0].cache_read_tokens, i32::MAX);
+        assert_eq!(merged[0].total_tokens, i32::MAX);
+        assert_eq!(merged[0].models["m"].input_tokens, i32::MAX);
+        assert_eq!(merged[0].models["m"].total_tokens, i32::MAX);
+        assert_eq!(merged[0].total_cost, Some(2.0));
+    }
+
+    #[test]
     fn day_key_uses_offset_calendar_not_utc() {
         // 2026-08-29 03:00:00 UTC = 2026-08-28 20:00 PDT (west of UTC, evening).
         let west = chrono::DateTime::<chrono::Utc>::from_timestamp(1_787_972_400, 0).unwrap();
@@ -864,21 +898,23 @@ pub fn merge_daily_rows(a: Vec<DailyUsageRow>, b: Vec<DailyUsageRow>) -> Vec<Dai
     let mut by_date: BTreeMap<String, DailyUsageRow> = BTreeMap::new();
     for row in a.into_iter().chain(b) {
         if let Some(existing) = by_date.get_mut(&row.date) {
-            existing.input_tokens += row.input_tokens;
-            existing.output_tokens += row.output_tokens;
-            existing.cache_creation_tokens += row.cache_creation_tokens;
-            existing.cache_read_tokens += row.cache_read_tokens;
-            existing.total_tokens += row.total_tokens;
+            existing.input_tokens = existing.input_tokens.saturating_add(row.input_tokens);
+            existing.output_tokens = existing.output_tokens.saturating_add(row.output_tokens);
+            existing.cache_creation_tokens =
+                existing.cache_creation_tokens.saturating_add(row.cache_creation_tokens);
+            existing.cache_read_tokens = existing.cache_read_tokens.saturating_add(row.cache_read_tokens);
+            existing.total_tokens = existing.total_tokens.saturating_add(row.total_tokens);
             existing.total_cost = sum_opt_f64(existing.total_cost, row.total_cost);
             existing.cost_usd = sum_opt_f64(existing.cost_usd, row.cost_usd);
             for (model, usage) in row.models {
                 match existing.models.get_mut(&model) {
                     Some(e) => {
-                        e.input_tokens += usage.input_tokens;
-                        e.output_tokens += usage.output_tokens;
-                        e.cache_creation_tokens += usage.cache_creation_tokens;
-                        e.cache_read_tokens += usage.cache_read_tokens;
-                        e.total_tokens += usage.total_tokens;
+                        e.input_tokens = e.input_tokens.saturating_add(usage.input_tokens);
+                        e.output_tokens = e.output_tokens.saturating_add(usage.output_tokens);
+                        e.cache_creation_tokens =
+                            e.cache_creation_tokens.saturating_add(usage.cache_creation_tokens);
+                        e.cache_read_tokens = e.cache_read_tokens.saturating_add(usage.cache_read_tokens);
+                        e.total_tokens = e.total_tokens.saturating_add(usage.total_tokens);
                         e.total_cost = sum_opt_f64(e.total_cost, usage.total_cost);
                     }
                     None => {

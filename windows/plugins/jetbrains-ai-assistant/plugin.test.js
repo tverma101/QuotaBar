@@ -925,4 +925,13 @@ describe("jetbrains-ai-assistant plugin", () => {
     const used = plugin.probe(ctx).lines.find((line) => line.label === "Used")
     expect(used && used.value).toBe("40")
   })
+
+  it("refuses extra accounts before reading machine-local IDE state", async () => {
+    const ctx = makeCtx()
+    ctx.account = { instanceId: "jetbrains-ai-assistant:work", baseProviderId: "jetbrains-ai-assistant" }
+    const plugin = await loadPlugin()
+    expect(() => plugin.probe(ctx)).toThrow(/Extra JetBrains AI Assistant accounts/)
+    expect(ctx.host.keychain.readGenericPassword).not.toHaveBeenCalled()
+    expect(ctx.host.http.request).not.toHaveBeenCalled()
+  })
 })

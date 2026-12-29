@@ -927,6 +927,10 @@
   }
 
   function probe(ctx) {
+    const account = ctx.account
+    if (account && account.instanceId !== account.baseProviderId) {
+      throw "Extra JetBrains AI Assistant accounts are not supported yet. QuotaBar reads this PC's local JetBrains login."
+    }
     // 1. Check live running JetBrains IDEs via Junie local JSON-RPC bridge first
     var rpcStates = probeLiveIdeRpc(ctx)
 

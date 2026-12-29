@@ -317,4 +317,27 @@ describe("useProbeEvents", () => {
     expect(unlistenFirst).toHaveBeenCalled()
     expect(unlistenSecond).toHaveBeenCalled()
   })
+
+  it("unregisters the first listener when registering the second fails", async () => {
+    const unlistenFirst = vi.fn()
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+    listenMock
+      .mockResolvedValueOnce(unlistenFirst)
+      .mockRejectedValueOnce(new Error("batch listener failed"))
+
+    const { unmount } = renderHook(() =>
+      useProbeEvents({ onResult: vi.fn(), onBatchComplete: vi.fn() })
+    )
+    await act(async () => {})
+
+    expect(unlistenFirst).toHaveBeenCalledTimes(1)
+    expect(errorSpy).toHaveBeenCalledWith(
+      "Failed to register probe listeners:",
+      expect.any(Error),
+    )
+
+    unmount()
+    expect(unlistenFirst).toHaveBeenCalledTimes(1)
+    errorSpy.mockRestore()
+  })
 })

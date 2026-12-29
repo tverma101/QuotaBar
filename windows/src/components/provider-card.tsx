@@ -196,10 +196,11 @@ export function ProviderCard({
   const now = useNowTicker({
     enabled: cooldownRemainingMs > 0 || hasResetCountdown,
     intervalMs: tickerIntervalMs,
-    // Let one tick land after the cooldown ends; stopping at the remaining time
-    // could cut off up to a second early and leave the retry button hidden.
+    // Keep the stop time stable across renders: deriving it from Date.now()
+    // changes it on every render, which restarts this effect after its own setNow.
+    // The interval is what ends the cooldown; this timeout is the fallback stop.
     stopAfterMs: cooldownRemainingMs > 0 && !hasResetCountdown
-      ? cooldownRemainingMs + tickerIntervalMs
+      ? REFRESH_COOLDOWN_MS + tickerIntervalMs
       : null,
   })
 
@@ -945,6 +946,8 @@ function MetricLineRenderer({
         ? line.used
         : Math.max(0, line.limit - line.used)
     const percent = Math.round(clamp01(shownAmount / line.limit) * 10000) / 100
+    // The hot glow warns about high usage, not about a long remaining bar.
+    const mostlyUsed = clamp01(line.used / line.limit) >= 0.85
     const leftSuffix = displayMode === "left" ? " left" : ""
 
     const primaryText =
@@ -1038,6 +1041,7 @@ function MetricLineRenderer({
           indicatorColor={line.color}
           markerValue={paceMarkerValue}
           refreshing={refreshing}
+          hot={mostlyUsed}
         />
         <div className="flex justify-between items-center mt-1.5">
           <span className="text-xs text-muted-foreground tabular-nums">

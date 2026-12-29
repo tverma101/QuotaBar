@@ -73,3 +73,11 @@ it("does not publish partial totals for corrupt accounting", () => {
   expect(ctx.host.usageDaily.ingest).not.toHaveBeenCalled()
   db.close()
 })
+
+it("refuses extra accounts before reading machine-local history", () => {
+  const ctx = makeCtx()
+  ctx.account = { instanceId: "hermes:work", baseProviderId: "hermes" }
+  expect(() => probe(ctx)).toThrow(/Extra Hermes accounts/)
+  expect(ctx.host.usageDaily.ingest).not.toHaveBeenCalled()
+  expect(ctx.host.sqlite.query).not.toHaveBeenCalled()
+})

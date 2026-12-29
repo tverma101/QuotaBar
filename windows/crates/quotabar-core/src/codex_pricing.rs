@@ -140,13 +140,13 @@ pub fn estimated_cost_dollars_at(
     };
     rates.fast_multiplier = ultrafast.unwrap_or_else(|| codex_priority_multiplier(&rate_model, &rates));
 
-    let non_cached = (event.input - event.cached).max(0);
+    let non_cached = event.input.saturating_sub(event.cached).max(0);
     let tokens = TokenBreakdown {
         input: non_cached,
         cache_write5m: 0,
         cache_write1h: 0,
-        cache_read: event.cached,
-        output: event.output + event.reasoning,
+        cache_read: event.cached.max(0),
+        output: event.output.saturating_add(event.reasoning),
         is_fast: applies_codex_fast,
     };
     Some(rates.cost_dollars_at(&tokens, timestamp, true))
@@ -180,6 +180,24 @@ mod tests {
                 cached: 0,
                 output: 100,
                 reasoning: 0,
+                is_fast: false,
+                is_ultrafast: false,
+            },
+        );
+        assert!(cost.is_some());
+    }
+
+    #[test]
+    fn extreme_token_counts_saturate_without_panicking() {
+        let pricing = ModelPricing::from_bundled();
+        let cost = estimated_cost_dollars(
+            &pricing,
+            &CodexCostInput {
+                model: "gpt-5.5",
+                input: i32::MAX,
+                cached: i32::MAX,
+                output: i32::MAX,
+                reasoning: i32::MAX,
                 is_fast: false,
                 is_ultrafast: false,
             },

@@ -299,7 +299,7 @@ impl RawUsage {
         let output = int(json, &["output_tokens", "completion_tokens", "output"]);
         let reasoning = int(json, &["reasoning_output_tokens", "reasoning_tokens"]);
         let reported = int(json, &["total_tokens"]);
-        let recomputed = input + output + reasoning;
+        let recomputed = input.saturating_add(output).saturating_add(reasoning);
         let total = if reported > 0 || recomputed == 0 {
             reported
         } else {
@@ -325,11 +325,11 @@ impl RawUsage {
     fn subtracting(&self, previous: Option<&RawUsage>) -> RawUsage {
         let p = previous.cloned().unwrap_or_default();
         RawUsage {
-            input: (self.input - p.input).max(0),
-            cached: (self.cached - p.cached).max(0),
-            output: (self.output - p.output).max(0),
-            reasoning: (self.reasoning - p.reasoning).max(0),
-            total: (self.total - p.total).max(0),
+            input: self.input.saturating_sub(p.input),
+            cached: self.cached.saturating_sub(p.cached),
+            output: self.output.saturating_sub(p.output),
+            reasoning: self.reasoning.saturating_sub(p.reasoning),
+            total: self.total.saturating_sub(p.total),
         }
     }
 }
@@ -702,7 +702,7 @@ fn aggregate<'a>(events: impl IntoIterator<Item = &'a CodexEvent>, since: DateTi
     let mut tokens_by_day: BTreeMap<String, i32> = BTreeMap::new();
     let mut cost_by_day: BTreeMap<String, f64> = BTreeMap::new();
     let mut priced_days: HashSet<String> = HashSet::new();
-    let mut models_by_day: BTreeMap<String, BTreeMap<String, (i32, f64)>> = BTreeMap::new();
+    let mut models_by_day: BTreeMap<String, BTreeMap<String, (i32, Option<f64>)>> = BTreeMap::new();
     let mut input_by_day: BTreeMap<String, i32> = BTreeMap::new();
     let mut output_by_day: BTreeMap<String, i32> = BTreeMap::new();
 
@@ -712,10 +712,10 @@ fn aggregate<'a>(events: impl IntoIterator<Item = &'a CodexEvent>, since: DateTi
         }
         let day = local_day_key_from_offset(&event.timestamp);
         let cost = if event.model == AUTO_REVIEW_MODEL && event.pricing_model.is_none() {
-            0.0
+            Some(0.0)
         } else {
             let pricing_model = event.pricing_model.as_deref().unwrap_or(&event.model);
-            let Some(c) = codex_pricing::estimated_cost_dollars_at(
+            codex_pricing::estimated_cost_dollars_at(
                 pricing,
                 &CodexCostInput {
                     model: pricing_model,
@@ -727,25 +727,36 @@ fn aggregate<'a>(events: impl IntoIterator<Item = &'a CodexEvent>, since: DateTi
                     is_ultrafast: event.is_ultrafast,
                 },
                 Some(event.timestamp.with_timezone(&Utc)),
-            ) else {
-                continue;
-            };
-            c
+            )
         };
+        // Unpriced models still count their tokens (owner policy); only priced
+        // events contribute dollars, so an unpriced day keeps a missing cost.
         let total = if event.total > 0 {
             event.total
         } else {
-            (event.input - event.cached).max(0) + event.cached + event.output + event.reasoning
+            event
+                .input
+                .saturating_sub(event.cached)
+                .saturating_add(event.cached)
+                .saturating_add(event.output)
+                .saturating_add(event.reasoning)
         };
-        *tokens_by_day.entry(day.clone()).or_default() += total;
-        *cost_by_day.entry(day.clone()).or_default() += cost;
-        priced_days.insert(day.clone());
-        *input_by_day.entry(day.clone()).or_default() += event.input;
-        *output_by_day.entry(day.clone()).or_default() += event.output + event.reasoning;
-        let slot = models_by_day.entry(day.clone()).or_default();
-        let e = slot.entry(event.model.clone()).or_insert((0, 0.0));
-        e.0 += total;
-        e.1 += cost;
+        let tokens = tokens_by_day.entry(day.clone()).or_default();
+        *tokens = tokens.saturating_add(total);
+        if let Some(cost) = cost {
+            *cost_by_day.entry(day.clone()).or_default() += cost;
+            priced_days.insert(day.clone());
+        }
+        let input = input_by_day.entry(day.clone()).or_default();
+        *input = input.saturating_add(event.input);
+        let output = output_by_day.entry(day.clone()).or_default();
+        *output = output.saturating_add(event.output.saturating_add(event.reasoning));
+        let slot = models_by_day.entry(day).or_default();
+        let e = slot.entry(event.model.clone()).or_insert((0, None));
+        e.0 = e.0.saturating_add(total);
+        if let Some(cost) = cost {
+            *e.1.get_or_insert(0.0) += cost;
+        }
     }
 
     tokens_by_day
@@ -771,7 +782,7 @@ fn aggregate<'a>(events: impl IntoIterator<Item = &'a CodexEvent>, since: DateTi
                                     cache_creation_tokens: 0,
                                     cache_read_tokens: 0,
                                     total_tokens: *tokens,
-                                    total_cost: Some(*cost),
+                                    total_cost: *cost,
                                 },
                             )
                         })
@@ -1107,6 +1118,80 @@ mod tests {
         assert!(rows[0].models.contains_key("gpt-reserve"));
         assert!(!rows[0].models.contains_key("gpt-5.6-luna"));
         assert!(rows[0].total_cost.unwrap_or(0.0) > 0.0);
+    }
+
+    #[test]
+    fn unpriced_models_keep_their_tokens_without_inventing_a_cost() {
+        let ts = DateTime::<Utc>::from_timestamp(1_774_947_200, 0).expect("ts");
+        let pricing = ModelPricing::from_bundled();
+        let unpriced = CodexEvent {
+            timestamp: ts,
+            model: "mystery-model-9".into(),
+            pricing_model: None,
+            input: 100,
+            cached: 20,
+            output: 50,
+            reasoning: 0,
+            total: 150,
+            is_fast: false,
+            is_ultrafast: false,
+        };
+        let priced = CodexEvent {
+            timestamp: ts,
+            model: "gpt-5.5".into(),
+            pricing_model: None,
+            input: 1000,
+            cached: 0,
+            output: 100,
+            reasoning: 0,
+            total: 1100,
+            is_fast: false,
+            is_ultrafast: false,
+        };
+        let rows = aggregate(&[unpriced.clone(), priced], ts, &pricing);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].total_tokens, 1250);
+        assert_eq!(rows[0].input_tokens, 1100);
+        assert_eq!(rows[0].output_tokens, 150);
+        assert!(rows[0].total_cost.unwrap_or(0.0) > 0.0);
+        assert_eq!(rows[0].models["mystery-model-9"].total_tokens, 150);
+        assert_eq!(rows[0].models["mystery-model-9"].total_cost, None);
+        assert_eq!(rows[0].models["gpt-5.5"].total_tokens, 1100);
+        assert!(rows[0].models["gpt-5.5"].total_cost.is_some());
+
+        let only = aggregate(&[unpriced], ts, &pricing);
+        assert_eq!(only.len(), 1);
+        assert_eq!(only[0].total_tokens, 150);
+        assert_eq!(only[0].total_cost, None);
+    }
+
+    #[test]
+    fn overflowing_token_totals_saturate_without_panicking() {
+        let ts = DateTime::<Utc>::from_timestamp(1_774_947_200, 0).expect("ts");
+        let usage = json!({
+            "input_tokens": i32::MAX,
+            "output_tokens": i32::MAX,
+            "reasoning_output_tokens": i32::MAX
+        });
+        let raw = RawUsage::from_json(usage.as_object().unwrap());
+        assert_eq!(raw.total, i32::MAX);
+        let event = CodexEvent {
+            timestamp: ts,
+            model: "gpt-5.5".into(),
+            pricing_model: None,
+            input: i32::MAX,
+            cached: 0,
+            output: 1,
+            reasoning: 1,
+            total: i32::MAX,
+            is_fast: false,
+            is_ultrafast: false,
+        };
+        let rows = aggregate(&[event.clone(), event], ts, &ModelPricing::from_bundled());
+        assert_eq!(rows[0].total_tokens, i32::MAX);
+        assert_eq!(rows[0].input_tokens, i32::MAX);
+        assert_eq!(rows[0].output_tokens, 4);
+        assert_eq!(rows[0].models["gpt-5.5"].total_tokens, i32::MAX);
     }
 
     #[test]
