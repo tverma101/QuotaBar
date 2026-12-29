@@ -951,14 +951,40 @@ fn home_dir() -> Option<std::path::PathBuf> {
         })
 }
 
-/// Tilde paths for VS Code–style app data under Linux XDG, macOS Library, and Windows Roaming.
-fn app_support_path_candidates(relative: &str) -> Vec<String> {
+/// Prefer Windows' actual Roaming AppData known folder, not a copied foreign profile.
+/// Keep the existing compatibility paths after the native Windows locations.
+fn app_support_path_candidates_for(
+    relative: &str,
+    windows: bool,
+    roaming: Option<&Path>,
+) -> Vec<String> {
     let rel = relative.trim_start_matches(['/', '\\']);
-    vec![
-        format!("~/.config/{rel}"),
-        format!("~/Library/Application Support/{rel}"),
-        format!("~/AppData/Roaming/{rel}"),
-    ]
+    let linux = format!("~/.config/{rel}");
+    let mac = format!("~/Library/Application Support/{rel}");
+    let legacy_windows = format!("~/AppData/Roaming/{rel}");
+    if !windows {
+        return vec![linux, mac, legacy_windows];
+    }
+    // These callers supply relative paths. A drive prefix or a parent component
+    // must not escape the newly selected known folder when joined below.
+    if rel.is_empty() || rel.contains(':') || path_has_parent_segment(rel) {
+        return Vec::new();
+    }
+    let mut paths = Vec::new();
+    if let Some(root) = roaming.filter(|root| root.is_absolute()) {
+        paths.push(root.join(rel).to_string_lossy().into_owned());
+    }
+    paths.extend([legacy_windows, linux, mac]);
+    paths
+}
+
+fn app_support_path_candidates(relative: &str) -> Vec<String> {
+    let roaming = if cfg!(target_os = "windows") {
+        dirs::data_dir()
+    } else {
+        None
+    };
+    app_support_path_candidates_for(relative, cfg!(target_os = "windows"), roaming.as_deref())
 }
 
 fn first_existing_path(paths: &[String]) -> Option<String> {
@@ -3885,11 +3911,66 @@ abc
 
     #[test]
     fn app_support_path_candidates_cover_linux_macos_windows() {
-        let paths = app_support_path_candidates("Kiro/User/globalStorage/state.vscdb");
+        let paths = app_support_path_candidates_for("Kiro/User/globalStorage/state.vscdb", false, None);
         assert_eq!(paths.len(), 3);
         assert!(paths[0].starts_with("~/.config/Kiro/"));
         assert!(paths[1].contains("Library/Application Support/Kiro/"));
         assert!(paths[2].contains("AppData/Roaming/Kiro/"));
+    }
+
+    #[test]
+    fn windows_app_support_prefers_redirected_roaming_for_all_shared_callers() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let roaming = temp.path().join("redirected roaming");
+        let stale = temp.path().join("stale profile");
+        for relative in [
+            "Cursor/auth.json",
+            "Cursor Nightly/User/globalStorage/state.vscdb",
+            "Kiro/User/globalStorage/state.vscdb",
+            "Kiro/logs",
+            "Kiro/User/globalStorage/kiro.kiroagent/profile.json",
+            "Devin/User/globalStorage/state.vscdb",
+            "Devin - Next/User/globalStorage/state.vscdb",
+            "Windsurf/User/globalStorage/state.vscdb",
+        ] {
+            let native_path = roaming.join(relative);
+            let stale_path = stale.join(relative);
+            for path in [&native_path, &stale_path] {
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                if relative.ends_with("/logs") {
+                    std::fs::create_dir_all(path).unwrap();
+                } else {
+                    std::fs::write(path, "synthetic fixture").unwrap();
+                }
+            }
+            let paths = app_support_path_candidates_for(relative, true, Some(&roaming));
+            assert_eq!(paths[0], native_path.to_string_lossy());
+            assert_eq!(paths[1], format!("~/AppData/Roaming/{relative}"));
+            assert_eq!(paths[2], format!("~/.config/{relative}"));
+            assert_eq!(paths[3], format!("~/Library/Application Support/{relative}"));
+            // Exercise the real existing-path selector with entirely synthetic roots.
+            let candidates = vec![paths[0].clone(), stale_path.to_string_lossy().into_owned()];
+            assert_eq!(first_existing_path(&candidates), Some(paths[0].clone()));
+        }
+    }
+
+    #[test]
+    fn windows_app_support_without_known_folder_prefers_legacy_native_path() {
+        let relative = "Windsurf/User/globalStorage/state.vscdb";
+        let expected = vec![
+            format!("~/AppData/Roaming/{relative}"),
+            format!("~/.config/{relative}"),
+            format!("~/Library/Application Support/{relative}"),
+        ];
+        assert_eq!(app_support_path_candidates_for(relative, true, None), expected);
+        assert_eq!(app_support_path_candidates_for(relative, true, Some(Path::new("relative"))), expected);
+    }
+
+    #[test]
+    fn windows_app_support_rejects_paths_that_could_escape_known_folder() {
+        for relative in ["", "C:/other/profile", r"D:\other\profile", "Kiro/../Cursor", r"Kiro\..\Cursor"] {
+            assert!(app_support_path_candidates_for(relative, true, None).is_empty());
+        }
     }
 
     #[test]
