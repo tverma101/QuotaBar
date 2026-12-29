@@ -50,14 +50,14 @@ export function useProbe({
     },
     [finalizeStaleProbeLoading, pluginStatesRef]
   )
-  const resolveProbeTargets = useCallback((pluginIds?: string[], enabledOnly?: true) => {
+  const resolveProbeTargets = useCallback((pluginIds?: string[], enabledOnly?: true, explicitPending?: ReadonlySet<string>) => {
     const settings =
       useAppPluginStore.getState().pluginSettings ?? pluginSettingsRef.current
     if (!enabledOnly) return getProbeTargets(pluginIds, settings)
     const enabled = new Set(settings ? getEnabledPluginIds(settings) : [])
     const selected = pluginIds ?? [...enabled]
     const admitted = selected.filter((id) => enabled.has(id))
-    clearSkippedAutomaticLoading(selected.filter((id) => !enabled.has(id)))
+    clearSkippedAutomaticLoading(selected.filter((id) => !enabled.has(id) && !explicitPending?.has(id)))
     return getProbeTargets(admitted, settings) ?? []
   }, [clearSkippedAutomaticLoading])
 

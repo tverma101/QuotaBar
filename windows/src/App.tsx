@@ -1,3 +1,4 @@
+import { probeStartFailedIds } from "@/lib/probe-start-error"
 import { runPluginSettingsOperation } from "@/lib/plugin-settings-operation"
 import { useCallback, useEffect, useMemo, useRef } from "react"
 import { getVersion } from "@tauri-apps/api/app"
@@ -553,7 +554,7 @@ function App() {
       setLoadingForPlugins([instanceId])
       void startAutomaticBatch([instanceId]).catch((error) => {
         console.error("Failed to refresh added provider account:", error)
-        setErrorForPlugins([instanceId], "Account saved, but refresh failed")
+        setErrorForPlugins(probeStartFailedIds(error, [instanceId]), "Account saved, but refresh failed")
       })
       scheduleTrayIconUpdate("settings", TRAY_SETTINGS_DEBOUNCE_MS)
     }),
