@@ -6,8 +6,9 @@ The current Modern app includes dedicated History and Token Speed reports, Codex
 enrollment, layout undo and metric placement, account privacy controls, and the signed Windows
 updater. The [dashboard](../dashboard.md#windows), [settings](../settings.md#windows), and
 [CLI](../cli.md#custom-provider-usage) guides describe current usage sharing, tray snooze, pacing,
-saved spend, and timing receipts. Remaining differences include history scan scheduling and
-per-provider model rollups, provider and account sources, custom quota and card registration,
+saved spend, and timing receipts. Both desktops support Quick Actions, editable local model names,
+and filters by date, source, and recorded model. Remaining differences include history scan
+scheduling, which sources supply model details, custom quota and card registration,
 and platform integrations such as iCloud and the variable-width macOS menu bar.
 
 **Baseline:** [main at `9141aa3`](https://github.com/tverma101/QuotaBar/tree/9141aa3/windows), including the Windows app merged in PR #50. Comparison target: [macOS feature inventory](FEATURES.md) and [macOS provider inventory](PROVIDERS.md). Paths in the tables are relative to [`windows/`](../../windows). This is code inspection, not evidence of live provider, visual or end-to-end parity.

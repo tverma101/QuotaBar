@@ -5,6 +5,8 @@ const { invoke, saveView } = vi.hoisted(() => ({ invoke: vi.fn(), saveView: vi.f
 vi.mock("@tauri-apps/api/core", () => ({ invoke }))
 vi.mock("@/lib/settings", async (original) => ({
   ...(await original<typeof import("@/lib/settings")>()),
+  loadLocalModelNames: async () => [],
+  saveLocalModelNames: async (source: string, model: string, name: string | null) => name ? [{ source, model, name }] : [],
   loadTokenSpeedView: async () => ({ focus: "speed", period: "Today" }),
   saveTokenSpeedView: saveView,
 }))
@@ -133,7 +135,7 @@ it.each(["success", "failure"])("keeps a newly requested fresh source when an ob
   expect(screen.getByRole("region", { name: "Claude" })).toBeInTheDocument()
   expect(screen.getByRole("button", { name: "Refresh Token Speed" })).toBeEnabled()
   expect(screen.queryByRole("alert")).toBeNull()
-  expect(useGenerationSpeedStore.getState().scannedSources).toBe("claude")
+  expect(useGenerationSpeedStore.getState().scannedSources).toBe("claude,pi")
   expect(invoke).toHaveBeenCalledTimes(2)
 })
 
@@ -156,4 +158,26 @@ it("keeps a pending manual refresh for the same source when reopening", async ()
   expect(screen.getByText("No Timed Responses")).toBeInTheDocument()
   expect(screen.getByRole("button", { name: "Refresh Token Speed" })).toBeEnabled()
   expect(invoke).toHaveBeenCalledTimes(2)
+})
+
+it("lets a user inspect, change and restore a model name without rescanning or merging its readings", async () => {
+  invoke.mockImplementation(report)
+  render(<TokenSpeedView providers={providers} />)
+  const card = within(await screen.findByRole("region", { name: "Claude" }))
+  const rename = () => fireEvent.click(card.getByRole("button", { name: "Edit Model Name" }))
+  rename()
+  expect(card.getByText("Recorded Model ID")).toBeInTheDocument()
+  const input = card.getByRole("textbox", { name: "Display Name" })
+  expect(input).toHaveValue("opus")
+  fireEvent.change(input, { target: { value: "   " } })
+  expect(card.getByRole("button", { name: "Save" })).toBeDisabled()
+  fireEvent.change(input, { target: { value: "  My Fast Model  " } })
+  fireEvent.click(card.getByRole("button", { name: "Save" }))
+  await waitFor(() => expect(card.getAllByText("My Fast Model")).toHaveLength(2))
+  expect(figures()).toEqual(["200tok/s est.", "1.0savg response"])
+  expect(card.getByRole("button", { name: /haiku/ })).toBeInTheDocument()
+  rename()
+  fireEvent.click(card.getByRole("button", { name: "Use Default" }))
+  await waitFor(() => expect(card.getAllByText("opus")).toHaveLength(2))
+  expect(invoke).toHaveBeenCalledTimes(1)
 })

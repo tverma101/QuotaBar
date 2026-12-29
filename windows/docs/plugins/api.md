@@ -373,6 +373,22 @@ Any token refresh logic (e.g., OAuth refresh) must run inside `probe(ctx)` at th
 
 Helper functions for creating output lines. All builders use an options object pattern.
 
+### `ctx.line.usage(opts)`
+
+Build a text row for a measured period from the same daily entries sent to
+[`host.usageDaily.ingest`](#usagedaily-persist-daily-token-rows).
+
+```javascript
+ctx.line.usage({ label: "Today", daily: [today] })
+ctx.line.usage({ label: "Last 30 Days", daily, formatTokens: fmtTokens })
+```
+
+The returned row carries `usage.tokens`, `usage.costUsd`, and an optional
+`usage.costIncomplete` flag alongside its display value. Total Spend reads these quantities
+even when History is off. A partial model breakdown leaves the full count intact.
+The optional `tokensOnly` setting omits prices, including on a zero-token day.
+Use `modelTokenCount` to supply a per-model counter for older scanners.
+
 ### `ctx.line.text(opts)`
 
 Creates a text line (label/value pair).
@@ -553,16 +569,28 @@ ctx.line.progress({
 ```typescript
 host.usageDaily.ingest({
   displayName?: string,
-  source?: string, // default "ccusage"; Cursor uses "cursor_transcripts"
+  source?: string, // defaults to "local_logs"
   daily: DailyUsage[],
 })
 ```
 
-When **Settings → Usage history → Save usage snapshots** is enabled, plugins upsert daily token totals into local SQLite (`usage_daily` table, same DB as quota snapshots). Claude/Codex call this after a successful `host.ccusage.query`; Amp/Kimi/Copilot/OpenCode are filled automatically after probe via the same ccusage runner; Cursor uses `host.cursorLogs.queryDaily`. Settings shows these in **Daily tokens**. No-op when saving is disabled.
+When **Save History** is enabled, QuotaBar saves daily totals for the current provider instance
+in the local `usage_daily` table. Claude, Codex, Freebuff, and Grok pass their measured rows
+to this call. Other supported CLI sources have a native post-probe scan. Disabling history
+prevents writes. The retention period and Clear History apply to both totals and model details.
 
 Cursor's billing export replaces a saved transcript estimate for the same day. If a later export is unavailable, the stored billing row stays in place.
 
-Re-ingesting a day merges by completeness. A row that measures fewer fields than the stored row (for example a total-only estimate after a complete billed row) only fills missing values; it cannot shrink or erase measured values. An equally complete row replaces the stored values, so corrected totals and repriced costs can move down. Missing fields never erase stored values.
+An incoming row with fewer measured token fields or a smaller local token total only fills
+gaps in the saved day. A full rescan can update prices, and a corrected Cursor billing row
+can lower a total. A repeat scan with no changes leaves the timestamp and report cache intact.
+
+Daily rows may include `models`, keyed by recorded ID. Supply the measured `totalTokens`
+for each model and `costUsd` when known. Set `costIncomplete` for a partial price. Zero is
+a known price. Keep missing prices null. The host drops an inconsistent breakdown when
+the model counts exceed the day, preserving the daily total. Only identifiers, counts, costs,
+and price coverage are retained for models. The desktop History view reads these details.
+The local HTTP daily summary omits them.
 
 QuotaBar downloads ccusage on demand via `bunx` / `pnpm dlx` / `npm exec` / `npx` — users do **not** need a separate global `ccusage` install, but they do need one of those runners (Node/npm ecosystem) on the PATH.
 
@@ -631,6 +659,7 @@ Commonly observed fields include:
 | `totalTokens`        | `number`        | Present in current Claude/Codex outputs |
 | `totalCost`          | `number \| null`| Claude cost field |
 | `costUSD`            | `number`        | Codex cost field |
+| `models`             | `Record<string, {totalTokens: number, costUsd?: number \| null, costIncomplete?: boolean}>` | Optional daily model counts and costs |
 
 ### Example
 

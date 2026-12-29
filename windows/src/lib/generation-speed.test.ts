@@ -13,6 +13,26 @@ const reading = (points: Point[], pointModels: string[], extra: Partial<SpeedRea
   ({ issue: null, points, pointModels, ...extra })
 
 describe("analyzeSpeed", () => {
+  it("keeps distinct routes readable without changing identity or timing", () => {
+    const ids = ["a/flash", "b/flash", "vendor/slow"]
+    const source = reading(whole([[at(0), 1000, 80, 0], [at(0), 2000, 80, 1], [at(0), 4000, 80, 2]]), ids)
+    const models = analyzeSpeed(source, "Today", NOW).models
+    expect(models.map(model => [model.id, model.name, model.speed])).toEqual([
+      ["a/flash", "a/flash", 80], ["b/flash", "b/flash", 40], ["vendor/slow", "slow", 20],
+    ])
+  })
+
+  it("applies catalog display names without altering raw model IDs or timing", () => {
+    const legacy = "deepseek/deepseek-v4-flash"
+    const source = reading(whole([[at(0), 2000, 160, 0], [at(0), 1000, 50, 1]]), [legacy, ""], {
+      modelDisplayNames: { [legacy]: "DeepSeek V4.1 Flash" },
+    })
+    const models = analyzeSpeed(source, "Today", NOW).models
+    expect(models.map(model => [model.id, model.name, model.speed])).toEqual([
+      [legacy, "DeepSeek V4.1 Flash", 80], ["", "Unattributed", 50],
+    ])
+  })
+
   it("measures each model on its own, most used first with unnamed replies last", () => {
     const result = analyzeSpeed(reading(whole([
       [at(0), 1000, 100, 0], [at(0), 1000, 100, 0], [at(0), 1000, 100, 0], [at(0), 1000, 100, 0],

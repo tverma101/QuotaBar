@@ -10,6 +10,7 @@ vi.mock("@/hooks/app/use-daily-history", () => ({
 }))
 vi.mock("@/lib/settings", async (original) => ({
   ...(await original<typeof import("@/lib/settings")>()),
+  loadLocalModelNames: async () => [],
   saveHiddenHistorySources: vi.fn(async () => {}),
 }))
 
@@ -76,4 +77,78 @@ describe("UsageHistoryView accounts", () => {
     await user.click(screen.getByRole("button", { name: "Restore Saved Usage" }))
     expect(await screen.findByText("Codex Account 2", { selector: "span" })).toBeInTheDocument()
   })
+})
+
+it("keeps provider, account, model and source notes on the committed range, never the hovered day", async () => {
+  const user = userEvent.setup()
+  const detail = (dayKey: string, name: string, totalTokens: number, instanceId = "codex"): UsageDailyRow => ({
+    ...row("local_logs", 1), dayKey, totalTokens, instanceId, displayName: "Private Account",
+    models: [{ name, totalTokens, costUsd: 1 }],
+  })
+  retainedRows.splice(0, retainedRows.length,
+    detail("2026-12-11", "route-a/fast", 400),
+    detail("2026-12-11", "route-a/fast", 200, "codex:work"),
+    detail("2026-12-10", "route-b/fast", 300),
+    { ...detail("2026-10-20", "legacy", 800), source: "cursor_billing" },
+  )
+  const { container } = render(<UsageHistoryView nowMs={nowMs} onOpenSettings={() => {}} />)
+  expect(screen.getByText("legacy")).toBeInTheDocument()
+  await user.click(screen.getByRole("button", { name: "30 Days" }))
+  const breakdown = () => within(screen.getByRole("region", { name: /Breakdown for/ }))
+  expect(screen.queryByText("legacy")).toBeNull()
+  expect(screen.queryByText(/Includes recorded provider billing/)).toBeNull()
+  expect(breakdown().getByRole("button", { name: /900 tokens/ })).toBeInTheDocument()
+  expect(breakdown().getByText("route-a/fast")).toBeInTheDocument()
+  expect(breakdown().getByText("route-b/fast")).toBeInTheDocument()
+  const first = container.querySelector<HTMLButtonElement>('[data-bucket-key="2026-12-10"]')!
+  await user.hover(first)
+  expect(breakdown().getByRole("button", { name: /900 tokens/ })).toBeInTheDocument()
+  await user.click(first)
+  expect(screen.queryByRole("button", { name: /2 accounts/ })).toBeNull()
+  expect(breakdown().getByText("fast")).toBeInTheDocument()
+  expect(breakdown().getByRole("button", { name: /Filter by route-b\/fast/ })).toHaveTextContent("300 tokens")
+  expect(screen.queryByText("Private Account")).toBeNull()
+  await user.click(screen.getByRole("button", { name: "Back to 30 Days" }))
+  await user.click(breakdown().getByRole("button", { name: /Filter by route-a\/fast/ }))
+  const clear = screen.getByRole("button", { name: /Clear Model Filter: route-a\/fast/ })
+  expect(clear).toHaveFocus()
+  expect(breakdown().getByRole("button", { name: /600 tokens/ })).toBeInTheDocument()
+  expect(breakdown().getByRole("button", { name: /2 accounts/ })).toHaveTextContent("$2.00")
+  await user.click(clear)
+  expect(breakdown().getByRole("button", { name: /900 tokens/ })).toBeInTheDocument()
+})
+
+it("keeps unknown costs, hides no measured tokens, and expands long model lists with the keyboard", async () => {
+  const user = userEvent.setup()
+  retainedRows.splice(0, retainedRows.length, {
+    ...row("local_logs", 2), costIncomplete: true, totalTokens: 550,
+    models: Array.from({ length: 5 }, (_, i) => ({ name: `model-${i}`, totalTokens: 100, costUsd: i === 4 ? null : 0.5 })),
+  })
+  render(<UsageHistoryView nowMs={nowMs} onOpenSettings={() => {}} />)
+  const section = within(screen.getByRole("region", { name: /Breakdown for/ }))
+  expect(section.getByText("≥$2.00")).toBeInTheDocument()
+  expect(section.getByText("50 tokens without model detail")).toBeInTheDocument()
+  expect(section.queryByText("model-4")).toBeNull()
+  section.getByRole("button", { name: "Show All 5 Models" }).focus()
+  await user.keyboard("{Enter}")
+  expect(section.getByRole("button", { name: /Filter by model-4/ })).toHaveTextContent("No cost data")
+})
+
+it("shows resolved Freebuff catalog names in Usage History while keeping the recorded model ID", async () => {
+  const user = userEvent.setup()
+  const legacy = "deepseek/deepseek-v4-flash"
+  retainedRows.splice(0, retainedRows.length, {
+    ...row("local_logs", null),
+    instanceId: "freebuff",
+    displayName: "Freebuff",
+    totalTokens: 500,
+    models: [{ name: legacy, displayName: "DeepSeek V4.1 Flash", totalTokens: 500, costUsd: null, costIncomplete: true }],
+  })
+  render(<UsageHistoryView nowMs={nowMs} onOpenSettings={() => {}} />)
+  const section = within(screen.getByRole("region", { name: /Breakdown for/ }))
+  expect(section.getByText("DeepSeek V4.1 Flash")).toBeInTheDocument()
+  await user.click(section.getByRole("button", { name: /Filter by deepseek\/deepseek-v4-flash/ }))
+  expect(screen.getByRole("button", { name: /Clear Model Filter: DeepSeek V4\.1 Flash/ })).toBeInTheDocument()
+  await user.click(screen.getByRole("button", { name: "Edit Model Name" }))
+  expect(screen.getByText(legacy)).toBeInTheDocument()
 })

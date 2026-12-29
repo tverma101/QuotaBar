@@ -65,6 +65,8 @@ struct DashboardView: View {
 
     var body: some View {
         modeBody
+            .disabled(layout.showsQuickActions)
+            .accessibilityHidden(layout.showsQuickActions)
             .frame(width: Self.popoverWidth)
             // Fill the panel. The panel auto-fits its content (the window height is driven to each
             // screen's measured ideal via `drivesPanelHeight`), so at rest the window is exactly the
@@ -80,7 +82,10 @@ struct DashboardView: View {
             // Drive the host panel's height on SwiftUI's clock. At the body root, OUTSIDE `modeBody`'s
             // `.animation(nil, value: layout.screenSlideID)`, so the height rides the active spring (the
             // slide's, during a switch) instead of being snapped.
-            .drivesPanelHeight(animatedHeight)
+            .drivesPanelHeight(layout.showsQuickActions ? max(animatedHeight, 386) : animatedHeight)
+            .overlay {
+                if layout.showsQuickActions { QuickActionsView() }
+            }
             .overlay(alignment: .topLeading) {
                 if let reorderLift {
                     ReorderLiftPreview(lift: reorderLift)
@@ -90,7 +95,11 @@ struct DashboardView: View {
             .background(
                 PopoverKeyReader(
                     onEscape: {
-                        withAnimation(Motion.modeSwitch) { layout.navigateBack() }
+                        if layout.showsQuickActions {
+                            layout.showsQuickActions = false
+                            return true
+                        }
+                        return withAnimation(Motion.modeSwitch) { layout.navigateBack() }
                     },
                     onReturn: {
                         guard layout.screen == .dashboard else { return false }
@@ -101,6 +110,12 @@ struct DashboardView: View {
                         withAnimation(Motion.modeSwitch) { layout.toggleSettings() }
                         return true
                     },
+                    onQuickActions: {
+                        guard !isPresentingResetAllConfirm, reorderLift == nil else { return false }
+                        layout.showsQuickActions.toggle()
+                        return true
+                    },
+                    quickActionsPresented: layout.showsQuickActions,
                     // ⌘Z walks back the last customization step (remove/add, reorder, pin/unpin, caret
                     // move) — app-wide, since Hide and Pin happen via the dashboard's context menus too,
                     // not only in Customize. Always consumed here: by the time the monitor calls this it

@@ -17,7 +17,9 @@ const MAX_ROWS: i64 = 12_000;
 static DEBOUNCE_LAST: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
 
 fn debounce_map() -> std::sync::MutexGuard<'static, Option<HashMap<String, Instant>>> {
-    DEBOUNCE_LAST.lock().expect("usage history debounce mutex poisoned")
+    DEBOUNCE_LAST
+        .lock()
+        .expect("usage history debounce mutex poisoned")
 }
 
 /// Returns `true` if we should record (debounce window elapsed for this instance).
@@ -75,16 +77,18 @@ pub fn prune_by_retention(app_data_dir: &Path) -> rusqlite::Result<()> {
         "DELETE FROM usage_history WHERE captured_at_ms < ?1",
         [cutoff_ms],
     )?;
-    let cutoff_day = chrono::DateTime::from_timestamp_millis(cutoff_ms)
-        .map(|dt| dt.format("%Y-%m-%d").to_string())
-        .unwrap_or_default();
-    if !cutoff_day.is_empty() {
-        let _ = conn.execute(
-            "DELETE FROM usage_daily WHERE day_key < ?1",
-            [cutoff_day.as_str()],
-        );
+    if let Some(cutoff) = daily_cutoff(days) {
+        conn.execute("DELETE FROM usage_daily WHERE day_key < ?1", [cutoff])?;
     }
     Ok(())
+}
+
+/// Scanners store local calendar days, including over daylight saving transitions.
+pub(crate) fn daily_cutoff(days: u32) -> Option<String> {
+    (days > 0).then(|| {
+        let day = chrono::Local::now().date_naive() - chrono::Duration::days(i64::from(days));
+        day.format("%Y-%m-%d").to_string()
+    })
 }
 
 pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
@@ -114,6 +118,8 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             output_tokens INTEGER,
             cost_usd REAL,
             source TEXT NOT NULL DEFAULT 'ccusage',
+            models_json TEXT,
+            cost_incomplete INTEGER NOT NULL DEFAULT 0,
             ingested_at_ms INTEGER NOT NULL,
             PRIMARY KEY (instance_id, day_key)
         );
@@ -123,16 +129,55 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             ON usage_daily(day_key DESC, instance_id);
         ",
     )?;
-    let _ = conn.execute(
-        "ALTER TABLE usage_daily ADD COLUMN source TEXT NOT NULL DEFAULT 'ccusage'",
-        [],
-    );
+    // Old installations keep their daily totals. Only take a write lock for
+    // migration, then recheck in case a concurrent reader migrated first.
+    let columns = || -> rusqlite::Result<Vec<String>> {
+        let mut stmt = conn.prepare("PRAGMA table_info(usage_daily)")?;
+        stmt.query_map([], |row| row.get(1))?.collect()
+    };
+    let additions = [
+        ("source", "TEXT NOT NULL DEFAULT 'ccusage'"),
+        ("models_json", "TEXT"),
+        ("cost_incomplete", "INTEGER NOT NULL DEFAULT 0"),
+    ];
+    let existing = columns()?;
+    if additions
+        .iter()
+        .any(|(name, _)| !existing.iter().any(|col| col == name))
+    {
+        let tx =
+            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+        let existing = columns()?;
+        for (name, kind) in additions {
+            if !existing.iter().any(|col| col == name) {
+                tx.execute(
+                    &format!("ALTER TABLE usage_daily ADD COLUMN {name} {kind}"),
+                    [],
+                )?;
+            }
+        }
+        tx.commit()?;
+    }
     Ok(())
 }
 
 /// Append one normalized row after a successful probe. Skips if debounce window not elapsed.
 pub fn append_probe_snapshot(app_data_dir: &Path, output: &PluginOutput) -> rusqlite::Result<()> {
     if !persist_usage_history_enabled(app_data_dir) {
+        return Ok(());
+    }
+    // A registered Codex home can still supply measured tokens after sign-in
+    // expires. It has no live limit. Recording zero here would invent 100%
+    // remaining quota and debounce the first successful sign-in.
+    if output.provider_id.split(':').next() == Some("codex")
+        && output.warning.is_some()
+        && !output.lines.iter().any(|line| {
+            matches!(
+                line,
+                crate::plugin_engine::runtime::MetricLine::Progress { .. }
+            )
+        })
+    {
         return Ok(());
     }
     if !debounce_allow(output.provider_id.as_str()) {
@@ -152,8 +197,7 @@ pub fn append_probe_snapshot(app_data_dir: &Path, output: &PluginOutput) -> rusq
     insert_row(&conn, output, &m, now_ms)?;
     trim_old_rows(&conn)?;
     drop(conn);
-    let _ = prune_by_retention(app_data_dir);
-    Ok(())
+    prune_by_retention(app_data_dir)
 }
 
 fn insert_row(
@@ -277,7 +321,10 @@ pub struct HistoryInsightsSummary {
     pub tightest: Vec<HistoryInsightTightest>,
 }
 
-pub fn insights_summary(app_data_dir: &Path, limit: u32) -> rusqlite::Result<HistoryInsightsSummary> {
+pub fn insights_summary(
+    app_data_dir: &Path,
+    limit: u32,
+) -> rusqlite::Result<HistoryInsightsSummary> {
     let generated_at_ms = chrono::Utc::now().timestamp_millis();
     let retention_days = usage_history_retention_days(app_data_dir);
     if !persist_usage_history_enabled(app_data_dir) {
@@ -363,8 +410,25 @@ mod tests {
                 resets_at: None,
                 period_duration_ms: None,
                 color: None,
-                session_start_signal: None,            }],
+                session_start_signal: None,
+            }],
         }
+    }
+
+    #[test]
+    fn expired_codex_home_does_not_record_fake_limits_or_debounce_sign_in() {
+        let dir = tempfile::tempdir().unwrap();
+        write_settings(dir.path(), true);
+        let online = sample_output("codex:signin-test");
+        let mut local = online.clone();
+        local.lines.clear();
+        local.warning = Some("Local history only".into());
+        append_probe_snapshot(dir.path(), &local).unwrap();
+        assert!(list_recent(dir.path(), 10).unwrap().is_empty());
+        append_probe_snapshot(dir.path(), &online).unwrap();
+        let rows = list_recent(dir.path(), 10).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].primary_percent, 40.0);
     }
 
     #[test]
@@ -392,7 +456,8 @@ mod tests {
              INSERT INTO usage_history (instance_id, captured_at_ms, display_name, primary_percent)
              SELECT 'test', x, 'Test', 50 FROM seq",
             [],
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(list_recent(dir.path(), 500).unwrap().len(), 500);
         let retained = list_all(dir.path()).unwrap();
         assert_eq!(retained.len(), 501);
@@ -406,12 +471,16 @@ mod tests {
         init_schema(&conn).unwrap();
         conn.execute(
             "INSERT INTO usage_history (instance_id, captured_at_ms, display_name, primary_percent)
-             VALUES ('test', 1, 'Test', 50)", [],
-        ).unwrap();
+             VALUES ('test', 1, 'Test', 50)",
+            [],
+        )
+        .unwrap();
         conn.execute(
             "INSERT INTO usage_daily (instance_id, day_key, display_name, ingested_at_ms)
-             VALUES ('test', '2026-01-01', 'Test', 1)", [],
-        ).unwrap();
+             VALUES ('test', '2026-01-01', 'Test', 1)",
+            [],
+        )
+        .unwrap();
         clear_all(dir.path()).unwrap();
         assert!(list_all(dir.path()).unwrap().is_empty());
         assert!(crate::usage_daily::list_all(dir.path()).unwrap().is_empty());
@@ -425,7 +494,11 @@ mod tests {
         append_probe_snapshot(dir.path(), &out).unwrap();
         append_probe_snapshot(dir.path(), &out).unwrap();
         let rows = list_recent(dir.path(), 10).unwrap();
-        assert_eq!(rows.len(), 1, "second append within debounce window should skip");
+        assert_eq!(
+            rows.len(),
+            1,
+            "second append within debounce window should skip"
+        );
     }
 
     fn write_settings_with_retention(dir: &Path, persist: bool, retention_days: u32) {

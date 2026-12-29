@@ -9,6 +9,12 @@ QuotaBar uses the existing Freebuff sign-in. Hosted history also needs the exist
 
 ## Saved History
 
+Token Speed on macOS and Windows uses the saved Freebuff catalog (`freebuff-model-identities.json`)
+to look up older model IDs for Freebuff and custom bundles registered as `freebuff`, `freebuff-…`,
+or `freebuff_…`. Windows Usage History uses the same saved catalog for Freebuff model names while
+preserving recorded model IDs. An ambiguous match leaves the recorded ID intact. On either desktop,
+you can [inspect and name a model](../dashboard.md#model-names) even when no catalog entry is available.
+
 Desktop token counts come from local assistant-message metrics and separate mission-manager
 receipts. QuotaBar reads only the usage fields. It opens the project databases read-only using
 the in-process Rust SQLite reader. After a database write, a small fingerprint computed inside

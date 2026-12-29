@@ -45,6 +45,6 @@ export function CustomSpeedSection({ bundle, combined, period, scannedAt, focus,
       </section>
     </GroupCard>
   }
-  return <SpeedCard customTitle={provider.name} issue={(selectedReading ?? reading).issue} analytics={data}
+  return <SpeedCard customTitle={provider.name} customId={provider.id} issue={(selectedReading ?? reading).issue} analytics={data}
     controls={controls} focus={focus} compact={compact} onSwap={() => onFocus(otherFocus(focus))} />
 }

@@ -84,7 +84,7 @@ function TextValue({ data, compact, onRefreshPlugin }: WidgetRowProps) {
     )
   } else if (showBreakdown && data.modelBreakdown) {
     const breakdown = data.modelBreakdown
-    const priced = breakdown.filter((row) => row.costUsd != null && row.costUsd > 0)
+    const incomplete = breakdown.some((row) => row.costUsd == null || row.costIncomplete)
     valueNode = (
       <Tooltip>
         <TooltipTrigger
@@ -110,16 +110,16 @@ function TextValue({ data, compact, onRefreshPlugin }: WidgetRowProps) {
                 </span>
                 <span className="shrink-0 tabular-nums">
                   {row.percent}%
-                  {row.costUsd != null && row.costUsd > 0
-                    ? ` · ${formatMoney(row.costUsd, { sourceCurrency: "USD" })}`
+                  {row.costUsd != null
+                    ? ` · ${row.costIncomplete ? "≥" : ""}${formatMoney(row.costUsd, { sourceCurrency: "USD" })}`
                     : ""}
                 </span>
               </li>
             ))}
           </ul>
-          {priced.length < breakdown.length ? (
+          {incomplete ? (
             <p className="text-[10px] text-muted-foreground mt-1.5">
-              Totals exclude unpriced models.
+              Cost excludes unpriced usage.
             </p>
           ) : null}
         </TooltipContent>

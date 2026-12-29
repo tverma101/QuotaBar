@@ -81,6 +81,14 @@
     return total
   }
 
+  // Only use the model that a receipt records. The thread's currently selected
+  // model can be different by the time an old message is read.
+  function modelID(value) {
+    if (typeof value !== "string") return null
+    var name = value.trim()
+    return name.length > 0 && name.length <= 256 && !/[\x00-\x1f\x7f]/.test(name) ? name : null
+  }
+
   function refreshHostedHistory(ctx, token, state, cutoff) {
     var budget = 20
     function pages(path, cursor, visit) {
@@ -117,11 +125,12 @@
       if (!Number.isFinite(stamp)) throw ERR_INVALID_RESPONSE
       if (!active(run) && stamp < cutoff) return
       var receipt = state.runs[id]
+      if (receipt && !receipt.model) receipt.model = modelID(run.model)
       if (receipt && receipt.stamp === stamp && receipt.status === run.status && !active(run) &&
           !receipt.partial && !receipt.pending && receipt.tokens !== null) return
       if (!receipt) {
         if (Object.keys(state.runs).length >= MAX_HISTORY_RECEIPTS) throw ERR_INVALID_RESPONSE
-        receipt = state.runs[id] = { chatId: chatId, tokens: null, partial: true, cursor: null }
+        receipt = state.runs[id] = { chatId: chatId, model: modelID(run.model), tokens: null, partial: true, cursor: null }
       }
       receipt.stamp = stamp
       receipt.status = run.status
@@ -135,6 +144,7 @@
           if (!event.payload || typeof event.payload !== "object") throw ERR_INVALID_RESPONSE
           if (event.payload.usage != null) {
             tokens = historyTokenCount(event.payload.usage)
+            receipt.model = modelID(event.payload.usage.model) || modelID(run.model)
             if (tokens === null) throw ERR_INVALID_RESPONSE
           }
           if (typeof event.payload.usageIncomplete === "boolean") partial = event.payload.usageIncomplete
@@ -192,20 +202,24 @@
           "m.ts AS stamp, m.metrics_json AS metrics FROM messages m JOIN threads t ON t.id = m.thread_id" +
           " WHERE t.harness_id = 'codebuff' AND m.role = 'assistant'"
         if (managers.length) {
+          // CASE keeps malformed manager JSON from aborting the whole query.
+          var manager = "CASE WHEN json_valid(r.manager_json) THEN r.manager_json END"
           sql += " UNION ALL SELECT 'mission-manager:' || r.thread_id || ':' || r.id," +
-            "COALESCE(json_extract(r.manager_json, '$.startedAt'), r.created_at)," +
-            "json_object('usage', json_extract(r.manager_json, '$.usage')," +
-            "'usageIncomplete', json_extract(r.manager_json, '$.usageIncomplete'))" +
+            "COALESCE(json_extract(" + manager + ", '$.startedAt'), r.created_at)," +
+            "json_object('usage', json_extract(" + manager + ", '$.usage')," +
+            "'model', json_extract(" + manager + ", '$.model')," +
+            "'usageIncomplete', json_extract(" + manager + ", '$.usageIncomplete'))" +
             " FROM auto_run_decision_receipts r JOIN threads t ON t.id = r.thread_id" +
             " WHERE t.harness_id = 'codebuff'" +
-            " AND json_extract(r.manager_json, '$.harnessId') = 'codebuff'" +
-            " AND json_type(r.manager_json, '$.usage') = 'object'"
+            " AND json_extract(" + manager + ", '$.harnessId') = 'codebuff'" +
+            " AND json_type(" + manager + ", '$.usage') = 'object'"
         }
         var rows = query(db, sql + "), bounded AS (" +
           "SELECT id, stamp, CASE WHEN length(metrics) <= 65536 AND json_valid(metrics) THEN metrics END AS usage" +
           " FROM receipts WHERE length(id) BETWEEN 1 AND 256 AND CAST(stamp AS REAL) >= " + cutoff +
           " ORDER BY CAST(stamp AS REAL) DESC LIMIT " + (MAX_HISTORY_RECEIPTS + 1) + ")" +
           " SELECT id, stamp, json_extract(usage, '$.usage.inputTokens') AS inputTokens," +
+          " COALESCE(json_extract(usage, '$.usage.model'), json_extract(usage, '$.model')) AS model," +
           " json_extract(usage, '$.usage.outputTokens') AS outputTokens," +
           " json_extract(usage, '$.usage.totalTokens') AS totalTokens," +
           " json_extract(usage, '$.usage.cachedInputTokens') AS cachedInputTokens," +
@@ -216,7 +230,7 @@
           var stamp = Number(row.stamp)
           if (!nonempty(row.id) || !Number.isFinite(stamp)) continue
           var tokens = historyTokenCount(row)
-          receipts.push({ id: row.id, stamp: stamp, tokens: tokens, partial: tokens === null || row.usageIncomplete === 1 })
+          receipts.push({ id: row.id, stamp: stamp, tokens: tokens, model: modelID(row.model), partial: tokens === null || row.usageIncomplete === 1 })
         }
       }
     }
@@ -286,7 +300,11 @@
         fs.writeText(path, encoded)
       } catch (e) { ctx.host.log.warn("Freebuff history cache could not be saved.") }
     }
-    var totals = [null, null, null]
+    function localDateKey(date) {
+      return [date.getFullYear(), date.getMonth() + 1, date.getDate()]
+        .map(part => String(part).padStart(2, "0")).join("-")
+    }
+    var daily = new Map()
     var incomplete = !!((token && state.hostedError) || state.desktopError)
     var seen = new Set()
     function count(id, receipt) {
@@ -294,24 +312,37 @@
       if (receipt.partial || receipt.pending) incomplete = true
       if (!Number.isSafeInteger(receipt.tokens) || receipt.tokens < 0) return
       seen.add(id)
-      totals[2] = (totals[2] || 0) + receipt.tokens
-      if (receipt.stamp >= Number(today)) totals[0] = (totals[0] || 0) + receipt.tokens
-      else if (receipt.stamp >= Number(yesterday)) totals[1] = (totals[1] || 0) + receipt.tokens
+      var key = localDateKey(new Date(receipt.stamp))
+      var day = daily.get(key) || { date: key, totalTokens: 0 }
+      day.totalTokens += receipt.tokens
+      var model = modelID(receipt.model)
+      if (model) {
+        if (!day.models) day.models = Object.create(null)
+        if (!day.models[model]) day.models[model] = { totalTokens: 0 }
+        day.models[model].totalTokens += receipt.tokens
+      }
+      daily.set(key, day)
     }
     for (var id of Object.keys(state.runs)) count(id, state.runs[id])
     for (var row of state.desktop) count(row.id, row)
-    var labels = ["Today", "Yesterday", "Last 30 Days"]
-    for (var i = 0; i < labels.length; i++) {
-      if (totals[i] !== null) result.lines.push(ctx.line.text({ label: labels[i], value: totals[i] + " tokens" }))
+    var days = Array.from(daily.values())
+    if (days.length && (!ctx.account?.instanceId || ctx.account.instanceId === "freebuff")) {
+      ctx.host.usageDaily?.ingest({ displayName: "Freebuff", daily: days })
     }
-    if (totals[2] === null) {
+    function addDay(label, date) {
+      var entry = daily.get(localDateKey(date))
+      if (entry) result.lines.push(ctx.line.usage({ label, daily: [entry], tokensOnly: true }))
+    }
+    addDay("Today", today)
+    addDay("Yesterday", yesterday)
+    if (!days.length) {
       if (state.desktopError) throw "Freebuff's history on this PC could not be read. Refresh to try again."
       if (!state.desktopFound && !Object.keys(state.runs).length) {
         if (token && state.hostedError) throw "Freebuff's cloud history could not be loaded. Refresh to try again."
         throw ERR_NO_HISTORY
       }
-      result.lines.push(ctx.line.text({ label: "Last 30 Days", value: "0 tokens" }))
     }
+    result.lines.push(ctx.line.usage({ label: "Last 30 Days", daily: days, tokensOnly: true }))
     if (incomplete) {
       result.warning = "Freebuff usage history is incomplete; measured totals may be lower than actual usage."
     }

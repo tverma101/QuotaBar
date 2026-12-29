@@ -1,7 +1,8 @@
 // Run from windows/ with bun scripts/benchmark-reports.ts. Synthetic local data only.
 import { deepStrictEqual } from "node:assert"
 import { analyzeSpeed, type SpeedReading } from "../src/lib/generation-speed"
-import { buildTokenTimeline, indexTokenTimeline, timelineDayKey, tokenTimelineFromIndex, type TokenTimelineRange } from "../src/lib/history-token-timeline"
+import { buildTokenTimeline, indexTokenTimeline, selectedUsageRows, timelineDayKey, tokenTimelineFromIndex, type TokenTimelineRange } from "../src/lib/history-token-timeline"
+import { summarizeUsageHistory } from "../src/lib/usage-history-summary"
 import type { UsageDailyRow } from "../src/lib/usage-daily"
 
 const now = new Date(2026, 11, 28, 20)
@@ -15,6 +16,8 @@ for (let day = 0; day < 1800; day++) {
       instanceId: `${family}:fixture-${source}`, dayKey, displayName: family,
       totalTokens: 10_000 + day * source, costUsd: (day + source) % 7 ? (source + 1) / 4 : null,
       inputTokens: null, outputTokens: null, source: "local_logs", ingestedAtMs: day,
+      models: [{name: `route/model-${source % 6}`, totalTokens: 10_000 + day * source,
+                costUsd: (day + source) % 7 ? (source + 1) / 4 : null }],
     })
   }
 }
@@ -28,6 +31,19 @@ for (let i = 0; i < 96_000; i++) {
 function historyWork(reuseIndex: boolean) {
   const index = reuseIndex ? indexTokenTimeline(rows, now) : null
   return ranges.map(range => index ? tokenTimelineFromIndex(index, range) : buildTokenTimeline(rows, now, range))
+}
+
+// Both paths include one chart index and the identical model/account fold. Only
+// the retrieval of rows for each selected day differs.
+function detailWork(indexed: boolean) {
+  const index = indexTokenTimeline(rows, now)
+  const timeline = tokenTimelineFromIndex(index, "30 Days")
+  return timeline.buckets.map(bucket => {
+    const day = timelineDayKey(bucket.date)
+    const selected = indexed ? selectedUsageRows(index, "30 Days", bucket)
+      : rows.filter(row => row.dayKey === day)
+    return summarizeUsageHistory(selected, now).providers
+  })
 }
 
 function speedWork(eager: boolean) {
@@ -49,8 +65,10 @@ function median(operation: () => unknown) {
 
 deepStrictEqual(historyWork(false), historyWork(true))
 deepStrictEqual(speedWork(true), speedWork(false))
+deepStrictEqual(detailWork(false), detailWork(true))
 const cases = [
   { workflow: "History, 6 range selections", inputs: rows.length, before: median(() => historyWork(false)), after: median(() => historyWork(true)) },
+  { workflow: "History, 30 day-by-model selections", inputs: rows.length, before: median(() => detailWork(false)), after: median(() => detailWork(true)) },
   { workflow: "Token Speed, first selected model", inputs: reading.points.length, before: median(() => speedWork(true)), after: median(() => speedWork(false)) },
 ]
 console.table(cases.map(({ workflow, inputs, before, after }) => ({

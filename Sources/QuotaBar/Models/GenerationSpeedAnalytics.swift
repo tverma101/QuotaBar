@@ -161,7 +161,8 @@ struct GenerationSpeedAnalytics: Sendable {
         } else {
             // A range with no matching bucket is folded from its own timed responses.
             totals = pointTotals.values.reduce(into: GenerationSpeedTotals()) { $0.add($1) }
-            models = pointTotals.map { model($0.key, totals: $0.value, displayName: reading.modelDisplayNames?[$0.key]) }
+            let names = UsageModelLabel.labels(for: pointTotals.keys, preferred: reading.modelDisplayNames)
+            models = pointTotals.map { model($0.key, totals: $0.value, displayName: names[$0.key]) }
                 .sorted { left, right in
                     if left.id.isEmpty != right.id.isEmpty { return right.id.isEmpty }
                     if left.totals.samples != right.totals.samples { return left.totals.samples > right.totals.samples }

@@ -31,19 +31,12 @@ import { providerFamily } from "@/lib/provider-family"
 import { isBoundedManifestLine } from "@/lib/metric-registry"
 import { getProviderInstanceMeta, type UILayout } from "@/lib/settings"
 import { customizeFamily, groupCustomizeProviders } from "@/lib/customization"
-import type { SettingsPageId } from "@/lib/settings-pages"
+import { QuickActions } from "@/components/modern/quick-actions"
+import type { QuickTarget as ModernScreen } from "@/lib/quick-actions"
 import { cn } from "@/lib/utils"
 import { useAppPreferencesStore } from "@/stores/app-preferences-store"
 import { useAppUiStore } from "@/stores/app-ui-store"
 import { useModernLayoutStore } from "@/stores/modern-layout-store"
-
-type ModernScreen =
-  | { id: "dashboard" }
-  | { id: "customize" }
-  | { id: "provider"; pluginId: string }
-  | { id: "settings"; page?: SettingsPageId }
-  | { id: "history" }
-  | { id: "speed" }
 
 const DASHBOARD: ModernScreen = { id: "dashboard" }
 
@@ -83,6 +76,7 @@ export function ModernShell({
   const [stack, setStack] = useState<ModernScreen[]>(() =>
     useAppUiStore.getState().activeView === "settings" ? [{ id: "settings" }] : [],
   )
+  const [quickOpen, setQuickOpen] = useState(false)
   const screen = stack[stack.length - 1] ?? DASHBOARD
   const { t } = useTranslation()
   const appVersion = useAppVersion()
@@ -151,13 +145,22 @@ export function ModernShell({
     setStack(next)
   }, [stack, setActiveView])
   const home = useCallback(() => {
+    setQuickOpen(false)
     setActiveView("home")
     setStack([])
   }, [setActiveView])
   const openSettings = useCallback(() => {
+    setQuickOpen(false)
     setActiveView("settings")
     setStack((s) => (s[s.length - 1]?.id === "settings" ? s : [...s, { id: "settings" }]))
   }, [setActiveView])
+
+  const selectAction = (target: ModernScreen) => {
+    setQuickOpen(false)
+    if (target.id === "dashboard") return home()
+    if (target.id === "settings") setActiveView("settings")
+    push(target)
+  }
 
   useModernPanel({
     panelRef,
@@ -167,12 +170,14 @@ export function ModernShell({
     navigationDepth: stack.length,
     showAbout,
     onBack: back,
+    onQuickActions: () => { if (!showOnboardingWizard) setQuickOpen(true) },
+    quickActionsOpen: quickOpen,
     onHome: home,
     onOpenHistory: () => push({ id: "history" }),
     onOpenSpeed: () => push({ id: "speed" }),
     onRefresh: onRefreshAll,
     onOpenSettings: openSettings,
-    onShowAbout: setShowAbout,
+    onShowAbout: show => { if (show) setQuickOpen(false); setShowAbout(show) },
     onUndo: customize.undo,
     onCustomizeShortcut: () => {
       if (screen.id === "dashboard") push({ id: "customize" })
@@ -377,40 +382,46 @@ export function ModernShell({
         data-panel-style={themeMode === "glass" ? undefined : modernAppearance.panelStyle}
         data-shadow-color={modernAppearance.shadowColor}
       >
-        {screen.id !== "dashboard" ? (
-          <NavBar title={title} onBack={back}
-            resetControl={screen.id === "customize" ? <ResetCustomizationButton onReset={customize.resetAll} /> : resetControl} />
-        ) : null}
-        <div data-panel-scroll className="min-h-0 flex-1 overflow-y-auto scrollbar-none">
-          <div
-            ref={contentRef}
-            key={screenKeyOf(screen)}
-            tabIndex={-1}
-            className={cn("motion-view px-[14px] pb-[14px]", compact ? "pt-[10px]" : "pt-[14px]")}
-          >
-            {content}
+        <div className="flex min-h-0 flex-1 flex-col" inert={quickOpen}>
+          {screen.id !== "dashboard" ? (
+            <NavBar title={title} onBack={back}
+              resetControl={screen.id === "customize" ? <ResetCustomizationButton onReset={customize.resetAll} /> : resetControl} />
+          ) : null}
+          <div data-panel-scroll className="min-h-0 flex-1 overflow-y-auto scrollbar-none">
+            <div
+              ref={contentRef}
+              key={screenKeyOf(screen)}
+              tabIndex={-1}
+              className={cn("motion-view px-[14px] pb-[14px]", compact ? "pt-[10px]" : "pt-[14px]")}
+            >
+              {content}
+            </div>
           </div>
+          <ModernFooter
+            version={appVersion}
+            autoUpdateNextAt={autoUpdateNextAt}
+            updateStatus={updateStatus}
+            onUpdateInstall={onUpdateInstall}
+            onUpdateCheck={onUpdateCheck}
+            refreshing={refreshing}
+            onRefreshAll={onRefreshAll}
+            showAbout={showAbout}
+            onShowAbout={() => setShowAbout(true)}
+            onCloseAbout={() => setShowAbout(false)}
+            showOptions={screen.id === "dashboard"}
+            onQuickActions={() => setQuickOpen(true)}
+            onOpenCustomize={() => push({ id: "customize" })}
+            onOpenHistory={() => push({ id: "history" })}
+            onOpenSpeed={() => push({ id: "speed" })}
+            onOpenSettings={openSettings}
+            onQuit={() => {
+              if (isTauri()) invoke("quit_app").catch(console.error)
+            }}
+          />
         </div>
-        <ModernFooter
-          version={appVersion}
-          autoUpdateNextAt={autoUpdateNextAt}
-          updateStatus={updateStatus}
-          onUpdateInstall={onUpdateInstall}
-          onUpdateCheck={onUpdateCheck}
-          refreshing={refreshing}
-          onRefreshAll={onRefreshAll}
-          showAbout={showAbout}
-          onShowAbout={() => setShowAbout(true)}
-          onCloseAbout={() => setShowAbout(false)}
-          showOptions={screen.id === "dashboard"}
-          onOpenCustomize={() => push({ id: "customize" })}
-          onOpenHistory={() => push({ id: "history" })}
-          onOpenSpeed={() => push({ id: "speed" })}
-          onOpenSettings={openSettings}
-          onQuit={() => {
-            if (isTauri()) invoke("quit_app").catch(console.error)
-          }}
-        />
+        {quickOpen && (
+          <QuickActions providers={customizeProviders} onSelect={selectAction} onClose={() => setQuickOpen(false)} />
+        )}
       </div>
     </div>
   )

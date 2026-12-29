@@ -132,15 +132,7 @@ struct GenerationSpeedReading: Sendable {
             return displayName ?? Self.shortened(isRequested ? String(id.dropFirst()) : id)
         }
 
-        /// Drops routing/vendor prefixes before the model name (`openrouter/deepseek-v4-flash`,
-        /// `deepseek/deepseek-v4-flash`, `anthropic/opencode_go/deepseek-v4-flash` →
-        /// `deepseek-v4-flash`), since the card header already identifies the provider.
-        static func shortened(_ id: String) -> String {
-            guard let slash = id.lastIndex(of: "/"), slash > id.startIndex else { return id }
-            let model = id[id.index(after: slash)...]
-            guard !model.isEmpty else { return id }
-            return String(model)
-        }
+        static func shortened(_ id: String) -> String { UsageModelLabel.short(id) }
 
         var name: String { reportedName ?? "Unattributed" }
     }
@@ -290,7 +282,9 @@ struct GenerationSpeedReading: Sendable {
     }
 
     func models(for period: GenerationSpeedPeriod) -> [Model] {
-        modelTotals(for: period).map { Model(id: $0.key, totals: $0.value, displayName: modelDisplayNames?[$0.key]) }.sorted { left, right in
+        let values = modelTotals(for: period)
+        let names = UsageModelLabel.labels(for: values.keys, preferred: modelDisplayNames)
+        return values.map { Model(id: $0.key, totals: $0.value, displayName: names[$0.key]) }.sorted { left, right in
             if left.id.isEmpty != right.id.isEmpty { return right.id.isEmpty }
             if left.totals.samples != right.totals.samples { return left.totals.samples > right.totals.samples }
             return left.id < right.id

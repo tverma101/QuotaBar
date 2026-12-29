@@ -56,9 +56,40 @@ describe("freebuff plugin", () => {
     const result = (await loadPlugin()).probe(ctx)
     expect(value(result, "Today")).toBe("4 tokens")
     expect(value(result, "Last 30 Days")).toBe("14 tokens")
+    expect(ctx.host.usageDaily.ingest).toHaveBeenCalledExactlyOnceWith({
+      displayName: "Freebuff",
+      daily: expect.arrayContaining([
+        { date: "2026-02-02", totalTokens: 4 },
+        { date: "2026-01-20", totalTokens: 10 },
+      ]),
+    })
     expect(result.warning).toBeUndefined()
     expect(result.lines.map((line) => line.label)).toEqual(["Today", "Last 30 Days"])
     expect(ctx.host.http.request).not.toHaveBeenCalled()
+  })
+
+  it("groups only recorded model IDs and never assigns unnamed usage to the last model", async () => {
+    const ctx = makeCtx()
+    setEnv(ctx, { HOME: "/home/user" })
+    const now = new Date(2026, 1, 2, 12).toISOString()
+    ctx.nowIso = now
+    mockDesktop(ctx, [
+      { ...receipt("a", now, 3), model: "vendor/flash" },
+      { ...receipt("b", now, 5), model: "vendor/flash" },
+      { ...receipt("c", now, 1), model: "__proto__" },
+      receipt("d", now, 2),
+    ])
+    const result = (await loadPlugin()).probe(ctx)
+    expect(value(result, "Today")).toBe("15 tokens")
+    expect(result.lines[0].usage).toMatchObject({ tokens: 15, costUsd: null })
+    expect(result.lines[0].modelBreakdown.map(row => [row.model, row.tokens])).toEqual([
+      ["vendor/flash", 10], ["__proto__", 2],
+    ])
+    const day = ctx.host.usageDaily.ingest.mock.calls[0][0].daily[0]
+    expect(day.totalTokens).toBe(15)
+    expect(day.models["vendor/flash"].totalTokens).toBe(10)
+    expect(day.models["__proto__"].totalTokens).toBe(2)
+    expect(Object.keys(day.models)).toHaveLength(2)
   })
 
   it("explains what to do when this PC has no history", async () => {

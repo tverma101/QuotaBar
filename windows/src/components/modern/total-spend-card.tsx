@@ -77,8 +77,8 @@ export function TotalSpendCard({ providers, outputs, compact, className, provide
     cost: sumAmounts(rows.map((row) => row.cost)),
   }
   const exact = [
-    totals.cost ? formatMoney(totals.cost.value, { sourceCurrency: "USD" }) : null,
-    totals.tokens ? `${Math.round(totals.tokens.value).toLocaleString()} tokens` : null,
+    totals.cost ? `${totals.cost.lowerBound ? "≥" : ""}${formatMoney(totals.cost.value, { sourceCurrency: "USD" })}` : null,
+    totals.tokens ? `${totals.tokens.lowerBound ? "≥" : ""}${Math.round(totals.tokens.value).toLocaleString()} tokens` : null,
     total.slices.some((slice) => slice.estimated) ? "Estimated from local logs" : null,
   ].filter((part) => part != null).join(" · ")
 

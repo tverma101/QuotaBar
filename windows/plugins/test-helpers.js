@@ -1,5 +1,6 @@
 import crypto from "node:crypto"
 import { vi } from "vitest"
+import usageLine from "../crates/quotabar-core/src/plugin_engine/usage_line.cjs"
 
 export const makeCtx = () => {
   const files = new Map()
@@ -149,10 +150,12 @@ export const makeCtx = () => {
   }
 
   ctx.line = {
+    usage: usageLine,
     text: (opts) => {
       const line = { type: "text", label: opts.label, value: opts.value }
       if (opts.color) line.color = opts.color
       if (opts.subtitle) line.subtitle = opts.subtitle
+      if (opts.usage) line.usage = opts.usage
       if (opts.modelBreakdown) line.modelBreakdown = opts.modelBreakdown
       if (opts.statusDot) line.statusDot = opts.statusDot
       if (opts.expiryTooltip) line.expiryTooltip = opts.expiryTooltip

@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { Info } from "lucide-react"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { GroupCard } from "@/components/modern/mac-ui"
@@ -11,6 +11,7 @@ import { formatCompactTokens } from "@/lib/usage-history-summary"
 import {
   TOKEN_TIMELINE_RANGES,
   indexTokenTimeline,
+  selectedUsageRows,
   tokenTimelineFromIndex,
   isSaturatedTokenCount,
   timelineDayKey,
@@ -116,13 +117,18 @@ function parseDayKey(key: string): Date {
 }
 
 export function HistoryTokenTimeline({
-  rows, day, providerName,
-}: { rows: UsageDailyRow[]; day: number; providerName?: (id: string) => string }) {
+  rows, day, providerName, children,
+}: {
+  rows: UsageDailyRow[]
+  day: number
+  providerName?: (id: string) => string
+  children?: (rows: UsageDailyRow[], title: string, pinned: boolean) => ReactNode
+}) {
   const { focus: metric, swapFocus } = useSpendFocus()
   const [range, setRange] = useState<TokenTimelineRange>("All Time")
   // Selection is keyed by bucket start date so a data refresh cannot silently
   // retarget an index-based pin, hover, or focus to a different bucket.
-  const [pinnedKey, setPinnedKey] = useState<string | null>(null)
+  const [pin, setPin] = useState<{ key: string; end: number } | null>(null)
   const [hoverKey, setHoverKey] = useState<string | null>(null)
   const [focusKey, setFocusKey] = useState<string | null>(null)
   const columnRefs = useRef<(HTMLButtonElement | null)[]>([])
@@ -135,23 +141,23 @@ export function HistoryTokenTimeline({
   const geometryRef = useRef<ChartGeometry | null>(null)
 
   const clearSelection = () => {
-    setPinnedKey(null)
+    setPin(null)
     setHoverKey(null)
     setFocusKey(null)
   }
-
-  // A refresh (new rows or day) rebuilds every bucket; drop stale selection.
-  useEffect(() => {
-    clearSelection()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rows, day, range, metric])
 
   const index = useMemo(() => indexTokenTimeline(rows, new Date(day)), [rows, day])
   const timeline = useMemo(() => tokenTimelineFromIndex(index, range), [index, range])
   const last = Math.max(0, timeline.buckets.length - 1)
   const indices = useMemo(() => new Map(timeline.buckets.map((bucket, index) => [timelineDayKey(bucket.date), index])), [timeline])
   const indexForKey = (key: string | null): number | null => key === null ? null : indices.get(key) ?? null
-  const pinnedIndex = indexForKey(pinnedKey)
+  // A refreshed day keeps its pin. A daily/weekly regroup must not silently
+  // repurpose a pin for a different span with the same start date.
+  const candidate = indexForKey(pin?.key ?? null)
+  const pinnedIndex = candidate != null && timeline.buckets[candidate].end.getTime() === pin?.end ? candidate : null
+  useEffect(() => {
+    if (pin && pinnedIndex == null) setPin(null)
+  }, [pin, pinnedIndex])
   const hoverIndex = indexForKey(hoverKey)
   const focusIndex = indexForKey(focusKey)
   const orderedProviders = useMemo(() => {
@@ -183,6 +189,9 @@ export function HistoryTokenTimeline({
     ? tokenTimelineSpan(timeline, hoverIndex, metric)
     : null
   const activeBucket = active == null ? null : timeline.buckets[active]
+  const showDetails = Boolean(children)
+  const detailRows = useMemo(() => showDetails ? selectedUsageRows(index, range, activeBucket) : [],
+    [showDetails, index, range, activeBucket])
   // The pinned bucket wins the tab stop over a stale focus position.
   const tabStop = hoverIndex ?? pinnedIndex ?? focusIndex ?? last
   const empty = !timeline.providers.some((provider) => provider.tokens > 0 || (provider.costUsd ?? 0) > 0)
@@ -271,6 +280,7 @@ export function HistoryTokenTimeline({
   const periodPicker = <PeriodSegments options={TOKEN_TIMELINE_RANGES} selected={range} onSelect={changeRange} />
 
   return (
+    <>
     <section className="space-y-[4px]">
       <header className="flex items-center gap-1.5 px-[8px]">
         <h3 className="font-mono text-[10px] font-semibold uppercase tracking-[0.1em] text-muted-foreground">
@@ -372,7 +382,7 @@ export function HistoryTokenTimeline({
                           setFocusKey(bucketKey)
                         }}
                         onBlur={() => setHoverKey((current) => (current === bucketKey ? null : current))}
-                        onClick={() => setPinnedKey((current) => (current === bucketKey ? null : bucketKey))}
+                        onClick={() => setPin(pinnedIndex === index ? null : { key: bucketKey, end: bucket.end.getTime() })}
                         onKeyDown={(event) => {
                           const delta =
                             event.key === "ArrowLeft" || event.key === "ArrowDown"
@@ -421,11 +431,16 @@ export function HistoryTokenTimeline({
                     : [costText(hoverReadout), tokensText(hoverReadout)]
                   ).filter((part) => part != null).join(" · ")}
                 </span>
+              ) : activeBucket ? (
+                <button type="button" className="rounded text-[12px] font-medium text-primary focus-visible:ring-2 focus-visible:ring-ring"
+                  onClick={clearSelection}>Back to {range}</button>
               ) : null}
             </div>
           </SpendHero>
         )}
       </GroupCard>
     </section>
+    {children?.(detailRows, activeBucket ? bucketLabel(activeBucket) : rangeCaption, !!activeBucket)}
+    </>
   )
 }

@@ -7,18 +7,35 @@ struct HistoryModelList: View {
     let density: DensitySetting
     /// Leads each line; the other metric sits after it.
     let metric: TotalSpendMetric
+    var onModel: ((HistoryModelFilter) -> Void)?
 
+    @AppStorage(ModelNameSetting.key) private var modelNameData = Data()
     @State private var showsAll = false
     private static let gap: CGFloat = 2
 
     var body: some View {
         let shares = HistoryModelShares(rows: rows)
+        let family = ProviderAccountID.family(of: rows.first?.providerID ?? "")
+        let preferred = ModelNameSetting.read(modelNameData, source: family)
+        let labels = UsageModelLabel.labels(for: rows.map(\.slug), preferred: preferred)
         VStack(alignment: .leading, spacing: 9) {
             if shares.pieces.count > 1 {
                 bar(shares.pieces)
             }
             ForEach(Array(rows.prefix(showsAll ? rows.count : HistoryModelShares.namedCount).enumerated()), id: \.element.id) { index, row in
-                line(row, color: shares.pieces.count > 1 ? Self.color(rank: index) : nil)
+                let label = labels[row.slug] ?? row.slug
+                let color = shares.pieces.count > 1 ? Self.color(rank: index) : nil
+                if let onModel {
+                    Button {
+                        onModel(HistoryModelFilter(family: ProviderAccountID.family(of: row.providerID), slug: row.slug))
+                    } label: {
+                        line(row, label: label, color: color).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Filter history by this model")
+                } else {
+                    line(row, label: label, color: color)
+                }
             }
             if rows.count > HistoryModelShares.namedCount {
                 expandButton
@@ -41,12 +58,12 @@ struct HistoryModelList: View {
         .accessibilityHidden(true)
     }
 
-    private func line(_ row: HistoryModelRow, color: Color?) -> some View {
+    private func line(_ row: HistoryModelRow, label: String, color: Color?) -> some View {
         HStack(spacing: 8) {
             if let color {
                 Circle().fill(color).frame(width: 7, height: 7)
             }
-            Text(row.slug)
+            Text(label)
                 .font(.system(size: density.supportingPointSize))
                 .lineLimit(1)
                 .truncationMode(.middle)

@@ -1,7 +1,7 @@
 import { foldFamilies, providerFamily } from "@/lib/provider-family"
 import { rankSpendRows, type SpendAmount, type SpendRow } from "@/lib/spend-rows"
 import type { MetricLine, ModelSpendBreakdown, PluginOutput } from "@/lib/plugin-types"
-import type { UsageDailyRow } from "@/lib/usage-daily"
+import { isSaturatedTokenCount, type UsageDailyRow } from "@/lib/usage-daily"
 import { retainedSpendDays, type SpendPeriod } from "@/lib/spend-periods"
 
 export const TOTAL_SPEND_PERIODS = ["Today", "Yesterday", "Last 30 Days"] as const
@@ -59,33 +59,23 @@ export type TotalSpend = {
 
 const SPEND_LABELS = new Set<string>(TOTAL_SPEND_PERIODS)
 
-/** Dollar amount from a `$12.34` / `$12.34 · 1.2M tokens` style value. */
-export function parseDollarsFromValue(value: string): number {
-  const match = String(value ?? "").match(/\$([0-9]+(?:\.[0-9]+)?)/)
+const UNIT_SCALE: Record<string, number> = { K: 1e3, M: 1e6, B: 1e9, T: 1e12 }
+const DOLLARS = /\$([0-9][0-9,]*(?:\.[0-9]+)?)([KMBT])?\b/i
+const TOKENS = /([0-9][0-9,]*(?:\.[0-9]+)?)\s*([KMBT])?\s*tokens?\b/i
+
+function amount(value: string, pattern: RegExp): number {
+  const match = pattern.exec(value)
   if (!match) return 0
-  const n = Number(match[1])
+  const n = Number(match[1].replace(/,/g, "")) * (UNIT_SCALE[match[2]?.toUpperCase()] ?? 1)
   return Number.isFinite(n) && n > 0 ? n : 0
 }
 
-/** Token count from `1.2M tokens` / `12,345 tokens` style value when breakdown is absent. */
+export function parseDollarsFromValue(value: string): number {
+  return amount(value, DOLLARS)
+}
+
 export function parseTokensFromValue(value: string): number {
-  const text = String(value ?? "")
-  const mTok = text.match(/([0-9]+(?:\.[0-9]+)?)\s*M\s*tokens/i)
-  if (mTok) {
-    const n = Number(mTok[1])
-    return Number.isFinite(n) && n > 0 ? n * 1_000_000 : 0
-  }
-  const kTok = text.match(/([0-9]+(?:\.[0-9]+)?)\s*K\s*tokens/i)
-  if (kTok) {
-    const n = Number(kTok[1])
-    return Number.isFinite(n) && n > 0 ? n * 1_000 : 0
-  }
-  const raw = text.match(/([0-9][0-9,]*(?:\.[0-9]+)?)\s*tokens/i)
-  if (raw) {
-    const n = Number(raw[1].replace(/,/g, ""))
-    return Number.isFinite(n) && n > 0 ? n : 0
-  }
-  return 0
+  return amount(value, TOKENS)
 }
 
 function sumBreakdownCost(breakdown: ModelSpendBreakdown[] | undefined): number {
@@ -109,11 +99,7 @@ function sumBreakdownTokens(breakdown: ModelSpendBreakdown[] | undefined): numbe
 }
 
 function isEstimatedLine(line: Extract<MetricLine, { type: "text" }>): boolean {
-  const hay = `${line.subtitle ?? ""} ${line.value ?? ""}`
-  if (/estimated/i.test(hay)) return true
-  // Log-derived spend tiles carry modelBreakdown without a billing CSV path — treat as estimated
-  // when the value/subtitle does not already say so but breakdown is the only source of dollars.
-  return false
+  return /estimated/i.test(`${line.subtitle ?? ""} ${line.value ?? ""}`)
 }
 
 function findSpendLine(
@@ -154,8 +140,8 @@ function retainedSpendSlices(
       slice.estimated ||= row.source !== "cursor_billing"
     }
     slice.tokenCount += tokens
-    slice.tokensLowerBound ||= row.tokenCountSaturated === true
-    slice.costIncomplete ||= (!costKnown && tokens > 0) || row.tokenCountSaturated === true
+    slice.tokensLowerBound ||= row.tokenCountSaturated === true || isSaturatedTokenCount(tokens) || isSaturatedTokenCount(slice.tokenCount)
+    slice.costIncomplete ||= (!costKnown && tokens > 0) || !!row.costIncomplete || !!slice.tokensLowerBound
     slices.set(row.instanceId, slice)
   }
   return slices
@@ -176,6 +162,7 @@ export function spendCapableProviders(
     if (!output?.lines) return false
     for (const line of output.lines) {
       if (line.type !== "text" || !SPEND_LABELS.has(line.label)) continue
+      if (line.usage) return true
       const dollars =
         sumBreakdownCost(line.modelBreakdown) || parseDollarsFromValue(line.value)
       const tokens =
@@ -192,25 +179,29 @@ export function extractSliceFromLine(
   provider: TotalSpendProvider,
   line: Extract<MetricLine, { type: "text" }>,
 ): TotalSpendSlice | null {
+  if (line.usage) {
+    const { tokens, costUsd, costIncomplete } = line.usage
+    if (tokens <= 0 && !(costUsd && costUsd > 0)) return null
+    return {
+      provider, amountUSD: costUsd ?? 0, tokenCount: tokens, costKnown: costUsd != null,
+      costIncomplete: !!costIncomplete, tokensLowerBound: isSaturatedTokenCount(tokens),
+      estimated: isEstimatedLine(line),
+    }
+  }
   const fromBreakdownCost = sumBreakdownCost(line.modelBreakdown)
   const fromBreakdownTokens = sumBreakdownTokens(line.modelBreakdown)
   const amountUSD = Math.max(0, fromBreakdownCost || parseDollarsFromValue(line.value))
   const tokenCount = Math.max(0, fromBreakdownTokens || parseTokensFromValue(line.value))
   if (amountUSD <= 0 && tokenCount <= 0) return null
 
-  const estimated =
-    isEstimatedLine(line) ||
-    (fromBreakdownCost <= 0 && amountUSD > 0 && /estimated/i.test(`${line.subtitle ?? ""} ${line.value}`)) ||
-    // Prefer estimate when dollars came only from log-style breakdown without an explicit non-estimate note
-    (Boolean(line.modelBreakdown?.length) &&
-      fromBreakdownCost > 0 &&
-      /estimated/i.test(`${line.subtitle ?? ""}`))
-
+  const priced = line.modelBreakdown?.some(row => row.costUsd != null && row.costUsd >= 0)
+  const missing = line.modelBreakdown?.some(row => row.tokens > 0 && row.costUsd == null)
   return {
-    provider,
-    amountUSD,
-    tokenCount,
-    estimated: Boolean(estimated || /estimated/i.test(`${line.subtitle ?? ""} ${line.value ?? ""}`)),
+    provider, amountUSD, tokenCount,
+    costKnown: priced || DOLLARS.test(line.value),
+    costIncomplete: !!(priced && missing) || !!line.modelBreakdown?.some(row => row.costIncomplete) || /≥\s*\$/.test(line.value),
+    tokensLowerBound: isSaturatedTokenCount(tokenCount),
+    estimated: isEstimatedLine(line),
   }
 }
 
@@ -229,8 +220,24 @@ export function aggregateTotalSpend(args: {
     const line = findSpendLine(get(provider.id)?.lines, args.period)
     const saved = retained.get(provider.id)
     retained.delete(provider.id)
-    const slice = (line ? extractSliceFromLine(provider, line) : null) ??
-      (saved ? { ...saved, provider } : null)
+    const live = line ? extractSliceFromLine(provider, line) : null
+    // Local logs can rotate, and the text on a card is rounded. Use the
+    // retained measurement if it covers more tokens or supplies the precise
+    // count behind a rounded local label. Billing corrections still win.
+    const local = ["codex", "grok", "freebuff"].includes(providerFamily(provider.id))
+      || (!!line?.usage && providerFamily(provider.id) === "claude")
+    let slice = live ?? (saved ? { ...saved, provider } : null)
+    if (saved && live && local) {
+      const rounded = !line?.usage && !line?.modelBreakdown?.length && line?.value.match(TOKENS)
+      const scale = rounded && UNIT_SCALE[rounded[2]?.toUpperCase()]
+      const precision = rounded && scale ? scale / 10 ** (rounded[1].split(".")[1]?.length ?? 0) : 0
+      if (saved.tokenCount > live.tokenCount || (precision && Math.abs(saved.tokenCount - live.tokenCount) < precision / 2)) {
+        slice = { ...saved, provider }
+      } else if (saved.tokenCount === live.tokenCount) {
+        if (!live.costKnown && saved.costKnown) slice = { ...saved, provider }
+        else slice = { ...live, costIncomplete: live.costIncomplete || saved.costIncomplete }
+      }
+    }
     if (slice) slices.push(slice)
   }
   slices.push(...retained.values())

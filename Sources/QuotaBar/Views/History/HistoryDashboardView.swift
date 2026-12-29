@@ -63,7 +63,9 @@ struct HistoryDashboardView: View {
                     .padding(.horizontal, 14)
                 }
                 if let prepared = reports.first(where: { $0.request.scope == request.scope }) {
-                    HistoryDashboardContent(report: prepared.report, calendar: request.scope.calendar)
+                    HistoryDashboardContent(report: prepared.report, calendar: request.scope.calendar) {
+                        scrollPosition.scrollTo(edge: .top)
+                    }
                 } else {
                     ProgressView()
                         .controlSize(.small)

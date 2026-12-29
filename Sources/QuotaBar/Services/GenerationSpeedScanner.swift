@@ -87,7 +87,7 @@ struct GenerationSpeedScanner: Sendable {
         let includesFreebuff = enabledSources == nil || enabledSources?.contains("freebuff") == true
         let freebuffBundles = report.customProviders.indices.filter { index in
             let id = report.customProviders[index].provider.id
-            return id == "freebuff" || id.hasPrefix("freebuff-")
+            return id == "freebuff" || id.hasPrefix("freebuff-") || id.hasPrefix("freebuff_")
         }
         if includesFreebuff || !freebuffBundles.isEmpty {
             // Both native and custom Freebuff timing can contain legacy IDs. Only the saved

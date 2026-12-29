@@ -65,7 +65,20 @@ pub struct ModelSpendBreakdown {
     pub model: String,
     pub tokens: u64,
     pub cost_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cost_incomplete: bool,
     pub percent: f64,
+}
+
+/// The full period measurement, including tokens which have no model detail.
+/// The text beside it can be rounded, localized or show only one amount.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageMeasurement {
+    pub tokens: u64,
+    pub cost_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cost_incomplete: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -76,10 +89,17 @@ pub enum MetricLine {
         value: String,
         color: Option<String>,
         subtitle: Option<String>,
-        model_breakdown: Option<Vec<ModelSpendBreakdown>>,
-        status_dot: Option<String>,
-        expiry_tooltip: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        usage: Option<UsageMeasurement>,
+        // rename_all on an enum names its variants, not their fields. Read
+        // the old cache spelling but emit the names used by the plugin API.
+        #[serde(rename = "modelBreakdown", alias = "model_breakdown")]
+        model_breakdown: Option<Vec<ModelSpendBreakdown>>,
+        #[serde(rename = "statusDot", alias = "status_dot")]
+        status_dot: Option<String>,
+        #[serde(rename = "expiryTooltip", alias = "expiry_tooltip")]
+        expiry_tooltip: Option<String>,
+        #[serde(default, rename = "resetCreditExpiries", alias = "reset_credit_expiries", skip_serializing_if = "Option::is_none")]
         reset_credit_expiries: Option<Vec<String>>,
     },
     Progress {
@@ -596,6 +616,31 @@ pub fn run_guarded_plugin_action(
     })
 }
 
+fn measured_tokens(row: &Object) -> Option<u64> {
+    let tokens = row.get::<_, f64>("tokens").ok()?;
+    (tokens.fract() == 0.0 && (0.0..=9_007_199_254_740_991.0).contains(&tokens))
+        .then_some(tokens as u64)
+}
+
+fn measured_cost(row: &Object) -> Option<f64> {
+    row.get::<_, f64>("costUsd")
+        .ok()
+        .filter(|cost| cost.is_finite() && *cost >= 0.0)
+}
+
+fn parse_usage(line: &Object) -> Option<UsageMeasurement> {
+    let usage: Object = line.get("usage").ok()?;
+    let Some(tokens) = measured_tokens(&usage) else {
+        log::warn!("Ignoring a usage measurement with an invalid token count");
+        return None;
+    };
+    Some(UsageMeasurement {
+        tokens,
+        cost_usd: measured_cost(&usage),
+        cost_incomplete: usage.get::<_, bool>("costIncomplete").unwrap_or(false),
+    })
+}
+
 fn parse_model_breakdown(line: &Object) -> Option<Vec<ModelSpendBreakdown>> {
     let arr: Array = line.get("modelBreakdown").ok()?;
     let mut out = Vec::new();
@@ -603,25 +648,20 @@ fn parse_model_breakdown(line: &Object) -> Option<Vec<ModelSpendBreakdown>> {
     for idx in 0..len {
         let row: Object = arr.get(idx).ok()?;
         let model = row.get::<_, String>("model").unwrap_or_default();
-        let tokens = row
-            .get::<_, f64>("tokens")
-            .ok()
-            .filter(|v| v.is_finite())
-            .map(|v| v.max(0.0) as u64)
-            .unwrap_or(0);
+        let tokens = measured_tokens(&row).unwrap_or(0);
         let percent = row
             .get::<_, f64>("percent")
             .ok()
             .filter(|v| v.is_finite())
             .unwrap_or(0.0);
-        let cost_usd = row.get::<_, f64>("costUsd").ok().filter(|v| v.is_finite());
         if model.trim().is_empty() {
             continue;
         }
         out.push(ModelSpendBreakdown {
             model,
             tokens,
-            cost_usd,
+            cost_usd: measured_cost(&row),
+            cost_incomplete: row.get::<_, bool>("costIncomplete").unwrap_or(false),
             percent,
         });
     }
@@ -685,6 +725,7 @@ fn parse_lines(result: &Object) -> Result<Vec<MetricLine>, String> {
                     value,
                     color,
                     subtitle,
+                    usage: parse_usage(&line),
                     model_breakdown,
                     status_dot,
                     expiry_tooltip,
@@ -1407,6 +1448,59 @@ mod tests {
             obj.get("resets_at").is_none(),
             "did not expect resets_at key"
         );
+    }
+
+    #[test]
+    fn text_receipt_survives_the_plugin_and_desktop_json_boundary() {
+        let plugin = test_plugin(
+            r#"
+            globalThis.__openusage_plugin = {
+                probe(ctx) {
+                    return {lines: [ctx.line.text({
+                        ...ctx.line.usage({
+                            label: "Today", formatTokens: () => "4B",
+                            daily: [{totalTokens: 4000000009, totalCost: 1.249, models: {
+                                "route/model": {totalTokens: 4000000007, totalCost: 1.249},
+                                "free": {totalTokens: 1, totalCost: 0}
+                            }}]
+                        }),
+                        statusDot: "warning", expiryTooltip: "One hour",
+                        resetCreditExpiries: ["2030-01-01T00:00:00Z"]
+                    })]};
+                }
+            };
+            "#,
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let output = run_probe(&plugin, &dir.path().to_path_buf(), "0.0.0");
+        let wire = serde_json::to_value(output).unwrap();
+        let line = &wire["lines"][0];
+        assert_eq!(line["value"], "$1.25 · 4B tokens", "{line}");
+        assert_eq!(line["usage"]["tokens"], 4_000_000_009_u64);
+        assert_eq!(line["usage"]["costUsd"], 1.249);
+        assert_eq!(line["modelBreakdown"][0]["tokens"], 4_000_000_007_u64, "{line}");
+        assert_eq!(line["modelBreakdown"][0]["costUsd"], 1.249);
+        assert_eq!(line["modelBreakdown"][1]["costUsd"], 0.0);
+        assert_eq!(line["statusDot"], "warning");
+        assert_eq!(line["expiryTooltip"], "One hour");
+        assert_eq!(line["resetCreditExpiries"][0], "2030-01-01T00:00:00Z");
+
+        let mut old = line.clone();
+        old.as_object_mut().unwrap().remove("usage");
+        for (new, legacy) in [
+            ("modelBreakdown", "model_breakdown"),
+            ("statusDot", "status_dot"),
+            ("expiryTooltip", "expiry_tooltip"),
+            ("resetCreditExpiries", "reset_credit_expiries"),
+        ] {
+            let fields = old.as_object_mut().unwrap();
+            let value = fields.remove(new).unwrap();
+            fields.insert(legacy.into(), value);
+        }
+        let restored: MetricLine = serde_json::from_value(old).unwrap();
+        let mut expected = line.clone();
+        expected.as_object_mut().unwrap().remove("usage");
+        assert_eq!(serde_json::to_value(restored).unwrap(), expected);
     }
 
     #[test]

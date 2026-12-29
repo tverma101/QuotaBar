@@ -109,7 +109,8 @@ order, On Demand placement, and pins for Claude, Codex, Cursor, and Devin. Quota
 when one is present, or a single matching Claude or Codex account. It skips ambiguous matches and metrics
 the receiving device cannot display. Windows supports spend periods up to 90 days.
 
-Account identity, sign-ins, saved usage, privacy preferences, and alerts stay on their original device.
+Account identity, sign-ins, saved usage, [local model names](dashboard.md#model-names),
+privacy preferences, and alerts stay on their original device.
 You can open an older QuotaBar CLI layout through the same import preview. Local entries from that file
 are skipped.
 
@@ -156,7 +157,7 @@ Modern dashboard, then choose a page. **Esc** or the back button returns to the 
 | **Notifications** | Usage alerts, threshold, sound, pace and spike alerts |
 | **Accounts** | Add, rename, reorder, turn off, or remove accounts; Codex automatic resets |
 | **Privacy & History** | Account names, screen sharing, saved usage history, export and clear |
-| **Tools & Support** | Local API, logs, issue reports, reset all settings |
+| **Tools & Support** | Saved layouts, customization profiles, local API, logs, issue reports, reset all settings |
 
 The names and order follow macOS where both apps have the setting. In **Appearance**, **Panel Style**
 offers Offset, Outlined, Ruled, Flat, and Soft. **Shadow Color** controls the Offset style. Glass takes

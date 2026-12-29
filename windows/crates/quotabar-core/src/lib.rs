@@ -4,6 +4,7 @@ pub mod paths;
 pub mod log_redaction;
 pub mod plugin_engine;
 pub mod chromium_cookies;
+pub mod freebuff_model_catalog;
 pub mod generation_speed;
 pub mod google_terms;
 mod provider_accounts_crypto;

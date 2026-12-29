@@ -282,6 +282,9 @@ struct Reading {
     point_model_index: HashMap<String, usize>,
     /// Models whose waiting time was estimated and left out of their points' writing time.
     writing: BTreeMap<String, streaming::Estimate>,
+    /// Resolved display names keyed by raw wire model ID, leaving recorded IDs and samples intact.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model_display_names: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -596,9 +599,44 @@ impl Reading {
         self.prompts = Vec::new();
         self.packed_points = Some(base64::engine::general_purpose::STANDARD.encode(bytes));
     }
+
+    fn apply_model_display_names(&mut self, resolve: &mut impl FnMut(&str) -> Option<String>) {
+        let mut names = BTreeMap::new();
+        let ids = self
+            .models
+            .today
+            .keys()
+            .chain(self.models.yesterday.keys())
+            .chain(self.models.week.keys())
+            .chain(self.point_models.iter());
+        for id in ids {
+            if id.is_empty() || names.contains_key(id) {
+                continue;
+            }
+            let raw = id.strip_prefix('\t').unwrap_or(id);
+            if let Some(display) = resolve(raw).filter(|value| !value.is_empty()) {
+                names.insert(id.clone(), display);
+            }
+        }
+        self.model_display_names = (!names.is_empty()).then_some(names);
+    }
 }
 
 impl GenerationSpeedReport {
+    /// Applies display names to native Freebuff and custom `freebuff` / `freebuff-*` / `freebuff_*`
+    /// bundles while keeping every recorded model key and timing sample untouched.
+    pub fn apply_freebuff_display_names(&mut self, mut resolve: impl FnMut(&str) -> Option<String>) {
+        self.freebuff.apply_model_display_names(&mut resolve);
+        for provider in &mut self.custom_providers {
+            let id = provider.provider_id();
+            if id == "freebuff" || id.starts_with("freebuff-") || id.starts_with("freebuff_") {
+                provider.for_each_reading_mut(|reading| {
+                    reading.apply_model_display_names(&mut resolve);
+                });
+            }
+        }
+    }
+
     fn for_each_reading(&mut self, change: fn(&mut Reading)) {
         for reading in [
             &mut self.claude,

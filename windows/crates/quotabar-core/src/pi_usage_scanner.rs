@@ -270,14 +270,7 @@ fn aggregate<'a>(
     since: DateTime<Utc>,
     pricing: &ModelPricing,
 ) -> Vec<DailyUsageRow> {
-    let mut tokens_by_day: BTreeMap<String, i32> = BTreeMap::new();
-    let mut cost_by_day: BTreeMap<String, f64> = BTreeMap::new();
-    let mut models_by_day: BTreeMap<String, BTreeMap<String, (i32, Option<f64>)>> = BTreeMap::new();
-    let mut input_by_day: BTreeMap<String, i32> = BTreeMap::new();
-    let mut output_by_day: BTreeMap<String, i32> = BTreeMap::new();
-    let mut cache_create_by_day: BTreeMap<String, i32> = BTreeMap::new();
-    let mut cache_read_by_day: BTreeMap<String, i32> = BTreeMap::new();
-
+    let mut days: BTreeMap<String, DailyUsageRow> = BTreeMap::new();
     for entry in entries {
         if entry.card_id != card_id || entry.timestamp < since {
             continue;
@@ -298,7 +291,7 @@ fn aggregate<'a>(
                 let fallback = crate::codex_usage_scanner::auto_review_fallback(
                     &crate::codex_usage_scanner::event_day_key(&entry.timestamp),
                 );
-                let total_input = entry.tokens.input + entry.tokens.cache_read;
+                let total_input = entry.tokens.input.saturating_add(entry.tokens.cache_read);
                 crate::codex_pricing::estimated_cost_dollars_at(
                     pricing,
                     &crate::codex_pricing::CodexCostInput {
@@ -321,69 +314,16 @@ fn aggregate<'a>(
             None
         };
 
-        let total = entry.reported_total_tokens;
-        let add_tokens = |tokens: &mut i32, count| *tokens = tokens.saturating_add(count);
-        add_tokens(tokens_by_day.entry(day.clone()).or_default(), total);
-        if let Some(cost) = cost {
-            *cost_by_day.entry(day.clone()).or_default() += cost;
-        }
-        add_tokens(input_by_day.entry(day.clone()).or_default(), entry.tokens.input);
-        add_tokens(output_by_day.entry(day.clone()).or_default(), entry.tokens.output);
-        add_tokens(
-            cache_create_by_day.entry(day.clone()).or_default(),
-            entry.tokens.cache_write5m + entry.tokens.cache_write1h,
-        );
-        add_tokens(cache_read_by_day.entry(day.clone()).or_default(), entry.tokens.cache_read);
-        let e = models_by_day
-            .entry(day)
-            .or_default()
-            .entry(model_name.to_string())
-            .or_default();
-        add_tokens(&mut e.0, total);
-        if let Some(cost) = cost {
-            *e.1.get_or_insert(0.0) += cost;
-        }
+        let row = days.entry(day).or_insert_with_key(|date| DailyUsageRow {
+            date: date.clone(),
+            ..Default::default()
+        });
+        row.record(model_name, ModelDayUsage {
+            total_tokens: i64::from(entry.reported_total_tokens),
+            ..ModelDayUsage::from_tokens(&entry.tokens, cost)
+        });
     }
-
-    tokens_by_day
-        .keys()
-        .rev()
-        .cloned()
-        .map(|day| {
-            let total_cost = cost_by_day.get(&day).copied();
-            let models = models_by_day
-                .get(&day)
-                .map(|m| {
-                    m.iter()
-                        .map(|(name, (tokens, cost))| {
-                            (
-                                name.clone(),
-                                ModelDayUsage {
-                                    input_tokens: 0,
-                                    output_tokens: *tokens,
-                                    cache_creation_tokens: 0,
-                                    cache_read_tokens: 0,
-                                    total_tokens: *tokens,
-                                    total_cost: *cost,
-                                },
-                            )
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            DailyUsageRow {
-                date: day.clone(),
-                input_tokens: *input_by_day.get(&day).unwrap_or(&0),
-                output_tokens: *output_by_day.get(&day).unwrap_or(&0),
-                cache_creation_tokens: *cache_create_by_day.get(&day).unwrap_or(&0),
-                cache_read_tokens: *cache_read_by_day.get(&day).unwrap_or(&0),
-                total_tokens: *tokens_by_day.get(&day).unwrap_or(&0),
-                total_cost,
-                cost_usd: total_cost,
-                models,
-            }
-        })
-        .collect()
+    days.into_values().rev().collect()
 }
 
 #[cfg(test)]
@@ -483,11 +423,11 @@ mod tests {
     }
 
     #[test]
-    fn saturates_daily_tokens_across_individually_valid_entries() {
+    fn retains_daily_tokens_across_individually_valid_entries() {
         let large = parse_line(br#"{"type":"message","timestamp":"2026-07-12T10:00:00Z","message":{"role":"assistant","provider":"anthropic","usage":{"input":2147483647,"output":0,"totalTokens":2147483647}}}"#).unwrap();
         let small = parse_line(&line("anthropic", 0, 0, None)).unwrap();
         let days = aggregate(&[large, small], "claude", DateTime::<Utc>::UNIX_EPOCH, default_pricing());
-        assert_eq!(days[0].total_tokens, i32::MAX);
-        assert_eq!(days[0].input_tokens, i32::MAX);
+        assert_eq!(days[0].total_tokens, i64::from(i32::MAX) + 150);
+        assert_eq!(days[0].input_tokens, i64::from(i32::MAX) + 100);
     }
 }

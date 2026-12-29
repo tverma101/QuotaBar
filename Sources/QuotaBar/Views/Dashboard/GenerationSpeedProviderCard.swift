@@ -13,6 +13,12 @@ struct GenerationSpeedProviderCard: View {
     /// Shared by every card, so a swap keeps them comparable.
     @AppStorage(GenerationSpeedFocus.key) private var focusRaw = GenerationSpeedFocus.speed.rawValue
     @State private var showsAllModels = false
+    @AppStorage(ModelNameSetting.key) private var modelNameData = Data()
+    @State private var editingModel: String?
+
+    private var modelNames: [String: String] {
+        ModelNameSetting.read(modelNameData, source: section.id.modelNameSource)
+    }
     /// The model picked in this card; the most used one until then.
     @State private var pickedModelID: String?
     private static let collapsedModelCount = 3
@@ -26,6 +32,12 @@ struct GenerationSpeedProviderCard: View {
         } rows: {
             VStack(alignment: .leading, spacing: 10) {
                 shownModel
+                if let shown, editingModel == shown.id {
+                    ModelNameEditor(source: section.id.modelNameSource, model: shown.id, automaticName: shown.name) {
+                        editingModel = nil
+                    }
+                    .id(shown.id)
+                }
                 figures
                 if analytics.models.count > 1 { modelList }
                 if let shown, let typical = value(focus), shown.curve.extremes(focus) != nil {
@@ -41,6 +53,7 @@ struct GenerationSpeedProviderCard: View {
                 .allowsHitTesting(false)
         }
         .animation(Motion.spring, value: isHighlighted)
+        .onChange(of: shown?.id) { editingModel = nil }
     }
 
     // MARK: - Header
@@ -136,9 +149,18 @@ struct GenerationSpeedProviderCard: View {
         let isOnlyModel = analytics.models.count <= 1
         let change = isOnlyModel && (model?.id ?? "").isEmpty ? analytics.change : model?.change
         return HStack(spacing: 8) {
-            Text((model?.name ?? "Unattributed") + (model?.isRequested == true ? " · requested" : ""))
+            Text((model.flatMap { modelNames[$0.id] ?? $0.name } ?? "Unattributed") + (model?.isRequested == true ? " · requested" : ""))
                 .lineLimit(1)
                 .truncationMode(.middle)
+            if let model, !model.id.isEmpty {
+                Button {
+                    editingModel = editingModel == model.id ? nil : model.id
+                } label: {
+                    Image(systemName: "pencil").frame(width: 18, height: 18).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Edit Model Name")
+            }
             Spacer(minLength: 4)
             if let change, let comparison = selection.previousLabel {
                 GenerationSpeedChangeBadge(change: change, comparedTo: comparison, density: density)
@@ -150,6 +172,7 @@ struct GenerationSpeedProviderCard: View {
 
     private var modelList: some View {
         let models = analytics.models
+        let names = modelNames
         let highest = models.compactMap { $0.value(focus) }.max() ?? 0
         // Only a mix of both kinds needs telling apart row by row.
         let mixesWaiting = models.contains(where: \.isEstimated)
@@ -159,7 +182,7 @@ struct GenerationSpeedProviderCard: View {
                 Button {
                     withAnimation(Motion.spring) { pickedModelID = model.id }
                 } label: {
-                    GenerationSpeedModelRow(model: model, focus: focus, highest: highest, isShown: model.id == shown?.id,
+                    GenerationSpeedModelRow(model: model, label: names[model.id] ?? model.name, focus: focus, highest: highest, isShown: model.id == shown?.id,
                                             countsWaiting: mixesWaiting && !model.isEstimated,
                                             comparison: selection.previousLabel, density: density)
                         .contentShape(Rectangle())
@@ -208,6 +231,7 @@ struct GenerationSpeedSourceIcon: View {
 /// a plain bar that places it against the card's highest.
 private struct GenerationSpeedModelRow: View {
     let model: GenerationSpeedAnalytics.Model
+    let label: String
     let focus: GenerationSpeedFocus
     let highest: Double
     /// Whether the card's figures and line are this model's.
@@ -268,7 +292,7 @@ private struct GenerationSpeedModelRow: View {
     }
 
     private var name: some View {
-        Text(model.name)
+        Text(label)
             .font(.system(size: density.supportingPointSize + 0.5, weight: isShown ? .semibold : .regular))
             .lineLimit(1)
             .truncationMode(.middle)

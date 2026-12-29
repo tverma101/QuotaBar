@@ -1,3 +1,4 @@
+import { modelLabels } from "@/lib/model-labels"
 import { SpeedCurve, typicalSpeed, type SpeedReply } from "@/lib/generation-speed-curve"
 import { formatCountNumber, getEffectiveIntlLocale } from "@/lib/locale-format"
 
@@ -46,6 +47,8 @@ export type SpeedReading = {
   pointModels: string[]
   /** Models whose wait was estimated and left out of their writing time. */
   writing?: Record<string, WritingEstimate>
+  /** Saved catalog display names keyed by raw wire model ID. */
+  modelDisplayNames?: Record<string, string>
 }
 
 export type CustomSpeedReading = {
@@ -163,12 +166,6 @@ class Totals {
   }
 }
 
-/** Drops routing prefixes (`openrouter/deepseek-v4-flash`), since the card already names the provider. */
-function modelName(id: string): string {
-  const raw = id.replace(/^\t/, "")
-  return raw.slice(raw.lastIndexOf("/") + 1) || raw || "Unattributed"
-}
-
 export function analyzeSpeed(reading: SpeedReading, period: SpeedPeriod, now: Date): SpeedAnalytics {
   const start = startOfDay(now, period === "Yesterday" ? -1 : -(speedPeriodDays(period) - 1))
   const end = period === "Yesterday" ? startOfDay(now) : now.getTime() + 1
@@ -196,6 +193,7 @@ export function analyzeSpeed(reading: SpeedReading, period: SpeedPeriod, now: Da
     }
   }
 
+  const labels = modelLabels(byModel.keys(), reading.modelDisplayNames)
   const models = [...byModel].map(([id, { totals, writing, replies }]): SpeedModel => {
     const prior = id ? previous.get(id) : undefined
     const priorRate = prior && prior.samples >= COMPARISON_MINIMUM_SAMPLES ? prior.rate : null
@@ -203,7 +201,7 @@ export function analyzeSpeed(reading: SpeedReading, period: SpeedPeriod, now: Da
     let curve: SpeedCurve | undefined
     return {
       id,
-      name: modelName(id),
+      name: labels.get(id)!,
       requested: id.startsWith("\t"),
       samples: totals.samples,
       estimated: reading.writing?.[id] != null,

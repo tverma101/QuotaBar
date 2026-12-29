@@ -70,6 +70,24 @@ final class GenerationSpeedTests: XCTestCase {
     }()
     private let now = Date(timeIntervalSince1970: 1_795_262_400) // 2026-11-21T12:00:00Z
 
+    func testCollidingModelNamesRetainDistinctRoutesAcrossFixedAndCustomPeriods() {
+        let ids = ["a/fast", "b/fast", "provider/slow"]
+        let totals = GenerationSpeedTotals(tokens: 10, seconds: 1, samples: 1)
+        let points = ids.indices.map { index in
+            GenerationSpeedReading.Point(finishedMs: Int64(now.timeIntervalSince1970 * 1000) - 50,
+                                         durationMs: 1000, outputTokens: 10, model: index)
+        }
+        let reading = GenerationSpeedReading(
+            week: .init(tokens: 30, seconds: 3, samples: 3),
+            models: .init(week: Dictionary(uniqueKeysWithValues: ids.map { ($0, totals) })),
+            points: points, pointModels: ids
+        )
+        XCTAssertEqual(reading.models(for: .week).map(\.name), ["a/fast", "b/fast", "slow"])
+        let month = GenerationSpeedAnalytics(reading: reading, selection: .init(preset: .month), now: now, calendar: calendar)
+        XCTAssertEqual(month.models.map(\.name), ["a/fast", "b/fast", "slow"])
+        XCTAssertEqual(month.models.map(\.id), ids)
+    }
+
     func testModelNamesDropRoutingAndVendorPrefixes() {
         typealias Model = GenerationSpeedReading.Model
         XCTAssertEqual(Model.shortened("deepseek/deepseek-v4-flash"), "deepseek-v4-flash")
@@ -576,10 +594,11 @@ final class GenerationSpeedTests: XCTestCase {
             CREATE TABLE subscriptions(provider_id TEXT, id TEXT);
             CREATE TABLE receipts(provider_id TEXT, subscription_id TEXT, response_id TEXT,
                                   model TEXT, first_output_ms INTEGER, finished_ms INTEGER, output_tokens INTEGER);
-            INSERT INTO providers VALUES ('freebuff-work', 'Hosted'), ('other', 'Other');
-            INSERT INTO subscriptions VALUES ('freebuff-work', 'team'), ('other', 'team');
+            INSERT INTO providers VALUES ('freebuff-work', 'Hosted'), ('freebuff_box', 'Box'), ('other', 'Other');
+            INSERT INTO subscriptions VALUES ('freebuff-work', 'team'), ('freebuff_box', 'team'), ('other', 'team');
             INSERT INTO receipts VALUES
                 ('freebuff-work', 'team', 'r1', '\(legacy)', \(end - 2_000), \(end), 160),
+                ('freebuff_box', 'team', 'r1', '\(legacy)', \(end - 2_000), \(end), 160),
                 ('other', 'team', 'r2', '\(legacy)', \(end - 2_000), \(end), 160);
             """)
         let report = try await GenerationSpeedScanner(
@@ -592,6 +611,8 @@ final class GenerationSpeedTests: XCTestCase {
         XCTAssertEqual(model.id, legacy)
         XCTAssertEqual(model.totals.rate, 80)
         XCTAssertEqual(hosted.subscriptionReadings["team"]?.models(for: .today).first?.name, model.name)
+        XCTAssertEqual(report.customProviders.first { $0.provider.id == "freebuff_box" }?
+            .reading.models(for: .today).first?.name, "DeepSeek V4.1 Flash")
         XCTAssertEqual(report.customProviders.first { $0.provider.id == "other" }?
             .reading.models(for: .today).first?.name, "deepseek-v4-flash")
     }

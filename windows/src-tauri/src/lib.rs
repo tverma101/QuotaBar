@@ -962,10 +962,15 @@ fn run_and_emit_probe(
                 if let Err(e) = quotabar_core::usage_history::append_probe_snapshot(data_dir, &output) {
                     log::debug!("usage history append: {}", e);
                 }
+                let mut daily_updated = false;
                 for payload in payloads {
-                    if let Err(e) = quotabar_core::usage_daily::ingest_json(data_dir, &plugin_id, &payload) {
-                        log::warn!("[plugin:{}] usageDaily.ingest failed: {}", plugin_id, e);
+                    match quotabar_core::usage_daily::ingest_json(data_dir, &plugin_id, &payload) {
+                        Ok(changed) => daily_updated |= changed,
+                        Err(e) => log::warn!("[plugin:{}] usageDaily.ingest failed: {}", plugin_id, e),
                     }
+                }
+                if daily_updated {
+                    let _ = handle.emit("usage-daily:updated", ());
                 }
             }
         }
@@ -987,8 +992,9 @@ fn run_and_emit_probe(
                 let coord = probe_coord()
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                if coord.is_current(&plugin_id, generation) {
-                    quotabar_core::usage_daily::ingest_json(data_dir, &plugin_id, payload)?;
+                if coord.is_current(&plugin_id, generation)
+                    && quotabar_core::usage_daily::ingest_json(data_dir, &plugin_id, payload)?
+                {
                     let _ = handle.emit("usage-daily:updated", ());
                 }
                 Ok(())

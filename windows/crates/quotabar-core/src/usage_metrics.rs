@@ -182,6 +182,12 @@ impl NormalizedMetricsMapper {
                 }
             }
 
+            if let MetricLine::Text { usage: Some(usage), .. } = line {
+                // The display string can contain both a cost and a rounded
+                // token count. Parsing its digits would concatenate the two.
+                m.cost = m.cost.or(usage.cost_usd);
+                continue;
+            }
             if let Some((label, value)) = label_value_tokens(line) {
                 let lk = label.to_lowercase();
                 let vk = value.to_lowercase();
@@ -250,30 +256,33 @@ mod tests {
                     value: "12000".into(),
                     color: None,
                     subtitle: None,
-                model_breakdown: None,
-                status_dot: None,
-                expiry_tooltip: None,
-                reset_credit_expiries: None,
+                    usage: None,
+                    model_breakdown: None,
+                    status_dot: None,
+                    expiry_tooltip: None,
+                    reset_credit_expiries: None,
                 },
                 MetricLine::Text {
                     label: "Output tokens".into(),
                     value: "3400".into(),
                     color: None,
                     subtitle: None,
-                model_breakdown: None,
-                status_dot: None,
-                expiry_tooltip: None,
-                reset_credit_expiries: None,
+                    usage: None,
+                    model_breakdown: None,
+                    status_dot: None,
+                    expiry_tooltip: None,
+                    reset_credit_expiries: None,
                 },
                 MetricLine::Text {
                     label: "Cost".into(),
                     value: "$1.23".into(),
                     color: None,
                     subtitle: None,
-                model_breakdown: None,
-                status_dot: None,
-                expiry_tooltip: None,
-                reset_credit_expiries: None,
+                    usage: None,
+                    model_breakdown: None,
+                    status_dot: None,
+                    expiry_tooltip: None,
+                    reset_credit_expiries: None,
                 },
                 MetricLine::Progress {
                     label: "Usage".into(),
@@ -286,6 +295,19 @@ mod tests {
                     session_start_signal: None,                },
             ],
         }
+    }
+
+    #[test]
+    fn mapper_uses_the_exact_receipt_without_guessing_a_token_split() {
+        let mut out = sample_output();
+        out.lines = serde_json::from_value(serde_json::json!([{
+            "type": "text", "label": "Today", "value": "$1.25 · 4B tokens",
+            "usage": {"tokens": 4_000_000_009_u64, "costUsd": 1.249}
+        }])).unwrap();
+        let metrics = NormalizedMetricsMapper::from_output(&out);
+        assert_eq!(metrics.cost, Some(1.249));
+        assert_eq!(metrics.input_tokens, None);
+        assert_eq!(metrics.output_tokens, None);
     }
 
     #[test]

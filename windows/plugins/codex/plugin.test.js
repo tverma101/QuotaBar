@@ -32,8 +32,11 @@ describe("codex plugin", () => {
       headers: { "x-codex-primary-used-percent": "12" },
       bodyText: "{}",
     })
+    const daily = [{ date: "2026-12-12", totalTokens: 123, models: { "test-model": { totalTokens: 123 } } }]
+    ctx.host.codexLogs.queryDaily.mockReturnValue({ status: "ok", data: { daily } })
     const plugin = await loadPlugin()
     expect(plugin.probe(ctx).verifiedHistoryIdentity).toBe("work")
+    expect(ctx.host.usageDaily.ingest).toHaveBeenCalledExactlyOnceWith({ displayName: "Codex", daily })
     expect(ctx.host.http.request.mock.calls[0][0].headers.Authorization).toBe("Bearer home-token")
     expect(ctx.host.codexLogs.queryDaily).toHaveBeenCalledWith(expect.objectContaining({
       homePath: "C:/Work,Codex",
@@ -42,8 +45,67 @@ describe("codex plugin", () => {
     writeAuth("another-account")
     ctx.host.http.request.mockClear()
     expect(() => plugin.probe(ctx)).toThrow(/Token conflict/)
+    expect(ctx.host.usageDaily.ingest).toHaveBeenCalledTimes(1)
     expect(ctx.host.http.request).not.toHaveBeenCalled()
     expect(ctx.host.keychain.readGenericPassword).not.toHaveBeenCalled()
+  })
+
+  it("keeps a matched registered home's measured rows on first expiry without treating quota as verified", async () => {
+    const ctx = makeCtx()
+    ctx.account = {
+      instanceId: "codex:work", baseProviderId: "codex", label: "Work",
+      codexHome: { path: "C:/CodexWork", accountId: "work" },
+    }
+    const auth = (account) => JSON.stringify({
+      tokens: { access_token: "old", account_id: account },
+      last_refresh: new Date().toISOString(),
+    })
+    ctx.host.fs.writeText("C:/CodexWork/auth.json", auth("work"))
+    ctx.host.http.request.mockReturnValue({ status: 401, bodyText: "{}" })
+    const daily = [{ date: "2026-12-11", totalTokens: 21, models: { "measured": { totalTokens: 21 } } }]
+    ctx.host.codexLogs.queryDaily.mockReturnValue({ status: "ok", data: { daily } })
+    const plugin = await loadPlugin()
+    const result = plugin.probe(ctx)
+    expect(result.warning).toMatch(/sign in/i)
+    expect(result.verifiedHistoryIdentity).toBeUndefined()
+    expect(result.lines.find(line => line.label === "Last 30 Days").value).toBe("21 tokens")
+    expect(result.lines.some(line => line.label === "Session")).toBe(false)
+    expect(ctx.host.codexLogs.queryDaily).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      homePath: "C:/CodexWork", isolatedHome: true,
+    }))
+    expect(ctx.host.usageDaily.ingest).toHaveBeenCalledExactlyOnceWith({ displayName: "Codex (Work)", daily })
+    expect(ctx.host.keychain.readGenericPassword).not.toHaveBeenCalled()
+
+    ctx.host.http.request.mockImplementation(() => {
+      ctx.host.fs.writeText("C:/CodexWork/auth.json", auth("someone-else"))
+      return { status: 401, bodyText: "{}" }
+    })
+    expect(() => plugin.probe(ctx)).toThrow(/Token conflict/)
+    expect(ctx.host.usageDaily.ingest).toHaveBeenCalledTimes(1)
+    expect(ctx.host.codexLogs.queryDaily).toHaveBeenCalledTimes(1)
+
+    ctx.host.fs.writeText("C:/CodexWork/auth.json", auth("work"))
+    ctx.host.http.request.mockReturnValue({ status: 401, bodyText: "{}" })
+    ctx.host.codexLogs.queryDaily.mockImplementation(() => {
+      ctx.host.fs.writeText("C:/CodexWork/auth.json", auth("another-login"))
+      return { status: "ok", data: { daily } }
+    })
+    expect(() => plugin.probe(ctx)).toThrow(/Token conflict/)
+    expect(ctx.host.codexLogs.queryDaily).toHaveBeenCalledTimes(2)
+    expect(ctx.host.usageDaily.ingest).toHaveBeenCalledTimes(1)
+  })
+
+  it("still reports an expired registered login if no measured rows are available", async () => {
+    const ctx = makeCtx()
+    ctx.account = { instanceId: "codex:work", baseProviderId: "codex", codexHome: { path: "C:/Work", accountId: "work" } }
+    ctx.host.fs.writeText("C:/Work/auth.json", JSON.stringify({
+      tokens: { access_token: "old", account_id: "work" }, last_refresh: new Date().toISOString(),
+    }))
+    ctx.host.http.request.mockReturnValue({ status: 401, bodyText: "{}" })
+    ctx.host.codexLogs.queryDaily.mockReturnValue({ status: "ok", data: { daily: [] } })
+    const plugin = await loadPlugin()
+    expect(() => plugin.probe(ctx)).toThrow(/expired/i)
+    expect(ctx.host.usageDaily.ingest).not.toHaveBeenCalled()
   })
 
   const expectStaleFileAuthFallsBackToKeychain = async (refreshResponse) => {
@@ -209,8 +271,11 @@ describe("codex plugin", () => {
       },
     }))
     ctx.host.http.request.mockReturnValue({ status: 200, headers: {}, bodyText: "{}" })
+    const daily = [{ date: "2026-12-12", totalTokens: 450 }]
+    ctx.host.codexLogs.queryDaily.mockReturnValue({ status: "ok", data: { daily } })
     const plugin = await loadPlugin()
     expect(plugin.probe(ctx).verifiedHistoryIdentity).toBe(expected)
+    expect(ctx.host.usageDaily.ingest).toHaveBeenCalledTimes(expected ? 1 : 0)
   })
 
   it.each([null, { accessToken: "work-token" }])(

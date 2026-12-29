@@ -26,6 +26,12 @@ Open **History** (or press **⌘2**) for lifetime usage retained across this Mac
 
 Choose a **Usage Source** to focus History on one provider family or one account. When account names are hidden, numbered account choices keep the sources distinct.
 
+On macOS and Windows Modern, the provider, account, and model totals follow the selected dates.
+Click a day or week to keep it selected while switching between tokens and cost. Pointing at another
+column only changes the readout. Click a model to trace it through the chart for that provider,
+then clear the model filter to see the other models again. The filter counts only usage that
+identifies the model. A provider's unassigned charges stay with the provider.
+
 ## Total Spend
 
 When any provider tracks daily spend (Claude, Codex, Cursor, Grok, Freebuff, or OpenCode), a card sits above the provider sections. That includes a turned-off provider while **Show Turned-Off Providers** is on. The card shows **API Cost** and **Tokens** together, with one in focus. Click the two amounts to swap them. The card remembers your choice across restarts and starts on API Cost. The switcher starts with **Today**, **7 Days**, and **30 Days**. Set any of the three periods in **Settings → Usage & Spend**. The large amount, the breakdown bar, and the order of the list follow the metric in focus. The other total sits underneath it, and each provider's line shows both amounts.
@@ -49,6 +55,15 @@ place or choose **Edit Period** from its context menu to customize it: pick a pr
 custom number of days (Token Speed keeps up to 90). The same gesture works on the dashboard’s
 spend periods, where the setting also applies to the corresponding period on provider spend
 rows.
+
+### Model Names
+
+In **Token Speed**, choose the pencil beside the selected model to see its recorded ID.
+You can also edit a name after selecting a model in **Usage History**. Enter a name and choose
+**Save**, or choose **Use Default** to return to the automatic label. A name applies to that
+provider and model on this computer. It leaves pricing, token totals, and timing samples unchanged.
+Requested and served models have separate names. When two routes end in the same name, QuotaBar
+keeps the route visible to distinguish them.
 
 ### What the Speed Covers
 
@@ -179,6 +194,12 @@ When QuotaBar ships a new default metric, existing layouts get it once. If you t
 
 ## Keyboard
 
+Open **Quick Actions** from Options or press **⌘K** on macOS or **Ctrl+K** on Windows Modern.
+Search for a report, settings page, saved layouts, or a provider. Try `TPS` for Token Speed.
+Use ↑ and ↓ to choose a result, Return to open it, or Esc to dismiss the search.
+Opening a provider takes you to its customization controls and leaves its enabled state alone.
+With account names hidden, search uses numbered accounts and ignores private names.
+
 | Key | Action |
 |---|---|
 | Return | Open Customize from Usage. |
@@ -214,6 +235,14 @@ In Modern, turn on **Customize Total Spend Periods** in **Settings → Usage & S
 **Usage History** shows estimated spend and token counts from the daily data retained on this PC. Its first card shows both totals the same way. Use the range control to switch between the last 30 days, the last 90 days, and all recorded history (the default, captioned from the first month with usage). Point at a chart column to read its totals under the chart. Click it to show that day's or week's provider breakdown, and click again to go back. Cost totals are estimates where a provider records no cost, shown as known subtotals when cost data is incomplete. The screen also shows today, the last 7 and 30 days, and totals by provider. Several Claude or Codex accounts share one card. Click its name to see each account’s total. A recorded day keeps its total when its log files are later deleted or rotated. Turn on **Save History** in **Settings → Privacy & History** to collect data. The copy icon on eligible provider cards, Total Spend, and the Usage History chart copies a QuotaBar image. The image follows **Hide Account Names** in Settings.
 
 Use **Usage Source** to filter History by provider or individual account, including a source with saved usage whose registration was removed. Choose **Hide from Usage Reports** to remove the selected source from History and Total Spend. Choose **Restore Saved Usage** to include it again. These choices leave the saved records and provider sign-in in place.
+
+With **Save History** on, Windows retains daily model counts when the source supplies them.
+An older day can have a total without a model breakdown. Rescanning available logs can fill in
+those details. A shorter local scan keeps the larger saved token count. Total Spend uses the
+saved measurements for Claude, Codex, Freebuff, and Grok when the live card has lost part of a period.
+Even with History off, these providers use the full measured count for Total Spend when a
+card rounds its display or only some tokens have model details.
+**≥** marks a known subtotal when only some of the usage has a price.
 
 **Token Speed** shows typical output tokens per second (TPS) and average response time from timings your tools saved on this PC. It makes no network requests. Returning to a recently read provider selection keeps its results; a delayed scan of another selection does not replace them. Each card shows one model at a time, starting with the most used. Click another model to switch the figures and the line to it. Click the two figures to swap **Speed** and **Response Time**. Choose **Today**, **Yesterday**, **7 Days**, or **30 Days**, or open **Custom Period** to enter up to 90 days. QuotaBar remembers the period and focus. Point at the line to read any moment. It covers enabled Claude, Codex, Antigravity, Freebuff, Muse Code, OpenCode, and Z.ai (ZCode) providers, plus Pi session logs and [registered custom providers](cli.md#custom-provider-usage). Refresh this screen to rescan local timing. It’s part of the Modern layout.
 

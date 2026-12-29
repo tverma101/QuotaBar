@@ -1,3 +1,4 @@
+import type { LocalModelName } from "@/stores/model-name-store";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { parseSpeedPeriod, type SpeedFocus, type SpeedPeriod } from "@/lib/generation-speed";
 import { LazyStore } from "@tauri-apps/plugin-store";
@@ -1213,6 +1214,26 @@ export async function loadTotalSpendMetric(): Promise<string> {
 
 export async function saveTotalSpendMetric(value: string): Promise<void> {
   await saveSettingWithRollback(TOTAL_SPEND_METRIC_KEY, value);
+}
+
+// Display labels can contain private names. Never add these to portable profiles.
+const MODEL_NAMES_KEY = "localModelNames";
+
+export async function loadLocalModelNames(): Promise<LocalModelName[]> {
+  return (await store.get<LocalModelName[]>(MODEL_NAMES_KEY)) ?? [];
+}
+
+export async function saveLocalModelNames(source: string, model: string, name: string | null): Promise<LocalModelName[]> {
+  let entries: LocalModelName[] = [];
+  // Read inside the serialized settings operation so two open editors cannot
+  // overwrite one another. A failed write is rolled back before the next edit.
+  await saveSettings(async () => {
+    const prior = await loadLocalModelNames();
+    entries = prior.filter(entry => entry.source !== source || entry.model !== model);
+    if (name != null) entries.push({ source, model, name });
+    return [[MODEL_NAMES_KEY, entries]];
+  });
+  return entries;
 }
 
 export async function loadTokenSpeedView(): Promise<TokenSpeedView> {

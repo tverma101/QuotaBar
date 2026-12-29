@@ -114,6 +114,11 @@ executable available on PATH. Codex writes its own login to a separate home; Quo
 home only after it identifies the signed-in account. Removing the card does not delete the home
 or its history.
 
+If a registered Windows login expires, QuotaBar can still show measured tokens from that
+account's own local logs. Sign in again to see current limits. QuotaBar checks the account
+before and after reading the logs and drops the result if the login changes. With **Save History**
+on, these local totals also remain available in History. An expired login creates no quota sample.
+
 **Auto-Use Expiring Codex Resets** is off by default. When enabled in Settings, QuotaBar checks
 verified Codex accounts and may use a matching credit in the final minute before expiry.
 QuotaBar must be running and the computer awake. Attempts are tracked for each ChatGPT account

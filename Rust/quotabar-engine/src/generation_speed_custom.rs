@@ -35,9 +35,20 @@ pub(super) struct ProviderReading {
 }
 
 impl ProviderReading {
+    pub(super) fn provider_id(&self) -> &str {
+        &self.provider.id
+    }
+
     pub(super) fn for_each_reading(&mut self, change: fn(&mut Reading)) {
         change(&mut self.reading);
         self.subscription_readings.values_mut().for_each(change);
+    }
+
+    pub(super) fn for_each_reading_mut(&mut self, mut change: impl FnMut(&mut Reading)) {
+        change(&mut self.reading);
+        for reading in self.subscription_readings.values_mut() {
+            change(reading);
+        }
     }
 }
 

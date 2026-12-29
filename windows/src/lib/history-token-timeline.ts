@@ -1,7 +1,7 @@
 import { familyName, providerFamily } from "@/lib/provider-family"
 import { rankSpendRows, type SpendRow } from "@/lib/spend-rows"
 import type { TotalSpendMetric } from "@/lib/total-spend"
-import type { UsageDailyRow } from "@/lib/usage-daily"
+import { isSaturatedTokenCount, type UsageDailyRow } from "@/lib/usage-daily"
 
 export const TOKEN_TIMELINE_RANGES = ["30 Days", "90 Days", "All Time"] as const
 export type TokenTimelineRange = (typeof TOKEN_TIMELINE_RANGES)[number]
@@ -70,18 +70,7 @@ export type TokenTimelineSpan = {
   entries: TokenTimelineSpanEntry[]
 }
 
-/**
- * Saturation ceilings retained daily counts can land on exactly: the i32 ceiling
- * Windows log scanners saturate at, and the largest safe i64 JSON numbers carry.
- * A count sitting exactly on a ceiling is a lower bound, not an exact total.
- */
-export const SATURATED_TOKEN_COUNTS = [2_147_483_647, Number.MAX_SAFE_INTEGER] as const
-
-export function isSaturatedTokenCount(tokens: number): boolean {
-  // Exact i32 ceiling (scanners saturate there); at or past the largest safe
-  // integer the i64 ceiling has been reached and JSON numbers round above it.
-  return tokens === SATURATED_TOKEN_COUNTS[0] || tokens >= SATURATED_TOKEN_COUNTS[1]
-}
+export { isSaturatedTokenCount, SATURATED_TOKEN_COUNTS } from "@/lib/usage-daily"
 
 export function timelineDayKey(date: Date): string {
   const month = String(date.getMonth() + 1).padStart(2, "0")
@@ -112,6 +101,7 @@ type DayProviderTotal = {
 export function indexTokenTimeline(rows: UsageDailyRow[], today: Date) {
   const todayKey = timelineDayKey(today)
   const byDay = new Map<string, Map<string, DayProviderTotal>>()
+  const details = new Map<string, UsageDailyRow[]>()
   const names = new Map<string, string>()
   const invalid = new Set<string>()
   let first: string | undefined
@@ -126,6 +116,9 @@ export function indexTokenTimeline(rows: UsageDailyRow[], today: Date) {
       row.totalTokens != null && Number.isFinite(row.totalTokens) && row.totalTokens > 0 ? row.totalTokens : 0
     const knownCost = row.costUsd != null && Number.isFinite(row.costUsd) ? row.costUsd : null
     if (tokens <= 0 && knownCost == null) continue
+    const saved = details.get(row.dayKey)
+    if (saved) saved.push(row)
+    else details.set(row.dayKey, [row])
     const family = providerFamily(row.instanceId)
     names.set(family, familyName(family) ?? row.displayName)
     const saturated = tokens > 0 && (row.tokenCountSaturated === true || isSaturatedTokenCount(tokens))
@@ -141,10 +134,26 @@ export function indexTokenTimeline(rows: UsageDailyRow[], today: Date) {
       // A same-day sum that crosses a saturation ceiling is a lower bound too.
       saturated: (prior?.saturated ?? false) || saturated || isSaturatedTokenCount(nextTokens),
       costUsd: prior?.costUsd == null && knownCost == null ? null : (prior?.costUsd ?? 0) + (knownCost ?? 0),
-      costIsLowerBound: (prior?.costIsLowerBound ?? false) || saturated || (tokens > 0 && knownCost == null),
+      costIsLowerBound: (prior?.costIsLowerBound ?? false) || saturated || row.costIncomplete === true || (tokens > 0 && knownCost == null),
     })
   }
-  return { byDay, names, first, today, ranges: new Map<TokenTimelineRange, TokenTimeline>() }
+  return { byDay, details, names, first, today, ranges: new Map<TokenTimelineRange, TokenTimeline>() }
+}
+
+/** Read only the local calendar days in a pin or a short range. The same
+ * validated rows feed the hero, provider cards, and model totals. */
+export function selectedUsageRows(
+  index: ReturnType<typeof indexTokenTimeline>, range: TokenTimelineRange, pin: TokenTimelineBucket | null,
+): UsageDailyRow[] {
+  if (!pin && range === "All Time") return Array.from(index.details.values()).flat()
+  const end = pin?.end ?? index.today
+  const start = pin?.date ?? offset(end, range === "30 Days" ? -29 : -89)
+  const selected: UsageDailyRow[] = []
+  for (let date = start; date <= end; date = offset(date, 1)) {
+    const rows = index.details.get(timelineDayKey(date))
+    if (rows) selected.push(...rows)
+  }
+  return selected
 }
 
 export function buildTokenTimeline(rows: UsageDailyRow[], today: Date, range: TokenTimelineRange): TokenTimeline {

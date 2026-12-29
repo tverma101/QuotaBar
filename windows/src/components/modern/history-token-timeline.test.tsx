@@ -176,7 +176,7 @@ it("swaps focus to cost from the figures, everywhere, and remembers it", async (
   expect(screen.getByRole("button", { name: "Dec 10: ≥$0.50" })).toBeInTheDocument()
 })
 
-it("clears the pin when the metric switches", async () => {
+it("compares the same pinned period when the metric switches", async () => {
   const user = userEvent.setup()
   const { container } = render(<HistoryTokenTimeline rows={rows} day={day} />)
   const dec10 = screen.getByRole("button", { name: "Dec 10: 300 tokens" })
@@ -187,9 +187,11 @@ it("clears the pin when the metric switches", async () => {
 
   await user.click(swapButton())
 
+  expect(figureText(container)).toBe("≥$0.50")
+  expect(screen.getByRole("button", { name: "Dec 10: ≥$0.50" })).toHaveAttribute("aria-pressed", "true")
+  await user.click(screen.getByRole("button", { name: "Back to All Time" }))
   expect(figureText(container)).toBe("≥$3.50")
   expect(screen.getByText("Since Dec 2026")).toBeInTheDocument()
-  expect(screen.getByRole("button", { name: "Dec 10: ≥$0.50" })).toHaveAttribute("aria-pressed", "false")
 })
 
 it("keeps the tokens on screen with a dash when no row recorded a cost", async () => {
@@ -201,7 +203,7 @@ it("keeps the tokens on screen with a dash when no row recorded a cost", async (
   expect(companionText(container)).toBe("150")
 })
 
-it("clears pin and hover when rows change and keeps the tab stop on the pin", async () => {
+it("updates a pinned date in place and clears it when the date disappears", async () => {
   const user = userEvent.setup()
   const { container, rerender } = render(<HistoryTokenTimeline rows={rows} day={day} />)
   const dec10 = screen.getByRole("button", { name: "Dec 10: 300 tokens" })
@@ -211,6 +213,9 @@ it("clears pin and hover when rows change and keeps the tab stop on the pin", as
   // The pinned column holds the roving tab stop once the mouse has left.
   expect(dec10).toHaveAttribute("tabindex", "0")
 
+  rerender(<HistoryTokenTimeline rows={[...rows, row("grok", "2026-12-10", 40)]} day={day} />)
+  expect(figureText(container)).toBe("340")
+  expect(screen.getByRole("button", { name: "Dec 10: 340 tokens" })).toHaveAttribute("aria-pressed", "true")
   const next = [row("muse", "2026-12-11", 50, { costUsd: 1 })]
   rerender(<HistoryTokenTimeline rows={next} day={day} />)
   expect(figureText(container)).toBe("50")
