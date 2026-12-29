@@ -565,6 +565,127 @@ fn aggregate_entries<'a>(
 // 1. OpenCode scanner (SQLite opencode.db + legacy storage/message/**/*.json)
 // ---------------------------------------------------------------------------
 
+// Windows history uses the same ordered roots in the native daily scanner and the Go plugin.
+// Credential lookup stays anchored on the single primary root in the plugin.
+#[cfg(any(windows, test))]
+fn resolve_windows_opencode_history_dirs(
+    explicit: Option<&str>,
+    xdg: Option<&Path>,
+    home: Option<&Path>,
+    local_data: Option<&Path>,
+    additional: Option<&str>,
+) -> Result<Vec<PathBuf>, &'static str> {
+    let mut roots = Vec::new();
+    let mut seen = HashSet::new();
+    let mut push = |path: PathBuf| {
+        if path.is_dir() {
+            // Keep the original spelling for the scanner, but suppress directory aliases.
+            let identity = path.canonicalize().unwrap_or_else(|_| path.clone());
+            if seen.insert(identity) {
+                roots.push(path);
+            }
+        }
+    };
+    if let Some(explicit) = explicit.map(str::trim).filter(|value| !value.is_empty()) {
+        let literal = if explicit == "~" {
+            home.map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from(explicit))
+        } else if let Some(relative) = explicit.strip_prefix("~/").or_else(|| explicit.strip_prefix("~\\")) {
+            home.map(|path| path.join(relative)).unwrap_or_else(|| PathBuf::from(explicit))
+        } else {
+            PathBuf::from(explicit)
+        };
+        if literal.is_dir() {
+            // A comma can be part of an ordinary directory name. The literal wins.
+            push(literal);
+        } else {
+            // Legacy native history accepted comma-separated OPENCODE_DATA_DIR. Retain
+            // it only when every entry is an existing absolute directory. Never use
+            // these legacy extra roots to obtain Go credentials.
+            let legacy: Vec<_> = explicit.split(',').map(str::trim).map(PathBuf::from).collect();
+            if legacy.len() > 1 && legacy.iter().all(|path| path.is_absolute() && path.is_dir()) {
+                for path in legacy { push(path); }
+            }
+        }
+    } else if let Some(xdg) = xdg {
+        // An explicit XDG root takes precedence; don't look in another profile.
+        if !xdg.is_absolute() {
+            return Err("OpenCode XDG data directory must be an absolute path");
+        }
+        push(xdg.join("opencode"));
+    } else {
+        if let Some(home) = home { push(home.join(".local").join("share").join("opencode")); }
+        if let Some(local_data) = local_data { push(local_data.join("opencode")); }
+    }
+
+    // These are history-only profile directories, as in the shared Token Speed engine.
+    let additional: Vec<_> = additional.unwrap_or_default().split([',', '\n'])
+        .map(str::trim).filter(|value| !value.is_empty()).map(PathBuf::from).collect();
+    if additional.iter().any(|path| !path.is_absolute()) {
+        return Err("OpenCode additional history directories must be absolute paths");
+    }
+    for path in additional { push(path); }
+    Ok(roots)
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn windows_opencode_history_inputs_match(
+    explicit: &str,
+    xdg: &str,
+    process_explicit: Option<&str>,
+    process_xdg: Option<&str>,
+) -> bool {
+    let primary = process_explicit.unwrap_or_default().trim();
+    explicit == primary && (!primary.is_empty() || xdg == process_xdg.unwrap_or_default().trim())
+}
+
+// Unlike the generic plugin listDir, this history-only enumerator propagates
+// both opening and per-entry failures instead of yielding a partial listing.
+#[cfg(any(windows, test))]
+pub(crate) fn windows_opencode_history_list_dir(path: &Path) -> std::io::Result<Vec<String>> {
+    let mut names = std::fs::read_dir(path)?
+        .map(|entry| {
+            entry?.file_name().into_string().map_err(|_| {
+                std::io::Error::new(std::io::ErrorKind::InvalidData, "unrepresentable history directory entry")
+            })
+        })
+        .collect::<std::io::Result<Vec<_>>>()?;
+    names.sort();
+    Ok(names)
+}
+
+#[cfg(windows)]
+pub(crate) fn windows_opencode_history_dirs_from_inputs(
+    explicit: Option<&str>,
+    xdg: Option<&str>,
+) -> Result<Vec<PathBuf>, &'static str> {
+    let xdg = xdg.map(str::trim).filter(|value| !value.is_empty()).map(PathBuf::from);
+    let additional = std::env::var("QUOTABAR_OPENCODE_HISTORY_DIRS").ok();
+    // Match the plugin host's home expansion, including its Windows fallback.
+    let home = dirs::home_dir()
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+        .or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from));
+    resolve_windows_opencode_history_dirs(
+        explicit, xdg.as_deref(), home.as_deref(),
+        dirs::data_local_dir().as_deref(), additional.as_deref(),
+    )
+}
+
+#[cfg(windows)]
+pub(crate) fn windows_opencode_history_dirs() -> Result<Vec<PathBuf>, &'static str> {
+    let explicit = std::env::var("OPENCODE_DATA_DIR").ok();
+    let xdg = std::env::var("XDG_DATA_HOME").ok();
+    windows_opencode_history_dirs_from_inputs(explicit.as_deref(), xdg.as_deref())
+}
+
+#[cfg(windows)]
+fn opencode_dirs() -> Vec<PathBuf> {
+    windows_opencode_history_dirs().unwrap_or_else(|error| {
+        log::warn!("[opencode] {error}");
+        Vec::new()
+    })
+}
+
+#[cfg(not(windows))]
 fn opencode_dirs() -> Vec<PathBuf> {
     if let Some(dirs) = parse_env_dir_list("OPENCODE_DATA_DIR") {
         return dirs;
@@ -1962,6 +2083,99 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("create temp dir");
         dir
+    }
+
+    #[test]
+    fn windows_opencode_history_roots_preserve_explicit_precedence() {
+        let root = temp_dir("opencode-windows-roots");
+        let home = root.join("Home");
+        let local_data = root.join("Local Data");
+        let xdg = root.join("XDG");
+        let primary = root.join("Primary, Profile");
+        let extra = root.join("Extra Profile");
+        let home_history = home.join(".local").join("share").join("opencode");
+        let local_history = local_data.join("opencode");
+        let xdg_history = xdg.join("opencode");
+        for path in [&home_history, &local_history, &xdg_history, &primary, &extra] {
+            fs::create_dir_all(path).unwrap();
+        }
+        let extra_text = extra.to_str().unwrap();
+        assert_eq!(
+            resolve_windows_opencode_history_dirs(
+                None, None, Some(&home), Some(&local_data), Some(extra_text),
+            ).unwrap(),
+            vec![home_history, local_history, extra.clone()],
+        );
+        assert_eq!(
+            resolve_windows_opencode_history_dirs(
+                None, Some(&xdg), Some(&home), Some(&local_data), Some(extra_text),
+            ).unwrap(),
+            vec![xdg_history, extra.clone()],
+        );
+        assert_eq!(
+            resolve_windows_opencode_history_dirs(
+                primary.to_str(), Some(&xdg), Some(&home), Some(&local_data), Some(extra_text),
+            ).unwrap(),
+            vec![primary.clone(), extra.clone()],
+        );
+        assert_eq!(
+            resolve_windows_opencode_history_dirs(
+                root.join("missing").to_str(), None, Some(&home), Some(&local_data), Some(extra_text),
+            ).unwrap(),
+            vec![extra],
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn windows_opencode_history_roots_keep_safe_legacy_list_and_reject_relative_extras() {
+        let root = temp_dir("opencode-windows-legacy");
+        let first = root.join("first");
+        let second = root.join("second");
+        fs::create_dir_all(&first).unwrap();
+        fs::create_dir_all(&second).unwrap();
+        let legacy = format!("{},{}", first.display(), second.display());
+        let extra = format!("{}\n{}", first.display(), second.display());
+        assert_eq!(
+            resolve_windows_opencode_history_dirs(
+                Some(&legacy), None, None, None, Some(&extra),
+            ).unwrap(),
+            vec![first.clone(), second.clone()],
+        );
+        let missing = format!("{},{}", first.display(), root.join("missing").display());
+        assert!(resolve_windows_opencode_history_dirs(
+            Some(&missing), None, None, None, None,
+        ).unwrap().is_empty());
+        assert!(resolve_windows_opencode_history_dirs(
+            first.to_str(), None, None, None, Some("relative"),
+        ).is_err());
+        assert!(resolve_windows_opencode_history_dirs(
+            None, Some(Path::new("relative-xdg")), None, None, Some(&extra),
+        ).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn windows_opencode_history_listing_rejects_missing_or_unreadable_roots() {
+        let root = temp_dir("opencode-windows-listing");
+        let existing = root.join("existing");
+        fs::create_dir_all(&existing).unwrap();
+        fs::write(existing.join("opencode-next.db"), b"fixture").unwrap();
+        fs::write(existing.join("opencode.db"), b"fixture").unwrap();
+        assert_eq!(windows_opencode_history_list_dir(&existing).unwrap(), vec!["opencode-next.db", "opencode.db"]);
+        assert!(windows_opencode_history_list_dir(&existing.join("opencode.db")).is_err());
+        fs::remove_dir_all(&existing).unwrap();
+        assert!(windows_opencode_history_list_dir(&existing).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn windows_opencode_history_rejects_conflicting_shell_and_process_roots() {
+        assert!(windows_opencode_history_inputs_match("C:/Data", "", Some(" C:/Data "), None));
+        assert!(!windows_opencode_history_inputs_match("D:/ShellOnly", "", Some("C:/Process"), None));
+        assert!(!windows_opencode_history_inputs_match("D:/ShellOnly", "", None, None));
+        assert!(!windows_opencode_history_inputs_match("", "D:/ShellXdg", None, Some("C:/ProcessXdg")));
+        assert!(windows_opencode_history_inputs_match("C:/Data", "D:/UnusedXdg", Some("C:/Data"), None));
     }
 
     #[test]
